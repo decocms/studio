@@ -625,3 +625,8 @@ export const REPOSITORY_DELETE = defineTool({
 
 export { REPOSITORY_SEARCH_BRANCHES } from "./branches";
 export { REPOSITORY_COMMIT_FILES, REPOSITORY_READ_FILE } from "./files";
+export {
+  REPOSITORY_COLLABORATORS_LIST,
+  REPOSITORY_COLLABORATOR_ADD,
+  REPOSITORY_COLLABORATOR_REMOVE,
+} from "./collaborators";
