@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { getSettings, setGlobalSettings } from "../settings";
 import {
   creditGatewayTopUp,
+  forgetGatewayTopUpFee,
   GatewayAdminPermanentError,
+  getGatewayTopUpFeePercent,
   requestGatewayInvoiceUpgrade,
   setGatewayOrgPlan,
 } from "./gateway-admin";
@@ -191,6 +193,82 @@ describe("creditGatewayTopUp", () => {
           feePercent: 15,
         },
       });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe("getGatewayTopUpFeePercent", () => {
+  const original = getSettings();
+  afterEach(() => {
+    setGlobalSettings(original);
+    forgetGatewayTopUpFee();
+  });
+  const configure = () =>
+    setGlobalSettings({
+      ...original,
+      aiGatewayEnabled: true,
+      aiGatewayUrl: "https://gateway.test",
+      aiGatewayAdminToken: "test-token",
+    });
+
+  it("reads the fee finance set, and caches it for a minute", async () => {
+    configure();
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ feePercent: 12.5 })),
+    );
+    try {
+      expect(await getGatewayTopUpFeePercent(1_000)).toBe(12.5);
+      expect(await getGatewayTopUpFeePercent(30_000)).toBe(12.5);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toBe(
+        "https://gateway.test/api/admin/settings/topup-fee",
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("is null when never set, so the env default applies", async () => {
+    configure();
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ feePercent: null })),
+    );
+    try {
+      expect(await getGatewayTopUpFeePercent()).toBe(null);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("keeps the last good fee when the gateway fails", async () => {
+    configure();
+    const fetchSpy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ feePercent: 10 })))
+      .mockResolvedValueOnce(new Response("down", { status: 503 }))
+      .mockRejectedValueOnce(new Error("network"));
+    try {
+      expect(await getGatewayTopUpFeePercent(0)).toBe(10);
+      expect(await getGatewayTopUpFeePercent(120_000)).toBe(10);
+      expect(await getGatewayTopUpFeePercent(240_000)).toBe(10);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("refuses a nonsense fee and never calls an unconfigured gateway", async () => {
+    configure();
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ feePercent: 400 })),
+    );
+    try {
+      expect(await getGatewayTopUpFeePercent()).toBe(null);
+      setGlobalSettings({ ...original, aiGatewayAdminToken: "" });
+      forgetGatewayTopUpFee();
+      fetchSpy.mockClear();
+      expect(await getGatewayTopUpFeePercent()).toBe(null);
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }

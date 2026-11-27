@@ -219,3 +219,51 @@ export async function requestGatewayInvoiceUpgrade(input: {
   }
   return parsed.data;
 }
+
+const TOPUP_FEE_TTL_MS = 60_000;
+let topUpFeeCache: { value: number | null; at: number } | null = null;
+
+/**
+ * The top-up fee finance set in the gateway admin, in percent. Null when it
+ * was never set there or the gateway cannot answer — the caller keeps its
+ * STUDIO_TOPUP_FEE_PERCENT default, so a gateway blip never blocks a
+ * checkout. Read on every checkout, so cached for a minute; a failed read
+ * keeps the last good value.
+ */
+export async function getGatewayTopUpFeePercent(
+  now = Date.now(),
+): Promise<number | null> {
+  if (!gatewayAdminConfigured()) return null;
+  if (topUpFeeCache && now - topUpFeeCache.at < TOPUP_FEE_TTL_MS) {
+    return topUpFeeCache.value;
+  }
+  const settings = getSettings();
+  try {
+    const res = await fetch(
+      `${settings.aiGatewayUrl}/api/admin/settings/topup-fee`,
+      {
+        headers: { Authorization: `Bearer ${settings.aiGatewayAdminToken}` },
+        signal: AbortSignal.timeout(3_000),
+      },
+    );
+    const text = await res.text().catch(() => "");
+    if (!res.ok) return topUpFeeCache?.value ?? null;
+    let body: unknown = null;
+    try {
+      body = JSON.parse(text);
+    } catch {}
+    const parsed = z
+      .object({ feePercent: z.number().min(0).max(100).nullable() })
+      .safeParse(body);
+    if (!parsed.success) return topUpFeeCache?.value ?? null;
+    topUpFeeCache = { value: parsed.data.feePercent, at: now };
+    return parsed.data.feePercent;
+  } catch {
+    return topUpFeeCache?.value ?? null;
+  }
+}
+
+/** Tests only: forget the cached fee. */
+export function forgetGatewayTopUpFee(): void {
+  topUpFeeCache = null;
+}
