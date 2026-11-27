@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { getSettings, setGlobalSettings } from "../settings";
 import {
+  creditGatewayTopUp,
   GatewayAdminPermanentError,
   requestGatewayInvoiceUpgrade,
   setGatewayOrgPlan,
@@ -148,5 +149,50 @@ describe("requestGatewayInvoiceUpgrade", () => {
       aiGatewayAdminToken: "",
     });
     await expect(request()).rejects.toThrow(/not configured/);
+  });
+});
+
+describe("creditGatewayTopUp", () => {
+  const original = getSettings();
+  afterEach(() => setGlobalSettings(original));
+
+  it("sends what the buyer paid and the fee beside the credit", async () => {
+    setGlobalSettings({
+      ...original,
+      aiGatewayEnabled: true,
+      aiGatewayUrl: "https://gateway.test",
+      aiGatewayAdminToken: "test-token",
+    });
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ ok: true })),
+    );
+    try {
+      await creditGatewayTopUp({
+        organizationId: "org_1",
+        amountCents: 1873,
+        referenceId: "stripe-topup:cs_1",
+        payment: {
+          paidCents: 11500,
+          currency: "brl",
+          feeCents: 1500,
+          feePercent: 15,
+        },
+      });
+      const [, init] = fetchSpy.mock.calls[0] ?? [];
+      expect(JSON.parse(String(init?.body))).toEqual({
+        orgId: "org_1",
+        amountCents: 1873,
+        description: "Studio credit top-up (Stripe)",
+        referenceId: "stripe-topup:cs_1",
+        payment: {
+          paidCents: 11500,
+          currency: "brl",
+          feeCents: 1500,
+          feePercent: 15,
+        },
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

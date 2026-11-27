@@ -136,6 +136,15 @@ export async function setGatewayOrgPlan(input: {
   );
 }
 
+/** What the buyer paid for a top-up: the price before tax, in the payment
+ *  currency's cents, and Studio's fee inside it. */
+export interface TopUpPayment {
+  paidCents: number;
+  currency: string;
+  feeCents: number;
+  feePercent: number | null;
+}
+
 /**
  * Credit purchased AI credits to the org's gateway ledger. The top-up webhook
  * THROWS on failure and lets Stripe's redelivery be the retry queue — the
@@ -145,6 +154,9 @@ export async function creditGatewayTopUp(input: {
   organizationId: string;
   amountCents: number;
   referenceId: string;
+  /** Kept beside the credit so the admin shows the fee. Absent for sessions
+   *  that cannot say what was paid. */
+  payment?: TopUpPayment | null;
 }): Promise<void> {
   if (!gatewayAdminConfigured()) {
     // The top-up tool only offers the mesh checkout when the gateway admin is
@@ -159,6 +171,7 @@ export async function creditGatewayTopUp(input: {
       amountCents: input.amountCents,
       description: "Studio credit top-up (Stripe)",
       referenceId: input.referenceId,
+      ...(input.payment ? { payment: input.payment } : {}),
     },
     "gateway top-up credit",
   );
