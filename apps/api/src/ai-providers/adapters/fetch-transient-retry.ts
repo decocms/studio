@@ -12,13 +12,17 @@ export async function fetchWithTransientRetry(
   label: string,
   url: string | URL,
   init: RequestInit,
+  fetchImpl: (
+    url: string | URL,
+    init?: RequestInit,
+  ) => Promise<Response> = fetch,
 ): Promise<Response> {
   try {
     return await retry(
       async () => {
         let res: Response;
         try {
-          res = await fetch(url, init);
+          res = await fetchImpl(url, init);
         } catch (err) {
           // A thrown fetch (DNS blip, reset, our own timeout) is as transient as a 5xx.
           throw new TransientFetchError(

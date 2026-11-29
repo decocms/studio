@@ -513,4 +513,41 @@ describe("resolveSecretModelSource", () => {
 
     await expect(rejection).rejects.toBe(dbError);
   });
+
+  const openaiCompatibleCtx = (baseUrl: string) =>
+    ({
+      storage: {
+        aiProviderKeys: {
+          resolve: async () => ({
+            keyInfo: { providerId: "openai-compatible" },
+            apiKey: JSON.stringify({ baseUrl, apiKey: "k" }),
+          }),
+        },
+      },
+    }) as unknown as StudioContext;
+
+  test("refuses a stored openai-compatible key whose baseUrl is private", async () => {
+    const rejection = resolveSecretModelSource(
+      openaiCompatibleCtx("http://169.254.169.254"),
+      "org-1",
+      "cred-1",
+      "model-1",
+    );
+
+    await expect(rejection).rejects.toThrow(PermanentRunError);
+    await expect(rejection).rejects.toMatchObject({
+      code: "model_credential_blocked",
+    });
+  });
+
+  test("passes a public openai-compatible baseUrl through", async () => {
+    const source = await resolveSecretModelSource(
+      openaiCompatibleCtx("https://203.0.113.10/v1"),
+      "org-1",
+      "cred-1",
+      "model-1",
+    );
+
+    expect(source.baseUrl).toBe("https://203.0.113.10/v1");
+  });
 });

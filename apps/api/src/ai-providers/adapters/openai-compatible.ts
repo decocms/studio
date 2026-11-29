@@ -1,4 +1,9 @@
 import { createOpenAI } from "@ai-sdk/openai";
+import { createNoRedirectFetch } from "../../mcp-clients/url-security";
+import {
+  createGuardedProviderFetch,
+  guardProviderBaseUrl,
+} from "../base-url-guard";
 import type { StudioProvider, ProviderAdapter, ModelInfo } from "../types";
 import {
   fetchWithTransientRetry,
@@ -6,14 +11,17 @@ import {
   throwResponseError,
 } from "./fetch-transient-retry";
 
+const LIST_MODELS_LABEL = "OpenAI-compatible listModels";
+
 function fetchModelsWithRetry(
   baseUrl: string,
   headers: Record<string, string>,
 ): Promise<Response> {
   return fetchWithTransientRetry(
-    "OpenAI-compatible listModels",
+    LIST_MODELS_LABEL,
     `${baseUrl}/models`,
     { headers, signal: AbortSignal.timeout(15_000) },
+    createNoRedirectFetch(),
   );
 }
 
@@ -40,6 +48,15 @@ function parseCredential(raw: string): { baseUrl: string; apiKey: string } {
   };
 }
 
+/** Rejects a credential whose baseUrl Studio must not fetch, before it is stored. */
+export async function validateOpenAICompatibleCredential(
+  rawCredential: string,
+): Promise<void> {
+  const { baseUrl } = parseCredential(rawCredential);
+  const blocked = await guardProviderBaseUrl(baseUrl);
+  if (blocked) throw new Error(blocked);
+}
+
 const OPENAI_LOGO =
   "https://assets.decocache.com/decocms/d138aa7e-5b8c-4821-9e64-6aff40df2cdc/ChatGPT_logo.svg";
 
@@ -60,6 +77,7 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
       baseURL: baseUrl,
       apiKey: apiKey || "not-needed",
       name: "openai-compatible",
+      fetch: createGuardedProviderFetch(),
     });
 
     // Wrap so that languageModel() uses the chat completions API
@@ -79,13 +97,22 @@ export const openaiCompatibleAdapter: ProviderAdapter = {
         const headers: Record<string, string> = {};
         if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-        const res = await fetchModelsWithRetry(baseUrl, headers);
-        if (!res.ok) {
-          await throwResponseError("OpenAI-compatible listModels", res);
+        const blocked = await guardProviderBaseUrl(baseUrl);
+        if (blocked) throw new Error(blocked);
+
+        let body: { data: Array<{ id: string; owned_by?: string }> };
+        try {
+          const res = await fetchModelsWithRetry(baseUrl, headers);
+          if (!res.ok) await throwResponseError(LIST_MODELS_LABEL, res);
+          body = await parseJsonResponse(LIST_MODELS_LABEL, res);
+        } catch (err) {
+          // The endpoint is caller-chosen: echoing its status, body or socket
+          // error would turn this tool into a network probe. Keep detail in logs.
+          console.warn(`[${LIST_MODELS_LABEL}]`, err);
+          throw new Error(
+            "Could not list models from the OpenAI-compatible endpoint. Check its base URL and API key.",
+          );
         }
-        const body = await parseJsonResponse<{
-          data: Array<{ id: string; owned_by?: string }>;
-        }>("OpenAI-compatible listModels", res);
         // Skip a catalog entry missing its id instead of crashing the whole call.
         return body.data
           .filter(
