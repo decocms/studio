@@ -100,6 +100,7 @@ describe("isAnonymousOrgRoute", () => {
       "/api/acme/mcp/conn_x/.well-known/oauth-protected-resource",
       "/api/acme/mcp/gateway/vmcp_x/.well-known/oauth-protected-resource/x",
       "/api/acme/oauth-proxy/conn_x/token",
+      "/api/acme/vault/connections/batch",
       "/api/acme/trigger-callback",
       "/api/acme/webhooks/trg_x",
       "/api/acme/webhooks/trg_x/tok",

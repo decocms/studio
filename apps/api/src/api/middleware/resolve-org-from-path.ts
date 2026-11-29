@@ -109,6 +109,9 @@ const ANONYMOUS_ROUTES: readonly (readonly string[])[] = [
   ["mcp", "*", ".well-known", "oauth-protected-resource", "**"],
   ["mcp", "*", "*", ".well-known", "oauth-protected-resource", "**"],
   ["oauth-proxy", "*", "**"],
+  // Vault batch lease: service-token only (reports), slug-resolved, so it is
+  // not in SERVICE_TOKEN_ROUTES.
+  ["vault", "connections", "batch"],
   ["trigger-callback"],
   ["webhooks", "*"],
   ["webhooks", "*", "*"],
