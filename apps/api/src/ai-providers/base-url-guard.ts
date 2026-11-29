@@ -10,7 +10,36 @@ export const BLOCKED_PROVIDER_BASE_URL =
 interface GuardOptions {
   /** Defaults to the deployment's local mode, where Ollama/LM Studio on localhost are expected. */
   localMode?: boolean;
+  /** Defaults to `AI_PROVIDER_ALLOW_LOCAL_BASE_URL` (e2e stand-in model servers). */
+  allowLocalBaseUrl?: boolean;
   resolveHost?: (host: string) => Promise<string[]>;
+}
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+function settingsOrDefault<
+  K extends "localMode" | "aiProviderAllowLocalBaseUrl",
+>(key: K): boolean {
+  try {
+    return getSettings()[key];
+  } catch {
+    // Settings not initialized (unit tests): the strict rule applies.
+    return false;
+  }
+}
+
+/** `http(s)://localhost:<port>` or `http(s)://127.0.0.1:<port>`, nothing else. */
+function isLocalModelServerUrl(url: string): boolean {
+  try {
+    const { protocol, hostname, port } = new URL(url);
+    return (
+      (protocol === "http:" || protocol === "https:") &&
+      LOCAL_HOSTS.has(hostname) &&
+      port !== ""
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isHttpUrl(url: string): boolean {
@@ -32,8 +61,12 @@ export async function guardProviderBaseUrl(
   url: string,
   options: GuardOptions = {},
 ): Promise<string | null> {
-  const localMode = options.localMode ?? getSettings().localMode;
+  const localMode = options.localMode ?? settingsOrDefault("localMode");
   if (localMode) return isHttpUrl(url) ? null : BLOCKED_PROVIDER_BASE_URL;
+  const allowLocal =
+    options.allowLocalBaseUrl ??
+    settingsOrDefault("aiProviderAllowLocalBaseUrl");
+  if (allowLocal && isLocalModelServerUrl(url)) return null;
   return (await guardAgainstPrivateUrl(url, options.resolveHost))
     ? BLOCKED_PROVIDER_BASE_URL
     : null;

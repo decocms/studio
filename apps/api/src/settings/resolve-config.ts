@@ -279,6 +279,9 @@ export function resolveConfig(
     localMode: toBool(envVars.DECOCMS_LOCAL_MODE),
     disableRateLimit: toBool(envVars.DISABLE_RATE_LIMIT),
     jiraAllowLocalSiteUrl: toBool(envVars.JIRA_ALLOW_LOCAL_SITE_URL),
+    aiProviderAllowLocalBaseUrl: toBool(
+      envVars.AI_PROVIDER_ALLOW_LOCAL_BASE_URL,
+    ),
     codexUsageUrl:
       envVars.CODEX_USAGE_URL || "https://chatgpt.com/backend-api/wham/usage",
     claudeUsageUrl:

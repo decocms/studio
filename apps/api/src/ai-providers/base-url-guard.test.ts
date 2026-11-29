@@ -51,6 +51,27 @@ describe("guardProviderBaseUrl", () => {
     ).toBe(BLOCKED_PROVIDER_BASE_URL);
   });
 
+  test("the e2e opt-in admits only localhost/127.0.0.1 with an explicit port", async () => {
+    const opts = { localMode: false, allowLocalBaseUrl: true } as const;
+    expect(
+      await guardProviderBaseUrl("http://127.0.0.1:4010/v1", opts),
+    ).toBeNull();
+    expect(
+      await guardProviderBaseUrl("http://localhost:4010/v1", opts),
+    ).toBeNull();
+    for (const url of [
+      "http://169.254.169.254/latest/meta-data",
+      "http://10.0.0.5:8080/v1",
+      "http://[::1]:4010/v1",
+      "http://127.0.0.1/v1",
+      "file:///etc/passwd",
+    ]) {
+      expect(await guardProviderBaseUrl(url, opts)).toBe(
+        BLOCKED_PROVIDER_BASE_URL,
+      );
+    }
+  });
+
   test("defaults to the deployment setting, which is not local mode under test", async () => {
     expect(await guardProviderBaseUrl("http://127.0.0.1:11434/v1")).toBe(
       BLOCKED_PROVIDER_BASE_URL,
