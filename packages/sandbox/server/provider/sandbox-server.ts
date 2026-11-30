@@ -80,6 +80,8 @@ function tool<I extends z.ZodType, O extends z.ZodType>(
 type Provider = {
   /** Absent on a Kubernetes-only host. */
   providerOf?(handle: string): Promise<SandboxProviderKind>;
+  /** Starts a paused sandbox (Freestyle). Absent on a Kubernetes-only host. */
+  wake?(handle: string): Promise<void>;
 } & Pick<
   AgentSandboxProvider,
   | "ensure"
@@ -136,6 +138,17 @@ export function sandboxTools(
       inputSchema: statusInputSchema,
       outputSchema: statusOutputSchema,
       execute: async ({ handle, resurrect }) => {
+        // A caller that resurrects is about to dial the daemon: a paused
+        // Freestyle VM answers nothing until it is started.
+        if (resurrect) {
+          await provider()
+            .wake?.(handle)
+            .catch((err) =>
+              console.warn(
+                `[sandbox-server] wake ${handle} failed: ${err instanceof Error ? err.message : String(err)}`,
+              ),
+            );
+        }
         const alive = await provider().alive(handle);
         const daemon =
           alive || resurrect ? await provider().daemonEndpoint(handle) : null;

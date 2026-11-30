@@ -1112,4 +1112,65 @@ describe("proxyDaemonRequest wakes a paused VM", () => {
     expect(state.started).toBe(0);
     provider.close();
   });
+
+  test("concurrent requests to a paused VM start it once", async () => {
+    const { client, state } = pausedVm();
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    const get = () =>
+      provider.proxyDaemonRequest("feature-x", "/git/status", {
+        method: "GET",
+        headers: new Headers(),
+        body: null,
+      });
+    const [a, b] = await Promise.all([get(), get()]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(state.started).toBe(1);
+    provider.close();
+  });
+
+  test("a caller that went away doesn't wake the VM", async () => {
+    const { client, state } = pausedVm();
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    const aborted = new AbortController();
+    aborted.abort();
+    await provider
+      .proxyDaemonRequest("feature-x", "/read", {
+        method: "POST",
+        headers: new Headers(),
+        body: "{}",
+        signal: aborted.signal,
+      })
+      .catch(() => {});
+    await sleep(50);
+    expect(state.started).toBe(0);
+    provider.close();
+  });
+
+  test("a request whose deadline fired still wakes the VM", async () => {
+    const { client, state } = pausedVm();
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    const signal = AbortSignal.timeout(1);
+    await sleep(5);
+    await provider
+      .proxyDaemonRequest("feature-x", "/read", {
+        method: "POST",
+        headers: new Headers(),
+        body: "{}",
+        signal,
+      })
+      .catch(() => {});
+    await sleep(50);
+    expect(state.started).toBe(1);
+    provider.close();
+  });
+
+  test("wake leaves a running VM alone", async () => {
+    const { client, state } = pausedVm();
+    state.running = true;
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    await provider.wake("feature-x");
+    expect(state.started).toBe(0);
+    provider.close();
+  });
 });

@@ -79,9 +79,10 @@ export interface SandboxEventsValue {
   /** True after a `gone` event — handle gone, reprovision via SANDBOX_START. */
   notFound: boolean;
   /**
-   * True once a Studio stream ends without a single event: Studio could not
-   * reach the daemon (a paused VM, or a rebooted daemon that refuses the
-   * sandbox's token) for its whole retry budget. Cleared by the next event.
+   * True once no daemon has answered for `DAEMON_UNREACHABLE_AFTER_MS`: a
+   * paused VM, or a rebooted daemon that refuses the sandbox's token. Studio's
+   * own `phase` events don't count, since Studio sends them before it reaches
+   * the daemon. Cleared by the next daemon event.
    */
   unreachable: boolean;
   scripts: string[];
@@ -126,6 +127,54 @@ class ChunkBuffer {
   }
   clear() {
     this.data = "";
+  }
+}
+
+/**
+ * How long the daemon may stay silent before the sandbox counts as
+ * unreachable. Longer than a cold boot (which can pass 90 s), so a sandbox
+ * that is still starting is never treated as stuck.
+ */
+export const DAEMON_UNREACHABLE_AFTER_MS = 150_000;
+const UNREACHABLE_CHECK_MS = 5_000;
+
+/**
+ * Tracks how long the daemon has been silent across the Studio and direct
+ * streams. Only daemon events (and `gone`) count as hearing it: Studio sends
+ * `phase` before it ever reaches the daemon, so a paused VM still gets those.
+ */
+export class DaemonSilence {
+  /** Since when no daemon answered; null while one is live. */
+  private quietSince: number | null;
+  private flagged = false;
+
+  constructor(
+    now: number,
+    private readonly after: number = DAEMON_UNREACHABLE_AFTER_MS,
+  ) {
+    // A stream that never hears the daemon counts from the start.
+    this.quietSince = now;
+  }
+
+  /** The daemon answered. Returns true when this clears an `unreachable`. */
+  heard(): boolean {
+    this.quietSince = null;
+    const was = this.flagged;
+    this.flagged = false;
+    return was;
+  }
+
+  /** A stream dropped; the clock starts unless it already runs. */
+  lost(now: number): void {
+    this.quietSince ??= now;
+  }
+
+  /** Returns true once, when the silence first passes the threshold. */
+  check(now: number): boolean {
+    if (this.flagged || this.quietSince === null) return false;
+    if (now - this.quietSince < this.after) return false;
+    this.flagged = true;
+    return true;
   }
 }
 
@@ -309,17 +358,15 @@ function useSandboxEventsValue({
     let denoReloadTimer: ReturnType<typeof setTimeout> | null = null;
     let studioEs: EventSource | null = null;
     let directEs: EventSource | null = null;
-    // Whether the current Studio stream delivered anything at all.
-    let heardFromStudio = false;
-    let markedUnreachable = false;
-    /** Any event proves the daemon answers. */
-    const heard = () => {
-      heardFromStudio = true;
-      if (markedUnreachable) {
-        markedUnreachable = false;
-        setUnreachable(false);
-      }
+    const silence = new DaemonSilence(Date.now());
+    /** A daemon event (or `gone`): the sandbox answered. */
+    const heardDaemon = () => {
+      if (silence.heard()) setUnreachable(false);
     };
+    const lostDaemon = () => silence.lost(Date.now());
+    const unreachableTimer = setInterval(() => {
+      if (!disposed && silence.check(Date.now())) setUnreachable(true);
+    }, UNREACHABLE_CHECK_MS);
     // Tracks the dev-server lifecycle so we can invalidate the CMS queries once
     // it comes up (switching them from the committed `.deco/*.gen.json` snapshot
     // to the live `/.decofile` + `/live/_meta` routes).
@@ -363,7 +410,6 @@ function useSandboxEventsValue({
     };
 
     const handleClaimPhase = (e: MessageEvent) => {
-      heard();
       try {
         const next = JSON.parse(e.data) as ClaimPhase;
         setPhase(next);
@@ -384,7 +430,7 @@ function useSandboxEventsValue({
     };
 
     const handleGone = () => {
-      heard();
+      heardDaemon();
       // The sandbox is gone (idle-evicted, SANDBOX_DELETE'd, or its pod terminated
       // and studio has stopped finding the handle). Everything we've cached is
       // about to be stale, so reset.
@@ -399,7 +445,7 @@ function useSandboxEventsValue({
     };
 
     const handleLog = (e: MessageEvent) => {
-      heard();
+      heardDaemon();
       try {
         const data = JSON.parse(e.data) as { source: string; data: string };
         if (typeof data.data !== "string") return;
@@ -422,7 +468,7 @@ function useSandboxEventsValue({
     };
 
     const handleDaemonEvent = (e: MessageEvent) => {
-      heard();
+      heardDaemon();
       const name = e.type as DaemonEventName;
       try {
         const payload = JSON.parse(e.data);
@@ -596,7 +642,6 @@ function useSandboxEventsValue({
 
       const candidate = new EventSource(sseUrl);
       studioEs = candidate;
-      heardFromStudio = false;
 
       // NOTE: deliberately do NOT reset `reconnectAttempt` here. A connection
       // that opens, immediately receives `gone` (handle evicted), and closes
@@ -609,14 +654,9 @@ function useSandboxEventsValue({
 
       candidate.onerror = () => {
         if (studioEs !== candidate) return;
-        // Studio holds the stream open while it retries the daemon, and ends
-        // it empty only once that budget is spent. The browser may reconnect
-        // on its own (CONNECTING), so count each attempt separately.
-        if (!heardFromStudio && !markedUnreachable) {
-          markedUnreachable = true;
-          setUnreachable(true);
-        }
-        heardFromStudio = false;
+        // The browser may reconnect on its own (CONNECTING); either way the
+        // daemon is not reaching us through this stream right now.
+        lostDaemon();
         if (candidate.readyState !== EventSource.CLOSED) return;
         scheduleReconnect("studio");
       };
@@ -668,6 +708,7 @@ function useSandboxEventsValue({
 
       candidate.close();
       directEs = null;
+      lostDaemon();
 
       if (gone) {
         handleGone();
@@ -712,6 +753,7 @@ function useSandboxEventsValue({
 
     return () => {
       disposed = true;
+      clearInterval(unreachableTimer);
       studioEs?.close();
       directEs?.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);

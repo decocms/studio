@@ -1152,7 +1152,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
             return fresh && fresh.token !== found.daemon.token ? fresh : null;
           },
           unreachable: async () => {
-            await this.wake(handle, found);
+            await this.wake(handle);
             return reread();
           },
         }),
@@ -1162,7 +1162,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       // is shorter than a resume, so wake the VM in the background: the
       // client's next attempt then finds the daemon up.
       if (!init.signal?.aborted || isTimeout(init.signal.reason)) {
-        void this.wake(handle, found).catch((wakeErr) =>
+        void this.wake(handle).catch((wakeErr) =>
           console.warn(
             `[${LOG_LABEL}] wake ${handle} failed: ${errMsg(wakeErr)}`,
           ),
@@ -1173,17 +1173,21 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Starts a paused VM and waits for its daemon. Traffic to the domain is
-   * supposed to resume it, but a request that times out first leaves it
-   * paused, and nothing on the proxy path called `start`. One wake per handle
-   * at a time. Claiming a rebooted daemon is left to `ensure`, which has the
-   * sandbox's config.
+   * Starts a paused VM and waits for its daemon; a running one is left alone.
+   * Traffic to the domain is supposed to resume a paused VM, but a request
+   * that times out first leaves it paused, and nothing but `ensure` called
+   * `start`. One wake per handle at a time. Claiming a rebooted daemon stays
+   * with `ensure`, which has the sandbox's config.
    */
-  private wake(handle: string, found: Found): Promise<void> {
+  wake(handle: string): Promise<void> {
     return this.waking.run(handle, async () => {
+      const found = await this.find(handle);
+      if (!found) return;
       const { state } = await found.vm.data();
-      if (state !== "running") await found.vm.start();
+      if (state === "running") return;
+      await found.vm.start();
       await this.waitForDaemon(found.daemon.url);
+      console.log(`[${LOG_LABEL}] woke ${handle} (was ${state})`);
     });
   }
 
