@@ -13,6 +13,7 @@ export const automations = {
     "When a card enters a column",
   "automations.addStarterPopover.jiraIssueEntersStatus":
     "When a Jira issue enters a status",
+  "automations.addStarterPopover.githubPullRequest": "On a GitHub pull request",
   "automations.addStarterPopover.webhookStarterAdded": "Webhook starter added",
   "automations.automationConfig.all": "All",
   "automations.automationConfig.allTools": "All tools",
@@ -231,6 +232,23 @@ export const automations = {
     "It runs once the issue has stayed in the status for 20 seconds, on the issue itself; nothing is copied to the board. A status can have one starter per origin. Where it came from is the status it last stayed in, not one it was dragged through.",
   "automations.jiraTransitionDialog.cancel": "Cancel",
   "automations.jiraTransitionDialog.add": "Add starter",
+  "automations.githubPullRequestDialog.title": "On a GitHub pull request",
+  "automations.githubPullRequestDialog.description":
+    "Run this automation when a pull request event happens on one of this organization's GitHub repositories.",
+  "automations.githubPullRequestDialog.repository": "Repository",
+  "automations.githubPullRequestDialog.noRepositories":
+    "No GitHub repository is linked to this organization. Link one in Settings.",
+  "automations.githubPullRequestDialog.event": "Event",
+  "automations.githubPullRequestDialog.opened": "Opened",
+  "automations.githubPullRequestDialog.synchronize": "New commits pushed",
+  "automations.githubPullRequestDialog.merged": "Merged",
+  "automations.githubPullRequestDialog.closed": "Closed (merged or not)",
+  "automations.githubPullRequestDialog.reopened": "Reopened",
+  "automations.githubPullRequestDialog.readyForReview": "Ready for review",
+  "automations.githubPullRequestDialog.help":
+    "The run gets the event in its message. Events arrive through the GitHub App, so it must be installed on the repository.",
+  "automations.githubPullRequestDialog.cancel": "Cancel",
+  "automations.githubPullRequestDialog.add": "Add starter",
   "automations.triggerCard.prReady":
     "When a card's pull request is ready for review",
   "automations.triggerCard.linkedChatRun": "When a chat linked to a card runs",

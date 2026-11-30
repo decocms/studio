@@ -16,6 +16,8 @@ export const automations = {
     "Quando um card entra numa coluna",
   "automations.addStarterPopover.jiraIssueEntersStatus":
     "Quando uma issue do Jira entra num status",
+  "automations.addStarterPopover.githubPullRequest":
+    "Num pull request do GitHub",
   "automations.addStarterPopover.webhookStarterAdded":
     "Acionador webhook adicionado",
   "automations.automationConfig.all": "Todos",
@@ -246,6 +248,23 @@ export const automations = {
     "Roda quando a issue fica no status por 20 segundos, na própria issue; nada é copiado para o quadro. Um status pode ter um gatilho por origem. De onde ela veio é o último status em que ficou parada, não um pelo qual foi arrastada.",
   "automations.jiraTransitionDialog.cancel": "Cancelar",
   "automations.jiraTransitionDialog.add": "Adicionar gatilho",
+  "automations.githubPullRequestDialog.title": "Num pull request do GitHub",
+  "automations.githubPullRequestDialog.description":
+    "Roda esta automação quando acontece um evento de pull request num dos repositórios do GitHub desta organização.",
+  "automations.githubPullRequestDialog.repository": "Repositório",
+  "automations.githubPullRequestDialog.noRepositories":
+    "Nenhum repositório do GitHub está ligado a esta organização. Ligue um em Configurações.",
+  "automations.githubPullRequestDialog.event": "Evento",
+  "automations.githubPullRequestDialog.opened": "Aberto",
+  "automations.githubPullRequestDialog.synchronize": "Novos commits enviados",
+  "automations.githubPullRequestDialog.merged": "Mergeado",
+  "automations.githubPullRequestDialog.closed": "Fechado (mergeado ou não)",
+  "automations.githubPullRequestDialog.reopened": "Reaberto",
+  "automations.githubPullRequestDialog.readyForReview": "Pronto para review",
+  "automations.githubPullRequestDialog.help":
+    "A execução recebe o evento na mensagem. Os eventos chegam pelo GitHub App, então ele precisa estar instalado no repositório.",
+  "automations.githubPullRequestDialog.cancel": "Cancelar",
+  "automations.githubPullRequestDialog.add": "Adicionar gatilho",
   "automations.triggerCard.prReady":
     "Quando o pull request de um card fica pronto para review",
   "automations.triggerCard.linkedChatRun":

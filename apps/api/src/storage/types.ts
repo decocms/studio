@@ -1891,7 +1891,8 @@ export type AutomationTriggerType =
   | "board_pr_merged"
   | "chat_pr_opened"
   | "card_mention"
-  | "jira_transition";
+  | "jira_transition"
+  | "github_pull_request";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks

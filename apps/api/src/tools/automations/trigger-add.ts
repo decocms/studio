@@ -14,6 +14,10 @@
  * - Jira transition triggers: fire when an issue of the org's Jira board
  *   settles in a status (`jira/trigger.ts`). A move answers one of them, so
  *   two on a status may not claim the same origin.
+ * - GitHub pull request triggers: fire on a pull request event of one of the
+ *   org's GitHub repositories, from the GitHub App webhook
+ *   (`automations/github-pull-request.ts`). The repository must be among the
+ *   org's `repositories`, linked through a GitHub account.
  */
 
 import { builtinOwningStarter } from "../../automations/builtin";
@@ -37,6 +41,7 @@ import {
   ruleFromColumns,
 } from "../../jira/rule-from";
 import { AutomationTriggerTypeSchema } from "./trigger-schema";
+import { GithubPullRequestEventSchema } from "../../automations/github-pull-request";
 
 // Cluster-wide floor on cron firing frequency. Tighter than the 60s floor
 // the old NATS dispatcher allowed: each fire writes ~4 DBOS workflow rows
@@ -54,13 +59,18 @@ const CRON_PROBE_RUNS = 10;
 export const AUTOMATION_TRIGGER_ADD = defineTool({
   name: "AUTOMATION_TRIGGER_ADD",
   description:
-    "Add a cron, event, webhook, board column transition or Jira transition " +
-    "trigger to an automation. For webhook triggers the response includes a " +
+    "Add a cron, event, webhook, board column transition, Jira transition " +
+    "or GitHub pull request trigger to an automation. For webhook triggers the response includes a " +
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
     "a few seconds), with the card as the run's task. A jira_transition " +
     "trigger runs it on each issue of the org's Jira board that enters " +
-    "`jira_status`, with the issue in the run's message.",
+    "`jira_status`, with the issue in the run's message. A " +
+    "github_pull_request trigger runs it on a pull request event " +
+    "(`event_type`: github.pull_request.opened, .reopened, .synchronize, " +
+    ".ready_for_review, .closed or .merged) of the repository in " +
+    "`params.repo` (owner/name, one of the org's repositories), with the " +
+    "event in the run's message; it needs no GitHub connection.",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -207,6 +217,40 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       }
     }
 
+    let params = input.params;
+    if (input.type === "github_pull_request") {
+      const parsed = GithubPullRequestEventSchema.safeParse(input.event_type);
+      if (!parsed.success) {
+        throw new Error(
+          `event_type must be one of ${GithubPullRequestEventSchema.options.join(", ")} for github_pull_request triggers`,
+        );
+      }
+      const repo = input.params?.repo?.trim();
+      if (!repo) {
+        throw new Error(
+          "params.repo (owner/name) is required for github_pull_request triggers",
+        );
+      }
+      const repository = await ctx.storage.repositories.findByRef(
+        organization.id,
+        { host: "github.com", path: repo },
+      );
+      if (!repository || repository.provider !== "github") {
+        throw new Error(
+          `${repo} is not one of this organization's GitHub repositories`,
+        );
+      }
+      // The webhook only reaches repositories linked through a GitHub
+      // account (see automations/github-pull-request.ts).
+      if (!repository.externalId) {
+        throw new Error(
+          `${repo} was linked by URL only; link it through a GitHub account to receive its pull request events`,
+        );
+      }
+      // The repository's own spelling; the other params mean nothing here.
+      params = { repo: repository.path };
+    }
+
     if (input.type === "board_column_transition" && !input.column_key) {
       throw new Error(
         "column_key is required for board_column_transition triggers",
@@ -247,8 +291,11 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       type: input.type,
       cron_expression: input.type === "cron" ? input.cron_expression : null,
       connection_id: input.type === "event" ? input.connection_id : null,
-      event_type: input.type === "event" ? input.event_type : null,
-      params: input.params ? JSON.stringify(input.params) : null,
+      event_type:
+        input.type === "event" || input.type === "github_pull_request"
+          ? input.event_type
+          : null,
+      params: params ? JSON.stringify(params) : null,
       next_run_at: nextRunAt?.toISOString() ?? null,
       column_key:
         input.type === "board_column_transition"

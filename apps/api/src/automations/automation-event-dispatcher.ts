@@ -8,6 +8,10 @@
 import type { AutomationsStorage } from "@/storage/automations";
 import type { Automation, AutomationTrigger } from "@/storage/types";
 import type { ContextMessage } from "./dbos-workflow";
+import {
+  GITHUB_PULL_REQUEST_SOURCE,
+  type GithubPullRequestDelivery,
+} from "./github-pull-request";
 
 // Resolves once the workflow is durably enqueued, not when it finishes.
 export type EventFireFn = (input: {
@@ -142,8 +146,49 @@ export class AutomationEventDispatcher {
     );
 
     // 3. Fire each via the DBOS-backed fire callback.
+    await this.fireTriggers(triggersToFire, event);
+  }
+
+  /**
+   * Fire the `github_pull_request` triggers a GitHub App webhook delivery
+   * answers; the number enqueued. `deliveryId` (`X-GitHub-Delivery`, kept on a
+   * redelivery) makes a redelivered event fire each trigger once.
+   */
+  async dispatchGithubPullRequest(
+    delivery: GithubPullRequestDelivery,
+    deliveryId: string | undefined,
+  ): Promise<number> {
+    let fired = 0;
+    for (const event of delivery.events) {
+      const triggers = await this.storage.findActiveGithubPullRequestTriggers(
+        delivery.host,
+        delivery.repo,
+        delivery.repoId,
+        event.type,
+      );
+      if (triggers.length === 0) continue;
+      await this.fireTriggers(triggers, {
+        id: deliveryId ? `github:${deliveryId}` : undefined,
+        source: GITHUB_PULL_REQUEST_SOURCE,
+        type: event.type,
+        data: event.data,
+      });
+      fired += triggers.length;
+    }
+    return fired;
+  }
+
+  /**
+   * Enqueue a run of each trigger's automation with the event as its context
+   * message. Resolves once every enqueue settled, and logs the ones that
+   * failed instead of throwing.
+   */
+  private async fireTriggers(
+    triggers: (AutomationTrigger & { automation: Automation })[],
+    event: { id?: string; source: string; type: string; data: unknown },
+  ): Promise<void> {
     const results = await Promise.allSettled(
-      triggersToFire.map((trigger) =>
+      triggers.map((trigger) =>
         this.fire({
           automation: trigger.automation,
           trigger,
@@ -156,7 +201,7 @@ export class AutomationEventDispatcher {
     );
 
     for (const [i, result] of results.entries()) {
-      const trigger = triggersToFire[i]!;
+      const trigger = triggers[i]!;
       if (result.status === "rejected") {
         console.error(
           `[AutomationDispatch] Trigger ${trigger.id} ("${trigger.automation.name}") REJECTED:`,
