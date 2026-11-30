@@ -3,6 +3,7 @@ import {
   shouldAutoStart,
   shouldAdoptBranch,
   shouldSelfHeal,
+  shouldWakeUnreachable,
   computeDrawerStatus,
   buildSandboxStartArgs,
   overlayThreadSandboxMap,
@@ -172,6 +173,43 @@ describe("shouldSelfHeal", () => {
 
   test("user stopped → false", () => {
     expect(shouldSelfHeal({ ...base, userStopped: true })).toBe(false);
+  });
+});
+
+describe("shouldWakeUnreachable", () => {
+  const base = {
+    executionEnabled: true,
+    unreachable: true,
+    vmId: "vm-paused",
+    lastWokenVmId: null,
+    isPending: false,
+    userStopped: false,
+  };
+
+  test("wakes a sandbox on record whose daemon stopped answering", () => {
+    expect(shouldWakeUnreachable(base)).toBe(true);
+  });
+
+  test("not while the daemon answers", () => {
+    expect(shouldWakeUnreachable({ ...base, unreachable: false })).toBe(false);
+  });
+
+  test("not without a sandbox on record", () => {
+    expect(shouldWakeUnreachable({ ...base, vmId: null })).toBe(false);
+  });
+
+  test("once per unreachable episode", () => {
+    expect(shouldWakeUnreachable({ ...base, lastWokenVmId: "vm-paused" })).toBe(
+      false,
+    );
+  });
+
+  test("not while a start is in flight, stopped by the user, or execution is off", () => {
+    expect(shouldWakeUnreachable({ ...base, isPending: true })).toBe(false);
+    expect(shouldWakeUnreachable({ ...base, userStopped: true })).toBe(false);
+    expect(shouldWakeUnreachable({ ...base, executionEnabled: false })).toBe(
+      false,
+    );
   });
 });
 

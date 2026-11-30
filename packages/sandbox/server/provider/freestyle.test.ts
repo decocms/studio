@@ -380,6 +380,32 @@ describe("pauseIdle", () => {
     provider.close();
   });
 
+  test("counts a VM Freestyle already paused on its own as paused", async () => {
+    globalThis.fetch = Object.assign(
+      async () => Response.json({ idleMs: 60 * 60_000 }),
+      { preconnect: realFetch.preconnect },
+    );
+    const client = {
+      vms: {
+        list: async () => ({ vms: [vm("quiet")] }),
+        ref: (id: string) => ({
+          pause: async () => {
+            throw new Error(
+              `conflict: vm ${id} must be running to pause (current state: Paused)`,
+            );
+          },
+        }),
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client,
+      idlePauseMs: 10 * 60_000,
+    });
+    expect(await provider.pauseIdle()).toEqual(["quiet"]);
+    provider.close();
+  });
+
   test("swallows a failed listing", async () => {
     const client = {
       vms: {
@@ -1013,5 +1039,77 @@ describe("retireIdle", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("proxyDaemonRequest wakes a paused VM", () => {
+  function pausedVm() {
+    const state = { started: 0, running: false };
+    const client = {
+      vms: {
+        get: async (slug: string) => ({
+          id: `id-${slug}`,
+          metadata: { "studio-daemon-token": "vm-token" },
+        }),
+        ref: () => ({
+          data: async () => ({ state: state.running ? "running" : "paused" }),
+          start: async () => {
+            state.started++;
+            state.running = true;
+            return {};
+          },
+        }),
+      },
+    } as unknown as Freestyle;
+    globalThis.fetch = Object.assign(
+      async () => {
+        if (!state.running) throw new Error("The operation timed out.");
+        return Response.json({ ok: true });
+      },
+      { preconnect: realFetch.preconnect },
+    );
+    return { client, state };
+  }
+
+  test("an idempotent request starts the VM and is retried", async () => {
+    const { client, state } = pausedVm();
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    const resp = await provider.proxyDaemonRequest("feature-x", "/git/status", {
+      method: "GET",
+      headers: new Headers(),
+      body: null,
+    });
+    expect(resp.status).toBe(200);
+    expect(state.started).toBe(1);
+    provider.close();
+  });
+
+  test("a request that fails without a retry still wakes the VM for the next one", async () => {
+    const { client, state } = pausedVm();
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    await expect(
+      provider.proxyDaemonRequest("feature-x", "/read", {
+        method: "POST",
+        headers: new Headers({ "content-type": "application/json" }),
+        body: "{}",
+      }),
+    ).rejects.toThrow();
+    await sleep(50);
+    expect(state.started).toBe(1);
+    provider.close();
+  });
+
+  test("a running VM is not started again", async () => {
+    const { client, state } = pausedVm();
+    state.running = true;
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    const resp = await provider.proxyDaemonRequest("feature-x", "/git/status", {
+      method: "GET",
+      headers: new Headers(),
+      body: null,
+    });
+    expect(resp.status).toBe(200);
+    expect(state.started).toBe(0);
+    provider.close();
   });
 });

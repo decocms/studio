@@ -78,6 +78,12 @@ export interface SandboxEventsValue {
   branch: BranchMeta;
   /** True after a `gone` event — handle gone, reprovision via SANDBOX_START. */
   notFound: boolean;
+  /**
+   * True once a Studio stream ends without a single event: Studio could not
+   * reach the daemon (a paused VM, or a rebooted daemon that refuses the
+   * sandbox's token) for its whole retry budget. Cleared by the next event.
+   */
+  unreachable: boolean;
   scripts: string[];
   activeProcesses: string[];
   getBuffer: (source: string) => string;
@@ -93,6 +99,7 @@ const DEFAULT_VALUE: SandboxEventsValue = {
   status: { state: "running" },
   branch: { kind: "unknown" },
   notFound: false,
+  unreachable: false,
   scripts: [],
   activeProcesses: [],
   getBuffer: () => "",
@@ -234,6 +241,7 @@ function useSandboxEventsValue({
   const [status, setStatus] = useState<DaemonStatus>({ state: "running" });
   const [branchMeta, setBranchMeta] = useState<BranchMeta>({ kind: "unknown" });
   const [notFound, setNotFound] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
   const [scripts, setScripts] = useState<string[]>([]);
   const [activeProcesses, setActiveProcesses] = useState<string[]>([]);
   // Bumped on log chunks so getBuffer/hasData consumers re-render; buffer
@@ -281,6 +289,7 @@ function useSandboxEventsValue({
     setBranchMeta({ kind: "unknown" });
     prevPortRef.current = null;
     setNotFound(false);
+    setUnreachable(false);
     setScripts([]);
     setActiveProcesses([]);
     buffers.current.clear();
@@ -300,6 +309,17 @@ function useSandboxEventsValue({
     let denoReloadTimer: ReturnType<typeof setTimeout> | null = null;
     let studioEs: EventSource | null = null;
     let directEs: EventSource | null = null;
+    // Whether the current Studio stream delivered anything at all.
+    let heardFromStudio = false;
+    let markedUnreachable = false;
+    /** Any event proves the daemon answers. */
+    const heard = () => {
+      heardFromStudio = true;
+      if (markedUnreachable) {
+        markedUnreachable = false;
+        setUnreachable(false);
+      }
+    };
     // Tracks the dev-server lifecycle so we can invalidate the CMS queries once
     // it comes up (switching them from the committed `.deco/*.gen.json` snapshot
     // to the live `/.decofile` + `/live/_meta` routes).
@@ -343,6 +363,7 @@ function useSandboxEventsValue({
     };
 
     const handleClaimPhase = (e: MessageEvent) => {
+      heard();
       try {
         const next = JSON.parse(e.data) as ClaimPhase;
         setPhase(next);
@@ -363,6 +384,7 @@ function useSandboxEventsValue({
     };
 
     const handleGone = () => {
+      heard();
       // The sandbox is gone (idle-evicted, SANDBOX_DELETE'd, or its pod terminated
       // and studio has stopped finding the handle). Everything we've cached is
       // about to be stale, so reset.
@@ -377,6 +399,7 @@ function useSandboxEventsValue({
     };
 
     const handleLog = (e: MessageEvent) => {
+      heard();
       try {
         const data = JSON.parse(e.data) as { source: string; data: string };
         if (typeof data.data !== "string") return;
@@ -399,6 +422,7 @@ function useSandboxEventsValue({
     };
 
     const handleDaemonEvent = (e: MessageEvent) => {
+      heard();
       const name = e.type as DaemonEventName;
       try {
         const payload = JSON.parse(e.data);
@@ -572,6 +596,7 @@ function useSandboxEventsValue({
 
       const candidate = new EventSource(sseUrl);
       studioEs = candidate;
+      heardFromStudio = false;
 
       // NOTE: deliberately do NOT reset `reconnectAttempt` here. A connection
       // that opens, immediately receives `gone` (handle evicted), and closes
@@ -584,6 +609,14 @@ function useSandboxEventsValue({
 
       candidate.onerror = () => {
         if (studioEs !== candidate) return;
+        // Studio holds the stream open while it retries the daemon, and ends
+        // it empty only once that budget is spent. The browser may reconnect
+        // on its own (CONNECTING), so count each attempt separately.
+        if (!heardFromStudio && !markedUnreachable) {
+          markedUnreachable = true;
+          setUnreachable(true);
+        }
+        heardFromStudio = false;
         if (candidate.readyState !== EventSource.CLOSED) return;
         scheduleReconnect("studio");
       };
@@ -705,6 +738,7 @@ function useSandboxEventsValue({
     status,
     branch: branchMeta,
     notFound,
+    unreachable,
     scripts,
     activeProcesses,
     getBuffer: (source: string) => buffers.current.get(source)?.get() ?? "",
