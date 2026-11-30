@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { KEYS } from "@/lib/query-keys";
 import {
   comparedGoal,
@@ -7,6 +8,7 @@ import {
   normalizeGoals,
   primaryGoal,
   resultsRequest,
+  updateInvalidation,
 } from "./experiment-goals";
 
 describe("normalizeGoals", () => {
@@ -132,5 +134,32 @@ describe("experiment results cache key", () => {
     expect(
       KEYS.experimentResults("l", "acme", "k", []).slice(0, list.length),
     ).toEqual([...list]);
+  });
+});
+
+describe("updateInvalidation", () => {
+  /** A cache holding the list and one experiment's results, after `input`. */
+  async function invalidatedAfter(input: { goals?: string[] }) {
+    const client = new QueryClient();
+    const list = KEYS.experiments("l", "acme");
+    const results = KEYS.experimentResults("l", "acme", "k", ["purchase"]);
+    client.setQueryData(list, []);
+    client.setQueryData(results, {});
+    await client.invalidateQueries(updateInvalidation("l", "acme", input));
+    return {
+      list: client.getQueryState(list)?.isInvalidated,
+      results: client.getQueryState(results)?.isInvalidated,
+    };
+  }
+
+  it("refetches only the list after a goals save", async () => {
+    expect(await invalidatedAfter({ goals: ["login"] })).toEqual({
+      list: true,
+      results: false,
+    });
+  });
+
+  it("refetches the results too after any other edit", async () => {
+    expect(await invalidatedAfter({})).toEqual({ list: true, results: true });
   });
 });

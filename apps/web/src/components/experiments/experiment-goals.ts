@@ -4,6 +4,8 @@
  * sends reads as 0%. The versions are compared on the first conversion goal.
  */
 
+import { KEYS } from "@/lib/query-keys";
+
 /** The same limits `EXPERIMENT_UPDATE` enforces. */
 export const MAX_GOALS = 20;
 export const MAX_GOAL_LENGTH = 200;
@@ -35,6 +37,21 @@ export function comparedGoal(
   goals: readonly string[],
 ): string {
   return statsGoal ?? primaryGoal(goals);
+}
+
+/** What to refetch after an experiment update. Saving goals moves the results
+ *  to a new key the screen fetches on its own, so only the list refetches:
+ *  the old key's read would hold the save and be thrown away. Any other edit
+ *  (a status that starts the window) refetches the results too. */
+export function updateInvalidation(
+  locator: string,
+  site: string,
+  input: { goals?: readonly string[] },
+): { queryKey: readonly unknown[]; exact: boolean } {
+  return {
+    queryKey: KEYS.experiments(locator, site),
+    exact: input.goals !== undefined,
+  };
 }
 
 /** What the screen asks the results for: compared on the primary goal. */

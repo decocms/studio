@@ -12,7 +12,10 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { StudioToolOutput } from "@decocms/shared/tools/tool-io";
-import { resultsRequest } from "@/components/experiments/experiment-goals";
+import {
+  resultsRequest,
+  updateInvalidation,
+} from "@/components/experiments/experiment-goals";
 import { useProjectContext } from "@/sdk";
 import { KEYS } from "../lib/query-keys";
 import { useStudioTools } from "../lib/studio-tools";
@@ -240,10 +243,8 @@ export function useUpdateExperiment(site: string) {
       });
       return experiment;
     },
-    onSuccess: () =>
-      queryClient.invalidateQueries({
-        queryKey: KEYS.experiments(locator, site),
-      }),
+    onSuccess: (_experiment, input) =>
+      queryClient.invalidateQueries(updateInvalidation(locator, site, input)),
     onError: (error) =>
       toast.error(
         error instanceof Error ? error.message : "Failed to update experiment",
