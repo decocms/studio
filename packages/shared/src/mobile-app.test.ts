@@ -207,5 +207,16 @@ describe("the bridge page", () => {
     expect(
       appPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131"),
     ).toBe("desktop");
+    // Chrome on Android with "Desktop site" on: no "Android" in the UA.
+    const linux =
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    expect(appPlatform(linux, 5)).toBe("android");
+    expect(appPlatform(linux, 0)).toBe("desktop");
+    expect(
+      appPlatform(
+        "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+        10,
+      ),
+    ).toBe("desktop");
   });
 });
