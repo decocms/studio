@@ -5,6 +5,7 @@ import {
   buildCompanionCards,
   buildRegistryWhere,
   getConfigurationSummaryEntries,
+  githubRepositoryPick,
   isCompanionConfigured,
   matchGscSite,
   mergeBindingValue,
@@ -290,6 +291,86 @@ describe("REQUIRED_BINDING_TYPES", () => {
   it("requires no source — analytics is optional like the rest", () => {
     expect(REQUIRED_BINDING_TYPES.has("google-analytics")).toBe(false);
     expect(REQUIRED_BINDING_TYPES.size).toBe(0);
+  });
+});
+
+describe("githubRepositoryPick", () => {
+  it("prefers the repository reference, then the legacy github_repo", () => {
+    expect(
+      githubRepositoryPick({
+        repository: { repository_id: "r1", path: "acme/store" },
+        github_repo: "acme/old",
+      }),
+    ).toBe("acme/store");
+    expect(githubRepositoryPick({ github_repo: " acme/old " })).toBe(
+      "acme/old",
+    );
+    expect(githubRepositoryPick({ github_repo: "" })).toBeNull();
+    expect(githubRepositoryPick(null)).toBeNull();
+  });
+});
+
+describe("buildCompanionCards GitHub card", () => {
+  const curated = {
+    github: { area: "Engenharia", headline: "delivery health" },
+  };
+  const build = (configurationState: Record<string, unknown> | null) =>
+    buildCompanionCards({
+      requirements: [{ fieldKey: "github", bindingType: "github" }],
+      itemsById: {},
+      itemsByName: {},
+      connections: [],
+      configurationState,
+      curated,
+    });
+
+  it("renders without a registry item and reads as not connected", () => {
+    const [card] = build(null);
+    expect(card).toMatchObject({
+      bindingType: "github",
+      title: "GitHub",
+      area: "Engenharia",
+      headline: "delivery health",
+      satisfied: false,
+      configured: false,
+      boundVia: null,
+      candidateConnectionId: null,
+      linkedConnectionId: null,
+    });
+  });
+
+  it("is connected by a linked repository, showing its path", () => {
+    const [card] = build({
+      repository: {
+        repository_id: "r1",
+        provider: "github",
+        path: "acme/store",
+      },
+    });
+    expect(card).toMatchObject({
+      satisfied: true,
+      configured: true,
+      boundVia: "repository",
+      connectedDetail: "acme/store",
+    });
+  });
+
+  it("keeps an org linked before repositories connected through github_repo", () => {
+    const [card] = build({
+      github: { __type: "github", value: "conn_legacy" },
+      github_repo: "acme/store",
+    });
+    expect(card).toMatchObject({
+      satisfied: true,
+      connectedDetail: "acme/store",
+    });
+  });
+
+  it("asks for a repository when only the legacy binding is linked", () => {
+    const [card] = build({
+      github: { __type: "github", value: "conn_legacy" },
+    });
+    expect(card).toMatchObject({ satisfied: false, boundVia: null });
   });
 });
 
