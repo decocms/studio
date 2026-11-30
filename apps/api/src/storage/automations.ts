@@ -119,10 +119,12 @@ export interface AutomationsStorage {
     connectionId: string,
   ): Promise<Pick<Automation, "id" | "name">[]>;
   /** Active `github_pull_request` triggers on `eventType`, in the orgs that
-   *  have the repository at `host`/`repo` among their `repositories`. */
+   *  linked the repository at `host`/`repo` through a GitHub account (their
+   *  `repositories` row holds GitHub's id for it, `repoId`). */
   findActiveGithubPullRequestTriggers(
     host: string,
     repo: string,
+    repoId: string,
     eventType: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
@@ -623,6 +625,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
   async findActiveGithubPullRequestTriggers(
     host: string,
     repo: string,
+    repoId: string,
     eventType: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
     const rows = await this.db
@@ -650,7 +653,10 @@ class KyselyAutomationsStorage implements AutomationsStorage {
             .select("r.id")
             .whereRef("r.organization_id", "=", "a.organization_id")
             .where("r.host", "=", host.toLowerCase())
-            .where(sql`lower(r.path)`, "=", repo.toLowerCase()),
+            .where(sql`lower(r.path)`, "=", repo.toLowerCase())
+            // Only a link verified through an account stores GitHub's id: a
+            // link by URL alone must not receive a private repository's events.
+            .where("r.external_id", "=", repoId),
         ),
       )
       .execute();

@@ -11,14 +11,16 @@
  * `merged` is not a GitHub action: it is a `closed` whose pull request was
  * merged. Such a delivery answers both `closed` and `merged` triggers.
  *
- * A trigger fires only in an org that has the repository among its
- * `repositories`; the webhook is instance-wide, and naming a repository in a
- * trigger's params does not by itself grant its events.
+ * A trigger fires only in an org that linked the repository through a GitHub
+ * account, which verified access: its `repositories` row holds GitHub's
+ * repository id (`external_id`), and the delivery must carry the same id. The
+ * webhook is instance-wide, and a link by URL alone (no account) or a name in
+ * a trigger's params does not grant a repository's events.
  */
 
 import { z } from "zod";
 
-export const GITHUB_PULL_REQUEST_EVENTS = [
+const GITHUB_PULL_REQUEST_EVENTS = [
   "github.pull_request.opened",
   "github.pull_request.reopened",
   "github.pull_request.synchronize",
@@ -40,6 +42,8 @@ export interface GithubPullRequestDelivery {
   repo: string;
   /** Lowercased host of the repository, for the `repositories` lookup. */
   host: string;
+  /** GitHub's repository id, which a verified link keeps in `external_id`. */
+  repoId: string;
   events: { type: GithubPullRequestEventType; data: Record<string, unknown> }[];
 }
 
@@ -62,7 +66,7 @@ export function githubPullRequestDelivery(
 ): GithubPullRequestDelivery | null {
   const body = payload as {
     action?: unknown;
-    repository?: { full_name?: unknown; html_url?: unknown };
+    repository?: { id?: unknown; full_name?: unknown; html_url?: unknown };
     pull_request?: { merged?: unknown };
     sender?: { login?: unknown };
   } | null;
@@ -70,6 +74,8 @@ export function githubPullRequestDelivery(
   const repo = body?.repository?.full_name;
   if (typeof action !== "string" || !ACTIONS.has(action)) return null;
   if (typeof repo !== "string" || !repo.includes("/")) return null;
+  const repoId = body?.repository?.id;
+  if (typeof repoId !== "number" && typeof repoId !== "string") return null;
 
   const types: GithubPullRequestEventType[] = [
     `github.pull_request.${action}` as GithubPullRequestEventType,
@@ -81,6 +87,7 @@ export function githubPullRequestDelivery(
   return {
     repo,
     host: hostOf(body?.repository?.html_url),
+    repoId: String(repoId),
     events: types.map((type) => ({
       type,
       data: {

@@ -17,7 +17,7 @@
  * - GitHub pull request triggers: fire on a pull request event of one of the
  *   org's GitHub repositories, from the GitHub App webhook
  *   (`automations/github-pull-request.ts`). The repository must be among the
- *   org's `repositories`.
+ *   org's `repositories`, linked through a GitHub account.
  */
 
 import { builtinOwningStarter } from "../../automations/builtin";
@@ -238,6 +238,13 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       if (!repository || repository.provider !== "github") {
         throw new Error(
           `${repo} is not one of this organization's GitHub repositories`,
+        );
+      }
+      // The webhook only reaches repositories linked through a GitHub
+      // account (see automations/github-pull-request.ts).
+      if (!repository.externalId) {
+        throw new Error(
+          `${repo} was linked by URL only; link it through a GitHub account to receive its pull request events`,
         );
       }
       // The repository's own spelling; the other params mean nothing here.

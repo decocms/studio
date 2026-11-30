@@ -8,7 +8,9 @@ import { AUTOMATION_TRIGGER_ADD } from "./trigger-add";
 
 const ORG = "org_1";
 
-function contextWith(repositories: Record<string, { path: string }>) {
+function contextWith(
+  repositories: Record<string, { path: string; externalId?: string | null }>,
+) {
   const added: CreateTriggerInput[] = [];
   const ctx = {
     auth: { user: { id: "user_1" } },
@@ -39,7 +41,9 @@ function contextWith(repositories: Record<string, { path: string }>) {
       repositories: {
         findByRef: async (_org: string, ref: { path: string }) => {
           const repo = repositories[ref.path.toLowerCase()];
-          return repo ? { provider: "github", ...repo } : null;
+          return repo
+            ? { provider: "github", externalId: "4242", ...repo }
+            : null;
         },
       },
     },
@@ -83,6 +87,24 @@ describe("AUTOMATION_TRIGGER_ADD github_pull_request", () => {
         ctx,
       ),
     ).rejects.toThrow(/not one of this organization's GitHub repositories/);
+    expect(added).toHaveLength(0);
+  });
+
+  it("refuses a repository linked by URL only", async () => {
+    const { ctx, added } = contextWith({
+      "acme/storefront": { path: "acme/storefront", externalId: null },
+    });
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        {
+          automation_id: "auto_1",
+          type: "github_pull_request",
+          event_type: "github.pull_request.opened",
+          params: { repo: "acme/storefront" },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/linked by URL only/);
     expect(added).toHaveLength(0);
   });
 

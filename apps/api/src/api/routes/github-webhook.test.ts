@@ -140,6 +140,7 @@ describe("POST /webhook pull_request", () => {
   }
 
   const repository = {
+    id: 4242,
     full_name: "acme/storefront",
     html_url: "https://github.com/acme/storefront",
   };

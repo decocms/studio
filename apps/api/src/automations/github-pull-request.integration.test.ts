@@ -26,6 +26,7 @@ import {
 } from "../storage/automations";
 
 const REPO = "acme/storefront";
+const REPO_ID = "4242";
 
 describe("findActiveGithubPullRequestTriggers (real Postgres)", () => {
   let database: StudioDatabase;
@@ -45,10 +46,15 @@ describe("findActiveGithubPullRequestTriggers (real Postgres)", () => {
     await closeTestPgDatabase(database);
   });
 
-  const linkRepo = (orgId: string, path: string) =>
+  // A link through an account stores GitHub's id; one by URL alone does not.
+  const linkRepo = (
+    orgId: string,
+    path: string,
+    externalId: string | null = REPO_ID,
+  ) =>
     sql`
-      insert into repositories (organization_id, provider, host, path, web_url)
-      values (${orgId}, 'github', 'github.com', ${path}, ${`https://github.com/${path}`})
+      insert into repositories (organization_id, provider, host, path, web_url, external_id)
+      values (${orgId}, 'github', 'github.com', ${path}, ${`https://github.com/${path}`}, ${externalId})
     `.execute(database.db);
 
   const prTrigger = async (
@@ -77,6 +83,7 @@ describe("findActiveGithubPullRequestTriggers (real Postgres)", () => {
       await storage.findActiveGithubPullRequestTriggers(
         "github.com",
         repo,
+        REPO_ID,
         eventType,
       )
     )
@@ -102,6 +109,7 @@ describe("findActiveGithubPullRequestTriggers (real Postgres)", () => {
     const [found] = await storage.findActiveGithubPullRequestTriggers(
       "github.com",
       REPO,
+      REPO_ID,
       "github.pull_request.opened",
     );
     expect(found?.automation.organization_id).toBe("org_1");
@@ -130,6 +138,32 @@ describe("findActiveGithubPullRequestTriggers (real Postgres)", () => {
       repo: REPO,
     });
     expect(await find(REPO, "github.pull_request.opened")).toEqual([mine.id]);
+  });
+
+  it("skips an org that linked the repository by URL only", async () => {
+    await linkRepo("org_1", REPO);
+    const verified = await prTrigger("org_1", {
+      eventType: "github.pull_request.opened",
+      repo: REPO,
+    });
+    // No account, so no GitHub id: access to the repository was never shown.
+    await linkRepo("org_123", REPO, null);
+    await prTrigger("org_123", {
+      eventType: "github.pull_request.opened",
+      repo: REPO,
+    });
+    expect(await find(REPO, "github.pull_request.opened")).toEqual([
+      verified.id,
+    ]);
+  });
+
+  it("skips a link whose GitHub id is another repository's", async () => {
+    await linkRepo("org_1", REPO, "9999");
+    await prTrigger("org_1", {
+      eventType: "github.pull_request.opened",
+      repo: REPO,
+    });
+    expect(await find(REPO, "github.pull_request.opened")).toEqual([]);
   });
 
   it("skips an automation that is off", async () => {

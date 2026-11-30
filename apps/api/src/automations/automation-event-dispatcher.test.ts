@@ -94,7 +94,7 @@ describe("AutomationEventDispatcher.dispatchGithubPullRequest", () => {
     const storage = {
       findActiveGithubPullRequestTriggers: async (...args: unknown[]) => {
         lookups.push(args);
-        return args[2] === "github.pull_request.merged" ? [prTrigger] : [];
+        return args[3] === "github.pull_request.merged" ? [prTrigger] : [];
       },
     } as unknown as AutomationsStorage;
     const dispatcher = new AutomationEventDispatcher(storage, (async (input: {
@@ -114,6 +114,7 @@ describe("AutomationEventDispatcher.dispatchGithubPullRequest", () => {
       {
         repo: "acme/storefront",
         host: "github.com",
+        repoId: "4242",
         events: [
           { type: "github.pull_request.closed", data: {} },
           { type: "github.pull_request.merged", data: {} },
@@ -123,8 +124,8 @@ describe("AutomationEventDispatcher.dispatchGithubPullRequest", () => {
     );
 
     expect(lookups).toEqual([
-      ["github.com", "acme/storefront", "github.pull_request.closed"],
-      ["github.com", "acme/storefront", "github.pull_request.merged"],
+      ["github.com", "acme/storefront", "4242", "github.pull_request.closed"],
+      ["github.com", "acme/storefront", "4242", "github.pull_request.merged"],
     ]);
     expect(count).toBe(1);
     expect(fired).toEqual([
@@ -150,6 +151,7 @@ describe("AutomationEventDispatcher.dispatchGithubPullRequest", () => {
       {
         repo: "acme/storefront",
         host: "github.com",
+        repoId: "4242",
         events: [{ type: "github.pull_request.merged", data: {} }],
       },
       undefined,

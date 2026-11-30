@@ -5,6 +5,7 @@ import {
 } from "./github-pull-request";
 
 const repository = {
+  id: 4242,
   full_name: "acme/storefront",
   html_url: "https://github.com/acme/storefront",
 };
@@ -20,6 +21,7 @@ describe("githubPullRequestDelivery", () => {
     expect(githubPullRequestDelivery(payload)).toEqual({
       repo: "acme/storefront",
       host: "github.com",
+      repoId: "4242",
       events: [
         {
           type: "github.pull_request.opened",
@@ -88,6 +90,13 @@ describe("githubPullRequestDelivery", () => {
       }),
     ).toBeNull();
     expect(githubPullRequestDelivery({ repository })).toBeNull();
+    // No repository id: nothing a verified link could match.
+    expect(
+      githubPullRequestDelivery({
+        action: "opened",
+        repository: { full_name: "acme/storefront" },
+      }),
+    ).toBeNull();
     expect(githubPullRequestDelivery(null)).toBeNull();
   });
 
@@ -96,6 +105,7 @@ describe("githubPullRequestDelivery", () => {
       githubPullRequestDelivery({
         action: "opened",
         repository: {
+          id: 1,
           full_name: "acme/storefront",
           html_url: "https://GHE.example.com/acme/storefront",
         },
@@ -104,7 +114,7 @@ describe("githubPullRequestDelivery", () => {
     expect(
       githubPullRequestDelivery({
         action: "opened",
-        repository: { full_name: "acme/storefront" },
+        repository: { id: 1, full_name: "acme/storefront" },
       })?.host,
     ).toBe("github.com");
   });

@@ -163,6 +163,7 @@ export class AutomationEventDispatcher {
       const triggers = await this.storage.findActiveGithubPullRequestTriggers(
         delivery.host,
         delivery.repo,
+        delivery.repoId,
         event.type,
       );
       if (triggers.length === 0) continue;
