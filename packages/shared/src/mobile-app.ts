@@ -152,5 +152,15 @@ export function appPlatform(
   if (/iphone|ipad|ipod/i.test(userAgent)) return "ios";
   // iPadOS asks for the desktop site: a touch "Macintosh".
   if (/macintosh/i.test(userAgent) && maxTouchPoints > 1) return "ios";
+  // Android's "Desktop site" mode (and Chrome on Android tablets) drops
+  // "Android" from the UA and reports "X11; Linux x86_64": a touch Linux that
+  // is not a Chromebook is a phone or tablet.
+  if (
+    /linux/i.test(userAgent) &&
+    !/cros/i.test(userAgent) &&
+    maxTouchPoints > 1
+  ) {
+    return "android";
+  }
   return "desktop";
 }
