@@ -62,6 +62,8 @@ import { useVirtualMCP } from "@/sdk";
 import { resolveAgentSiteSlug } from "@decocms/shared/site-slug";
 import { type TFunction, type TranslationKey, useT } from "@/i18n/use-t.ts";
 import { useClockTick } from "@/lib/use-clock-tick";
+import { conversionGoal } from "@/components/experiments/experiment-goals";
+import { ExperimentGoalsEditor } from "@/components/experiments/experiment-goals-editor";
 import {
   type Experiment,
   type ExperimentStatus,
@@ -357,9 +359,7 @@ function toArms(r: ResultsBody, variants: Experiment["variants"]): ArmView[] {
     variants.find((v) => v.id === id)?.weight ?? null;
   if (arms.length === 0) {
     // OneDollarStats: two sides and goal counts, no exposure.
-    const goal =
-      r.goals.find((g) => g.goal === r.statsGoal) ??
-      r.goals.find((g) => g.goal !== "visitors");
+    const goal = conversionGoal(r.goals, r.statsGoal);
     const side = (key: "default" | "variant"): ArmView => {
       const v = variants.find((x) =>
         key === "default" ? x.role === "control" : x.role === "treatment",
@@ -1528,8 +1528,7 @@ function ResultsView({
   const days =
     daysRunning(experiment.startedAt, now) ||
     new Set(arms.flatMap((a) => a.daily.map((d) => d.date))).size;
-  const goal =
-    r.statsGoal ?? r.goals.find((g) => g.goal !== "visitors")?.goal ?? "";
+  const goal = conversionGoal(r.goals, r.statsGoal)?.goal ?? "";
 
   return (
     <div className="flex flex-col gap-4">
@@ -1573,7 +1572,7 @@ function Results({
 }) {
   const { data, isLoading, isFetching, refetch } = useExperimentResults(
     site,
-    experiment.key,
+    experiment,
   );
   if (isLoading) {
     return (
@@ -1602,6 +1601,7 @@ function Detail({
   onBack: () => void;
 }) {
   const t = useT();
+  const update = useUpdateExperiment(site);
   return (
     <div className="flex flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -1617,6 +1617,17 @@ function Detail({
           {t("experiments.col.variants")}
         </div>
         <Variants variants={experiment.variants} />
+      </div>
+      <div className="rounded-lg border border-border p-4">
+        <div className="mb-2 text-xs text-muted-foreground">
+          {t("experiments.goals.title")}
+        </div>
+        <ExperimentGoalsEditor
+          key={experiment.goals.join("\n")}
+          goals={experiment.goals}
+          saving={update.isPending}
+          onSave={(goals) => update.mutate({ key: experiment.key, goals })}
+        />
       </div>
       <div className="text-sm font-semibold">
         {t("experiments.results.title")}

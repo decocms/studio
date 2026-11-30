@@ -12,6 +12,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { StudioToolOutput } from "@decocms/shared/tools/tool-io";
+import { resultsRequest } from "@/components/experiments/experiment-goals";
 import { useProjectContext } from "@/sdk";
 import { KEYS } from "../lib/query-keys";
 import { useStudioTools } from "../lib/studio-tools";
@@ -254,18 +255,31 @@ export type ExperimentResults = NonNullable<
   StudioToolOutput<"EXPERIMENT_RESULTS">["results"]
 >;
 
-/** A/B results for one experiment, from analytics. `data.available` is false on
+/** A/B results for one experiment, from analytics, compared on its primary
+ *  goal. Keyed by its goals: the server counts the saved ones, so an edit must
+ *  not show the answer for the old list. `data.available` is false on
  *  deployments without the analytics backend wired (e.g. local dev). */
-export function useExperimentResults(site: string, key: string) {
+export function useExperimentResults(
+  site: string,
+  experiment: Pick<Experiment, "key" | "goals">,
+) {
   const { locator } = useProjectContext();
   const studio = useStudioTools();
   return useQuery({
-    queryKey: KEYS.experimentResults(locator, site, key),
+    queryKey: KEYS.experimentResults(
+      locator,
+      site,
+      experiment.key,
+      experiment.goals,
+    ),
     queryFn: async () => {
-      const res = await studio.call("EXPERIMENT_RESULTS", { site, key });
+      const res = await studio.call(
+        "EXPERIMENT_RESULTS",
+        resultsRequest(site, experiment),
+      );
       return res;
     },
-    enabled: !!site && !!key,
+    enabled: !!site && !!experiment.key,
     staleTime: 60_000,
   });
 }

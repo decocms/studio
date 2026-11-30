@@ -492,8 +492,12 @@ export const KEYS = {
   tags: (locator: string) => [locator, "tags"] as const,
   experiments: (locator: string, site: string) =>
     [locator, "experiments", site] as const,
-  experimentResults: (locator: string, site: string, key: string) =>
-    [locator, "experiments", site, key, "results"] as const,
+  experimentResults: (
+    locator: string,
+    site: string,
+    key: string,
+    goals: readonly string[],
+  ) => [locator, "experiments", site, key, "results", goals] as const,
   memberTags: (locator: string, memberId: string) =>
     [locator, "member-tags", memberId] as const,
 
