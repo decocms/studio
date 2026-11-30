@@ -12,6 +12,7 @@
 
 import { type Kysely, sql } from "kysely";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
+import { triggerWatchesRepo } from "@/automations/github-pull-request";
 import type {
   Automation,
   AutomationTrigger,
@@ -117,6 +118,13 @@ export interface AutomationsStorage {
   listActiveByEventTriggerConnectionId(
     connectionId: string,
   ): Promise<Pick<Automation, "id" | "name">[]>;
+  /** Active `github_pull_request` triggers on `eventType`, in the orgs that
+   *  have the repository at `host`/`repo` among their `repositories`. */
+  findActiveGithubPullRequestTriggers(
+    host: string,
+    repo: string,
+    eventType: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
   findActiveBoardColumnTriggers(): Promise<
     (AutomationTrigger & { automation: Automation })[]
@@ -610,6 +618,50 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       ...triggerFromDbRow(row),
       automation: automationFromAliasedRow(row),
     }));
+  }
+
+  async findActiveGithubPullRequestTriggers(
+    host: string,
+    repo: string,
+    eventType: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]> {
+    const rows = await this.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select([
+        "t.id",
+        "t.automation_id",
+        "t.type",
+        "t.cron_expression",
+        "t.connection_id",
+        "t.event_type",
+        "t.params",
+        "t.last_run_at",
+        "t.api_key_id",
+        "t.created_at",
+        ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
+      ])
+      .where("t.type", "=", "github_pull_request")
+      .where("t.event_type", "=", eventType)
+      .where("a.active", "=", true)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("repositories as r")
+            .select("r.id")
+            .whereRef("r.organization_id", "=", "a.organization_id")
+            .where("r.host", "=", host.toLowerCase())
+            .where(sql`lower(r.path)`, "=", repo.toLowerCase()),
+        ),
+      )
+      .execute();
+
+    // `params` is JSON text; the repository is matched here, not in SQL.
+    return rows
+      .filter((row) => triggerWatchesRepo(row.params, repo))
+      .map((row) => ({
+        ...triggerFromDbRow(row),
+        automation: automationFromAliasedRow(row),
+      }));
   }
 
   /**

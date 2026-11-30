@@ -1532,14 +1532,16 @@ export async function createApp(options: CreateAppOptions = {}) {
   // caller is Stripe. Instance-level namespace, before the /api/:org catch-all.
   app.route("/api/_stripe", stripeWebhookRoutes);
 
-  // GitHub push webhook (tenant warm-pool freshness): HMAC-authed, no session.
-  // Optional — 503 without GITHUB_WEBHOOK_SECRET, and pools refresh on their
-  // own schedule regardless.
+  // GitHub App webhook (warm pools, PR cards, `github_pull_request`
+  // starters): HMAC-authed, no session. Optional — 503 without
+  // GITHUB_WEBHOOK_SECRET, and pools and cards refresh on their own schedule
+  // regardless.
   app.route(
     "/api/_github",
     createGithubWebhookRoutes({
       taskBoard: () => projectorTaskBoard,
       contextFactory: () => automationContextFactory,
+      automationEvents: () => automationEventDispatcher,
     }),
   );
   // Git provider OAuth callbacks: the state, not the URL, carries org+user.

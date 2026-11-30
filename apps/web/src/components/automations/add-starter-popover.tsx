@@ -5,6 +5,7 @@
 
 import { useAutomationActions } from "@/hooks/use-automations";
 import { useJiraIntegration } from "@/hooks/use-jira-integration";
+import { GitHubIcon } from "@/components/icons/github-icon";
 import { JiraIcon } from "@/components/icons/jira-icon";
 import { SCHEDULE_UNITS } from "@/lib/cron-utils.ts";
 import { Button } from "@decocms/ui/components/button.tsx";
@@ -19,6 +20,7 @@ import {
 } from "@decocms/ui/components/dropdown-menu.tsx";
 import { Clock, Columns01, Plus, Globe01, Zap } from "@untitledui/icons";
 import { ColumnTransitionDialog } from "./column-transition-dialog.tsx";
+import { GithubPullRequestDialog } from "./github-pull-request-dialog.tsx";
 import { JiraTransitionDialog } from "./jira-transition-dialog.tsx";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -46,6 +48,7 @@ export function AddStarterPopover({
   const [internalOpen, setInternalOpen] = useState(false);
   const [columnDialogOpen, setColumnDialogOpen] = useState(false);
   const [jiraDialogOpen, setJiraDialogOpen] = useState(false);
+  const [githubDialogOpen, setGithubDialogOpen] = useState(false);
   // Offered once the org's Jira integration watches a board.
   const jiraBoardId = useJiraIntegration().data?.boardId ?? null;
 
@@ -175,6 +178,17 @@ export function AddStarterPopover({
           <DropdownMenuItem
             className="gap-2.5"
             onSelect={() => {
+              handleOpenChange(false);
+              setGithubDialogOpen(true);
+            }}
+          >
+            <GitHubIcon size={14} className="text-muted-foreground shrink-0" />
+            {t("automations.addStarterPopover.githubPullRequest")}
+          </DropdownMenuItem>
+
+          <DropdownMenuItem
+            className="gap-2.5"
+            onSelect={() => {
               // Don't close the popover synchronously — we want the toast/
               // dialog flow to be driven by submitWebhook.
               submitWebhook();
@@ -190,6 +204,11 @@ export function AddStarterPopover({
         automationId={automationId}
         open={columnDialogOpen}
         onOpenChange={setColumnDialogOpen}
+      />
+      <GithubPullRequestDialog
+        automationId={automationId}
+        open={githubDialogOpen}
+        onOpenChange={setGithubDialogOpen}
       />
       {jiraBoardId && (
         <JiraTransitionDialog

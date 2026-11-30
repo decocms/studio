@@ -3,6 +3,7 @@
  * Displays and allows inline editing of cron-based triggers.
  */
 
+import { GitHubIcon } from "@/components/icons/github-icon";
 import { JiraIcon } from "@/components/icons/jira-icon";
 import {
   useAutomationActions,
@@ -136,6 +137,7 @@ export function TriggerCard({
               ? t("automations.triggerCard.cardMention")
               : null;
   const isJiraTransition = trigger.type === "jira_transition";
+  const isGithubPullRequest = trigger.type === "github_pull_request";
 
   const handleRemove = async () => {
     try {
@@ -211,6 +213,8 @@ export function TriggerCard({
           <Clock size={14} className="text-muted-foreground shrink-0" />
         ) : isJiraTransition ? (
           <JiraIcon size={14} className="shrink-0" />
+        ) : isGithubPullRequest ? (
+          <GitHubIcon size={14} className="text-muted-foreground shrink-0" />
         ) : isColumnTransition || prStarter ? (
           <Columns01 size={14} className="text-muted-foreground shrink-0" />
         ) : isWebhook ? (
