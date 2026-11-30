@@ -116,7 +116,7 @@ describe("queryExperimentResults", () => {
 
   const input = {
     slug: "shop",
-    testName: "Order Tracking",
+    testName: "Checkout Banner",
     since: "2026-11-01",
     until: "2026-11-30",
     goals: ["purchase"],

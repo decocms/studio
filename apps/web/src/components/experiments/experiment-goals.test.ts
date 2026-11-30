@@ -47,9 +47,7 @@ describe("normalizeGoals", () => {
 
 describe("primaryGoal", () => {
   it("is the first saved goal", () => {
-    expect(primaryGoal(["eta_details_clicked", "purchase"])).toBe(
-      "eta_details_clicked",
-    );
+    expect(primaryGoal(["promo_clicked", "purchase"])).toBe("promo_clicked");
   });
 
   it("is purchase when nothing is saved", () => {
@@ -86,10 +84,13 @@ describe("comparedGoal", () => {
 describe("resultsRequest", () => {
   it("asks for the results compared on the primary goal", () => {
     expect(
-      resultsRequest("acme", { key: "Order Tracking", goals: ["add_to_cart"] }),
+      resultsRequest("acme", {
+        key: "Checkout Banner",
+        goals: ["add_to_cart"],
+      }),
     ).toEqual({
       site: "acme",
-      key: "Order Tracking",
+      key: "Checkout Banner",
       goalOnDash: "add_to_cart",
     });
   });

@@ -57,11 +57,11 @@ describe("ExperimentGoalsEditor", () => {
 
   test("adds a goal with Enter and saves the whole list", () => {
     const onSave = renderEditor(["purchase"]);
-    addWithEnter("  eta_details_clicked ");
-    expect(listed()).toEqual(["purchase", "eta_details_clicked"]);
+    addWithEnter("  promo_clicked ");
+    expect(listed()).toEqual(["purchase", "promo_clicked"]);
     expect(field().value).toBe("");
     fireEvent.click(saveButton());
-    expect(onSave).toHaveBeenCalledWith(["purchase", "eta_details_clicked"]);
+    expect(onSave).toHaveBeenCalledWith(["purchase", "promo_clicked"]);
   });
 
   test("adds with the button too, ignoring a blank name", () => {
