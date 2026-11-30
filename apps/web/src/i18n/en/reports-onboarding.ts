@@ -26,30 +26,8 @@ export const reportsOnboarding = {
   "reportsOnboarding.connectSourceDialog.signInFailed":
     "Couldn't sign in to {title}: {error}",
   "reportsOnboarding.connectSourceDialog.title": "Connect data source",
-  "reportsOnboarding.githubConfigForm.cancel": "Cancel",
-  "reportsOnboarding.githubConfigForm.failedToSave":
-    "Couldn't save the configuration",
-  "reportsOnboarding.githubConfigForm.githubConnectionNotFound":
-    "GitHub connection not found.",
-  "reportsOnboarding.githubConfigForm.invalidRepository":
-    'Invalid repository: "{repo}". Use the owner/name format.',
-  "reportsOnboarding.githubConfigForm.loadingRepositories":
-    "Loading repositories...",
-  "reportsOnboarding.githubConfigForm.noGithubInstallation":
-    'No GitHub installation found for "{owner}".',
-  "reportsOnboarding.githubConfigForm.noRepositoriesFound":
-    "No repositories found. Type the repository name (owner/name) to search.",
-  "reportsOnboarding.githubConfigForm.save": "Save",
-  "reportsOnboarding.githubConfigForm.saving": "Saving...",
-  "reportsOnboarding.githubConfigForm.searchFailedPartial":
-    "Part of the search failed — some repositories may be missing. Try again or type owner/name.",
-  "reportsOnboarding.githubConfigForm.searchFailedTotal":
-    "Couldn't search the repositories (error or timeout). Try again or type the repository as owner/name.",
-  "reportsOnboarding.githubConfigForm.searchRepositoryLabel":
-    "Search repository",
-  "reportsOnboarding.githubConfigForm.searchRepositoryPlaceholder":
-    "Search repository",
-  "reportsOnboarding.githubConfigForm.selectRepository": "Select a repository",
+  "reportsOnboarding.repositoryCard.linked": "{name} linked",
+  "reportsOnboarding.repositoryCard.pickTitle": "Choose the store's repository",
   "reportsOnboarding.saBindingForm.bind": "Connect",
   "reportsOnboarding.saBindingForm.bindError": "Couldn't connect.",
   "reportsOnboarding.saBindingForm.cancel": "Cancel",

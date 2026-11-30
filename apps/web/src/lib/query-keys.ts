@@ -154,19 +154,6 @@ export const KEYS = {
     ["reports", "companion-ga-properties", orgId, connectionId] as const,
   reportsCompanionGscSites: (orgId: string, connectionId: string) =>
     ["reports", "companion-gsc-sites", orgId, connectionId] as const,
-  // GitHub repo picker: repos matching a server-side search (empty = default
-  // page) for the companion connection. Keyed by query so each search term is
-  // cached independently.
-  reportsCompanionGithubRepos: (
-    orgId: string,
-    connectionId: string,
-    query: string,
-  ) =>
-    ["reports", "companion-github-repos", orgId, connectionId, query] as const,
-  // The repo currently selected on the Reports connection
-  // (github_repo), read once for prefill — independent of the search query.
-  reportsCompanionGithubSelected: (orgId: string, connectionId: string) =>
-    ["reports", "companion-github-selected", orgId, connectionId] as const,
   // Per-(org, siteUrl) connection status from reports — the single
   // source of truth for "Conectado" across both lanes (OAuth + shared-SA).
   reportsConnectionStatus: (orgId: string, siteUrl: string) =>

@@ -63,10 +63,12 @@ export interface CompanionCardModel {
   candidateConnectionId: string | null;
   linkedConnectionId: string | null;
   configurationState: Record<string, unknown> | null;
-  /** Which lane satisfied this card: "oauth" (Studio-vault companion connection)
-   *  or "sa" (shared service-account verified binding in reports).
-   *  null when not connected. Drives which config/connect UI the card opens. */
-  boundVia: "oauth" | "sa" | null;
+  /** Which lane satisfied this card: "oauth" (Studio-vault companion connection),
+   *  "sa" (shared service-account verified binding in reports) or "repository"
+   *  (GitHub: a repository linked on the Reports connection, see
+   *  {@link githubRepositoryPick}). null when not connected. Drives which
+   *  config/connect UI the card opens. */
+  boundVia: "oauth" | "sa" | "repository" | null;
   /** The SA-bound resource (GA4 property id / GSC site) when boundVia === "sa",
    *  so the card can prefill it for viewing/editing. Null otherwise. */
   boundResource: string | null;
@@ -99,7 +101,7 @@ export const REQUIRED_BINDING_TYPES: ReadonlySet<string> = new Set([]);
  */
 export function isCompanionConfigured(args: {
   bindingType: string;
-  boundVia: "oauth" | "sa" | null;
+  boundVia: "oauth" | "sa" | "repository" | null;
   companionConfig: Record<string, unknown> | null | undefined;
   cdConfig: Record<string, unknown> | null | undefined;
 }): boolean {
@@ -116,7 +118,7 @@ export function isCompanionConfigured(args: {
     case "google-search-console":
       return isMeaningfulConfigValue(companionConfig?.siteUrl);
     case "github":
-      return isMeaningfulConfigValue(cdConfig?.github_repo);
+      return githubRepositoryPick(cdConfig) !== null;
     default:
       // Bindings with no post-link config step are usable as soon as linked.
       return true;
@@ -150,13 +152,30 @@ function getConnectedDetail(args: {
         ? companionConfig.siteUrl
         : null;
     case "github":
-      return typeof cdConfig?.github_repo === "string"
-        ? cdConfig.github_repo
-        : null;
+      return githubRepositoryPick(cdConfig);
     default:
       return null;
   }
 }
+
+/**
+ * The repository the Reports diagnostic audits, as a display name: the
+ * `repository` reference REPORTS_SET_REPOSITORY writes (any provider), else the
+ * legacy `github_repo` string an org linked before it. Null when none is set.
+ */
+export function githubRepositoryPick(
+  cdConfig: Record<string, unknown> | null | undefined,
+): string | null {
+  const ref = cdConfig?.repository as { path?: unknown } | null | undefined;
+  if (typeof ref?.path === "string" && ref.path.trim()) return ref.path.trim();
+  const legacy = cdConfig?.github_repo;
+  if (typeof legacy === "string" && legacy.trim()) return legacy.trim();
+  return null;
+}
+
+/** The GitHub card's icon: the registry item's when it is listed, else the
+ *  GitHub mark (the card no longer depends on a registry item). */
+const GITHUB_CARD_ICON = getGitHubAvatarUrl("https://github.com/github/github");
 
 type ComparisonWhere = { field: string[]; operator: "in"; value: string[] };
 type WhereExpr =
@@ -388,7 +407,32 @@ export function buildCompanionCards(args: {
   const connectionsById = new Map(args.connections.map((c) => [c.id, c]));
   for (const req of args.requirements) {
     const curatedEntry = args.curated[req.bindingType];
-    const item = curatedEntry
+    if (req.bindingType === "github") {
+      // GitHub links a repository (RepositoryPicker → REPORTS_SET_REPOSITORY),
+      // not an MCP connection, so it needs no registry item and no candidate.
+      const repo = githubRepositoryPick(args.configurationState);
+      cards.push({
+        fieldKey: req.fieldKey,
+        bindingType: req.bindingType,
+        registryItem: { id: "github", title: "GitHub" },
+        title: "GitHub",
+        icon: GITHUB_CARD_ICON,
+        headline: curatedEntry?.headline ?? null,
+        area: curatedEntry?.area ?? null,
+        bullets: curatedEntry?.bullets ?? [],
+        satisfied: repo !== null,
+        configured: repo !== null,
+        required: REQUIRED_BINDING_TYPES.has(req.bindingType),
+        candidateConnectionId: null,
+        linkedConnectionId: null,
+        configurationState: null,
+        boundVia: repo !== null ? "repository" : null,
+        boundResource: null,
+        connectedDetail: repo,
+      });
+      continue;
+    }
+    const item = curatedEntry?.registryAppId
       ? args.itemsById[curatedEntry.registryAppId]
       : args.itemsByName[req.bindingType];
     if (!item) continue; // gate: not installable → skip

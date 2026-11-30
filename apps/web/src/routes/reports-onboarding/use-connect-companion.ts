@@ -2,7 +2,7 @@ import { authenticateAndPersistOAuth } from "@/lib/authenticate-and-persist-oaut
 import { translate } from "@/i18n/use-t";
 import { track } from "@/lib/posthog-client";
 import { reportAttributionFromSearch } from "@/routes/reports/track";
-import { KEYS } from "@/lib/query-keys";
+import { KEYS, invalidateVirtualMcpQueries } from "@/lib/query-keys";
 import type { RegistryItem } from "@/components/store/types";
 import { extractConnectionData } from "@/utils/extract-connection-data";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -155,14 +155,6 @@ export function useConnectCompanion({
         card.bindingType,
         id,
       );
-      // GitHub carries a free-standing github_repo string on the CD state that is
-      // NOT tied to this connection id (unlike the binding value). A stale repo
-      // left over from a previous store would silently leak into the next run's
-      // report, so (re)connecting GitHub resets it — the user re-picks the repo in
-      // the config form against the just-connected account.
-      if (card.bindingType === "github") {
-        delete merged.github_repo;
-      }
       await updateConnection(cdConnectionId, { configuration_state: merged });
 
       // Step 3: refresh (flip to Connected).
@@ -190,8 +182,10 @@ export function useConnectCompanion({
   // configuration_state (read-modify-write), which reverts the card to
   // "Conectar". We intentionally DON'T delete the underlying connection — a
   // subsequent connect re-links a fresh/org-level one (repo-scoped children are
-  // excluded from candidates) and re-runs OAuth. GitHub's free-standing
-  // github_repo is cleared too, so the repo is re-picked against the next link.
+  // excluded from candidates) and re-runs OAuth. GitHub unlinks its repository
+  // server-side (REPORTS_SET_REPOSITORY with null clears `repository`,
+  // `github_repo` and the Report Agent's binding), then drops any legacy
+  // `github` binding an org linked before repositories.
   async function disconnect(card: CompanionCardModel): Promise<boolean> {
     setDisconnectingFieldKey(card.fieldKey);
     setError(null);
@@ -205,6 +199,14 @@ export function useConnectCompanion({
     };
     track("commerce_onboarding_companion_disconnect_clicked", basePayload);
     try {
+      if (card.bindingType === "github") {
+        unwrapToolResult(
+          await selfClient.callTool({
+            name: "REPORTS_SET_REPOSITORY",
+            arguments: { repositoryId: null },
+          }),
+        );
+      }
       const cdGet = await selfClient.callTool({
         name: "COLLECTION_CONNECTIONS_GET",
         arguments: { id: cdConnectionId },
@@ -225,6 +227,9 @@ export function useConnectCompanion({
       await queryClient.invalidateQueries({
         queryKey: KEYS.reportsCompanionConnectionsPrefix(org.id),
       });
+      if (card.bindingType === "github") {
+        invalidateVirtualMcpQueries(queryClient, org.id);
+      }
       track("commerce_onboarding_companion_disconnected", basePayload);
       return true;
     } catch (err) {

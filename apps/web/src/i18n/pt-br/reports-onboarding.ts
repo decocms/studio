@@ -28,31 +28,8 @@ export const reportsOnboarding = {
   "reportsOnboarding.connectSourceDialog.signInFailed":
     "Não foi possível entrar em {title}: {error}",
   "reportsOnboarding.connectSourceDialog.title": "Conectar fonte de dados",
-  "reportsOnboarding.githubConfigForm.cancel": "Cancelar",
-  "reportsOnboarding.githubConfigForm.failedToSave":
-    "Não foi possível salvar a configuração",
-  "reportsOnboarding.githubConfigForm.githubConnectionNotFound":
-    "Conexão do GitHub não encontrada.",
-  "reportsOnboarding.githubConfigForm.invalidRepository":
-    'Repositório inválido: "{repo}". Use o formato owner/nome.',
-  "reportsOnboarding.githubConfigForm.loadingRepositories":
-    "Carregando repositórios...",
-  "reportsOnboarding.githubConfigForm.noGithubInstallation":
-    'Nenhuma instalação do GitHub encontrada para "{owner}".',
-  "reportsOnboarding.githubConfigForm.noRepositoriesFound":
-    "Nenhum repositório encontrado. Digite o nome do repositório (owner/nome) para buscar.",
-  "reportsOnboarding.githubConfigForm.save": "Salvar",
-  "reportsOnboarding.githubConfigForm.saving": "Salvando...",
-  "reportsOnboarding.githubConfigForm.searchFailedPartial":
-    "Parte da busca falhou — alguns repositórios podem não ter aparecido. Tente novamente ou digite owner/nome.",
-  "reportsOnboarding.githubConfigForm.searchFailedTotal":
-    "Não foi possível buscar os repositórios (erro ou tempo esgotado). Tente novamente ou digite o repositório no formato owner/nome.",
-  "reportsOnboarding.githubConfigForm.searchRepositoryLabel":
-    "Buscar repositório",
-  "reportsOnboarding.githubConfigForm.searchRepositoryPlaceholder":
-    "Buscar repositório",
-  "reportsOnboarding.githubConfigForm.selectRepository":
-    "Selecione um repositório",
+  "reportsOnboarding.repositoryCard.linked": "{name} vinculado",
+  "reportsOnboarding.repositoryCard.pickTitle": "Escolha o repositório da loja",
   "reportsOnboarding.saBindingForm.bind": "Conectar",
   "reportsOnboarding.saBindingForm.bindError": "Não foi possível conectar.",
   "reportsOnboarding.saBindingForm.cancel": "Cancelar",
