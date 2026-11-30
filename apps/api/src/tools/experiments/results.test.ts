@@ -141,18 +141,31 @@ describe("EXPERIMENT_RESULTS fallback to Deco Analytics", () => {
     }
   });
 
-  it("leaves a legacy answer untouched and never asks Deco Analytics", async () => {
+  it("answers from the legacy source with the saved goals and never asks Deco Analytics", async () => {
     const legacySpy = spyOn(legacy, "queryExperimentResults").mockResolvedValue(
       { status: "ok", results: legacyResults },
     );
     const fetchSpy = spyOn(globalThis, "fetch");
     try {
-      expect(await EXPERIMENT_RESULTS.handler(input, ctx as never)).toEqual({
+      expect(
+        await EXPERIMENT_RESULTS.handler(
+          { ...input, goals: ["add_to_cart"] },
+          withExperiment(async () => ({
+            ...experiment,
+            goals: ["purchase", "login"],
+          })),
+        ),
+      ).toEqual({
         available: true,
         reason: null,
         analyticsSite: "acme",
         source: "legacy",
-        results: legacyResults,
+        results: { ...legacyResults, statsGoal: "purchase" },
+      });
+      // The saved goals are counted too, so conversion is never a blind 0%.
+      expect(legacySpy.mock.calls[0]?.[0]).toMatchObject({
+        goals: ["purchase", "add_to_cart", "login"],
+        goalOnDash: "purchase",
       });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {

@@ -357,7 +357,9 @@ function toArms(r: ResultsBody, variants: Experiment["variants"]): ArmView[] {
     variants.find((v) => v.id === id)?.weight ?? null;
   if (arms.length === 0) {
     // OneDollarStats: two sides and goal counts, no exposure.
-    const goal = r.goals.find((g) => g.goal !== "visitors");
+    const goal =
+      r.goals.find((g) => g.goal === r.statsGoal) ??
+      r.goals.find((g) => g.goal !== "visitors");
     const side = (key: "default" | "variant"): ArmView => {
       const v = variants.find((x) =>
         key === "default" ? x.role === "control" : x.role === "treatment",

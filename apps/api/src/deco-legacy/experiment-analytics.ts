@@ -25,6 +25,29 @@ const OD_TIMEOUT_MS = 12_000;
 const CONCURRENCY = 6;
 /** "visitors" is the implicit baseline goal — every stat is relative to it. */
 const VISITORS_GOAL = "visitors";
+const PURCHASE_GOAL = "purchase";
+/** Each goal costs two POSTs per host; the same cap the experiment schemas use. */
+const MAX_GOALS = 20;
+
+/**
+ * The goals to count and the one the statistics compare, picked as the Deco
+ * Analytics read picks them: `purchase` first, then the asked and the
+ * experiment's goals; `goalOnDash` when it is one of them, else `purchase`.
+ * Unlike Deco Analytics event names, OneDollarStats goals are free text.
+ */
+export function legacyGoals(
+  requested: string[],
+  configured: string[],
+  goalOnDash: string,
+): { goals: string[]; statsGoal: string } {
+  const goals = [...new Set([PURCHASE_GOAL, ...requested, ...configured])]
+    .filter((g) => g !== VISITORS_GOAL)
+    .slice(0, MAX_GOALS);
+  return {
+    goals,
+    statsGoal: goals.includes(goalOnDash) ? goalOnDash : PURCHASE_GOAL,
+  };
+}
 
 const SITE_SCOPE =
   "site_id IN (SELECT id FROM default.dim_sites WHERE name = {slug:String})";

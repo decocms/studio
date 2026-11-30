@@ -14,7 +14,10 @@ import { z } from "zod";
 import { isValidSiteSlug } from "@decocms/shared/site-slug";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
-import { queryExperimentResults } from "../../deco-legacy/experiment-analytics";
+import {
+  legacyGoals,
+  queryExperimentResults,
+} from "../../deco-legacy/experiment-analytics";
 import { readDecoExperimentResults } from "../../analytics/experiment-results";
 import { resolveOwnedAnalyticsSite } from "./ownership";
 
@@ -75,7 +78,9 @@ export const EXPERIMENT_RESULTS = defineTool({
       goalOnDash: z
         .string()
         .default("visitors")
-        .describe("Goal plotted in the timeseries / used for the statistics."),
+        .describe(
+          "Goal the statistics compare; `purchase` when it is not one of the goals (as `visitors` is not). The OneDollarStats timeseries plots it too; the Deco Analytics one plots visitors for `visitors`.",
+        ),
     })
     .refine((v) => !v.since || !v.until || v.since <= v.until, {
       message: "`since` must not be after `until`",
@@ -175,31 +180,6 @@ export const EXPERIMENT_RESULTS = defineTool({
         ? { since: input.since, until: input.until }
         : defaultWindow();
 
-    const outcome = await queryExperimentResults({
-      slug,
-      testName: input.key,
-      since: window.since,
-      until: window.until,
-      goals: input.goals,
-      goalOnDash: input.goalOnDash,
-    });
-
-    if (outcome.status === "ok") {
-      return {
-        available: true,
-        reason: null,
-        analyticsSite: slug,
-        source: "legacy" as const,
-        results: outcome.results,
-      };
-    }
-
-    const unavailable = {
-      available: false,
-      reason: outcome.status,
-      analyticsSite: slug,
-      results: null,
-    };
     const experiment = await ctx.storage.experiments
       .getByKey(organization.id, input.site, input.key)
       .catch((err) => {
@@ -209,6 +189,37 @@ export const EXPERIMENT_RESULTS = defineTool({
         );
         return null;
       });
+    const { goals, statsGoal } = legacyGoals(
+      input.goals,
+      experiment?.goals ?? [],
+      input.goalOnDash,
+    );
+
+    const outcome = await queryExperimentResults({
+      slug,
+      testName: input.key,
+      since: window.since,
+      until: window.until,
+      goals,
+      goalOnDash: statsGoal,
+    });
+
+    if (outcome.status === "ok") {
+      return {
+        available: true,
+        reason: null,
+        analyticsSite: slug,
+        source: "legacy" as const,
+        results: { ...outcome.results, statsGoal },
+      };
+    }
+
+    const unavailable = {
+      available: false,
+      reason: outcome.status,
+      analyticsSite: slug,
+      results: null,
+    };
     // Without the configured arms, control and treatment would follow the
     // payload's row order, which is not guaranteed.
     if (!experiment?.variants.length) return unavailable;
