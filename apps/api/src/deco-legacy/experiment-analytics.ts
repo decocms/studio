@@ -14,6 +14,7 @@
  * zero. Env + host resolution mirror `api/routes/monitor.ts`.
  */
 
+import { mapBounded } from "@decocms/shared/std";
 import { getSettings } from "../settings";
 import { analyticsQuery, isAnalyticsConfigured } from "./clickhouse-analytics";
 import { toOneDollarHostname } from "./onedollarstats";
@@ -21,27 +22,30 @@ import { experimentStats, type Variant } from "./ab-test";
 
 const OD_API = "https://deco.lilstts.com/plausible";
 const OD_TIMEOUT_MS = 12_000;
-/** OneDollarStats hosts queried at once — each is a separate third-party POST. */
-const CONCURRENCY = 6;
+/** Third-party POSTs one read keeps in flight, across every goal and host. */
+const CONCURRENCY = 12;
 /** "visitors" is the implicit baseline goal — every stat is relative to it. */
 const VISITORS_GOAL = "visitors";
 const PURCHASE_GOAL = "purchase";
-/** Each goal costs two POSTs per host; the same cap the experiment schemas use. */
-const MAX_GOALS = 20;
+/** The 20 goals a list may hold (the experiment schemas' cap), plus the
+ *  implicit `purchase` and `goalOnDash`. Each costs two POSTs per host. */
+const MAX_GOALS = 22;
 
 /**
- * The goals to count and the one the statistics compare, picked as the Deco
- * Analytics read picks them: `purchase` first, then the asked and the
- * experiment's goals; `goalOnDash` when it is one of them, else `purchase`.
- * Unlike Deco Analytics event names, OneDollarStats goals are free text.
+ * The goals to count and the one the statistics compare: `purchase`, then
+ * `goalOnDash` (compared unless it is `visitors`, which falls back to
+ * `purchase`), then the asked and the experiment's goals. Unlike Deco
+ * Analytics event names, OneDollarStats goals are free text.
  */
 export function legacyGoals(
   requested: string[],
   configured: string[],
   goalOnDash: string,
 ): { goals: string[]; statsGoal: string } {
-  const goals = [...new Set([PURCHASE_GOAL, ...requested, ...configured])]
-    .filter((g) => g !== VISITORS_GOAL)
+  const goals = [
+    ...new Set([PURCHASE_GOAL, goalOnDash, ...requested, ...configured]),
+  ]
+    .filter((g) => g && g !== VISITORS_GOAL)
     .slice(0, MAX_GOALS);
   return {
     goals,
@@ -81,6 +85,11 @@ export interface ExperimentResultsInput {
 interface OdRow {
   dimensions: string[];
   metrics: number[];
+}
+
+interface OdQuery {
+  dimensions: string[];
+  filters: PFilter[];
 }
 
 /**
@@ -134,89 +143,81 @@ export async function queryExperimentResults(
   const propKey = `event:props:${testName}`;
   const dateRange: [string, string] = [since, until];
 
-  // Always include the visitors baseline — the statistics depend on it.
-  const goals = Array.from(new Set([VISITORS_GOAL, ...input.goals]));
+  // Always include the visitors baseline and the goal the statistics compare.
+  const goals = Array.from(
+    new Set([VISITORS_GOAL, goalOnDash, ...input.goals]),
+  );
 
-  /** One Plausible query per host, summed. Failures on a host count as 0. */
-  const run = async (
-    metrics: string[],
-    dimensions: string[],
-    filters: PFilter[],
-  ): Promise<OdRow[]> => {
-    const out: OdRow[] = [];
-    for (let i = 0; i < hosts.length; i += CONCURRENCY) {
-      const batch = await Promise.all(
-        hosts.slice(i, i + CONCURRENCY).map(async (host) => {
-          const res = await fetch(OD_API, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-api-key": apiKey,
-              Accept: "application/json",
-            },
-            body: JSON.stringify({
-              site_id: host,
-              metrics,
-              date_range: dateRange,
-              ...(dimensions.length ? { dimensions } : {}),
-              ...(filters.length ? { filters } : {}),
-              pagination: { limit: 10000, offset: 0 },
-            }),
-            signal: AbortSignal.timeout(OD_TIMEOUT_MS),
-          }).catch(() => null);
-          if (!res || !res.ok) return [] as OdRow[];
-          const payload = (await res.json().catch(() => null)) as {
-            results?: OdRow[];
-          } | null;
-          return payload?.results ?? [];
-        }),
-      );
-      for (const rows of batch) out.push(...rows);
-    }
+  /** One Plausible query on one host. A failure counts as no rows. */
+  const post = async (host: string, query: OdQuery): Promise<OdRow[]> => {
+    const res = await fetch(OD_API, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        site_id: host,
+        metrics: ["visitors"],
+        date_range: dateRange,
+        dimensions: query.dimensions,
+        filters: query.filters,
+        pagination: { limit: 10000, offset: 0 },
+      }),
+      signal: AbortSignal.timeout(OD_TIMEOUT_MS),
+    }).catch(() => null);
+    if (!res || !res.ok) return [];
+    const payload = (await res.json().catch(() => null)) as {
+      results?: OdRow[];
+    } | null;
+    return payload?.results ?? [];
+  };
+
+  /** Each query's rows across every host, all POSTs under one cap. */
+  const runAll = async (queries: OdQuery[]): Promise<OdRow[][]> => {
+    const jobs = queries.flatMap((query, i) =>
+      hosts.map((host) => ({ i, host, query })),
+    );
+    const rows = await mapBounded(jobs, CONCURRENCY, (job) =>
+      post(job.host, job.query),
+    );
+    const out = queries.map((): OdRow[] => []);
+    jobs.forEach((job, k) => out[job.i]?.push(...(rows[k] ?? [])));
     return out;
   };
 
   // The variant flag lives in the event prop: "true" = test, "false" = default.
-  const aggregate = async (goal: string, variant: string): Promise<number> => {
+  const odQuery = (goal: string, variant: string, daily = false): OdQuery => {
     const isVisitors = goal === VISITORS_GOAL;
-    const rows = await run(
-      ["visitors"],
-      [propKey, ...(isVisitors ? [] : ["event:goal"])],
-      [
+    return {
+      dimensions: [
+        ...(daily ? ["time:day"] : []),
+        propKey,
+        ...(isVisitors ? [] : ["event:goal"]),
+      ],
+      filters: [
         ["is", propKey, [variant]],
         ...(isVisitors ? [] : ([["is", "event:goal", [goal]]] as PFilter[])),
       ],
-    );
-    return rows.reduce((acc, r) => acc + (r.metrics?.[0] ?? 0), 0);
+    };
   };
+  const total = (result: OdRow[] = []) =>
+    result.reduce((acc, r) => acc + (r.metrics?.[0] ?? 0), 0);
 
-  const timeseries = async (variant: string): Promise<OdRow[]> => {
-    const isVisitors = goalOnDash === VISITORS_GOAL;
-    return run(
-      ["visitors"],
-      ["time:day", propKey, ...(isVisitors ? [] : ["event:goal"])],
-      [
-        ["is", propKey, [variant]],
-        ...(isVisitors
-          ? []
-          : ([["is", "event:goal", [goalOnDash]]] as PFilter[])),
-      ],
-    );
-  };
-
-  const [goalCounts, tsDefault, tsVariant] = await Promise.all([
-    Promise.all(
-      goals.map(async (goal) => {
-        const [variant, defaultCount] = await Promise.all([
-          aggregate(goal, "true"),
-          aggregate(goal, "false"),
-        ]);
-        return { goal, variant, default: defaultCount };
-      }),
-    ),
-    timeseries("false"),
-    timeseries("true"),
+  // Per goal, the test side then the default; the daily series come last.
+  const rows = await runAll([
+    ...goals.flatMap((goal) => [odQuery(goal, "true"), odQuery(goal, "false")]),
+    odQuery(goalOnDash, "false", true),
+    odQuery(goalOnDash, "true", true),
   ]);
+  const goalCounts = goals.map((goal, i) => ({
+    goal,
+    variant: total(rows[2 * i]),
+    default: total(rows[2 * i + 1]),
+  }));
+  const tsDefault = rows[2 * goals.length] ?? [];
+  const tsVariant = rows[2 * goals.length + 1] ?? [];
 
   const visitorsRow = goalCounts.find((g) => g.goal === VISITORS_GOAL);
   const visitors = {
@@ -244,20 +245,15 @@ export async function queryExperimentResults(
     .map(([date, v]) => ({ date, ...v }))
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  const successDefault = tsDefault.reduce(
-    (acc, r) => acc + (r.metrics?.[0] ?? 0),
-    0,
-  );
-  const successVariant = tsVariant.reduce(
-    (acc, r) => acc + (r.metrics?.[0] ?? 0),
-    0,
-  );
+  // Converters over the whole window, as the goals table counts them: the
+  // daily series would count a visitor once per day they converted.
+  const converted = goalCounts.find((g) => g.goal === goalOnDash);
   const defaultVariant: Variant = {
-    successes: successDefault,
+    successes: converted?.default ?? 0,
     total: visitors.default,
   };
   const testVariant: Variant = {
-    successes: successVariant,
+    successes: converted?.variant ?? 0,
     total: visitors.variant,
   };
 

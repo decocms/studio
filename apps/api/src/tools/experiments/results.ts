@@ -123,7 +123,7 @@ export const EXPERIMENT_RESULTS = defineTool({
           probabilityVariantBest: z.number().nullable(),
           probabilityDefaultBest: z.number().nullable(),
         }),
-        /** Deco Analytics only: the goal the statistics compare. */
+        /** The goal the statistics compare. */
         statsGoal: z.string().optional(),
         /** Deco Analytics only: every configured arm, zeros when it has no
          *  data. `exposed` is null without an exposure event among the goals. */

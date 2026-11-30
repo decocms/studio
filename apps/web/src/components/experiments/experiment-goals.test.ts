@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { KEYS } from "@/lib/query-keys";
 import {
+  comparedGoal,
   conversionGoal,
   MAX_GOALS,
   normalizeGoals,
@@ -56,6 +57,27 @@ describe("primaryGoal", () => {
   it("skips visitors saved by another client", () => {
     expect(primaryGoal(["visitors", "login"])).toBe("login");
     expect(primaryGoal(["visitors"])).toBe("purchase");
+  });
+
+  it("skips the exposure event, the base the exposed are counted on", () => {
+    expect(primaryGoal(["experience_impression", "purchase"])).toBe("purchase");
+    expect(primaryGoal(["experience_impression"])).toBe("purchase");
+  });
+
+  it("is the name as the editor shows it, not a raw saved one", () => {
+    expect(primaryGoal(["  login ", "purchase"])).toBe("login");
+    expect(primaryGoal(["   ", "purchase"])).toBe("purchase");
+  });
+});
+
+describe("comparedGoal", () => {
+  it("is the goal the results answered with", () => {
+    expect(comparedGoal("purchase", ["Add to cart"])).toBe("purchase");
+  });
+
+  it("is the asked goal until the results answer", () => {
+    expect(comparedGoal(undefined, ["login"])).toBe("login");
+    expect(comparedGoal(null, [])).toBe("purchase");
   });
 });
 

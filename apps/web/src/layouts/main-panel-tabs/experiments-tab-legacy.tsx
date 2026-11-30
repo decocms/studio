@@ -62,7 +62,10 @@ import { useVirtualMCP } from "@/sdk";
 import { resolveAgentSiteSlug } from "@decocms/shared/site-slug";
 import { type TFunction, type TranslationKey, useT } from "@/i18n/use-t.ts";
 import { useClockTick } from "@/lib/use-clock-tick";
-import { conversionGoal } from "@/components/experiments/experiment-goals";
+import {
+  comparedGoal,
+  conversionGoal,
+} from "@/components/experiments/experiment-goals";
 import { ExperimentGoalsEditor } from "@/components/experiments/experiment-goals-editor";
 import {
   type Experiment,
@@ -1602,6 +1605,8 @@ function Detail({
 }) {
   const t = useT();
   const update = useUpdateExperiment(site);
+  // The same query `Results` reads: the goal the answer actually compared.
+  const { data } = useExperimentResults(site, experiment);
   return (
     <div className="flex flex-col gap-4 p-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -1625,6 +1630,7 @@ function Detail({
         <ExperimentGoalsEditor
           key={experiment.goals.join("\n")}
           goals={experiment.goals}
+          compared={comparedGoal(data?.results?.statsGoal, experiment.goals)}
           saving={update.isPending}
           onSave={(goals) => update.mutate({ key: experiment.key, goals })}
         />

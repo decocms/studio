@@ -263,7 +263,7 @@ export const experiments = {
   "experiments.results.seconds": "{s} s",
   "experiments.goals.title": "Goals",
   "experiments.goals.hint":
-    "Names of events the site already sends, like purchase. The versions are compared on the first one; with none, on purchase.",
+    "Names of events the site already sends, like purchase. The versions are compared on the first conversion goal (exposure doesn't count); with none, on purchase.",
   "experiments.goals.primary": "compared",
   "experiments.goals.input": "Event name",
   "experiments.goals.placeholder": "e.g. add_to_cart",

@@ -1,7 +1,7 @@
 /**
  * An experiment's goals: names of events the site already sends (`purchase`,
  * `add_to_cart`…). Nothing checks a name against the site, so one it never
- * sends reads as 0%. The first goal is the one the versions are compared on.
+ * sends reads as 0%. The versions are compared on the first conversion goal.
  */
 
 /** The same limits `EXPERIMENT_UPDATE` enforces. */
@@ -11,6 +11,9 @@ export const MAX_GOAL_LENGTH = 200;
 const VISITORS = "visitors";
 /** What the results compare when no goal is saved. */
 const PURCHASE = "purchase";
+/** Deco Analytics' "saw the change" event: the base the exposed are counted
+ *  on, never what the versions are compared on. */
+const EXPOSURE = "experience_impression";
 
 /** Goals as they are saved: trimmed, unique, at most {@link MAX_GOALS}. */
 export function normalizeGoals(goals: readonly string[]): string[] {
@@ -19,9 +22,19 @@ export function normalizeGoals(goals: readonly string[]): string[] {
     .slice(0, MAX_GOALS);
 }
 
-/** The goal the versions are compared on: the first saved one, else purchase. */
+/** The goal the versions are compared on: the first saved conversion goal,
+ *  as the editor shows it, else purchase. */
 export function primaryGoal(goals: readonly string[]): string {
-  return goals.find((g) => g !== VISITORS) ?? PURCHASE;
+  return normalizeGoals(goals).find((g) => g !== EXPOSURE) ?? PURCHASE;
+}
+
+/** The goal to mark as compared: what the results answered with, else what
+ *  they are asked for (while they load, or where analytics is not wired). */
+export function comparedGoal(
+  statsGoal: string | null | undefined,
+  goals: readonly string[],
+): string {
+  return statsGoal ?? primaryGoal(goals);
 }
 
 /** What the screen asks the results for: compared on the primary goal. */
