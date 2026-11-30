@@ -214,6 +214,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   private readonly domainSuffix: string;
   private readonly timeDaemonRequest: ReturnType<typeof daemonProxyTimer>;
   private readonly inflight = new Inflight<string, Sandbox>();
+  private readonly waking = new Inflight<string, void>();
   private readonly snapshotInflight = new Inflight<string, string>();
   /** Snapshots are immutable once built, so one positive lookup is enough. */
   private readonly knownSnapshots = new Set<string>();
@@ -1143,15 +1144,51 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     }
     const reread = async () =>
       (await this.find(handle, { refresh: true }))?.daemon ?? null;
-    return this.timeDaemonRequest(RUNNER_KIND.freestyle, () =>
-      proxyDaemonWithRetry(found.daemon, path, init, {
-        unauthorized: async () => {
-          const fresh = await reread();
-          return fresh && fresh.token !== found.daemon.token ? fresh : null;
-        },
-        unreachable: reread,
-      }),
-    );
+    try {
+      return await this.timeDaemonRequest(RUNNER_KIND.freestyle, () =>
+        proxyDaemonWithRetry(found.daemon, path, init, {
+          unauthorized: async () => {
+            const fresh = await reread();
+            return fresh && fresh.token !== found.daemon.token ? fresh : null;
+          },
+          unreachable: async () => {
+            await this.wake(handle);
+            return reread();
+          },
+        }),
+      );
+    } catch (err) {
+      // The caller's deadline (a few seconds for file reads and git status)
+      // is shorter than a resume, so wake the VM in the background: the
+      // client's next attempt then finds the daemon up.
+      if (!init.signal?.aborted || isTimeout(init.signal.reason)) {
+        void this.wake(handle).catch((wakeErr) =>
+          console.warn(
+            `[${LOG_LABEL}] wake ${handle} failed: ${errMsg(wakeErr)}`,
+          ),
+        );
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Starts a paused VM and waits for its daemon; a running one is left alone.
+   * Traffic to the domain is supposed to resume a paused VM, but a request
+   * that times out first leaves it paused, and nothing but `ensure` called
+   * `start`. One wake per handle at a time. Claiming a rebooted daemon stays
+   * with `ensure`, which has the sandbox's config.
+   */
+  wake(handle: string): Promise<void> {
+    return this.waking.run(handle, async () => {
+      const found = await this.find(handle);
+      if (!found) return;
+      const { state } = await found.vm.data();
+      if (state === "running") return;
+      await found.vm.start();
+      await this.waitForDaemon(found.daemon.url);
+      console.log(`[${LOG_LABEL}] woke ${handle} (was ${state})`);
+    });
   }
 
   /** The daemon's public address and bearer, for a host serving `sandbox-api`. */
@@ -1219,7 +1256,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     if (!found) return;
     const idleMs = await daemonIdleMs(found.daemon.url);
     if (idleMs === null || idleMs < graceMs) return;
-    await found.vm.pause();
+    await pauseVm(found.vm);
   }
 
   /** The VM's idle timeout already counts every request as activity. */
@@ -1272,7 +1309,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     const idleMs = await daemonIdleMs(this.daemonUrl(handle));
     if (idleMs === null || idleMs < this.idlePauseMs) return null;
     try {
-      await this.freestyle.vms.ref(data.id).pause();
+      await pauseVm(this.freestyle.vms.ref(data.id));
     } catch (err) {
       console.warn(`[${LOG_LABEL}] pause ${handle} failed: ${errMsg(err)}`);
       return null;
@@ -1358,7 +1395,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       }
       // A user who came back while this ran keeps their VM running.
       const idleMs = await daemonIdleMs(this.daemonUrl(handle));
-      if (idleMs === null || idleMs >= RETIRE_MARGIN_MS) await vm.pause();
+      if (idleMs === null || idleMs >= RETIRE_MARGIN_MS) await pauseVm(vm);
       console.warn(
         `[${LOG_LABEL}] kept ${handle} (VM ${data.id}): its repo has work that is not on the remote`,
       );
@@ -1394,6 +1431,28 @@ async function daemonAnswers(url: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Freestyle pauses an idle VM by itself (`idleTimeoutSeconds`), so a sweep can
+ * find it already paused between listing it and pausing it. That 409 is the
+ * outcome the sweep wanted.
+ */
+export async function pauseVm(vm: Pick<Vm, "pause">): Promise<void> {
+  try {
+    await vm.pause();
+  } catch (err) {
+    if (isAlreadyPaused(err)) return;
+    throw err;
+  }
+}
+
+export function isAlreadyPaused(err: unknown): boolean {
+  return /current state: paused/i.test(errMsg(err));
+}
+
+function isTimeout(reason: unknown): boolean {
+  return reason instanceof DOMException && reason.name === "TimeoutError";
 }
 
 /** The daemon's `/idle` doesn't count as use; null when it won't say. */

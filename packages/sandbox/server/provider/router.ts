@@ -31,9 +31,15 @@ type HostMethods = Pick<
   "daemonEndpoint" | "listSandboxes" | "listTenantPools"
 >;
 
+/** Starts a paused sandbox; only providers that pause (Freestyle) have it. */
+interface Wakeable {
+  wake?(handle: string): Promise<void>;
+}
+
 /** A provider that can answer whether a handle is its own without a claim. */
 export type OwningSandboxProvider = SandboxProvider &
-  Partial<Pick<HostMethods, "daemonEndpoint">> & {
+  Partial<Pick<HostMethods, "daemonEndpoint">> &
+  Wakeable & {
     owns(handle: string): Promise<boolean>;
   };
 
@@ -402,6 +408,12 @@ export class SandboxProviderRouter implements SandboxProvider {
 
   async renewTtl(handle: string): Promise<void> {
     await (await this.owner(handle)).renewTtl(handle);
+  }
+
+  /** Starts the sandbox if its provider paused it; a no-op on Kubernetes. */
+  async wake(handle: string): Promise<void> {
+    const owner: SandboxProvider & Wakeable = await this.owner(handle);
+    await owner.wake?.(handle);
   }
 
   async daemonEndpoint(

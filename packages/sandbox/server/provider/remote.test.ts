@@ -7,7 +7,7 @@ import type { z } from "zod";
 import { ConfigRequestError } from "../daemon-client";
 import type { ClaimPhase } from "./agent-sandbox/lifecycle-types";
 import { RemoteSandboxProvider, SandboxHostError } from "./remote";
-import { SANDBOX_WATCH_PATH } from "./sandbox-api";
+import { SANDBOX_TOOLS, SANDBOX_WATCH_PATH } from "./sandbox-api";
 import {
   PushedCredentials,
   sandboxTools,
@@ -65,6 +65,7 @@ const fake = {
     calls.push("daemonEndpoint");
     return { url: daemonUrl, token: "d-tok" };
   },
+  wake: async () => void calls.push("wake"),
   delete: async () => void calls.push("delete"),
   alive: async () => {
     calls.push("alive");
@@ -560,5 +561,54 @@ describe("RemoteSandboxProvider daemon traffic", () => {
     } finally {
       broken.close();
     }
+  });
+
+  it("asks the host to wake the sandbox when a request can't be resent", async () => {
+    await provider.ensure(ID);
+    calls.length = 0;
+    const err = await provider
+      .proxyDaemonRequest(HANDLE, "/read", post())
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    for (let i = 0; i < 50 && !calls.includes("wake"); i++) await Bun.sleep(10);
+    expect(calls).toContain("wake");
+  });
+
+  it("doesn't wake for a caller that went away", async () => {
+    await provider.ensure(ID);
+    calls.length = 0;
+    const aborted = new AbortController();
+    aborted.abort();
+    await provider
+      .proxyDaemonRequest(HANDLE, "/read", {
+        ...post(),
+        signal: aborted.signal,
+      })
+      .catch(() => {});
+    await Bun.sleep(100);
+    expect(calls).not.toContain("wake");
+  });
+});
+
+describe("the status tool", () => {
+  const tool = () => {
+    const status = sandboxTools(() => fake, store).find(
+      (t) => t.id === SANDBOX_TOOLS.status,
+    );
+    if (!status) throw new Error("no status tool");
+    return status;
+  };
+
+  it("wakes the sandbox before a resurrecting read", async () => {
+    calls.length = 0;
+    await tool().execute({ handle: HANDLE, resurrect: true } as never);
+    expect(calls.indexOf("wake")).toBe(0);
+    expect(calls).toContain("daemonEndpoint");
+  });
+
+  it("leaves a plain read alone", async () => {
+    calls.length = 0;
+    await tool().execute({ handle: HANDLE, resurrect: false } as never);
+    expect(calls).not.toContain("wake");
   });
 });

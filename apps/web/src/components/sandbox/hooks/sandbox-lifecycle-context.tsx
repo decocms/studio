@@ -124,6 +124,35 @@ export function shouldSelfHeal(args: ShouldSelfHealArgs): boolean {
   );
 }
 
+export interface ShouldWakeArgs {
+  executionEnabled: boolean;
+  /** The daemon of the sandbox on record stopped answering Studio. */
+  unreachable: boolean;
+  vmId: string | null;
+  /** The handle already woken in this unreachable episode. */
+  lastWokenVmId: string | null;
+  isPending: boolean;
+  userStopped: boolean;
+}
+
+/**
+ * A sandbox on record whose daemon won't answer (a paused VM, or a rebooted
+ * daemon that refuses the sandbox's token) only comes back through
+ * SANDBOX_START, which resumes and re-claims it. Opening a chat that already
+ * has a sandbox never auto-starts, and self-heal only covers a 404, so without
+ * this the chat waits forever.
+ */
+export function shouldWakeUnreachable(args: ShouldWakeArgs): boolean {
+  return (
+    args.executionEnabled &&
+    args.unreachable &&
+    !!args.vmId &&
+    !args.isPending &&
+    !args.userStopped &&
+    args.vmId !== args.lastWokenVmId
+  );
+}
+
 /**
  * Overlay the active thread's sandbox record onto the agent's `sandboxMap` for
  * the current branch. `load_repo` persists a thread-scoped sandbox on the THREAD
@@ -666,6 +695,57 @@ function useSandboxLifecycleValue({
   }, [
     selfHealEligible,
     deadVmId,
+    virtualMcpId,
+    branch,
+    startThreadId,
+    startVmMutate,
+    setCurrentTaskBranch,
+    setSeededPreviewUrl,
+  ]);
+
+  // Wake: the sandbox on record stopped answering. SANDBOX_START resumes the
+  // same handle, so dedup per unreachable episode, not per handle forever.
+  const unreachableVmId =
+    events.unreachable && !events.notFound
+      ? (vmEntry?.sandboxHandle ?? null)
+      : null;
+  const wokenVmIdRef = useRef<string | null>(null);
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- re-arms the wake once the daemon answers again
+  useEffect(() => {
+    if (!events.unreachable) wokenVmIdRef.current = null;
+  }, [events.unreachable]);
+  const wakeEligible = shouldWakeUnreachable({
+    executionEnabled,
+    unreachable: events.unreachable,
+    vmId: unreachableVmId,
+    // oxlint-disable-next-line ban-ref-current-assignment/ban-ref-current-assignment -- read-only dedup probe; recorded inside effect after firing
+    lastWokenVmId: wokenVmIdRef.current,
+    isPending: startVm.isPending,
+    userStopped,
+  });
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- one-shot SANDBOX_START per unreachable episode
+  useEffect(() => {
+    if (!wakeEligible || !unreachableVmId || !virtualMcpId) return;
+    // oxlint-disable-next-line ban-ref-current-assignment/ban-ref-current-assignment -- record the woken handle for this episode
+    wokenVmIdRef.current = unreachableVmId;
+    const args = buildSandboxStartArgs(virtualMcpId, branch, startThreadId);
+    startVmMutate(args, {
+      onSuccess: (data) => {
+        recordSandboxStart({
+          data,
+          virtualMcpId,
+          branch,
+          setCurrentTaskBranch,
+          setSeededPreviewUrl,
+        });
+      },
+      onError: (err) => {
+        console.error("[sandbox-lifecycle] wake failed:", err);
+      },
+    });
+  }, [
+    wakeEligible,
+    unreachableVmId,
     virtualMcpId,
     branch,
     startThreadId,

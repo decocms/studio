@@ -78,6 +78,13 @@ export interface SandboxEventsValue {
   branch: BranchMeta;
   /** True after a `gone` event — handle gone, reprovision via SANDBOX_START. */
   notFound: boolean;
+  /**
+   * True once no daemon has answered for `DAEMON_UNREACHABLE_AFTER_MS`: a
+   * paused VM, or a rebooted daemon that refuses the sandbox's token. Studio's
+   * own `phase` events don't count, since Studio sends them before it reaches
+   * the daemon. Cleared by the next daemon event.
+   */
+  unreachable: boolean;
   scripts: string[];
   activeProcesses: string[];
   getBuffer: (source: string) => string;
@@ -93,6 +100,7 @@ const DEFAULT_VALUE: SandboxEventsValue = {
   status: { state: "running" },
   branch: { kind: "unknown" },
   notFound: false,
+  unreachable: false,
   scripts: [],
   activeProcesses: [],
   getBuffer: () => "",
@@ -119,6 +127,54 @@ class ChunkBuffer {
   }
   clear() {
     this.data = "";
+  }
+}
+
+/**
+ * How long the daemon may stay silent before the sandbox counts as
+ * unreachable. Longer than a cold boot (which can pass 90 s), so a sandbox
+ * that is still starting is never treated as stuck.
+ */
+export const DAEMON_UNREACHABLE_AFTER_MS = 150_000;
+const UNREACHABLE_CHECK_MS = 5_000;
+
+/**
+ * Tracks how long the daemon has been silent across the Studio and direct
+ * streams. Only daemon events (and `gone`) count as hearing it: Studio sends
+ * `phase` before it ever reaches the daemon, so a paused VM still gets those.
+ */
+export class DaemonSilence {
+  /** Since when no daemon answered; null while one is live. */
+  private quietSince: number | null;
+  private flagged = false;
+
+  constructor(
+    now: number,
+    private readonly after: number = DAEMON_UNREACHABLE_AFTER_MS,
+  ) {
+    // A stream that never hears the daemon counts from the start.
+    this.quietSince = now;
+  }
+
+  /** The daemon answered. Returns true when this clears an `unreachable`. */
+  heard(): boolean {
+    this.quietSince = null;
+    const was = this.flagged;
+    this.flagged = false;
+    return was;
+  }
+
+  /** A stream dropped; the clock starts unless it already runs. */
+  lost(now: number): void {
+    this.quietSince ??= now;
+  }
+
+  /** Returns true once, when the silence first passes the threshold. */
+  check(now: number): boolean {
+    if (this.flagged || this.quietSince === null) return false;
+    if (now - this.quietSince < this.after) return false;
+    this.flagged = true;
+    return true;
   }
 }
 
@@ -234,6 +290,7 @@ function useSandboxEventsValue({
   const [status, setStatus] = useState<DaemonStatus>({ state: "running" });
   const [branchMeta, setBranchMeta] = useState<BranchMeta>({ kind: "unknown" });
   const [notFound, setNotFound] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
   const [scripts, setScripts] = useState<string[]>([]);
   const [activeProcesses, setActiveProcesses] = useState<string[]>([]);
   // Bumped on log chunks so getBuffer/hasData consumers re-render; buffer
@@ -281,6 +338,7 @@ function useSandboxEventsValue({
     setBranchMeta({ kind: "unknown" });
     prevPortRef.current = null;
     setNotFound(false);
+    setUnreachable(false);
     setScripts([]);
     setActiveProcesses([]);
     buffers.current.clear();
@@ -300,6 +358,15 @@ function useSandboxEventsValue({
     let denoReloadTimer: ReturnType<typeof setTimeout> | null = null;
     let studioEs: EventSource | null = null;
     let directEs: EventSource | null = null;
+    const silence = new DaemonSilence(Date.now());
+    /** A daemon event (or `gone`): the sandbox answered. */
+    const heardDaemon = () => {
+      if (silence.heard()) setUnreachable(false);
+    };
+    const lostDaemon = () => silence.lost(Date.now());
+    const unreachableTimer = setInterval(() => {
+      if (!disposed && silence.check(Date.now())) setUnreachable(true);
+    }, UNREACHABLE_CHECK_MS);
     // Tracks the dev-server lifecycle so we can invalidate the CMS queries once
     // it comes up (switching them from the committed `.deco/*.gen.json` snapshot
     // to the live `/.decofile` + `/live/_meta` routes).
@@ -363,6 +430,7 @@ function useSandboxEventsValue({
     };
 
     const handleGone = () => {
+      heardDaemon();
       // The sandbox is gone (idle-evicted, SANDBOX_DELETE'd, or its pod terminated
       // and studio has stopped finding the handle). Everything we've cached is
       // about to be stale, so reset.
@@ -377,6 +445,7 @@ function useSandboxEventsValue({
     };
 
     const handleLog = (e: MessageEvent) => {
+      heardDaemon();
       try {
         const data = JSON.parse(e.data) as { source: string; data: string };
         if (typeof data.data !== "string") return;
@@ -399,6 +468,7 @@ function useSandboxEventsValue({
     };
 
     const handleDaemonEvent = (e: MessageEvent) => {
+      heardDaemon();
       const name = e.type as DaemonEventName;
       try {
         const payload = JSON.parse(e.data);
@@ -584,6 +654,9 @@ function useSandboxEventsValue({
 
       candidate.onerror = () => {
         if (studioEs !== candidate) return;
+        // The browser may reconnect on its own (CONNECTING); either way the
+        // daemon is not reaching us through this stream right now.
+        lostDaemon();
         if (candidate.readyState !== EventSource.CLOSED) return;
         scheduleReconnect("studio");
       };
@@ -635,6 +708,7 @@ function useSandboxEventsValue({
 
       candidate.close();
       directEs = null;
+      lostDaemon();
 
       if (gone) {
         handleGone();
@@ -679,6 +753,7 @@ function useSandboxEventsValue({
 
     return () => {
       disposed = true;
+      clearInterval(unreachableTimer);
       studioEs?.close();
       directEs?.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -705,6 +780,7 @@ function useSandboxEventsValue({
     status,
     branch: branchMeta,
     notFound,
+    unreachable,
     scripts,
     activeProcesses,
     getBuffer: (source: string) => buffers.current.get(source)?.get() ?? "",

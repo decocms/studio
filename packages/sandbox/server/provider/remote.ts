@@ -191,6 +191,8 @@ export class RemoteSandboxProvider implements SandboxProvider {
   private readonly closed = new AbortController();
   private connecting: Promise<Client> | null = null;
   private readonly sandboxes = new Map<string, CachedSandbox>();
+  /** Background resurrects in flight, one per handle. */
+  private readonly waking = new Map<string, Promise<void>>();
   private capacity: { value: boolean; at: number } | null = null;
   private capacityInFlight: Promise<boolean> | null = null;
 
@@ -539,31 +541,55 @@ export class RemoteSandboxProvider implements SandboxProvider {
       });
     }
     const kind = this.sandboxes.get(handle)?.provider ?? "kubernetes";
-    return this.timeDaemonRequest(RUNNER_KIND[kind], () =>
-      proxyDaemonWithRetry(daemon, path, init, {
-        unauthorized: async () => {
-          const fresh = await this.daemonFor(handle, {
-            refresh: true,
-            signal,
-          }).catch(() => null);
-          // The same bearer again would get the same 401.
-          return fresh &&
-            (fresh.token !== daemon.token || fresh.url !== daemon.url)
-            ? fresh
-            : null;
-        },
-        unreachable: async (err) => {
-          const fresh = await this.daemonFor(handle, { refresh: true, signal });
-          if (!fresh || fresh.url !== daemon.url) return fresh;
-          // Dialing the same dead address again only doubles the wait. The
-          // host still maps the handle there; say so, since that is the fault.
-          console.warn(
-            `[${LOG_LABEL}] ${handle}: host re-read returned the unreachable daemon ${fresh.url} (${errMsg(err)})`,
-          );
-          return null;
-        },
-      }),
-    );
+    try {
+      return await this.timeDaemonRequest(RUNNER_KIND[kind], () =>
+        proxyDaemonWithRetry(daemon, path, init, {
+          unauthorized: async () => {
+            const fresh = await this.daemonFor(handle, {
+              refresh: true,
+              signal,
+            }).catch(() => null);
+            // The same bearer again would get the same 401.
+            return fresh &&
+              (fresh.token !== daemon.token || fresh.url !== daemon.url)
+              ? fresh
+              : null;
+          },
+          unreachable: async (err) => {
+            const fresh = await this.daemonFor(handle, {
+              refresh: true,
+              signal,
+            });
+            if (!fresh || fresh.url !== daemon.url) return fresh;
+            // Dialing the same dead address again only doubles the wait. The
+            // host still maps the handle there; say so, since that is the fault.
+            console.warn(
+              `[${LOG_LABEL}] ${handle}: host re-read returned the unreachable daemon ${fresh.url} (${errMsg(err)})`,
+            );
+            return null;
+          },
+        }),
+      );
+    } catch (err) {
+      // The re-read above only runs when resending is safe and the caller is
+      // still waiting. File reads and git status give up after a few seconds,
+      // sooner than a paused VM resumes, so ask the host to resurrect it in
+      // the background: the client's next attempt then finds the daemon up.
+      if (!signal?.aborted || isTimeout(signal.reason)) this.wake(handle);
+      throw err;
+    }
+  }
+
+  /** A resurrecting status read, which starts a paused VM on the host. */
+  private wake(handle: string): void {
+    if (this.waking.has(handle)) return;
+    const run = this.status(handle, { resurrect: true })
+      .then(() => {})
+      .catch((err) =>
+        console.warn(`[${LOG_LABEL}] wake ${handle} failed: ${errMsg(err)}`),
+      )
+      .finally(() => this.waking.delete(handle));
+    this.waking.set(handle, run);
   }
 
   /** Always the daemon's port: it strips CSP/X-Frame and injects the HMR bootstrap. */
@@ -766,4 +792,8 @@ export function toClaimPhase(data: string): ClaimPhase {
   return parsed.success
     ? parsed.data
     : failedPhase(`host sent a malformed phase: ${parsed.error.message}`);
+}
+
+function isTimeout(reason: unknown): boolean {
+  return reason instanceof DOMException && reason.name === "TimeoutError";
 }
