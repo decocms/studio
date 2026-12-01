@@ -6,7 +6,7 @@
  * The claim is the first step, so a replayed tick mails what that step
  * returned and never claims twice; each email is its own step with retries.
  * Without an email provider nothing is claimed, so alerts wait for one, and an
- * alert older than STALE_MS when claimed is dropped rather than mailed late.
+ * alert older than STALE_MS when claimed is stamped rather than mailed late.
  */
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
@@ -58,8 +58,8 @@ async function claimAndBuild(now: Date): Promise<AlertEmail[]> {
 
 async function build(db: Kysely<Database>, now: Date): Promise<AlertEmail[]> {
   const alerts = new AlertStorage(db);
-  const fresh = (await alerts.claimUnemailed()).filter(
-    (a) => now.getTime() - a.createdAt.getTime() <= STALE_MS,
+  const fresh = await alerts.claimUnemailed(
+    new Date(now.getTime() - STALE_MS),
   );
   if (fresh.length === 0) return [];
   const orgIds = [...new Set(fresh.map((a) => a.organizationId))];

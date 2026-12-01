@@ -2,8 +2,9 @@ import { type Kysely, sql } from "kysely";
 
 /**
  * Alert emails: who gets the org's new alerts by email (a row = subscribed),
- * and on each alert when it was mailed. Alerts already open are stamped, so
- * subscribing never mails the backlog.
+ * and on each alert when it was mailed. Every existing alert is stamped, acked
+ * ones included: the sweep's claim reads only `emailed_at`, so an unstamped
+ * row of any status would be mailed.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
   await db.schema

@@ -383,11 +383,23 @@ function RulesForm({
   );
 }
 
-/** Whether new alerts reach the user by email: the follow toggle of the task board, for alerts. */
+/** Whether the user gets the organization's new alerts by email. */
 function EmailToggle({ orgSlug }: { orgSlug: string }) {
   const t = useT();
   const emails = useAlertEmails(orgSlug);
-  if (emails.subscribed === undefined) return null;
+  if (emails.failed) {
+    return (
+      <div className="surface flex items-center gap-4 px-5 py-4">
+        <span className="flex-1 text-sm text-muted-foreground">
+          {t("monitor.alerts.email.failed")}
+        </span>
+        <Button variant="outline" size="sm" onClick={emails.retry}>
+          {t("monitor.alerts.email.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (emails.subscribed === undefined) return <Skeleton className="h-[72px]" />;
   return (
     <label className="surface flex cursor-pointer items-center gap-4 px-5 py-4">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">

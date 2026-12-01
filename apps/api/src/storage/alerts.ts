@@ -275,24 +275,32 @@ export class AlertStorage {
   }
 
   /**
-   * Stamps every alert not yet mailed, across orgs, and returns them: the
-   * stamp is the claim, so two sweeps never mail the same alert.
+   * Stamps every alert not yet mailed, across orgs, and returns the ones
+   * created since `since`: the stamp is the claim, so two sweeps never mail
+   * the same alert. Older ones are stamped unread, so a backlog left by a
+   * deployment without email never loads.
    */
-  async claimUnemailed(): Promise<
+  async claimUnemailed(since: Date): Promise<
     {
       organizationId: string;
       orgName: string;
       title: string;
       body: string;
       link: string | null;
-      createdAt: Date;
     }[]
   > {
+    const now = new Date();
+    await this.db
+      .updateTable("alerts")
+      .set({ emailed_at: now })
+      .where("emailed_at", "is", null)
+      .where("created_at", "<", since)
+      .execute();
     const claimed = await this.db
       .updateTable("alerts")
-      .set({ emailed_at: new Date() })
+      .set({ emailed_at: now })
       .where("emailed_at", "is", null)
-      .returning(["organization_id", "title", "body", "link", "created_at"])
+      .returning(["organization_id", "title", "body", "link"])
       .execute();
     if (claimed.length === 0) return [];
     const names = new Map(
@@ -310,7 +318,6 @@ export class AlertStorage {
       title: a.title,
       body: a.body,
       link: a.link,
-      createdAt: a.created_at,
     }));
   }
 

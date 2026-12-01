@@ -11,7 +11,9 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+import { toast } from "sonner";
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
+import { authClient } from "@/lib/auth-client";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { alertsWatchView } from "./watch-sse-pool";
@@ -135,7 +137,9 @@ export function useAlertRules(orgSlug: string) {
 export function useAlertEmails(orgSlug: string) {
   const url = `/api/${encodeURIComponent(orgSlug)}/order-monitor/alert-emails`;
   const queryClient = useQueryClient();
-  const queryKey = KEYS.alertEmails(orgSlug);
+  const { data: session } = authClient.useSession();
+  const userId = session?.user?.id ?? "";
+  const queryKey = KEYS.alertEmails(orgSlug, userId);
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
@@ -143,7 +147,7 @@ export function useAlertEmails(orgSlug: string) {
       if (!res.ok) throw new Error(`request failed (${res.status})`);
       return ((await res.json()) as { subscribed: boolean }).subscribed;
     },
-    enabled: !!orgSlug,
+    enabled: !!orgSlug && !!userId,
     retry: false,
   });
   const set = useMutation({
@@ -157,9 +161,12 @@ export function useAlertEmails(orgSlug: string) {
       return ((await res.json()) as { subscribed: boolean }).subscribed;
     },
     onSuccess: (subscribed) => queryClient.setQueryData(queryKey, subscribed),
+    onError: (err) => toast.error(err.message),
   });
   return {
     subscribed: query.data,
+    failed: query.isError,
+    retry: () => void query.refetch(),
     set: set.mutate,
     saving: set.isPending,
   };

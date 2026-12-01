@@ -121,5 +121,8 @@
  * `evaluateStore:*` steps (whose recorded output now carries the day read), a
  * `planForecasts` step and a child workflow per forecast due. An in-flight
  * v16 tick strands; the next tick reads the same lake.
+ *
+ * Version 18 adds `alertEmailWorkflow`. Like 14 and 16, a new workflow needs
+ * the bump only because the source guard keys on the fileset.
  */
-export const DBOS_WORKFLOW_VERSION = "17";
+export const DBOS_WORKFLOW_VERSION = "18";

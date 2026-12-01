@@ -43,7 +43,7 @@ export function buildAlertEmail(
   return {
     subject,
     html: emailTemplate({
-      preheader: subject,
+      preheader: escapeHtml(subject),
       heading: alerts.length === 1 ? "New alert" : `${alerts.length} new alerts`,
       body,
       footnote: `You get this because you subscribed to ${escapeHtml(opts.orgName)}'s alerts. To stop, turn off "Email me new alerts" on the <a href="${escapeHtml(alertsTab)}" style="color:inherit;">Alerts tab</a>.`,
