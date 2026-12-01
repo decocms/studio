@@ -220,6 +220,46 @@ export const PERMISSION_REQUEST_GET = defineTool({
   },
 });
 
+export const PERMISSION_REQUEST_LIST = defineTool({
+  name: "PERMISSION_REQUEST_LIST",
+  description:
+    "List permission requests: your own (`mine`), or the pending ones others sent that you can decide (`to_decide`). Newest first.",
+  annotations: {
+    title: "List Permission Requests",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    scope: z.enum(["mine", "to_decide"]),
+    limit: z.number().int().min(1).max(50).default(20),
+  }),
+  outputSchema: z.object({ requests: z.array(RequestSchema) }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    const ids = await ctx.storage.permissionRequests.listIds(
+      org.id,
+      userId,
+      input.scope === "mine" ? "mine" : "others",
+      input.limit,
+    );
+    const requests: PermissionRequestView[] = [];
+    for (const id of ids) {
+      const request = await ctx.storage.permissionRequests.get(org.id, id);
+      if (!request) continue;
+      if (
+        input.scope === "to_decide" &&
+        (ctx.auth.method !== "session" || !(await mayApprove(ctx, request)))
+      ) {
+        continue;
+      }
+      requests.push(request);
+    }
+    return { requests };
+  },
+});
+
 /** Whether the caller holds what the request grants, and may grant it that way. */
 async function mayApprove(
   ctx: StudioContext,

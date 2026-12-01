@@ -24,6 +24,7 @@ import {
   PERMISSION_REQUEST_CREATE,
   PERMISSION_REQUEST_DECIDE,
   PERMISSION_REQUEST_GET,
+  PERMISSION_REQUEST_LIST,
 } from "./index";
 
 /**
@@ -127,6 +128,7 @@ describe("permission requests", () => {
       self: [
         "PERMISSION_REQUEST_CREATE",
         "PERMISSION_REQUEST_GET",
+        "PERMISSION_REQUEST_LIST",
         "PERMISSION_REQUEST_DECIDE",
         "PERMISSION_REQUEST_CLAIM_KEY",
       ],
@@ -426,5 +428,32 @@ describe("permission requests", () => {
         database.db,
       );
     }
+  });
+
+  it("lists my requests, and the pending ones I can decide", async () => {
+    const { id } = await create({
+      kind: "temporary_grant",
+      permissions: { self: ["ORGANIZATION_SETTINGS_UPDATE"] },
+      reason: "Listed",
+    });
+    const list = (scope: "mine" | "to_decide", who: Caller) =>
+      PERMISSION_REQUEST_LIST.handler(
+        { scope, limit: 50 },
+        makeCtx("PERMISSION_REQUEST_LIST", who),
+      );
+    expect((await list("mine", bot)).requests.map((r) => r.id)).toContain(id);
+    expect(
+      (await list("to_decide", owner)).requests.map((r) => r.id),
+    ).toContain(id);
+    // A plain member doesn't hold the permission: not theirs to decide.
+    expect(
+      (await list("to_decide", member)).requests.map((r) => r.id),
+    ).not.toContain(id);
+    // The requester never sees their own as one to decide.
+    expect(
+      (await list("to_decide", { ...bot, method: "session" })).requests.map(
+        (r) => r.id,
+      ),
+    ).not.toContain(id);
   });
 });

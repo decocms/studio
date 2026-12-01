@@ -1775,6 +1775,16 @@ const settingsMembersRoute = createRoute({
   ),
 });
 
+const settingsPermissionRequestsRoute = createRoute({
+  staticData: { pageTitle: "settings.nav.members" },
+  getParentRoute: () => settingsRoute,
+  path: "/permission-requests",
+  pendingComponent: settingsGroupPendingComponent("members"),
+  component: lazyRouteComponent(
+    () => import("./routes/orgs/settings/permission-requests.tsx"),
+  ),
+});
+
 const settingsRolesRoute = createRoute({
   staticData: { pageTitle: "settings.nav.members" },
   getParentRoute: () => settingsRoute,
@@ -1890,6 +1900,7 @@ const settingsWithChildren = settingsRoute.addChildren([
   settingsProjectsRoute,
   settingsMembersRoute,
   settingsRolesRoute,
+  settingsPermissionRequestsRoute,
   settingsSsoRoute,
   settingsProfileRoute,
 ]);

@@ -94,6 +94,7 @@ export const CORE_TOOLS = [
   AlertTools.ALERT_RULE_UPDATE,
   PermissionRequestTools.PERMISSION_REQUEST_CREATE,
   PermissionRequestTools.PERMISSION_REQUEST_GET,
+  PermissionRequestTools.PERMISSION_REQUEST_LIST,
   PermissionRequestTools.PERMISSION_REQUEST_DECIDE,
   PermissionRequestTools.PERMISSION_REQUEST_CLAIM_KEY,
   ChannelAccountTools.CHANNEL_ACCOUNT_CLAIM_GET,

@@ -220,6 +220,8 @@ export const common = {
     "We couldn't load this request. Try again.",
   "common.permissionRequestScreen.retry": "Try again",
   "common.permissionRequestScreen.minutes": "{count} minutes",
+  "common.permissionRequestScreen.hour": "1 hour",
+  "common.permissionRequestScreen.day": "1 day",
   "common.permissionRequestScreen.hours": "{count} hours",
   "common.permissionRequestScreen.days": "{count} days",
   "common.connectChannelScreen.title": "Connect {channel} to Studio",

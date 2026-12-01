@@ -760,6 +760,9 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-account-claim", orgSlug, claimId, userId] as const,
+  // Permission requests in Settings: the viewer's own, or the ones waiting for them
+  permissionRequestList: (orgId: string, scope: "mine" | "to_decide") =>
+    ["permission-request-list", orgId, scope] as const,
   // A permission request link, as the viewer sees it (scoped by org, request and viewer)
   permissionRequest: (orgSlug: string, id: string, userId: string | null) =>
     ["permission-request", orgSlug, id, userId] as const,

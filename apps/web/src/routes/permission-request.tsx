@@ -55,6 +55,8 @@ function useDuration() {
   const t = useT();
   return (seconds: number) => {
     const minutes = Math.round(seconds / 60);
+    if (minutes === 24 * 60) return t("common.permissionRequestScreen.day");
+    if (minutes === 60) return t("common.permissionRequestScreen.hour");
     if (minutes % (24 * 60) === 0) {
       return t("common.permissionRequestScreen.days", {
         count: String(minutes / (24 * 60)),

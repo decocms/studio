@@ -154,6 +154,31 @@ export class PermissionRequestStorage {
   }
 
   /**
+   * Request ids, newest first: the caller's own (`mine`), or others' still
+   * pending and unexpired (`others`, for deciding).
+   */
+  async listIds(
+    organizationId: string,
+    userId: string,
+    scope: "mine" | "others",
+    limit: number,
+  ): Promise<string[]> {
+    let q = this.db
+      .selectFrom("permission_requests")
+      .select("id")
+      .where("organization_id", "=", organizationId);
+    q =
+      scope === "mine"
+        ? q.where("requester_user_id", "=", userId)
+        : q
+            .where("requester_user_id", "!=", userId)
+            .where("status", "=", "pending")
+            .where("expires_at", ">", new Date());
+    const rows = await q.orderBy("created_at", "desc").limit(limit).execute();
+    return rows.map((r) => r.id);
+  }
+
+  /**
    * Record a decision on a pending, unexpired request. Returns false when
    * someone else decided first or it expired: only one decision ever lands.
    */

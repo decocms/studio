@@ -132,6 +132,7 @@ describe("permission requests", () => {
     for (const tool of [
       "PERMISSION_REQUEST_CREATE",
       "PERMISSION_REQUEST_GET",
+      "PERMISSION_REQUEST_LIST",
       "PERMISSION_REQUEST_DECIDE",
       "PERMISSION_REQUEST_CLAIM_KEY",
     ]) {

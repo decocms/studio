@@ -229,6 +229,8 @@ export const common = {
     "Não conseguimos carregar este pedido. Tente de novo.",
   "common.permissionRequestScreen.retry": "Tentar de novo",
   "common.permissionRequestScreen.minutes": "{count} minutos",
+  "common.permissionRequestScreen.hour": "1 hora",
+  "common.permissionRequestScreen.day": "1 dia",
   "common.permissionRequestScreen.hours": "{count} horas",
   "common.permissionRequestScreen.days": "{count} dias",
   "common.connectChannelScreen.title": "Conectar {channel} ao Studio",

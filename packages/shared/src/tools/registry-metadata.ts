@@ -401,6 +401,7 @@ const ALL_TOOL_NAMES = [
   "ALERT_RULE_UPDATE",
   "PERMISSION_REQUEST_CREATE",
   "PERMISSION_REQUEST_GET",
+  "PERMISSION_REQUEST_LIST",
   "PERMISSION_REQUEST_DECIDE",
   "PERMISSION_REQUEST_CLAIM_KEY",
   "CHANNEL_ACCOUNT_CLAIM_GET",
@@ -1832,6 +1833,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Users",
   },
   {
+    name: "PERMISSION_REQUEST_LIST",
+    description: "List your permission requests and the ones you can decide",
+    category: "Users",
+  },
+  {
     name: "PERMISSION_REQUEST_DECIDE",
     description: "Approve or deny a permission request",
     category: "Users",
@@ -2409,6 +2415,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       // owner/admin for a role), checked per request in the handler.
       "PERMISSION_REQUEST_CREATE",
       "PERMISSION_REQUEST_GET",
+      "PERMISSION_REQUEST_LIST",
       "PERMISSION_REQUEST_DECIDE",
       "PERMISSION_REQUEST_CLAIM_KEY",
       // A member's own channel accounts never reach another member's.
