@@ -200,6 +200,7 @@ import {
   type ContentType,
   type ContentTypeTree,
   entryName,
+  findLinkedEntry,
   redirectRowOf,
 } from "./content-types";
 import {
@@ -740,6 +741,13 @@ function ContentBrowserReady({
     deepLinkPage?.pathTemplate
   );
   const [seededDeepLink, setSeededDeepLink] = useState(false);
+  // A content link to a saved block's form (`?contentItem=` with no
+  // collection): resolved against the content types once they're known (see
+  // below), one-shot like the page link.
+  const linkedItem = contentDeepLink.contentCollection
+    ? undefined
+    : contentDeepLink.contentItem;
+  const [seededItemLink, setSeededItemLink] = useState(false);
   // Waits for the schema too: it says which block types are pages.
   if (
     hasDeepLink &&
@@ -1166,6 +1174,29 @@ function ContentBrowserReady({
       setSelection({ collection: "apps", key: entry.key });
     }
   };
+
+  // The content link to a saved block (see `linkedItem`): opens the entry as
+  // its sidebar row does; a key no type holds leaves the content list.
+  if (linkedItem && !seededItemLink && typeTree && selection === null) {
+    setSeededItemLink(true);
+    const linked = findLinkedEntry(typeTree, linkedItem);
+    if (linked) {
+      openTypeEntry(linked.type, linked.entry, null);
+      if (fieldLink) setFieldLink({ ...fieldLink, key: linked.entry.key });
+    } else if (fieldLink) {
+      setFieldLink(null);
+    }
+  }
+  // Links to an entry opened in its schema's form: only where the link
+  // resolves back to it (see `findLinkedEntry`).
+  const blockLink =
+    contentLink && typeTree
+      ? (key: string) =>
+          findLinkedEntry(typeTree, key)
+            ? (contentField?: string) =>
+                contentLink({ contentItem: key, contentField })
+            : null
+      : () => null;
 
   /** An entry back as published: the draft's change to it is discarded. */
   const discardTypeEntry = async (entry: ContentEntry, success: string) => {
@@ -2082,6 +2113,8 @@ function ContentBrowserReady({
                   ? {
                       persistDefaults: false,
                       title: openEntryTitle(selection.key),
+                      deepLinkField: fieldLinkFor(selection.key)?.field,
+                      blockLink: blockLink(selection.key),
                     }
                   : {})}
               />

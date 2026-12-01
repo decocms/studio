@@ -457,6 +457,24 @@ export function visibleTypes(
   return { shown, hidden: types.length - shown.length };
 }
 
+/**
+ * The entry a content link's `contentItem` names, with no collection: a saved
+ * block the sidebar opens in its own editor (a singleton, an entry of any
+ * type but pages and redirects, which have links of their own). `null` for a
+ * key no listed type holds.
+ */
+export function findLinkedEntry(
+  tree: ContentTypeTree,
+  key: string,
+): { type: ContentType; entry: ContentEntry } | null {
+  for (const type of tree.all) {
+    if (type.group === "pages" || type.group === "redirects") continue;
+    const entry = type.entries.find((e) => e.key === key && !e.orphan);
+    if (entry) return { type, entry };
+  }
+  return null;
+}
+
 function decodeName(key: string): string {
   try {
     return decodeURIComponent(key);

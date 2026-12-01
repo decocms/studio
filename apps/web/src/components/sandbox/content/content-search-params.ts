@@ -18,7 +18,8 @@ import { z } from "zod";
  * `contentSection`/`contentField`: a content link (the editor's "Copy link")
  * — the page section to open (by position) and the form field path inside it
  * to reveal, e.g. `items.0.title`; with `contentCollection=sections`, the
- * field of a saved section.
+ * field of a saved section; with a `contentItem` and no collection (hosted
+ * v8), the field of a saved block its content type opens in its own form.
  */
 
 export const contentSearchParams = {
