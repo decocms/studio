@@ -13,6 +13,7 @@ import {
   NamedRuleViewsProvider,
 } from "@/components/sections-editor/named-rule-step";
 import { BlocksSiteEditorProvider } from "@/components/sections-editor/blocks-site-editor";
+import { useContentLink } from "@/components/sections-editor/content-link";
 import { SiteDraftViewHeader } from "@/components/site-draft-bar/view-header";
 import {
   AlertCircle,
@@ -321,20 +322,18 @@ function isBlogCollection(id: CollectionId): boolean {
 
 /**
  * A `?contentCollection=` deep link's collection: a blog collection (the Blog
- * Manager's "Editar no Studio"), unless the org's Blog view takes those, and,
- * on a Blocks v8 site, Sections (the Experiments tab's links). Anything else
- * opens Pages.
+ * Manager's "Editar no Studio"), unless the org's Blog view takes those, and
+ * Sections (the Experiments tab's links and content links to a saved
+ * section). Anything else opens Pages.
  */
 export function deepLinkCollection(
   param: string | undefined,
-  blocksV8: boolean,
   blogView = false,
 ): CollectionId | null {
   if (!param) return null;
   if (isBlogKind(param as CollectionId)) {
     return blogView ? null : (param as CollectionId);
   }
-  if (!blocksV8) return null;
   return param === "sections" ? param : null;
 }
 
@@ -589,13 +588,11 @@ function ContentBrowserReady({
   // navigation takes over afterwards, same one-shot shape as the storefront
   // "." deep-link below.
   const contentDeepLink = useSearch({ strict: false }) as ContentSearchParams;
+  const contentLink = useContentLink();
   const [storedCollection, setActiveCollection] = useState<CollectionId>(
     () =>
-      deepLinkCollection(
-        contentDeepLink.contentCollection,
-        !runsSiteCode,
-        blogView,
-      ) ?? "pages",
+      deepLinkCollection(contentDeepLink.contentCollection, blogView) ??
+      "pages",
   );
   const blogAi = useBlogAi();
   const legacyContent = useLegacyBlogPostFormat(virtualMcpId);
@@ -626,6 +623,28 @@ function ContentBrowserReady({
       : null,
   );
   const selectedKey = selection && "key" in selection ? selection.key : null;
+  // A content link's section and field, for the block it opens: the saved
+  // section seeded above, or the page the deep link below resolves. Kept while
+  // that block stays open (its editor remounts when the session's draft
+  // branch arrives) and dropped once anything else is opened.
+  const [fieldLink, setFieldLink] = useState<{
+    key: string | null;
+    section?: number;
+    field?: string;
+  } | null>(() =>
+    contentDeepLink.contentSection !== undefined || contentDeepLink.contentField
+      ? {
+          key: selectedKey,
+          section: contentDeepLink.contentSection,
+          field: contentDeepLink.contentField,
+        }
+      : null,
+  );
+  if (fieldLink?.key && fieldLink.key !== selectedKey) setFieldLink(null);
+  const fieldLinkFor = (key: string) =>
+    fieldLink?.key === key
+      ? { section: fieldLink.section, field: fieldLink.field }
+      : null;
   // The open block and the blocks it references directly.
   const openBlockKey = selectedKey ?? openEntry?.key ?? null;
   const openBlockNames =
@@ -737,6 +756,9 @@ function ContentBrowserReady({
     if (match) {
       setActiveCollection("pages");
       setSelection({ collection: "pages", key: match.key, path: match.path });
+      if (fieldLink) setFieldLink({ ...fieldLink, key: match.key });
+    } else if (fieldLink) {
+      setFieldLink(null);
     }
   }
   const [searchQuery, setSearchQuery] = useState("");
@@ -1963,6 +1985,12 @@ function ContentBrowserReady({
               isCreating={saveBlock.isPending}
               onCreateAvailable={handleCreateAvailableSection}
               onSaveReferencedBlock={saveReferencedBlock}
+              deepLinkField={
+                selection?.collection === "sections"
+                  ? fieldLinkFor(selection.key)?.field
+                  : undefined
+              }
+              contentLink={contentLink}
             />
           ) : activeCollection === "posts" ? (
             <PostsWorkspace
@@ -2124,6 +2152,8 @@ function ContentBrowserReady({
                   activeGlobalBlockKey={
                     selection.collection === "sections" ? selection.key : null
                   }
+                  deepLink={fieldLinkFor(selection.key)}
+                  contentLink={contentLink}
                   initialEditSeo={
                     selection.collection === "pages" &&
                     openPageSeoKey === selection.key

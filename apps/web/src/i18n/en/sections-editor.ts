@@ -31,6 +31,10 @@ export const sectionsEditor = {
   "sectionsEditor.arrayField.startPreviewServer":
     "Start the preview dev server to add sections.",
   "sectionsEditor.brazilMap.ariaLabel": "Map of Brazil — select a state",
+  "sectionsEditor.contentLink.copied": "Link copied",
+  "sectionsEditor.contentLink.copyFailed": "Couldn't copy the link",
+  "sectionsEditor.contentLink.copyFieldLink": "Copy link to this field",
+  "sectionsEditor.contentLink.copySectionLink": "Copy link",
   "sectionsEditor.createPageModal.cancelButton": "Cancel",
   "sectionsEditor.createPageModal.createButton": "Create",
   "sectionsEditor.createPageModal.creatingButton": "Creating…",

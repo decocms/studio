@@ -5,6 +5,7 @@ import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useChatTask } from "@/components/chat/context";
 import { useSandboxEvents } from "@/components/sandbox/hooks/use-sandbox-events";
 import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
+import { useContentLink } from "@/components/sections-editor/content-link";
 import { hasEditableDecoContent } from "@/components/sections-editor/page-list";
 import {
   useDecofile,
@@ -67,6 +68,7 @@ export function BlocksPanel({
   onViewJsonFile?: () => void;
 }) {
   const { org } = useProjectContext();
+  const contentLink = useContentLink();
   const { currentBranch, taskId } = useChatTask();
   const sandboxEvents = useSandboxEvents();
   const lifecycle = useSandboxLifecycle();
@@ -238,6 +240,7 @@ export function BlocksPanel({
         onVariantPreviewOverride={workspace.setVariantOverride}
         onFocusedBlockChange={workspace.setFocusedBlock}
         onViewJsonFile={onViewJsonFile}
+        contentLink={contentLink}
       />
     </Suspense>,
   );

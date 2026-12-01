@@ -1,8 +1,8 @@
 import { isV8Schema } from "@decocms/shared/blocks-major";
 import { BlockBreadcrumbs } from "@/components/sections-editor/block-breadcrumbs";
 import { useOptionalChatTask } from "@/components/chat/chat-context";
-import { useState } from "react";
-import { Code01, X } from "@untitledui/icons";
+import { useRef, useState } from "react";
+import { Code01, Link01, X } from "@untitledui/icons";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { ScrollArea } from "@decocms/ui/components/scroll-area.tsx";
 import {
@@ -24,6 +24,15 @@ import { globalSectionLabel } from "@/components/sections-editor/page-list";
 import { GLOBAL_SECTION_ICON_COLOR } from "@/components/sections-editor/section-types";
 import { useDebouncedSaveBlock } from "@/components/sections-editor/use-save-block";
 import { useContentBackend } from "@/cms/use-content-backend";
+import {
+  type ContentLinkSearch,
+  FieldLinkProvider,
+  useCopyContentLink,
+} from "@/components/sections-editor/content-link";
+import {
+  fieldDeepLinkTarget,
+  revealField,
+} from "@/components/sections-editor/field-deep-link";
 import { MonacoCodeEditor } from "@/components/monaco-editor";
 import { useT } from "@/i18n/use-t.ts";
 
@@ -57,6 +66,8 @@ export function SavedSectionEditor({
   decofile,
   blockKey,
   onSaveReferencedBlock,
+  deepLinkField,
+  contentLink,
 }: {
   orgSlug: string;
   virtualMcpId: string;
@@ -69,6 +80,10 @@ export function SavedSectionEditor({
     blockKey: string,
     data: Record<string, unknown>,
   ) => void;
+  /** A content link's field path to reveal, read on mount. */
+  deepLinkField?: string;
+  /** Builds content links (see `useContentLink`); unset, nothing offers one. */
+  contentLink?: ((search: ContentLinkSearch) => string) | null;
 }) {
   const t = useT();
   const task = useOptionalChatTask();
@@ -85,8 +100,34 @@ export function SavedSectionEditor({
   const [formValue, setFormValue] = useState<Record<string, unknown>>(
     seed?.data ?? {},
   );
-  const [fieldBreadcrumbs, setFieldBreadcrumbs] = useState<Crumb[]>([]);
+  const schema = seed?.resolveType
+    ? cachedResolveSchema(seed.resolveType, meta)
+    : null;
+  // A content link opens the form drilled to its field (see SectionsEditor).
+  const [linkTarget] = useState(() =>
+    deepLinkField && schema && seed
+      ? fieldDeepLinkTarget(deepLinkField, schema, seed.data, meta)
+      : null,
+  );
+  const [fieldBreadcrumbs, setFieldBreadcrumbs] = useState<Crumb[]>(
+    linkTarget?.crumbs ?? [],
+  );
   const [formResetKey, setFormResetKey] = useState(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [revealPending, setRevealPending] = useState(!!linkTarget);
+  if (revealPending && deepLinkField) {
+    setRevealPending(false);
+    revealField(() => scrollRef.current, deepLinkField);
+  }
+  const copyContentLink = useCopyContentLink();
+  const sectionLink = contentLink
+    ? (contentField?: string) =>
+        contentLink({
+          contentCollection: "sections",
+          contentItem: blockKey,
+          contentField,
+        })
+    : null;
   const [jsonError, setJsonError] = useState(false);
   // The text Monaco renders. `null` means the JSON view is closed. Seeded from
   // `formValue` on open; Monaco owns it afterwards (we don't echo edits back
@@ -100,10 +141,6 @@ export function SavedSectionEditor({
     { orgSlug, virtualMcpId, branch },
     { holdsCopy: true },
   );
-
-  const schema = seed?.resolveType
-    ? cachedResolveSchema(seed.resolveType, meta)
-    : null;
 
   const backend = useContentBackend(virtualMcpId, branch);
   const hosted = backend.kind === "protocol" && backend.source === "github";
@@ -187,6 +224,24 @@ export function SavedSectionEditor({
               </span>
             ) : null}
             <div className="flex-1" />
+            {sectionLink ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="shrink-0"
+                    onClick={() => copyContentLink(sectionLink())}
+                    aria-label={t("sectionsEditor.contentLink.copySectionLink")}
+                  >
+                    <Link01 size={14} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {t("sectionsEditor.contentLink.copySectionLink")}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -217,23 +272,33 @@ export function SavedSectionEditor({
         </div>
 
         <div className="relative min-h-0 flex-1">
-          <ScrollArea className="h-full [&_[data-slot=scroll-area-viewport]>div]:!block">
+          <ScrollArea
+            viewportRef={scrollRef}
+            className="h-full [&_[data-slot=scroll-area-viewport]>div]:!block"
+          >
             <div className="min-w-0 max-w-full overflow-x-hidden px-6 py-4">
               <div className="mx-auto max-w-2xl">
                 {schema ? (
-                  <SchemaForm
-                    key={formResetKey}
-                    schema={schema}
-                    value={formValue}
-                    onChange={(v) => apply(v as Record<string, unknown>)}
-                    basePath=""
-                    breadcrumbPath={fieldBreadcrumbs}
-                    onBreadcrumbChange={setFieldBreadcrumbs}
-                    meta={meta}
-                    decofile={decofile}
-                    onSaveReferencedBlock={onSaveReferencedBlock}
-                    sandbox={sandbox}
-                  />
+                  <FieldLinkProvider value={sectionLink}>
+                    <SchemaForm
+                      key={formResetKey}
+                      initialExpandedPaths={
+                        formResetKey === 0
+                          ? linkTarget?.expandedPaths
+                          : undefined
+                      }
+                      schema={schema}
+                      value={formValue}
+                      onChange={(v) => apply(v as Record<string, unknown>)}
+                      basePath=""
+                      breadcrumbPath={fieldBreadcrumbs}
+                      onBreadcrumbChange={setFieldBreadcrumbs}
+                      meta={meta}
+                      decofile={decofile}
+                      onSaveReferencedBlock={onSaveReferencedBlock}
+                      sandbox={sandbox}
+                    />
+                  </FieldLinkProvider>
                 ) : (
                   <div className="px-3 py-6 text-center text-xs text-muted-foreground">
                     {t("sandbox.savedSectionEditor.noEditableFields")}
