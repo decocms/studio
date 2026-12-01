@@ -341,6 +341,11 @@ export interface Settings {
   /** OneDollarStats backend key — the legacy platform's pageview source
    *  (pageviews do not live in the warehouse). Unset = pageviews render "—". */
   oneDollarStatsApiKey: string | undefined;
+  /** The daily pageview coverage sweep (env `PAGEVIEW_COVERAGE_MONITOR`):
+   *  `off` (default) does not schedule it, `log` judges and logs the sites it
+   *  would alert for, `alert` also opens their alerts. See
+   *  monitoring/dbos-pageview-coverage-monitor.ts. */
+  pageviewCoverageMonitor: "off" | "log" | "alert";
   /** Reports service internal API (the service historically named "Commerce
    *  Discovery" — REPORTS_INTERNAL_API_URL, with the legacy
    *  COMMERCE_DISCOVERY_INTERNAL_API_URL env still honored as fallback). */

@@ -7,6 +7,12 @@ export const ORDER_MONITOR_ALERT_SOURCE = "order_monitor";
 /** Site traffic's alerts: `subject_id` is the Deco Analytics site id. */
 export const SITE_TRAFFIC_ALERT_SOURCE = "site_traffic";
 
+/** Pageview coverage's alerts: `subject_id` is the legacy site slug. */
+export const PAGEVIEW_COVERAGE_ALERT_SOURCE = "pageview_coverage";
+
+/** A site's requests held while its pageviews fell to about zero. */
+export const PAGEVIEW_COVERAGE_RULE = "pageviews_missing";
+
 export const SITE_TRAFFIC_RULES = ["visitors_drop", "pageviews_drop"] as const;
 export type SiteTrafficRule = (typeof SITE_TRAFFIC_RULES)[number];
 

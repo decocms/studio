@@ -60,6 +60,12 @@ function toBool(value: string | undefined): boolean {
   return value === "true" || value === "1";
 }
 
+function toPageviewCoverageMode(
+  value: string | undefined,
+): "off" | "log" | "alert" {
+  return value === "log" || value === "alert" ? value : "off";
+}
+
 function toPositiveIntegerOrUndefined(
   name: string,
   value: string | undefined,
@@ -463,6 +469,9 @@ export function resolveConfig(
     timestralUrl: envVars.TIMESTRAL_URL,
     timestralToken: envVars.TIMESTRAL_TOKEN,
     oneDollarStatsApiKey: envVars.ONEDOLLAR_BACKEND_API_KEY,
+    pageviewCoverageMonitor: toPageviewCoverageMode(
+      envVars.PAGEVIEW_COVERAGE_MONITOR,
+    ),
     // New name first, legacy Reports envs as fallback — one
     // setting, so prod migrates secrets whenever convenient without a
     // coordinated deploy. Drop the fallback once the CD envs are renamed.
