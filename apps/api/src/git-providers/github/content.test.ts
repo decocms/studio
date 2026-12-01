@@ -451,13 +451,13 @@ describe("GithubContentClient tree reads across requests", () => {
     else process.env.GITHUB_API_BASE_URL = previousBase;
   });
 
-  const newClient = () =>
+  const newClient = (token = "t") =>
     new GithubContentClient({
       repo: { provider: "github", host: "github.com", path: "acme/cache-site" },
       tokenSource: {
         kind: "installation",
         get: async () => ({
-          token: "t",
+          token,
           kind: "installation",
           expiresAt: null,
         }),
@@ -477,6 +477,21 @@ describe("GithubContentClient tree reads across requests", () => {
     expect(await newClient().listDecofileEntries(head, null)).toEqual(expected);
     expect(gets).toHaveLength(4);
     expect(await newClient().listDecofileEntries(head, null)).toEqual(expected);
+    expect(gets).toHaveLength(4);
+  });
+
+  it("never serves one credential's reads to another", async () => {
+    gets.length = 0;
+    await newClient("other").listDecofileEntries(head, null);
+    expect(gets).toHaveLength(4);
+  });
+
+  it("shares one read between concurrent misses", async () => {
+    gets.length = 0;
+    await Promise.all([
+      newClient("concurrent").listDecofileEntries(head, null),
+      newClient("concurrent").listDecofileEntries(head, null),
+    ]);
     expect(gets).toHaveLength(4);
   });
 });

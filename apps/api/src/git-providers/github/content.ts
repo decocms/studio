@@ -19,6 +19,7 @@ import {
   isGithubRateLimited,
   recordGithubRateLimit,
 } from "@/observability/github-rate-limit";
+import { createSingleFlight } from "@/decofile/single-flight";
 import { createTtlLruCache } from "@/lib/ttl-lru-cache";
 import { budgetOwnerFor } from "./budget-owner";
 import { githubGraphqlRequest } from "./graphql";
@@ -69,41 +70,55 @@ function cachedDefaultBranch(url: string): string | null {
 }
 
 /**
- * Commit → tree sha and tree → listing, shared across requests. Both are
- * content-addressed, so an entry never goes stale; the bound is memory only.
- * Every save, held-save read and merge walks the head's commit and its
- * root/.deco/blocks trees, and tree reads bypass the ETag cache, so a
- * per-request memo spent most of an installation's hourly budget re-reading
- * the same shas. Same scope as the blob disk cache: repo + sha.
+ * Commit → tree sha and tree → listing, shared across requests. Every save,
+ * held-save read and merge walks the head's commit and its root/.deco/blocks
+ * trees, and tree reads bypass the ETag cache, so a per-request memo spent
+ * most of an installation's hourly budget re-reading the same shas.
+ *
+ * Keyed by the credential as well as repo + sha: an entry is only served to
+ * the token GitHub authorized for it. Installation tokens rotate hourly and
+ * entries expire after an hour, so revoked access ages out with them.
  */
+const TREE_CACHE_TTL_MS = 60 * 60_000;
 const treeShaOfCommit = createTtlLruCache<string>({
-  ttlMs: 24 * 60 * 60_000,
+  ttlMs: TREE_CACHE_TTL_MS,
   maxSize: 4096,
   updateRecencyOnGet: true,
 });
 const TREE_LISTINGS_MAX_BYTES = 16 * 1024 * 1024;
 const treeListings = new Map<
   string,
-  { entries: GithubEntry[]; bytes: number }
+  { entries: GithubEntry[]; bytes: number; at: number }
 >();
 let treeListingsBytes = 0;
+/** Concurrent misses for one key share one GitHub read. */
+const treeListingReads = createSingleFlight<GithubEntry[]>();
+const commitTreeReads = createSingleFlight<string>();
 
 function cachedTreeListing(key: string): GithubEntry[] | undefined {
   const hit = treeListings.get(key);
   if (!hit) return undefined;
   treeListings.delete(key);
+  if (Date.now() - hit.at > TREE_CACHE_TTL_MS) {
+    treeListingsBytes -= hit.bytes;
+    return undefined;
+  }
   treeListings.set(key, hit);
   return hit.entries;
 }
 
 function cacheTreeListing(key: string, entries: GithubEntry[]): void {
-  // Estimated heap size: two shas, the mode and object overhead, plus the path.
-  const bytes = entries.reduce((sum, e) => sum + 160 + e.path.length * 2, 0);
+  // Estimated heap size: the key and map entry, then per child two shas, the
+  // mode and object overhead, plus the path.
+  const bytes = entries.reduce(
+    (sum, e) => sum + 160 + e.path.length * 2,
+    256 + key.length * 2,
+  );
   if (bytes > TREE_LISTINGS_MAX_BYTES / 4) return;
   const prior = treeListings.get(key);
   if (prior) treeListingsBytes -= prior.bytes;
   treeListings.delete(key);
-  treeListings.set(key, { entries, bytes });
+  treeListings.set(key, { entries, bytes, at: Date.now() });
   treeListingsBytes += bytes;
   for (const [oldest, entry] of treeListings) {
     if (treeListingsBytes <= TREE_LISTINGS_MAX_BYTES) break;
@@ -585,9 +600,23 @@ export class GithubContentClient implements RepoContentClient {
    * as `type: "tree"` entries carrying their own sha; the entry `path` is the
    * bare child name, not a repo-relative path. */
   private async treeShallow(treeSha: string): Promise<GithubEntry[]> {
-    const key = `${this.apiBaseUrl}${this.repoBase}@${treeSha}`;
+    const key = await this.treeCacheKey(treeSha);
     const memo = cachedTreeListing(key);
     if (memo) return memo;
+    return treeListingReads.run(key, async () => {
+      const entries = await this.fetchTreeListing(treeSha);
+      cacheTreeListing(key, entries);
+      return entries;
+    });
+  }
+
+  /** Cache key for a sha read with this client's credential. */
+  private async treeCacheKey(sha: string): Promise<string> {
+    const credential = Bun.hash(await this.accessToken()).toString(36);
+    return `${credential}:${this.apiBaseUrl}${this.repoBase}@${sha}`;
+  }
+
+  private async fetchTreeListing(treeSha: string): Promise<GithubEntry[]> {
     const { json } = await this.call<{
       tree: GithubTreeEntry[];
       truncated: boolean;
@@ -601,9 +630,7 @@ export class GithubContentClient implements RepoContentClient {
         "tree listing truncated by GitHub; directory too large",
       );
     }
-    const entries = json.tree.flatMap((e) => neutralEntry(e) ?? []);
-    cacheTreeListing(key, entries);
-    return entries;
+    return json.tree.flatMap((e) => neutralEntry(e) ?? []);
   }
 
   /** Walk `segments` from `rootTreeSha`, returning the final subtree's sha, or
@@ -630,18 +657,20 @@ export class GithubContentClient implements RepoContentClient {
    * used as-is.
    */
   private async treeShaFor(treeish: string): Promise<string> {
-    const key = `${this.apiBaseUrl}${this.repoBase}@${treeish}`;
+    const key = await this.treeCacheKey(treeish);
     const memo = treeShaOfCommit.get(key);
     if (memo) return memo;
-    const { status, json } = await this.call<{ tree?: { sha: string } }>(
-      "GET",
-      `${this.repoBase}/git/commits/${treeish}`,
-      undefined,
-      { allow: [404, 422] },
-    );
-    if (status !== 200 || !json?.tree?.sha) return treeish;
-    if (COMMIT_SHA.test(treeish)) treeShaOfCommit.set(key, json.tree.sha);
-    return json.tree.sha;
+    return commitTreeReads.run(key, async () => {
+      const { status, json } = await this.call<{ tree?: { sha: string } }>(
+        "GET",
+        `${this.repoBase}/git/commits/${treeish}`,
+        undefined,
+        { allow: [404, 422] },
+      );
+      if (status !== 200 || !json?.tree?.sha) return treeish;
+      if (COMMIT_SHA.test(treeish)) treeShaOfCommit.set(key, json.tree.sha);
+      return json.tree.sha;
+    });
   }
 
   /** Blob text by sha via the Blob API (base64, up to 100MB). */
