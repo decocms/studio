@@ -29,6 +29,7 @@ import { resolvePreviewDisplay } from "./preview-display";
 import { PullRequestPreviewPill } from "./pull-request-preview-pill";
 import { useIframeLoadRecovery } from "./preview-iframe-recovery";
 import { PreviewProgressBar } from "./preview-progress-bar";
+import { OtherChatNotice } from "./other-chat-notice";
 import { watchServeContentReload } from "./serve-content-reload";
 import { guardFrameFocus } from "./preview-focus-guard";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
@@ -2509,6 +2510,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
           {previewTools}
         </Panel.Toolbar.Right.Portal>
       </>
+      <OtherChatNotice />
 
       <div className="flex-1 overflow-hidden relative">
         {blocksFullWidth ? (

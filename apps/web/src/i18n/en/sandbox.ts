@@ -1086,6 +1086,9 @@ export const sandbox = {
   "sandbox.preview.expandTerminal": "Expand terminal",
   "sandbox.preview.resizeTerminal": "Resize terminal",
   "sandbox.preview.createNewPage": "Create new page",
+  "sandbox.preview.otherChat.body":
+    "This preview shows the project's draft. The chat beside it edits a separate copy, so its changes don't appear here.",
+  "sandbox.preview.otherChat.action": "Open the chat of this draft",
   "sandbox.preview.devServerPreviewTitle": "Dev Server Preview",
   "sandbox.preview.deviceDesktop": "Desktop",
   "sandbox.preview.deviceMobile": "Mobile (375px)",

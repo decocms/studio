@@ -71,6 +71,10 @@ import { MainPanelTabsBar } from "@/layouts/main-panel-tabs/main-panel-tabs-bar"
 import { useActivePanelTabId } from "@/layouts/main-panel-tabs/use-panel-navigate";
 import { resolveThreadSessionIdentity } from "./session-identity";
 import { projectPanelTaskValue } from "./project-panel-task";
+import {
+  isSeparateThreadSandbox,
+  PanelDraftThreadContext,
+} from "@/components/sandbox/preview/other-chat-notice";
 import { MobileMainPanelTabSelect } from "@/layouts/main-panel-tabs/mobile-main-panel-tab-select";
 import { SandboxEventsProvider } from "@/components/sandbox/hooks/sandbox-events-context.tsx";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
@@ -557,6 +561,13 @@ function ProjectPanelThread({
   );
   const task = ensured.status === "ready" ? ensured.task : null;
   const value = projectPanelTaskValue(chat, task, threadActions.setBranch);
+  const separateSandbox =
+    task !== null &&
+    isSeparateThreadSandbox({
+      chatThread: chat.activeTask,
+      panelThreadId: task.id,
+      followProject,
+    });
 
   return (
     <ChatTaskValueProvider value={value}>
@@ -565,7 +576,9 @@ function ProjectPanelThread({
         hasActiveRepository={hasActiveRepository}
         sandboxMap={entity?.metadata?.sandboxMap}
       >
-        {children}
+        <PanelDraftThreadContext value={separateSandbox ? task.id : null}>
+          {children}
+        </PanelDraftThreadContext>
         {followProject && task && (
           <Navigate
             to="."
