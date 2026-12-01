@@ -183,6 +183,76 @@ function sharedInfraUsageRows(
   );
 }
 
+/**
+ * CDN plus shared-infra requests and the pageviews of the sites' hosts, by
+ * date. `pageviews` is null when no pageview source answered. Throws when the
+ * warehouse read fails.
+ */
+async function readUsage(
+  siteSlugs: string[],
+  since: string,
+  until: string,
+): Promise<{
+  infra: Map<string, { requests: number; bytes: number }>;
+  pageviews: Map<string, number> | null;
+}> {
+  // The CDN query keys on site_id, so it needn't wait for the host lookup.
+  const [cdnRows, hostnames] = await Promise.all([
+    cdnUsageRows(siteSlugs, since, until),
+    siteHostnames(siteSlugs, since, until),
+  ]);
+  const [sharedRows, pageviews] = await Promise.all([
+    sharedInfraUsageRows(hostnames, since, until),
+    dailyPageviews(hostnames.map(toOneDollarHostname), since, until),
+  ]);
+  return { infra: aggregateUsage([...cdnRows, ...sharedRows]), pageviews };
+}
+
+/**
+ * One site's daily requests and pageviews over [since, until], read the way
+ * the Infra Billing page reads them. Null when the warehouse is not configured
+ * or no pageview source answered: absent data, never zero traffic. Throws when
+ * the warehouse read fails.
+ */
+export async function getSiteDailyUsage(
+  siteSlug: string,
+  since: string,
+  until: string,
+): Promise<{ date: string; requests: number; pageviews: number }[] | null> {
+  if (!isAnalyticsConfigured()) return null;
+  const { infra, pageviews } = await readUsage([siteSlug], since, until);
+  if (!pageviews) return null;
+  return dateRange(since, until).map((date) => ({
+    date,
+    requests: infra.get(date)?.requests ?? 0,
+    pageviews: pageviews.get(date) ?? 0,
+  }));
+}
+
+/**
+ * CDN requests on `date` per site, for the sites that had any. A cheap first
+ * pass over many sites before reading each one's usage.
+ */
+export async function siteRequestsOn(
+  siteSlugs: string[],
+  date: string,
+): Promise<Map<string, number>> {
+  if (siteSlugs.length === 0) return new Map();
+  const rows = await analyticsQuery<{
+    site: string;
+    requests: string | number;
+  }>(
+    `SELECT s.name AS site, sum(u.requests) AS requests
+       FROM default.fact_usage_daily_view AS u
+       INNER JOIN default.dim_sites AS s ON s.id = u.site_id
+      WHERE s.name IN ({sites:Array(String)})
+        AND u.date = {date:Date}
+      GROUP BY s.name`,
+    { sites: siteSlugs, date },
+  );
+  return new Map(rows.map((r) => [r.site, Number(r.requests) || 0]));
+}
+
 /** Every UTC day in [since, until], so a gap in the facts renders as a zero. */
 export function dateRange(since: string, until: string): string[] {
   const dates: string[] = [];
@@ -458,29 +528,16 @@ export async function getSiteInfraBilling(params: {
   const until = clampUntil(monthEnd, now);
 
   const [usageResult, billingResult] = await Promise.all([
-    (async () => {
-      // The CDN query keys on site_id, so it needn't wait for the host lookup.
-      const [cdnRows, hostnames] = await Promise.all([
-        cdnUsageRows(siteSlugs, since, until),
-        siteHostnames(siteSlugs, since, until),
-      ]);
-      const [sharedRows, pageviews] = await Promise.all([
-        sharedInfraUsageRows(hostnames, since, until),
-        dailyPageviews(hostnames.map(toOneDollarHostname), since, until),
-      ]);
-      return {
-        infra: aggregateUsage([...cdnRows, ...sharedRows]),
-        pageviews,
-        failed: false,
-      };
-    })().catch((err) => {
-      console.error("[deco-legacy] infra usage read failed:", err);
-      return {
-        infra: new Map<string, { requests: number; bytes: number }>(),
-        pageviews: null,
-        failed: true,
-      };
-    }),
+    readUsage(siteSlugs, since, until)
+      .then((usage) => ({ ...usage, failed: false }))
+      .catch((err) => {
+        console.error("[deco-legacy] infra usage read failed:", err);
+        return {
+          infra: new Map<string, { requests: number; bytes: number }>(),
+          pageviews: null,
+          failed: true,
+        };
+      }),
     (async () => {
       const scopes = await resolveTeamScopes(siteSlugs, params.ownedSlugs);
       if (!scopes) return { teams: [], withoutTeam: [], unavailable: true };

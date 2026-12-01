@@ -49,6 +49,10 @@ import {
   setTrafficMonitorRuntime,
 } from "@/monitoring/dbos-traffic-monitor";
 import {
+  registerPageviewCoverageMonitorWorkflow,
+  setPageviewCoverageMonitorRuntime,
+} from "@/monitoring/dbos-pageview-coverage-monitor";
+import {
   registerSubscriptionSweepWorkflow,
   setSubscriptionSweepRuntime,
 } from "@/billing/dbos-subscription-sweep";
@@ -1719,6 +1723,9 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Every 5 minutes: each analytics site's last hour of traffic vs its baseline.
   setTrafficMonitorRuntime({ db: database.db });
 
+  // Daily: legacy sites whose requests held while their pageviews vanished.
+  setPageviewCoverageMonitorRuntime({ db: database.db });
+
   // Hourly: the paid tiers whose `subscription.deleted` never arrived.
   setSubscriptionSweepRuntime({ db: database.db });
 
@@ -2030,6 +2037,10 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerOrderMonitorWorkflow();
   registerOrderIngestBackfillWorkflow();
   registerTrafficMonitorWorkflow();
+  // Not scheduled at all until PAGEVIEW_COVERAGE_MONITOR turns it on.
+  if (getSettings().pageviewCoverageMonitor !== "off") {
+    registerPageviewCoverageMonitorWorkflow();
+  }
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
   registerBoardTransitionWorkflows();
