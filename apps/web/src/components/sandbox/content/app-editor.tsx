@@ -1,11 +1,25 @@
 import { useOptionalChatTask } from "@/components/chat/chat-context";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { ChevronRight } from "@untitledui/icons";
+import { ChevronRight, Link01 } from "@untitledui/icons";
 import { type ReactNode, useRef, useState } from "react";
 import { toast } from "sonner";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { ScrollArea } from "@decocms/ui/components/scroll-area.tsx";
+import { Button } from "@decocms/ui/components/button.tsx";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@decocms/ui/components/tooltip.tsx";
+import {
+  FieldLinkProvider,
+  useCopyContentLink,
+} from "@/components/sections-editor/content-link";
+import {
+  fieldDeepLinkTarget,
+  revealField,
+} from "@/components/sections-editor/field-deep-link";
 import { AddSectionModal } from "@/components/sections-editor/add-section-modal";
 import { useSectionPreviewBase } from "@/components/sections-editor/use-section-preview-base";
 import { appLabel } from "@/components/sections-editor/page-list";
@@ -75,6 +89,8 @@ function AppEditorForm({
   saveGuard,
   persistDefaults,
   schemaWaiting = true,
+  deepLinkField,
+  blockLink = null,
 }: {
   orgSlug: string;
   virtualMcpId: string;
@@ -100,6 +116,10 @@ function AppEditorForm({
    * a caller with no poll of its own, which is the behaviour it had before.
    */
   schemaWaiting?: boolean;
+  /** A content link's field path to reveal, read on mount. */
+  deepLinkField?: string;
+  /** Builds this block's content link, to a field or to the block; unset, nothing offers one. */
+  blockLink?: ((contentField?: string) => string) | null;
 }) {
   const threadId = useOptionalChatTask()?.taskId ?? null;
   const t = useT();
@@ -154,7 +174,22 @@ function AppEditorForm({
     null,
   );
   const [formResetKey, setFormResetKey] = useState(0);
-  const [breadcrumbs, setBreadcrumbs] = useState<Crumb[]>([]);
+  // A content link opens the form drilled to its field (see SectionsEditor).
+  const [linkTarget] = useState(() =>
+    deepLinkField && hasEditableFields && schema
+      ? fieldDeepLinkTarget(deepLinkField, schema, block ?? {}, meta)
+      : null,
+  );
+  const [breadcrumbs, setBreadcrumbs] = useState<Crumb[]>(
+    linkTarget?.crumbs ?? [],
+  );
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [revealPending, setRevealPending] = useState(!!linkTarget);
+  if (revealPending && deepLinkField) {
+    setRevealPending(false);
+    revealField(() => scrollRef.current, deepLinkField);
+  }
+  const copyContentLink = useCopyContentLink();
   const [addSectionOpen, setAddSectionOpen] = useState(false);
   const pendingAppendRef = useRef<((item: unknown) => void) | null>(null);
 
@@ -282,30 +317,58 @@ function AppEditorForm({
         ) : (
           <span className="text-sm font-medium">{title}</span>
         )}
-        <SaveStatus isPending={isPending} isError={false} />
+        <div className="flex shrink-0 items-center gap-2">
+          {blockLink ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="shrink-0"
+                  onClick={() => copyContentLink(blockLink())}
+                  aria-label={t("sectionsEditor.contentLink.copySectionLink")}
+                >
+                  <Link01 size={14} />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {t("sectionsEditor.contentLink.copySectionLink")}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
+          <SaveStatus isPending={isPending} isError={false} />
+        </div>
       </div>
-      <ScrollArea className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
+      <ScrollArea
+        viewportRef={scrollRef}
+        className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block"
+      >
         <div className="px-6 py-6">
           <div className="mx-auto max-w-xl">
             {notice}
             {hasEditableFields ? (
-              <SchemaForm
-                key={`${blockKey}:${formResetKey}`}
-                schema={schema!}
-                value={effectiveValue}
-                onChange={handleChange}
-                persistDefaults={persistDefaults}
-                basePath=""
-                breadcrumbPath={breadcrumbs}
-                onBreadcrumbChange={handleBreadcrumbChange}
-                decofile={decofile}
-                meta={meta}
-                onSaveReferencedBlock={saveReferencedBlock}
-                previewBaseUrl={sectionPreviewBase}
-                onAddSectionItem={handleAddSectionItem}
-                onRequestAddSection={handleRequestAddSection}
-                sandbox={{ orgSlug, virtualMcpId, branch, threadId }}
-              />
+              <FieldLinkProvider value={blockLink}>
+                <SchemaForm
+                  key={`${blockKey}:${formResetKey}`}
+                  initialExpandedPaths={
+                    formResetKey === 0 ? linkTarget?.expandedPaths : undefined
+                  }
+                  schema={schema!}
+                  value={effectiveValue}
+                  onChange={handleChange}
+                  persistDefaults={persistDefaults}
+                  basePath=""
+                  breadcrumbPath={breadcrumbs}
+                  onBreadcrumbChange={handleBreadcrumbChange}
+                  decofile={decofile}
+                  meta={meta}
+                  onSaveReferencedBlock={saveReferencedBlock}
+                  previewBaseUrl={sectionPreviewBase}
+                  onAddSectionItem={handleAddSectionItem}
+                  onRequestAddSection={handleRequestAddSection}
+                  sandbox={{ orgSlug, virtualMcpId, branch, threadId }}
+                />
+              </FieldLinkProvider>
             ) : (
               <div className="flex flex-col items-center gap-3 py-6 text-center text-xs text-muted-foreground">
                 {awaitingSchema && <Spinner className="size-4" />}
