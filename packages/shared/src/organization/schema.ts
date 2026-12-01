@@ -281,12 +281,6 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Sandbox chats keep Claude Code's memory in the member's own folder of the organization filesystem, shared by all their chats, and runs started by the task board or an automation get no memory. On by default (see DEFAULT_ON_FLAGS). Off, every sandbox run keeps the harness default: a memory folder local to its sandbox.",
     ),
-  sandbox_repo_snapshots: z
-    .boolean()
-    .optional()
-    .describe(
-      "Keep a Freestyle snapshot of each project repo at its default branch's head, with its dependencies installed and its dev server running, so a new sandbox for that repo starts already serving. Off by default: each push to a default branch costs a snapshot build the next time a sandbox starts.",
-    ),
   auto_assign_report_tasks_to_super_agent: z
     .boolean()
     .optional()

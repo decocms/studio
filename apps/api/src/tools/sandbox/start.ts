@@ -881,7 +881,12 @@ async function provisionSandbox(params: StartParams): Promise<{
           // omitted workload still installed (404 packages, competing with the run
           // that only wanted the checkout).
           cloneOnly,
-          ...(orgFlagEnabled(orgSettings?.flags, "sandbox_repo_snapshots")
+          // Every org: a new Freestyle sandbox forks its repo's snapshot,
+          // already cloned, installed and serving. The provider only forks a
+          // snapshot older than the default branch's head when the claim's
+          // checkout fetches; otherwise it clones fresh (see repoSnapshotFor).
+          // STUDIO_SANDBOX_REPO_SNAPSHOTS=false turns it off fleet-wide.
+          ...(getSettings().sandboxRepoSnapshotsEnabled
             ? { repoSnapshot: true }
             : {}),
           ...(purpose ? { purpose } : {}),

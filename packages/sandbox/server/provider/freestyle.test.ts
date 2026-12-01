@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Freestyle, FreestyleApiError } from "freestyle";
 import { sleep } from "@decocms/shared/std";
-import { FreestyleSandboxProvider } from "./freestyle";
+import { FreestyleSandboxProvider, fetchesOnClaim } from "./freestyle";
 
 const ID = { userId: "u1", projectRef: "agent:org:vmcp:feature-x" };
 const realFetch = globalThis.fetch;
@@ -718,9 +718,12 @@ describe("repo snapshots", () => {
 
   /** The default branch's head, as the remote advertises it. */
   let head = "a".repeat(40);
+  /** The remote stops answering info/refs. */
+  let refsFails = false;
   const refsRequests: { url: string; auth: string | null }[] = [];
   beforeEach(() => {
     head = "a".repeat(40);
+    refsFails = false;
     refsRequests.length = 0;
     globalThis.fetch = Object.assign(
       async (input: string | URL | Request, init?: RequestInit) => {
@@ -731,7 +734,10 @@ describe("repo snapshots", () => {
           auth: new Headers(init?.headers).get("authorization"),
         });
         return new Response(
-          `001e# service=git-upload-pack\n0000015${head} HEAD\0multi_ack\n`,
+          refsFails
+            ? "nope"
+            : `001e# service=git-upload-pack\n0000015${head} HEAD\0multi_ack symref=HEAD:refs/heads/main\n`,
+          refsFails ? { status: 503 } : undefined,
         );
       },
       { preconnect: realFetch.preconnect },
@@ -812,6 +818,60 @@ describe("repo snapshots", () => {
     expect(atob(refsRequests[0]!.auth!.slice("Basic ".length))).toContain(
       TOKEN,
     );
+    provider.close();
+  });
+
+  test("only a fork that fetches on claim forks a snapshot behind the head", async () => {
+    const { fake, snapshots, creates } = client();
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client: fake,
+    });
+    const forked = () => creates.filter((c) => c.slug).at(-1)?.snapshotId;
+    const real = { tenant: TENANT, repo: REPO, repoSnapshot: true };
+    await provider.ensure(ref("a"), real);
+    await settled(() => snapshots.length === 1);
+    const [first] = snapshots;
+
+    // Current head: any branch forks it.
+    await provider.ensure(ref("b"), {
+      ...real,
+      repo: { ...REPO, branch: "thread:abc" },
+    });
+    expect(forked()).toBe(first);
+
+    // The head moves; the remote stops answering, so it can't be checked.
+    head = "b".repeat(40);
+    refsFails = true;
+    for (const branch of ["thread:abc", "ephemeral", undefined, "main"]) {
+      await provider.ensure(ref(`unknown-${branch}`), {
+        ...real,
+        repo: { ...REPO, branch },
+      });
+      expect(String(forked())).toStartWith("studio-sandbox-");
+    }
+    // Default branch unknown too, so even a feature branch clones fresh.
+    await provider.ensure(ref("unknown-feature"), real);
+    expect(String(forked())).toStartWith("studio-sandbox-");
+
+    // The remote answers again: a branch that fetches forks the stale one
+    // while the new head builds; the rest never fork the stale one.
+    refsFails = false;
+    await provider.ensure(ref("feature"), real);
+    expect(forked()).toBe(first);
+    for (const branch of ["thread:abc", "ephemeral", undefined, "main"]) {
+      await provider.ensure(ref(`fresh-${branch}`), {
+        ...real,
+        repo: { ...REPO, branch },
+      });
+      expect(forked()).not.toBe(first);
+    }
+    await settled(() => snapshots.length === 2);
+    await provider.ensure(ref("after"), {
+      ...real,
+      repo: { ...REPO, branch: "main" },
+    });
+    expect(forked()).toBe(snapshots[1]);
     provider.close();
   });
 
@@ -1172,5 +1232,18 @@ describe("proxyDaemonRequest wakes a paused VM", () => {
     await provider.wake("feature-x");
     expect(state.started).toBe(0);
     provider.close();
+  });
+});
+
+describe("fetchesOnClaim", () => {
+  test("only a real branch other than the default one fetches", () => {
+    expect(fetchesOnClaim("sandbox/thread-abc", "main")).toBe(true);
+    expect(fetchesOnClaim("feature-x", "main")).toBe(true);
+    expect(fetchesOnClaim("main", "main")).toBe(false);
+    expect(fetchesOnClaim("feature-x", null)).toBe(false);
+    expect(fetchesOnClaim("thread:abc", "main")).toBe(false);
+    expect(fetchesOnClaim("ephemeral", "main")).toBe(false);
+    expect(fetchesOnClaim(undefined, "main")).toBe(false);
+    expect(fetchesOnClaim("", "main")).toBe(false);
   });
 });

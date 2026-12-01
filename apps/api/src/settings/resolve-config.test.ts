@@ -39,6 +39,23 @@ describe("resolveConfig sandbox sticky head ref", () => {
   });
 });
 
+describe("resolveConfig sandbox repo snapshots", () => {
+  it("is on by default", () => {
+    expect(resolveConfig({}).sandboxRepoSnapshotsEnabled).toBe(true);
+    expect(
+      resolveConfig({ STUDIO_SANDBOX_REPO_SNAPSHOTS: "" })
+        .sandboxRepoSnapshotsEnabled,
+    ).toBe(true);
+  });
+
+  it('turns off with "false"', () => {
+    expect(
+      resolveConfig({ STUDIO_SANDBOX_REPO_SNAPSHOTS: "false" })
+        .sandboxRepoSnapshotsEnabled,
+    ).toBe(false);
+  });
+});
+
 describe("resolveConfig NATS connection", () => {
   it("preserves an external URL and generic credentials file", () => {
     const result = resolveConfig({

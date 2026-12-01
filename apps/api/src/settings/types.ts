@@ -278,6 +278,10 @@ export interface Settings {
    *  (SANDBOX_PERSISTENT_HARNESS). Off by default: it changes the dispatch hot
    *  path, and the process holds its model credential while it idles. */
   sandboxPersistentHarnessEnabled: boolean;
+  /** Fork new Freestyle sandboxes from a snapshot of their repo, already
+   *  cloned, installed and serving (STUDIO_SANDBOX_REPO_SNAPSHOTS). On by
+   *  default for every org; "false" is the fleet-wide kill switch. */
+  sandboxRepoSnapshotsEnabled: boolean;
   /** Grace before that release takes effect, in ms
    *  (SANDBOX_RELEASE_GRACE_MS, default 120000). Long enough that an immediate
    *  follow-up turn adopts the warm pod rather than paying a cold clone. */

@@ -129,7 +129,6 @@ export interface StudioToolIO {
             chat_harness_codex?: boolean | undefined;
             sandbox_run_metadata?: boolean | undefined;
             sandbox_chat_user_memory?: boolean | undefined;
-            sandbox_repo_snapshots?: boolean | undefined;
             auto_assign_report_tasks_to_super_agent?: boolean | undefined;
             hosting_enabled?: boolean | undefined;
             deco_analytics_enabled?: boolean | undefined;
@@ -229,7 +228,6 @@ export interface StudioToolIO {
             chat_harness_codex?: boolean | undefined;
             sandbox_run_metadata?: boolean | undefined;
             sandbox_chat_user_memory?: boolean | undefined;
-            sandbox_repo_snapshots?: boolean | undefined;
             auto_assign_report_tasks_to_super_agent?: boolean | undefined;
             hosting_enabled?: boolean | undefined;
             deco_analytics_enabled?: boolean | undefined;
@@ -321,7 +319,6 @@ export interface StudioToolIO {
             chat_harness_codex?: boolean | undefined;
             sandbox_run_metadata?: boolean | undefined;
             sandbox_chat_user_memory?: boolean | undefined;
-            sandbox_repo_snapshots?: boolean | undefined;
             auto_assign_report_tasks_to_super_agent?: boolean | undefined;
             hosting_enabled?: boolean | undefined;
             deco_analytics_enabled?: boolean | undefined;
