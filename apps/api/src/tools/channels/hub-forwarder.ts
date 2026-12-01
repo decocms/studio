@@ -7,10 +7,16 @@
  *
  * Personal rows never leave the hub. Sensitive (withheld) messages arrive
  * without content and clear whatever content Studio had for them.
+ *
+ * Who else may read a conversation comes along too: the hub's `visibility`
+ * (pending = internal) and, as `account` labels, the accounts the hub's
+ * `org_access` ties it to. The hub changes those without moving `mirrored_at`,
+ * so a rules pass (`rules: true`) re-reads them for every linked conversation.
  */
 
 import type { Pool } from "pg";
 import type {
+  ChannelConversationRules,
   ChannelEvent,
   ChannelSourceSync,
   ChannelsStorage,
@@ -18,6 +24,15 @@ import type {
 
 /** Rows per connection per tick, conversations and messages together. */
 const HUB_BATCH = 1000;
+
+/**
+ * Conversations a rules pass re-reads per connection, by hub id. Past it, a
+ * conversation's rules still arrive whenever its row changes in the hub.
+ */
+const RULES_BATCH = 5000;
+
+/** The label key the hub's account links arrive under. */
+const ACCOUNT_LABEL_KEY = "account";
 
 export interface HubCursor {
   at: string;
@@ -39,6 +54,10 @@ export interface HubConversation extends HubRow {
   started_at: Date | null;
   last_message_at: Date | null;
   deleted_at: Date | null;
+  /** internal | external | null (pending: nobody outside the owner). */
+  visibility: string | null;
+  /** The accounts the hub's `org_access` ties it to. */
+  accounts: string[] | null;
 }
 
 export interface HubMessage extends HubRow {
@@ -132,6 +151,23 @@ function attachmentsOf(value: unknown) {
   });
 }
 
+/** A hub conversation's visibility and labels, as Studio keeps them. */
+export function rulesOf(c: {
+  external_id: string;
+  visibility: string | null;
+  accounts: string[] | null;
+}): ChannelConversationRules {
+  return {
+    id: c.external_id,
+    visibility: c.visibility === "external" ? "external" : "internal",
+    labels: [...new Set(c.accounts ?? [])]
+      .filter((a) => a.trim().length > 0 && a.length <= 200)
+      .sort()
+      .slice(0, 50)
+      .map((value) => ({ key: ACCOUNT_LABEL_KEY, value })),
+  };
+}
+
 /** Hub rows as ingestion events for a connection of `source`. */
 export function toEvents(
   source: string,
@@ -154,6 +190,8 @@ export function toEvents(
         started_at: opt(c.started_at),
         last_message_at: opt(c.last_message_at),
         deleted_at: opt(c.deleted_at),
+        visibility: rulesOf(c).visibility,
+        labels: rulesOf(c).labels,
       },
     });
   }
@@ -222,6 +260,31 @@ const next = (t: string) =>
       OR (${t}.mirrored_at >= $2::timestamptz
         AND (${t}.mirrored_at, ${t}.id COLLATE "C") > ($2::timestamptz, $3::text)))`;
 
+/** The accounts the hub ties conversation `c` to. */
+const ACCOUNTS_OF = `coalesce((SELECT array_agg(DISTINCT a.account_slug ORDER BY a.account_slug)
+    FROM channels.org_access a
+    WHERE a.conversation_id = c.id AND a.account_slug IS NOT NULL), '{}') AS accounts`;
+
+/** Every conversation of a hub connection, with its visibility and accounts. */
+async function readHubRules(
+  source: Pool,
+  hubConnectionId: string,
+): Promise<ChannelConversationRules[]> {
+  const { rows } = await source.query<{
+    external_id: string;
+    visibility: string | null;
+    accounts: string[] | null;
+  }>(
+    `SELECT external_id, visibility, ${ACCOUNTS_OF}
+      FROM channels.conversations c
+      WHERE primary_connection = $1 AND personal_owner IS NULL
+      ORDER BY id COLLATE "C"
+      LIMIT $2`,
+    [hubConnectionId, RULES_BATCH],
+  );
+  return rows.map(rulesOf);
+}
+
 /**
  * The next rows of one hub connection after `cursor`. Explicit columns only:
  * the hub login may not read every column (content_enc).
@@ -236,7 +299,8 @@ async function readHub(
   const [conversations, messages] = await Promise.all([
     source.query<HubConversation>(
       `SELECT id, external_id, kind, title, parent_id, space, started_at,
-          last_message_at, deleted_at, ${mirroredAt("c")} AS mirrored_at
+          last_message_at, deleted_at, visibility, ${ACCOUNTS_OF},
+          ${mirroredAt("c")} AS mirrored_at
         FROM channels.conversations c
         WHERE primary_connection = $1 AND personal_owner IS NULL AND ${next("c")}
         ORDER BY c.mirrored_at, c.id COLLATE "C"
@@ -287,20 +351,28 @@ export async function forwardConnection(
   storage: ChannelsStorage,
   source: Pool,
   connection: ChannelSourceSync,
-  limit = HUB_BATCH,
+  opts: { limit?: number; rules?: boolean } = {},
 ): Promise<{ forwarded: number; error?: string }> {
+  const hubConnectionId = `${connection.source}:${connection.externalId}`;
   try {
     const batch = await readHub(
       source,
-      `${connection.source}:${connection.externalId}`,
+      hubConnectionId,
       connection.cursor,
-      limit,
+      opts.limit ?? HUB_BATCH,
     );
     if (batch.cursor) {
       await storage.ingest(
         connection.organizationId,
         connection.id,
         toEvents(connection.source, batch),
+      );
+    }
+    if (opts.rules) {
+      await storage.applyConversationRules(
+        connection.organizationId,
+        connection.id,
+        await readHubRules(source, hubConnectionId),
       );
     }
     await storage.recordSourceSync(connection.id, batch.cursor);

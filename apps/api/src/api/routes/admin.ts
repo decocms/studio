@@ -28,6 +28,7 @@ import { BUILTIN_ROLES } from "@decocms/shared/auth/roles";
 import { getDb } from "@/database";
 import { getObjectStorageS3Service } from "@/object-storage/factory";
 import { createBoundObjectStorage } from "@/object-storage/bound-object-storage";
+import { ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import { OrganizationNoticeStorage } from "@/storage/organization-notices";
 import {
@@ -643,6 +644,61 @@ export function createAdminRoutes(): Hono<Env> {
     });
 
     return c.json(flagsResponse(settings?.flags ?? null));
+  });
+
+  // Channels: which of an org's connections the hub forwarder copies into.
+  // Linking is the operator's call, never the org's: an org naming a hub
+  // account id in a connection gets nothing until an admin links it here.
+  app.get("/orgs/:orgId/channels/connections", async (c) => {
+    const orgId = c.req.param("orgId");
+    return c.json({
+      connections: await new ChannelsStorage(
+        getDb().db,
+      ).listAdminConnections(orgId),
+    });
+  });
+
+  app.put("/orgs/:orgId/channels/connections/:connectionId/hub-link", async (c) => {
+    const orgId = c.req.param("orgId");
+    const connectionId = c.req.param("connectionId");
+    const raw = await c.req.json().catch(() => null);
+    const linked =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as { linked?: unknown }).linked
+        : undefined;
+    if (typeof linked !== "boolean") {
+      return c.json({ error: "Body must be { linked: boolean }" }, 400);
+    }
+    const { actorId: effectiveActorId, impersonatedBy } =
+      await getAuditActor(c);
+    const actorId = impersonatedBy ?? effectiveActorId;
+    const updated = await new ChannelsStorage(getDb().db).setSourceLink(
+      orgId,
+      connectionId,
+      linked ? (actorId ?? "deployment-admin") : null,
+    );
+    if (!updated) {
+      return c.json({ error: "Channel connection not found" }, 404);
+    }
+    auditAdminAction("channels_hub_link", {
+      actor_user_id: actorId,
+      ...(impersonatedBy ? { impersonated_user_id: effectiveActorId } : {}),
+      organization_id: orgId,
+      connection_id: connectionId,
+      linked,
+    });
+    posthog.capture({
+      distinctId: actorId ?? orgId,
+      event: "deployment_admin_channels_hub_link",
+      groups: { organization: orgId },
+      properties: {
+        actor_user_id: actorId,
+        organization_id: orgId,
+        connection_id: connectionId,
+        linked,
+      },
+    });
+    return c.json({ linked });
   });
 
   // Site ownership (org_sites): which org owns a globally-unique slug, the gate behind Hosting/E2E/Analytics/Monitor.
