@@ -1,6 +1,15 @@
 import { setupComponentTest } from "../../../../../test/setup";
 setupComponentTest();
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { act, render, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -179,6 +188,10 @@ describe("a campaign's dates elsewhere (Fast Preview, Localhost)", () => {
 });
 
 describe("the list", () => {
+  // Inside bf's window, whatever day CI runs on: its end is a fixed date.
+  beforeAll(() => setSystemTime(new Date("2026-11-28T12:00:00-03:00")));
+  afterAll(() => setSystemTime());
+
   /** "bf" runs or starts soon; "old" ended years ago. */
   const both = {
     campaigns: {
