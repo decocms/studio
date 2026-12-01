@@ -440,6 +440,8 @@ export interface ChannelsConnectionTable {
   source_cursor_id: ChannelsOptional<string>;
   source_error: ChannelsOptional<string>;
   source_synced_at: ChannelsOptionalStamp;
+  source_linked_at: ChannelsOptionalStamp;
+  source_linked_by: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {
@@ -455,6 +457,37 @@ export interface ChannelsConversationTable {
   deleted_at: ChannelsOptionalStamp;
   raw: ChannelsJsonb;
   updated_at: ChannelsStamp;
+  visibility: ColumnType<
+    ChannelVisibility,
+    ChannelVisibility | undefined,
+    ChannelVisibility
+  >;
+}
+
+export type ChannelVisibility = "internal" | "external";
+
+export interface ChannelsLabelKeyTable {
+  id: string;
+  organization_id: string;
+  key: string;
+  created_at: ChannelsStamp;
+}
+
+export interface ChannelsLabelValueTable {
+  id: string;
+  key_id: string;
+  organization_id: string;
+  value: string;
+  created_at: ChannelsStamp;
+}
+
+export interface ChannelsConversationLabelTable {
+  connection_id: string;
+  conversation_id: string;
+  label_value_id: string;
+  organization_id: string;
+  source: "ingest" | "manual";
+  created_at: ChannelsStamp;
 }
 
 export interface ChannelsPersonTable {
@@ -3035,6 +3068,9 @@ export interface Database {
   "channels.conversations": ChannelsConversationTable;
   "channels.people": ChannelsPersonTable;
   "channels.messages": ChannelsMessageTable;
+  "channels.label_keys": ChannelsLabelKeyTable;
+  "channels.label_values": ChannelsLabelValueTable;
+  "channels.conversation_labels": ChannelsConversationLabelTable;
   alert_rule_settings: AlertRuleSettingsTable;
   plan_goals: PlanGoalTable;
   member_plan_state: MemberPlanStateTable;

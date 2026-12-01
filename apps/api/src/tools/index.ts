@@ -106,6 +106,11 @@ export const CORE_TOOLS = [
   ChannelsTools.CHANNELS_ACTION_LIST,
   ChannelsTools.CHANNELS_ACTION_CALL,
   ChannelsTools.CHANNELS_ACTION_SEND,
+  ChannelsTools.CHANNELS_LABEL_LIST,
+  ChannelsTools.CHANNELS_LABEL_CREATE,
+  ChannelsTools.CHANNELS_LABEL_DELETE,
+  ChannelsTools.CHANNELS_CONVERSATION_LABEL,
+  ChannelsTools.CHANNELS_SHARE_KEY_CREATE,
   TaskBoardTools.TASK_BOARD_ITEM_CREATE,
   // The cross-org `org` param is applied at each tool's own definition, NOT
   // here — the Super Agent imports these tools directly (see

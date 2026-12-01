@@ -694,7 +694,11 @@ export interface StudioToolIO {
       };
       counts: { conversations: number; messages: number; people: number };
       last_event_at: string | null;
-      sync: { source_cursor_at: string | null; last_error: string | null };
+      sync: {
+        linked_at: string | null;
+        source_cursor_at: string | null;
+        last_error: string | null;
+      };
     };
   };
   CHANNELS_CONNECTION_DELETE: {
@@ -705,6 +709,7 @@ export interface StudioToolIO {
     input: {
       connection_id?: string | undefined;
       query?: string | undefined;
+      label_value_ids?: string[] | undefined;
       limit?: number | undefined;
       cursor?: string | undefined;
     };
@@ -718,6 +723,13 @@ export interface StudioToolIO {
         space: string | null;
         started_at: string | null;
         last_message_at: string | null;
+        visibility: "external" | "internal";
+        labels: {
+          key_id: string;
+          key: string;
+          value_id: string;
+          value: string;
+        }[];
       }[];
       next_cursor: string | null;
     };
@@ -756,6 +768,7 @@ export interface StudioToolIO {
     input: {
       query: string;
       connection_id?: string | undefined;
+      label_value_ids?: string[] | undefined;
       limit?: number | undefined;
     };
     output: {
@@ -806,6 +819,58 @@ export interface StudioToolIO {
       arguments?: Record<string, unknown> | undefined;
     };
     output: { result: unknown };
+  };
+  CHANNELS_LABEL_LIST: {
+    input: { [x: string]: never };
+    output: {
+      keys: {
+        id: string;
+        key: string;
+        values: { id: string; value: string }[];
+      }[];
+    };
+  };
+  CHANNELS_LABEL_CREATE: {
+    input: { key: string; value?: string | undefined };
+    output: {
+      key: { id: string; key: string };
+      value: { id: string; value: string } | null;
+    };
+  };
+  CHANNELS_LABEL_DELETE: {
+    input: { value_id: string } | { key_id: string };
+    output: { deleted: boolean };
+  };
+  CHANNELS_CONVERSATION_LABEL: {
+    input: {
+      connection_id: string;
+      conversation_id: string;
+      add?: string[] | undefined;
+      remove?: string[] | undefined;
+      visibility?: "external" | "internal" | undefined;
+    };
+    output: {
+      visibility: "external" | "internal";
+      labels: {
+        key_id: string;
+        key: string;
+        value_id: string;
+        value: string;
+      }[];
+    };
+  };
+  CHANNELS_SHARE_KEY_CREATE: {
+    input: {
+      name: string;
+      label_value_ids: string[];
+      expires_in_days?: number | undefined;
+    };
+    output: {
+      id: string;
+      name: string;
+      key: string;
+      expires_at: string | null;
+    };
   };
   TASK_BOARD_ITEM_CREATE: {
     input: {
@@ -3783,41 +3848,6 @@ export interface StudioToolIO {
         updated_at?: string | undefined;
         created_by?: string | undefined;
         created_at?: string | undefined;
-        organization_id?: string | undefined;
-        app_name?: string | null | undefined;
-        app_id?: string | null | undefined;
-        connection_type?:
-          | "HTTP"
-          | "SSE"
-          | "Websocket"
-          | "STDIO"
-          | "VIRTUAL"
-          | undefined;
-        connection_url?: string | null | undefined;
-        connection_headers?:
-          | {
-              command: string;
-              args?: string[] | undefined;
-              cwd?: string | undefined;
-              envVars?: Record<string, string> | undefined;
-            }
-          | { headers?: Record<string, string> | undefined }
-          | null
-          | undefined;
-        oauth_config?:
-          | {
-              authorizationEndpoint: string;
-              tokenEndpoint: string;
-              clientId: string;
-              scopes: string[];
-              grantType: "authorization_code" | "client_credentials";
-              introspectionEndpoint?: string | undefined;
-              clientSecret?: string | undefined;
-            }
-          | null
-          | undefined;
-        configuration_state?: Record<string, unknown> | null | undefined;
-        configuration_scopes?: string[] | null | undefined;
         tools?:
           | {
               name: string;
@@ -3867,6 +3897,41 @@ export interface StudioToolIO {
             }[]
           | null
           | undefined;
+        organization_id?: string | undefined;
+        app_name?: string | null | undefined;
+        app_id?: string | null | undefined;
+        connection_type?:
+          | "HTTP"
+          | "SSE"
+          | "Websocket"
+          | "STDIO"
+          | "VIRTUAL"
+          | undefined;
+        connection_url?: string | null | undefined;
+        connection_headers?:
+          | {
+              command: string;
+              args?: string[] | undefined;
+              cwd?: string | undefined;
+              envVars?: Record<string, string> | undefined;
+            }
+          | { headers?: Record<string, string> | undefined }
+          | null
+          | undefined;
+        oauth_config?:
+          | {
+              authorizationEndpoint: string;
+              tokenEndpoint: string;
+              clientId: string;
+              scopes: string[];
+              grantType: "authorization_code" | "client_credentials";
+              introspectionEndpoint?: string | undefined;
+              clientSecret?: string | undefined;
+            }
+          | null
+          | undefined;
+        configuration_state?: Record<string, unknown> | null | undefined;
+        configuration_scopes?: string[] | null | undefined;
         bindings?: string[] | null | undefined;
         url_slug?: string | null | undefined;
         connection_token?: string | null | undefined;
@@ -9967,7 +10032,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "public" | "private" | "internal" | null;
+        visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;
@@ -9993,7 +10058,7 @@ export interface StudioToolIO {
         externalId: string;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "public" | "private" | "internal";
+        visibility: "internal" | "public" | "private";
         description: string | null;
         updatedAt: string | null;
       }[];
@@ -10013,7 +10078,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "public" | "private" | "internal" | null;
+        visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;
@@ -10034,7 +10099,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "public" | "private" | "internal" | null;
+        visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;
@@ -10059,7 +10124,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "public" | "private" | "internal" | null;
+        visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;
