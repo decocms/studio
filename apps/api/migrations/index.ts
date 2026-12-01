@@ -18,6 +18,7 @@ import * as migration274connectionsecretfields from "./274-connection-secret-fie
 import * as migration275ordermonitorforecasts from "./275-order-monitor-forecasts";
 import * as migration276channels from "./276-channels";
 import * as migration277automationgithubpullrequesttrigger from "./277-automation-github-pull-request-trigger";
+import * as migration278alertemailsubscriptions from "./278-alert-email-subscriptions";
 import * as migration279channelslabels from "./279-channels-labels";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
@@ -596,6 +597,7 @@ const migrations: Record<string, Migration> = {
   "276-channels": migration276channels,
   "277-automation-github-pull-request-trigger":
     migration277automationgithubpullrequesttrigger,
+  "278-alert-email-subscriptions": migration278alertemailsubscriptions,
   "279-channels-labels": migration279channelslabels,
 };
 

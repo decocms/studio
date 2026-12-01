@@ -36,6 +36,7 @@ import { isSecretBlock } from "@decocms/shared/decofile";
 import { isSecretField } from "./fields/secret-field";
 import { SecretFieldForBackend } from "./fields/protocol-secret-field";
 import { isLazyFieldSchema, unwrapLazy, wrapLazy } from "./lazy-value";
+import { CopyFieldLinkButton } from "./content-link";
 import {
   isEmptyFieldValue,
   RequiredFieldProvider,
@@ -547,6 +548,8 @@ interface SchemaFormProps {
    * remount of the form (a re-read of the same block) keeps them open.
    */
   expansion?: ObjectFieldExpansionStore;
+  /** Outermost form only, without `expansion`: object groups open on mount (a content link's path). */
+  initialExpandedPaths?: readonly string[];
 }
 
 /**
@@ -593,7 +596,10 @@ function RootSchemaForm(props: SchemaFormProps) {
     persistDefaults,
   );
   return (
-    <ObjectFieldExpansionProvider store={props.expansion}>
+    <ObjectFieldExpansionProvider
+      store={props.expansion}
+      initialExpanded={props.initialExpandedPaths}
+    >
       <SchemaFormBody {...props} value={seeded} />
     </ObjectFieldExpansionProvider>
   );
@@ -849,7 +855,14 @@ function SchemaFormBody({
             required={isRequired}
             invalid={isRequired && isEmptyFieldValue(objValue[key])}
           >
-            {field}
+            {/* Addressable by path: content links reveal it, and its gutter button copies one. */}
+            <div
+              data-field-path={fieldPath}
+              className="relative min-w-0 scroll-my-6 [&:hover:not(:has([data-field-path]:hover))>[data-field-link]]:opacity-100 [&:not(:has(>:not([data-field-link])))]:hidden"
+            >
+              <CopyFieldLinkButton path={fieldPath} />
+              {field}
+            </div>
           </RequiredFieldProvider>
         );
       })}

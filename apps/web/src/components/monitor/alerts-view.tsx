@@ -14,6 +14,7 @@ import {
   InputGroupInput,
 } from "@decocms/ui/components/input.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
+import { Switch } from "@decocms/ui/components/switch.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { taskKey } from "@decocms/shared/task-key";
 import { ruleLabel } from "@/components/order-monitor/order-monitor-day";
@@ -21,6 +22,7 @@ import {
   type Alert,
   type AlertRule,
   useAckedAlerts,
+  useAlertEmails,
   useAlertRules,
   useAlerts,
 } from "@/hooks/use-alerts";
@@ -381,6 +383,40 @@ function RulesForm({
   );
 }
 
+/** Whether the user gets the organization's new alerts by email. */
+function EmailToggle({ orgSlug }: { orgSlug: string }) {
+  const t = useT();
+  const emails = useAlertEmails(orgSlug);
+  if (emails.failed) {
+    return (
+      <div className="surface flex items-center gap-4 px-5 py-4">
+        <span className="flex-1 text-sm text-muted-foreground">
+          {t("monitor.alerts.email.failed")}
+        </span>
+        <Button variant="outline" size="sm" onClick={emails.retry}>
+          {t("monitor.alerts.email.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (emails.subscribed === undefined) return <Skeleton className="h-[72px]" />;
+  return (
+    <label className="surface flex cursor-pointer items-center gap-4 px-5 py-4">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-sm font-medium text-foreground">
+          {t("monitor.alerts.email.title")}
+        </span>
+        <span className="text-meta">{t("monitor.alerts.email.hint")}</span>
+      </span>
+      <Switch
+        checked={emails.subscribed}
+        disabled={emails.saving}
+        onCheckedChange={emails.set}
+      />
+    </label>
+  );
+}
+
 export function AlertsView({
   orgSlug,
   stores,
@@ -407,6 +443,7 @@ export function AlertsView({
 
   return (
     <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-4 pt-6 pb-10 md:px-10">
+      <EmailToggle orgSlug={orgSlug} />
       <Section title={t("monitor.alerts.open")} count={open.length}>
         {openQuery.loading ? (
           <Skeleton className="h-24" />

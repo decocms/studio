@@ -368,6 +368,17 @@ export interface AlertTable {
   acked_by: ColumnType<string | null, never, string | null>;
   ack_note: ColumnType<string | null, never, string | null>;
   task_board_item_id: ColumnType<string | null, never, string | null>;
+  /** When its email went out; null = not yet (migration 278). */
+  emailed_at: ColumnType<Date | null, never, Date | string | null>;
+  /** When the row was written; `created_at` may be backdated (migration 278). */
+  opened_at: ColumnType<Date, never, never>;
+}
+
+/** Who gets the org's new alerts by email; a row = subscribed (migration 278). */
+export interface AlertEmailSubscriptionsTable {
+  organization_id: string;
+  user_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
 /** An outside channel's account and the Studio user it is (migration 271). */
@@ -3072,6 +3083,7 @@ export interface Database {
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
   alert_rule_settings: AlertRuleSettingsTable;
+  alert_email_subscriptions: AlertEmailSubscriptionsTable;
   plan_goals: PlanGoalTable;
   member_plan_state: MemberPlanStateTable;
   plan_goal_cases: PlanGoalCaseTable;
