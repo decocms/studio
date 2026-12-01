@@ -401,6 +401,11 @@ configMap:
     # max_connections from the formula, or lower this, before scaling up.
     DATABASE_POOL_MAX: "20"
     DECO_AI_GATEWAY_ENABLED: "false"
+    # New Freestyle sandboxes fork a snapshot of their repo (cloned, installed,
+    # serving), rebuilt in the background when the default branch moves. On by
+    # default for every org; "false" is the fleet-wide kill switch, which puts
+    # every new sandbox back on a full clone and install.
+    # STUDIO_SANDBOX_REPO_SNAPSHOTS: "true"
     # Each channel worker's origin, by source, for the CHANNELS_ACTION_* tools
     # (with secret.CHANNELS_HUB_TOKEN). A JSON object of https URLs; anything
     # else leaves the tools off.

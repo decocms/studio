@@ -437,6 +437,10 @@ export function resolveConfig(
       envVars.SANDBOX_PREWARM_ON_THREAD_CREATE,
     ),
     sandboxPersistentHarnessEnabled: toBool(envVars.SANDBOX_PERSISTENT_HARNESS),
+    sandboxRepoSnapshotsEnabled: toBoolWithDefault(
+      envVars.STUDIO_SANDBOX_REPO_SNAPSHOTS,
+      true,
+    ),
     sandboxReleaseGraceMs: toPositiveIntegerOrDefault(
       "SANDBOX_RELEASE_GRACE_MS",
       envVars.SANDBOX_RELEASE_GRACE_MS,

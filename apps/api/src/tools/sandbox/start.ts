@@ -885,7 +885,10 @@ async function provisionSandbox(params: StartParams): Promise<{
           // already cloned, installed and serving. The provider only forks a
           // snapshot older than the default branch's head when the claim's
           // checkout fetches; otherwise it clones fresh (see repoSnapshotFor).
-          repoSnapshot: true,
+          // STUDIO_SANDBOX_REPO_SNAPSHOTS=false turns it off fleet-wide.
+          ...(getSettings().sandboxRepoSnapshotsEnabled
+            ? { repoSnapshot: true }
+            : {}),
           ...(purpose ? { purpose } : {}),
           ...(provider ? { provider } : {}),
           ...(sandboxImage !== "default" ? { sandboxImage } : {}),
