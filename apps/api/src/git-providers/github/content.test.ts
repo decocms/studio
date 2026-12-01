@@ -403,6 +403,9 @@ describe("GithubContentClient.commitFiles with inline content", () => {
 
 describe("GithubContentClient tree reads across requests", () => {
   const head = "a".repeat(40);
+  const root = "1".repeat(40);
+  const deco = "2".repeat(40);
+  const blocks = "3".repeat(40);
   const gets: string[] = [];
   let server: ReturnType<typeof Bun.serve>;
   const previousBase = process.env.GITHUB_API_BASE_URL;
@@ -414,21 +417,24 @@ describe("GithubContentClient tree reads across requests", () => {
         const { pathname } = new URL(req.url);
         gets.push(pathname);
         if (pathname.endsWith(`/git/commits/${head}`)) {
-          return Response.json({ tree: { sha: "root" } });
+          return Response.json({ tree: { sha: root } });
         }
         const tree = (entries: Array<Record<string, unknown>>) =>
           Response.json({ tree: entries, truncated: false });
-        if (pathname.endsWith("/git/trees/root")) {
+        if (
+          pathname.endsWith(`/git/trees/${root}`) ||
+          pathname.endsWith("/git/trees/main")
+        ) {
           return tree([
-            { path: ".deco", mode: "040000", type: "tree", sha: "deco" },
+            { path: ".deco", mode: "040000", type: "tree", sha: deco },
           ]);
         }
-        if (pathname.endsWith("/git/trees/deco")) {
+        if (pathname.endsWith(`/git/trees/${deco}`)) {
           return tree([
-            { path: "blocks", mode: "040000", type: "tree", sha: "blocks" },
+            { path: "blocks", mode: "040000", type: "tree", sha: blocks },
           ]);
         }
-        if (pathname.endsWith("/git/trees/blocks")) {
+        if (pathname.endsWith(`/git/trees/${blocks}`)) {
           return tree([
             {
               path: "Header.json",
@@ -481,6 +487,7 @@ describe("GithubContentClient tree reads across requests", () => {
   });
 
   it("never serves one credential's reads to another", async () => {
+    await newClient().listDecofileEntries(head, null);
     gets.length = 0;
     await newClient("other").listDecofileEntries(head, null);
     expect(gets).toHaveLength(4);
@@ -493,5 +500,12 @@ describe("GithubContentClient tree reads across requests", () => {
       newClient("concurrent").listDecofileEntries(head, null),
     ]);
     expect(gets).toHaveLength(4);
+  });
+
+  it("never caches a listing read by branch name", async () => {
+    gets.length = 0;
+    await newClient().listDecofileEntries("main", null);
+    await newClient().listDecofileEntries("main", null);
+    expect(gets.filter((p) => p.endsWith("/git/trees/main"))).toHaveLength(2);
   });
 });

@@ -127,8 +127,8 @@ function cacheTreeListing(key: string, entries: GithubEntry[]): void {
   }
 }
 
-/** A full commit sha: a branch or tag name moves, so it is never cached. */
-const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+/** A full object sha: a branch or tag name moves, so it is never cached. */
+const GIT_SHA = /^[0-9a-f]{40}$/i;
 
 /** Largest file `commitFiles` sends inline in the tree write. */
 const MAX_INLINE_CONTENT_BYTES = 1024 * 1024;
@@ -605,7 +605,7 @@ export class GithubContentClient implements RepoContentClient {
     if (memo) return memo;
     return treeListingReads.run(key, async () => {
       const entries = await this.fetchTreeListing(treeSha);
-      cacheTreeListing(key, entries);
+      if (GIT_SHA.test(treeSha)) cacheTreeListing(key, entries);
       return entries;
     });
   }
@@ -668,7 +668,7 @@ export class GithubContentClient implements RepoContentClient {
         { allow: [404, 422] },
       );
       if (status !== 200 || !json?.tree?.sha) return treeish;
-      if (COMMIT_SHA.test(treeish)) treeShaOfCommit.set(key, json.tree.sha);
+      if (GIT_SHA.test(treeish)) treeShaOfCommit.set(key, json.tree.sha);
       return json.tree.sha;
     });
   }
