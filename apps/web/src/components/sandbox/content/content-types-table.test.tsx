@@ -134,4 +134,39 @@ describe("ContentTypesTable", () => {
     expect(view.queryByText("CMS")).toBeNull();
     expect(view.getAllByText("Settings").length).toBeGreaterThan(0);
   });
+
+  test("a truncated redirect path shows in full on hover", () => {
+    const from = "/a/very/long/source/path/that/would/push/columns/off/screen";
+    const to = "/a/very/long/destination/path?with=query&params=too";
+    const redirects: ContentType = {
+      id: "redirect",
+      group: "redirects",
+      title: "Redirects",
+      entries: [
+        {
+          key: "r1",
+          block: { __resolveType: "redirect", from, to, permanent: true },
+          status: "published",
+        },
+      ],
+      changed: 0,
+    };
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ContentTypesTable
+          tree={{ ...tree, redirects, all: [pages, redirects] }}
+          type={redirects}
+          onOpen={() => {}}
+          onRestore={() => {}}
+          restoring={null}
+        />
+      </QueryClientProvider>,
+    );
+    for (const path of [from, to]) {
+      const cell = view.getByText(path).closest("td") as HTMLElement;
+      expect(cell.querySelector(`[title="${path}"]`)).toBeTruthy();
+    }
+    const row = view.getByText(from).closest("tr") as HTMLElement;
+    expect(within(row).getByText("Permanent")).toBeTruthy();
+  });
 });
