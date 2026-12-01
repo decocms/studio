@@ -186,7 +186,10 @@ export function SchemaFormPanel({
     ) : null;
 
   return (
-    <div className="min-w-0 max-w-full overflow-x-hidden px-6 py-4">
+    <div
+      data-section-form=""
+      className="min-w-0 max-w-full overflow-x-hidden px-6 py-4"
+    >
       <div className="mx-auto max-w-2xl">
         {beforeForm}
         {formBody ?? (

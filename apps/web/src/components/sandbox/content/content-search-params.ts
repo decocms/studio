@@ -15,6 +15,10 @@ import { z } from "zod";
  * (set by `/choose-editor`) — the CMS page id, the concrete URL and its route
  * template. `contentCollection`/`contentItem`: Blog Manager "Editar no Studio"
  * — a blog collection plus the decofile block key of the record to open.
+ * `contentSection`/`contentField`: a content link (the editor's "Copy link")
+ * — the page section to open (by position) and the form field path inside it
+ * to reveal, e.g. `items.0.title`; with `contentCollection=sections`, the
+ * field of a saved section.
  */
 
 export const contentSearchParams = {
@@ -23,6 +27,8 @@ export const contentSearchParams = {
   contentPathTemplate: z.string().optional(),
   contentCollection: z.string().optional(),
   contentItem: z.string().optional(),
+  contentSection: z.number().int().nonnegative().optional().catch(undefined),
+  contentField: z.string().optional().catch(undefined),
 } as const;
 
 export type ContentSearchParams = z.infer<

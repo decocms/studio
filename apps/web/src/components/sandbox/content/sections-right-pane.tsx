@@ -5,6 +5,7 @@ import { SavedSectionEditor } from "./saved-section-editor";
 import { EmptyMessage } from "./empty-message";
 import { HeldBlockView } from "./held-block-view";
 import { useT } from "@/i18n/use-t.ts";
+import type { ContentLinkSearch } from "@/components/sections-editor/content-link";
 
 export function SectionsRightPane({
   selection,
@@ -17,6 +18,8 @@ export function SectionsRightPane({
   isCreating,
   onCreateAvailable,
   onSaveReferencedBlock,
+  deepLinkField,
+  contentLink,
 }: {
   selection:
     | { collection: "sections"; key: string }
@@ -42,6 +45,9 @@ export function SectionsRightPane({
     blockKey: string,
     data: Record<string, unknown>,
   ) => void;
+  /** A content link's field in the open saved section, read on mount. */
+  deepLinkField?: string;
+  contentLink?: ((search: ContentLinkSearch) => string) | null;
 }) {
   const t = useT();
 
@@ -95,6 +101,8 @@ export function SectionsRightPane({
         decofile={decofile}
         blockKey={selection.key}
         onSaveReferencedBlock={onSaveReferencedBlock}
+        deepLinkField={deepLinkField}
+        contentLink={contentLink}
       />
     </HeldBlockView>
   );

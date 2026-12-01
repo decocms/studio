@@ -86,6 +86,12 @@ import { arrayMove } from "@dnd-kit/sortable";
 import type { ParsedSection } from "./section-list";
 import type { SchemaProperty } from "./resolve-schema";
 import { cachedResolveSchema } from "./fields/resolved-schema-cache";
+import {
+  type ContentLinkSearch,
+  FieldLinkProvider,
+  useCopyContentLink,
+} from "./content-link";
+import { fieldDeepLinkTarget, revealField } from "./field-deep-link";
 import { findSiteSeoEntry, resolveSeoTarget } from "./seo-block";
 import { useEnsureSiteSeoBlocks } from "./seo-editor";
 import { defaultPageSeoResolveType } from "./seo-schema";
@@ -328,6 +334,8 @@ export function SectionsEditor({
   activePageBlockKey = null,
   activeGlobalBlockKey = null,
   externalSelection,
+  deepLink = null,
+  contentLink = null,
   onSaved,
   initialEditSeo = false,
   onExitSeo,
@@ -354,6 +362,14 @@ export function SectionsEditor({
   /** Section index selected via click-through from the preview iframe. */
   /** Click-through from the preview iframe; `seq` distinguishes repeat clicks. */
   externalSelection?: { index: number; seq: number } | null;
+  /**
+   * A content link's target, read on mount: the page section to open
+   * (ignored for a global block, which opens on its own) and the field path
+   * inside it to reveal.
+   */
+  deepLink?: { section?: number; field?: string } | null;
+  /** Builds content links (see `useContentLink`); unset, nothing offers one. */
+  contentLink?: ((search: ContentLinkSearch) => string) | null;
   /** Called after a successful auto-save so the parent can reload the preview. */
   onSaved?: () => void;
   /** Open the inline page SEO form on mount (e.g. after "Edit SEO" from a host menu). */
@@ -530,6 +546,14 @@ export function SectionsEditor({
       prev.resetKey === formResetKey ? { ...prev, resetKey: next } : prev,
     );
   };
+  // A content link's target still to open (see the deep link block below).
+  const [pendingDeepLink, setPendingDeepLink] = useState<{
+    section?: number;
+    field?: string;
+    /** The section it opened; the field applies to that section only. */
+    opened?: number;
+  } | null>(deepLink);
+  const copyContentLink = useCopyContentLink();
   const [makeReusableIndex, setMakeReusableIndex] = useState<number | null>(
     null,
   );
@@ -1334,6 +1358,85 @@ export function SectionsEditor({
   const activeSchema =
     activeResolveType && meta
       ? cachedResolveSchema(activeResolveType, meta)
+      : null;
+
+  // Content link: open its section once the page's sections are read, then
+  // drill to its field once that section's form has a schema and a value.
+  const consumeDeepLink = () => setPendingDeepLink(null);
+  if (pendingDeepLink && pendingDeepLink.opened === undefined) {
+    if (isGlobalBlockMode && pendingDeepLink.field) {
+      setPendingDeepLink({ field: pendingDeepLink.field, opened: 0 });
+    } else if (isGlobalBlockMode || pendingDeepLink.section === undefined) {
+      consumeDeepLink();
+    } else if (parsedSections.length > 0) {
+      const section = pendingDeepLink.section;
+      if (openSectionAt(section, 0) && pendingDeepLink.field) {
+        setPendingDeepLink({ field: pendingDeepLink.field, opened: section });
+      } else {
+        consumeDeepLink();
+      }
+    }
+  } else if (
+    pendingDeepLink?.field &&
+    selectedSectionIndex !== null &&
+    selectedSectionIndex !== pendingDeepLink.opened
+  ) {
+    // Someone opened another section before the linked one's form was ready.
+    consumeDeepLink();
+  } else if (
+    pendingDeepLink?.field &&
+    selectedSectionIndex !== null &&
+    activeSchema &&
+    formValue
+  ) {
+    const field = pendingDeepLink.field;
+    const target = fieldDeepLinkTarget(field, activeSchema, formValue, meta);
+    const formKey = formResetKey + 1;
+    consumeDeepLink();
+    setFieldBreadcrumbs(target.crumbs);
+    // The link's groups open through the form's own store, so they stay
+    // open across re-reads like the ones the user opens.
+    setFormExpansion({
+      resetKey: formKey,
+      open: new Set(target.expandedPaths),
+    });
+    setFormResetKey(formKey);
+    revealField(
+      () =>
+        fieldScrollRef.current?.querySelector<HTMLElement>(
+          "[data-section-form]",
+        ) ?? null,
+      field,
+    );
+  }
+
+  // Links to what is open: a page's section (on the page's and the section's
+  // first variant, which is what a link opens) or a global block.
+  const linkedBlock = !contentLink
+    ? null
+    : isGlobalBlockMode
+      ? { contentCollection: "sections", contentItem: activeGlobalBlockKey }
+      : activePageKey && safeVariantIndex === 0
+        ? { contentPageId: activePageKey }
+        : null;
+  const sectionLink =
+    contentLink && linkedBlock && !isGlobalBlockMode
+      ? (index: number) =>
+          contentLink({ ...linkedBlock, contentSection: index })
+      : null;
+  const fieldLink =
+    contentLink &&
+    linkedBlock &&
+    selectedSectionIndex !== null &&
+    activeSectionVariantIndex === 0
+      ? (path: string) =>
+          contentLink({
+            ...linkedBlock,
+            ...(isGlobalBlockMode
+              ? {}
+              : { contentSection: selectedSectionIndex }),
+            contentField: path,
+          })
       : null;
 
   const savePageSections = (
@@ -4715,6 +4818,11 @@ export function SectionsEditor({
         onToggleLazy={asyncRenderAvailable ? handleToggleLazy : undefined}
         onAddVariant={handleAddSectionVariant}
         onDetach={handleDetachSection}
+        onCopyLink={
+          sectionLink
+            ? (index) => copyContentLink(sectionLink(index))
+            : undefined
+        }
         onAddSection={() => setAddSectionOpen(true)}
         canAddSection={canAddSection}
       />
@@ -5097,27 +5205,29 @@ export function SectionsEditor({
                       : null
                   }
                 >
-                  <SchemaFormPanel
-                    activeSchema={activeSchema}
-                    formValue={formValue}
-                    formResetKey={formResetKey}
-                    onFormChange={handleFormChange}
-                    onBreadcrumbChange={setFieldBreadcrumbs}
-                    breadcrumbPath={fieldBreadcrumbs}
-                    emptyMessage={t(
-                      "sectionsEditor.sectionsEditor.noEditableFieldsForVariant",
-                    )}
-                    meta={meta}
-                    decofile={decofile}
-                    onSaveReferencedBlock={saveReferencedBlock}
-                    sandbox={sandbox}
-                    previewBaseUrl={sectionPreviewBase}
-                    onRequestAddSection={handleRequestAddSection}
-                    onVariantMatcherOp={
-                      isGlobalBlockMode ? fieldVariantMatcherOps : undefined
-                    }
-                    expansion={formExpansionStore}
-                  />
+                  <FieldLinkProvider value={fieldLink}>
+                    <SchemaFormPanel
+                      activeSchema={activeSchema}
+                      formValue={formValue}
+                      formResetKey={formResetKey}
+                      onFormChange={handleFormChange}
+                      onBreadcrumbChange={setFieldBreadcrumbs}
+                      breadcrumbPath={fieldBreadcrumbs}
+                      emptyMessage={t(
+                        "sectionsEditor.sectionsEditor.noEditableFieldsForVariant",
+                      )}
+                      meta={meta}
+                      decofile={decofile}
+                      onSaveReferencedBlock={saveReferencedBlock}
+                      sandbox={sandbox}
+                      previewBaseUrl={sectionPreviewBase}
+                      onRequestAddSection={handleRequestAddSection}
+                      onVariantMatcherOp={
+                        isGlobalBlockMode ? fieldVariantMatcherOps : undefined
+                      }
+                      expansion={formExpansionStore}
+                    />
+                  </FieldLinkProvider>
                 </RootVariantFocusProvider>
               </NamedRuleFieldProvider>
             </ScrollArea>
@@ -5136,24 +5246,26 @@ export function SectionsEditor({
                       : null
                   }
                 >
-                  <SchemaFormPanel
-                    activeSchema={activeSchema}
-                    formValue={formValue}
-                    formResetKey={formResetKey}
-                    onFormChange={handleFormChange}
-                    onBreadcrumbChange={setFieldBreadcrumbs}
-                    breadcrumbPath={fieldBreadcrumbs}
-                    emptyMessage={t(
-                      "sectionsEditor.sectionsEditor.noEditableFieldsForGlobalBlock",
-                    )}
-                    meta={meta}
-                    decofile={decofile}
-                    onSaveReferencedBlock={saveReferencedBlock}
-                    sandbox={sandbox}
-                    previewBaseUrl={sectionPreviewBase}
-                    onRequestAddSection={handleRequestAddSection}
-                    expansion={formExpansionStore}
-                  />
+                  <FieldLinkProvider value={fieldLink}>
+                    <SchemaFormPanel
+                      activeSchema={activeSchema}
+                      formValue={formValue}
+                      formResetKey={formResetKey}
+                      onFormChange={handleFormChange}
+                      onBreadcrumbChange={setFieldBreadcrumbs}
+                      breadcrumbPath={fieldBreadcrumbs}
+                      emptyMessage={t(
+                        "sectionsEditor.sectionsEditor.noEditableFieldsForGlobalBlock",
+                      )}
+                      meta={meta}
+                      decofile={decofile}
+                      onSaveReferencedBlock={saveReferencedBlock}
+                      sandbox={sandbox}
+                      previewBaseUrl={sectionPreviewBase}
+                      onRequestAddSection={handleRequestAddSection}
+                      expansion={formExpansionStore}
+                    />
+                  </FieldLinkProvider>
                 </RootVariantFocusProvider>
               </NamedRuleFieldProvider>
             </ScrollArea>

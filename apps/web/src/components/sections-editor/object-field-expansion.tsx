@@ -37,13 +37,16 @@ export function togglePath(
 export function ObjectFieldExpansionProvider({
   children,
   store: ownerStore,
+  initialExpanded,
 }: {
   children: ReactNode;
   /** State kept by the form's owner, to survive the form's remount. */
   store?: ObjectFieldExpansionStore;
+  /** Without a `store`: paths open on mount; the user's toggles own the state afterwards. */
+  initialExpanded?: readonly string[];
 }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
-    () => new Set(),
+    () => new Set(initialExpanded),
   );
   const store: ObjectFieldExpansionStore = ownerStore ?? {
     isExpanded: (path) => expanded.has(path),
