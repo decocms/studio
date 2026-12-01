@@ -115,10 +115,10 @@ describe("channels permissions", () => {
     ).toBe(false);
   });
 
-  it("lets the built-in user label conversations but not share them", () => {
+  it("lets the built-in user manage labels but not decide what's shared", () => {
     expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_LIST")).toBe(true);
     expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_CREATE")).toBe(true);
-    expect(USER_ROLE_TOOLS.has("CHANNELS_CONVERSATION_LABEL")).toBe(true);
+    expect(USER_ROLE_TOOLS.has("CHANNELS_CONVERSATION_LABEL")).toBe(false);
     expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
     expect(BASIC_USAGE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
     expect(

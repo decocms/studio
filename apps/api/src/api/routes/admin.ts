@@ -652,54 +652,57 @@ export function createAdminRoutes(): Hono<Env> {
   app.get("/orgs/:orgId/channels/connections", async (c) => {
     const orgId = c.req.param("orgId");
     return c.json({
-      connections: await new ChannelsStorage(
-        getDb().db,
-      ).listAdminConnections(orgId),
+      connections: await new ChannelsStorage(getDb().db).listAdminConnections(
+        orgId,
+      ),
     });
   });
 
-  app.put("/orgs/:orgId/channels/connections/:connectionId/hub-link", async (c) => {
-    const orgId = c.req.param("orgId");
-    const connectionId = c.req.param("connectionId");
-    const raw = await c.req.json().catch(() => null);
-    const linked =
-      raw && typeof raw === "object" && !Array.isArray(raw)
-        ? (raw as { linked?: unknown }).linked
-        : undefined;
-    if (typeof linked !== "boolean") {
-      return c.json({ error: "Body must be { linked: boolean }" }, 400);
-    }
-    const { actorId: effectiveActorId, impersonatedBy } =
-      await getAuditActor(c);
-    const actorId = impersonatedBy ?? effectiveActorId;
-    const updated = await new ChannelsStorage(getDb().db).setSourceLink(
-      orgId,
-      connectionId,
-      linked ? (actorId ?? "deployment-admin") : null,
-    );
-    if (!updated) {
-      return c.json({ error: "Channel connection not found" }, 404);
-    }
-    auditAdminAction("channels_hub_link", {
-      actor_user_id: actorId,
-      ...(impersonatedBy ? { impersonated_user_id: effectiveActorId } : {}),
-      organization_id: orgId,
-      connection_id: connectionId,
-      linked,
-    });
-    posthog.capture({
-      distinctId: actorId ?? orgId,
-      event: "deployment_admin_channels_hub_link",
-      groups: { organization: orgId },
-      properties: {
+  app.put(
+    "/orgs/:orgId/channels/connections/:connectionId/hub-link",
+    async (c) => {
+      const orgId = c.req.param("orgId");
+      const connectionId = c.req.param("connectionId");
+      const raw = await c.req.json().catch(() => null);
+      const linked =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as { linked?: unknown }).linked
+          : undefined;
+      if (typeof linked !== "boolean") {
+        return c.json({ error: "Body must be { linked: boolean }" }, 400);
+      }
+      const { actorId: effectiveActorId, impersonatedBy } =
+        await getAuditActor(c);
+      const actorId = impersonatedBy ?? effectiveActorId;
+      const updated = await new ChannelsStorage(getDb().db).setSourceLink(
+        orgId,
+        connectionId,
+        linked ? (actorId ?? "deployment-admin") : null,
+      );
+      if (!updated) {
+        return c.json({ error: "Channel connection not found" }, 404);
+      }
+      auditAdminAction("channels_hub_link", {
         actor_user_id: actorId,
+        ...(impersonatedBy ? { impersonated_user_id: effectiveActorId } : {}),
         organization_id: orgId,
         connection_id: connectionId,
         linked,
-      },
-    });
-    return c.json({ linked });
-  });
+      });
+      posthog.capture({
+        distinctId: actorId ?? orgId,
+        event: "deployment_admin_channels_hub_link",
+        groups: { organization: orgId },
+        properties: {
+          actor_user_id: actorId,
+          organization_id: orgId,
+          connection_id: connectionId,
+          linked,
+        },
+      });
+      return c.json({ linked });
+    },
+  );
 
   // Site ownership (org_sites): which org owns a globally-unique slug, the gate behind Hosting/E2E/Analytics/Monitor.
   app.get("/orgs/:orgId/sites", async (c) => {

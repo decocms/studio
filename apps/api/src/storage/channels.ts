@@ -263,6 +263,7 @@ function conversationFilters(
   const filters: RawBuilder<boolean>[] = [];
   if (scope) {
     filters.push(sql<boolean>`${sql.ref(`${c}.visibility`)} = 'external'`);
+    filters.push(sql<boolean>`${sql.ref(`${c}.deleted_at`)} is null`);
     filters.push(hasLabel(c, scope.labelValueIds));
   }
   if (labelValueIds?.length) filters.push(hasLabel(c, labelValueIds));
@@ -1043,7 +1044,11 @@ export class ChannelsStorage {
     const rows = await q.orderBy("k.key").orderBy("v.value").execute();
     const keys = new Map<string, ChannelLabelKey>();
     for (const r of rows) {
-      const key = keys.get(r.key_id) ?? { id: r.key_id, key: r.key, values: [] };
+      const key = keys.get(r.key_id) ?? {
+        id: r.key_id,
+        key: r.key,
+        values: [],
+      };
       if (r.value_id && r.value !== null) {
         key.values.push({ id: r.value_id, value: r.value });
       }
@@ -1155,6 +1160,39 @@ export class ChannelsStorage {
     const known = new Set(await this.labelValuesOf(organizationId, input.add));
     if (input.add.some((id) => !known.has(id))) return null;
 
+    try {
+      await this.writeConversationLabels(organizationId, input);
+    } catch (err) {
+      // The conversation or a value went away since the checks above.
+      if (isForeignKeyViolation(err)) return null;
+      throw err;
+    }
+
+    const row = await this.db
+      .selectFrom("channels.conversations")
+      .select("visibility")
+      .where("connection_id", "=", input.connectionId)
+      .where("external_id", "=", input.conversationId)
+      .executeTakeFirst();
+    if (!row) return null;
+    const labels = await this.labelsOf(organizationId, [conversation], null);
+    return {
+      visibility: row.visibility,
+      labels:
+        labels.get(`${input.connectionId}\u0000${input.conversationId}`) ?? [],
+    };
+  }
+
+  private async writeConversationLabels(
+    organizationId: string,
+    input: {
+      connectionId: string;
+      conversationId: string;
+      add: string[];
+      remove: string[];
+      visibility?: ChannelVisibility;
+    },
+  ): Promise<void> {
     await this.db.transaction().execute(async (trx) => {
       if (input.remove.length) {
         await trx
@@ -1176,10 +1214,12 @@ export class ChannelsStorage {
               source: "manual" as const,
             })),
           )
+          // One the source already keeps stays the source's, so a revocation
+          // from the source still removes it.
           .onConflict((oc) =>
             oc
               .columns(["connection_id", "conversation_id", "label_value_id"])
-              .doUpdateSet({ source: "manual" }),
+              .doNothing(),
           )
           .execute();
       }
@@ -1189,19 +1229,6 @@ export class ChannelsStorage {
         ]);
       }
     });
-
-    const row = await this.db
-      .selectFrom("channels.conversations")
-      .select("visibility")
-      .where("connection_id", "=", input.connectionId)
-      .where("external_id", "=", input.conversationId)
-      .executeTakeFirstOrThrow();
-    const labels = await this.labelsOf(organizationId, [conversation], null);
-    return {
-      visibility: row.visibility,
-      labels:
-        labels.get(`${input.connectionId}\u0000${input.conversationId}`) ?? [],
-    };
   }
 
   /**
@@ -1223,21 +1250,29 @@ export class ChannelsStorage {
       .where("connection_id", "=", connectionId)
       .where("external_id", "in", ids)
       .execute();
-    const visibilityOf = new Map(stored.map((c) => [c.external_id, c.visibility]));
+    const visibilityOf = new Map(
+      stored.map((c) => [c.external_id, c.visibility]),
+    );
     const current = await this.db
       .selectFrom("channels.conversation_labels as l")
       .innerJoin("channels.label_values as v", "v.id", "l.label_value_id")
       .innerJoin("channels.label_keys as k", "k.id", "v.key_id")
-      .select(["l.conversation_id", "k.key", "v.value"])
+      .select(["l.conversation_id", "l.source", "k.key", "v.value"])
       .where("l.connection_id", "=", connectionId)
-      .where("l.source", "=", "ingest")
       .where("l.conversation_id", "in", ids)
       .execute();
-    const labelsOf = new Map<string, Set<string>>();
+    // Every label a conversation has, and the ones ingestion owns: a label a
+    // person set counts as present, but only ingestion's can be stale.
+    const allOf = new Map<string, Set<string>>();
+    const ingestOf = new Map<string, Set<string>>();
     for (const r of current) {
-      const set = labelsOf.get(r.conversation_id) ?? new Set<string>();
-      set.add(pairKey(r));
-      labelsOf.set(r.conversation_id, set);
+      const add = (map: Map<string, Set<string>>) => {
+        const set = map.get(r.conversation_id) ?? new Set<string>();
+        set.add(pairKey(r));
+        map.set(r.conversation_id, set);
+      };
+      add(allOf);
+      if (r.source === "ingest") add(ingestOf);
     }
 
     const visible: { id: string; visibility: ChannelVisibility }[] = [];
@@ -1249,8 +1284,12 @@ export class ChannelsStorage {
         visible.push({ id: rule.id, visibility: rule.visibility });
       }
       const want = new Set(rule.labels.map(pairKey));
-      const have = labelsOf.get(rule.id) ?? new Set<string>();
-      if (want.size !== have.size || [...want].some((k) => !have.has(k))) {
+      const all = allOf.get(rule.id) ?? new Set<string>();
+      const ingested = ingestOf.get(rule.id) ?? new Set<string>();
+      if (
+        [...want].some((k) => !all.has(k)) ||
+        [...ingested].some((k) => !want.has(k))
+      ) {
         relabel.set(rule.id, rule.labels);
       }
     }
@@ -1264,6 +1303,11 @@ export class ChannelsStorage {
 }
 
 type Db = Kysely<Database> | Transaction<Database>;
+
+const isForeignKeyViolation = (err: unknown) =>
+  typeof err === "object" &&
+  err !== null &&
+  (err as { code?: unknown }).code === "23503";
 
 /** Set visibility where it changed; conversations not stored are skipped. */
 async function setVisibility(
@@ -1294,7 +1338,8 @@ async function ensureLabels(
 ): Promise<Map<string, ChannelLabel>> {
   const found = new Map<string, ChannelLabel>();
   if (labels.length === 0) return found;
-  const keys = [...new Set(labels.map((l) => l.key))];
+  // Sorted, so concurrent ingests take the unique-index locks in one order.
+  const keys = [...new Set(labels.map((l) => l.key))].sort();
   await db
     .insertInto("channels.label_keys")
     .values(
@@ -1313,10 +1358,12 @@ async function ensureLabels(
     .where("key", "in", keys)
     .execute();
   const keyId = new Map(keyRows.map((k) => [k.key, k.id]));
-  const pairs = lastByKey(labels, pairKey).flatMap((l) => {
-    const id = keyId.get(l.key);
-    return id ? [{ ...l, keyId: id }] : [];
-  });
+  const pairs = lastByKey(labels, pairKey)
+    .sort((a, b) => pairKey(a).localeCompare(pairKey(b)))
+    .flatMap((l) => {
+      const id = keyId.get(l.key);
+      return id ? [{ ...l, keyId: id }] : [];
+    });
   if (pairs.length === 0) return found;
   await db
     .insertInto("channels.label_values")
@@ -1357,7 +1404,11 @@ async function replaceIngestLabels(
   labelled: Map<string, ChannelLabelInput[]>,
 ): Promise<void> {
   if (labelled.size === 0) return;
-  const ids = await ensureLabels(db, organizationId, [...labelled.values()].flat());
+  const ids = await ensureLabels(
+    db,
+    organizationId,
+    [...labelled.values()].flat(),
+  );
   await db
     .deleteFrom("channels.conversation_labels")
     .where("connection_id", "=", connectionId)

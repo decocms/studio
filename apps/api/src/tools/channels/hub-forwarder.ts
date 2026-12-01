@@ -11,7 +11,7 @@
  * Who else may read a conversation comes along too: the hub's `visibility`
  * (pending = internal) and, as `account` labels, the accounts the hub's
  * `org_access` ties it to. The hub changes those without moving `mirrored_at`,
- * so a rules pass (`rules: true`) re-reads them for every linked conversation.
+ * so rules passes re-read them, one window of conversations per pass.
  */
 
 import type { Pool } from "pg";
@@ -26,8 +26,9 @@ import type {
 const HUB_BATCH = 1000;
 
 /**
- * Conversations a rules pass re-reads per connection, by hub id. Past it, a
- * conversation's rules still arrive whenever its row changes in the hub.
+ * Conversations a rules pass re-reads per connection. Passes walk the
+ * connection's conversations window by window, so each one is re-read every
+ * `ceil(total / RULES_BATCH)` passes.
  */
 const RULES_BATCH = 5000;
 
@@ -265,11 +266,27 @@ const ACCOUNTS_OF = `coalesce((SELECT array_agg(DISTINCT a.account_slug ORDER BY
     FROM channels.org_access a
     WHERE a.conversation_id = c.id AND a.account_slug IS NOT NULL), '{}') AS accounts`;
 
-/** Every conversation of a hub connection, with its visibility and accounts. */
+/**
+ * One window of a hub connection's conversations, with their visibility and
+ * accounts: window `pass` modulo how many windows there are.
+ */
 async function readHubRules(
   source: Pool,
   hubConnectionId: string,
+  pass: number,
 ): Promise<ChannelConversationRules[]> {
+  const total = Number(
+    (
+      await source.query<{ n: string }>(
+        `SELECT count(*) AS n FROM channels.conversations
+          WHERE primary_connection = $1 AND personal_owner IS NULL`,
+        [hubConnectionId],
+      )
+    ).rows[0]?.n ?? 0,
+  );
+  if (total === 0) return [];
+  const windows = Math.ceil(total / RULES_BATCH);
+  const offset = (Math.abs(Math.trunc(pass)) % windows) * RULES_BATCH;
   const { rows } = await source.query<{
     external_id: string;
     visibility: string | null;
@@ -279,8 +296,8 @@ async function readHubRules(
       FROM channels.conversations c
       WHERE primary_connection = $1 AND personal_owner IS NULL
       ORDER BY id COLLATE "C"
-      LIMIT $2`,
-    [hubConnectionId, RULES_BATCH],
+      LIMIT $2 OFFSET $3`,
+    [hubConnectionId, RULES_BATCH, offset],
   );
   return rows.map(rulesOf);
 }
@@ -351,7 +368,8 @@ export async function forwardConnection(
   storage: ChannelsStorage,
   source: Pool,
   connection: ChannelSourceSync,
-  opts: { limit?: number; rules?: boolean } = {},
+  /** `rulesPass`: also run that rules pass (see `readHubRules`). */
+  opts: { limit?: number; rulesPass?: number } = {},
 ): Promise<{ forwarded: number; error?: string }> {
   const hubConnectionId = `${connection.source}:${connection.externalId}`;
   try {
@@ -368,11 +386,11 @@ export async function forwardConnection(
         toEvents(connection.source, batch),
       );
     }
-    if (opts.rules) {
+    if (opts.rulesPass !== undefined) {
       await storage.applyConversationRules(
         connection.organizationId,
         connection.id,
-        await readHubRules(source, hubConnectionId),
+        await readHubRules(source, hubConnectionId, opts.rulesPass),
       );
     }
     await storage.recordSourceSync(connection.id, batch.cursor);

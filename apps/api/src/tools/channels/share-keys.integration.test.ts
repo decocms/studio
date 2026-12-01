@@ -17,8 +17,10 @@ import {
 import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
+import { API_KEY_UPDATE } from "../apiKeys/update";
 import {
   CHANNELS_CONNECTION_DELETE,
+  CHANNELS_CONNECTION_LIST,
   CHANNELS_CONVERSATION_LABEL,
   CHANNELS_CONVERSATION_LIST,
   CHANNELS_LABEL_CREATE,
@@ -50,6 +52,7 @@ describe("channels share keys", () => {
   let connectionId: string;
   let acmeValueId: string;
   const created: Record<string, unknown>[] = [];
+  const updated: Record<string, unknown>[] = [];
 
   function makeCtx(toolName: string, principal: Principal): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
@@ -64,6 +67,31 @@ describe("channels share keys", () => {
               getCachedBuiltinRoleStatements(),
             ) === "grant",
       apiKey: {
+        list: async () => [
+          {
+            id: "key_share",
+            name: "share",
+            userId: USER_ID,
+            metadata: {
+              organization: { id: ORG_ID },
+              channelsScope: {
+                labelValueIds: ["chlv_x"],
+                visibility: "external",
+              },
+            },
+          },
+        ],
+        update: async (data: Record<string, unknown>) => {
+          updated.push(data);
+          return {
+            id: "key_share",
+            name: data.name,
+            userId: USER_ID,
+            permissions: {},
+            expiresAt: null,
+            createdAt: new Date(),
+          };
+        },
         create: async (data: Record<string, unknown>) => {
           created.push(data);
           return {
@@ -265,5 +293,61 @@ describe("channels share keys", () => {
         makeCtx("CHANNELS_SHARE_KEY_CREATE", { kind: "member", role: "user" }),
       ),
     ).rejects.toThrow();
+  });
+
+  it("a share key sees which channel a connection is, not its account or name", async () => {
+    const { connections } = await CHANNELS_CONNECTION_LIST.handler(
+      {},
+      makeCtx("CHANNELS_CONNECTION_LIST", shareKey([acmeValueId])),
+    );
+    expect(connections).toHaveLength(1);
+    expect(connections[0]).toMatchObject({
+      source: "whatsapp",
+      external_id: "",
+      name: null,
+      created_by: null,
+    });
+  });
+
+  it("labeling needs channels:share: the built-in user can't expose a conversation", async () => {
+    await expect(
+      CHANNELS_CONVERSATION_LABEL.handler(
+        {
+          connection_id: connectionId,
+          conversation_id: "internal-about-client",
+          add: [],
+          remove: [],
+          visibility: "external",
+        },
+        makeCtx("CHANNELS_CONVERSATION_LABEL", {
+          kind: "member",
+          role: "user",
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(await listIds(shareKey([acmeValueId]))).toEqual(["client-group"]);
+  });
+
+  it("editing a share key through API_KEY_UPDATE keeps its scope", async () => {
+    await API_KEY_UPDATE.handler(
+      { keyId: "key_share", name: "renamed", metadata: { note: "x" } },
+      makeCtx("API_KEY_UPDATE", owner),
+    );
+    expect(updated.at(-1)?.metadata).toMatchObject({
+      note: "x",
+      channelsScope: { labelValueIds: ["chlv_x"], visibility: "external" },
+    });
+    await API_KEY_UPDATE.handler(
+      {
+        keyId: "key_share",
+        metadata: {
+          channelsScope: { labelValueIds: [], visibility: "external" },
+        },
+      },
+      makeCtx("API_KEY_UPDATE", owner),
+    );
+    expect(updated.at(-1)?.metadata).toMatchObject({
+      channelsScope: { labelValueIds: ["chlv_x"], visibility: "external" },
+    });
   });
 });

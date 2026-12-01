@@ -129,6 +129,22 @@ async function channelsRead(ctx: StudioContext) {
   return { org, scope: readScopeOf(ctx) };
 }
 
+/**
+ * A connection as a share key sees it: which channel it is, not the owning
+ * org's account id, name or who created it.
+ */
+function forScope<
+  T extends {
+    external_id: string;
+    name: string | null;
+    created_by: string | null;
+  },
+>(connection: T, scope: ChannelReadScope | null): T {
+  return scope
+    ? { ...connection, external_id: "", name: null, created_by: null }
+    : connection;
+}
+
 /** A change: never through a share key, whatever its permissions say. */
 async function channelsWrite(ctx: StudioContext) {
   const org = await channelsOrg(ctx);
@@ -212,9 +228,11 @@ export const CHANNELS_CONNECTION_LIST = defineTool({
   outputSchema: z.object({ connections: z.array(ConnectionSchema) }),
   handler: async (_, ctx) => {
     const { org, scope } = await channelsRead(ctx);
-    return {
-      connections: await ctx.storage.channels.listConnections(org.id, scope),
-    };
+    const connections = await ctx.storage.channels.listConnections(
+      org.id,
+      scope,
+    );
+    return { connections: connections.map((c) => forScope(c, scope)) };
   },
 });
 
@@ -252,7 +270,7 @@ export const CHANNELS_CONNECTION_GET = defineTool({
       scope,
     );
     if (!detail) throw new Error(NOT_FOUND);
-    return detail;
+    return { ...detail, connection: forScope(detail.connection, scope) };
   },
 });
 

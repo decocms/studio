@@ -1916,6 +1916,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "CHANNELS_CONVERSATION_LABEL",
     description: "Label a channel conversation and set its visibility",
     category: "Connections",
+    dangerous: true,
   },
   {
     name: "CHANNELS_SHARE_KEY_CREATE",
@@ -2479,10 +2480,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_CONNECTION_DELETE",
       // Pairing, bots, groups: everything a channel's worker does but send.
       "CHANNELS_ACTION_CALL",
-      // The org's label vocabulary and which conversations carry it.
+      // The org's label vocabulary (who carries a label is channels:share).
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",
-      "CHANNELS_CONVERSATION_LABEL",
     ],
     dangerous: true,
   },
@@ -2514,14 +2514,16 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     tools: ["CHANNELS_ACTION_SEND"],
     dangerous: true,
   },
-  // Owners and admins only by default: the key reads outside the org.
+  // Owners and admins only by default: what it decides is read outside the
+  // org. Labeling and visibility are here too, since a label on an external
+  // conversation is what an existing share key reads.
   {
     id: "channels:share",
     label: "Share channels",
     description:
-      "Create keys another organization uses to read this organization's external, labeled conversations",
+      "Label conversations, set their visibility, and create keys another organization uses to read the external, labeled ones",
     section: "Connections & Agents",
-    tools: ["CHANNELS_SHARE_KEY_CREATE"],
+    tools: ["CHANNELS_CONVERSATION_LABEL", "CHANNELS_SHARE_KEY_CREATE"],
     dangerous: true,
   },
   {

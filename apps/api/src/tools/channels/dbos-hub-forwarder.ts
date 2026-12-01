@@ -8,8 +8,8 @@
  * A no-op without CHANNELS_SOURCE_DATABASE_URL, and it only copies into
  * connections a deployment admin linked to the hub, in orgs with
  * `channels_enabled` on. Every tenth minute it also brings each linked
- * conversation's visibility and account labels back in step, since the hub
- * changes those without moving its cursor. Runtime deps come from a
+ * conversation's visibility and account labels back in step, one window per
+ * pass, since the hub changes those without moving its cursor. Runtime deps come from a
  * module-level registry wired by app boot via `setChannelsHubForwarderRuntime`
  * BEFORE `DBOS.launch()`.
  */
@@ -75,7 +75,10 @@ async function hubForwarderWorkflowFn(
   const { db, sourceDatabaseUrl } = requireRuntime();
   if (!sourceDatabaseUrl) return;
   // From the scheduled time, so a replay makes the same choice.
-  const rules = scheduledTime.getUTCMinutes() % RULES_EVERY_MINUTES === 0;
+  const rulesPass =
+    scheduledTime.getUTCMinutes() % RULES_EVERY_MINUTES === 0
+      ? Math.floor(scheduledTime.getTime() / (RULES_EVERY_MINUTES * 60_000))
+      : undefined;
 
   const connections = await DBOS.runStep(
     () => new ChannelsStorage(db).listSourceSyncs(),
@@ -90,7 +93,7 @@ async function hubForwarderWorkflowFn(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
-          { rules },
+          { rulesPass },
         ),
       { name: `forwardChannelConnection:${connection.id}` },
     );

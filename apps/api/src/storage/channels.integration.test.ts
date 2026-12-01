@@ -483,7 +483,10 @@ describe("ChannelsStorage", () => {
         }),
       ]);
       await channels.ingest(orgId, connection.id, [
-        conv("g", { title: "Renamed", labels: [{ key: "account", value: "two" }] }),
+        conv("g", {
+          title: "Renamed",
+          labels: [{ key: "account", value: "two" }],
+        }),
       ]);
       const [c] = (
         await channels.listConversations(orgId, {
@@ -513,9 +516,15 @@ describe("ChannelsStorage", () => {
           visibility: "external",
           labels: [{ key: "account", value: "scope-beta" }],
         }),
-        message("shared", "s1", "2026-11-01T10:00:00Z", { text: "fatura atrasada" }),
-        message("internal-about", "i1", "2026-11-01T10:00:00Z", { text: "fatura interna" }),
-        message("other-client", "o1", "2026-11-01T10:00:00Z", { text: "fatura beta" }),
+        message("shared", "s1", "2026-11-01T10:00:00Z", {
+          text: "fatura atrasada",
+        }),
+        message("internal-about", "i1", "2026-11-01T10:00:00Z", {
+          text: "fatura interna",
+        }),
+        message("other-client", "o1", "2026-11-01T10:00:00Z", {
+          text: "fatura beta",
+        }),
       ]);
       const acme = (await channels.listLabels(orgId))
         .find((k) => k.key === "account")
@@ -553,7 +562,11 @@ describe("ChannelsStorage", () => {
       expect(hidden.messages).toEqual([]);
 
       const detail = await channels.getConnection(orgId, connection.id, scope);
-      expect(detail?.counts).toEqual({ conversations: 1, messages: 1, people: 0 });
+      expect(detail?.counts).toEqual({
+        conversations: 1,
+        messages: 1,
+        people: 0,
+      });
       expect(detail?.sync).toEqual({
         linked_at: null,
         source_cursor_at: null,
@@ -576,18 +589,27 @@ describe("ChannelsStorage", () => {
 
     test("an empty scope reads nothing, and a connection without in-scope conversations is hidden", async () => {
       const { connection } = await connect();
-      await channels.ingest(orgId, connection.id, [conv("x", { visibility: "external" })]);
+      await channels.ingest(orgId, connection.id, [
+        conv("x", { visibility: "external" }),
+      ]);
       const none = { labelValueIds: [] };
       expect(
-        (await channels.listConversations(orgId, { connectionId: connection.id, limit: 10 }, none))
-          .conversations,
+        (
+          await channels.listConversations(
+            orgId,
+            { connectionId: connection.id, limit: 10 },
+            none,
+          )
+        ).conversations,
       ).toEqual([]);
       expect(
         (await channels.listConnections(orgId, none)).some(
           (c) => c.id === connection.id,
         ),
       ).toBe(false);
-      expect(await channels.getConnection(orgId, connection.id, none)).toBeNull();
+      expect(
+        await channels.getConnection(orgId, connection.id, none),
+      ).toBeNull();
     });
 
     test("a person labels a conversation; ingestion never drops that label", async () => {
@@ -610,7 +632,10 @@ describe("ChannelsStorage", () => {
 
       await channels.ingest(orgId, connection.id, [conv("p", { labels: [] })]);
       const [c] = (
-        await channels.listConversations(orgId, { connectionId: connection.id, limit: 10 })
+        await channels.listConversations(orgId, {
+          connectionId: connection.id,
+          limit: 10,
+        })
       ).conversations;
       expect(c?.labels.map((l) => l.value)).toEqual(["billing"]);
 
@@ -646,10 +671,102 @@ describe("ChannelsStorage", () => {
         .find((k) => k.key === "account")
         ?.values.find((v) => v.value === "to-delete");
       if (!value) throw new Error("no value");
-      expect(await channels.deleteLabel(otherOrg, { valueId: value.id })).toBe(false);
-      expect(await channels.deleteLabel(orgId, { valueId: value.id })).toBe(true);
+      expect(await channels.deleteLabel(otherOrg, { valueId: value.id })).toBe(
+        false,
+      );
+      expect(await channels.deleteLabel(orgId, { valueId: value.id })).toBe(
+        true,
+      );
       const [c] = (
-        await channels.listConversations(orgId, { connectionId: connection.id, limit: 10 })
+        await channels.listConversations(orgId, {
+          connectionId: connection.id,
+          limit: 10,
+        })
+      ).conversations;
+      expect(c?.labels).toEqual([]);
+    });
+
+    test("a share key doesn't read messages of a deleted conversation", async () => {
+      const { connection } = await connect();
+      await channels.ingest(orgId, connection.id, [
+        conv("gone", {
+          visibility: "external",
+          labels: [{ key: "account", value: "deleted-scope" }],
+          deleted_at: new Date("2026-11-02T00:00:00Z"),
+        }),
+        message("gone", "g1", "2026-11-01T10:00:00Z", { text: "apagada" }),
+      ]);
+      const value = (await channels.listLabels(orgId))
+        .find((k) => k.key === "account")
+        ?.values.find((v) => v.value === "deleted-scope");
+      if (!value) throw new Error("no value");
+      const scope = { labelValueIds: [value.id] };
+      expect(
+        await channels.searchMessages(
+          orgId,
+          { query: "apagada", connectionId: connection.id, limit: 10 },
+          scope,
+        ),
+      ).toEqual([]);
+      expect(
+        (
+          await channels.listMessages(
+            orgId,
+            { connectionId: connection.id, conversationId: "gone", limit: 10 },
+            scope,
+          )
+        ).messages,
+      ).toEqual([]);
+    });
+
+    test("a label the source also sends doesn't churn when a person set it first", async () => {
+      const { connection } = await connect();
+      await channels.ingest(orgId, connection.id, [conv("both")]);
+      const { value } = await channels.createLabel(orgId, {
+        key: "account",
+        value: "pinned",
+      });
+      if (!value) throw new Error("no value");
+      await channels.labelConversation(orgId, {
+        connectionId: connection.id,
+        conversationId: "both",
+        add: [value.id],
+        remove: [],
+      });
+      const rule = {
+        id: "both",
+        visibility: "internal" as const,
+        labels: [{ key: "account", value: "pinned" }],
+      };
+      expect(
+        await channels.applyConversationRules(orgId, connection.id, [rule]),
+      ).toBe(0);
+    });
+
+    test("a person adding a label the source keeps leaves it the source's", async () => {
+      const { connection } = await connect();
+      await channels.ingest(orgId, connection.id, [
+        conv("src", { labels: [{ key: "account", value: "from-source" }] }),
+      ]);
+      const value = (await channels.listLabels(orgId))
+        .find((k) => k.key === "account")
+        ?.values.find((v) => v.value === "from-source");
+      if (!value) throw new Error("no value");
+      await channels.labelConversation(orgId, {
+        connectionId: connection.id,
+        conversationId: "src",
+        add: [value.id],
+        remove: [],
+      });
+      // The source drops it: it goes, since it stayed the source's.
+      await channels.ingest(orgId, connection.id, [
+        conv("src", { labels: [] }),
+      ]);
+      const [c] = (
+        await channels.listConversations(orgId, {
+          connectionId: connection.id,
+          limit: 10,
+        })
       ).conversations;
       expect(c?.labels).toEqual([]);
     });
@@ -657,14 +774,29 @@ describe("ChannelsStorage", () => {
     test("rules apply only where they differ, and only to stored conversations", async () => {
       const { connection } = await connect();
       await channels.ingest(orgId, connection.id, [
-        conv("same", { visibility: "external", labels: [{ key: "account", value: "r1" }] }),
+        conv("same", {
+          visibility: "external",
+          labels: [{ key: "account", value: "r1" }],
+        }),
         conv("changes"),
       ]);
-      const changed = await channels.applyConversationRules(orgId, connection.id, [
-        { id: "same", visibility: "external", labels: [{ key: "account", value: "r1" }] },
-        { id: "changes", visibility: "external", labels: [{ key: "account", value: "r2" }] },
-        { id: "not-stored", visibility: "external", labels: [] },
-      ]);
+      const changed = await channels.applyConversationRules(
+        orgId,
+        connection.id,
+        [
+          {
+            id: "same",
+            visibility: "external",
+            labels: [{ key: "account", value: "r1" }],
+          },
+          {
+            id: "changes",
+            visibility: "external",
+            labels: [{ key: "account", value: "r2" }],
+          },
+          { id: "not-stored", visibility: "external", labels: [] },
+        ],
+      );
       expect(changed).toBe(1);
       expect(await count("conversations", connection.id)).toBe(2);
     });

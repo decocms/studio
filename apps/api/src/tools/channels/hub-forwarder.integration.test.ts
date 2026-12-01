@@ -46,16 +46,14 @@ describe("hub forwarder", () => {
   };
 
   const syncOf = async (id: string): Promise<ChannelSourceSync> => {
-    const found = (await channels.listSourceSyncs()).find(
-      (c) => c.id === id,
-    );
+    const found = (await channels.listSourceSyncs()).find((c) => c.id === id);
     if (!found) throw new Error("no sync row");
     return found;
   };
 
   const forward = async (
     id: string,
-    opts: { limit?: number; rules?: boolean } = {},
+    opts: { limit?: number; rulesPass?: number } = {},
   ) => forwardConnection(channels, source, await syncOf(id), opts);
 
   /** `minutesAgo` stamps mirrored_at past the forwarder's settle window. */
@@ -442,7 +440,7 @@ describe("hub forwarder", () => {
     ).conversations;
     expect(conv?.visibility).toBe("internal");
 
-    await forward(id, { rules: true });
+    await forward(id, { rulesPass: 0 });
     [conv] = (
       await channels.listConversations(orgId, { connectionId: id, limit: 10 })
     ).conversations;
@@ -464,7 +462,7 @@ describe("hub forwarder", () => {
     await admin.query(
       `DELETE FROM channels.org_access WHERE conversation_id = 'whatsapp:moving-group'`,
     );
-    await forward(id, { rules: true });
+    await forward(id, { rulesPass: 0 });
     [conv] = (
       await channels.listConversations(orgId, { connectionId: id, limit: 10 })
     ).conversations;
