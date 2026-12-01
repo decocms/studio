@@ -216,6 +216,11 @@ const schemaWithListing = {
               filterTitle: { type: "string", title: "Filter title" },
               filterFacet: { type: "string", title: "Filter facet" },
               filterValue: { type: "string", title: "Filter value" },
+              filterOrder: {
+                type: "array",
+                title: "Filter order",
+                items: { type: "string" },
+              },
             },
           },
         },
@@ -803,6 +808,61 @@ test.describe("site editor over deco serve", () => {
       );
 
       // Same group open, same place in the form.
+      await expect(advanced).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(() => form.evaluate((el) => el.scrollTop))
+        .toBe(scrolled);
+    } finally {
+      await stub.close();
+    }
+  });
+
+  test("leaving a list item goes back to where the form was", async ({
+    page,
+  }) => {
+    const LISTING = "home-listing";
+    const stub = await startStub(undefined, schemaWithListing, {
+      "pages-home.json": heroFile({
+        __resolveType: "page",
+        name: "Home",
+        path: "/",
+        sections: [{ __resolveType: LISTING }],
+      }),
+      [`${LISTING}.json`]: heroFile({ __resolveType: "listing" }),
+    });
+    try {
+      await page.setViewportSize({ width: 1440, height: 800 });
+      await page.goto(linkOf(stub));
+      await expect(page.getByTestId("content-version-badge")).toHaveText("v8", {
+        timeout: 30_000,
+      });
+      const blocks = page.getByTestId("blocks-panel");
+      await blocks
+        .getByRole("button", { name: /home.?listing/i })
+        .first()
+        .click({ timeout: 60_000 });
+      await expect(blocks.getByLabel("Field 1", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      const advanced = blocks.getByRole("button", { name: "Advanced" });
+      await advanced.click();
+      const form = blocks
+        .locator("[data-slot=scroll-area-viewport]")
+        .filter({ has: page.getByLabel("Field 1", { exact: true }) })
+        .last();
+      await form.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      const scrolled = await form.evaluate((el) => el.scrollTop);
+      expect(scrolled).toBeGreaterThan(0);
+
+      // Add an item to the list at the bottom: its form opens at the top.
+      await blocks.getByRole("button", { name: "Add item" }).click();
+      const item = blocks.getByLabel("Item 1", { exact: true });
+      await item.fill("Pants");
+
+      // Back to the section: the same place, the group still open.
+      await blocks.getByRole("button", { name: "Back" }).click();
       await expect(advanced).toHaveAttribute("aria-expanded", "true");
       await expect
         .poll(() => form.evaluate((el) => el.scrollTop))
