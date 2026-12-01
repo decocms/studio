@@ -1111,6 +1111,9 @@ export const sandbox = {
   "sandbox.preview.expandTerminal": "Expandir terminal",
   "sandbox.preview.resizeTerminal": "Redimensionar terminal",
   "sandbox.preview.createNewPage": "Criar nova página",
+  "sandbox.preview.otherChat.body":
+    "Este preview mostra o rascunho do projeto. O chat ao lado edita uma cópia separada, então as mudanças dele não aparecem aqui.",
+  "sandbox.preview.otherChat.action": "Abrir o chat deste rascunho",
   "sandbox.preview.devServerPreviewTitle":
     "Visualização do servidor de desenvolvimento",
   "sandbox.preview.deviceDesktop": "Desktop",
