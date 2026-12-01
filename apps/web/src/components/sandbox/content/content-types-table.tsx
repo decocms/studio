@@ -160,13 +160,15 @@ export function ContentTypesTable({
   const columns: TableColumn<Row>[] = [];
   if (kind === "redirects") {
     // Without max-w-0 an auto-layout cell grows to its longest path and the
-    // card clips Kind, Status and the menu.
+    // card clips Kind, Status and the menu. Paths wrap rather than truncate,
+    // so they stay readable at high browser zoom.
     const pathCell = "w-1/2 max-w-0";
     columns.push(
       {
         id: "from",
         header: t("siteEditor.contentTypes.column.from"),
         cellClassName: pathCell,
+        wrap: true,
         render: (row) => {
           const from = redirectOf(row)?.from ?? "";
           return <span title={from}>{text(row, from)}</span>;
@@ -176,20 +178,18 @@ export function ContentTypesTable({
         id: "to",
         header: t("siteEditor.contentTypes.column.to"),
         cellClassName: pathCell,
+        wrap: true,
         render: (row) => {
           const to = redirectOf(row)?.to ?? "";
           const page = redirectDestinationPage(pages, to);
           return (
-            <span className="flex min-w-0 items-baseline gap-2">
+            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
               {page && (
-                <span
-                  className="max-w-1/2 shrink-0 truncate"
-                  title={entryName(page)}
-                >
+                <span className="min-w-0" title={entryName(page)}>
                   {text(row, entryName(page))}
                 </span>
               )}
-              <span className="min-w-0 truncate" title={to}>
+              <span className="min-w-0" title={to}>
                 {text(row, to, true)}
               </span>
             </span>
