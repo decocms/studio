@@ -34,7 +34,7 @@ const ThresholdSchema = z.object({
 export const ALERT_RULES_LIST = defineTool({
   name: "ALERT_RULES_LIST",
   description:
-    "List the alert rules and the thresholds the organization alerts at. orders_drop: alerts when an hour brings less than `threshold` % of the expected orders, once at least `minVolume` orders were expected. cancel_spike / denied_spike: alerts at `threshold` times the expected cancellations or payment denials in an hour, and at least `minVolume` of them. visitors_drop / pageviews_drop: alerts when a site's hour brings less than `threshold` % of its expected visitors or pageviews, once at least `minVolume` were expected.",
+    "List the alert rules and the thresholds the organization alerts at. orders_drop: alerts when an hour brings less than `threshold` % of the expected orders, once at least `minVolume` orders were expected. cancel_spike / denied_spike: alerts at `threshold` times the expected cancellations or payment denials in an hour, and at least `minVolume` of them. checkout_failures: the same, for orders the store's VTEX left incomplete (checkouts that failed at creation or never finished). visitors_drop / pageviews_drop: alerts when a site's hour brings less than `threshold` % of its expected visitors or pageviews, once at least `minVolume` were expected.",
   annotations: {
     title: "List Alert Rules",
     readOnlyHint: true,

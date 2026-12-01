@@ -11,6 +11,7 @@ export const ORDER_MONITOR_RULES = [
   "orders_drop",
   "denied_spike",
   "cancel_spike",
+  "checkout_failures",
 ] as const;
 export type OrderMonitorRule = (typeof ORDER_MONITOR_RULES)[number];
 export type OrderMonitorStatus = "ok" | "warning" | "alert" | "low-volume";
@@ -31,7 +32,9 @@ export interface OrderMonitorVerdict {
 /**
  * What makes a rule alert, per org. `orders_drop`: the hour brought less than
  * `threshold` % of expected, judged once `minVolume` orders were expected.
- * The spikes: `threshold` times expected, and at least `minVolume` in the hour.
+ * The spikes (`checkout_failures` included: orders VTEX left incomplete, which
+ * never reach the order flow): `threshold` times expected, and at least
+ * `minVolume` in the hour.
  */
 export interface OrderMonitorThreshold {
   threshold: number;
@@ -46,6 +49,10 @@ export const ORDER_MONITOR_DEFAULT_THRESHOLDS: OrderMonitorThresholds = {
   orders_drop: { threshold: 15, minVolume: 20 },
   denied_spike: { threshold: 5, minVolume: 10 },
   cancel_spike: { threshold: 5, minVolume: 10 },
+  // ponytail: from one incident (2026-12-01, a gift promo whose split packages
+  // failed at creation: ~4× expected for hours); backtest once the ingest has
+  // a few weeks of incomplete orders.
+  checkout_failures: { threshold: 3, minVolume: 20 },
 };
 
 export interface OrderMonitorRuleState {

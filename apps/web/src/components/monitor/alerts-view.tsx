@@ -185,6 +185,12 @@ function ruleMeta(rule: AlertRule["rule"], t: TFunction) {
         help: t("monitor.alerts.rules.spikeHelp"),
         unit: t("monitor.alerts.rules.unitCancellations"),
       };
+    case "checkout_failures":
+      return {
+        label: ruleLabel(rule, t),
+        help: t("monitor.alerts.rules.spikeHelp"),
+        unit: t("monitor.alerts.rules.unitCheckoutFailures"),
+      };
     case "visitors_drop":
       return {
         label: t("monitor.alerts.rules.visitors"),

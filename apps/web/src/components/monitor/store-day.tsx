@@ -479,7 +479,7 @@ function Body({
           />
         </MetricCard>
       </div>
-      <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {ORDER_MONITOR_RULES.map((rule) => {
           const verdict = day.verdicts[rule];
           return (

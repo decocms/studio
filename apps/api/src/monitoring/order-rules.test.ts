@@ -30,6 +30,7 @@ function store(
     items: s.items ?? flat(20),
     canceled: s.canceled ?? flat(0.5),
     denied: s.denied ?? flat(0.2),
+    incomplete: s.incomplete ?? flat(2),
   });
   const days = Object.fromEntries(
     DAYS_AGO.map((d) => [d, d === 0 ? day(today) : day(ref)]),
@@ -55,6 +56,36 @@ describe("evaluateStore", () => {
     expect(v.orders_drop.expected).toBe(40);
     expect(v.denied_spike.status).toBe("ok");
     expect(v.cancel_spike.status).toBe("ok");
+  });
+
+  it("alerts when checkouts start failing, scaled by today's orders", () => {
+    expect(evaluateStore(store({})).checkout_failures.status).toBe("ok");
+    // 2 per bucket is 8 an hour; the last hour brought 40.
+    const incomplete = withDip(flat(2), 44, 48, 10);
+    const v = evaluateStore(store({ incomplete }));
+    expect(v.checkout_failures).toMatchObject({
+      status: "alert",
+      observed: 40,
+      expected: 8,
+      alertAt: 24,
+    });
+    // 20 failures in the hour: within normal on a usual day (alert at 24), an
+    // alert on a day with half the orders, where 4 were expected.
+    const twenty = withDip(flat(2), 44, 48, 5);
+    expect(
+      evaluateStore(store({ incomplete: twenty })).checkout_failures.status,
+    ).toBe("ok");
+    const quiet = evaluateStore(store({ placed: flat(5), incomplete: twenty }));
+    expect(quiet.checkout_failures).toMatchObject({
+      status: "alert",
+      expected: 4,
+    });
+  });
+
+  it("doesn't judge failed checkouts before the ingest listed them", () => {
+    const incomplete = withDip(flat(0), 44, 48, 10);
+    const v = evaluateStore(store({ incomplete }, { incomplete: flat(0) }));
+    expect(v.checkout_failures.status).toBe("low-volume");
   });
 
   it("judges the first hour against the evening before", () => {

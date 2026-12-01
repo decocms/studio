@@ -48,6 +48,7 @@ function storeDay(done: number, now = done): StoreDay {
     items: flat(2),
     canceled: flat(0),
     denied: flat(0),
+    incomplete: flat(0),
   });
   const days = Object.fromEntries(DAYS_AGO.map((d) => [d, series()])) as Record<
     DayAgo,

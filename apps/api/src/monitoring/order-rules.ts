@@ -49,6 +49,8 @@ export interface DaySeries {
   items: number[];
   canceled: number[];
   denied: number[];
+  /** Orders VTEX left incomplete (`source_status = ''`), by creation: checkouts that failed at creation or never finished. Never in `placed`. */
+  incomplete: number[];
 }
 
 export interface StoreDay {
@@ -259,10 +261,22 @@ export function evaluateStore(
       thresholds[rule],
     );
   };
+  // Incomplete orders come from a listing, not the hook, so they need no event
+  // history; a reference day without any is one the ingest didn't list yet.
+  const failures = series(day, "incomplete");
+  const listed =
+    failures.refs.length > 0 && failures.refs.every((r) => sum(r) > 0);
   return {
     orders_drop: drop,
     denied_spike: rate("denied", "denied_spike"),
     cancel_spike: rate("canceled", "cancel_spike"),
+    checkout_failures: spike(
+      sum(failures.today, from, to),
+      recent * baseSum(failures.refs, from, to),
+      window,
+      !dst && listed,
+      thresholds.checkout_failures,
+    ),
   };
 }
 
@@ -475,6 +489,7 @@ export function buildDayView(
       orders_drop: withZone(verdicts.orders_drop),
       denied_spike: withZone(verdicts.denied_spike),
       cancel_spike: withZone(verdicts.cancel_spike),
+      checkout_failures: withZone(verdicts.checkout_failures),
     },
     backfill:
       day.backfill && day.backfill.pending > 0

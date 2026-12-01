@@ -97,6 +97,7 @@ export const monitor = {
   "monitor.alerts.rules.unitOrders": "pedidos",
   "monitor.alerts.rules.unitDenials": "negados",
   "monitor.alerts.rules.unitCancellations": "cancelamentos",
+  "monitor.alerts.rules.unitCheckoutFailures": "checkouts com falha",
   "monitor.alerts.rules.note":
     "Vale a partir da próxima verificação, em até 5 minutos.",
   "monitor.alerts.rules.reset": "Voltar aos padrões",

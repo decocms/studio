@@ -46,6 +46,7 @@ const tick = (drop: Verdict["status"]): Record<Rule, Verdict> => ({
   orders_drop: verdict(drop),
   denied_spike: verdict("low-volume"),
   cancel_spike: verdict("low-volume"),
+  checkout_failures: verdict("low-volume"),
 });
 const minute = (m: number) => new Date(Date.UTC(2026, 9, 19, 18, m));
 
