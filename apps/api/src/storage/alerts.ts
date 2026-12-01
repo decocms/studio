@@ -270,13 +270,15 @@ export class AlertStorage {
     await this.db
       .insertInto("alert_email_subscriptions")
       .values({ organization_id: organizationId, user_id: userId })
-      .onConflict((oc) => oc.columns(["organization_id", "user_id"]).doNothing())
+      .onConflict((oc) =>
+        oc.columns(["organization_id", "user_id"]).doNothing(),
+      )
       .execute();
   }
 
   /**
    * Stamps every alert not yet mailed, across orgs, and returns the ones
-   * created since `since`: the stamp is the claim, so two sweeps never mail
+   * opened since `since` (`opened_at`: `created_at` may be backdated): the stamp is the claim, so two sweeps never mail
    * the same alert. Older ones are stamped unread, so a backlog left by a
    * deployment without email never loads.
    */
@@ -294,7 +296,7 @@ export class AlertStorage {
       .updateTable("alerts")
       .set({ emailed_at: now })
       .where("emailed_at", "is", null)
-      .where("created_at", "<", since)
+      .where("opened_at", "<", since)
       .execute();
     const claimed = await this.db
       .updateTable("alerts")
@@ -308,7 +310,9 @@ export class AlertStorage {
         await this.db
           .selectFrom("organization")
           .select(["id", "name"])
-          .where("id", "in", [...new Set(claimed.map((a) => a.organization_id))])
+          .where("id", "in", [
+            ...new Set(claimed.map((a) => a.organization_id)),
+          ])
           .execute()
       ).map((o) => [o.id, o.name]),
     );

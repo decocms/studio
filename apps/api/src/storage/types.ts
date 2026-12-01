@@ -370,6 +370,8 @@ export interface AlertTable {
   task_board_item_id: ColumnType<string | null, never, string | null>;
   /** When its email went out; null = not yet (migration 278). */
   emailed_at: ColumnType<Date | null, never, Date | string | null>;
+  /** When the row was written; `created_at` may be backdated (migration 278). */
+  opened_at: ColumnType<Date, never, never>;
 }
 
 /** Who gets the org's new alerts by email; a row = subscribed (migration 278). */

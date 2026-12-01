@@ -58,9 +58,7 @@ async function claimAndBuild(now: Date): Promise<AlertEmail[]> {
 
 async function build(db: Kysely<Database>, now: Date): Promise<AlertEmail[]> {
   const alerts = new AlertStorage(db);
-  const fresh = await alerts.claimUnemailed(
-    new Date(now.getTime() - STALE_MS),
-  );
+  const fresh = await alerts.claimUnemailed(new Date(now.getTime() - STALE_MS));
   if (fresh.length === 0) return [];
   const orgIds = [...new Set(fresh.map((a) => a.organizationId))];
   const slugs = new Map(
