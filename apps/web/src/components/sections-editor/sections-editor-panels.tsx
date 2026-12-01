@@ -36,6 +36,7 @@ import { ScrollArea } from "@decocms/ui/components/scroll-area.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { AddVariantListButton } from "./page-variant-tabs";
 import { SchemaForm } from "./schema-form";
+import type { ObjectFieldExpansionStore } from "./object-field-expansion";
 import type { VariantMatcherOps } from "./variant-matcher-rename";
 import { type Crumb } from "./schema-form-breadcrumb";
 import { InlineBreadcrumb } from "./inline-breadcrumb";
@@ -126,6 +127,7 @@ export function SchemaFormPanel({
   previewBaseUrl,
   onRequestAddSection,
   onVariantMatcherOp,
+  expansion,
 }: {
   activeSchema: SchemaProperty | null | undefined;
   formValue: unknown;
@@ -147,6 +149,8 @@ export function SchemaFormPanel({
   previewBaseUrl?: string | null;
   onRequestAddSection?: FieldProps["onRequestAddSection"];
   onVariantMatcherOp?: VariantMatcherOps;
+  /** The form's open groups, kept across its remounts (see SchemaForm). */
+  expansion?: ObjectFieldExpansionStore;
 }) {
   const formBody =
     activeSchema && formValue ? (
@@ -176,6 +180,7 @@ export function SchemaFormPanel({
           previewBaseUrl={previewBaseUrl}
           onRequestAddSection={onRequestAddSection}
           onVariantMatcherOp={onVariantMatcherOp}
+          expansion={expansion}
         />
       )
     ) : null;

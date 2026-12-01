@@ -204,6 +204,10 @@ import { PageJsonDialog } from "./page-json-dialog";
 import { useReferencedBlockSaver } from "./save-referenced-block";
 import { matcherFormatter } from "./format-matcher";
 import {
+  type ObjectFieldExpansionStore,
+  togglePath,
+} from "./object-field-expansion";
+import {
   AddVariantButton,
   PageHeaderInputs,
   parsePageVariantsForEditor,
@@ -453,20 +457,79 @@ export function SectionsEditor({
   > | null>(null);
   const [ruleResolveType, setRuleResolveType] = useState<string | null>(null);
   const [fieldBreadcrumbs, setFieldBreadcrumbs] = useState<Crumb[]>([]);
-  // Reset the form panel's scroll to the top whenever the drill-down DEPTH
-  // changes (entering/leaving an item), so a drilled-in item form always starts
-  // at the top instead of inheriting the previous view's scroll offset. Keyed on
-  // depth, not the full trail, so editing a field that syncs its own crumb label
-  // (ArrayField.updateItem) doesn't yank the scroll mid-typing.
+  // Move the form panel's scroll when the drill-down DEPTH changes. Entering an
+  // item starts its form at the top instead of inheriting the parent's offset;
+  // leaving it goes back to where the parent was, so adding list items one
+  // after another doesn't send the user to the top of the form each time.
+  // Keyed on depth, not the full trail, so editing a field that syncs its own
+  // crumb label (ArrayField.updateItem) doesn't yank the scroll mid-typing.
   const fieldScrollRef = useRef<HTMLDivElement>(null);
   const [prevFieldDepth, setPrevFieldDepth] = useState(fieldBreadcrumbs.length);
+  const [formResetKey, setFormResetKey] = useState(0);
+  // Each open level's scroll offset, saved as a deeper level opens; only for
+  // the form they were saved in (`formResetKey`).
+  const [levelScrolls, setLevelScrolls] = useState<{
+    resetKey: number;
+    offsets: readonly number[];
+  }>({ resetKey: 0, offsets: [] });
   if (prevFieldDepth !== fieldBreadcrumbs.length) {
-    setPrevFieldDepth(fieldBreadcrumbs.length);
+    const depth = fieldBreadcrumbs.length;
+    const offsets =
+      levelScrolls.resetKey === formResetKey ? levelScrolls.offsets : [];
+    let restore = 0;
+    if (depth > prevFieldDepth) {
+      // oxlint-disable-next-line ban-ref-current-assignment/ban-ref-current-assignment -- read once as the level is left: the DOM still shows it
+      const leaving = fieldScrollRef.current?.scrollTop ?? 0;
+      setLevelScrolls({
+        resetKey: formResetKey,
+        offsets: [...offsets.slice(0, prevFieldDepth), leaving],
+      });
+    } else {
+      restore = offsets[depth] ?? 0;
+      setLevelScrolls({
+        resetKey: formResetKey,
+        offsets: offsets.slice(0, depth),
+      });
+    }
+    setPrevFieldDepth(depth);
     requestAnimationFrame(() => {
-      if (fieldScrollRef.current) fieldScrollRef.current.scrollTop = 0;
+      if (fieldScrollRef.current) fieldScrollRef.current.scrollTop = restore;
     });
   }
-  const [formResetKey, setFormResetKey] = useState(0);
+  // The section form's open groups, for the `formResetKey` they were opened
+  // under: every other remount (another section, variant or block) starts
+  // with all groups closed. A re-read of the open form carries them over
+  // (remountOpenForm), so the form keeps its height and its scroll position.
+  const [formExpansion, setFormExpansion] = useState<{
+    resetKey: number;
+    open: ReadonlySet<string>;
+  }>({ resetKey: 0, open: new Set() });
+  const formExpansionStore: ObjectFieldExpansionStore = {
+    isExpanded: (path) =>
+      formExpansion.resetKey === formResetKey && formExpansion.open.has(path),
+    toggle: (path) =>
+      setFormExpansion((prev) => ({
+        resetKey: formResetKey,
+        open: togglePath(
+          prev.resetKey === formResetKey ? prev.open : new Set(),
+          path,
+        ),
+      })),
+  };
+  /**
+   * Remounts the open form (a re-read of its block, a crumb back to its top)
+   * as the same form: its open groups and saved scroll offsets carry over.
+   */
+  const remountOpenForm = () => {
+    const next = formResetKey + 1;
+    setFormResetKey(next);
+    setFormExpansion((prev) =>
+      prev.resetKey === formResetKey ? { ...prev, resetKey: next } : prev,
+    );
+    setLevelScrolls((prev) =>
+      prev.resetKey === formResetKey ? { ...prev, resetKey: next } : prev,
+    );
+  };
   const [makeReusableIndex, setMakeReusableIndex] = useState<number | null>(
     null,
   );
@@ -1161,7 +1224,7 @@ export function SectionsEditor({
       const rawSection = rawSections[selectedSectionIndex];
       const parsed = parsedSections[selectedSectionIndex];
       setFieldBreadcrumbs([]);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
       if (!rawSection || !parsed) {
         setSelectedSectionIndex(null);
         setFormValue(null);
@@ -1203,7 +1266,7 @@ export function SectionsEditor({
         : null;
     if (rawSection && parsed && selectedSectionIndex !== null) {
       setFieldBreadcrumbs([]);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
       if (parsed.isMultivariate) {
         applySectionVariant(
           rawSection,
@@ -1601,7 +1664,7 @@ export function SectionsEditor({
     if (formBaseRef.current === formBase || formShowsTarget(conflict)) {
       formBaseRef.current = formBase;
       setFormValue(resolved);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
     }
     scheduleAutoSave(resolved, formBase.sectionIndex, 0, target);
   };
@@ -4331,7 +4394,7 @@ export function SectionsEditor({
 
     if (isGlobalBlockMode) {
       setFieldBreadcrumbs(fieldBreadcrumbs.slice(0, index));
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
       return;
     }
 
@@ -4342,7 +4405,7 @@ export function SectionsEditor({
 
     if (index === 1) {
       setFieldBreadcrumbs([]);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
       return;
     }
 
@@ -4354,7 +4417,7 @@ export function SectionsEditor({
         : 0;
     if (variantCrumbs === 1 && index === 2) {
       setFieldBreadcrumbs([]);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
       return;
     }
 
@@ -5053,6 +5116,7 @@ export function SectionsEditor({
                     onVariantMatcherOp={
                       isGlobalBlockMode ? fieldVariantMatcherOps : undefined
                     }
+                    expansion={formExpansionStore}
                   />
                 </RootVariantFocusProvider>
               </NamedRuleFieldProvider>
@@ -5088,6 +5152,7 @@ export function SectionsEditor({
                     sandbox={sandbox}
                     previewBaseUrl={sectionPreviewBase}
                     onRequestAddSection={handleRequestAddSection}
+                    expansion={formExpansionStore}
                   />
                 </RootVariantFocusProvider>
               </NamedRuleFieldProvider>
