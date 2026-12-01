@@ -52,6 +52,7 @@ describe("permission requests", () => {
   const vault = new CredentialVault(Buffer.alloc(32, 7).toString("base64"));
   const minted: Record<string, unknown>[] = [];
   let failMint = false;
+  let failEncrypt = false;
 
   function makeCtx(toolName: string, caller: Caller): StudioContext {
     const boundAuth = {
@@ -88,14 +89,26 @@ describe("permission requests", () => {
         ORG_ID,
       ),
       boundAuth,
-      vault,
+      vault: {
+        encrypt: async (plain: string) => {
+          if (failEncrypt) throw new Error("encrypt failed");
+          return vault.encrypt(plain);
+        },
+        decrypt: (cipher: string) => vault.decrypt(cipher),
+      },
       authInstance: {
         api: {
           createApiKey: async ({ body }: { body: Record<string, unknown> }) => {
             if (failMint) throw new Error("mint failed");
             minted.push(body);
+            const id = `key_${minted.length}`;
+            // A row like Better Auth's, so a revocation can be seen.
+            await sql`
+              INSERT INTO apikey (id, key, "userId", "createdAt", "updatedAt")
+              VALUES (${id}, 'hashed', ${String(body.userId)}, now(), now())
+            `.execute(database.db);
             return {
-              id: `key_${minted.length}`,
+              id,
               key: `sk_secret_${minted.length}`,
               expiresAt: new Date(Date.now() + 3600_000),
             };
@@ -374,5 +387,44 @@ describe("permission requests", () => {
         { self: ["A", "C"], conn_2: ["y"] },
       ),
     ).toEqual({ self: ["A", "B", "C"], conn_1: ["x"], conn_2: ["y"] });
+  });
+
+  it("a key minted for a grant that then fails is revoked", async () => {
+    const { id } = await create({
+      kind: "temporary_grant",
+      permissions: { self: ["CHANNELS_MESSAGE_LIST"] },
+      reason: "Encrypt fails",
+    });
+    failEncrypt = true;
+    await expect(decide(id, "approve", owner)).rejects.toThrow(
+      "encrypt failed",
+    );
+    failEncrypt = false;
+    const lastId = `key_${minted.length}`;
+    const left = await sql<{ n: number }>`
+      SELECT count(*)::int AS n FROM apikey WHERE id = ${lastId}
+    `.execute(database.db);
+    expect(left.rows[0]?.n).toBe(0);
+    expect((await get(id, owner)).request.status).toBe("pending");
+  });
+
+  it("a role grant refuses when the requester moved to another role", async () => {
+    const { id } = await create({
+      kind: "role_grant",
+      permissions: { self: ["CHANNELS_LABEL_LIST"] },
+      reason: "Labels",
+    });
+    await sql`UPDATE member SET role = 'user' WHERE "userId" = ${BOT}`.execute(
+      database.db,
+    );
+    try {
+      await expect(decide(id, "approve", admin)).rejects.toThrow(
+        "no longer has the role",
+      );
+    } finally {
+      await sql`UPDATE member SET role = ${BOT_ROLE} WHERE "userId" = ${BOT}`.execute(
+        database.db,
+      );
+    }
   });
 });

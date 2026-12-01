@@ -103,7 +103,11 @@ export default function PermissionRequestRoute() {
           : t("common.permissionRequestScreen.deniedToast"),
       );
     },
-    onError: (error) => toast.error(error.message),
+    onError: (error) => {
+      toast.error(error.message);
+      // Someone else may have decided, or it expired: show where it stands.
+      queryClient.invalidateQueries({ queryKey: key });
+    },
   });
 
   if (session.isPending) return <CenteredSpinner />;

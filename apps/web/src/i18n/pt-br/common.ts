@@ -223,7 +223,7 @@ export const common = {
   "common.permissionRequestScreen.invalidDescription":
     "Este pedido não existe nesta organização.",
   "common.permissionRequestScreen.notMemberDescription":
-    "Você não é membro da organização deste pedido.",
+    "Você não pode abrir pedidos nesta organização: não é membro, ou sua função não permite.",
   "common.permissionRequestScreen.goHome": "Ir para o início",
   "common.permissionRequestScreen.loadError":
     "Não conseguimos carregar este pedido. Tente de novo.",

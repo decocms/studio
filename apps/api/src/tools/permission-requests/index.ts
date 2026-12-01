@@ -144,10 +144,8 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
     const { userId, org } = await caller(ctx);
     let targetRole: string | null = null;
     if (input.kind === "role_grant") {
-      const role = await ctx.storage.permissionRequests.memberRole(
-        org.id,
-        userId,
-      );
+      // The caller's role in this org (the URL's), not the session's active one.
+      const role = ctx.access.getRole() ?? null;
       const single = role && !role.includes(",") ? role.trim() : null;
       if (
         !single ||
@@ -160,6 +158,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
       }
       targetRole = single;
     }
+    await ctx.storage.permissionRequests.purgeExpiredKeys(org.id);
     const expiresAt = new Date(Date.now() + REQUEST_TTL_MS);
     const id = await ctx.storage.permissionRequests.create({
       organizationId: org.id,
@@ -226,7 +225,8 @@ async function mayApprove(
   ctx: StudioContext,
   request: PermissionRequestView,
 ): Promise<boolean> {
-  if (request.kind === "role_grant" && !hasAdminRole(ctx.auth.user?.role)) {
+  // The approver's role in this org (the URL's), not the session's active one.
+  if (request.kind === "role_grant" && !hasAdminRole(ctx.access.getRole())) {
     return false;
   }
   return ctx.access.canGrant(request.permissions);
@@ -263,6 +263,18 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
     }
     if (request.requester.id === userId) {
       throw new ForbiddenError("You can't decide your own request.");
+    }
+    if (
+      input.decision === "approve" &&
+      request.kind === "role_grant" &&
+      (await ctx.storage.permissionRequests.memberRole(
+        org.id,
+        request.requester.id,
+      )) !== request.target_role
+    ) {
+      throw new ConflictError(
+        "The requester no longer has the role this request would extend. Ask for a new link.",
+      );
     }
     if (input.decision === "approve" && !(await mayApprove(ctx, request))) {
       throw new ForbiddenError(
@@ -339,16 +351,23 @@ async function mintKey(
       permissions: request.permissions,
       expiresIn: request.duration_seconds ?? 3600,
       metadata: {
-        organization: ctx.organization ?? org,
+        // Which org the key is for; never the approver's role.
+        organization: { id: org.id, slug: org.slug, name: org.name },
         permissionRequestId: request.id,
       },
     },
   });
-  await ctx.storage.permissionRequests.attachKey(org.id, request.id, {
-    id: created.id,
-    encrypted: await ctx.vault.encrypt(created.key),
-    expiresAt: created.expiresAt ? new Date(created.expiresAt) : null,
-  });
+  try {
+    await ctx.storage.permissionRequests.attachKey(org.id, request.id, {
+      id: created.id,
+      encrypted: await ctx.vault.encrypt(created.key),
+      expiresAt: created.expiresAt ? new Date(created.expiresAt) : null,
+    });
+  } catch (err) {
+    // Not recorded on the request: it must not stay valid.
+    await ctx.storage.permissionRequests.revokeKey(created.id);
+    throw err;
+  }
 }
 
 export const PERMISSION_REQUEST_CLAIM_KEY = defineTool({

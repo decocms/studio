@@ -1004,11 +1004,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
-            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
+            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1085,11 +1085,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
-            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
+            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1197,11 +1197,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
-            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
+            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -7018,11 +7018,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
-          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed";
+          | "completed"
+          | "expired";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7090,11 +7090,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
-          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed";
+          | "completed"
+          | "expired";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7138,11 +7138,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
-          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed";
+          | "completed"
+          | "expired";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7218,11 +7218,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
-          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed";
+          | "completed"
+          | "expired";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7264,11 +7264,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
-          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed";
+          | "completed"
+          | "expired";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;

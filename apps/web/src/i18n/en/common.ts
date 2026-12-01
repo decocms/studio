@@ -214,7 +214,7 @@ export const common = {
   "common.permissionRequestScreen.invalidDescription":
     "This request doesn't exist in this organization.",
   "common.permissionRequestScreen.notMemberDescription":
-    "You aren't a member of the organization this request is for.",
+    "You can't open requests in this organization: you aren't a member, or your role doesn't allow it.",
   "common.permissionRequestScreen.goHome": "Go home",
   "common.permissionRequestScreen.loadError":
     "We couldn't load this request. Try again.",

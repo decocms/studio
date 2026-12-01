@@ -1,5 +1,6 @@
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
+import { z } from "zod";
 import type {
   Database,
   Permission,
@@ -46,6 +47,9 @@ export function mergePermissions(a: Permission, b: Permission): Permission {
 }
 
 const iso = (d: Date | string) => new Date(d).toISOString();
+
+/** A stored role's permission JSON, as Better Auth keeps it. */
+const StoredPermissionSchema = z.record(z.string(), z.array(z.string()));
 
 export class PermissionRequestStorage {
   constructor(private readonly db: Kysely<Database>) {}
@@ -202,6 +206,25 @@ export class PermissionRequestStorage {
       .execute();
   }
 
+  /** Revoke a key minted for a request whose grant then failed. */
+  async revokeKey(keyId: string): Promise<void> {
+    await sql`DELETE FROM apikey WHERE id = ${keyId}`.execute(this.db);
+  }
+
+  /**
+   * Drop the encrypted copies of keys that expired unclaimed: nothing can use
+   * them, and a bearer secret shouldn't outlive its key.
+   */
+  async purgeExpiredKeys(organizationId: string): Promise<void> {
+    await this.db
+      .updateTable("permission_requests")
+      .set({ granted_key_enc: null })
+      .where("organization_id", "=", organizationId)
+      .where("granted_key_enc", "is not", null)
+      .where("granted_key_expires_at", "<", new Date())
+      .execute();
+  }
+
   /**
    * Hand the encrypted key to its requester exactly once: the stored copy is
    * cleared in the same statement that returns it.
@@ -219,6 +242,12 @@ export class PermissionRequestStorage {
         .where("id", "=", id)
         .where("requester_user_id", "=", requesterUserId)
         .where("granted_key_enc", "is not", null)
+        .where((eb) =>
+          eb.or([
+            eb("granted_key_expires_at", "is", null),
+            eb("granted_key_expires_at", ">", new Date()),
+          ]),
+        )
         .forUpdate()
         .executeTakeFirst();
       if (!row?.granted_key_enc) return null;
@@ -277,19 +306,22 @@ export class PermissionRequestStorage {
         .forUpdate()
         .executeTakeFirst();
       if (!row) return false;
-      let current: Permission = {};
+      let parsed: unknown;
       try {
-        const parsed: unknown = JSON.parse(row.permission || "{}");
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          current = parsed as Permission;
-        }
+        parsed = JSON.parse(row.permission || "{}");
       } catch {
+        parsed = undefined;
+      }
+      const current = StoredPermissionSchema.safeParse(parsed);
+      if (!current.success) {
         throw new Error(`The role "${role}" has unreadable permissions.`);
       }
       await trx
         .updateTable("organizationRole")
         .set({
-          permission: JSON.stringify(mergePermissions(current, permissions)),
+          permission: JSON.stringify(
+            mergePermissions(current.data, permissions),
+          ),
         })
         .where("id", "=", row.id)
         .execute();
