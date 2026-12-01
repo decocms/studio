@@ -49,6 +49,10 @@ import {
   setTrafficMonitorRuntime,
 } from "@/monitoring/dbos-traffic-monitor";
 import {
+  registerAlertEmailWorkflow,
+  setAlertEmailRuntime,
+} from "@/monitoring/dbos-alert-emails";
+import {
   registerSubscriptionSweepWorkflow,
   setSubscriptionSweepRuntime,
 } from "@/billing/dbos-subscription-sweep";
@@ -1719,6 +1723,9 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Every 5 minutes: each analytics site's last hour of traffic vs its baseline.
   setTrafficMonitorRuntime({ db: database.db });
 
+  // Every minute: new alerts, to the members who subscribed to the org's.
+  setAlertEmailRuntime({ db: database.db });
+
   // Hourly: the paid tiers whose `subscription.deleted` never arrived.
   setSubscriptionSweepRuntime({ db: database.db });
 
@@ -2030,6 +2037,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerOrderMonitorWorkflow();
   registerOrderIngestBackfillWorkflow();
   registerTrafficMonitorWorkflow();
+  registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
   registerBoardTransitionWorkflows();

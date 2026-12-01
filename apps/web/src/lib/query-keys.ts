@@ -932,6 +932,8 @@ export const KEYS = {
   alerts: (org: string, status: "open" | "acked") =>
     ["alerts", org, status] as const,
   alertRules: (org: string) => ["alert-rules", org] as const,
+  alertEmails: (org: string, userId: string) =>
+    ["alert-emails", org, userId] as const,
   orderMonitorAdminOrgs: (org: string) =>
     ["order-monitor-admin-orgs", org] as const,
   orderMonitorStores: (org: string) =>

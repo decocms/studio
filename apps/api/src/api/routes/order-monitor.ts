@@ -10,6 +10,7 @@
  *   GET /traffic?at=&tz=&site=           → the sites' visitors (Deco Analytics), from the lake
  *
  *   GET /admin-orgs                      → whether you may look into other orgs, and which
+ *   GET|PUT /alert-emails                → whether you get the org's new alerts by email
  *
  * `:connectionId` must be an active ingest install of the org in the path; the
  * lake read runs as that org's own user regardless.
@@ -34,7 +35,11 @@ import {
   isTaskBoardAdminCtx,
 } from "@/core/task-board-admin";
 import type { StudioContext } from "@/core/studio-context";
-import { isAuthenticated, requireOrganization } from "@/core/studio-context";
+import {
+  getUserId,
+  isAuthenticated,
+  requireOrganization,
+} from "@/core/studio-context";
 import { analyticsAccess } from "@/analytics/access";
 import { readAnalyticsRegistration } from "@/analytics/registration";
 import { isCustomerLakeConfigured } from "@/customer-lake/client";
@@ -164,6 +169,38 @@ export const createOrderMonitorRoutes = () => {
       isAdmin: true,
       orgs: await g.storage.listMonitoredOrgs(g.ingestUrl),
     });
+  });
+
+  app.get("/alert-emails", async (c) => {
+    const g = await gate(c);
+    if (g instanceof Response) return g;
+    const userId = getUserId(g.ctx);
+    if (!userId) return c.json({ error: "Unauthorized" }, 401);
+    return c.json({
+      subscribed: await g.ctx.storage.alerts.isEmailSubscribed(
+        g.organizationId,
+        userId,
+      ),
+    });
+  });
+
+  app.put("/alert-emails", async (c) => {
+    const g = await gate(c);
+    if (g instanceof Response) return g;
+    const userId = getUserId(g.ctx);
+    if (!userId) return c.json({ error: "Unauthorized" }, 401);
+    const body = z
+      .object({ subscribed: z.boolean() })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
+      return c.json({ error: "subscribed must be a boolean" }, 400);
+    }
+    await g.ctx.storage.alerts.setEmailSubscribed(
+      g.organizationId,
+      userId,
+      body.data.subscribed,
+    );
+    return c.json({ subscribed: body.data.subscribed });
   });
 
   app.get("/ingest", async (c) => {
