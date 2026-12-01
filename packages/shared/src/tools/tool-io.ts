@@ -591,6 +591,68 @@ export interface StudioToolIO {
         | "pageviews_drop";
     };
   };
+  PERMISSION_REQUEST_CREATE: {
+    input: {
+      kind: "temporary_grant" | "role_grant";
+      permissions: Record<string, string[]>;
+      reason: string;
+      duration_minutes?: number | undefined;
+    };
+    output: { id: string; url: string; expires_at: string };
+  };
+  PERMISSION_REQUEST_GET: {
+    input: { id: string };
+    output: {
+      request: {
+        id: string;
+        kind: "temporary_grant" | "role_grant";
+        permissions: Record<string, string[]>;
+        reason: string;
+        duration_seconds: number | null;
+        target_role: string | null;
+        status: "pending" | "approved" | "denied" | "expired";
+        expires_at: string;
+        created_at: string;
+        decided_at: string | null;
+        requester: { id: string; name: string | null; email: string | null };
+        decided_by: { id: string; name: string | null } | null;
+        granted_key: {
+          id: string;
+          expires_at: string | null;
+          claimed: boolean;
+        } | null;
+      };
+      can_decide: boolean;
+    };
+  };
+  PERMISSION_REQUEST_DECIDE: {
+    input: { id: string; decision: "approve" | "deny" };
+    output: {
+      request: {
+        id: string;
+        kind: "temporary_grant" | "role_grant";
+        permissions: Record<string, string[]>;
+        reason: string;
+        duration_seconds: number | null;
+        target_role: string | null;
+        status: "pending" | "approved" | "denied" | "expired";
+        expires_at: string;
+        created_at: string;
+        decided_at: string | null;
+        requester: { id: string; name: string | null; email: string | null };
+        decided_by: { id: string; name: string | null } | null;
+        granted_key: {
+          id: string;
+          expires_at: string | null;
+          claimed: boolean;
+        } | null;
+      };
+    };
+  };
+  PERMISSION_REQUEST_CLAIM_KEY: {
+    input: { id: string };
+    output: { api_key: string; expires_at: string | null };
+  };
   CHANNEL_ACCOUNT_CLAIM_GET: {
     input: { id: string };
     output: {
@@ -942,11 +1004,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1023,11 +1085,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1135,11 +1197,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -6956,11 +7018,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7028,11 +7090,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7076,11 +7138,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7156,11 +7218,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7202,11 +7264,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;

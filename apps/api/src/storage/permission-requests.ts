@@ -1,0 +1,299 @@
+import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
+import type { Kysely } from "kysely";
+import type {
+  Database,
+  Permission,
+  PermissionRequestKind,
+  PermissionRequestStatus,
+} from "./types";
+
+/**
+ * Permission requests (migration 280): a member asks for permissions it
+ * lacks, and someone who holds them decides through a link. Every read and
+ * write is scoped by organization.
+ */
+
+export interface PermissionRequestView {
+  id: string;
+  kind: PermissionRequestKind;
+  permissions: Permission;
+  reason: string;
+  duration_seconds: number | null;
+  target_role: string | null;
+  /** `expired`: still pending, but past `expires_at`; it can't be decided. */
+  status: PermissionRequestStatus | "expired";
+  expires_at: string;
+  created_at: string;
+  decided_at: string | null;
+  requester: { id: string; name: string | null; email: string | null };
+  decided_by: { id: string; name: string | null } | null;
+  granted_key: {
+    id: string;
+    expires_at: string | null;
+    claimed: boolean;
+  } | null;
+}
+
+/** Union of two permission maps, each resource's tools sorted and distinct. */
+export function mergePermissions(a: Permission, b: Permission): Permission {
+  const out: Permission = {};
+  for (const map of [a, b]) {
+    for (const [resource, tools] of Object.entries(map)) {
+      out[resource] = [...new Set([...(out[resource] ?? []), ...tools])].sort();
+    }
+  }
+  return out;
+}
+
+const iso = (d: Date | string) => new Date(d).toISOString();
+
+export class PermissionRequestStorage {
+  constructor(private readonly db: Kysely<Database>) {}
+
+  async create(input: {
+    organizationId: string;
+    requesterUserId: string;
+    kind: PermissionRequestKind;
+    permissions: Permission;
+    reason: string;
+    durationSeconds: number | null;
+    targetRole: string | null;
+    expiresAt: Date;
+  }): Promise<string> {
+    const id = generatePrefixedId("prq");
+    await this.db
+      .insertInto("permission_requests")
+      .values({
+        id,
+        organization_id: input.organizationId,
+        requester_user_id: input.requesterUserId,
+        kind: input.kind,
+        permissions: JSON.stringify(input.permissions),
+        reason: input.reason,
+        duration_seconds: input.durationSeconds,
+        target_role: input.targetRole,
+        expires_at: input.expiresAt,
+        decided_by: null,
+        granted_key_id: null,
+        granted_key_enc: null,
+      })
+      .execute();
+    return id;
+  }
+
+  async get(
+    organizationId: string,
+    id: string,
+  ): Promise<PermissionRequestView | null> {
+    const row = await this.db
+      .selectFrom("permission_requests as r")
+      .innerJoin("user as u", "u.id", "r.requester_user_id")
+      .leftJoin("user as d", "d.id", "r.decided_by")
+      .select([
+        "r.id",
+        "r.kind",
+        "r.permissions",
+        "r.reason",
+        "r.duration_seconds",
+        "r.target_role",
+        "r.status",
+        "r.expires_at",
+        "r.created_at",
+        "r.decided_at",
+        "r.requester_user_id",
+        "u.name as requester_name",
+        "u.email as requester_email",
+        "r.decided_by",
+        "d.name as decider_name",
+        "r.granted_key_id",
+        "r.granted_key_expires_at",
+        "r.granted_key_claimed_at",
+        "r.granted_key_enc",
+      ])
+      .where("r.organization_id", "=", organizationId)
+      .where("r.id", "=", id)
+      .executeTakeFirst();
+    if (!row) return null;
+    const expired =
+      row.status === "pending" && new Date(row.expires_at) <= new Date();
+    return {
+      id: row.id,
+      kind: row.kind,
+      permissions: row.permissions,
+      reason: row.reason,
+      duration_seconds: row.duration_seconds,
+      target_role: row.target_role,
+      status: expired ? "expired" : row.status,
+      expires_at: iso(row.expires_at),
+      created_at: iso(row.created_at),
+      decided_at: row.decided_at ? iso(row.decided_at) : null,
+      requester: {
+        id: row.requester_user_id,
+        name: row.requester_name ?? null,
+        email: row.requester_email ?? null,
+      },
+      decided_by: row.decided_by
+        ? { id: row.decided_by, name: row.decider_name ?? null }
+        : null,
+      granted_key: row.granted_key_id
+        ? {
+            id: row.granted_key_id,
+            expires_at: row.granted_key_expires_at
+              ? iso(row.granted_key_expires_at)
+              : null,
+            claimed:
+              row.granted_key_claimed_at !== null ||
+              row.granted_key_enc === null,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * Record a decision on a pending, unexpired request. Returns false when
+   * someone else decided first or it expired: only one decision ever lands.
+   */
+  async decide(
+    organizationId: string,
+    id: string,
+    decision: { status: "approved" | "denied"; decidedBy: string },
+  ): Promise<boolean> {
+    const res = await this.db
+      .updateTable("permission_requests")
+      .set({
+        status: decision.status,
+        decided_by: decision.decidedBy,
+        decided_at: new Date(),
+      })
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", id)
+      .where("status", "=", "pending")
+      .where("expires_at", ">", new Date())
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows) > 0;
+  }
+
+  /** Undo an approval whose grant failed, so it can be decided again. */
+  async reopen(organizationId: string, id: string): Promise<void> {
+    await this.db
+      .updateTable("permission_requests")
+      .set({ status: "pending", decided_by: null, decided_at: null })
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", id)
+      .where("granted_key_id", "is", null)
+      .execute();
+  }
+
+  /** Keep the minted key (encrypted) until the requester claims it. */
+  async attachKey(
+    organizationId: string,
+    id: string,
+    key: { id: string; encrypted: string; expiresAt: Date | null },
+  ): Promise<void> {
+    await this.db
+      .updateTable("permission_requests")
+      .set({
+        granted_key_id: key.id,
+        granted_key_enc: key.encrypted,
+        granted_key_expires_at: key.expiresAt,
+      })
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", id)
+      .execute();
+  }
+
+  /**
+   * Hand the encrypted key to its requester exactly once: the stored copy is
+   * cleared in the same statement that returns it.
+   */
+  async claimKey(
+    organizationId: string,
+    id: string,
+    requesterUserId: string,
+  ): Promise<string | null> {
+    return this.db.transaction().execute(async (trx) => {
+      const row = await trx
+        .selectFrom("permission_requests")
+        .select("granted_key_enc")
+        .where("organization_id", "=", organizationId)
+        .where("id", "=", id)
+        .where("requester_user_id", "=", requesterUserId)
+        .where("granted_key_enc", "is not", null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row?.granted_key_enc) return null;
+      await trx
+        .updateTable("permission_requests")
+        .set({ granted_key_enc: null, granted_key_claimed_at: new Date() })
+        .where("id", "=", id)
+        .execute();
+      return row.granted_key_enc;
+    });
+  }
+
+  /** The member's role string in an org (comma-joined when several), or null. */
+  async memberRole(
+    organizationId: string,
+    userId: string,
+  ): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("member")
+      .select("role")
+      .where("organizationId", "=", organizationId)
+      .where("userId", "=", userId)
+      .executeTakeFirst();
+    return row?.role ?? null;
+  }
+
+  /** Whether a custom role (a row in organizationRole) exists in the org. */
+  async customRoleExists(
+    organizationId: string,
+    role: string,
+  ): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("organizationRole")
+      .select("id")
+      .where("organizationId", "=", organizationId)
+      .where("role", "=", role)
+      .executeTakeFirst();
+    return !!row;
+  }
+
+  /**
+   * Add permissions to a custom role, keeping what it has. Locked, so two
+   * approvals for the same role can't drop each other's additions.
+   */
+  async addToRole(
+    organizationId: string,
+    role: string,
+    permissions: Permission,
+  ): Promise<boolean> {
+    return this.db.transaction().execute(async (trx) => {
+      const row = await trx
+        .selectFrom("organizationRole")
+        .select(["id", "permission"])
+        .where("organizationId", "=", organizationId)
+        .where("role", "=", role)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) return false;
+      let current: Permission = {};
+      try {
+        const parsed: unknown = JSON.parse(row.permission || "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          current = parsed as Permission;
+        }
+      } catch {
+        throw new Error(`The role "${role}" has unreadable permissions.`);
+      }
+      await trx
+        .updateTable("organizationRole")
+        .set({
+          permission: JSON.stringify(mergePermissions(current, permissions)),
+        })
+        .where("id", "=", row.id)
+        .execute();
+      return true;
+    });
+  }
+}

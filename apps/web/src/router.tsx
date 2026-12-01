@@ -391,6 +391,15 @@ const connectChannelRoute = createRoute({
   component: lazyRouteComponent(() => import("./routes/connect-channel.tsx")),
 });
 
+// A bot's permission request: the signed-in person approves or denies it.
+const permissionRequestRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/permission-request/$org/$id",
+  component: lazyRouteComponent(
+    () => import("./routes/permission-request.tsx"),
+  ),
+});
+
 // ============================================
 // ORGANIZATION ROUTE — SHARED APPLICATION LAYOUT
 // ============================================
@@ -1970,6 +1979,7 @@ const routeTree = rootRoute.addChildren([
   reportRoute,
   inviteLinkRoute,
   connectChannelRoute,
+  permissionRequestRoute,
   loginRoute,
   cliAuthSuccessRoute,
   resetPasswordRoute,

@@ -760,6 +760,9 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-account-claim", orgSlug, claimId, userId] as const,
+  // A permission request link, as the viewer sees it (scoped by org, request and viewer)
+  permissionRequest: (orgSlug: string, id: string, userId: string | null) =>
+    ["permission-request", orgSlug, id, userId] as const,
   // Short link for a page (scoped by org and the page's path)
   shortLink: (orgId: string, targetPath: string) =>
     ["short-link", orgId, targetPath] as const,

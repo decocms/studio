@@ -187,6 +187,41 @@ export const common = {
   "common.inviteLinkScreen.signInDescription":
     "Sign in or create an account to join and open the shared page.",
   "common.inviteLinkScreen.title": "You've been invited to {orgName}",
+  "common.permissionRequestScreen.title": "{name} is asking for access",
+  "common.permissionRequestScreen.temporaryDescription":
+    "Approving gives {name} a key with exactly these permissions for {duration}. Only {name} can take it.",
+  "common.permissionRequestScreen.roleDescription":
+    "Approving adds these permissions to the role {role} for good, for everyone who has it.",
+  "common.permissionRequestScreen.reason": "Why",
+  "common.permissionRequestScreen.permissions": "Permissions",
+  "common.permissionRequestScreen.onConnection": "On connection {id}",
+  "common.permissionRequestScreen.approve": "Approve",
+  "common.permissionRequestScreen.deny": "Deny",
+  "common.permissionRequestScreen.deciding": "Saving…",
+  "common.permissionRequestScreen.cannotDecide":
+    "You can't approve this: you need these permissions yourself (and to be an owner or admin to change a role), and you can't decide your own request.",
+  "common.permissionRequestScreen.approved": "Approved by {name}.",
+  "common.permissionRequestScreen.denied": "Denied by {name}.",
+  "common.permissionRequestScreen.expired":
+    "This request expired. Ask for a new link.",
+  "common.permissionRequestScreen.approvedToast": "Approved",
+  "common.permissionRequestScreen.deniedToast": "Denied",
+  "common.permissionRequestScreen.signInTitle": "Someone is asking for access",
+  "common.permissionRequestScreen.signInDescription":
+    "Sign in to see who is asking for what.",
+  "common.permissionRequestScreen.signInButton": "Sign in to continue",
+  "common.permissionRequestScreen.invalidTitle": "Request unavailable",
+  "common.permissionRequestScreen.invalidDescription":
+    "This request doesn't exist in this organization.",
+  "common.permissionRequestScreen.notMemberDescription":
+    "You aren't a member of the organization this request is for.",
+  "common.permissionRequestScreen.goHome": "Go home",
+  "common.permissionRequestScreen.loadError":
+    "We couldn't load this request. Try again.",
+  "common.permissionRequestScreen.retry": "Try again",
+  "common.permissionRequestScreen.minutes": "{count} minutes",
+  "common.permissionRequestScreen.hours": "{count} hours",
+  "common.permissionRequestScreen.days": "{count} days",
   "common.connectChannelScreen.title": "Connect {channel} to Studio",
   "common.connectChannelScreen.description":
     "Bots in {channel} will talk to Studio as you ({email}), with your permissions, when this account writes to them.",

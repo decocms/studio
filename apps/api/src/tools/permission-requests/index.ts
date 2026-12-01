@@ -1,0 +1,391 @@
+/**
+ * Permission requests by link. A member, usually a bot (a digital person with
+ * its own role and token), asks for permissions it lacks and sends someone
+ * the link. That person opens it in Studio and approves or denies:
+ *
+ * - `temporary_grant`: an API key owned by the requester, with exactly the
+ *   requested permissions, expiring after the requested duration. The bot
+ *   claims its value once with its own credential (never via the link).
+ * - `role_grant`: the permissions are added to the requester's custom role.
+ *
+ * Whoever approves must already hold the permissions (no escalation) and do
+ * it in their own browser session, never through an agent or a key.
+ */
+
+import { BUILTIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
+import { z } from "zod";
+import { ForbiddenError } from "@/core/access-control";
+import { ConflictError } from "@/core/conflict-error";
+import { defineTool } from "@/core/define-tool";
+import {
+  getUserId,
+  requireAuth,
+  requireOrganization,
+  type StudioContext,
+} from "@/core/studio-context";
+import { posthog } from "@/posthog";
+import type { PermissionRequestView } from "@/storage/permission-requests";
+
+/** How long a request can be decided. */
+const REQUEST_TTL_MS = 7 * 24 * 60 * 60_000;
+const DURATION_MINUTES_MAX = 7 * 24 * 60;
+
+/**
+ * What can be asked for: named tools on Studio (`self`) or on one connection
+ * (`conn_…`). No wildcards or denials: an approver should see exactly what
+ * they grant.
+ */
+const PermissionsSchema = z
+  .record(
+    z.string().regex(/^(self|conn_[\w-]{1,100})$/, "self or conn_<id>"),
+    z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(200)
+          .regex(/^[^*!]+$/, "Name each tool: no * or ! entries."),
+      )
+      .min(1)
+      .max(50),
+  )
+  .refine((p) => Object.keys(p).length >= 1 && Object.keys(p).length <= 10, {
+    message: "Ask for 1 to 10 resources.",
+  });
+
+const RequestSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["temporary_grant", "role_grant"]),
+  permissions: z.record(z.string(), z.array(z.string())),
+  reason: z.string(),
+  duration_seconds: z.number().nullable(),
+  target_role: z.string().nullable(),
+  status: z.enum(["pending", "approved", "denied", "expired"]),
+  expires_at: z.string(),
+  created_at: z.string(),
+  decided_at: z.string().nullable(),
+  requester: z.object({
+    id: z.string(),
+    name: z.string().nullable(),
+    email: z.string().nullable(),
+  }),
+  decided_by: z
+    .object({ id: z.string(), name: z.string().nullable() })
+    .nullable(),
+  granted_key: z
+    .object({
+      id: z.string(),
+      expires_at: z.string().nullable(),
+      claimed: z.boolean(),
+    })
+    .nullable(),
+});
+
+const NOT_FOUND = "Permission request not found.";
+
+async function caller(ctx: StudioContext) {
+  requireAuth(ctx);
+  const org = requireOrganization(ctx);
+  await ctx.access.check();
+  const userId = getUserId(ctx);
+  if (!userId) throw new Error("Unable to determine user ID");
+  return { userId, org };
+}
+
+/** The page where someone decides: a plain id, no secret in it. */
+const linkOf = (ctx: StudioContext, orgSlug: string, id: string) =>
+  `${ctx.baseUrl.replace(/\/+$/, "")}/permission-request/${encodeURIComponent(orgSlug)}/${encodeURIComponent(id)}`;
+
+function audit(event: string, props: Record<string, unknown>) {
+  console.info(
+    JSON.stringify({ audit: `permission_request_${event}`, ...props }),
+  );
+  posthog.capture({
+    distinctId: String(
+      props.actor_user_id ?? props.organization_id ?? "unknown",
+    ),
+    event: `permission_request_${event}`,
+    ...(typeof props.organization_id === "string"
+      ? { groups: { organization: props.organization_id } }
+      : {}),
+    properties: props,
+  });
+}
+
+export const PERMISSION_REQUEST_CREATE = defineTool({
+  name: "PERMISSION_REQUEST_CREATE",
+  description:
+    "Ask for permissions you don't have and get a link to send to someone who has them (in any channel). `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they're added to your own custom role for good. Say why in `reason`; the approver reads it.",
+  annotations: {
+    title: "Request Permissions",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    kind: z.enum(["temporary_grant", "role_grant"]),
+    permissions: PermissionsSchema,
+    reason: z.string().trim().min(1).max(1000),
+    duration_minutes: z
+      .number()
+      .int()
+      .min(5)
+      .max(DURATION_MINUTES_MAX)
+      .optional()
+      .describe("temporary_grant only: how long the key lasts. Default 60."),
+  }),
+  outputSchema: z.object({
+    id: z.string(),
+    url: z.string(),
+    expires_at: z.string(),
+  }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    let targetRole: string | null = null;
+    if (input.kind === "role_grant") {
+      const role = await ctx.storage.permissionRequests.memberRole(
+        org.id,
+        userId,
+      );
+      const single = role && !role.includes(",") ? role.trim() : null;
+      if (
+        !single ||
+        BUILTIN_ROLES.includes(single as (typeof BUILTIN_ROLES)[number]) ||
+        !(await ctx.storage.permissionRequests.customRoleExists(org.id, single))
+      ) {
+        throw new Error(
+          "Only a member with one custom role can ask to extend it. Ask for a temporary_grant instead.",
+        );
+      }
+      targetRole = single;
+    }
+    const expiresAt = new Date(Date.now() + REQUEST_TTL_MS);
+    const id = await ctx.storage.permissionRequests.create({
+      organizationId: org.id,
+      requesterUserId: userId,
+      kind: input.kind,
+      permissions: input.permissions,
+      reason: input.reason,
+      durationSeconds:
+        input.kind === "temporary_grant"
+          ? (input.duration_minutes ?? 60) * 60
+          : null,
+      targetRole,
+      expiresAt,
+    });
+    audit("created", {
+      organization_id: org.id,
+      actor_user_id: userId,
+      request_id: id,
+      kind: input.kind,
+      permissions: input.permissions,
+    });
+    return {
+      id,
+      url: linkOf(ctx, org.slug ?? org.id, id),
+      expires_at: expiresAt.toISOString(),
+    };
+  },
+});
+
+export const PERMISSION_REQUEST_GET = defineTool({
+  name: "PERMISSION_REQUEST_GET",
+  description:
+    "Read a permission request: who asks, for what, why, for how long, and whether it was approved, denied or expired. Poll it after sending the link.",
+  annotations: {
+    title: "Get Permission Request",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ id: z.string().min(1).max(100) }),
+  outputSchema: z.object({
+    request: RequestSchema,
+    /** Whether the caller may decide it (holds the permissions, isn't the requester). */
+    can_decide: z.boolean(),
+  }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    const request = await ctx.storage.permissionRequests.get(org.id, input.id);
+    if (!request) throw new Error(NOT_FOUND);
+    return {
+      request,
+      can_decide:
+        request.status === "pending" &&
+        request.requester.id !== userId &&
+        ctx.auth.method === "session" &&
+        (await mayApprove(ctx, request)),
+    };
+  },
+});
+
+/** Whether the caller holds what the request grants, and may grant it that way. */
+async function mayApprove(
+  ctx: StudioContext,
+  request: PermissionRequestView,
+): Promise<boolean> {
+  if (request.kind === "role_grant" && !hasAdminRole(ctx.auth.user?.role)) {
+    return false;
+  }
+  return ctx.access.canGrant(request.permissions);
+}
+
+export const PERMISSION_REQUEST_DECIDE = defineTool({
+  name: "PERMISSION_REQUEST_DECIDE",
+  description:
+    "Approve or deny a permission request someone sent you. Approving needs the permissions yourself (and owner or admin for a role_grant), from your own Studio session.",
+  annotations: {
+    title: "Decide Permission Request",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    id: z.string().min(1).max(100),
+    decision: z.enum(["approve", "deny"]),
+  }),
+  outputSchema: z.object({ request: RequestSchema }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    // A link pasted into a prompt must not be approved by an agent or a key.
+    if (ctx.auth.method !== "session") {
+      throw new ForbiddenError(
+        "Decide permission requests from Studio, signed in.",
+      );
+    }
+    const request = await ctx.storage.permissionRequests.get(org.id, input.id);
+    if (!request) throw new Error(NOT_FOUND);
+    if (request.status !== "pending") {
+      throw new ConflictError(`This request is already ${request.status}.`);
+    }
+    if (request.requester.id === userId) {
+      throw new ForbiddenError("You can't decide your own request.");
+    }
+    if (input.decision === "approve" && !(await mayApprove(ctx, request))) {
+      throw new ForbiddenError(
+        request.kind === "role_grant"
+          ? "Only an owner or admin who holds these permissions can add them to a role."
+          : "You can only grant permissions you hold yourself.",
+      );
+    }
+
+    const decided = await ctx.storage.permissionRequests.decide(
+      org.id,
+      request.id,
+      {
+        status: input.decision === "approve" ? "approved" : "denied",
+        decidedBy: userId,
+      },
+    );
+    if (!decided) {
+      throw new ConflictError(
+        "Someone decided this request first, or it expired.",
+      );
+    }
+
+    if (input.decision === "approve") {
+      try {
+        if (request.kind === "temporary_grant") {
+          await mintKey(ctx, org, request);
+        } else if (
+          !request.target_role ||
+          !(await ctx.storage.permissionRequests.addToRole(
+            org.id,
+            request.target_role,
+            request.permissions,
+          ))
+        ) {
+          throw new Error(
+            `The role "${request.target_role}" no longer exists.`,
+          );
+        }
+      } catch (err) {
+        await ctx.storage.permissionRequests.reopen(org.id, request.id);
+        throw err;
+      }
+    }
+
+    audit(input.decision === "approve" ? "approved" : "denied", {
+      organization_id: org.id,
+      actor_user_id: userId,
+      request_id: request.id,
+      requester_user_id: request.requester.id,
+      kind: request.kind,
+      permissions: request.permissions,
+      target_role: request.target_role,
+    });
+    const updated = await ctx.storage.permissionRequests.get(
+      org.id,
+      request.id,
+    );
+    if (!updated) throw new Error(NOT_FOUND);
+    return { request: updated };
+  },
+});
+
+/** The requester's key: exactly the requested permissions, for the duration. */
+async function mintKey(
+  ctx: StudioContext,
+  org: { id: string; slug?: string; name?: string },
+  request: PermissionRequestView,
+): Promise<void> {
+  const created = await ctx.authInstance.api.createApiKey({
+    body: {
+      name: `Permission request ${request.id}`,
+      userId: request.requester.id,
+      permissions: request.permissions,
+      expiresIn: request.duration_seconds ?? 3600,
+      metadata: {
+        organization: ctx.organization ?? org,
+        permissionRequestId: request.id,
+      },
+    },
+  });
+  await ctx.storage.permissionRequests.attachKey(org.id, request.id, {
+    id: created.id,
+    encrypted: await ctx.vault.encrypt(created.key),
+    expiresAt: created.expiresAt ? new Date(created.expiresAt) : null,
+  });
+}
+
+export const PERMISSION_REQUEST_CLAIM_KEY = defineTool({
+  name: "PERMISSION_REQUEST_CLAIM_KEY",
+  description:
+    "Take the API key an approved temporary_grant minted for you. Only the requester can, and only once: store it, it isn't shown again. Use it as the Bearer token until it expires.",
+  annotations: {
+    title: "Claim Granted Key",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ id: z.string().min(1).max(100) }),
+  outputSchema: z.object({
+    api_key: z.string(),
+    expires_at: z.string().nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    const request = await ctx.storage.permissionRequests.get(org.id, input.id);
+    if (!request || request.requester.id !== userId) throw new Error(NOT_FOUND);
+    const encrypted = await ctx.storage.permissionRequests.claimKey(
+      org.id,
+      request.id,
+      userId,
+    );
+    if (!encrypted) {
+      throw new ConflictError(
+        request.status === "approved"
+          ? "This key was already claimed."
+          : `This request is ${request.status}: there is no key to claim.`,
+      );
+    }
+    return {
+      api_key: await ctx.vault.decrypt(encrypted),
+      expires_at: request.granted_key?.expires_at ?? null,
+    };
+  },
+});

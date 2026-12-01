@@ -126,3 +126,16 @@ describe("channels permissions", () => {
     ).toBe(false);
   });
 });
+
+describe("permission requests", () => {
+  it("lets every member ask, read, decide (gated per request) and claim", () => {
+    for (const tool of [
+      "PERMISSION_REQUEST_CREATE",
+      "PERMISSION_REQUEST_GET",
+      "PERMISSION_REQUEST_DECIDE",
+      "PERMISSION_REQUEST_CLAIM_KEY",
+    ]) {
+      expect(BASIC_USAGE_TOOLS.has(tool)).toBe(true);
+    }
+  });
+});

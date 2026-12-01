@@ -196,6 +196,41 @@ export const common = {
   "common.inviteLinkScreen.signInDescription":
     "Entre ou crie uma conta para participar e abrir a página compartilhada.",
   "common.inviteLinkScreen.title": "Você foi convidado para {orgName}",
+  "common.permissionRequestScreen.title": "{name} está pedindo acesso",
+  "common.permissionRequestScreen.temporaryDescription":
+    "Ao aprovar, {name} recebe uma chave só com estas permissões, por {duration}. Só {name} consegue pegá-la.",
+  "common.permissionRequestScreen.roleDescription":
+    "Ao aprovar, estas permissões entram na função {role} de vez, para todo mundo que a tem.",
+  "common.permissionRequestScreen.reason": "Motivo",
+  "common.permissionRequestScreen.permissions": "Permissões",
+  "common.permissionRequestScreen.onConnection": "Na conexão {id}",
+  "common.permissionRequestScreen.approve": "Aprovar",
+  "common.permissionRequestScreen.deny": "Recusar",
+  "common.permissionRequestScreen.deciding": "Salvando…",
+  "common.permissionRequestScreen.cannotDecide":
+    "Você não pode aprovar: precisa ter estas permissões (e ser owner ou admin para mudar uma função), e não pode decidir o próprio pedido.",
+  "common.permissionRequestScreen.approved": "Aprovado por {name}.",
+  "common.permissionRequestScreen.denied": "Recusado por {name}.",
+  "common.permissionRequestScreen.expired":
+    "Este pedido venceu. Peça um link novo.",
+  "common.permissionRequestScreen.approvedToast": "Aprovado",
+  "common.permissionRequestScreen.deniedToast": "Recusado",
+  "common.permissionRequestScreen.signInTitle": "Alguém está pedindo acesso",
+  "common.permissionRequestScreen.signInDescription":
+    "Entre para ver quem está pedindo o quê.",
+  "common.permissionRequestScreen.signInButton": "Entrar para continuar",
+  "common.permissionRequestScreen.invalidTitle": "Pedido indisponível",
+  "common.permissionRequestScreen.invalidDescription":
+    "Este pedido não existe nesta organização.",
+  "common.permissionRequestScreen.notMemberDescription":
+    "Você não é membro da organização deste pedido.",
+  "common.permissionRequestScreen.goHome": "Ir para o início",
+  "common.permissionRequestScreen.loadError":
+    "Não conseguimos carregar este pedido. Tente de novo.",
+  "common.permissionRequestScreen.retry": "Tentar de novo",
+  "common.permissionRequestScreen.minutes": "{count} minutos",
+  "common.permissionRequestScreen.hours": "{count} horas",
+  "common.permissionRequestScreen.days": "{count} dias",
   "common.connectChannelScreen.title": "Conectar {channel} ao Studio",
   "common.connectChannelScreen.description":
     "Os bots do {channel} vão falar com o Studio como você ({email}), com as suas permissões, quando esta conta escrever para eles.",

@@ -399,6 +399,10 @@ const ALL_TOOL_NAMES = [
   "ALERT_ACK",
   "ALERT_RULES_LIST",
   "ALERT_RULE_UPDATE",
+  "PERMISSION_REQUEST_CREATE",
+  "PERMISSION_REQUEST_GET",
+  "PERMISSION_REQUEST_DECIDE",
+  "PERMISSION_REQUEST_CLAIM_KEY",
   "CHANNEL_ACCOUNT_CLAIM_GET",
   "CHANNEL_ACCOUNT_CONNECT",
   "CHANNEL_ACCOUNT_LIST",
@@ -1818,6 +1822,27 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Task Board",
   },
   {
+    name: "PERMISSION_REQUEST_CREATE",
+    description: "Ask for permissions you lack and get a link to send",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_GET",
+    description: "Read a permission request",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_DECIDE",
+    description: "Approve or deny a permission request",
+    category: "Users",
+    dangerous: true,
+  },
+  {
+    name: "PERMISSION_REQUEST_CLAIM_KEY",
+    description: "Take the key an approved permission request minted for you",
+    category: "Users",
+  },
+  {
     name: "CHANNEL_ACCOUNT_CLAIM_GET",
     description: "Read a link to connect a channel account",
     category: "Users",
@@ -2380,6 +2405,12 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "NOTIFICATION_MARK_READ",
       "NOTIFICATION_SUBSCRIPTION_SET",
       "NOTIFICATION_SUBSCRIPTION_LIST",
+      // Anyone asks; approving still needs the permissions themselves (and
+      // owner/admin for a role), checked per request in the handler.
+      "PERMISSION_REQUEST_CREATE",
+      "PERMISSION_REQUEST_GET",
+      "PERMISSION_REQUEST_DECIDE",
+      "PERMISSION_REQUEST_CLAIM_KEY",
       // A member's own channel accounts never reach another member's.
       "CHANNEL_ACCOUNT_CLAIM_GET",
       "CHANNEL_ACCOUNT_CONNECT",

@@ -35,7 +35,8 @@ type IdPrefixes =
   | "chc"
   | "chan"
   | "chlk"
-  | "chlv";
+  | "chlv"
+  | "prq";
 
 export function generatePrefixedId(prefix: IdPrefixes) {
   return `${prefix}_${nanoid()}`;
