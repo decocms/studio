@@ -8,6 +8,11 @@ import {
   requireOrganization,
   type StudioContext,
 } from "@/core/studio-context";
+import {
+  type ChannelReadScope,
+  LabelKeySchema,
+  LabelValueSchema,
+} from "@/storage/channels";
 import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
 
 const SOURCES = [
@@ -31,6 +36,15 @@ const ConnectionSchema = z.object({
   last_event_at: z.string().nullable(),
 });
 
+const LabelSchema = z.object({
+  key_id: z.string(),
+  key: z.string(),
+  value_id: z.string(),
+  value: z.string(),
+});
+
+const VisibilitySchema = z.enum(["internal", "external"]);
+
 const ConversationSchema = z.object({
   connection_id: z.string(),
   id: z.string(),
@@ -40,6 +54,9 @@ const ConversationSchema = z.object({
   space: z.string().nullable(),
   started_at: z.string().nullable(),
   last_message_at: z.string().nullable(),
+  /** internal: only this org; external: also share keys for one of its labels. */
+  visibility: VisibilitySchema,
+  labels: z.array(LabelSchema),
 });
 
 const MessageSchema = z.object({
@@ -65,6 +82,35 @@ const MessageSchema = z.object({
 
 const limit = (max: number) => z.number().int().min(1).max(max).default(50);
 
+const LabelValueIds = z.array(z.string().min(1).max(100)).min(1).max(50);
+
+/** What `CHANNELS_SHARE_KEY_CREATE` writes in a key's metadata. */
+const ChannelsScopeSchema = z.object({
+  labelValueIds: z.array(z.string().min(1).max(100)).max(50),
+  visibility: z.literal("external"),
+});
+
+/** The read-only tools a share key gets, and nothing else. */
+const SHARE_KEY_TOOLS = [
+  "CHANNELS_CONNECTION_LIST",
+  "CHANNELS_CONNECTION_GET",
+  "CHANNELS_CONVERSATION_LIST",
+  "CHANNELS_MESSAGE_LIST",
+  "CHANNELS_MESSAGE_SEARCH",
+  "CHANNELS_LABEL_LIST",
+];
+
+/**
+ * The narrowing a share key carries (`metadata.channelsScope`), or null for a
+ * caller without one. Malformed narrowing reads nothing, never everything.
+ */
+function readScopeOf(ctx: StudioContext): ChannelReadScope | null {
+  const raw = ctx.auth.apiKey?.metadata?.channelsScope;
+  if (raw === undefined) return null;
+  const parsed = ChannelsScopeSchema.safeParse(raw);
+  return { labelValueIds: parsed.success ? parsed.data.labelValueIds : [] };
+}
+
 /** Access first, then the product flag: the flag never widens access. */
 async function channelsOrg(ctx: StudioContext) {
   requireAuth(ctx);
@@ -73,6 +119,37 @@ async function channelsOrg(ctx: StudioContext) {
   const settings = await ctx.storage.organizationSettings.get(org.id);
   if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
     throw new Error("Channels are not enabled for this organization");
+  }
+  return org;
+}
+
+/** A read, narrowed by the caller's share key when it holds one. */
+async function channelsRead(ctx: StudioContext) {
+  const org = await channelsOrg(ctx);
+  return { org, scope: readScopeOf(ctx) };
+}
+
+/**
+ * A connection as a share key sees it: which channel it is, not the owning
+ * org's account id, name or who created it.
+ */
+function forScope<
+  T extends {
+    external_id: string;
+    name: string | null;
+    created_by: string | null;
+  },
+>(connection: T, scope: ChannelReadScope | null): T {
+  return scope
+    ? { ...connection, external_id: "", name: null, created_by: null }
+    : connection;
+}
+
+/** A change: never through a share key, whatever its permissions say. */
+async function channelsWrite(ctx: StudioContext) {
+  const org = await channelsOrg(ctx);
+  if (readScopeOf(ctx)) {
+    throw new Error("A shared channels key can only read.");
   }
   return org;
 }
@@ -98,7 +175,7 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
   }),
   outputSchema: z.object({ connection: ConnectionSchema, token: z.string() }),
   handler: async (input, ctx) => {
-    const org = await channelsOrg(ctx);
+    const org = await channelsWrite(ctx);
     const created = await ctx.storage.channels.createConnection({
       organizationId: org.id,
       source: input.source,
@@ -130,7 +207,7 @@ export const CHANNELS_CONNECTION_ROTATE_TOKEN = defineTool({
   inputSchema: z.object({ id: z.string().min(1).max(100) }),
   outputSchema: z.object({ token: z.string() }),
   handler: async (input, ctx) => {
-    const org = await channelsOrg(ctx);
+    const org = await channelsWrite(ctx);
     const token = await ctx.storage.channels.rotateToken(org.id, input.id);
     if (!token) throw new Error(NOT_FOUND);
     return { token };
@@ -150,10 +227,12 @@ export const CHANNELS_CONNECTION_LIST = defineTool({
   inputSchema: z.object({}),
   outputSchema: z.object({ connections: z.array(ConnectionSchema) }),
   handler: async (_, ctx) => {
-    const org = await channelsOrg(ctx);
-    return {
-      connections: await ctx.storage.channels.listConnections(org.id),
-    };
+    const { org, scope } = await channelsRead(ctx);
+    const connections = await ctx.storage.channels.listConnections(
+      org.id,
+      scope,
+    );
+    return { connections: connections.map((c) => forScope(c, scope)) };
   },
 });
 
@@ -178,15 +257,20 @@ export const CHANNELS_CONNECTION_GET = defineTool({
     }),
     last_event_at: z.string().nullable(),
     sync: z.object({
+      linked_at: z.string().nullable(),
       source_cursor_at: z.string().nullable(),
       last_error: z.string().nullable(),
     }),
   }),
   handler: async (input, ctx) => {
-    const org = await channelsOrg(ctx);
-    const detail = await ctx.storage.channels.getConnection(org.id, input.id);
+    const { org, scope } = await channelsRead(ctx);
+    const detail = await ctx.storage.channels.getConnection(
+      org.id,
+      input.id,
+      scope,
+    );
     if (!detail) throw new Error(NOT_FOUND);
-    return detail;
+    return { ...detail, connection: forScope(detail.connection, scope) };
   },
 });
 
@@ -204,7 +288,7 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
   inputSchema: z.object({ id: z.string().min(1).max(100) }),
   outputSchema: z.object({ deleted: z.boolean() }),
   handler: async (input, ctx) => {
-    const org = await channelsOrg(ctx);
+    const org = await channelsWrite(ctx);
     return {
       deleted: await ctx.storage.channels.deleteConnection(org.id, input.id),
     };
@@ -214,7 +298,7 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LIST = defineTool({
   name: "CHANNELS_CONVERSATION_LIST",
   description:
-    "List channel conversations, newest activity first. Filter by connection or by a piece of the title; page with the returned cursor.",
+    "List channel conversations, newest activity first, with their visibility and labels. Filter by connection, by a piece of the title, or by label values (any of them, ids from CHANNELS_LABEL_LIST); page with the returned cursor.",
   annotations: {
     title: "List Channel Conversations",
     readOnlyHint: true,
@@ -225,6 +309,7 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
   inputSchema: z.object({
     connection_id: z.string().min(1).max(100).optional(),
     query: z.string().trim().min(1).max(200).optional(),
+    label_value_ids: LabelValueIds.optional(),
     limit: limit(200),
     cursor: z.string().max(2000).optional(),
   }),
@@ -233,13 +318,18 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
     next_cursor: z.string().nullable(),
   }),
   handler: async (input, ctx) => {
-    const org = await channelsOrg(ctx);
-    const page = await ctx.storage.channels.listConversations(org.id, {
-      connectionId: input.connection_id,
-      query: input.query,
-      limit: input.limit,
-      cursor: input.cursor,
-    });
+    const { org, scope } = await channelsRead(ctx);
+    const page = await ctx.storage.channels.listConversations(
+      org.id,
+      {
+        connectionId: input.connection_id,
+        query: input.query,
+        labelValueIds: input.label_value_ids,
+        limit: input.limit,
+        cursor: input.cursor,
+      },
+      scope,
+    );
     return {
       conversations: page.conversations,
       next_cursor: page.nextCursor,
@@ -269,13 +359,17 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
     next_before: z.string().nullable(),
   }),
   handler: async (input, ctx) => {
-    const org = await channelsOrg(ctx);
-    const page = await ctx.storage.channels.listMessages(org.id, {
-      connectionId: input.connection_id,
-      conversationId: input.conversation_id,
-      limit: input.limit,
-      before: input.before,
-    });
+    const { org, scope } = await channelsRead(ctx);
+    const page = await ctx.storage.channels.listMessages(
+      org.id,
+      {
+        connectionId: input.connection_id,
+        conversationId: input.conversation_id,
+        limit: input.limit,
+        before: input.before,
+      },
+      scope,
+    );
     return { messages: page.messages, next_before: page.nextBefore };
   },
 });
@@ -283,7 +377,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
 export const CHANNELS_MESSAGE_SEARCH = defineTool({
   name: "CHANNELS_MESSAGE_SEARCH",
   description:
-    "Full-text search over channel messages (their text and transcriptions), newest first. Accepts web-search syntax: quotes, OR, -word.",
+    "Full-text search over channel messages (their text and transcriptions), newest first. Accepts web-search syntax: quotes, OR, -word. Narrow by connection or by label values (any of them).",
   annotations: {
     title: "Search Channel Messages",
     readOnlyHint: true,
@@ -294,24 +388,30 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
   inputSchema: z.object({
     query: z.string().trim().min(1).max(500),
     connection_id: z.string().min(1).max(100).optional(),
+    label_value_ids: LabelValueIds.optional(),
     limit: limit(200),
   }),
   outputSchema: z.object({ messages: z.array(MessageSchema) }),
   handler: async (input, ctx) => {
-    const org = await channelsOrg(ctx);
+    const { org, scope } = await channelsRead(ctx);
     return {
-      messages: await ctx.storage.channels.searchMessages(org.id, {
-        query: input.query,
-        connectionId: input.connection_id,
-        limit: input.limit,
-      }),
+      messages: await ctx.storage.channels.searchMessages(
+        org.id,
+        {
+          query: input.query,
+          connectionId: input.connection_id,
+          labelValueIds: input.label_value_ids,
+          limit: input.limit,
+        },
+        scope,
+      ),
     };
   },
 });
 
 /** The worker behind an org's connection, after access and the flag. */
 async function workerSource(ctx: StudioContext, connectionId: string) {
-  const org = await channelsOrg(ctx);
+  const org = await channelsWrite(ctx);
   const source = await ctx.storage.channels.connectionSource(
     org.id,
     connectionId,
@@ -425,5 +525,191 @@ export const CHANNELS_ACTION_SEND = defineTool({
       );
     }
     return runAction(input, ctx);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Labels and share keys: the owning org decides who else reads what.
+// ---------------------------------------------------------------------------
+
+export const CHANNELS_LABEL_LIST = defineTool({
+  name: "CHANNELS_LABEL_LIST",
+  description:
+    "List the organization's channel labels: each key (such as `account`) with its values. Pick from these before creating new ones.",
+  annotations: {
+    title: "List Channel Labels",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({}),
+  outputSchema: z.object({
+    keys: z.array(
+      z.object({
+        id: z.string(),
+        key: z.string(),
+        values: z.array(z.object({ id: z.string(), value: z.string() })),
+      }),
+    ),
+  }),
+  handler: async (_, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    return { keys: await ctx.storage.channels.listLabels(org.id, scope) };
+  },
+});
+
+export const CHANNELS_LABEL_CREATE = defineTool({
+  name: "CHANNELS_LABEL_CREATE",
+  description:
+    "Create a channel label key, and a value under it when given. An existing key or value is returned instead of a duplicate.",
+  annotations: {
+    title: "Create Channel Label",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    key: LabelKeySchema,
+    value: LabelValueSchema.optional(),
+  }),
+  outputSchema: z.object({
+    key: z.object({ id: z.string(), key: z.string() }),
+    value: z.object({ id: z.string(), value: z.string() }).nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    return ctx.storage.channels.createLabel(org.id, input);
+  },
+});
+
+export const CHANNELS_LABEL_DELETE = defineTool({
+  name: "CHANNELS_LABEL_DELETE",
+  description:
+    "Delete a channel label value, or a whole key with its values. Conversations lose it, and share keys stop reading through it.",
+  annotations: {
+    title: "Delete Channel Label",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.union([
+    z.object({ value_id: z.string().min(1).max(100) }),
+    z.object({ key_id: z.string().min(1).max(100) }),
+  ]),
+  outputSchema: z.object({ deleted: z.boolean() }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    return {
+      deleted: await ctx.storage.channels.deleteLabel(
+        org.id,
+        "value_id" in input
+          ? { valueId: input.value_id }
+          : { keyId: input.key_id },
+      ),
+    };
+  },
+});
+
+export const CHANNELS_CONVERSATION_LABEL = defineTool({
+  name: "CHANNELS_CONVERSATION_LABEL",
+  description:
+    "Add or remove label values on a channel conversation and set its visibility (external = readable by share keys for one of its labels). Labels and visibility a connected hub keeps come back on its next pass.",
+  annotations: {
+    title: "Label Channel Conversation",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    connection_id: z.string().min(1).max(100),
+    conversation_id: z.string().min(1).max(512),
+    add: z.array(z.string().min(1).max(100)).max(50).default([]),
+    remove: z.array(z.string().min(1).max(100)).max(50).default([]),
+    visibility: VisibilitySchema.optional(),
+  }),
+  outputSchema: z.object({
+    visibility: VisibilitySchema,
+    labels: z.array(LabelSchema),
+  }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    const result = await ctx.storage.channels.labelConversation(org.id, {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+      add: input.add,
+      remove: input.remove,
+      visibility: input.visibility,
+    });
+    if (!result) {
+      throw new Error(
+        "Conversation not found, or a label value isn't this organization's.",
+      );
+    }
+    return result;
+  },
+});
+
+export const CHANNELS_SHARE_KEY_CREATE = defineTool({
+  name: "CHANNELS_SHARE_KEY_CREATE",
+  description:
+    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. Revoke it like any API key. The key is shown only this once.",
+  annotations: {
+    title: "Create Channel Share Key",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    name: z.string().trim().min(1).max(64),
+    label_value_ids: LabelValueIds,
+    expires_in_days: z.number().int().min(1).max(3650).optional(),
+  }),
+  outputSchema: z.object({
+    id: z.string(),
+    name: z.string(),
+    key: z.string(),
+    expires_at: z.string().nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    const labelValueIds = [...new Set(input.label_value_ids)];
+    const known = await ctx.storage.channels.labelValuesOf(
+      org.id,
+      labelValueIds,
+    );
+    if (known.length !== labelValueIds.length) {
+      throw new Error("A label value isn't this organization's.");
+    }
+    const permissions = { self: SHARE_KEY_TOOLS };
+    if (!(await ctx.access.canGrant(permissions))) {
+      throw new Error(
+        "Insufficient privileges: a share key cannot read what you can't.",
+      );
+    }
+    const created = await ctx.boundAuth.apiKey.create({
+      name: input.name,
+      permissions,
+      expiresIn: input.expires_in_days
+        ? input.expires_in_days * 24 * 60 * 60
+        : undefined,
+      metadata: {
+        channelsScope: { labelValueIds, visibility: "external" },
+        organization: ctx.organization,
+      },
+    });
+    const expiresAt = created.expiresAt
+      ? new Date(created.expiresAt).toISOString()
+      : null;
+    return {
+      id: created.id,
+      name: created.name ?? input.name,
+      key: created.key,
+      expires_at: expiresAt,
+    };
   },
 });

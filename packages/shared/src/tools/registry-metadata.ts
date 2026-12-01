@@ -414,6 +414,11 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_ACTION_LIST",
   "CHANNELS_ACTION_CALL",
   "CHANNELS_ACTION_SEND",
+  "CHANNELS_LABEL_LIST",
+  "CHANNELS_LABEL_CREATE",
+  "CHANNELS_LABEL_DELETE",
+  "CHANNELS_CONVERSATION_LABEL",
+  "CHANNELS_SHARE_KEY_CREATE",
 ] as const;
 
 /**
@@ -1892,6 +1897,35 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_LABEL_LIST",
+    description: "List the organization's channel labels",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_LABEL_CREATE",
+    description: "Create a channel label key or value",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_LABEL_DELETE",
+    description: "Delete a channel label key or value",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONVERSATION_LABEL",
+    description: "Label a channel conversation and set its visibility",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_SHARE_KEY_CREATE",
+    description:
+      "Create a key another organization uses to read labeled conversations",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
     name: "ALERTS_LIST",
     description: "List the organization's alerts",
     category: "Monitoring",
@@ -2446,6 +2480,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_CONNECTION_DELETE",
       // Pairing, bots, groups: everything a channel's worker does but send.
       "CHANNELS_ACTION_CALL",
+      // The org's label vocabulary (who carries a label is channels:share).
+      "CHANNELS_LABEL_CREATE",
+      "CHANNELS_LABEL_DELETE",
     ],
     dangerous: true,
   },
@@ -2464,6 +2501,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_MESSAGE_LIST",
       "CHANNELS_MESSAGE_SEARCH",
       "CHANNELS_ACTION_LIST",
+      "CHANNELS_LABEL_LIST",
     ],
   },
   // Owners and admins only by default: messages go out as the caller.
@@ -2474,6 +2512,18 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "Send, edit and cancel messages in outside channels as yourself",
     section: "Connections & Agents",
     tools: ["CHANNELS_ACTION_SEND"],
+    dangerous: true,
+  },
+  // Owners and admins only by default: what it decides is read outside the
+  // org. Labeling and visibility are here too, since a label on an external
+  // conversation is what an existing share key reads.
+  {
+    id: "channels:share",
+    label: "Share channels",
+    description:
+      "Label conversations, set their visibility, and create keys another organization uses to read the external, labeled ones",
+    section: "Connections & Agents",
+    tools: ["CHANNELS_CONVERSATION_LABEL", "CHANNELS_SHARE_KEY_CREATE"],
     dangerous: true,
   },
   {

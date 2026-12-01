@@ -114,4 +114,15 @@ describe("channels permissions", () => {
       resolveCapabilities({ self: [...USER_ROLE_TOOLS] })["channels:send"],
     ).toBe(false);
   });
+
+  it("lets the built-in user manage labels but not decide what's shared", () => {
+    expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_LIST")).toBe(true);
+    expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_CREATE")).toBe(true);
+    expect(USER_ROLE_TOOLS.has("CHANNELS_CONVERSATION_LABEL")).toBe(false);
+    expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
+    expect(BASIC_USAGE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
+    expect(
+      resolveCapabilities({ self: [...USER_ROLE_TOOLS] })["channels:share"],
+    ).toBe(false);
+  });
 });

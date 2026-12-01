@@ -33,7 +33,9 @@ type IdPrefixes =
   | "goal"
   | "alert"
   | "chc"
-  | "chan";
+  | "chan"
+  | "chlk"
+  | "chlv";
 
 export function generatePrefixedId(prefix: IdPrefixes) {
   return `${prefix}_${nanoid()}`;

@@ -1,0 +1,353 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { sql } from "kysely";
+import { checkApiKeyPermission } from "../../auth/api-key-permissions";
+import {
+  getCachedBuiltinRoleStatements,
+  resolveBuiltinRolePermission,
+} from "../../auth/builtin-role-permission";
+import { AccessControl } from "../../core/access-control";
+import type { BoundAuthClient, StudioContext } from "../../core/studio-context";
+import type { StudioDatabase } from "../../database";
+import {
+  closeTestPgDatabase,
+  connectTestPgDatabase,
+  resetTestPgDatabase,
+  seedCommonTestPgFixtures,
+} from "../../database/test-db-pg";
+import { ChannelsStorage } from "../../storage/channels";
+import { OrganizationSettingsStorage } from "../../storage/organization-settings";
+import type { Permission } from "../../storage/types";
+import { API_KEY_UPDATE } from "../apiKeys/update";
+import {
+  CHANNELS_CONNECTION_DELETE,
+  CHANNELS_CONNECTION_LIST,
+  CHANNELS_CONVERSATION_LABEL,
+  CHANNELS_CONVERSATION_LIST,
+  CHANNELS_LABEL_CREATE,
+  CHANNELS_MESSAGE_SEARCH,
+  CHANNELS_SHARE_KEY_CREATE,
+} from "./index";
+
+/**
+ * Share keys through the tools: a key with `metadata.channelsScope` reads
+ * only external conversations with one of its labels and can't change
+ * anything, whatever its permission list says.
+ */
+
+const ORG_ID = "org_123";
+const USER_ID = "user_1";
+
+type Principal =
+  | { kind: "member"; role: string }
+  | {
+      kind: "apiKey";
+      allowlist: Permission;
+      metadata?: Record<string, unknown>;
+    };
+
+describe("channels share keys", () => {
+  let database: StudioDatabase;
+  let channels: ChannelsStorage;
+  let organizationSettings: OrganizationSettingsStorage;
+  let connectionId: string;
+  let acmeValueId: string;
+  const created: Record<string, unknown>[] = [];
+  const updated: Record<string, unknown>[] = [];
+
+  function makeCtx(toolName: string, principal: Principal): StudioContext {
+    const role = principal.kind === "member" ? principal.role : undefined;
+    const boundAuth = {
+      isApiKeyPrincipal: principal.kind === "apiKey",
+      hasPermission: async (requested: Permission) =>
+        principal.kind === "apiKey"
+          ? checkApiKeyPermission(principal.allowlist, requested)
+          : resolveBuiltinRolePermission(
+              principal.role,
+              requested,
+              getCachedBuiltinRoleStatements(),
+            ) === "grant",
+      apiKey: {
+        list: async () => [
+          {
+            id: "key_share",
+            name: "share",
+            userId: USER_ID,
+            metadata: {
+              organization: { id: ORG_ID },
+              channelsScope: {
+                labelValueIds: ["chlv_x"],
+                visibility: "external",
+              },
+            },
+          },
+        ],
+        update: async (data: Record<string, unknown>) => {
+          updated.push(data);
+          return {
+            id: "key_share",
+            name: data.name,
+            userId: USER_ID,
+            permissions: {},
+            expiresAt: null,
+            createdAt: new Date(),
+          };
+        },
+        create: async (data: Record<string, unknown>) => {
+          created.push(data);
+          return {
+            id: "key_1",
+            name: data.name,
+            key: "sk_test",
+            expiresAt: null,
+          };
+        },
+      },
+    } as unknown as BoundAuthClient;
+    return {
+      auth: {
+        user: { id: USER_ID, role },
+        ...(principal.kind === "apiKey"
+          ? {
+              apiKey: {
+                id: "key_1",
+                name: "share",
+                userId: USER_ID,
+                metadata: principal.metadata,
+              },
+            }
+          : {}),
+      },
+      organization: { id: ORG_ID, slug: ORG_ID, name: ORG_ID },
+      access: new AccessControl(
+        USER_ID,
+        toolName,
+        boundAuth,
+        role,
+        "self",
+        undefined,
+        ORG_ID,
+      ),
+      boundAuth,
+      storage: { channels, organizationSettings },
+    } as unknown as StudioContext;
+  }
+
+  const owner: Principal = { kind: "member", role: "owner" };
+  const shareKey = (labelValueIds: string[] | unknown): Principal => ({
+    kind: "apiKey",
+    allowlist: { "*": ["*"] },
+    metadata: { channelsScope: { labelValueIds, visibility: "external" } },
+  });
+
+  const listIds = async (principal: Principal) =>
+    (
+      await CHANNELS_CONVERSATION_LIST.handler(
+        { connection_id: connectionId, limit: 50 },
+        makeCtx("CHANNELS_CONVERSATION_LIST", principal),
+      )
+    ).conversations
+      .map((c) => c.id)
+      .sort();
+
+  beforeAll(async () => {
+    database = await connectTestPgDatabase();
+    await resetTestPgDatabase(database);
+    await seedCommonTestPgFixtures(database);
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('mem-share', ${USER_ID}, ${ORG_ID}, 'owner', ${new Date().toISOString()})
+    `.execute(database.db);
+    channels = new ChannelsStorage(database.db);
+    organizationSettings = new OrganizationSettingsStorage(database.db);
+    await organizationSettings.upsert(ORG_ID, {
+      flags: { channels_enabled: true },
+    });
+    const own = await channels.createConnection({
+      organizationId: ORG_ID,
+      source: "whatsapp",
+      externalId: "+5500000009001",
+    });
+    if (!own) throw new Error("connection not created");
+    connectionId = own.connection.id;
+    await channels.ingest(ORG_ID, connectionId, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "client-group",
+          visibility: "external",
+          labels: [{ key: "account", value: "acme" }],
+        },
+      },
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "internal-about-client",
+          visibility: "internal",
+          labels: [{ key: "account", value: "acme" }],
+        },
+      },
+      {
+        type: "message.upsert",
+        message: {
+          id: "m1",
+          conversation_id: "internal-about-client",
+          ts: new Date("2026-11-01T10:00:00Z"),
+          text: "renovação interna",
+        },
+      },
+    ]);
+    const value = (await channels.listLabels(ORG_ID))
+      .find((k) => k.key === "account")
+      ?.values.find((v) => v.value === "acme");
+    if (!value) throw new Error("label missing");
+    acmeValueId = value.id;
+  });
+
+  afterAll(async () => {
+    await closeTestPgDatabase(database);
+  });
+
+  it("the owning org reads internal and external", async () => {
+    expect(await listIds(owner)).toEqual([
+      "client-group",
+      "internal-about-client",
+    ]);
+  });
+
+  it("a share key reads only the external conversation with its label", async () => {
+    expect(await listIds(shareKey([acmeValueId]))).toEqual(["client-group"]);
+    const found = await CHANNELS_MESSAGE_SEARCH.handler(
+      { query: "renovação", limit: 10 },
+      makeCtx("CHANNELS_MESSAGE_SEARCH", shareKey([acmeValueId])),
+    );
+    expect(found.messages).toEqual([]);
+  });
+
+  it("a malformed scope reads nothing instead of everything", async () => {
+    expect(await listIds(shareKey("not-a-list"))).toEqual([]);
+  });
+
+  it("a share key can't change anything, even with a wildcard allowlist", async () => {
+    const key = shareKey([acmeValueId]);
+    await expect(
+      CHANNELS_CONNECTION_DELETE.handler(
+        { id: connectionId },
+        makeCtx("CHANNELS_CONNECTION_DELETE", key),
+      ),
+    ).rejects.toThrow("can only read");
+    await expect(
+      CHANNELS_LABEL_CREATE.handler(
+        { key: "account", value: "other" },
+        makeCtx("CHANNELS_LABEL_CREATE", key),
+      ),
+    ).rejects.toThrow("can only read");
+    await expect(
+      CHANNELS_CONVERSATION_LABEL.handler(
+        {
+          connection_id: connectionId,
+          conversation_id: "internal-about-client",
+          add: [],
+          remove: [],
+          visibility: "external",
+        },
+        makeCtx("CHANNELS_CONVERSATION_LABEL", key),
+      ),
+    ).rejects.toThrow("can only read");
+  });
+
+  it("creates a key with only the read tools and the scope in its metadata", async () => {
+    const result = await CHANNELS_SHARE_KEY_CREATE.handler(
+      { name: "acme reads", label_value_ids: [acmeValueId, acmeValueId] },
+      makeCtx("CHANNELS_SHARE_KEY_CREATE", owner),
+    );
+    expect(result.key).toBe("sk_test");
+    const data = created.at(-1);
+    expect(data?.permissions).toEqual({
+      self: [
+        "CHANNELS_CONNECTION_LIST",
+        "CHANNELS_CONNECTION_GET",
+        "CHANNELS_CONVERSATION_LIST",
+        "CHANNELS_MESSAGE_LIST",
+        "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_LABEL_LIST",
+      ],
+    });
+    expect(data?.metadata).toMatchObject({
+      channelsScope: { labelValueIds: [acmeValueId], visibility: "external" },
+    });
+  });
+
+  it("refuses label values that aren't the org's", async () => {
+    await expect(
+      CHANNELS_SHARE_KEY_CREATE.handler(
+        { name: "bad", label_value_ids: ["chlv_missing"] },
+        makeCtx("CHANNELS_SHARE_KEY_CREATE", owner),
+      ),
+    ).rejects.toThrow("isn't this organization's");
+  });
+
+  it("a member role without channels:share can't create one", async () => {
+    await expect(
+      CHANNELS_SHARE_KEY_CREATE.handler(
+        { name: "user", label_value_ids: [acmeValueId] },
+        makeCtx("CHANNELS_SHARE_KEY_CREATE", { kind: "member", role: "user" }),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("a share key sees which channel a connection is, not its account or name", async () => {
+    const { connections } = await CHANNELS_CONNECTION_LIST.handler(
+      {},
+      makeCtx("CHANNELS_CONNECTION_LIST", shareKey([acmeValueId])),
+    );
+    expect(connections).toHaveLength(1);
+    expect(connections[0]).toMatchObject({
+      source: "whatsapp",
+      external_id: "",
+      name: null,
+      created_by: null,
+    });
+  });
+
+  it("labeling needs channels:share: the built-in user can't expose a conversation", async () => {
+    await expect(
+      CHANNELS_CONVERSATION_LABEL.handler(
+        {
+          connection_id: connectionId,
+          conversation_id: "internal-about-client",
+          add: [],
+          remove: [],
+          visibility: "external",
+        },
+        makeCtx("CHANNELS_CONVERSATION_LABEL", {
+          kind: "member",
+          role: "user",
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(await listIds(shareKey([acmeValueId]))).toEqual(["client-group"]);
+  });
+
+  it("editing a share key through API_KEY_UPDATE keeps its scope", async () => {
+    await API_KEY_UPDATE.handler(
+      { keyId: "key_share", name: "renamed", metadata: { note: "x" } },
+      makeCtx("API_KEY_UPDATE", owner),
+    );
+    expect(updated.at(-1)?.metadata).toMatchObject({
+      note: "x",
+      channelsScope: { labelValueIds: ["chlv_x"], visibility: "external" },
+    });
+    await API_KEY_UPDATE.handler(
+      {
+        keyId: "key_share",
+        metadata: {
+          channelsScope: { labelValueIds: [], visibility: "external" },
+        },
+      },
+      makeCtx("API_KEY_UPDATE", owner),
+    );
+    expect(updated.at(-1)?.metadata).toMatchObject({
+      channelsScope: { labelValueIds: ["chlv_x"], visibility: "external" },
+    });
+  });
+});

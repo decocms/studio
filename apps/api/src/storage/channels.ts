@@ -1,13 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
-import { type Kysely, sql } from "kysely";
+import { type Kysely, type RawBuilder, sql, type Transaction } from "kysely";
 import { z } from "zod";
-import type { Database } from "./types";
+import type { ChannelVisibility, Database } from "./types";
 
 /**
- * Channels (migration 276): connections to outside sources and what their
- * workers push through the ingestion route. Every read and write is scoped
- * by organization; ingestion is scoped by the connection its token belongs to.
+ * Channels (migrations 276, 279): connections to outside sources and what
+ * their workers push through the ingestion route. Every read and write is
+ * scoped by organization; ingestion is scoped by the connection its token
+ * belongs to. A share key narrows reads further (`ChannelReadScope`).
  */
 
 // ---------------------------------------------------------------------------
@@ -22,6 +23,9 @@ const stamp = z.iso
   // Milliseconds, as JS keeps them, so a paging cursor round-trips exactly.
   .transform((value) => new Date(value));
 const raw = z.record(z.string(), z.unknown());
+export const LabelKeySchema = z.string().trim().min(1).max(64);
+export const LabelValueSchema = z.string().trim().min(1).max(200);
+const visibility = z.enum(["internal", "external"]);
 
 export const ChannelEventSchema = z.discriminatedUnion("type", [
   z.object({
@@ -36,6 +40,16 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       last_message_at: stamp.optional(),
       deleted_at: stamp.optional(),
       raw: raw.optional(),
+      /** Omitted keeps what is stored; new conversations are internal. */
+      visibility: visibility.optional(),
+      /**
+       * The labels the source keeps on it (`account` = `acme`). When given,
+       * they replace the ones ingestion set before; labels a person set stay.
+       */
+      labels: z
+        .array(z.object({ key: LabelKeySchema, value: LabelValueSchema }))
+        .max(50)
+        .optional(),
     }),
   }),
   z.object({
@@ -106,6 +120,19 @@ export interface ChannelConnection {
   last_event_at: string | null;
 }
 
+export interface ChannelLabel {
+  key_id: string;
+  key: string;
+  value_id: string;
+  value: string;
+}
+
+export interface ChannelLabelKey {
+  id: string;
+  key: string;
+  values: { id: string; value: string }[];
+}
+
 export interface ChannelConversation {
   connection_id: string;
   id: string;
@@ -115,6 +142,22 @@ export interface ChannelConversation {
   space: string | null;
   started_at: string | null;
   last_message_at: string | null;
+  visibility: ChannelVisibility;
+  labels: ChannelLabel[];
+}
+
+/**
+ * What a share key may read: external conversations carrying one of these
+ * label values. `null` = no narrowing (the org's own members and keys).
+ */
+export interface ChannelReadScope {
+  labelValueIds: string[];
+}
+
+/** A label to set, as the source names it. */
+export interface ChannelLabelInput {
+  key: string;
+  value: string;
 }
 
 export interface ChannelMessage {
@@ -198,11 +241,78 @@ const keep = (table: string, column: string) =>
 const keepUnlessWithheld = (column: string) =>
   sql<never>`case when excluded.raw @> '{"withheld": true}'::jsonb then null else ${keep("messages", column)} end`;
 
+/** Conversation `c` carries one of these label values. */
+function hasLabel(c: string, valueIds: string[]): RawBuilder<boolean> {
+  if (valueIds.length === 0) return sql<boolean>`false`;
+  return sql<boolean>`exists (
+    select 1 from channels.conversation_labels l
+    where l.connection_id = ${sql.ref(`${c}.connection_id`)}
+      and l.conversation_id = ${sql.ref(`${c}.external_id`)}
+      and l.label_value_id in (${sql.join(valueIds)}))`;
+}
+
+/**
+ * What conversation `c` must satisfy to be read: inside the share key's
+ * scope (external, one of its labels) and, when asked, one of `labelValueIds`.
+ */
+function conversationFilters(
+  c: string,
+  scope: ChannelReadScope | null,
+  labelValueIds?: string[],
+): RawBuilder<boolean>[] {
+  const filters: RawBuilder<boolean>[] = [];
+  if (scope) {
+    filters.push(sql<boolean>`${sql.ref(`${c}.visibility`)} = 'external'`);
+    filters.push(sql<boolean>`${sql.ref(`${c}.deleted_at`)} is null`);
+    filters.push(hasLabel(c, scope.labelValueIds));
+  }
+  if (labelValueIds?.length) filters.push(hasLabel(c, labelValueIds));
+  return filters;
+}
+
+/** Message `m` belongs to a conversation that passes `filters` (alias `c`). */
+function messageFilter(
+  m: string,
+  filters: RawBuilder<boolean>[],
+): RawBuilder<boolean> {
+  return sql<boolean>`exists (
+    select 1 from channels.conversations c
+    where c.connection_id = ${sql.ref(`${m}.connection_id`)}
+      and c.external_id = ${sql.ref(`${m}.conversation_id`)}
+      and ${sql.join(filters, sql` and `)})`;
+}
+
+const pairKey = (l: ChannelLabelInput) => `${l.key}\u0000${l.value}`;
+
 export interface ChannelConnectionDetail {
   connection: ChannelConnection;
   counts: { conversations: number; messages: number; people: number };
   last_event_at: string | null;
-  sync: { source_cursor_at: string | null; last_error: string | null };
+  sync: {
+    linked_at: string | null;
+    source_cursor_at: string | null;
+    last_error: string | null;
+  };
+}
+
+/** A connection as a deployment admin sees it when linking it to the hub. */
+export interface ChannelAdminConnection {
+  id: string;
+  source: string;
+  external_id: string;
+  name: string | null;
+  last_event_at: string | null;
+  linked_at: string | null;
+  linked_by: string | null;
+  synced_at: string | null;
+  last_error: string | null;
+}
+
+/** One conversation's visibility and labels as the source has them now. */
+export interface ChannelConversationRules {
+  id: string;
+  visibility: ChannelVisibility;
+  labels: ChannelLabelInput[];
 }
 
 /** A connection as the hub forwarder sees it: where it is in the hub. */
@@ -262,13 +372,22 @@ export class ChannelsStorage {
     return Number(res.numUpdatedRows) > 0 ? token : null;
   }
 
-  async listConnections(organizationId: string): Promise<ChannelConnection[]> {
-    const rows = await this.db
-      .selectFrom("channels.connections")
-      .selectAll()
-      .where("organization_id", "=", organizationId)
-      .orderBy("created_at", "desc")
-      .execute();
+  /** Under a share key, only connections with a conversation it may read. */
+  async listConnections(
+    organizationId: string,
+    scope: ChannelReadScope | null = null,
+  ): Promise<ChannelConnection[]> {
+    let q = this.db
+      .selectFrom("channels.connections as k")
+      .selectAll("k")
+      .where("k.organization_id", "=", organizationId);
+    if (scope) {
+      q = q.where(
+        sql<boolean>`exists (select 1 from channels.conversations c
+          where c.connection_id = k.id and ${sql.join(conversationFilters("c", scope), sql` and `)})`,
+      );
+    }
+    const rows = await q.orderBy("k.created_at", "desc").execute();
     return rows.map(connectionOf);
   }
 
@@ -286,28 +405,56 @@ export class ChannelsStorage {
     return row?.source ?? null;
   }
 
-  /** A connection with what it holds and where its hub sync stands. */
+  /**
+   * A connection with what it holds and where its hub sync stands. Under a
+   * share key the counts cover only what it may read (people = the authors
+   * of those messages), and the sync state stays hidden.
+   */
   async getConnection(
     organizationId: string,
     connectionId: string,
+    scope: ChannelReadScope | null = null,
   ): Promise<ChannelConnectionDetail | null> {
-    const row = await this.db
-      .selectFrom("channels.connections as c")
-      .selectAll("c")
-      .select([
-        sql<number>`(SELECT count(*)::int FROM channels.conversations WHERE connection_id = c.id)`.as(
-          "conversation_count",
-        ),
-        sql<number>`(SELECT count(*)::int FROM channels.messages WHERE connection_id = c.id)`.as(
-          "message_count",
-        ),
-        sql<number>`(SELECT count(*)::int FROM channels.people WHERE connection_id = c.id)`.as(
-          "person_count",
-        ),
-      ])
-      .where("c.organization_id", "=", organizationId)
-      .where("c.id", "=", connectionId)
-      .executeTakeFirst();
+    const counts = scope
+      ? (() => {
+          const conv = sql.join(conversationFilters("c", scope), sql` and `);
+          const inScope = messageFilter("m", conversationFilters("c", scope));
+          return [
+            sql<number>`(SELECT count(*)::int FROM channels.conversations c WHERE c.connection_id = k.id AND ${conv})`.as(
+              "conversation_count",
+            ),
+            sql<number>`(SELECT count(*)::int FROM channels.messages m WHERE m.connection_id = k.id AND ${inScope})`.as(
+              "message_count",
+            ),
+            sql<number>`(SELECT count(DISTINCT m.author_id)::int FROM channels.messages m WHERE m.connection_id = k.id AND ${inScope})`.as(
+              "person_count",
+            ),
+          ];
+        })()
+      : [
+          sql<number>`(SELECT count(*)::int FROM channels.conversations WHERE connection_id = k.id)`.as(
+            "conversation_count",
+          ),
+          sql<number>`(SELECT count(*)::int FROM channels.messages WHERE connection_id = k.id)`.as(
+            "message_count",
+          ),
+          sql<number>`(SELECT count(*)::int FROM channels.people WHERE connection_id = k.id)`.as(
+            "person_count",
+          ),
+        ];
+    let q = this.db
+      .selectFrom("channels.connections as k")
+      .selectAll("k")
+      .select(counts)
+      .where("k.organization_id", "=", organizationId)
+      .where("k.id", "=", connectionId);
+    if (scope) {
+      q = q.where(
+        sql<boolean>`exists (select 1 from channels.conversations c
+          where c.connection_id = k.id and ${sql.join(conversationFilters("c", scope), sql` and `)})`,
+      );
+    }
+    const row = await q.executeTakeFirst();
     if (!row) return null;
     return {
       connection: connectionOf(row),
@@ -317,20 +464,22 @@ export class ChannelsStorage {
         people: row.person_count,
       },
       last_event_at: isoOrNull(row.last_event_at),
-      sync: {
-        source_cursor_at: isoOrNull(row.source_cursor_at),
-        last_error: row.source_error,
-      },
+      sync: scope
+        ? { linked_at: null, source_cursor_at: null, last_error: null }
+        : {
+            linked_at: isoOrNull(row.source_linked_at),
+            source_cursor_at: isoOrNull(row.source_cursor_at),
+            last_error: row.source_error,
+          },
     };
   }
 
   /**
-   * The connections the hub forwarder copies into: only in `orgIds` (deco's
-   * list, never an org's own choice) and only while the org has
-   * `channels_enabled` on.
+   * The connections the hub forwarder copies into: only those a deployment
+   * admin linked to the hub (never an org's own claim on an account id), and
+   * only while their org has `channels_enabled` on.
    */
-  async listSourceSyncs(orgIds: string[]): Promise<ChannelSourceSync[]> {
-    if (orgIds.length === 0) return [];
+  async listSourceSyncs(): Promise<ChannelSourceSync[]> {
     const rows = await this.db
       .selectFrom("channels.connections")
       .innerJoin(
@@ -338,7 +487,7 @@ export class ChannelsStorage {
         "organization_settings.organizationId",
         "channels.connections.organization_id",
       )
-      .where("channels.connections.organization_id", "in", orgIds)
+      .where("channels.connections.source_linked_at", "is not", null)
       .where(
         sql<boolean>`organization_settings.flags ->> 'channels_enabled' = 'true'`,
       )
@@ -394,6 +543,61 @@ export class ChannelsStorage {
       .set({ source_error: error.slice(0, 1000) })
       .where("id", "=", connectionId)
       .execute();
+  }
+
+  /** An org's connections with their hub link, for the deployment admin. */
+  async listAdminConnections(
+    organizationId: string,
+  ): Promise<ChannelAdminConnection[]> {
+    const rows = await this.db
+      .selectFrom("channels.connections")
+      .select([
+        "id",
+        "source",
+        "external_id",
+        "name",
+        "last_event_at",
+        "source_linked_at",
+        "source_linked_by",
+        "source_synced_at",
+        "source_error",
+      ])
+      .where("organization_id", "=", organizationId)
+      .orderBy("created_at", "desc")
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      source: r.source,
+      external_id: r.external_id,
+      name: r.name,
+      last_event_at: isoOrNull(r.last_event_at),
+      linked_at: isoOrNull(r.source_linked_at),
+      linked_by: r.source_linked_by,
+      synced_at: isoOrNull(r.source_synced_at),
+      last_error: r.source_error,
+    }));
+  }
+
+  /**
+   * Link a connection to its account in the hub (`linkedBy` = who decided),
+   * or unlink it (`null`). Unlinking stops the copy; what was copied stays.
+   */
+  async setSourceLink(
+    organizationId: string,
+    connectionId: string,
+    linkedBy: string | null,
+  ): Promise<boolean> {
+    const res = await this.db
+      .updateTable("channels.connections")
+      .set({
+        source_linked_at: linkedBy ? new Date() : null,
+        source_linked_by: linkedBy,
+        updated_at: new Date(),
+      })
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", connectionId)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows) > 0;
   }
 
   /** Deletes the connection and, by cascade, everything it brought in. */
@@ -476,6 +680,7 @@ export class ChannelsStorage {
               last_message_at: c.last_message_at ?? null,
               deleted_at: c.deleted_at ?? null,
               raw: json(c.raw),
+              visibility: c.visibility,
               updated_at: now,
             })),
           )
@@ -493,6 +698,20 @@ export class ChannelsStorage {
             }),
           )
           .execute();
+
+        // An omitted visibility keeps what is stored, so it can't ride the
+        // upsert above (the insert needs the column's default).
+        const visible = conversations.flatMap((c) =>
+          c.visibility ? [{ id: c.id, visibility: c.visibility }] : [],
+        );
+        await setVisibility(trx, connectionId, visible);
+
+        const labelled = new Map(
+          conversations.flatMap((c) =>
+            c.labels ? [[c.id, c.labels] as const] : [],
+          ),
+        );
+        await replaceIngestLabels(trx, organizationId, connectionId, labelled);
       }
 
       if (people.length) {
@@ -619,9 +838,11 @@ export class ChannelsStorage {
     opts: {
       connectionId?: string;
       query?: string;
+      labelValueIds?: string[];
       limit: number;
       cursor?: string;
     },
+    scope: ChannelReadScope | null = null,
   ): Promise<{
     conversations: ChannelConversation[];
     nextCursor: string | null;
@@ -630,31 +851,37 @@ export class ChannelsStorage {
       ? decodeCursor(opts.cursor, ConversationCursor)
       : null;
     let q = this.db
-      .selectFrom("channels.conversations")
-      .selectAll()
-      .where("organization_id", "=", organizationId)
-      .where("deleted_at", "is", null);
-    if (opts.connectionId) q = q.where("connection_id", "=", opts.connectionId);
+      .selectFrom("channels.conversations as c")
+      .selectAll("c")
+      .where("c.organization_id", "=", organizationId)
+      .where("c.deleted_at", "is", null);
+    for (const filter of conversationFilters("c", scope, opts.labelValueIds)) {
+      q = q.where(filter);
+    }
+    if (opts.connectionId) {
+      q = q.where("c.connection_id", "=", opts.connectionId);
+    }
     if (opts.query) {
-      q = q.where("title", "ilike", `%${escapeLike(opts.query)}%`);
+      q = q.where("c.title", "ilike", `%${escapeLike(opts.query)}%`);
     }
     if (after) {
-      const tail = sql<boolean>`(connection_id, external_id) < (${after.c}, ${after.e})`;
+      const tail = sql<boolean>`(c.connection_id, c.external_id) < (${after.c}, ${after.e})`;
       q = q.where(
         after.at === null
-          ? sql<boolean>`last_message_at is null and ${tail}`
-          : sql<boolean>`(last_message_at < ${after.at}::timestamptz
-              or last_message_at is null
-              or (last_message_at = ${after.at}::timestamptz and ${tail}))`,
+          ? sql<boolean>`c.last_message_at is null and ${tail}`
+          : sql<boolean>`(c.last_message_at < ${after.at}::timestamptz
+              or c.last_message_at is null
+              or (c.last_message_at = ${after.at}::timestamptz and ${tail}))`,
       );
     }
     const rows = await q
-      .orderBy(sql`last_message_at desc nulls last`)
-      .orderBy("connection_id", "desc")
-      .orderBy("external_id", "desc")
+      .orderBy(sql`c.last_message_at desc nulls last`)
+      .orderBy("c.connection_id", "desc")
+      .orderBy("c.external_id", "desc")
       .limit(opts.limit + 1)
       .execute();
     const page = rows.slice(0, opts.limit);
+    const labels = await this.labelsOf(organizationId, page, scope);
     const last = page.at(-1);
     return {
       conversations: page.map((r) => ({
@@ -666,6 +893,8 @@ export class ChannelsStorage {
         space: r.space,
         started_at: isoOrNull(r.started_at),
         last_message_at: isoOrNull(r.last_message_at),
+        visibility: r.visibility,
+        labels: labels.get(`${r.connection_id}\u0000${r.external_id}`) ?? [],
       })),
       nextCursor:
         rows.length > opts.limit && last
@@ -678,6 +907,49 @@ export class ChannelsStorage {
     };
   }
 
+  /** The labels on these conversations; under a share key, only its own. */
+  private async labelsOf(
+    organizationId: string,
+    conversations: { connection_id: string; external_id: string }[],
+    scope: ChannelReadScope | null,
+  ): Promise<Map<string, ChannelLabel[]>> {
+    const byConversation = new Map<string, ChannelLabel[]>();
+    if (conversations.length === 0) return byConversation;
+    if (scope && scope.labelValueIds.length === 0) return byConversation;
+    let q = this.db
+      .selectFrom("channels.conversation_labels as l")
+      .innerJoin("channels.label_values as v", "v.id", "l.label_value_id")
+      .innerJoin("channels.label_keys as k", "k.id", "v.key_id")
+      .select([
+        "l.connection_id",
+        "l.conversation_id",
+        "k.id as key_id",
+        "k.key",
+        "v.id as value_id",
+        "v.value",
+      ])
+      .where("l.organization_id", "=", organizationId)
+      .where(
+        sql<boolean>`(l.connection_id, l.conversation_id) in (${sql.join(
+          conversations.map((c) => sql`(${c.connection_id}, ${c.external_id})`),
+        )})`,
+      );
+    if (scope) q = q.where("v.id", "in", scope.labelValueIds);
+    const rows = await q.orderBy("k.key").orderBy("v.value").execute();
+    for (const r of rows) {
+      const key = `${r.connection_id}\u0000${r.conversation_id}`;
+      const list = byConversation.get(key) ?? [];
+      list.push({
+        key_id: r.key_id,
+        key: r.key,
+        value_id: r.value_id,
+        value: r.value,
+      });
+      byConversation.set(key, list);
+    }
+    return byConversation;
+  }
+
   /** A conversation's messages, newest first; deleted ones included, marked. */
   async listMessages(
     organizationId: string,
@@ -687,24 +959,27 @@ export class ChannelsStorage {
       limit: number;
       before?: string;
     },
+    scope: ChannelReadScope | null = null,
   ): Promise<{ messages: ChannelMessage[]; nextBefore: string | null }> {
     const before = opts.before
       ? decodeCursor(opts.before, MessageCursor)
       : null;
     let q = this.db
-      .selectFrom("channels.messages")
-      .selectAll()
-      .where("organization_id", "=", organizationId)
-      .where("connection_id", "=", opts.connectionId)
-      .where("conversation_id", "=", opts.conversationId);
+      .selectFrom("channels.messages as m")
+      .selectAll("m")
+      .where("m.organization_id", "=", organizationId)
+      .where("m.connection_id", "=", opts.connectionId)
+      .where("m.conversation_id", "=", opts.conversationId);
+    const filters = conversationFilters("c", scope);
+    if (filters.length) q = q.where(messageFilter("m", filters));
     if (before) {
       q = q.where(
-        sql<boolean>`(ts, external_id) < (${before.ts}::timestamptz, ${before.e})`,
+        sql<boolean>`(m.ts, m.external_id) < (${before.ts}::timestamptz, ${before.e})`,
       );
     }
     const rows = await q
-      .orderBy("ts", "desc")
-      .orderBy("external_id", "desc")
+      .orderBy("m.ts", "desc")
+      .orderBy("m.external_id", "desc")
       .limit(opts.limit + 1)
       .execute();
     const page = rows.slice(0, opts.limit);
@@ -721,24 +996,451 @@ export class ChannelsStorage {
   /** Full-text search over text and derived text, newest first. */
   async searchMessages(
     organizationId: string,
-    opts: { query: string; connectionId?: string; limit: number },
+    opts: {
+      query: string;
+      connectionId?: string;
+      labelValueIds?: string[];
+      limit: number;
+    },
+    scope: ChannelReadScope | null = null,
   ): Promise<ChannelMessage[]> {
     let q = this.db
-      .selectFrom("channels.messages")
-      .selectAll()
-      .where("organization_id", "=", organizationId)
-      .where("deleted_at", "is", null)
+      .selectFrom("channels.messages as m")
+      .selectAll("m")
+      .where("m.organization_id", "=", organizationId)
+      .where("m.deleted_at", "is", null)
       .where(
         sql<boolean>`${searchable} @@ websearch_to_tsquery('portuguese', ${opts.query})`,
       );
-    if (opts.connectionId) q = q.where("connection_id", "=", opts.connectionId);
+    const filters = conversationFilters("c", scope, opts.labelValueIds);
+    if (filters.length) q = q.where(messageFilter("m", filters));
+    if (opts.connectionId) {
+      q = q.where("m.connection_id", "=", opts.connectionId);
+    }
     const rows = await q
-      .orderBy("ts", "desc")
-      .orderBy("external_id", "desc")
+      .orderBy("m.ts", "desc")
+      .orderBy("m.external_id", "desc")
       .limit(opts.limit)
       .execute();
     return rows.map(messageOf);
   }
+
+  // -------------------------------------------------------------------------
+  // Labels: the org's own vocabulary for who else may read a conversation.
+  // -------------------------------------------------------------------------
+
+  /** The org's label keys with their values; under a share key, only its own. */
+  async listLabels(
+    organizationId: string,
+    scope: ChannelReadScope | null = null,
+  ): Promise<ChannelLabelKey[]> {
+    if (scope && scope.labelValueIds.length === 0) return [];
+    let q = this.db
+      .selectFrom("channels.label_keys as k")
+      .leftJoin("channels.label_values as v", "v.key_id", "k.id")
+      .select(["k.id as key_id", "k.key", "v.id as value_id", "v.value"])
+      .where("k.organization_id", "=", organizationId);
+    if (scope) q = q.where("v.id", "in", scope.labelValueIds);
+    const rows = await q.orderBy("k.key").orderBy("v.value").execute();
+    const keys = new Map<string, ChannelLabelKey>();
+    for (const r of rows) {
+      const key = keys.get(r.key_id) ?? {
+        id: r.key_id,
+        key: r.key,
+        values: [],
+      };
+      if (r.value_id && r.value !== null) {
+        key.values.push({ id: r.value_id, value: r.value });
+      }
+      keys.set(r.key_id, key);
+    }
+    return [...keys.values()];
+  }
+
+  /** A key, and a value under it when given; existing ones are returned. */
+  async createLabel(
+    organizationId: string,
+    input: { key: string; value?: string },
+  ): Promise<{
+    key: { id: string; key: string };
+    value: { id: string; value: string } | null;
+  }> {
+    return this.db.transaction().execute(async (trx) => {
+      if (input.value !== undefined) {
+        const label = (
+          await ensureLabels(trx, organizationId, [
+            { key: input.key, value: input.value },
+          ])
+        ).get(pairKey({ key: input.key, value: input.value }));
+        if (!label) throw new Error("The label could not be saved.");
+        return {
+          key: { id: label.key_id, key: label.key },
+          value: { id: label.value_id, value: label.value },
+        };
+      }
+      await trx
+        .insertInto("channels.label_keys")
+        .values({
+          id: generatePrefixedId("chlk"),
+          organization_id: organizationId,
+          key: input.key,
+        })
+        .onConflict((oc) => oc.columns(["organization_id", "key"]).doNothing())
+        .execute();
+      const key = await trx
+        .selectFrom("channels.label_keys")
+        .select(["id", "key"])
+        .where("organization_id", "=", organizationId)
+        .where("key", "=", input.key)
+        .executeTakeFirstOrThrow();
+      return { key, value: null };
+    });
+  }
+
+  /**
+   * Delete a label value, or a key with all its values. Conversations lose
+   * it, and a share key naming it stops reading through it.
+   */
+  async deleteLabel(
+    organizationId: string,
+    target: { valueId: string } | { keyId: string },
+  ): Promise<boolean> {
+    const res =
+      "valueId" in target
+        ? await this.db
+            .deleteFrom("channels.label_values")
+            .where("organization_id", "=", organizationId)
+            .where("id", "=", target.valueId)
+            .executeTakeFirst()
+        : await this.db
+            .deleteFrom("channels.label_keys")
+            .where("organization_id", "=", organizationId)
+            .where("id", "=", target.keyId)
+            .executeTakeFirst();
+    return Number(res.numDeletedRows) > 0;
+  }
+
+  /** Which of these label value ids are the org's. */
+  async labelValuesOf(
+    organizationId: string,
+    valueIds: string[],
+  ): Promise<string[]> {
+    if (valueIds.length === 0) return [];
+    const rows = await this.db
+      .selectFrom("channels.label_values")
+      .select("id")
+      .where("organization_id", "=", organizationId)
+      .where("id", "in", valueIds)
+      .execute();
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * A person labels a conversation and sets its visibility. Returns null when
+   * the conversation or a value isn't the org's.
+   */
+  async labelConversation(
+    organizationId: string,
+    input: {
+      connectionId: string;
+      conversationId: string;
+      add: string[];
+      remove: string[];
+      visibility?: ChannelVisibility;
+    },
+  ): Promise<{ visibility: ChannelVisibility; labels: ChannelLabel[] } | null> {
+    const conversation = await this.db
+      .selectFrom("channels.conversations")
+      .select(["connection_id", "external_id"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", input.connectionId)
+      .where("external_id", "=", input.conversationId)
+      .executeTakeFirst();
+    if (!conversation) return null;
+    const known = new Set(await this.labelValuesOf(organizationId, input.add));
+    if (input.add.some((id) => !known.has(id))) return null;
+
+    try {
+      await this.writeConversationLabels(organizationId, input);
+    } catch (err) {
+      // The conversation or a value went away since the checks above.
+      if (isForeignKeyViolation(err)) return null;
+      throw err;
+    }
+
+    const row = await this.db
+      .selectFrom("channels.conversations")
+      .select("visibility")
+      .where("connection_id", "=", input.connectionId)
+      .where("external_id", "=", input.conversationId)
+      .executeTakeFirst();
+    if (!row) return null;
+    const labels = await this.labelsOf(organizationId, [conversation], null);
+    return {
+      visibility: row.visibility,
+      labels:
+        labels.get(`${input.connectionId}\u0000${input.conversationId}`) ?? [],
+    };
+  }
+
+  private async writeConversationLabels(
+    organizationId: string,
+    input: {
+      connectionId: string;
+      conversationId: string;
+      add: string[];
+      remove: string[];
+      visibility?: ChannelVisibility;
+    },
+  ): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      if (input.remove.length) {
+        await trx
+          .deleteFrom("channels.conversation_labels")
+          .where("connection_id", "=", input.connectionId)
+          .where("conversation_id", "=", input.conversationId)
+          .where("label_value_id", "in", input.remove)
+          .execute();
+      }
+      if (input.add.length) {
+        await trx
+          .insertInto("channels.conversation_labels")
+          .values(
+            [...new Set(input.add)].map((id) => ({
+              connection_id: input.connectionId,
+              conversation_id: input.conversationId,
+              label_value_id: id,
+              organization_id: organizationId,
+              source: "manual" as const,
+            })),
+          )
+          // One the source already keeps stays the source's, so a revocation
+          // from the source still removes it.
+          .onConflict((oc) =>
+            oc
+              .columns(["connection_id", "conversation_id", "label_value_id"])
+              .doNothing(),
+          )
+          .execute();
+      }
+      if (input.visibility) {
+        await setVisibility(trx, input.connectionId, [
+          { id: input.conversationId, visibility: input.visibility },
+        ]);
+      }
+    });
+  }
+
+  /**
+   * Bring stored conversations' visibility and ingestion labels in step with
+   * the source, touching only the ones that differ. Conversations not stored
+   * yet are skipped: they arrive with their rules. Returns how many changed.
+   */
+  async applyConversationRules(
+    organizationId: string,
+    connectionId: string,
+    rules: ChannelConversationRules[],
+  ): Promise<number> {
+    if (rules.length === 0) return 0;
+    const ids = rules.map((r) => r.id);
+    const stored = await this.db
+      .selectFrom("channels.conversations")
+      .select(["external_id", "visibility"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "in", ids)
+      .execute();
+    const visibilityOf = new Map(
+      stored.map((c) => [c.external_id, c.visibility]),
+    );
+    const current = await this.db
+      .selectFrom("channels.conversation_labels as l")
+      .innerJoin("channels.label_values as v", "v.id", "l.label_value_id")
+      .innerJoin("channels.label_keys as k", "k.id", "v.key_id")
+      .select(["l.conversation_id", "l.source", "k.key", "v.value"])
+      .where("l.connection_id", "=", connectionId)
+      .where("l.conversation_id", "in", ids)
+      .execute();
+    // Every label a conversation has, and the ones ingestion owns: a label a
+    // person set counts as present, but only ingestion's can be stale.
+    const allOf = new Map<string, Set<string>>();
+    const ingestOf = new Map<string, Set<string>>();
+    for (const r of current) {
+      const add = (map: Map<string, Set<string>>) => {
+        const set = map.get(r.conversation_id) ?? new Set<string>();
+        set.add(pairKey(r));
+        map.set(r.conversation_id, set);
+      };
+      add(allOf);
+      if (r.source === "ingest") add(ingestOf);
+    }
+
+    const visible: { id: string; visibility: ChannelVisibility }[] = [];
+    const relabel = new Map<string, ChannelLabelInput[]>();
+    for (const rule of rules) {
+      const was = visibilityOf.get(rule.id);
+      if (!was) continue;
+      if (was !== rule.visibility) {
+        visible.push({ id: rule.id, visibility: rule.visibility });
+      }
+      const want = new Set(rule.labels.map(pairKey));
+      const all = allOf.get(rule.id) ?? new Set<string>();
+      const ingested = ingestOf.get(rule.id) ?? new Set<string>();
+      if (
+        [...want].some((k) => !all.has(k)) ||
+        [...ingested].some((k) => !want.has(k))
+      ) {
+        relabel.set(rule.id, rule.labels);
+      }
+    }
+    if (visible.length === 0 && relabel.size === 0) return 0;
+    await this.db.transaction().execute(async (trx) => {
+      await setVisibility(trx, connectionId, visible);
+      await replaceIngestLabels(trx, organizationId, connectionId, relabel);
+    });
+    return new Set([...visible.map((v) => v.id), ...relabel.keys()]).size;
+  }
+}
+
+type Db = Kysely<Database> | Transaction<Database>;
+
+const isForeignKeyViolation = (err: unknown) =>
+  typeof err === "object" &&
+  err !== null &&
+  (err as { code?: unknown }).code === "23503";
+
+/** Set visibility where it changed; conversations not stored are skipped. */
+async function setVisibility(
+  db: Db,
+  connectionId: string,
+  rows: { id: string; visibility: ChannelVisibility }[],
+): Promise<void> {
+  if (rows.length === 0) return;
+  await sql`
+    UPDATE channels.conversations AS c
+    SET visibility = v.visibility
+    FROM (VALUES ${sql.join(rows.map((r) => sql`(${r.id}, ${r.visibility})`))})
+      AS v(external_id, visibility)
+    WHERE c.connection_id = ${connectionId}
+      AND c.external_id = v.external_id
+      AND c.visibility IS DISTINCT FROM v.visibility
+  `.execute(db);
+}
+
+/**
+ * The ids of these labels in an org, creating keys and values it lacks.
+ * Keyed by `pairKey`.
+ */
+async function ensureLabels(
+  db: Db,
+  organizationId: string,
+  labels: ChannelLabelInput[],
+): Promise<Map<string, ChannelLabel>> {
+  const found = new Map<string, ChannelLabel>();
+  if (labels.length === 0) return found;
+  // Sorted, so concurrent ingests take the unique-index locks in one order.
+  const keys = [...new Set(labels.map((l) => l.key))].sort();
+  await db
+    .insertInto("channels.label_keys")
+    .values(
+      keys.map((key) => ({
+        id: generatePrefixedId("chlk"),
+        organization_id: organizationId,
+        key,
+      })),
+    )
+    .onConflict((oc) => oc.columns(["organization_id", "key"]).doNothing())
+    .execute();
+  const keyRows = await db
+    .selectFrom("channels.label_keys")
+    .select(["id", "key"])
+    .where("organization_id", "=", organizationId)
+    .where("key", "in", keys)
+    .execute();
+  const keyId = new Map(keyRows.map((k) => [k.key, k.id]));
+  const pairs = lastByKey(labels, pairKey)
+    .sort((a, b) => pairKey(a).localeCompare(pairKey(b)))
+    .flatMap((l) => {
+      const id = keyId.get(l.key);
+      return id ? [{ ...l, keyId: id }] : [];
+    });
+  if (pairs.length === 0) return found;
+  await db
+    .insertInto("channels.label_values")
+    .values(
+      pairs.map((p) => ({
+        id: generatePrefixedId("chlv"),
+        key_id: p.keyId,
+        organization_id: organizationId,
+        value: p.value,
+      })),
+    )
+    .onConflict((oc) => oc.columns(["key_id", "value"]).doNothing())
+    .execute();
+  const valueRows = await db
+    .selectFrom("channels.label_values as v")
+    .innerJoin("channels.label_keys as k", "k.id", "v.key_id")
+    .select(["v.id as value_id", "v.value", "k.id as key_id", "k.key"])
+    .where("v.organization_id", "=", organizationId)
+    .where(
+      sql<boolean>`(v.key_id, v.value) in (${sql.join(
+        pairs.map((p) => sql`(${p.keyId}, ${p.value})`),
+      )})`,
+    )
+    .execute();
+  for (const r of valueRows) found.set(pairKey(r), r);
+  return found;
+}
+
+/**
+ * Replace the labels ingestion set on these conversations (all stored, in
+ * the same transaction). Labels a person set are never touched; one that the
+ * source also sends stays the person's.
+ */
+async function replaceIngestLabels(
+  db: Db,
+  organizationId: string,
+  connectionId: string,
+  labelled: Map<string, ChannelLabelInput[]>,
+): Promise<void> {
+  if (labelled.size === 0) return;
+  const ids = await ensureLabels(
+    db,
+    organizationId,
+    [...labelled.values()].flat(),
+  );
+  await db
+    .deleteFrom("channels.conversation_labels")
+    .where("connection_id", "=", connectionId)
+    .where("source", "=", "ingest")
+    .where("conversation_id", "in", [...labelled.keys()])
+    .execute();
+  const rows = [...labelled].flatMap(([conversationId, labels]) =>
+    lastByKey(labels, pairKey).flatMap((l) => {
+      const label = ids.get(pairKey(l));
+      return label
+        ? [
+            {
+              connection_id: connectionId,
+              conversation_id: conversationId,
+              label_value_id: label.value_id,
+              organization_id: organizationId,
+              source: "ingest" as const,
+            },
+          ]
+        : [];
+    }),
+  );
+  if (rows.length === 0) return;
+  await db
+    .insertInto("channels.conversation_labels")
+    .values(rows)
+    .onConflict((oc) =>
+      oc
+        .columns(["connection_id", "conversation_id", "label_value_id"])
+        .doNothing(),
+    )
+    .execute();
 }
 
 const escapeLike = (value: string) => value.replace(/[\\%_]/g, (c) => `\\${c}`);

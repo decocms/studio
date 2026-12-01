@@ -74,13 +74,19 @@ export const API_KEY_UPDATE = defineTool({
     }
 
     // Update the API key via Better Auth
-    // Preserve the organization in metadata to prevent org change
+    // Preserve the organization in metadata to prevent org change, and a
+    // channels share key's scope: dropping it would widen the key to the
+    // whole org (see CHANNELS_SHARE_KEY_CREATE).
+    const stored = targetKey.metadata as Record<string, unknown> | undefined;
     const result = await ctx.boundAuth.apiKey.update({
       keyId: input.keyId,
       name: input.name,
       permissions: input.permissions,
       metadata: {
         ...input.metadata,
+        ...(stored?.channelsScope !== undefined
+          ? { channelsScope: stored.channelsScope }
+          : {}),
         organization: ctx.organization, // Preserve org context
       },
     });

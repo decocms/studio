@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   type HubConversation,
   type HubMessage,
+  rulesOf,
   takeInOrder,
   toEvents,
 } from "./hub-forwarder";
@@ -21,6 +22,8 @@ const conversation = (
   started_at: null,
   last_message_at: null,
   deleted_at: null,
+  visibility: null,
+  accounts: null,
   ...extra,
 });
 
@@ -182,5 +185,47 @@ describe("toEvents", () => {
         url: "https://cdn.example/b.png",
       },
     ]);
+  });
+});
+
+describe("rulesOf", () => {
+  test("only external stays external; pending and internal are internal", () => {
+    expect(
+      rulesOf(conversation("a", "t", { visibility: "external" })).visibility,
+    ).toBe("external");
+    expect(
+      rulesOf(conversation("a", "t", { visibility: "internal" })).visibility,
+    ).toBe("internal");
+    expect(rulesOf(conversation("a", "t")).visibility).toBe("internal");
+  });
+
+  test("accounts become sorted, distinct `account` labels; blank ones are dropped", () => {
+    expect(
+      rulesOf(
+        conversation("a", "t", { accounts: ["beta", "acme", "beta", " "] }),
+      ).labels,
+    ).toEqual([
+      { key: "account", value: "acme" },
+      { key: "account", value: "beta" },
+    ]);
+    expect(rulesOf(conversation("a", "t", { accounts: null })).labels).toEqual(
+      [],
+    );
+  });
+
+  test("conversation events carry them", () => {
+    const [event] = toEvents("whatsapp", {
+      conversations: [
+        conversation("a", "t", { visibility: "external", accounts: ["acme"] }),
+      ],
+      messages: [],
+      people: [],
+    });
+    expect(
+      event?.type === "conversation.upsert" && event.conversation,
+    ).toMatchObject({
+      visibility: "external",
+      labels: [{ key: "account", value: "acme" }],
+    });
   });
 });

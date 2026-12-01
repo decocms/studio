@@ -1711,7 +1711,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   setChannelsHubForwarderRuntime({
     db: database.db,
     sourceDatabaseUrl: getSettings().channelsSourceDatabaseUrl,
-    sourceOrgIds: getSettings().channelsSourceOrgIds,
   });
 
   // Daily: demo orgs' boards back to their capture.

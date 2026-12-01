@@ -41,40 +41,55 @@ describe("hub forwarder", () => {
       `INSERT INTO channels.connections (id, source, external_id) VALUES ($1, 'whatsapp', $2)`,
       [hubId, externalId],
     );
+    await channels.setSourceLink(orgId, created.connection.id, "admin-1");
     return { id: created.connection.id, hubId };
   };
 
   const syncOf = async (id: string): Promise<ChannelSourceSync> => {
-    const found = (await channels.listSourceSyncs([orgId])).find(
-      (c) => c.id === id,
-    );
+    const found = (await channels.listSourceSyncs()).find((c) => c.id === id);
     if (!found) throw new Error("no sync row");
     return found;
   };
 
-  const forward = async (id: string, limit?: number) =>
-    forwardConnection(channels, source, await syncOf(id), limit);
+  const forward = async (
+    id: string,
+    opts: { limit?: number; rulesPass?: number } = {},
+  ) => forwardConnection(channels, source, await syncOf(id), opts);
 
   /** `minutesAgo` stamps mirrored_at past the forwarder's settle window. */
   const conversation = (
     hubId: string,
     ext: string,
     minutesAgo: number,
-    extra: { personal_owner?: string; title?: string } = {},
+    extra: {
+      personal_owner?: string;
+      title?: string;
+      visibility?: "internal" | "external";
+    } = {},
   ) =>
     admin.query(
       `INSERT INTO channels.conversations
-        (id, source, external_id, kind, title, primary_connection, personal_owner, mirrored_at)
-        VALUES ($1, 'whatsapp', $2, 'group', $3, $4, $5, now() - make_interval(mins => $6))
-        ON CONFLICT (id) DO UPDATE SET title = excluded.title, mirrored_at = excluded.mirrored_at`,
+        (id, source, external_id, kind, title, primary_connection, personal_owner, visibility, mirrored_at)
+        VALUES ($1, 'whatsapp', $2, 'group', $3, $4, $5, $6, now() - make_interval(mins => $7))
+        ON CONFLICT (id) DO UPDATE SET title = excluded.title, visibility = excluded.visibility,
+          mirrored_at = excluded.mirrored_at`,
       [
         `whatsapp:${ext}`,
         ext,
         extra.title ?? null,
         hubId,
         extra.personal_owner ?? null,
+        extra.visibility ?? null,
         minutesAgo,
       ],
+    );
+
+  /** The hub ties a conversation to an account (Atlas's `org_access`). */
+  const grant = (ext: string, account: string) =>
+    admin.query(
+      `INSERT INTO channels.org_access (conversation_id, org_id, account_slug)
+        VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+      [`whatsapp:${ext}`, `org-of-${account}`, account],
     );
 
   const message = (
@@ -154,7 +169,11 @@ describe("hub forwarder", () => {
         kind text, title text, parent_id text, space text,
         primary_connection text, started_at timestamptz,
         last_message_at timestamptz, deleted_at timestamptz,
-        mirrored_at timestamptz NOT NULL DEFAULT now(), personal_owner text);
+        mirrored_at timestamptz NOT NULL DEFAULT now(), personal_owner text,
+        visibility text);
+      CREATE TABLE channels.org_access (
+        conversation_id text NOT NULL, org_id text NOT NULL, account_slug text,
+        PRIMARY KEY (conversation_id, org_id));
       CREATE TABLE channels.messages (
         id text PRIMARY KEY, source text NOT NULL, conversation_id text NOT NULL,
         external_id text NOT NULL, author_id text, author_name text,
@@ -174,7 +193,8 @@ describe("hub forwarder", () => {
         END IF;
       END $$;
       GRANT USAGE ON SCHEMA channels TO ${READER};
-      GRANT SELECT ON channels.connections, channels.conversations, channels.people TO ${READER};
+      GRANT SELECT ON channels.connections, channels.conversations, channels.people,
+        channels.org_access TO ${READER};
       GRANT SELECT (id, source, conversation_id, external_id, author_id, author_name,
         ts, text, derived_text, kind, reply_to, thread_id, attachments, offset_ms,
         duration_ms, edited_at, deleted_at, mirrored_at, withheld, personal_owner)
@@ -249,9 +269,9 @@ describe("hub forwarder", () => {
     await message("inc-group", "m1", 5, { text: "edited" });
     await message("inc-group", "m2", 4);
     await message("inc-group", "m3", 3);
-    expect(await forward(id, 2)).toEqual({ forwarded: 2 });
-    expect(await forward(id, 2)).toEqual({ forwarded: 1 });
-    expect(await forward(id, 2)).toEqual({ forwarded: 0 });
+    expect(await forward(id, { limit: 2 })).toEqual({ forwarded: 2 });
+    expect(await forward(id, { limit: 2 })).toEqual({ forwarded: 1 });
+    expect(await forward(id, { limit: 2 })).toEqual({ forwarded: 0 });
     expect(
       (await studioMessages(id)).map((m) => [m.external_id, m.text]),
     ).toEqual([
@@ -271,8 +291,8 @@ describe("hub forwarder", () => {
           '2026-11-01T10:00:00Z', now() - interval '5 minutes'
         FROM unnest(array['a', 'b', 'c', 'd', 'e']) AS x`,
     );
-    for (let i = 0; i < 3; i++) await forward(id, 2);
-    expect(await forward(id, 2)).toEqual({ forwarded: 0 });
+    for (let i = 0; i < 3; i++) await forward(id, { limit: 2 });
+    expect(await forward(id, { limit: 2 })).toEqual({ forwarded: 0 });
     expect((await studioMessages(id)).map((m) => m.external_id)).toEqual([
       "a",
       "b",
@@ -349,33 +369,105 @@ describe("hub forwarder", () => {
     ).toBeNull();
   });
 
-  test("copies only into orgs deco listed, and only while their flag is on", async () => {
+  test("copies only connections an admin linked, and only while their org's flag is on", async () => {
     const { id } = await connect();
-    // Another org connects the same account id: not on deco's list, it gets nothing.
+    // Another org connects the same account id: nobody linked it, it gets nothing.
     const other = "org_channels_forwarder_other";
     await sql`
       INSERT INTO "organization" (id, name, slug, "createdAt")
       VALUES (${other}, ${other}, ${other}, ${new Date().toISOString()})
+      ON CONFLICT (id) DO NOTHING
     `.execute(database.db);
     await setFlag(other, true);
-    const mine = (await channels.listSourceSyncs([orgId])).find(
-      (c) => c.id === id,
-    );
-    if (!mine) throw new Error("own connection not listed");
+    const mine = await syncOf(id);
     const copy = await channels.createConnection({
       organizationId: other,
       source: "whatsapp",
       externalId: mine.externalId,
     });
     if (!copy) throw new Error("other connection not created");
-    const listed = await channels.listSourceSyncs([orgId]);
+    let listed = await channels.listSourceSyncs();
     expect(listed.some((c) => c.id === copy.connection.id)).toBe(false);
     expect(listed.some((c) => c.id === id)).toBe(true);
-    expect(await channels.listSourceSyncs([])).toEqual([]);
 
-    // On the list but with the flag off: nothing either.
+    // Unlinked again: off the list.
+    await channels.setSourceLink(orgId, id, null);
+    listed = await channels.listSourceSyncs();
+    expect(listed.some((c) => c.id === id)).toBe(false);
+    await channels.setSourceLink(orgId, id, "admin-1");
+
+    // Linked but with the flag off: nothing either.
     await setFlag(orgId, false);
-    expect((await channels.listSourceSyncs([orgId])).length).toBe(0);
+    listed = await channels.listSourceSyncs();
+    expect(listed.some((c) => c.id === id)).toBe(false);
     await setFlag(orgId, true);
+  });
+
+  test("brings the hub's visibility and accounts along as visibility and labels", async () => {
+    const { id, hubId } = await connect();
+    await conversation(hubId, "client-group", 10, { visibility: "external" });
+    await grant("client-group", "acme");
+    await conversation(hubId, "pending-group", 10);
+    await forward(id);
+
+    const page = await channels.listConversations(orgId, {
+      connectionId: id,
+      limit: 10,
+    });
+    const byId = new Map(page.conversations.map((c) => [c.id, c]));
+    expect(byId.get("client-group")?.visibility).toBe("external");
+    expect(
+      byId.get("client-group")?.labels.map((l) => `${l.key}=${l.value}`),
+    ).toEqual(["account=acme"]);
+    // Pending in the hub is internal here.
+    expect(byId.get("pending-group")?.visibility).toBe("internal");
+    expect(byId.get("pending-group")?.labels).toEqual([]);
+  });
+
+  test("a rules pass picks up changes the hub makes without moving its cursor", async () => {
+    const { id, hubId } = await connect();
+    await conversation(hubId, "moving-group", 10);
+    await forward(id);
+
+    // The hub restamps rules without touching mirrored_at.
+    await admin.query(
+      `UPDATE channels.conversations SET visibility = 'external' WHERE id = 'whatsapp:moving-group'`,
+    );
+    await grant("moving-group", "acme");
+    await forward(id);
+    let [conv] = (
+      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
+    ).conversations;
+    expect(conv?.visibility).toBe("internal");
+
+    await forward(id, { rulesPass: 0 });
+    [conv] = (
+      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
+    ).conversations;
+    expect(conv?.visibility).toBe("external");
+    expect(conv?.labels.map((l) => l.value)).toEqual(["acme"]);
+
+    // A label a person set survives the source dropping its own.
+    const { value } = await channels.createLabel(orgId, {
+      key: "topic",
+      value: "billing",
+    });
+    if (!value) throw new Error("no value");
+    await channels.labelConversation(orgId, {
+      connectionId: id,
+      conversationId: "moving-group",
+      add: [value.id],
+      remove: [],
+    });
+    await admin.query(
+      `DELETE FROM channels.org_access WHERE conversation_id = 'whatsapp:moving-group'`,
+    );
+    await forward(id, { rulesPass: 0 });
+    [conv] = (
+      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
+    ).conversations;
+    expect(conv?.labels.map((l) => `${l.key}=${l.value}`)).toEqual([
+      "topic=billing",
+    ]);
   });
 });
