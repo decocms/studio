@@ -335,6 +335,12 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Use the redesigned blocks editor for every member of the organization. Off by default — the classic editor stays until an admin opts the org in.",
     ),
+  editor_v8: z
+    .boolean()
+    .optional()
+    .describe(
+      "Editor v8: agent runs show a connection tool called through the `decocms` CLI as that tool, so its MCP App (e.g. the site editor) renders in chat; project app views pass the project's `org`/`site` to UI tools that declare them. Off by default.",
+    ),
   blog_ai_enabled: z
     .boolean()
     .optional()

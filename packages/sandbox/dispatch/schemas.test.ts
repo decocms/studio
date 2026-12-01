@@ -286,12 +286,14 @@ describe("harnessStreamInputSchema (v3)", () => {
     }
   });
 
-  it("carries the CLI org slug, and nothing else, on studioCli", () => {
+  it("carries the CLI org slug and the editor v8 switch, and nothing else, on studioCli", () => {
     const parse = (studioCli: unknown) =>
       harnessStreamInputSchema.safeParse({ ...minimalV3, studioCli }).success;
     expect(parse({ org: "acme" })).toBe(true);
     expect(parse({ org: "" })).toBe(false);
     expect(parse({ org: "acme", token: "secret" })).toBe(false);
+    expect(parse({ org: "acme", connectionApps: true })).toBe(true);
+    expect(parse({ org: "acme", connectionApps: false })).toBe(false);
     expect(harnessStreamInputSchema.safeParse(minimalV3).success).toBe(true);
   });
 

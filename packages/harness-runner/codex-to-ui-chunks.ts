@@ -1,5 +1,9 @@
 import type { UIMessageChunk } from "ai";
-import { studioCliOutput, studioToolCallFromCodexCommand } from "./studio-cli";
+import {
+  studioCliOutput,
+  studioToolCallFromCodexCommand,
+  studioUiToolCall,
+} from "./studio-cli";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -12,13 +16,24 @@ export function record(value: unknown): Record<string, unknown> {
 function tool(
   item: Record<string, unknown>,
   studioCli: boolean,
-): { name: string; input: unknown; studioCli?: true } | null {
+  connectionApps: boolean,
+): {
+  name: string;
+  input: unknown;
+  studioCli?: true;
+  connectionId?: string;
+} | null {
   switch (item.type) {
     case "commandExecution": {
       const call = studioCli
         ? studioToolCallFromCodexCommand(item.command)
         : null;
-      if (call) return { ...call, studioCli: true };
+      if (call) {
+        return {
+          ...(connectionApps ? studioUiToolCall(call) : call),
+          studioCli: true,
+        };
+      }
       return { name: "bash", input: { command: item.command, cwd: item.cwd } };
     }
     case "fileChange":
@@ -64,7 +79,13 @@ export class CodexChunkTranslator {
     | undefined;
 
   /** `studioCli`: a command that is one `decocms tools call` renders as that tool. */
-  constructor(private readonly options: { studioCli?: boolean } = {}) {}
+  constructor(
+    private readonly options: {
+      studioCli?: boolean;
+      /** Editor v8: `CONNECTION_TOOL_CALL` renders as the connection's tool. */
+      connectionApps?: boolean;
+    } = {},
+  ) {}
 
   close(): UIMessageChunk[] {
     const chunks: UIMessageChunk[] = [];
@@ -215,7 +236,11 @@ export class CodexChunkTranslator {
     const id = item.id;
     const done = method === "item/completed";
     const chunks: UIMessageChunk[] = [];
-    const call = tool(item, Boolean(this.options.studioCli));
+    const call = tool(
+      item,
+      Boolean(this.options.studioCli),
+      Boolean(this.options.connectionApps),
+    );
     if (call) {
       if (!this.calls.has(id)) {
         chunks.push(...this.close(), {
@@ -246,6 +271,15 @@ export class CodexChunkTranslator {
                 toolCallId: id,
                 output: studioCliOutput(output),
               },
+          ...(call.connectionId
+            ? [
+                {
+                  type: "data-tool-metadata" as const,
+                  id,
+                  data: { _meta: { connectionId: call.connectionId } },
+                },
+              ]
+            : []),
           { type: "finish-step" },
           { type: "start-step" },
         );

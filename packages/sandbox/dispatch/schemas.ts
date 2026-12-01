@@ -188,7 +188,11 @@ export const harnessStreamInputSchema = z
      * CLI's `--org` takes.
      */
     studioCli: z
-      .object({ org: z.string().min(1) })
+      .object({
+        org: z.string().min(1),
+        /** Editor v8 (org flag `editor_v8`): render `CONNECTION_TOOL_CALL` as the connection's tool. Sent only when on. */
+        connectionApps: z.literal(true).optional(),
+      })
       .strict()
       .optional(),
     /**

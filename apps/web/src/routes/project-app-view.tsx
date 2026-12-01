@@ -29,6 +29,13 @@ import {
 } from "@/routes/project-app-navigate.ts";
 import { ConnectSourceDialog } from "@/routes/reports-onboarding/connect-source-dialog.tsx";
 import { useNavigate } from "@tanstack/react-router";
+import type { McpHostProject } from "@/mcp-apps/use-app-bridge.ts";
+import { useProjectScope } from "@/hooks/use-project-scope";
+import { useOrgFlag } from "@/hooks/use-organization-settings";
+import {
+  projectAppContext,
+  projectToolArgs,
+} from "@/routes/project-app-context.ts";
 import { useState } from "react";
 
 function AppRenderer({
@@ -37,6 +44,7 @@ function AppRenderer({
   tool,
   connectionId,
   orgId,
+  project,
   args,
   searchArgs,
 }: {
@@ -51,6 +59,8 @@ function AppRenderer({
   };
   connectionId: string;
   orgId?: string;
+  /** Editor v8 only: the project the app is opened in. */
+  project?: McpHostProject;
   args?: Record<string, unknown>;
   searchArgs?: AppArgs;
 }) {
@@ -77,6 +87,7 @@ function AppRenderer({
   };
   const [initialSearchArgs] = useState(searchArgs);
   const toolInput = {
+    ...(project && projectToolArgs(tool.inputSchema, project)),
     ...args,
     ...(tool.annotations?.readOnlyHint && initialSearchArgs),
   };
@@ -138,6 +149,7 @@ function AppRenderer({
       <MCPAppRenderer
         resourceURI={resourceURI}
         orgId={orgId}
+        project={project}
         toolInfo={{ tool: strippedTool }}
         toolInput={toolInput}
         toolResult={toolResult}
@@ -173,6 +185,11 @@ export function AppViewContent({
   searchArgs?: AppArgs;
 }) {
   const { org } = useProjectContext();
+  const project = projectAppContext(
+    useOrgFlag("editor_v8"),
+    org.slug,
+    useProjectScope().project?.metadata?.siteSlug,
+  );
   const client = useMCPClient({
     connectionId,
     orgId: org.id,
@@ -220,6 +237,7 @@ export function AppViewContent({
       tool={tool}
       connectionId={connectionId}
       orgId={org.id}
+      project={project}
       args={args}
       searchArgs={searchArgs}
     />

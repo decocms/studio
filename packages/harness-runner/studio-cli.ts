@@ -113,14 +113,23 @@ export function processStudioCliHome(): Promise<string> {
   return processHome;
 }
 
-export function studioCliInstruction(org: string): string {
+export function studioCliInstruction(
+  org: string,
+  connectionApps = false,
+): string {
   return (
     "Studio (this organization's chats, task board, agents, connections and " +
     "tools) is reached with the `decocms` CLI; follow the decocms-studio skill. " +
     `The organization slug is \`${org}\`. The CLI session for this run is ` +
     "already provided: never run `decocms auth login` and do not pass " +
     "`--target`. Call one tool per command, with its arguments as inline JSON: " +
-    `\`decocms tools call <NAME> --org ${org} -d '{...}'\`.`
+    `\`decocms tools call <NAME> --org ${org} -d '{...}'\`.` +
+    (connectionApps
+      ? " Call a connection's tool the same way, as one plain `decocms tools " +
+        "call CONNECTION_TOOL_CALL` command with its arguments inline in `-d`: " +
+        "no pipes, `jq`, redirects or heredocs, so the chat can show the tool " +
+        "and its app."
+      : "")
   );
 }
 
@@ -246,6 +255,29 @@ function studioToolCallFromWords(
     return null;
   }
   return isPlainObject(parsed) ? { name, input: parsed } : null;
+}
+
+/**
+ * How the chat shows a Studio CLI call: `CONNECTION_TOOL_CALL` as the
+ * connection tool it calls, so the part resolves that tool's definition (and
+ * its MCP App) on that connection.
+ */
+export function studioUiToolCall(call: {
+  name: string;
+  input: Record<string, unknown>;
+}): { name: string; input: Record<string, unknown>; connectionId?: string } {
+  const { connectionId, toolName, arguments: args } = call.input;
+  if (
+    call.name !== "CONNECTION_TOOL_CALL" ||
+    typeof connectionId !== "string" ||
+    connectionId === "" ||
+    typeof toolName !== "string" ||
+    toolName === "" ||
+    (args !== undefined && !isPlainObject(args))
+  ) {
+    return call;
+  }
+  return { name: toolName, input: args ?? {}, connectionId };
 }
 
 /** A Claude Code Bash command as a Studio tool call, or `null`. */

@@ -18,6 +18,7 @@ import {
   sandboxStateInstruction,
   selectRunConnections,
   runStudioSurface,
+  studioCliForRun,
   isUnreachableStatus,
   ndjsonLines,
   pushSandboxEnv,
@@ -1385,5 +1386,23 @@ describe("orgOutputFallbackInstruction", () => {
     expect(sandboxPathsAsUploads(`![after](${shot})`, "acme")).toBe(
       "![after](/api/acme/fs/outputs/read?path=thrd_abc%2Fqa%2Fafter.png)",
     );
+  });
+});
+
+describe("studioCliForRun", () => {
+  test("sends the CLI surface unchanged with editor v8 off", () => {
+    expect(studioCliForRun({ org: "acme" }, undefined)).toEqual({
+      org: "acme",
+    });
+    expect(studioCliForRun({ org: "acme" }, { editor_v8: false })).toEqual({
+      org: "acme",
+    });
+  });
+
+  test("turns on connection apps with editor v8", () => {
+    expect(studioCliForRun({ org: "acme" }, { editor_v8: true })).toEqual({
+      org: "acme",
+      connectionApps: true,
+    });
   });
 });

@@ -4,6 +4,7 @@ import {
   CONNECTION_TOOL_CALL,
   CONNECTION_TOOLS_SEARCH,
   closedSchemaKeys,
+  connectionToolResult,
   rankTools,
   unknownArgumentsMessage,
 } from "./gateway";
@@ -261,5 +262,34 @@ describe("closedSchemaKeys", () => {
     ]) {
       expect(closedSchemaKeys(schema)).toBeNull();
     }
+  });
+});
+
+describe("connectionToolResult", () => {
+  const withUi = {
+    content: [{ type: "text", text: "ok" }],
+    _meta: { ui: { resourceUri: "ui://sites/editor" } },
+  };
+
+  it("drops _meta with editor v8 off, as before", () => {
+    expect(connectionToolResult(withUi, false)).toEqual({
+      content: [{ type: "text", text: "ok" }],
+    });
+  });
+
+  it("keeps the result's _meta for MCP Apps with editor v8 on", () => {
+    expect(connectionToolResult(withUi, true)).toEqual({
+      content: [{ type: "text", text: "ok" }],
+      _meta: { ui: { resourceUri: "ui://sites/editor" } },
+    });
+  });
+
+  it("drops a missing or malformed _meta", () => {
+    expect(connectionToolResult({ content: "x" }, true)).toEqual({
+      content: [],
+    });
+    expect(connectionToolResult({ content: [], _meta: [1] }, true)).toEqual({
+      content: [],
+    });
   });
 });

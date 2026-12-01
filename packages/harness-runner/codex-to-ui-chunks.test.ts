@@ -244,6 +244,90 @@ describe("Codex chunks with studioCli", () => {
     ]);
   });
 
+  const connectionCall = (extra: Record<string, unknown>) => ({
+    item: {
+      type: "commandExecution",
+      id: "cmd_2",
+      command: `/bin/bash -lc 'decocms tools call CONNECTION_TOOL_CALL --org example-org -d '"'"'{"connectionId":"conn_1","toolName":"open_site_editor","arguments":{}}'"'"''`,
+      cwd: "/repo",
+      ...extra,
+    },
+  });
+
+  test("CONNECTION_TOOL_CALL stays as it is with editor v8 off", () => {
+    const translator = new CodexChunkTranslator({ studioCli: true });
+    expect(
+      translator.translate(
+        "item/started",
+        connectionCall({ status: "inProgress" }),
+      )[0],
+    ).toMatchObject({
+      toolName: "CONNECTION_TOOL_CALL",
+      input: {
+        connectionId: "conn_1",
+        toolName: "open_site_editor",
+        arguments: {},
+      },
+    });
+    expect(
+      translator.translate(
+        "item/completed",
+        connectionCall({
+          status: "completed",
+          exitCode: 0,
+          aggregatedOutput: "{}",
+        }),
+      ),
+    ).toEqual([
+      { type: "tool-output-available", toolCallId: "cmd_2", output: {} },
+      { type: "finish-step" },
+      { type: "start-step" },
+    ]);
+  });
+
+  test("CONNECTION_TOOL_CALL renders as the connection's tool with editor v8", () => {
+    const translator = new CodexChunkTranslator({
+      studioCli: true,
+      connectionApps: true,
+    });
+    expect(
+      translator.translate(
+        "item/started",
+        connectionCall({ status: "inProgress" }),
+      ),
+    ).toEqual([
+      {
+        type: "tool-input-available",
+        toolCallId: "cmd_2",
+        toolName: "open_site_editor",
+        input: {},
+      },
+    ]);
+    expect(
+      translator.translate(
+        "item/completed",
+        connectionCall({
+          status: "completed",
+          exitCode: 0,
+          aggregatedOutput: '{"content":[]}',
+        }),
+      ),
+    ).toEqual([
+      {
+        type: "tool-output-available",
+        toolCallId: "cmd_2",
+        output: { content: [] },
+      },
+      {
+        type: "data-tool-metadata",
+        id: "cmd_2",
+        data: { _meta: { connectionId: "conn_1" } },
+      },
+      { type: "finish-step" },
+      { type: "start-step" },
+    ]);
+  });
+
   test("a non-zero exit is the tool's error", () => {
     const translator = new CodexChunkTranslator({ studioCli: true });
     translator.translate("item/started", item({ status: "inProgress" }));
