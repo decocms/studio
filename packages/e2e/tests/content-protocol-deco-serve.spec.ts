@@ -174,6 +174,56 @@ const schemaWithPages = {
   },
 };
 
+/**
+ * The pages schema plus a listing section with a long form: enough fields to
+ * scroll, then an "Advanced" group.
+ */
+const LISTING_FIELDS = Array.from({ length: 16 }, (_, i) => `field${i + 1}`);
+const schemaWithListing = {
+  ...schemaWithPages,
+  manifest: {
+    blocks: {
+      ...schemaWithPages.manifest.blocks,
+      sections: {
+        ...schemaWithPages.manifest.blocks.sections,
+        listing: { $ref: "#/definitions/bGlzdGluZw==" },
+      },
+    },
+  },
+  schema: {
+    definitions: {
+      ...schemaWithPages.schema.definitions,
+      "bGlzdGluZw==": {
+        title: "listing",
+        type: "object",
+        required: ["__resolveType"],
+        properties: {
+          __resolveType: {
+            type: "string",
+            enum: ["listing"],
+            default: "listing",
+          },
+          ...Object.fromEntries(
+            LISTING_FIELDS.map((key, i) => [
+              key,
+              { type: "string", title: `Field ${i + 1}` },
+            ]),
+          ),
+          advanced: {
+            type: "object",
+            title: "Advanced",
+            properties: {
+              filterTitle: { type: "string", title: "Filter title" },
+              filterFacet: { type: "string", title: "Filter facet" },
+              filterValue: { type: "string", title: "Filter value" },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 const HERO = "home-hero";
 const heroFile = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -690,6 +740,74 @@ test.describe("site editor over deco serve", () => {
       );
     } finally {
       releasePolls();
+      await stub.close();
+    }
+  });
+
+  test("re-reading the open section keeps its open groups and its scroll position", async ({
+    page,
+  }) => {
+    const LISTING = "home-listing";
+    const listing = { __resolveType: "listing", field1: "First" };
+    const stub = await startStub(undefined, schemaWithListing, {
+      "pages-home.json": heroFile({
+        __resolveType: "page",
+        name: "Home",
+        path: "/",
+        sections: [{ __resolveType: LISTING }],
+      }),
+      [`${LISTING}.json`]: heroFile(listing),
+    });
+    try {
+      await page.setViewportSize({ width: 1440, height: 800 });
+      await page.goto(linkOf(stub));
+      await expect(page.getByTestId("content-version-badge")).toHaveText("v8", {
+        timeout: 30_000,
+      });
+      const blocks = page.getByTestId("blocks-panel");
+      await blocks
+        .getByRole("button", { name: /home.?listing/i })
+        .first()
+        .click({ timeout: 60_000 });
+      await expect(blocks.getByLabel("Field 1", { exact: true })).toHaveValue(
+        "First",
+        { timeout: 30_000 },
+      );
+      const advanced = blocks.getByRole("button", { name: "Advanced" });
+      await advanced.click();
+      await expect(advanced).toHaveAttribute("aria-expanded", "true");
+
+      // Down at the Advanced group, focus out of the form: a re-read waits
+      // while the user is in it.
+      const form = blocks
+        .locator("[data-slot=scroll-area-viewport]")
+        .filter({ has: page.getByLabel("Field 1", { exact: true }) })
+        .last();
+      await form.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await page.evaluate(() =>
+        (document.activeElement as HTMLElement)?.blur(),
+      );
+      const scrolled = await form.evaluate((el) => el.scrollTop);
+      expect(scrolled).toBeGreaterThan(0);
+
+      // Another writer changes the section: the form re-reads it.
+      await stub.writeFile(
+        `${LISTING}.json`,
+        heroFile({ ...listing, field2: "Changed on disk" }),
+      );
+      await expect(blocks.getByLabel("Field 2", { exact: true })).toHaveValue(
+        "Changed on disk",
+        { timeout: 30_000 },
+      );
+
+      // Same group open, same place in the form.
+      await expect(advanced).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(() => form.evaluate((el) => el.scrollTop))
+        .toBe(scrolled);
+    } finally {
       await stub.close();
     }
   });

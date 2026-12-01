@@ -66,6 +66,7 @@ import {
 } from "./block-ref-array-inference";
 import {
   ObjectFieldExpansionProvider,
+  type ObjectFieldExpansionStore,
   useHasObjectFieldExpansion,
 } from "./object-field-expansion";
 import type { VariantMatcherOps } from "./variant-matcher-rename";
@@ -541,6 +542,11 @@ interface SchemaFormProps {
    * opened directly and the form value is the whole block.
    */
   onVariantMatcherOp?: VariantMatcherOps;
+  /**
+   * Outermost form only: which groups are open, kept by the caller so a
+   * remount of the form (a re-read of the same block) keeps them open.
+   */
+  expansion?: ObjectFieldExpansionStore;
 }
 
 /**
@@ -587,7 +593,7 @@ function RootSchemaForm(props: SchemaFormProps) {
     persistDefaults,
   );
   return (
-    <ObjectFieldExpansionProvider>
+    <ObjectFieldExpansionProvider store={props.expansion}>
       <SchemaFormBody {...props} value={seeded} />
     </ObjectFieldExpansionProvider>
   );

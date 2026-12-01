@@ -204,6 +204,10 @@ import { PageJsonDialog } from "./page-json-dialog";
 import { useReferencedBlockSaver } from "./save-referenced-block";
 import { matcherFormatter } from "./format-matcher";
 import {
+  type ObjectFieldExpansionStore,
+  togglePath,
+} from "./object-field-expansion";
+import {
   AddVariantButton,
   PageHeaderInputs,
   parsePageVariantsForEditor,
@@ -467,6 +471,34 @@ export function SectionsEditor({
     });
   }
   const [formResetKey, setFormResetKey] = useState(0);
+  // The section form's open groups, for the `formResetKey` they were opened
+  // under: every other remount (another section, variant or block) starts
+  // with all groups closed. A re-read of the open form carries them over
+  // (remountOpenForm), so the form keeps its height and its scroll position.
+  const [formExpansion, setFormExpansion] = useState<{
+    resetKey: number;
+    open: ReadonlySet<string>;
+  }>({ resetKey: 0, open: new Set() });
+  const formExpansionStore: ObjectFieldExpansionStore = {
+    isExpanded: (path) =>
+      formExpansion.resetKey === formResetKey && formExpansion.open.has(path),
+    toggle: (path) =>
+      setFormExpansion((prev) => ({
+        resetKey: formResetKey,
+        open: togglePath(
+          prev.resetKey === formResetKey ? prev.open : new Set(),
+          path,
+        ),
+      })),
+  };
+  /** Re-reads the open form from the stored block, keeping its open groups. */
+  const remountOpenForm = () => {
+    const next = formResetKey + 1;
+    setFormResetKey(next);
+    setFormExpansion((prev) =>
+      prev.resetKey === formResetKey ? { ...prev, resetKey: next } : prev,
+    );
+  };
   const [makeReusableIndex, setMakeReusableIndex] = useState<number | null>(
     null,
   );
@@ -1161,7 +1193,7 @@ export function SectionsEditor({
       const rawSection = rawSections[selectedSectionIndex];
       const parsed = parsedSections[selectedSectionIndex];
       setFieldBreadcrumbs([]);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
       if (!rawSection || !parsed) {
         setSelectedSectionIndex(null);
         setFormValue(null);
@@ -1203,7 +1235,7 @@ export function SectionsEditor({
         : null;
     if (rawSection && parsed && selectedSectionIndex !== null) {
       setFieldBreadcrumbs([]);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
       if (parsed.isMultivariate) {
         applySectionVariant(
           rawSection,
@@ -1601,7 +1633,7 @@ export function SectionsEditor({
     if (formBaseRef.current === formBase || formShowsTarget(conflict)) {
       formBaseRef.current = formBase;
       setFormValue(resolved);
-      setFormResetKey((key) => key + 1);
+      remountOpenForm();
     }
     scheduleAutoSave(resolved, formBase.sectionIndex, 0, target);
   };
@@ -5053,6 +5085,7 @@ export function SectionsEditor({
                     onVariantMatcherOp={
                       isGlobalBlockMode ? fieldVariantMatcherOps : undefined
                     }
+                    expansion={formExpansionStore}
                   />
                 </RootVariantFocusProvider>
               </NamedRuleFieldProvider>
@@ -5088,6 +5121,7 @@ export function SectionsEditor({
                     sandbox={sandbox}
                     previewBaseUrl={sectionPreviewBase}
                     onRequestAddSection={handleRequestAddSection}
+                    expansion={formExpansionStore}
                   />
                 </RootVariantFocusProvider>
               </NamedRuleFieldProvider>

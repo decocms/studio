@@ -10,10 +10,12 @@ import { createContext, type ReactNode, useContext, useState } from "react";
  * sibling group and destroying that state — so returning via the breadcrumb
  * collapsed everything the user had opened. Hoisting the state here, above the
  * drill-in/out boundary, keeps it alive across navigation. The provider is
- * created by the outermost `SchemaForm`, so it resets exactly when the form
- * itself resets (section switch remounts `SchemaForm` via its `formResetKey`).
+ * created by the outermost `SchemaForm`, so it resets when the form remounts
+ * (its `formResetKey`), unless the form's owner hands it a `store` that
+ * outlives the remount: the section editor does, so re-reading the open
+ * section keeps the groups the user opened.
  */
-interface ObjectFieldExpansionStore {
+export interface ObjectFieldExpansionStore {
   isExpanded: (path: string) => boolean;
   toggle: (path: string) => void;
 }
@@ -21,23 +23,31 @@ interface ObjectFieldExpansionStore {
 const ObjectFieldExpansionContext =
   createContext<ObjectFieldExpansionStore | null>(null);
 
+/** `expanded` with `path` opened, or closed if it was open. */
+export function togglePath(
+  expanded: ReadonlySet<string>,
+  path: string,
+): ReadonlySet<string> {
+  const next = new Set(expanded);
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  return next;
+}
+
 export function ObjectFieldExpansionProvider({
   children,
+  store: ownerStore,
 }: {
   children: ReactNode;
+  /** State kept by the form's owner, to survive the form's remount. */
+  store?: ObjectFieldExpansionStore;
 }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const store: ObjectFieldExpansionStore = {
+  const store: ObjectFieldExpansionStore = ownerStore ?? {
     isExpanded: (path) => expanded.has(path),
-    toggle: (path) =>
-      setExpanded((prev) => {
-        const next = new Set(prev);
-        if (next.has(path)) next.delete(path);
-        else next.add(path);
-        return next;
-      }),
+    toggle: (path) => setExpanded((prev) => togglePath(prev, path)),
   };
   return (
     <ObjectFieldExpansionContext.Provider value={store}>
