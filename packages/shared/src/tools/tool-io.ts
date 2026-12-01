@@ -623,6 +623,7 @@ export interface StudioToolIO {
         } | null;
       };
       can_decide: boolean;
+      target_role_permissions: Record<string, string[]> | null;
     };
   };
   PERMISSION_REQUEST_LIST: {

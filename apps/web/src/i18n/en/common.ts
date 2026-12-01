@@ -187,20 +187,32 @@ export const common = {
   "common.inviteLinkScreen.signInDescription":
     "Sign in or create an account to join and open the shared page.",
   "common.inviteLinkScreen.title": "You've been invited to {orgName}",
-  "common.permissionRequestScreen.title": "{name} is asking for access",
-  "common.permissionRequestScreen.temporaryDescription":
-    "Approving gives {name} a key with exactly these permissions for {duration}. Only {name} can take it.",
-  "common.permissionRequestScreen.roleDescription":
-    "Approving adds these permissions to the role {role} for good, for everyone who has it.",
+  "common.permissionRequestScreen.temporaryEyebrow":
+    "Temporary access · expires {duration} after you approve",
+  "common.permissionRequestScreen.temporaryTitle":
+    "Give {name} temporary access",
+  "common.permissionRequestScreen.temporaryConsequence":
+    "{name} can use these permissions for {duration}, until about {until} if you approve now. Then the access ends on its own.",
+  "common.permissionRequestScreen.roleEyebrow": "Permanent role change",
+  "common.permissionRequestScreen.roleTitle": "Change the role {role} for good",
+  "common.permissionRequestScreen.roleConsequence":
+    "Everyone with the role {role}, {name} included, can use these permissions from now on, with no end date. Undo it in Settings → Roles.",
+  "common.permissionRequestScreen.roleAdds": "Adds to {role}",
+  "common.permissionRequestScreen.roleHasToday": "{role} can already",
+  "common.permissionRequestScreen.roleHasNothing": "Nothing yet",
+  "common.permissionRequestScreen.approveTemporary": "Allow for {duration}",
+  "common.permissionRequestScreen.approveRole": "Add to role {role}",
+  "common.permissionRequestScreen.approvedTemporary":
+    "Allowed by {name}. The key lasts the requested time.",
+  "common.permissionRequestScreen.approvedRole":
+    "Added to the role {role} by {name}.",
   "common.permissionRequestScreen.reason": "Why",
   "common.permissionRequestScreen.permissions": "Permissions",
   "common.permissionRequestScreen.onConnection": "On connection {id}",
-  "common.permissionRequestScreen.approve": "Approve",
   "common.permissionRequestScreen.deny": "Deny",
   "common.permissionRequestScreen.deciding": "Saving…",
   "common.permissionRequestScreen.cannotDecide":
     "You can't approve this: you need these permissions yourself (and to be an owner or admin to change a role), and you can't decide your own request.",
-  "common.permissionRequestScreen.approved": "Approved by {name}.",
   "common.permissionRequestScreen.denied": "Denied by {name}.",
   "common.permissionRequestScreen.expired":
     "This request expired. Ask for a new link.",

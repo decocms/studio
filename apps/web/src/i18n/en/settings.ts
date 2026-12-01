@@ -1079,6 +1079,12 @@ export const settings = {
   "settings.permissionRequests.rowTitleFromOne": "{name} asks for 1 permission",
   "settings.permissionRequests.rowTitleFrom":
     "{name} asks for {count} permissions",
+  "settings.permissionRequests.badgeTemporary": "Temporary · {duration}",
+  "settings.permissionRequests.badgeRole": "Role {role} · permanent",
+  "settings.permissionRequests.durationMinutes": "{count} minutes",
+  "settings.permissionRequests.filter.all": "All",
+  "settings.permissionRequests.filter.temporary_grant": "Temporary access",
+  "settings.permissionRequests.filter.role_grant": "Role changes",
   "settings.permissionRequests.open": "Open",
   "settings.permissionRequests.newTitle": "Ask for permissions",
   "settings.permissionRequests.newDescription":

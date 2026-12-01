@@ -313,6 +313,28 @@ export class PermissionRequestStorage {
     return !!row;
   }
 
+  /** A custom role's current permissions, or null when it doesn't exist. */
+  async rolePermissions(
+    organizationId: string,
+    role: string,
+  ): Promise<Permission | null> {
+    const row = await this.db
+      .selectFrom("organizationRole")
+      .select("permission")
+      .where("organizationId", "=", organizationId)
+      .where("role", "=", role)
+      .executeTakeFirst();
+    if (!row) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.permission || "{}");
+    } catch {
+      return null;
+    }
+    const current = StoredPermissionSchema.safeParse(parsed);
+    return current.success ? current.data : null;
+  }
+
   /**
    * Add permissions to a custom role, keeping what it has. Locked, so two
    * approvals for the same role can't drop each other's additions.

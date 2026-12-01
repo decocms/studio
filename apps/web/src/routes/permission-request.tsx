@@ -5,7 +5,15 @@
  */
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { AlertTriangle, Key01, LinkBroken01 } from "@untitledui/icons";
+import { cn } from "@decocms/ui/lib/utils.ts";
+import { useState } from "react";
+import {
+  AlertTriangle,
+  Clock,
+  Key01,
+  LinkBroken01,
+  Shield01,
+} from "@untitledui/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -78,6 +86,8 @@ export default function PermissionRequestRoute() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const duration = useDuration();
+  // When the page opened: "until about HH:MM" if approved now.
+  const [openedAt] = useState(() => Date.now());
   const { org, id } = useParams({ from: "/permission-request/$org/$id" });
   const session = authClient.useSession();
   const user = session.data?.user ?? null;
@@ -170,27 +180,67 @@ export default function PermissionRequestRoute() {
     );
   }
 
-  const { request: r, can_decide } = request.data;
+  const { request: r, can_decide, target_role_permissions } = request.data;
   const name = r.requester.name ?? r.requester.email ?? r.requester.id;
   const decider = r.decided_by?.name ?? r.decided_by?.id ?? "";
+  const temporary = r.kind === "temporary_grant";
+  const seconds = r.duration_seconds ?? 3600;
+  const length = duration(seconds);
+  const role = r.target_role ?? "";
+  // Only meaningful while it can still be approved now.
+  const until = new Date(openedAt + seconds * 1000).toLocaleString(undefined, {
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const already = new Set(
+    Object.entries(target_role_permissions ?? {}).flatMap(([res, tools]) =>
+      tools.map((tool) => `${res}\u0000${tool}`),
+    ),
+  );
 
   return (
     <AccessScreenLayout>
-      <div className="rounded-full bg-primary/10 p-3">
-        <Key01 className="h-6 w-6 text-primary" />
+      <div
+        className={cn(
+          "rounded-full p-3",
+          temporary ? "bg-primary/10" : "bg-warning/15",
+        )}
+      >
+        {temporary ? (
+          <Clock className="h-6 w-6 text-primary" />
+        ) : (
+          <Shield01 className="h-6 w-6 text-warning" />
+        )}
       </div>
       <div className="space-y-2">
+        <p
+          className={cn(
+            "text-xs font-medium uppercase tracking-wide",
+            temporary ? "text-primary" : "text-warning",
+          )}
+        >
+          {temporary
+            ? t("common.permissionRequestScreen.temporaryEyebrow", {
+                duration: length,
+              })
+            : t("common.permissionRequestScreen.roleEyebrow")}
+        </p>
         <h3 className="text-lg font-medium">
-          {t("common.permissionRequestScreen.title", { name })}
+          {temporary
+            ? t("common.permissionRequestScreen.temporaryTitle", { name })
+            : t("common.permissionRequestScreen.roleTitle", { role })}
         </h3>
         <p className="text-sm text-muted-foreground">
-          {r.kind === "temporary_grant"
-            ? t("common.permissionRequestScreen.temporaryDescription", {
+          {temporary
+            ? t("common.permissionRequestScreen.temporaryConsequence", {
                 name,
-                duration: duration(r.duration_seconds ?? 3600),
+                duration: length,
+                until,
               })
-            : t("common.permissionRequestScreen.roleDescription", {
-                role: r.target_role ?? "",
+            : t("common.permissionRequestScreen.roleConsequence", {
+                name,
+                role,
               })}
         </p>
       </div>
@@ -206,7 +256,9 @@ export default function PermissionRequestRoute() {
         </div>
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            {t("common.permissionRequestScreen.permissions")}
+            {temporary
+              ? t("common.permissionRequestScreen.permissions")
+              : t("common.permissionRequestScreen.roleAdds", { role })}
           </p>
           <ul className="mt-1 space-y-1">
             {Object.entries(r.permissions).map(([resource, tools]) => (
@@ -222,9 +274,14 @@ export default function PermissionRequestRoute() {
                   {tools.map((tool) => (
                     <code
                       key={tool}
-                      className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all"
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-mono text-xs break-all",
+                        temporary ? "bg-muted" : "bg-warning/15",
+                      )}
                     >
-                      {tool}
+                      {temporary || !already.has(`${resource}\u0000${tool}`)
+                        ? `${temporary ? "" : "+ "}${tool}`
+                        : tool}
                     </code>
                   ))}
                 </div>
@@ -232,6 +289,32 @@ export default function PermissionRequestRoute() {
             ))}
           </ul>
         </div>
+        {!temporary && target_role_permissions && (
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              {t("common.permissionRequestScreen.roleHasToday", { role })}
+            </p>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {Object.values(target_role_permissions).flat().length === 0 ? (
+                <span className="text-xs text-muted-foreground">
+                  {t("common.permissionRequestScreen.roleHasNothing")}
+                </span>
+              ) : (
+                Object.entries(target_role_permissions).flatMap(
+                  ([resource, tools]) =>
+                    tools.map((tool) => (
+                      <code
+                        key={`${resource}:${tool}`}
+                        className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-muted-foreground"
+                      >
+                        {tool}
+                      </code>
+                    )),
+                )
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {r.status === "pending" && can_decide && (
@@ -242,7 +325,11 @@ export default function PermissionRequestRoute() {
           >
             {decide.isPending
               ? t("common.permissionRequestScreen.deciding")
-              : t("common.permissionRequestScreen.approve")}
+              : temporary
+                ? t("common.permissionRequestScreen.approveTemporary", {
+                    duration: length,
+                  })
+                : t("common.permissionRequestScreen.approveRole", { role })}
           </Button>
           <Button
             variant="ghost"
@@ -261,7 +348,14 @@ export default function PermissionRequestRoute() {
       )}
       {r.status === "approved" && (
         <p className="text-sm text-muted-foreground">
-          {t("common.permissionRequestScreen.approved", { name: decider })}
+          {temporary
+            ? t("common.permissionRequestScreen.approvedTemporary", {
+                name: decider,
+              })
+            : t("common.permissionRequestScreen.approvedRole", {
+                name: decider,
+                role,
+              })}
         </p>
       )}
       {r.status === "denied" && (

@@ -204,13 +204,30 @@ export const PERMISSION_REQUEST_GET = defineTool({
     request: RequestSchema,
     /** Whether the caller may decide it (holds the permissions, isn't the requester). */
     can_decide: z.boolean(),
+    /**
+     * role_grant only, for an owner or admin (who can see roles anyway): what
+     * the role grants today, so the page can show before and after.
+     */
+    target_role_permissions: z
+      .record(z.string(), z.array(z.string()))
+      .nullable(),
   }),
   handler: async (input, ctx) => {
     const { userId, org } = await caller(ctx);
     const request = await ctx.storage.permissionRequests.get(org.id, input.id);
     if (!request) throw new Error(NOT_FOUND);
+    const target_role_permissions =
+      request.kind === "role_grant" &&
+      request.target_role &&
+      hasAdminRole(ctx.access.getRole())
+        ? await ctx.storage.permissionRequests.rolePermissions(
+            org.id,
+            request.target_role,
+          )
+        : null;
     return {
       request,
+      target_role_permissions,
       can_decide:
         request.status === "pending" &&
         request.requester.id !== userId &&

@@ -196,20 +196,33 @@ export const common = {
   "common.inviteLinkScreen.signInDescription":
     "Entre ou crie uma conta para participar e abrir a página compartilhada.",
   "common.inviteLinkScreen.title": "Você foi convidado para {orgName}",
-  "common.permissionRequestScreen.title": "{name} está pedindo acesso",
-  "common.permissionRequestScreen.temporaryDescription":
-    "Ao aprovar, {name} recebe uma chave só com estas permissões, por {duration}. Só {name} consegue pegá-la.",
-  "common.permissionRequestScreen.roleDescription":
-    "Ao aprovar, estas permissões entram na função {role} de vez, para todo mundo que a tem.",
+  "common.permissionRequestScreen.temporaryEyebrow":
+    "Acesso temporário · expira {duration} depois de aprovar",
+  "common.permissionRequestScreen.temporaryTitle":
+    "Dar acesso temporário a {name}",
+  "common.permissionRequestScreen.temporaryConsequence":
+    "{name} poderá usar estas permissões por {duration}, até cerca de {until} se você aprovar agora. Depois o acesso acaba sozinho.",
+  "common.permissionRequestScreen.roleEyebrow": "Mudança permanente de função",
+  "common.permissionRequestScreen.roleTitle":
+    "Mudar a função {role} para sempre",
+  "common.permissionRequestScreen.roleConsequence":
+    "Todo mundo com a função {role}, inclusive {name}, passa a poder usar estas permissões, sem prazo. Para desfazer, edite em Configurações → Funções.",
+  "common.permissionRequestScreen.roleAdds": "Entra em {role}",
+  "common.permissionRequestScreen.roleHasToday": "{role} já pode",
+  "common.permissionRequestScreen.roleHasNothing": "Nada ainda",
+  "common.permissionRequestScreen.approveTemporary": "Liberar por {duration}",
+  "common.permissionRequestScreen.approveRole": "Adicionar à função {role}",
+  "common.permissionRequestScreen.approvedTemporary":
+    "Liberado por {name}. A chave vale pelo tempo pedido.",
+  "common.permissionRequestScreen.approvedRole":
+    "Adicionado à função {role} por {name}.",
   "common.permissionRequestScreen.reason": "Motivo",
   "common.permissionRequestScreen.permissions": "Permissões",
   "common.permissionRequestScreen.onConnection": "Na conexão {id}",
-  "common.permissionRequestScreen.approve": "Aprovar",
   "common.permissionRequestScreen.deny": "Recusar",
   "common.permissionRequestScreen.deciding": "Salvando…",
   "common.permissionRequestScreen.cannotDecide":
     "Você não pode aprovar: precisa ter estas permissões (e ser owner ou admin para mudar uma função), e não pode decidir o próprio pedido.",
-  "common.permissionRequestScreen.approved": "Aprovado por {name}.",
   "common.permissionRequestScreen.denied": "Recusado por {name}.",
   "common.permissionRequestScreen.expired":
     "Este pedido venceu. Peça um link novo.",

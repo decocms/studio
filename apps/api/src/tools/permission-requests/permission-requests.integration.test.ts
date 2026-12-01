@@ -303,6 +303,11 @@ describe("permission requests", () => {
       reason: "Asked for this every day",
     });
     expect((await get(id, owner)).request.target_role).toBe(BOT_ROLE);
+    // Before/after: an admin sees what the role grants today, others don't.
+    expect((await get(id, admin)).target_role_permissions).toEqual({
+      self: ["CHANNELS_CONVERSATION_LIST"],
+    });
+    expect((await get(id, member)).target_role_permissions).toBeNull();
     await expect(
       decide(id, "approve", {
         ...member,

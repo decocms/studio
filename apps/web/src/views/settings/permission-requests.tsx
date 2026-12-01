@@ -4,7 +4,7 @@
  * send, see the requests waiting for you, and follow your own.
  */
 import { useState } from "react";
-import { Key01, Plus } from "@untitledui/icons";
+import { Clock, Key01, Plus, Shield01 } from "@untitledui/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@decocms/ui/components/badge.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
@@ -81,6 +81,42 @@ function StatusBadge({ status }: { status: Request["status"] }) {
   );
 }
 
+function durationLabel(
+  t: ReturnType<typeof useT>,
+  seconds: number | null,
+): string {
+  const minutes = Math.round((seconds ?? 3600) / 60);
+  const match = DURATIONS.find((d) => d.minutes === minutes);
+  return match
+    ? t(match.label)
+    : t("settings.permissionRequests.durationMinutes", {
+        count: String(minutes),
+      });
+}
+
+/** The kind, so a time-boxed key never reads like a permanent role change. */
+function KindBadge({ request }: { request: Request }) {
+  const t = useT();
+  return request.kind === "temporary_grant" ? (
+    <Badge variant="secondary" className="gap-1">
+      <Clock size={12} />
+      {t("settings.permissionRequests.badgeTemporary", {
+        duration: durationLabel(t, request.duration_seconds),
+      })}
+    </Badge>
+  ) : (
+    <Badge
+      variant="outline"
+      className="gap-1 border-warning/40 bg-warning/10 text-warning"
+    >
+      <Shield01 size={12} />
+      {t("settings.permissionRequests.badgeRole", {
+        role: request.target_role ?? "",
+      })}
+    </Badge>
+  );
+}
+
 function RequestRow({
   request,
   orgSlug,
@@ -96,7 +132,13 @@ function RequestRow({
   const tools = countTools(request.permissions);
   return (
     <SettingsCardItem
-      icon={<Key01 size={16} />}
+      icon={
+        request.kind === "temporary_grant" ? (
+          <Clock size={16} />
+        ) : (
+          <Shield01 size={16} className="text-warning" />
+        )
+      }
       title={
         showRequester
           ? tools === 1
@@ -111,9 +153,10 @@ function RequestRow({
                 count: String(tools),
               })
       }
-      description={`${t(`settings.permissionRequests.kind.${request.kind}`)} · ${request.reason}`}
+      description={request.reason}
       action={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <KindBadge request={request} />
           <StatusBadge status={request.status} />
           <Button variant="outline" size="sm" asChild>
             <a href={linkOf(orgSlug, request.id)}>
@@ -342,11 +385,28 @@ function PermissionRequestsSection() {
     enabled: Boolean(session?.user.id),
   });
 
-  const waiting = toDecide.data?.requests ?? [];
-  const own = mine.data?.requests ?? [];
+  const [filter, setFilter] = useState<"all" | Kind>("all");
+  const pick = (list: Request[]) =>
+    filter === "all" ? list : list.filter((r) => r.kind === filter);
+  const waiting = pick(toDecide.data?.requests ?? []);
+  const own = pick(mine.data?.requests ?? []);
 
   return (
     <div className="flex flex-col gap-8">
+      <div className="flex flex-wrap gap-2 px-4">
+        {(["all", "temporary_grant", "role_grant"] as const).map((f) => (
+          <Button
+            key={f}
+            size="sm"
+            variant={filter === f ? "default" : "outline"}
+            onClick={() => setFilter(f)}
+          >
+            {f === "temporary_grant" && <Clock size={14} />}
+            {f === "role_grant" && <Shield01 size={14} />}
+            {t(`settings.permissionRequests.filter.${f}`)}
+          </Button>
+        ))}
+      </div>
       <SettingsSection
         title={t("settings.permissionRequests.title")}
         description={t("settings.permissionRequests.description")}
