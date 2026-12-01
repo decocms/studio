@@ -7,6 +7,7 @@
 import { homedir } from "os";
 import { z } from "zod";
 import type { DispatchRole, Settings } from "./types";
+import { parseMcpAppUrlOrigins } from "@decocms/shared/mcp-apps/app-url";
 
 const DISPATCH_ROLES = new Set<DispatchRole>(["all", "worker", "api"]);
 
@@ -349,6 +350,7 @@ export function resolveConfig(
     enableDecoImport: toBool(envVars.ENABLE_DECO_IMPORT),
     hostingControlPlaneGa: toBool(envVars.HOSTING_CONTROL_PLANE_GA),
     monitorGa: toBool(envVars.MONITOR_GA),
+    mcpAppUrlOrigins: parseMcpAppUrlOrigins(envVars.MCP_APP_URL_ORIGINS),
     plansEnabled: toBool(envVars.STUDIO_PLANS_ENABLED),
     // MCP caching is on by default in production, off in development. Set
     // MCP_CACHE_ENABLED=false to disable in prod, =true to enable in dev.

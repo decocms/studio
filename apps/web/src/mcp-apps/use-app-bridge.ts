@@ -15,6 +15,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 // eslint-disable-next-line ban-use-effect/ban-use-effect
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { readHostStyles } from "./host-styles";
+import { frameUrlOrigin, OriginPinnedTransport } from "./origin-transport";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -497,10 +498,12 @@ class BridgeStore {
       return;
     }
 
-    const transport = new PostMessageTransport(
-      iframe.contentWindow,
-      iframe.contentWindow,
-    );
+    // An app loaded by URL (iframe `src`, an allowlisted origin) gets a
+    // transport pinned to that origin; srcdoc apps keep the SDK transport.
+    const appOrigin = frameUrlOrigin(iframe);
+    const transport = appOrigin
+      ? new OriginPinnedTransport(iframe.contentWindow, appOrigin)
+      : new PostMessageTransport(iframe.contentWindow, iframe.contentWindow);
     bridge.connect(transport).catch((err: unknown) => {
       if (this.disposed) return;
       this.clearTimeout();

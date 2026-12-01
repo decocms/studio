@@ -308,6 +308,11 @@ export interface Settings {
    *  once. Off by default, where it shows only for deco.cx staff, local dev, or
    *  an org with the `monitor_enabled` flag. Exposed via /api/config. */
   monitorGa: boolean;
+  /** Origins an MCP App may be loaded from with iframe `src` (its resource's
+   *  `_meta["deco/appUrl"]`) instead of `srcdoc`, behind the `editor_v8` org
+   *  flag (env `MCP_APP_URL_ORIGINS`, comma separated; default
+   *  https://editor.decocms.com; empty disables). Exposed via /api/config. */
+  mcpAppUrlOrigins: string[];
   /** Deco Analytics READ surface base URL (e.g.
    *  https://analytics.infra.deco.cx). Read by the per-site Analytics tab's BFF
    *  proxy to fetch the tenant-scoped `/data` views. This is the read half of

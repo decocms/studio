@@ -16,6 +16,7 @@ import {
 import { KEYS } from "@/lib/query-keys";
 import { resolveStudioUrl } from "../lib/studio-url";
 import { MCP_APP_ALLOW_HEADER } from "@decocms/shared/mcp-apps/permissions";
+import { MCP_APP_URL_HEADER } from "@decocms/shared/mcp-apps/app-url";
 
 /**
  * List resources from an MCP client.
@@ -149,6 +150,8 @@ export const UI_RESOURCE_HTML_KEY = "ui-resource-html" as const;
 interface UiResourceHtml {
   html: string;
   allow: string;
+  /** The resource's advertised app URL (`_meta["deco/appUrl"]`), if any. */
+  appUrl: string | null;
 }
 
 export interface UseUiResourceHtmlOptions
@@ -205,6 +208,7 @@ export function useUiResourceHtml({
       return {
         html: await res.text(),
         allow: res.headers.get(MCP_APP_ALLOW_HEADER) ?? "",
+        appUrl: res.headers.get(MCP_APP_URL_HEADER) || null,
       };
     },
     staleTime: queryOptions.staleTime ?? 30000,

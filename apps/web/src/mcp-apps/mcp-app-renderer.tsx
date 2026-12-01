@@ -11,11 +11,17 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { injectCSP } from "@decocms/shared/mcp-apps/csp-injector";
 import { permissionsToAllow } from "@decocms/shared/mcp-apps/permissions";
+import {
+  allowedMcpAppUrl,
+  readMcpAppUrl,
+} from "@decocms/shared/mcp-apps/app-url";
 import type { McpUiResourceCsp } from "@decocms/shared/mcp-apps/types";
 import { authClient } from "@/lib/auth-client";
 import { type McpHostProject, useAppBridge } from "./use-app-bridge.ts";
 import { track } from "../lib/posthog-client";
 import { usePreferences } from "../hooks/use-preferences.ts";
+import { useOrgFlag } from "../hooks/use-organization-settings.ts";
+import { usePublicConfigOptional } from "../hooks/use-public-config.ts";
 
 // Module-level dedup so a given MCP app resource fires `mcp_app_opened` at
 // most once per page session. Different resources still fire their own events.
@@ -34,15 +40,38 @@ type ReadResourceData = {
 
 function useResourceHtml(
   data: ReadResourceData | undefined,
-): { html: string; allow: string } | null {
+): { html: string; allow: string; appUrl: string | null } | null {
   const content = data?.contents?.[0];
   if (!content || !("text" in content) || !content.text) return null;
   const ui = content._meta?.ui;
   return {
     html: injectCSP(content.text, { resourceCsp: ui?.csp }),
     allow: permissionsToAllow(ui?.permissions),
+    appUrl: readMcpAppUrl(content._meta),
   };
 }
+
+/**
+ * The URL to load the app from instead of `srcdoc`: only with the `editor_v8`
+ * org flag on, and only when the resource's advertised `_meta["deco/appUrl"]`
+ * has an origin in the deployment allowlist (`/api/config`
+ * `mcpAppUrlOrigins`). Null otherwise, and the frame renders as before.
+ */
+function useAllowedAppUrl(appUrl: string | null | undefined): string | null {
+  const editorV8 = useOrgFlag("editor_v8");
+  const origins = usePublicConfigOptional()?.mcpAppUrlOrigins;
+  if (!editorV8) return null;
+  return allowedMcpAppUrl(appUrl, origins)?.url ?? null;
+}
+
+/**
+ * The frame for an app loaded by URL. `allow-same-origin` is safe here: the
+ * URL's origin is an allowlisted origin distinct from Studio's, so the app
+ * gets its own origin (not ours), which its nested frames need to pass their
+ * `frame-ancestors`. Exported for tests.
+ */
+export const URL_FRAME_SANDBOX =
+  "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
 
 // ---------------------------------------------------------------------------
 // Props
@@ -85,6 +114,7 @@ interface MCPAppRendererProps {
 
 function MCPAppFrame({
   html,
+  appUrl,
   allow,
   uri,
   orgId,
@@ -103,6 +133,8 @@ function MCPAppFrame({
   className,
 }: Omit<MCPAppRendererProps, "resourceURI" | "orgSlug" | "connectionId"> & {
   html: string | null;
+  /** The resource's advertised app URL (see {@link useAllowedAppUrl}). */
+  appUrl?: string | null;
   /** iframe `allow` for the capabilities the resource declares. */
   allow: string;
   uri: string;
@@ -154,6 +186,8 @@ function MCPAppFrame({
     onRequestDisplayMode,
   });
 
+  const srcUrl = useAllowedAppUrl(appUrl);
+
   if (!html) return null;
 
   if (error) {
@@ -186,20 +220,35 @@ function MCPAppFrame({
           </div>
         </div>
       )}
-      <iframe
-        ref={iframeRef}
-        srcDoc={html}
-        // `allow-same-origin` is deliberately absent: this frame renders HTML
-        // from a third-party MCP server via `srcDoc`, which inherits OUR origin.
-        // With scripts enabled that would be a full sandbox escape — the app
-        // bridge uses postMessage, which needs no same-origin.
-        sandbox="allow-scripts allow-forms allow-popups allow-downloads"
-        // Only what the resource declared in `_meta.ui.permissions` (e.g. the
-        // mic for dictation); nothing when it declares none.
-        allow={allow || undefined}
-        className={cn("w-full h-full border-0", isLoading && "invisible")}
-        title={`MCP App: ${toolName ?? uri}`}
-      />
+      {srcUrl ? (
+        <iframe
+          // A distinct key: switching between srcdoc and URL mounts a fresh
+          // frame (and bridge), so the sandbox flags apply from its first load.
+          key={`url:${srcUrl}`}
+          ref={iframeRef}
+          src={srcUrl}
+          sandbox={URL_FRAME_SANDBOX}
+          allow={allow || undefined}
+          className={cn("w-full h-full border-0", isLoading && "invisible")}
+          title={`MCP App: ${toolName ?? uri}`}
+        />
+      ) : (
+        <iframe
+          key="srcdoc"
+          ref={iframeRef}
+          srcDoc={html}
+          // `allow-same-origin` is deliberately absent: this frame renders HTML
+          // from a third-party MCP server via `srcDoc`, which inherits OUR origin.
+          // With scripts enabled that would be a full sandbox escape — the app
+          // bridge uses postMessage, which needs no same-origin.
+          sandbox="allow-scripts allow-forms allow-popups allow-downloads"
+          // Only what the resource declared in `_meta.ui.permissions` (e.g. the
+          // mic for dictation); nothing when it declares none.
+          allow={allow || undefined}
+          className={cn("w-full h-full border-0", isLoading && "invisible")}
+          title={`MCP App: ${toolName ?? uri}`}
+        />
+      )}
     </div>
   );
 }
@@ -224,6 +273,7 @@ function MCPAppRendererViaGet({
   return (
     <MCPAppFrame
       html={html.data.html}
+      appUrl={html.data.appUrl ?? null}
       allow={html.data.allow}
       uri={resourceURI}
       {...frameProps}
@@ -246,6 +296,7 @@ function MCPAppRendererViaClient({
   return (
     <MCPAppFrame
       html={resource?.html ?? null}
+      appUrl={resource?.appUrl ?? null}
       allow={resource?.allow ?? ""}
       uri={resourceURI}
       {...frameProps}

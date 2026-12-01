@@ -29,6 +29,10 @@ import {
 } from "@decocms/shared/mcp-apps/permissions";
 import type { McpUiResourceCsp } from "@decocms/shared/mcp-apps/types";
 import {
+  MCP_APP_URL_HEADER,
+  readMcpAppUrl,
+} from "@decocms/shared/mcp-apps/app-url";
+import {
   assertCircuitClosed,
   CircuitOpenError,
   recordFailure,
@@ -145,6 +149,7 @@ export const createProxyRoutes = () => {
     let text: string | undefined;
     let resourceCsp: McpUiResourceCsp | undefined;
     let allow = "";
+    let appUrl: string | null = null;
     try {
       const result = (await client.readResource({ uri })) as {
         contents?: Array<{
@@ -153,6 +158,7 @@ export const createProxyRoutes = () => {
         }>;
       };
       const content = result.contents?.[0];
+      appUrl = readMcpAppUrl(content?._meta);
       text = content?.text;
       resourceCsp = content?._meta?.ui?.csp;
       allow = permissionsToAllow(content?._meta?.ui?.permissions);
@@ -167,12 +173,16 @@ export const createProxyRoutes = () => {
 
     const html = injectCSP(text, { resourceCsp });
     // The allow value is part of the response, so it's part of the ETag.
-    const etag = `"${Bun.hash(`${allow}\n${html}`).toString(36)}"`;
-    const headers = {
+    // So is the advertised app URL, only when there is one (unchanged otherwise).
+    const etag = `"${Bun.hash(`${allow}\n${appUrl ? `${appUrl}\n` : ""}${html}`).toString(36)}"`;
+    const headers: Record<string, string> = {
       ETag: etag,
       "Cache-Control": "private, no-cache",
       [MCP_APP_ALLOW_HEADER]: allow,
     };
+    // The resource's `_meta["deco/appUrl"]`, for the client to decide (flag +
+    // origin allowlist) whether to load the app by URL instead of srcdoc.
+    if (appUrl) headers[MCP_APP_URL_HEADER] = appUrl;
     if (c.req.header("if-none-match") === etag) {
       return new Response(null, { status: 304, headers });
     }

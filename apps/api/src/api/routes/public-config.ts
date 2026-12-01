@@ -63,6 +63,7 @@ app.get("/", (c) => {
       !!getSettings().clickhouseAnalyticsUrl &&
       !!getSettings().clickhouseAnalyticsPassword,
     monitorGa: getSettings().monitorGa,
+    mcpAppUrlOrigins: getSettings().mcpAppUrlOrigins,
     // Orders views: the order monitor runs only with the ingest worker's URL
     // and the customer lake configured.
     orderMonitorEnabled:
