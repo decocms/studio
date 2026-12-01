@@ -187,6 +187,55 @@ export const common = {
   "common.inviteLinkScreen.signInDescription":
     "Sign in or create an account to join and open the shared page.",
   "common.inviteLinkScreen.title": "You've been invited to {orgName}",
+  "common.permissionRequestScreen.temporaryEyebrow":
+    "Temporary access · expires {duration} after you approve",
+  "common.permissionRequestScreen.temporaryTitle":
+    "Give {name} temporary access",
+  "common.permissionRequestScreen.temporaryConsequence":
+    "{name} can use these permissions for {duration}, until about {until} if you approve now. Then the access ends on its own.",
+  "common.permissionRequestScreen.roleEyebrow": "Permanent role change",
+  "common.permissionRequestScreen.roleTitle": "Change the role {role} for good",
+  "common.permissionRequestScreen.roleConsequence":
+    "Everyone with the role {role}, {name} included, can use these permissions from now on, with no end date. Undo it in Settings → Roles.",
+  "common.permissionRequestScreen.roleAdds": "Adds to {role}",
+  "common.permissionRequestScreen.roleHasToday": "{role} can already",
+  "common.permissionRequestScreen.roleHasNothing": "Nothing yet",
+  "common.permissionRequestScreen.approveTemporary": "Allow for {duration}",
+  "common.permissionRequestScreen.approveRole": "Add to role {role}",
+  "common.permissionRequestScreen.approvedTemporary":
+    "Allowed by {name}. The key lasts the requested time.",
+  "common.permissionRequestScreen.approvedRole":
+    "Added to the role {role} by {name}.",
+  "common.permissionRequestScreen.reason": "Why",
+  "common.permissionRequestScreen.permissions": "Permissions",
+  "common.permissionRequestScreen.onConnection": "On connection {id}",
+  "common.permissionRequestScreen.deny": "Deny",
+  "common.permissionRequestScreen.deciding": "Saving…",
+  "common.permissionRequestScreen.cannotDecide":
+    "You can't approve this: you need these permissions yourself (and to be an owner or admin to change a role), and you can't decide your own request.",
+  "common.permissionRequestScreen.denied": "Denied by {name}.",
+  "common.permissionRequestScreen.expired":
+    "This request expired. Ask for a new link.",
+  "common.permissionRequestScreen.approvedToast": "Approved",
+  "common.permissionRequestScreen.deniedToast": "Denied",
+  "common.permissionRequestScreen.signInTitle": "Someone is asking for access",
+  "common.permissionRequestScreen.signInDescription":
+    "Sign in to see who is asking for what.",
+  "common.permissionRequestScreen.signInButton": "Sign in to continue",
+  "common.permissionRequestScreen.invalidTitle": "Request unavailable",
+  "common.permissionRequestScreen.invalidDescription":
+    "This request doesn't exist in this organization.",
+  "common.permissionRequestScreen.notMemberDescription":
+    "You can't open requests in this organization: you aren't a member, or your role doesn't allow it.",
+  "common.permissionRequestScreen.goHome": "Go home",
+  "common.permissionRequestScreen.loadError":
+    "We couldn't load this request. Try again.",
+  "common.permissionRequestScreen.retry": "Try again",
+  "common.permissionRequestScreen.minutes": "{count} minutes",
+  "common.permissionRequestScreen.hour": "1 hour",
+  "common.permissionRequestScreen.day": "1 day",
+  "common.permissionRequestScreen.hours": "{count} hours",
+  "common.permissionRequestScreen.days": "{count} days",
   "common.connectChannelScreen.title": "Connect {channel} to Studio",
   "common.connectChannelScreen.description":
     "Bots in {channel} will talk to Studio as you ({email}), with your permissions, when this account writes to them.",

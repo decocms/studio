@@ -10,6 +10,8 @@
  *   - General opens for a plain member with only the blocks editor switch;
  *   - the /settings index lands a no-management member on Profile (the always-
  *     accessible fallback), and an owner on General;
+ *   - the Members row leads a plain member to permission requests only, with
+ *     no way into the member or role management tabs;
  *
  * The capability resolution itself is unit + e2e tested at the endpoint
  * (my-capabilities.spec.ts); this spec covers the UI consuming it.
@@ -105,11 +107,36 @@ test.describe("settings capability gating", () => {
       timeout: 15_000,
     });
 
-    // The Members management nav item is filtered out for this member; the
-    // count check (vs. a single-element assertion) avoids strict-mode flakes.
+    // Every member can ask for permissions, so the Members row stays, but it
+    // points at the permission requests tab, never at member management.
+    const membersLink = page.getByRole("link", {
+      name: "Members",
+      exact: true,
+    });
+    await expect(membersLink).toHaveCount(1);
+    await expect(membersLink).toHaveAttribute(
+      "href",
+      /\/settings\/permission-requests$/,
+    );
+
+    await membersLink.click();
+    await page.waitForURL(
+      (url) => url.pathname.endsWith("/settings/permission-requests"),
+      { timeout: 15_000 },
+    );
     await expect(
-      page.getByRole("link", { name: "Members", exact: true }),
+      page.getByRole("button", { name: "New request", exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // With a single visible tab there is no tab strip, so nothing here links
+    // to the Members or Roles management tabs.
+    await expect(page.getByTestId("settings-subnav")).toHaveCount(0);
+    await expect(
+      page.getByRole("link", { name: "Roles", exact: true }),
     ).toHaveCount(0);
+    await expect(page.getByText("No access to", { exact: false })).toHaveCount(
+      0,
+    );
   });
 
   test("the owner reaches management settings normally", async ({ page }) => {

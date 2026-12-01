@@ -1261,6 +1261,42 @@ export interface BetterAuthMemberTable {
 /**
  * Better Auth organization role table (custom roles)
  */
+export type PermissionRequestKind = "temporary_grant" | "role_grant";
+export type PermissionRequestStatus = "pending" | "approved" | "denied";
+
+export interface PermissionRequestTable {
+  id: string;
+  organization_id: string;
+  requester_user_id: string;
+  kind: PermissionRequestKind;
+  /** jsonb `{ resource: [tool] }`: written as a JSON string, read back parsed. */
+  permissions: ColumnType<Permission, string, string>;
+  reason: string;
+  duration_seconds: number | null;
+  target_role: string | null;
+  status: ColumnType<
+    PermissionRequestStatus,
+    PermissionRequestStatus | undefined,
+    PermissionRequestStatus
+  >;
+  expires_at: ColumnType<Date, Date, Date>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  granted_key_id: string | null;
+  granted_key_enc: string | null;
+  granted_key_expires_at: ColumnType<
+    Date | null,
+    Date | null | undefined,
+    Date | null
+  >;
+  granted_key_claimed_at: ColumnType<
+    Date | null,
+    Date | null | undefined,
+    Date | null
+  >;
+  created_at: ColumnType<Date, Date | undefined, never>;
+}
+
 export interface BetterAuthOrganizationRoleTable {
   id: string;
   organizationId: string;
@@ -3023,6 +3059,7 @@ export interface Database {
   organization: BetterAuthOrganizationTable;
   member: BetterAuthMemberTable;
   organizationRole: BetterAuthOrganizationRoleTable;
+  permission_requests: PermissionRequestTable;
 
   // Event bus tables
   events: EventTable;

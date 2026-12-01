@@ -33,6 +33,7 @@ import * as ProjectSidebarTools from "./project-sidebar";
 import * as AiProvidersTools from "./ai-providers";
 import * as ChannelAccountTools from "./channel-accounts";
 import * as ChannelsTools from "./channels";
+import * as PermissionRequestTools from "./permission-requests";
 import * as CodexSubscriptionTools from "./codex-subscription";
 import * as ClaudeSubscriptionTools from "./claude-subscription";
 import * as GithubCopilotTools from "./github-copilot";
@@ -91,6 +92,11 @@ export const CORE_TOOLS = [
   AlertTools.ALERT_ACK,
   AlertTools.ALERT_RULES_LIST,
   AlertTools.ALERT_RULE_UPDATE,
+  PermissionRequestTools.PERMISSION_REQUEST_CREATE,
+  PermissionRequestTools.PERMISSION_REQUEST_GET,
+  PermissionRequestTools.PERMISSION_REQUEST_LIST,
+  PermissionRequestTools.PERMISSION_REQUEST_DECIDE,
+  PermissionRequestTools.PERMISSION_REQUEST_CLAIM_KEY,
   ChannelAccountTools.CHANNEL_ACCOUNT_CLAIM_GET,
   ChannelAccountTools.CHANNEL_ACCOUNT_CONNECT,
   ChannelAccountTools.CHANNEL_ACCOUNT_LIST,
