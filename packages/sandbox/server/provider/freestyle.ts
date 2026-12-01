@@ -20,6 +20,7 @@ import {
   type Vm,
 } from "freestyle";
 import { appHostLabel } from "@decocms/shared/app-preview-host";
+import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
 import { retry, sleep } from "@decocms/shared/std";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -461,11 +462,15 @@ export class FreestyleSandboxProvider implements SandboxProvider {
 
   /**
    * The repo snapshot a sandbox for `opts.repo` forks, or null for the base.
-   * Opt-in per ensure (`repoSnapshot`), keyed by org, repo and the head of the
-   * repo's default branch. When that head has no snapshot yet, builds one in
-   * the background from this ensure's own credential, and meanwhile serves the
-   * previous head's: a fork checks out its own branch anyway, so a stale one
-   * costs an incremental install.
+   * Asked for per ensure (`repoSnapshot`, which Studio sends for every org),
+   * keyed by org, repo and the head of the repo's default branch. When that
+   * head has no snapshot yet, builds one in the background from this ensure's
+   * own credential. Meanwhile a sandbox that checks out a real branch forks
+   * the previous head's: its checkout fetches the branch (or the default
+   * branch it starts from) first, and the daemon reinstalls when that moved
+   * the head, so a stale snapshot costs an incremental install, never stale
+   * code. A sandbox on a synthetic branch (`thread:…`, `ephemeral`) checks
+   * nothing out and would serve the old head, so it forks the base instead.
    */
   private forgetRepoSnapshot(slug: string): void {
     for (const [key, known] of this.repoSnapshots) {
@@ -491,6 +496,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       return null;
     });
     if (!head || known?.head === head) return known?.slug ?? null;
+    const stale = checksOutBranch(repo.branch) ? (known?.slug ?? null) : null;
     const slug = `studio-repo-${createHash("sha256").update(`${key}\n${head}`).digest("hex").slice(0, 16)}`;
     // Another replica, or this one before a restart, may have built it.
     if (await this.snapshotExists(slug).catch(() => false)) {
@@ -518,7 +524,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         )
         .finally(() => this.repoSnapshotBuilds.delete(key));
     }
-    return known?.slug ?? null;
+    return stale;
   }
 
   /**
@@ -1453,6 +1459,14 @@ export function isAlreadyPaused(err: unknown): boolean {
 
 function isTimeout(reason: unknown): boolean {
   return reason instanceof DOMException && reason.name === "TimeoutError";
+}
+
+/**
+ * Whether the daemon checks `branch` out when it claims a fork, which fetches
+ * it fresh. A synthetic branch is a routing key, never checked out.
+ */
+export function checksOutBranch(branch: string | undefined): boolean {
+  return !!branch && !isSyntheticBranch(branch);
 }
 
 /** The daemon's `/idle` doesn't count as use; null when it won't say. */

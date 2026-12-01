@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Freestyle, FreestyleApiError } from "freestyle";
 import { sleep } from "@decocms/shared/std";
-import { FreestyleSandboxProvider } from "./freestyle";
+import { FreestyleSandboxProvider, checksOutBranch } from "./freestyle";
 
 const ID = { userId: "u1", projectRef: "agent:org:vmcp:feature-x" };
 const realFetch = globalThis.fetch;
@@ -815,6 +815,43 @@ describe("repo snapshots", () => {
     provider.close();
   });
 
+  test("a sandbox that checks nothing out never forks a stale snapshot", async () => {
+    const { fake, snapshots, creates } = client();
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client: fake,
+    });
+    const forked = () => creates.filter((c) => c.slug).at(-1)?.snapshotId;
+    const real = { tenant: TENANT, repo: REPO, repoSnapshot: true };
+    await provider.ensure(ref("a"), real);
+    await settled(() => snapshots.length === 1);
+    const [first] = snapshots;
+
+    // Same head: the snapshot is current, whatever the branch.
+    await provider.ensure(ref("b"), {
+      ...real,
+      repo: { ...REPO, branch: "thread:abc" },
+    });
+    expect(forked()).toBe(first);
+
+    head = "b".repeat(40);
+    for (const branch of ["thread:abc", "ephemeral", undefined]) {
+      await provider.ensure(ref(`c-${branch}`), {
+        ...real,
+        repo: { ...REPO, branch },
+      });
+      // No checkout would move it off the old head: the base (a fresh clone)
+      // until the new head's snapshot exists, then that one.
+      expect(forked()).not.toBe(first);
+    }
+    await settled(() => snapshots.length === 2);
+    // A real branch forks the stale one while the new head builds.
+    head = "c".repeat(40);
+    await provider.ensure(ref("d"), real);
+    expect(forked()).toBe(snapshots[1]);
+    provider.close();
+  });
+
   test("a repo snapshot Freestyle deleted is forgotten, and the sandbox forks the base", async () => {
     const { fake, snapshots, creates } = client();
     const provider = new FreestyleSandboxProvider({
@@ -1172,5 +1209,16 @@ describe("proxyDaemonRequest wakes a paused VM", () => {
     await provider.wake("feature-x");
     expect(state.started).toBe(0);
     provider.close();
+  });
+});
+
+describe("checksOutBranch", () => {
+  test("a real branch is checked out; a synthetic or missing one is not", () => {
+    expect(checksOutBranch("sandbox/thread-abc")).toBe(true);
+    expect(checksOutBranch("feature-x")).toBe(true);
+    expect(checksOutBranch("thread:abc")).toBe(false);
+    expect(checksOutBranch("ephemeral")).toBe(false);
+    expect(checksOutBranch(undefined)).toBe(false);
+    expect(checksOutBranch("")).toBe(false);
   });
 });

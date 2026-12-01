@@ -881,9 +881,11 @@ async function provisionSandbox(params: StartParams): Promise<{
           // omitted workload still installed (404 packages, competing with the run
           // that only wanted the checkout).
           cloneOnly,
-          ...(orgFlagEnabled(orgSettings?.flags, "sandbox_repo_snapshots")
-            ? { repoSnapshot: true }
-            : {}),
+          // Every org: a new Freestyle sandbox forks its repo's snapshot,
+          // already cloned, installed and serving. Freshness is the fork's
+          // checkout: it fetches the default branch before branching, and the
+          // daemon reinstalls when that moved the head (see repoSnapshotFor).
+          repoSnapshot: true,
           ...(purpose ? { purpose } : {}),
           ...(provider ? { provider } : {}),
           ...(sandboxImage !== "default" ? { sandboxImage } : {}),
