@@ -248,4 +248,51 @@ describe("AlertStorage", () => {
       (await alerts.list(otherOrg, { status: "all" })).alerts,
     ).toHaveLength(0);
   });
+
+  test("claims for email by when the alert was opened, not its backdated created_at", async () => {
+    const hourAgo = new Date(Date.now() - 60 * 60_000);
+    // Earlier tests' alerts are unmailed too: clear them first.
+    await alerts.claimUnemailed(new Date(0));
+
+    // The traffic monitor dates an alert to the hour it judged.
+    const backdated = await alerts.open({
+      ...drop(orgId, "conn_backdated"),
+      createdAt: new Date(Date.now() - 3 * 60 * 60_000),
+    });
+    const old = await alerts.open(drop(orgId, "conn_old"));
+    await sql`
+      UPDATE alerts SET opened_at = now() - interval '2 hours'
+      WHERE id = ${old!.id}
+    `.execute(database.db);
+
+    const claimed = await alerts.claimUnemailed(hourAgo);
+    expect(claimed.map((a) => a.title)).toEqual([backdated!.title]);
+    expect(claimed[0]).toMatchObject({ organizationId: orgId, orgName: orgId });
+    const { rows } = await sql<{ emailed: boolean }>`
+      SELECT emailed_at IS NOT NULL AS emailed FROM alerts WHERE id = ${old!.id}
+    `.execute(database.db);
+    expect(rows[0]?.emailed).toBe(true);
+    // Claimed once: the next sweep finds nothing.
+    expect(await alerts.claimUnemailed(hourAgo)).toEqual([]);
+  });
+
+  test("mails alerts only to subscribers who are still members", async () => {
+    await alerts.setEmailSubscribed(orgId, userId, true);
+    await alerts.setEmailSubscribed(orgId, userId, true);
+    expect(await alerts.isEmailSubscribed(orgId, userId)).toBe(true);
+    expect(await alerts.isEmailSubscribed(otherOrg, userId)).toBe(false);
+    expect(await alerts.listEmailSubscribers([orgId])).toEqual([]);
+
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('member_alerts_test', ${userId}, ${orgId}, 'member', ${new Date().toISOString()})
+    `.execute(database.db);
+    expect(await alerts.listEmailSubscribers([orgId, otherOrg])).toEqual([
+      { organizationId: orgId, email: `${userId}@example.com` },
+    ]);
+
+    await alerts.setEmailSubscribed(orgId, userId, false);
+    expect(await alerts.isEmailSubscribed(orgId, userId)).toBe(false);
+    expect(await alerts.listEmailSubscribers([orgId])).toEqual([]);
+  });
 });
