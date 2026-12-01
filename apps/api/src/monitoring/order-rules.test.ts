@@ -82,10 +82,11 @@ describe("evaluateStore", () => {
     });
   });
 
-  it("doesn't judge failed checkouts before the ingest listed them", () => {
+  it("judges failed checkouts on a store whose reference days had none", () => {
+    // A quiet store: no incomplete orders on any reference day, then 40 in an hour.
     const incomplete = withDip(flat(0), 44, 48, 10);
     const v = evaluateStore(store({ incomplete }, { incomplete: flat(0) }));
-    expect(v.checkout_failures.status).toBe("low-volume");
+    expect(v.checkout_failures).toMatchObject({ status: "alert", expected: 0 });
   });
 
   it("judges the first hour against the evening before", () => {

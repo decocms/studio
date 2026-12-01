@@ -261,11 +261,9 @@ export function evaluateStore(
       thresholds[rule],
     );
   };
-  // Incomplete orders come from a listing, not the hook, so they need no event
-  // history; a reference day without any is one the ingest didn't list yet.
+  // Incomplete orders come from the ingest's listing, not the hook, so they
+  // need no event history: the reference days the orders have are theirs too.
   const failures = series(day, "incomplete");
-  const listed =
-    failures.refs.length > 0 && failures.refs.every((r) => sum(r) > 0);
   return {
     orders_drop: drop,
     denied_spike: rate("denied", "denied_spike"),
@@ -274,7 +272,7 @@ export function evaluateStore(
       sum(failures.today, from, to),
       recent * baseSum(failures.refs, from, to),
       window,
-      !dst && listed,
+      !dst && failures.refs.length > 0,
       thresholds.checkout_failures,
     ),
   };
