@@ -11,6 +11,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { MCP_LIST_TOOLS_TIMEOUT_MS } from "../../core/constants";
 import { defineTool } from "../../core/define-tool";
 import { InvalidInputError } from "../../core/invalid-input-error";
@@ -303,6 +304,7 @@ export const CONNECTION_TOOL_CALL = defineTool({
     content: z.array(z.unknown()),
     structuredContent: z.unknown().optional(),
     isError: z.boolean().optional(),
+    _meta: z.record(z.string(), z.unknown()).optional(),
   }),
   handler: async (input, ctx) => {
     const organization = requireOrganization(ctx);
@@ -325,14 +327,33 @@ export const CONNECTION_TOOL_CALL = defineTool({
       name: input.toolName,
       arguments: input.arguments,
     });
-    return {
-      content: Array.isArray(result.content) ? result.content : [],
-      ...(result.structuredContent !== undefined
-        ? { structuredContent: result.structuredContent }
-        : {}),
-      ...(typeof result.isError === "boolean"
-        ? { isError: result.isError }
-        : {}),
-    };
+    // Editor v8: `_meta` lets the chat render the tool's MCP App.
+    const withMeta =
+      result._meta !== undefined &&
+      orgFlagEnabled(
+        (await ctx.storage.organizationSettings.get(organization.id))?.flags,
+        "editor_v8",
+      );
+    return connectionToolResult(result, withMeta);
   },
 });
+
+/** The connection tool's result as `CONNECTION_TOOL_CALL` returns it; `_meta` (for MCP Apps) only under editor v8. */
+export function connectionToolResult(
+  result: Record<string, unknown>,
+  withMeta: boolean,
+) {
+  return {
+    content: Array.isArray(result.content) ? result.content : [],
+    ...(result.structuredContent !== undefined
+      ? { structuredContent: result.structuredContent }
+      : {}),
+    ...(typeof result.isError === "boolean" ? { isError: result.isError } : {}),
+    ...(withMeta &&
+    typeof result._meta === "object" &&
+    result._meta !== null &&
+    !Array.isArray(result._meta)
+      ? { _meta: result._meta as Record<string, unknown> }
+      : {}),
+  };
+}

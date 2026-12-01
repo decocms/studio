@@ -463,7 +463,9 @@ export class SandboxDispatchClient {
       selfTools,
     });
     const identity = who ? runIdentityParagraph(who) : null;
-    const cli = studioCli ? { studioCli } : {};
+    const cli = studioCli
+      ? { studioCli: studioCliForRun(studioCli, settings?.flags) }
+      : {};
     if (mounted.length === 0 || !organization.slug) {
       return { mcp, ...cli, identity };
     }
@@ -1824,6 +1826,16 @@ export function runStudioSurface<
       signsInFromSandbox(connection.connection_url),
   );
   return studioCli ? { mounted, studioCli } : { mounted };
+}
+
+/** The run's CLI surface; editor v8 (`editor_v8`) adds `connectionApps`, and only then. */
+export function studioCliForRun(
+  studioCli: { org: string },
+  flags: Record<string, unknown> | null | undefined,
+): { org: string; connectionApps?: true } {
+  return orgFlagEnabled(flags, "editor_v8")
+    ? { ...studioCli, connectionApps: true }
+    : studioCli;
 }
 
 export function isStudioOwnedConnection(

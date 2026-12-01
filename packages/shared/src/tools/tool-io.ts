@@ -138,6 +138,7 @@ export interface StudioToolIO {
             monitor_enabled?: boolean | undefined;
             site_create_enabled?: boolean | undefined;
             new_blocks_editor?: boolean | undefined;
+            editor_v8?: boolean | undefined;
             blog_ai_enabled?: boolean | undefined;
             site_apps_install_enabled?: boolean | undefined;
             multi_app_preview?: boolean | undefined;
@@ -237,6 +238,7 @@ export interface StudioToolIO {
             monitor_enabled?: boolean | undefined;
             site_create_enabled?: boolean | undefined;
             new_blocks_editor?: boolean | undefined;
+            editor_v8?: boolean | undefined;
             blog_ai_enabled?: boolean | undefined;
             site_apps_install_enabled?: boolean | undefined;
             multi_app_preview?: boolean | undefined;
@@ -328,6 +330,7 @@ export interface StudioToolIO {
             monitor_enabled?: boolean | undefined;
             site_create_enabled?: boolean | undefined;
             new_blocks_editor?: boolean | undefined;
+            editor_v8?: boolean | undefined;
             blog_ai_enabled?: boolean | undefined;
             site_apps_install_enabled?: boolean | undefined;
             multi_app_preview?: boolean | undefined;
@@ -4250,6 +4253,7 @@ export interface StudioToolIO {
       content: unknown[];
       structuredContent?: unknown;
       isError?: boolean | undefined;
+      _meta?: Record<string, unknown> | undefined;
     };
   };
   REPORTS_SETUP: {

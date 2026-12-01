@@ -29,6 +29,7 @@ import {
   studioCliErrorText,
   studioCliOutput,
   studioToolCall,
+  studioUiToolCall,
 } from "./studio-cli";
 
 /**
@@ -241,7 +242,12 @@ export class UiChunkTranslator {
    *  seen this turn — guards the ordering contract above. */
   private readonly announcedToolCalls = new Map<
     string,
-    { name: string; announcedAt: number; studioCli?: true }
+    {
+      name: string;
+      announcedAt: number;
+      studioCli?: true;
+      connectionId?: string;
+    }
   >();
   /** Subagent text so far, keyed by the `Task` call that started it. */
   private readonly subtaskText = new Map<string, string>();
@@ -291,7 +297,13 @@ export class UiChunkTranslator {
   contextTokens = 0;
 
   /** `studioCli`: a Bash call that is one `decocms tools call` renders as that tool. */
-  constructor(private readonly options: { studioCli?: boolean } = {}) {}
+  constructor(
+    private readonly options: {
+      studioCli?: boolean;
+      /** Editor v8: `CONNECTION_TOOL_CALL` renders as the connection's tool. */
+      connectionApps?: boolean;
+    } = {},
+  ) {}
 
   /**
    * Chunks for one SDK message, in emission order. Unknown message types and
@@ -544,6 +556,9 @@ export class UiChunkTranslator {
           name: block.name,
           announcedAt: Date.now(),
           ...(cliCall ? { studioCli: true as const } : {}),
+          ...(cliCall?.connectionId
+            ? { connectionId: cliCall.connectionId }
+            : {}),
         });
         chunks.push({
           type: "tool-input-available",
@@ -562,13 +577,18 @@ export class UiChunkTranslator {
   private studioCliCall(
     name: string,
     input: unknown,
-  ): { name: string; input: Record<string, unknown> } | null {
+  ): {
+    name: string;
+    input: Record<string, unknown>;
+    connectionId?: string;
+  } | null {
     if (!this.options.studioCli || name !== "Bash" || !isRecord(input)) {
       return null;
     }
     // A backgrounded command's result is a launch notice, not the tool's.
     if (input.run_in_background === true) return null;
-    return studioToolCall(input.command);
+    const call = studioToolCall(input.command);
+    return call && this.options.connectionApps ? studioUiToolCall(call) : call;
   }
 
   private translateToolResults(message: SdkUserMessage): UIMessageChunk[] {
@@ -612,7 +632,12 @@ export class UiChunkTranslator {
       chunks.push({
         type: "data-tool-metadata",
         id: toolCallId,
-        data: { latencyMs: Date.now() - call.announcedAt },
+        data: {
+          latencyMs: Date.now() - call.announcedAt,
+          ...(call.connectionId
+            ? { _meta: { connectionId: call.connectionId } }
+            : {}),
+        },
       });
     }
     return chunks;

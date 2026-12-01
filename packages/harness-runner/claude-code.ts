@@ -645,7 +645,10 @@ function systemPromptAppend(input: HarnessStreamInputWire): string {
     skillsInstruction(),
     ORG_FS_INSTRUCTION,
     input.studioCli
-      ? studioCliInstruction(input.studioCli.org)
+      ? studioCliInstruction(
+          input.studioCli.org,
+          input.studioCli.connectionApps === true,
+        )
       : input.mcp.url
         ? studioMcpInstruction(`mcp__${ENVS.STUDIO_MCP_SERVER_NAME}__`)
         : undefined,
@@ -1184,6 +1187,7 @@ async function runTurn(
 
   const translator = new UiChunkTranslator({
     studioCli: Boolean(input.studioCli),
+    connectionApps: input.studioCli?.connectionApps === true,
   });
   let messageId: string | undefined;
   // Chunks translated before the turn's message id is known. Every chunk has to

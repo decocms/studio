@@ -64,6 +64,12 @@ export interface McpHostUser {
   avatarUrl?: string;
 }
 
+/** The project an app view is opened in, surfaced via hostContext.project. */
+export interface McpHostProject {
+  org: string;
+  site?: string;
+}
+
 function buildHostContext(
   displayMode: McpUiDisplayMode,
   toolInfo?: McpUiHostContext["toolInfo"],
@@ -75,6 +81,7 @@ function buildHostContext(
   locale?: string,
   // The logged-in user, so an app can attribute edits / show collaborators.
   user?: McpHostUser,
+  project?: McpHostProject,
 ): McpUiHostContext {
   return {
     theme: getDocumentTheme(),
@@ -90,6 +97,7 @@ function buildHostContext(
     }),
     ...(orgId != null && { orgId }),
     ...(user != null && { user }),
+    ...(project != null && { project }),
   };
 }
 
@@ -149,6 +157,7 @@ interface BridgeStoreConfig {
   locale?: string;
   /** Logged-in Studio user, surfaced to the app as hostContext.user. */
   user?: McpHostUser;
+  project?: McpHostProject;
   toolInfo?: McpUiHostContext["toolInfo"];
   toolInput?: Record<string, unknown>;
   toolResult?: CallToolResult;
@@ -226,10 +235,18 @@ class BridgeStore {
   /** Rebuild and push full host context to the bridge (e.g. on theme change). */
   private pushHostContext() {
     if (!this.bridge || this.disposed) return;
-    const { displayMode, maxHeight, toolInfo, orgId, locale, user } =
+    const { displayMode, maxHeight, toolInfo, orgId, locale, user, project } =
       this.config;
     this.bridge.setHostContext(
-      buildHostContext(displayMode, toolInfo, maxHeight, orgId, locale, user),
+      buildHostContext(
+        displayMode,
+        toolInfo,
+        maxHeight,
+        orgId,
+        locale,
+        user,
+        project,
+      ),
     );
   }
 
@@ -326,8 +343,16 @@ class BridgeStore {
     }
 
     try {
-      const { client, displayMode, maxHeight, toolInfo, orgId, locale, user } =
-        this.config;
+      const {
+        client,
+        displayMode,
+        maxHeight,
+        toolInfo,
+        orgId,
+        locale,
+        user,
+        project,
+      } = this.config;
       const hostContext = buildHostContext(
         displayMode,
         toolInfo,
@@ -335,6 +360,7 @@ class BridgeStore {
         orgId,
         locale,
         user,
+        project,
       );
 
       // Pass the MCP client directly — AppBridge auto-wires oncalltool,
@@ -501,6 +527,7 @@ interface UseAppBridgeOptions {
   locale?: string;
   /** Logged-in Studio user, surfaced to the app as hostContext.user. */
   user?: McpHostUser;
+  project?: McpHostProject;
   toolInfo?: McpUiHostContext["toolInfo"];
   toolInput?: Record<string, unknown>;
   toolResult?: CallToolResult;

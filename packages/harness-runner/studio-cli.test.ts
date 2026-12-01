@@ -124,6 +124,18 @@ describe("studioCliInstruction", () => {
     expect(text).toContain("decocms-studio skill");
     expect(text).toContain("never run `decocms auth login`");
   });
+
+  test("asks for plain CONNECTION_TOOL_CALL commands only with editor v8", () => {
+    expect(studioCliInstruction("example-org")).not.toContain(
+      "CONNECTION_TOOL_CALL",
+    );
+    expect(studioCliInstruction("example-org", true)).toContain(
+      "one plain `decocms tools call CONNECTION_TOOL_CALL` command",
+    );
+    expect(studioCliInstruction("example-org", true)).toStartWith(
+      studioCliInstruction("example-org"),
+    );
+  });
 });
 
 describe("studioMcpInstruction", () => {

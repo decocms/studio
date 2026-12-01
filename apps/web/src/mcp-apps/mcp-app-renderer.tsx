@@ -13,7 +13,7 @@ import { injectCSP } from "@decocms/shared/mcp-apps/csp-injector";
 import { permissionsToAllow } from "@decocms/shared/mcp-apps/permissions";
 import type { McpUiResourceCsp } from "@decocms/shared/mcp-apps/types";
 import { authClient } from "@/lib/auth-client";
-import { useAppBridge } from "./use-app-bridge.ts";
+import { type McpHostProject, useAppBridge } from "./use-app-bridge.ts";
 import { track } from "../lib/posthog-client";
 import { usePreferences } from "../hooks/use-preferences.ts";
 
@@ -51,6 +51,8 @@ function useResourceHtml(
 interface MCPAppRendererProps {
   resourceURI: string;
   orgId?: string;
+  /** The project the app is opened in, surfaced as hostContext.project. */
+  project?: McpHostProject;
   /**
    * When both `orgSlug` and `connectionId` are provided, the HTML is fetched
    * via the cacheable GET endpoint (browser HTTP-caches it, ETag-revalidated,
@@ -86,6 +88,7 @@ function MCPAppFrame({
   allow,
   uri,
   orgId,
+  project,
   toolInfo,
   toolInput,
   toolResult,
@@ -139,6 +142,7 @@ function MCPAppFrame({
     minHeight,
     maxHeight,
     orgId,
+    project,
     user,
     locale: preferences.language,
     toolInfo,

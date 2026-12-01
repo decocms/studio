@@ -135,6 +135,7 @@ export async function runCodex(
   const studioCliOrg = codexStudioCliOrg(input);
   const translator = new CodexChunkTranslator({
     studioCli: studioCliOrg !== null,
+    connectionApps: input.studioCli?.connectionApps === true,
   });
   const home =
     process.env.CODEX_HOME ?? join(process.env.HOME ?? ".", ".codex");
@@ -385,7 +386,10 @@ export async function runCodex(
           input.agent.instructions,
           "The organization filesystem is mounted at /app/org/. Wait for commands to finish before ending your turn. Ask questions with request_user_input. The user's response arrives in the next turn.",
           studioCliOrg
-            ? studioCliInstruction(studioCliOrg)
+            ? studioCliInstruction(
+                studioCliOrg,
+                input.studioCli?.connectionApps === true,
+              )
             : studioMcpInstruction(),
         ]
           .filter(Boolean)

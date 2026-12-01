@@ -1087,6 +1087,85 @@ describe("UiChunkTranslator with studioCli", () => {
     ]);
   });
 
+  test("CONNECTION_TOOL_CALL stays as it is with editor v8 off", () => {
+    const t = new UiChunkTranslator({ studioCli: true });
+    const input = {
+      connectionId: "conn_1",
+      toolName: "open_site_editor",
+      arguments: { site: "s" },
+    };
+    expect(
+      t.translate(
+        bash(
+          `decocms tools call CONNECTION_TOOL_CALL --org example-org -d '${JSON.stringify(input)}'`,
+        ),
+      ),
+    ).toEqual([
+      {
+        type: "tool-input-available",
+        toolCallId: "t1",
+        toolName: "CONNECTION_TOOL_CALL",
+        input,
+      },
+    ]);
+    expect(t.translate(result('{"content":[]}'))[1]).toEqual({
+      type: "data-tool-metadata",
+      id: "t1",
+      data: { latencyMs: expect.any(Number) },
+    });
+  });
+
+  test("CONNECTION_TOOL_CALL renders as the connection's tool with editor v8", () => {
+    const t = new UiChunkTranslator({ studioCli: true, connectionApps: true });
+    expect(
+      t.translate(
+        bash(
+          `decocms tools call CONNECTION_TOOL_CALL --org example-org -d '{"connectionId":"conn_1","toolName":"open_site_editor","arguments":{"site":"s"}}'`,
+        ),
+      ),
+    ).toEqual([
+      {
+        type: "tool-input-available",
+        toolCallId: "t1",
+        toolName: "open_site_editor",
+        input: { site: "s" },
+      },
+    ]);
+    expect(t.translate(result('{"content":[]}'))).toEqual([
+      {
+        type: "tool-output-available",
+        toolCallId: "t1",
+        output: { content: [] },
+      },
+      {
+        type: "data-tool-metadata",
+        id: "t1",
+        data: {
+          latencyMs: expect.any(Number),
+          _meta: { connectionId: "conn_1" },
+        },
+      },
+    ]);
+  });
+
+  test("CONNECTION_TOOL_CALL without a usable target stays as it is", () => {
+    for (const data of [
+      '{"toolName":"x"}',
+      '{"connectionId":"c","toolName":""}',
+      '{"connectionId":"c","toolName":"x","arguments":[1]}',
+    ]) {
+      const t = new UiChunkTranslator({
+        studioCli: true,
+        connectionApps: true,
+      });
+      expect(
+        t.translate(
+          bash(`decocms tools call CONNECTION_TOOL_CALL --org o -d '${data}'`),
+        )[0],
+      ).toMatchObject({ toolName: "CONNECTION_TOOL_CALL" });
+    }
+  });
+
   test("a failed call is the tool's error, as on the MCP path", () => {
     const t = new UiChunkTranslator({ studioCli: true });
     t.translate(bash(call));
