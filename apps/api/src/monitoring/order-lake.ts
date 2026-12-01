@@ -40,18 +40,21 @@ const byDay = (sql: string, cols: string[], keys = "days_ago") =>
 
 // FINAL: `orders` replaces on `version`, so an order that went paid → canceled
 // would otherwise count twice. Every created order counts, whatever its status now.
-// An empty source_status is a VTEX incomplete order (checkout never completed),
-// which VTEX's own order list leaves out.
+// An empty source_status is a VTEX incomplete order (checkout failed at creation
+// or never completed), which VTEX's own order list leaves out: it never counts
+// as placed, only as `incomplete`, which `checkout_failures` judges.
 const ORDERS_SQL = byDay(
   `
   SELECT ${daysAgo("created_at")} AS days_ago, ${bucket("created_at")} AS bucket,
-    count() AS placed, sum(total) AS revenue, sum(item_count) AS items,
-    any(currency) AS currency
+    countIf(source_status != '') AS placed,
+    sumIf(total, source_status != '') AS revenue,
+    sumIf(item_count, source_status != '') AS items,
+    anyIf(currency, source_status != '') AS currency,
+    countIf(source_status = '') AS incomplete
   FROM customer_lake.orders FINAL
-  WHERE connection_id = {conn:String} AND source_status != ''
-    AND ${inRange("created_at")}
+  WHERE connection_id = {conn:String} AND ${inRange("created_at")}
   GROUP BY days_ago, bucket`,
-  ["placed", "revenue", "items", "currency"],
+  ["placed", "revenue", "items", "currency", "incomplete"],
 );
 
 /** Local days before day 0 the forecasting model reads: 112 days of context for today and for each of the 28 days it calibrates on. */
@@ -244,6 +247,7 @@ function emptyDays(): Record<DayAgo, DaySeries> {
         items: zeros(),
         canceled: zeros(),
         denied: zeros(),
+        incomplete: zeros(),
       },
     ]),
   ) as Record<DayAgo, DaySeries>;
@@ -344,6 +348,7 @@ export async function loadStoreDay(
     c.day.placed[c.b] = Number(row.placed);
     c.day.revenue[c.b] = Number(row.revenue);
     c.day.items[c.b] = Number(row.items);
+    c.day.incomplete[c.b] = Number(row.incomplete);
     if (typeof row.currency === "string" && row.currency) {
       currency = row.currency;
     }

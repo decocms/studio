@@ -43,6 +43,7 @@ const RULE_NOUN: Record<Rule, string> = {
   orders_drop: "Orders",
   denied_spike: "Payment denials",
   cancel_spike: "Cancellations",
+  checkout_failures: "Failed checkouts",
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");

@@ -42,6 +42,7 @@ export const orderMonitor = {
   "orderMonitor.rule.ordersDrop": "Pedidos",
   "orderMonitor.rule.deniedSpike": "Pagamentos negados",
   "orderMonitor.rule.cancelSpike": "Cancelamentos",
+  "orderMonitor.rule.checkoutFailures": "Checkouts com falha",
   "orderMonitor.status.ok": "OK",
   "orderMonitor.status.warning": "Atenção",
   "orderMonitor.status.alert": "Alerta",

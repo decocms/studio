@@ -94,6 +94,7 @@ export const monitor = {
   "monitor.alerts.rules.unitOrders": "orders",
   "monitor.alerts.rules.unitDenials": "denials",
   "monitor.alerts.rules.unitCancellations": "cancellations",
+  "monitor.alerts.rules.unitCheckoutFailures": "failed checkouts",
   "monitor.alerts.rules.note": "Applies from the next check, within 5 minutes.",
   "monitor.alerts.rules.reset": "Reset to defaults",
   "monitor.alerts.rules.hint":

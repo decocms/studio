@@ -562,6 +562,7 @@ export interface StudioToolIO {
           | "orders_drop"
           | "denied_spike"
           | "cancel_spike"
+          | "checkout_failures"
           | "visitors_drop"
           | "pageviews_drop";
         defaults: { threshold: number; minVolume: number };
@@ -574,6 +575,7 @@ export interface StudioToolIO {
         | "orders_drop"
         | "denied_spike"
         | "cancel_spike"
+        | "checkout_failures"
         | "visitors_drop"
         | "pageviews_drop";
       threshold: number;
@@ -584,6 +586,7 @@ export interface StudioToolIO {
         | "orders_drop"
         | "denied_spike"
         | "cancel_spike"
+        | "checkout_failures"
         | "visitors_drop"
         | "pageviews_drop";
     };

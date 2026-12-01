@@ -28,7 +28,7 @@ mock.module("../customer-lake/client", () => ({
     }
     if (sql.includes("toHour(created_at, {tz:String}) AS bucket"))
       return rowsBySql.get("hourly") ?? [];
-    if (sql.includes("sum(total)")) return rowsBySql.get("orders") ?? [];
+    if (sql.includes("sumIf(total")) return rowsBySql.get("orders") ?? [];
     if (sql.includes("uniqExactIf")) return rowsBySql.get("events") ?? [];
     return [];
   },
@@ -50,6 +50,7 @@ function dayRow(daysAgo: number, buckets: number[]) {
     revenue: buckets.map((b) => b + 0.5),
     items: buckets.map(() => "2"),
     currency: buckets.map(() => "BRL"),
+    incomplete: buckets.map(() => "1"),
   };
 }
 
@@ -123,6 +124,7 @@ describe("loadStoreDay", () => {
     expect(d0?.placed[5]).toBe(5);
     expect(d0?.revenue[5]).toBe(5.5);
     expect(d0?.items[5]).toBe(2);
+    expect(d0?.incomplete[5]).toBe(1);
     expect(d0?.placed.reduce((a, b) => a + b, 0)).toBe(7);
     expect(d0?.canceled[2]).toBe(1);
     expect(d0?.denied[40]).toBe(3);

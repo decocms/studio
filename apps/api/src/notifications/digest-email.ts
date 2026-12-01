@@ -41,6 +41,7 @@ const RULE_LABEL: Record<OrderIncidentNotice["rule"], string> = {
   orders_drop: "Orders",
   denied_spike: "Payment denials",
   cancel_spike: "Cancellations",
+  checkout_failures: "Failed checkouts",
 };
 
 function escapeHtml(value: string): string {
