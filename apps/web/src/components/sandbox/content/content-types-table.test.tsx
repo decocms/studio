@@ -135,9 +135,11 @@ describe("ContentTypesTable", () => {
     expect(view.getAllByText("Settings").length).toBeGreaterThan(0);
   });
 
-  test("a truncated redirect path shows in full on hover", () => {
+  test("a truncated redirect path or page name shows in full on hover", () => {
     const from = "/a/very/long/source/path/that/would/push/columns/off/screen";
-    const to = "/a/very/long/destination/path?with=query&params=too";
+    const to = "/a/very/long/destination/path/for/a/seasonal/campaign";
+    const pageName = "A long landing page name for the seasonal campaign";
+    const landing = entry(pageName, "published", to);
     const redirects: ContentType = {
       id: "redirect",
       group: "redirects",
@@ -154,19 +156,28 @@ describe("ContentTypesTable", () => {
     const view = render(
       <QueryClientProvider client={new QueryClient()}>
         <ContentTypesTable
-          tree={{ ...tree, redirects, all: [pages, redirects] }}
+          tree={{
+            ...tree,
+            pages: { ...pages, entries: [...pages.entries, landing] },
+            redirects,
+            all: [pages, redirects],
+          }}
           type={redirects}
           onOpen={() => {}}
           onRestore={() => {}}
           restoring={null}
+          rowMenu={() => <button type="button">Row menu</button>}
         />
       </QueryClientProvider>,
     );
-    for (const path of [from, to]) {
-      const cell = view.getByText(path).closest("td") as HTMLElement;
-      expect(cell.querySelector(`[title="${path}"]`)).toBeTruthy();
-    }
     const row = view.getByText(from).closest("tr") as HTMLElement;
+    for (const text of [from, to, pageName]) {
+      expect(
+        within(row).getByText(text).closest(`[title="${text}"]`),
+      ).toBeTruthy();
+    }
     expect(within(row).getByText("Permanent")).toBeTruthy();
+    expect(within(row).getByText("Published")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Row menu" })).toBeTruthy();
   });
 });
