@@ -460,27 +460,31 @@ export class FreestyleSandboxProvider implements SandboxProvider {
 
   // ---- Repo snapshots -------------------------------------------------------
 
-  /**
-   * The repo snapshot a sandbox for `opts.repo` forks, or null for the base.
-   * Asked for per ensure (`repoSnapshot`, which Studio sends for every org),
-   * keyed by org, repo and the head of the repo's default branch. When that
-   * head has no snapshot yet, builds one in the background from this ensure's
-   * own credential. Meanwhile a sandbox that checks out a real branch forks
-   * the previous head's: its checkout fetches the branch (or the default
-   * branch it starts from) first, and the daemon reinstalls when that moved
-   * the head, so a stale snapshot costs an incremental install, never stale
-   * code. A sandbox on a synthetic branch (`thread:…`, `ephemeral`) checks
-   * nothing out and would serve the old head, so it forks the base instead.
-   */
   private forgetRepoSnapshot(slug: string): void {
     for (const [key, known] of this.repoSnapshots) {
       if (known.slug === slug) this.repoSnapshots.delete(key);
     }
   }
 
+  /**
+   * The repo snapshot a sandbox for `opts.repo` forks, or null for the base.
+   * Asked for per ensure (`repoSnapshot`, which Studio sends for every org),
+   * keyed by org, repo and the head of the repo's default branch. When that
+   * head has no snapshot yet, builds one in the background from this ensure's
+   * own credential. Meanwhile a sandbox on a branch other than the default
+   * one forks the previous head's: the daemon's checkout fetches that branch
+   * (or, when it's new, the default branch it starts from), and reinstalls
+   * when the head moved, so a stale snapshot costs an incremental install,
+   * not stale code. Any other sandbox would keep the old head and forks the
+   * base instead: a synthetic branch (`thread:…`, `ephemeral`) or none checks
+   * nothing out, and the default branch is already checked out, so the
+   * daemon skips its fetch.
+   */
   private async repoSnapshotFor(
     opts: EnsureOptions,
     base: string,
+    /** The head lookup, when the caller started it early. */
+    prefetched?: Promise<RemoteHead | null>,
   ): Promise<string | null> {
     const repo = opts.repo;
     if (!opts.repoSnapshot || !repo || !opts.tenant) return null;
@@ -489,14 +493,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     if (!repoUrl) return null;
     const key = `${base}\n${opts.tenant.orgId}\n${repoUrl}`;
     const known = this.repoSnapshots.get(key);
-    const head = await remoteHead(repo.cloneUrl).catch((err: unknown) => {
-      console.warn(
-        `[${LOG_LABEL}] default-branch head of ${repoUrl}: ${errMsg(err)}`,
-      );
-      return null;
-    });
-    if (!head || known?.head === head) return known?.slug ?? null;
-    const stale = checksOutBranch(repo.branch) ? (known?.slug ?? null) : null;
+    const remote = await (prefetched ?? lookUpHead(repo.cloneUrl));
+    const head = remote?.head ?? null;
+    if (head && known?.head === head) return known.slug;
+    // A snapshot that may be behind is only safe for a fork that fetches.
+    const stale = fetchesOnClaim(repo.branch, remote?.defaultBranch ?? null)
+      ? (known?.slug ?? null)
+      : null;
+    if (!head) return stale;
     const slug = `studio-repo-${createHash("sha256").update(`${key}\n${head}`).digest("hex").slice(0, 16)}`;
     // Another replica, or this one before a restart, may have built it.
     if (await this.snapshotExists(slug).catch(() => false)) {
@@ -862,8 +866,13 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       ms[name] = Date.now() - last;
       last = Date.now();
     };
+    // The head lookup is a network round trip; overlap it with the base's.
+    const head =
+      opts.repoSnapshot && opts.repo
+        ? lookUpHead(opts.repo.cloneUrl)
+        : undefined;
     const base = await this.baseSnapshot();
-    let repoSnapshot = await this.repoSnapshotFor(opts, base);
+    let repoSnapshot = await this.repoSnapshotFor(opts, base, head);
     step("snapshot");
     const token = randomBytes(24).toString("hex");
     const fork = (from: string | null) =>
@@ -1462,11 +1471,18 @@ function isTimeout(reason: unknown): boolean {
 }
 
 /**
- * Whether the daemon checks `branch` out when it claims a fork, which fetches
- * it fresh. A synthetic branch is a routing key, never checked out.
+ * Whether claiming a fork for `branch` fetches it, so a snapshot built for an
+ * older default-branch head can't leave it on old code. A synthetic branch is
+ * a routing key the daemon never checks out, and the default branch is
+ * already checked out in the snapshot, so the daemon skips its fetch. An
+ * unknown default branch counts as unsafe.
  */
-export function checksOutBranch(branch: string | undefined): boolean {
-  return !!branch && !isSyntheticBranch(branch);
+export function fetchesOnClaim(
+  branch: string | undefined,
+  defaultBranch: string | null,
+): boolean {
+  if (!branch || isSyntheticBranch(branch)) return false;
+  return defaultBranch !== null && branch !== defaultBranch;
 }
 
 /** The daemon's `/idle` doesn't count as use; null when it won't say. */
@@ -1504,7 +1520,22 @@ function withoutCredentials(url: string): string {
  * advertisement the way `git ls-remote` does, so no git binary is needed. HEAD
  * is advertised first, so the read stops at the first chunk that holds it.
  */
-async function remoteHead(cloneUrl: string): Promise<string | null> {
+interface RemoteHead {
+  head: string;
+  defaultBranch: string | null;
+}
+
+/** `remoteHead`, logging a failure and answering null. */
+function lookUpHead(cloneUrl: string): Promise<RemoteHead | null> {
+  return remoteHead(cloneUrl).catch((err: unknown) => {
+    console.warn(
+      `[${LOG_LABEL}] default-branch head of ${normalizeRepoUrl(cloneUrl) ?? "repo"}: ${errMsg(err)}`,
+    );
+    return null;
+  });
+}
+
+async function remoteHead(cloneUrl: string): Promise<RemoteHead | null> {
   const url = new URL(cloneUrl);
   const headers: Record<string, string> = {};
   if (url.username || url.password) {
@@ -1525,8 +1556,11 @@ async function remoteHead(cloneUrl: string): Promise<string | null> {
       const { done, value } = await reader.read();
       if (done) break;
       text += decoder.decode(value, { stream: true });
-      const head = /([0-9a-f]{40}) HEAD\0/.exec(text)?.[1];
-      if (head) return head;
+      const line = /([0-9a-f]{40}) HEAD\0([^\n]*)/.exec(text);
+      if (line) {
+        const symref = /symref=HEAD:refs\/heads\/(\S+)/.exec(line[2]!)?.[1];
+        return { head: line[1]!, defaultBranch: symref ?? null };
+      }
     }
   } finally {
     await reader.cancel().catch(() => {});

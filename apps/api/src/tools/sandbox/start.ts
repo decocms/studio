@@ -882,9 +882,9 @@ async function provisionSandbox(params: StartParams): Promise<{
           // that only wanted the checkout).
           cloneOnly,
           // Every org: a new Freestyle sandbox forks its repo's snapshot,
-          // already cloned, installed and serving. Freshness is the fork's
-          // checkout: it fetches the default branch before branching, and the
-          // daemon reinstalls when that moved the head (see repoSnapshotFor).
+          // already cloned, installed and serving. The provider only forks a
+          // snapshot older than the default branch's head when the claim's
+          // checkout fetches; otherwise it clones fresh (see repoSnapshotFor).
           repoSnapshot: true,
           ...(purpose ? { purpose } : {}),
           ...(provider ? { provider } : {}),
