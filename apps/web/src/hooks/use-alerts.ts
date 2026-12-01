@@ -130,3 +130,37 @@ export function useAlertRules(orgSlug: string) {
     saving: update.isPending,
   };
 }
+
+/** Whether the user gets the org's new alerts by email. */
+export function useAlertEmails(orgSlug: string) {
+  const url = `/api/${encodeURIComponent(orgSlug)}/order-monitor/alert-emails`;
+  const queryClient = useQueryClient();
+  const queryKey = KEYS.alertEmails(orgSlug);
+  const query = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(url, { signal });
+      if (!res.ok) throw new Error(`request failed (${res.status})`);
+      return ((await res.json()) as { subscribed: boolean }).subscribed;
+    },
+    enabled: !!orgSlug,
+    retry: false,
+  });
+  const set = useMutation({
+    mutationFn: async (subscribed: boolean) => {
+      const res = await fetch(url, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ subscribed }),
+      });
+      if (!res.ok) throw new Error(`request failed (${res.status})`);
+      return ((await res.json()) as { subscribed: boolean }).subscribed;
+    },
+    onSuccess: (subscribed) => queryClient.setQueryData(queryKey, subscribed),
+  });
+  return {
+    subscribed: query.data,
+    set: set.mutate,
+    saving: set.isPending,
+  };
+}

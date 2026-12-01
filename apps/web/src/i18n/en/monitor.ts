@@ -83,6 +83,9 @@ export const monitor = {
   "monitor.alerts.ackedEmpty": "No alert has been acknowledged yet.",
   "monitor.alerts.acked": "Acked {ago}",
   "monitor.alerts.ackedBy": "Acked {ago} by {name}",
+  "monitor.alerts.email.title": "Email me new alerts",
+  "monitor.alerts.email.hint":
+    "Each alert this organization opens, within a minute, to your account's email.",
   "monitor.alerts.rules.title": "Thresholds",
   "monitor.alerts.rules.colRule": "Rule",
   "monitor.alerts.rules.colThreshold": "Alert at",

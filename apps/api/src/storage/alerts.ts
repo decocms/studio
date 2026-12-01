@@ -240,6 +240,97 @@ export class AlertStorage {
       )
       .execute();
   }
+
+  async isEmailSubscribed(
+    organizationId: string,
+    userId: string,
+  ): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("alert_email_subscriptions")
+      .select("user_id")
+      .where("organization_id", "=", organizationId)
+      .where("user_id", "=", userId)
+      .executeTakeFirst();
+    return !!row;
+  }
+
+  async setEmailSubscribed(
+    organizationId: string,
+    userId: string,
+    subscribed: boolean,
+  ): Promise<void> {
+    if (!subscribed) {
+      await this.db
+        .deleteFrom("alert_email_subscriptions")
+        .where("organization_id", "=", organizationId)
+        .where("user_id", "=", userId)
+        .execute();
+      return;
+    }
+    await this.db
+      .insertInto("alert_email_subscriptions")
+      .values({ organization_id: organizationId, user_id: userId })
+      .onConflict((oc) => oc.columns(["organization_id", "user_id"]).doNothing())
+      .execute();
+  }
+
+  /**
+   * Stamps every alert not yet mailed, across orgs, and returns them: the
+   * stamp is the claim, so two sweeps never mail the same alert.
+   */
+  async claimUnemailed(): Promise<
+    {
+      organizationId: string;
+      orgName: string;
+      title: string;
+      body: string;
+      link: string | null;
+      createdAt: Date;
+    }[]
+  > {
+    const claimed = await this.db
+      .updateTable("alerts")
+      .set({ emailed_at: new Date() })
+      .where("emailed_at", "is", null)
+      .returning(["organization_id", "title", "body", "link", "created_at"])
+      .execute();
+    if (claimed.length === 0) return [];
+    const names = new Map(
+      (
+        await this.db
+          .selectFrom("organization")
+          .select(["id", "name"])
+          .where("id", "in", [...new Set(claimed.map((a) => a.organization_id))])
+          .execute()
+      ).map((o) => [o.id, o.name]),
+    );
+    return claimed.map((a) => ({
+      organizationId: a.organization_id,
+      orgName: names.get(a.organization_id) ?? "",
+      title: a.title,
+      body: a.body,
+      link: a.link,
+      createdAt: a.created_at,
+    }));
+  }
+
+  /** Who gets these orgs' alerts by email, while still a member. */
+  async listEmailSubscribers(
+    organizationIds: string[],
+  ): Promise<{ organizationId: string; email: string }[]> {
+    if (organizationIds.length === 0) return [];
+    return this.db
+      .selectFrom("alert_email_subscriptions as s")
+      .innerJoin("user as u", "u.id", "s.user_id")
+      .innerJoin("member as m", (j) =>
+        j
+          .onRef("m.userId", "=", "s.user_id")
+          .onRef("m.organizationId", "=", "s.organization_id"),
+      )
+      .select(["s.organization_id as organizationId", "u.email"])
+      .where("s.organization_id", "in", organizationIds)
+      .execute();
+  }
 }
 
 /** `<created_at ISO>|<id>`; anything else reads as the first page. */
