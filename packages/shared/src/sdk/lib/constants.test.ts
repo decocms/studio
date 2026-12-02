@@ -1,6 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it, test } from "bun:test";
 import {
   StudioPackAgentId,
+  editorConnectionOrigin,
+  getEditorConnectionId,
+  getWellKnownEditorConnection,
+  parseEditorConnectionId,
   getWellKnownReportVirtualMCP,
   isStudioPackAgent,
 } from "./constants";
@@ -43,5 +47,38 @@ describe("getWellKnownReportVirtualMCP", () => {
     expect(getWellKnownReportVirtualMCP("org_xyz", "conn_xyz").pinned).toBe(
       true,
     );
+  });
+});
+
+describe("deco Editor well-known connection", () => {
+  it("round-trips its id and never matches other ids", () => {
+    const id = getEditorConnectionId("org_1");
+    expect(id).toBe("editor_org_1");
+    expect(parseEditorConnectionId(id)).toBe("org_1");
+    expect(parseEditorConnectionId("conn_abc")).toBeNull();
+    expect(parseEditorConnectionId("org_1_self")).toBeNull();
+  });
+
+  it("takes its origin only from the allowlist's first plain https origin", () => {
+    expect(editorConnectionOrigin(undefined)).toBeNull();
+    expect(editorConnectionOrigin([])).toBeNull();
+    expect(editorConnectionOrigin(["https://editor.decocms.com"])).toBe(
+      "https://editor.decocms.com",
+    );
+    expect(editorConnectionOrigin(["https://editor.decocms.com/"])).toBeNull();
+    expect(editorConnectionOrigin(["http://editor.decocms.com"])).toBeNull();
+    expect(editorConnectionOrigin(["http://localhost:8787"])).toBe(
+      "http://localhost:8787",
+    );
+    expect(editorConnectionOrigin(["not a url"])).toBeNull();
+  });
+
+  it("carries no credential and points at <origin>/mcp", () => {
+    const c = getWellKnownEditorConnection("org_1", "https://e.example");
+    expect(c.connection_url).toBe("https://e.example/mcp");
+    expect(c.connection_token).toBeNull();
+    expect(c.connection_headers).toBeNull();
+    expect(c.oauth_config).toBeNull();
+    expect((c.metadata as Record<string, unknown>).isFixed).toBe(true);
   });
 });

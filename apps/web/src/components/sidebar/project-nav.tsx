@@ -60,11 +60,12 @@ import { resolveTabIcon } from "@/layouts/main-panel-tabs/resolve-tab-icon";
 import { TabIconGlyph } from "@/layouts/main-panel-tabs/tab-icon-glyph";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { usePublicConfigOptional } from "@/hooks/use-public-config";
-import { useConnections } from "@/sdk";
+import { useConnections, useProjectContext } from "@/sdk";
 import {
   editorAppRoute,
   findEditorConnection,
   isEditorAppRowActive,
+  wellKnownEditorConnection,
 } from "./editor-app-routes";
 
 interface ProjectView {
@@ -91,6 +92,20 @@ interface ProjectView {
 export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
   const editorV8 = useOrgFlag("editor_v8");
   if (!editorV8) return <ProjectNavRows onNavigate={onNavigate} />;
+  return <EditorProjectNav onNavigate={onNavigate} />;
+}
+
+/** Editor v8 only. The built-in Editor connection wins over a manually added
+ *  one: it needs no OAuth, so it never shows "Needs authorization". */
+function EditorProjectNav({ onNavigate }: { onNavigate?: () => void }) {
+  const { org } = useProjectContext();
+  const origins = usePublicConfigOptional()?.mcpAppUrlOrigins;
+  const wellKnown = wellKnownEditorConnection(org.id, origins);
+  if (wellKnown) {
+    return (
+      <ProjectNavRows onNavigate={onNavigate} editorConnectionId={wellKnown} />
+    );
+  }
   return (
     <Suspense fallback={<ProjectNavRows onNavigate={onNavigate} />}>
       <EditorAppProjectNav onNavigate={onNavigate} />

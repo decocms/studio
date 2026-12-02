@@ -8,6 +8,10 @@
  */
 
 import { DEFAULT_MCP_APP_URL_ORIGINS } from "@decocms/shared/mcp-apps/app-url";
+import {
+  editorConnectionOrigin,
+  getEditorConnectionId,
+} from "@decocms/shared/sdk";
 import { formatPinnedViewTabId } from "@/layouts/main-panel-tabs/tab-id";
 
 /** The Editor's app tool: it opens the project's v8 site. */
@@ -57,6 +61,21 @@ export function findEditorConnection(
     }
   }
   return null;
+}
+
+/**
+ * The well-known deco Editor connection id (`editor_<orgId>`), which the API
+ * resolves only with `editor_v8` on — so call this only when the flag is on.
+ * Null when the allowlist names no editor origin (the API serves none then).
+ */
+export function wellKnownEditorConnection(
+  organizationId: string | null | undefined,
+  allowedOrigins: readonly string[] | undefined,
+): string | null {
+  if (!organizationId) return null;
+  return editorConnectionOrigin(allowedOrigins ?? DEFAULT_MCP_APP_URL_ORIGINS)
+    ? getEditorConnectionId(organizationId)
+    : null;
 }
 
 export interface EditorAppRoute {
