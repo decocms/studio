@@ -124,6 +124,8 @@ function setup(
     calls,
     pending,
     read: () => app(true).request("/decofile/p1/draft"),
+    readQuery: (query: string) =>
+      app(false).request(`/decofile/p1/draft?${query}`),
     readAnonymous: (token: string, site?: string) =>
       app(false).request(
         `/decofile/p1/draft?token=${encodeURIComponent(token)}${
@@ -205,7 +207,7 @@ describe("decofile GET for a named site", () => {
   beforeEach(() => useCache(false));
 
   it("confirms a site the token's org owns, refuses any other", async () => {
-    const { read, readAnonymous } = setup({ home: BLOCK });
+    const { read, readAnonymous, readQuery } = setup({ home: BLOCK });
     const { token } = (await (await read()).json()) as { token: string };
     for (const site of ["acme", "acme-legacy"]) {
       const res = await readAnonymous(token, site);
@@ -217,6 +219,15 @@ describe("decofile GET for a named site", () => {
       expect(res.status).toBe(403);
       expect(res.headers.get("x-deco-draft-site")).toBeNull();
     }
+    // a repeated `site`: the value checked is the value confirmed, so a
+    // runtime comparing the header with its own name can't be misled
+    const t = encodeURIComponent(token);
+    const owned = await readQuery(`token=${t}&site=acme&site=victim`);
+    expect(owned.status).toBe(200);
+    expect(owned.headers.get("x-deco-draft-site")).toBe("acme");
+    expect((await readQuery(`token=${t}&site=victim&site=acme`)).status).toBe(
+      403,
+    );
     // a runtime that names no site gets no confirmation
     const res = await readAnonymous(token);
     expect(res.status).toBe(200);
