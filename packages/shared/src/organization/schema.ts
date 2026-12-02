@@ -395,12 +395,6 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "The Plan page's store diagnosis uses the engine built into Studio instead of the external diagnosis service. Needs plan_page_enabled. Off by default; with it off, the Studio engine's tools refuse and the Plan page keeps using the external service.",
     ),
-  invite_links_enabled: z
-    .boolean()
-    .optional()
-    .describe(
-      "Shareable invite links: members managers create a 24-hour link (from a page's Share button or the invite dialog) that lets anyone sign in, join the organization, and land on the shared page. Off by default; with it off, the Share button and the dialog's link section are hidden, no new link can be created, and existing links stop working.",
-    ),
   blog_view_enabled: z
     .boolean()
     .optional()
