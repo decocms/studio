@@ -60,7 +60,7 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		if code := p.RunStep(git("fetch", "--depth", "1", "origin", refspec(p.Branch))); code != 0 {
 			return fmt.Errorf("git fetch origin %s exited %d", p.Branch, code)
 		}
-		if code := p.RunStep(git("checkout", "-B", p.Branch, "refs/remotes/origin/"+p.Branch)); code != 0 {
+		if code := checkoutStashingBlockers(p, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+p.Branch)); code != 0 {
 			return fmt.Errorf("git checkout -B %s exited %d", p.Branch, code)
 		}
 		return nil
@@ -69,7 +69,7 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 	if probe == lsRemoteNoMatch {
 		if localBranchExists(p.RepoDir, p.Branch) {
 			p.Log(fmt.Sprintf("[orchestrator] branch '%s' not on remote; checking out local branch\r\n", p.Branch))
-			if code := p.RunStep(git("checkout", p.Branch)); code != 0 {
+			if code := checkoutStashingBlockers(p, git("checkout", p.Branch)); code != 0 {
 				return fmt.Errorf("git checkout %s exited %d", p.Branch, code)
 			}
 			return nil
@@ -82,13 +82,48 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		if code := p.RunStep(git("fetch", "--depth", "1", "origin", refspec(defaultBranch))); code != 0 {
 			return fmt.Errorf("git fetch origin %s exited %d", defaultBranch, code)
 		}
-		if code := p.RunStep(git("checkout", "-B", p.Branch, "refs/remotes/origin/"+defaultBranch)); code != 0 {
+		if code := checkoutStashingBlockers(p, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+defaultBranch)); code != 0 {
 			return fmt.Errorf("git checkout -B %s exited %d", p.Branch, code)
 		}
 		return nil
 	}
 
 	return fmt.Errorf("git ls-remote --heads origin %s exited %d", p.Branch, probe)
+}
+
+// checkoutStashingBlockers runs one checkout and, when uncommitted changes to
+// tracked files block it, stashes them and tries once more.
+//
+// A sandbox tree is dirty without anyone editing it: a dev server rewrites the
+// generated files a repo tracks on every boot. Git refuses to switch when the
+// target branch changes one of them, and that failure is terminal for the clone
+// step, with nothing in the UI able to clear the tree.
+//
+// Stash, not discard: the same refusal protects real edits, and the daemon
+// cannot tell the two apart. Tracked files only, because untracked ones ride
+// along to the new branch today and a stash would take them off disk.
+func checkoutStashingBlockers(p CheckoutBranchParams, checkout []string) int {
+	code := p.RunStep(checkout)
+	if code == 0 || !IsDirty(p.RepoDir) {
+		return code
+	}
+	stashHead := func() string {
+		sha, _ := Try([]string{"rev-parse", "-q", "--verify", "refs/stash"}, RunOpts{Cwd: p.RepoDir})
+		return strings.TrimSpace(sha)
+	}
+	before := stashHead()
+	stash := append(CheckoutBaseArgv(p.RepoDir), "stash", "push", "-m", "before checkout of "+p.Branch)
+	// `stash push` exits 0 with nothing to save, so the ref is what says whether
+	// an entry exists. Popping without one would apply somebody's older stash.
+	if p.RunStep(stash) != 0 || stashHead() == before {
+		return code
+	}
+	p.Log("[orchestrator] uncommitted changes blocked the checkout; they are in `git stash list`, retrying\r\n")
+	if retry := p.RunStep(checkout); retry != 0 {
+		p.RunStep(append(CheckoutBaseArgv(p.RepoDir), "stash", "pop"))
+		return retry
+	}
+	return 0
 }
 
 // CheckoutBaseArgv is the argv prefix for checkout's git steps.
