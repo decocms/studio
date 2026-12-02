@@ -34,6 +34,7 @@ import {
 } from "@decocms/ui/components/alert-dialog.tsx";
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { Badge } from "@decocms/ui/components/badge.tsx";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Card } from "@decocms/ui/components/card.tsx";
 
@@ -610,8 +611,11 @@ function OrgMembersContent() {
                 size="sm"
               />
               <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground truncate">
-                  {row.data.user?.name || t("orgs.members.unknown")}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-medium text-foreground truncate">
+                    {row.data.user?.name || t("orgs.members.unknown")}
+                  </span>
+                  <BotBadge email={row.data.user?.email} />
                 </div>
                 <div className="text-sm text-muted-foreground truncate">
                   {row.data.user?.email}
@@ -952,9 +956,12 @@ function OrgMembersContent() {
                           className="shrink-0"
                         />
                         <div className="flex flex-col gap-2">
-                          <h3 className="text-base font-medium text-foreground truncate">
-                            {member.user?.name || "Unknown"}
-                          </h3>
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-base font-medium text-foreground truncate">
+                              {member.user?.name || "Unknown"}
+                            </h3>
+                            <BotBadge email={member.user?.email} />
+                          </div>
                           <p className="text-sm text-muted-foreground truncate">
                             {member.user?.email}
                           </p>

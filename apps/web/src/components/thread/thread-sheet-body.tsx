@@ -16,6 +16,7 @@ import { Suspense, useRef } from "react";
 import type { useConnections, useVirtualMCPs } from "@/sdk";
 import { useMCPClient, useProjectContext } from "@/sdk";
 import { useT } from "@/i18n/use-t.ts";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
 import {
   useQueryClient,
   useSuspenseInfiniteQuery,
@@ -242,6 +243,7 @@ function ThreadMetaRow({
               className="shrink-0"
             />
             <span className="text-sm text-foreground">{userName}</span>
+            <BotBadge email={member?.user.email} />
           </div>
         </div>
       )}

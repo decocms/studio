@@ -37,6 +37,7 @@ import {
 } from "@/hooks/collections/use-ai-providers";
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { Badge } from "@decocms/ui/components/badge.tsx";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import {
@@ -1088,10 +1089,13 @@ function AddMemberDialog({
                         size="sm"
                       />
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium truncate">
-                          {member.user?.name ||
-                            t("settings.orgRoleDetail.unknown")}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-sm font-medium truncate">
+                            {member.user?.name ||
+                              t("settings.orgRoleDetail.unknown")}
+                          </p>
+                          <BotBadge email={member.user?.email} />
+                        </div>
                         <p className="text-xs text-muted-foreground truncate">
                           {member.user?.email}
                         </p>
@@ -1206,9 +1210,12 @@ function MembersTabContent({
                   size="sm"
                 />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium truncate">
-                    {member.user?.name || t("settings.orgRoleDetail.unknown")}
-                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-sm font-medium truncate">
+                      {member.user?.name || t("settings.orgRoleDetail.unknown")}
+                    </p>
+                    <BotBadge email={member.user?.email} />
+                  </div>
                   <p className="text-xs text-muted-foreground truncate">
                     {member.user?.email}
                   </p>
