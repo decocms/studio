@@ -1013,6 +1013,7 @@ describe("pending edits on a pull request awaiting review", () => {
       }),
     );
     expect(r.action).toBe("request-approval");
+    expect(r.label).toBe("Publish to branch");
     expect(r.disabled).toBeFalsy();
     expect(r.loading).toBeFalsy();
     expect(r.menu.some((item) => item.action === "open-pr")).toBe(true);

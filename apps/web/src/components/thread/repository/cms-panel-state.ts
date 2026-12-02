@@ -382,7 +382,7 @@ export function selectCmsHeaderButton(
       // Review blocks merging, not sending new edits to the existing PR.
       if (branch.workingTreeDirty || branch.unpushed > 0) {
         return {
-          label: t("thread.headerActions.submitForReview"),
+          label: t("thread.headerActions.publishToBranch"),
           action: "request-approval",
           variant: "brand",
           menu: withGetLatest([viewChangeRequestItem(t)], branch, t),
