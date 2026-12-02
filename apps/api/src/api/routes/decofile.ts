@@ -406,6 +406,19 @@ export function createDecofileRoutes(
 
   app.get("/:virtualMcpId/:branch", async (c) => {
     const scope = c.get("decofileScope");
+    // A site runtime pulling a draft anonymously names itself (`?site=`): it
+    // renders the draft with ITS secrets, so the token's org must own that
+    // site, and the runtime only uses a draft whose response confirms it.
+    const site = scope.userId ? undefined : c.req.query("site");
+    if (site !== undefined) {
+      const owner = await c.var.studioContext.storage.orgSites.getBySlug(site);
+      if (
+        owner?.organizationId !== scope.organizationId ||
+        (owner.projectId !== null && owner.projectId !== scope.virtualMcpId)
+      ) {
+        return c.json({ error: "This draft is not for that site" }, 403);
+      }
+    }
     try {
       const client = await contentClientForScope(c);
       const snapshot = await readDecofileSnapshot(
@@ -435,6 +448,7 @@ export function createDecofileRoutes(
         "Cache-Control": "no-store",
         "Access-Control-Allow-Origin": "*",
       };
+      if (site !== undefined) headers["x-deco-draft-site"] = site;
       if (c.req.header("if-none-match") === `"${version}"`) {
         return c.body(null, 304, headers);
       }
