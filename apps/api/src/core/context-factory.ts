@@ -1576,7 +1576,11 @@ export async function createStudioContextFactory(
   const asyncResearchJobDb = new SqlAsyncResearchJobStorage(config.db);
   const kvStorage = new KyselyKVStorage(config.db);
   const baseStorage = {
-    connections: new ConnectionStorage(config.db, vault),
+    connections: new ConnectionStorage(
+      config.db,
+      vault,
+      () => getSettings().mcpAppUrlOrigins,
+    ),
     connectionCredentialVault: new ConnectionCredentialVaultStorage(config.db),
     organizationSettings: new OrganizationSettingsStorage(config.db),
     userModelPreferences: new UserModelPreferencesStorage(config.db),

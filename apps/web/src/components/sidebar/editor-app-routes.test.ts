@@ -4,6 +4,7 @@ import {
   editorAppRoute,
   findEditorConnection,
   isEditorAppRowActive,
+  wellKnownEditorConnection,
 } from "./editor-app-routes";
 
 const editor = {
@@ -114,5 +115,31 @@ describe("isEditorAppRowActive", () => {
     expect(isEditorAppRowActive(calendar, calendar.panel, undefined)).toBe(
       false,
     );
+  });
+});
+
+describe("wellKnownEditorConnection", () => {
+  it("is the org's built-in editor_<org> id when the allowlist names an editor", () => {
+    expect(wellKnownEditorConnection("org_1", undefined)).toBe("editor_org_1");
+    expect(
+      wellKnownEditorConnection("org_1", ["https://editor.example.com"]),
+    ).toBe("editor_org_1");
+  });
+
+  it("is null without an org or an allowlisted https origin", () => {
+    expect(wellKnownEditorConnection(undefined, undefined)).toBeNull();
+    expect(wellKnownEditorConnection("org_1", [])).toBeNull();
+    expect(
+      wellKnownEditorConnection("org_1", ["http://editor.example.com"]),
+    ).toBeNull();
+  });
+
+  it("routes sidebar rows to the built-in connection, not a manual one", () => {
+    const id = wellKnownEditorConnection("org_1", undefined);
+    // A manual editor connection exists too; the built-in one is preferred.
+    expect(findEditorConnection([editor], undefined)).toBe("conn_editor");
+    expect(editorAppRoute("assets", true, id)?.panel).toContain("editor_org_1");
+    // Flag off: no route, whichever connection exists.
+    expect(editorAppRoute("assets", false, id)).toBeNull();
   });
 });

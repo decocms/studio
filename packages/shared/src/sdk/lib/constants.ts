@@ -226,6 +226,76 @@ export const getDevConnectionId = devConnectionPrefix.get;
 /** Returns the agent id when `id` is a `dev_<agentId>` connection id; else null. */
 export const parseDevConnectionId = devConnectionPrefix.is;
 
+// ---- deco Editor connection (well-known, behind the `editor_v8` org flag) ----
+// Synthetic, never-persisted connection id `editor_<organizationId>` for the
+// deco Editor MCP. Resolved at request time by the connection storage, only
+// when the org has `editor_v8` on; otherwise the id resolves to nothing, as
+// any unknown id does. No stored credential: the proxy's per-user
+// `x-studio-token` is the editor's auth. `editor_` collides with no other id.
+const editorConnectionPrefix = createWellKnownAgentPrefix("editor_");
+/** The well-known deco Editor connection id of an org. */
+export const getEditorConnectionId = editorConnectionPrefix.get;
+/** Returns the org id when `id` is an `editor_<orgId>` connection id; else null. */
+export const parseEditorConnectionId = editorConnectionPrefix.is;
+
+/**
+ * The deco Editor's origin: the first entry of the MCP App URL allowlist
+ * (`mcpAppUrlOrigins`) when it is a plain https origin (http only for
+ * localhost dev), else null — no allowlisted origin, no connection.
+ */
+export function editorConnectionOrigin(
+  allowedOrigins: readonly string[] | undefined,
+): string | null {
+  const first = allowedOrigins?.[0];
+  if (!first) return null;
+  let url: URL;
+  try {
+    url = new URL(first);
+  } catch {
+    return null;
+  }
+  if (url.origin !== first) return null;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) {
+    return null;
+  }
+  return url.origin;
+}
+
+/** The in-memory deco Editor connection of an org, served from `origin`. */
+export function getWellKnownEditorConnection(
+  organizationId: string,
+  origin: string,
+): ConnectionEntity {
+  const now = new Date().toISOString();
+  return {
+    id: getEditorConnectionId(organizationId),
+    organization_id: organizationId,
+    title: "deco Editor",
+    description: "Edit your v8 sites: pages, assets, releases and hosting.",
+    icon: null,
+    app_name: "deco-editor",
+    app_id: null,
+    slug: null,
+    connection_type: "HTTP",
+    connection_url: `${origin}/mcp`,
+    connection_token: null,
+    connection_headers: null,
+    oauth_config: null,
+    configuration_state: null,
+    configuration_scopes: null,
+    // isFixed: the delete tool refuses it (it has no row to delete).
+    metadata: { isDefault: true, isFixed: true, type: "editor" },
+    // null: tools are discovered live through the proxy.
+    tools: null,
+    bindings: null,
+    status: "active",
+    created_at: now,
+    updated_at: now,
+    created_by: "system",
+  };
+}
+
 /** The Super Agent (Decopilot) brand glyph — the capybara. */
 export const SUPER_AGENT_ICON_URL =
   "https://assets.decocache.com/decocms/fd07a578-6b1c-40f1-bc05-88a3b981695d/f7fc4ffa81aec04e37ae670c3cd4936643a7b269.png";

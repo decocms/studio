@@ -33,9 +33,13 @@ import type { PublicConnectionEntity } from "../tools/connection/public-connecti
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import {
   getWellKnownDecopilotConnection,
+  editorConnectionOrigin,
+  getWellKnownEditorConnection,
+  parseEditorConnectionId,
   isDecopilot,
   redactSecretConfiguration,
 } from "@decocms/shared/sdk";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getConnectionSlug } from "@decocms/shared/utils/connection-slug";
 import { urlSlugBase } from "@decocms/shared/url-slug";
 import { CONNECTION_DECRYPT_DISABLE_THRESHOLD } from "../core/constants";
@@ -256,7 +260,36 @@ export class ConnectionStorage implements ConnectionStoragePort {
   constructor(
     private db: Kysely<Database>,
     private vault: CredentialVault,
+    /** The MCP App URL allowlist; its first origin is the deco Editor's. */
+    private editorOrigins: () => readonly string[] = () => [],
   ) {}
+
+  /**
+   * The well-known deco Editor connection for `id` (`editor_<orgId>`): built
+   * in memory, only when that org has `editor_v8` on and the allowlist names
+   * an editor origin. Null otherwise — the same answer as any unknown id.
+   */
+  private async findEditorConnection(
+    id: string,
+    organizationId: string | undefined,
+  ): Promise<ConnectionEntity | null> {
+    const idOrgId = parseEditorConnectionId(id);
+    if (!idOrgId) return null;
+    if (organizationId && organizationId !== idOrgId) return null;
+    const origin = editorConnectionOrigin(this.editorOrigins());
+    if (!origin) return null;
+    const row = await this.db
+      .selectFrom("organization_settings")
+      .select("flags")
+      .where("organizationId", "=", idOrgId)
+      .executeTakeFirst();
+    const flags =
+      typeof row?.flags === "string" ? safeJsonParse(row.flags) : row?.flags;
+    if (!orgFlagEnabled(flags as Record<string, unknown> | null, "editor_v8")) {
+      return null;
+    }
+    return getWellKnownEditorConnection(idOrgId, origin);
+  }
 
   async create(data: Partial<ConnectionEntity>): Promise<ConnectionEntity> {
     const id = data.id ?? generatePrefixedId("conn");
@@ -345,6 +378,9 @@ export class ConnectionStorage implements ConnectionStoragePort {
       const resolvedOrgId = organizationId ?? decopilotOrgId;
       return getWellKnownDecopilotConnection(resolvedOrgId);
     }
+    if (parseEditorConnectionId(id)) {
+      return this.findEditorConnection(id, organizationId);
+    }
 
     let query = this.db
       .selectFrom("connections")
@@ -370,6 +406,12 @@ export class ConnectionStorage implements ConnectionStoragePort {
         organizationId ?? decopilotOrgId,
       );
       return { ...rest, has_connection_token: !!connection_token };
+    }
+    if (parseEditorConnectionId(id)) {
+      const editor = await this.findEditorConnection(id, organizationId);
+      if (!editor) return null;
+      const { connection_token: _token, ...rest } = editor;
+      return { ...rest, has_connection_token: false };
     }
 
     let query = this.db
@@ -521,6 +563,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
     id: string,
     data: Partial<ConnectionEntity>,
   ): Promise<ConnectionEntity> {
+    if (parseEditorConnectionId(id)) throw new Error(BUILT_IN_EDITOR_ERROR);
     // Storage is the real trust boundary: never let identity/ownership columns reach the SET clause.
     const {
       id: _id,
@@ -881,5 +924,16 @@ export class ConnectionStorage implements ConnectionStoragePort {
       created_at: row.created_at as string,
       updated_at: row.updated_at as string,
     };
+  }
+}
+
+const BUILT_IN_EDITOR_ERROR =
+  "The deco Editor connection is built in and cannot be changed";
+
+function safeJsonParse(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
   }
 }

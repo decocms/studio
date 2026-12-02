@@ -43,7 +43,10 @@ import { CONNECTION_ERROR_REPROBE_COOLDOWN_MS } from "@/core/constants";
 import { peekRpcMethod, probeDecision } from "./proxy-handshake";
 import { handleVirtualMcpRequest } from "./virtual-mcp";
 import { resolveDevConnection } from "./dev-connection";
-import { parseDevConnectionId } from "@decocms/shared/sdk";
+import {
+  parseDevConnectionId,
+  parseEditorConnectionId,
+} from "@decocms/shared/sdk";
 import type { ConnectionEntity } from "../../tools/connection/schema";
 export { toServerClient, type MCPProxyClient } from "./mcp-proxy-factory";
 
@@ -463,7 +466,12 @@ export const createProxyRoutes = () => {
           recordFailure(connectionId);
           const { shouldDisable } =
             await getConnectionCircuitStore().recordFailure(connectionId);
-          if (shouldDisable && connection.status === "active") {
+          // The built-in Editor connection has no row to disable.
+          if (
+            shouldDisable &&
+            connection.status === "active" &&
+            !parseEditorConnectionId(connectionId)
+          ) {
             await ctx.storage.connections.update(connectionId, {
               status: "error",
             });
