@@ -7,6 +7,7 @@
 
 import {
   readRepositoryMetadata,
+  resolveRepositoryLink,
   writeRepositoryMetadata,
 } from "./repository-metadata";
 import {
@@ -331,15 +332,19 @@ export class ConnectionStorage implements ConnectionStoragePort {
       data.organization_id ?? "",
       urlSlugBase(data.title, urlSlugBase(slug, "app")),
       async (urlSlug) => {
-        const serialized = await this.serializeConnection({
-          ...rest,
-          id,
-          slug,
-          url_slug: urlSlug,
-          status: "active",
-          created_at: now,
-          updated_at: now,
-        });
+        const serialized = await this.serializeConnection(
+          {
+            ...rest,
+            id,
+            slug,
+            url_slug: urlSlug,
+            status: "active",
+            created_at: now,
+            updated_at: now,
+          },
+          data.connection_type,
+          { organizationId: data.organization_id ?? "" },
+        );
         try {
           // returningAll() avoids a second round trip to re-fetch the inserted row.
           return (await this.db
@@ -596,7 +601,15 @@ export class ConnectionStorage implements ConnectionStoragePort {
     // Skip findById() here — it decrypts secrets we don't need just for a slug merge.
     const existing = await this.db
       .selectFrom("connections")
-      .select(["app_name", "connection_url", "title", "connection_type"])
+      .select([
+        "app_name",
+        "connection_url",
+        "title",
+        "connection_type",
+        "organization_id",
+        "metadata",
+        "repository_id",
+      ])
       .where("id", "=", id)
       .executeTakeFirst();
     if (existing) {
@@ -617,6 +630,13 @@ export class ConnectionStorage implements ConnectionStoragePort {
         updated_at: new Date().toISOString(),
       },
       data.connection_type ?? existing?.connection_type,
+      {
+        organizationId: existing?.organization_id ?? "",
+        stored: existing && {
+          metadata: existing.metadata,
+          repositoryId: existing.repository_id,
+        },
+      },
     );
 
     const row = await this.db
@@ -660,13 +680,25 @@ export class ConnectionStorage implements ConnectionStoragePort {
    */
   private async serializeConnection(
     data: Partial<ConnectionEntity>,
-    connectionType = data.connection_type,
+    connectionType: ConnectionEntity["connection_type"] | undefined,
+    project: {
+      organizationId: string;
+      stored?: { metadata: unknown; repositoryId: string | null };
+    },
   ): Promise<Updateable<Database["connections"]>> {
     const result: Record<string, unknown> = {};
-    const storedMetadata =
-      connectionType === "VIRTUAL"
-        ? writeRepositoryMetadata(data.metadata)
-        : data.metadata;
+    const link =
+      connectionType === "VIRTUAL" && data.metadata !== undefined
+        ? await resolveRepositoryLink(
+            this.db,
+            project.organizationId,
+            data.metadata,
+            project.stored,
+          )
+        : null;
+    const storedMetadata = link
+      ? writeRepositoryMetadata(link.metadata)
+      : data.metadata;
 
     for (const [key, value] of Object.entries(data)) {
       if (value === undefined) continue;
@@ -706,10 +738,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
       }
     }
 
-    if (connectionType === "VIRTUAL" && data.metadata !== undefined) {
-      const binding = readRepositoryMetadata(storedMetadata)?.repository;
-      result.repository_id = binding?.repositoryId ?? null;
-    }
+    if (link) result.repository_id = link.repositoryId;
     return result as Updateable<Database["connections"]>;
   }
 

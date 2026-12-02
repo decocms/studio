@@ -194,6 +194,163 @@ describe("repository binding persistence", () => {
     }
   });
 
+  const storedProject = async (id: string) => {
+    const row = await database.db
+      .selectFrom("connections")
+      .select(["metadata", "repository_id"])
+      .where("id", "=", id)
+      .where("organization_id", "=", org)
+      .executeTakeFirstOrThrow();
+    return {
+      metadata: JSON.parse(String(row.metadata)),
+      repositoryId: row.repository_id,
+    };
+  };
+  const linkedProject = async (path: string) => {
+    const repository = await repositories.upsert({
+      organizationId: org,
+      ref: { provider: "github", host: "github.com", path },
+    });
+    const [owner = "", name = ""] = path.split("/");
+    const unlinked = { owner, name, url: `https://github.com/${path}` };
+    const repo = { ...unlinked, repositoryId: repository.id };
+    const project = await projects.create(org, user, {
+      title: `Project for ${path}`,
+      status: "active",
+      pinned: false,
+      connections: [],
+      metadata: { repository: repo, additionalRepositories: [repo] },
+    });
+    return { repository, repo, unlinked, project };
+  };
+
+  test("unlinking a repository strips its id from project and thread bindings", async () => {
+    const { repository, repo, unlinked, project } =
+      await linkedProject("example/unlinked");
+    const other = await linkedProject("example/kept");
+    const thread = await threads.create({
+      organization_id: org,
+      created_by: user,
+      title: "Synthetic task",
+      metadata: {
+        repository: repo,
+        additionalRepositories: [other.repo, repo],
+        marker: 1,
+      },
+    });
+
+    expect(await repositories.delete(repository.id, "org_456")).toBe(false);
+    expect((await storedProject(project.id)).repositoryId).toBe(repository.id);
+    expect(await repositories.delete(repository.id, org)).toBe(true);
+
+    expect(await storedProject(project.id)).toEqual({
+      metadata: { githubRepo: unlinked, githubRepos: [unlinked] },
+      repositoryId: null,
+    });
+    expect(await storedProject(other.project.id)).toEqual({
+      metadata: { githubRepo: other.repo, githubRepos: [other.repo] },
+      repositoryId: other.repository.id,
+    });
+    expect((await threads.get(thread.id, org))?.metadata).toEqual({
+      repository: unlinked,
+      additionalRepositories: [other.repo, unlinked],
+      marker: 1,
+    });
+  });
+
+  test("metadata writes that name a missing repository store no reference", async () => {
+    const foreign = await repositories.upsert({
+      organizationId: "org_456",
+      ref: { provider: "github", host: "github.com", path: "example/foreign" },
+    });
+    for (const deadId of ["repo_missing", foreign.id]) {
+      const { repository, repo, unlinked, project } = await linkedProject(
+        `example/dead-${deadId === foreign.id ? "foreign" : "missing"}`,
+      );
+      // A row written before unlinking cleaned the JSON keeps the dead id.
+      await database.db
+        .deleteFrom("repositories")
+        .where("id", "=", repository.id)
+        .execute();
+      expect(await storedProject(project.id)).toMatchObject({
+        metadata: { githubRepo: repo },
+        repositoryId: null,
+      });
+      const dead = { ...unlinked, repositoryId: deadId };
+      const expected = {
+        metadata: { githubRepo: unlinked },
+        repositoryId: null,
+      };
+
+      await projects.update(project.id, user, {
+        metadata: { repository: repo },
+      });
+      expect(await storedProject(project.id)).toEqual(expected);
+      await connections.update(project.id, { metadata: { repository: dead } });
+      expect(await storedProject(project.id)).toEqual(expected);
+      await projects.patchMetadata({
+        id: project.id,
+        organizationId: org,
+        by: user,
+        set: { repository: dead },
+        unset: [],
+      });
+      expect(await storedProject(project.id)).toEqual(expected);
+      const created = await projects.create(org, user, {
+        title: "Created against a missing repository",
+        status: "active",
+        pinned: false,
+        connections: [],
+        metadata: { repository: dead },
+      });
+      expect(await storedProject(created.id)).toEqual(expected);
+    }
+  });
+
+  test("a binding saved without its id keeps the reference while it names the same repository", async () => {
+    const { repository, unlinked, project } =
+      await linkedProject("example/resaved");
+    const sameRepository = {
+      ...unlinked,
+      url: "https://github.com/Example/Resaved.git",
+    };
+    const linked = (binding: object) => ({
+      metadata: { githubRepo: binding },
+      repositoryId: repository.id,
+    });
+
+    await projects.update(project.id, user, {
+      metadata: { repository: unlinked },
+    });
+    expect(await storedProject(project.id)).toEqual(linked(unlinked));
+    await connections.update(project.id, {
+      metadata: { repository: sameRepository },
+    });
+    expect(await storedProject(project.id)).toEqual(linked(sameRepository));
+    await projects.patchMetadata({
+      id: project.id,
+      organizationId: org,
+      by: user,
+      set: { repository: unlinked },
+      unset: [],
+    });
+    expect(await storedProject(project.id)).toEqual(linked(unlinked));
+
+    const elsewhere = { ...unlinked, url: "https://github.com/example/other" };
+    await projects.update(project.id, user, {
+      metadata: { repository: elsewhere },
+    });
+    expect(await storedProject(project.id)).toEqual({
+      metadata: { githubRepo: elsewhere },
+      repositoryId: null,
+    });
+    // Nothing to keep once the reference is gone.
+    await projects.update(project.id, user, {
+      metadata: { repository: unlinked },
+    });
+    expect((await storedProject(project.id)).repositoryId).toBeNull();
+  });
+
   test("repository resolution uses the full host and path and never falls back from a foreign ID", async () => {
     const path = "group/subgroup/project";
     const local = await repositories.upsert({

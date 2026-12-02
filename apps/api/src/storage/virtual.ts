@@ -11,6 +11,7 @@ import { urlSlugBase } from "@decocms/shared/url-slug";
 import { changeUrlSlug, withAllocatedUrlSlug } from "./url-slug";
 import {
   readRepositoryMetadata,
+  resolveRepositoryLink,
   writeRepositoryMetadata,
   repositoryMetadataStorageKey,
 } from "./repository-metadata";
@@ -83,24 +84,6 @@ export function escapeLikePattern(term: string): string {
 }
 
 /**
- * The repository an agent's metadata binds it to, as a reference.
- *
- * Database compatibility: keep JSON beside the reference column while older
- * replicas still read the binding from metadata.
- *
- * Null for a legacy binding that names no repository row yet — those keep
- * resolving by identity, which is exactly the step this column exists to
- * retire once every binding carries one.
- */
-function boundRepositoryId(
-  metadata: Record<string, unknown> | null | undefined,
-): string | null {
-  const bound = (metadata as { repository?: { repositoryId?: unknown } } | null)
-    ?.repository?.repositoryId;
-  return typeof bound === "string" && bound.length > 0 ? bound : null;
-}
-
-/**
  * `metadata` with `siteSlug` pinned to the project's current slug. A different
  * non-empty value throws; an absent or empty one is restored.
  */
@@ -131,6 +114,13 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
     const id = options?.id ?? generatePrefixedId("vir");
     const now = new Date().toISOString();
 
+    // Database compatibility: the reference column is written beside the JSON
+    // binding while older replicas still read the binding from metadata.
+    const link = await resolveRepositoryLink(
+      this.db,
+      organizationId,
+      data.metadata,
+    );
     const slugBase = urlSlugBase(data.title, "project");
     await withAllocatedUrlSlug(this.db, organizationId, slugBase, (urlSlug) =>
       this.db.transaction().execute(async (trx) => {
@@ -156,10 +146,10 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
             oauth_config: null,
             configuration_state: null,
             configuration_scopes: null,
-            metadata: data.metadata
-              ? JSON.stringify(writeRepositoryMetadata(data.metadata))
+            metadata: link.metadata
+              ? JSON.stringify(writeRepositoryMetadata(link.metadata))
               : null,
-            repository_id: boundRepositoryId(data.metadata),
+            repository_id: link.repositoryId,
             bindings: null,
             status: data.status ?? "active",
             created_at: now,
@@ -583,10 +573,25 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
       const metadata = siteSlug
         ? withUnchangedSiteSlug(data.metadata, siteSlug)
         : data.metadata;
-      // Dual-write, in step with the JSON — see `boundRepositoryId`.
-      updateData.repository_id = boundRepositoryId(metadata);
-      updateData.metadata = metadata
-        ? JSON.stringify(writeRepositoryMetadata(metadata))
+      const stored = await this.db
+        .selectFrom("connections")
+        .select(["organization_id", "metadata", "repository_id"])
+        .where("id", "=", id)
+        .where("connection_type", "=", "VIRTUAL")
+        .executeTakeFirst();
+      // Dual-write, in step with the JSON — see `resolveRepositoryLink`.
+      const link = await resolveRepositoryLink(
+        this.db,
+        stored?.organization_id ?? "",
+        metadata,
+        stored && {
+          metadata: stored.metadata,
+          repositoryId: stored.repository_id,
+        },
+      );
+      updateData.repository_id = link.repositoryId;
+      updateData.metadata = link.metadata
+        ? JSON.stringify(writeRepositoryMetadata(link.metadata))
         : null;
     }
 
@@ -702,14 +707,34 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
         ]),
       ),
     ];
-    const next = sql`(coalesce(metadata::jsonb, '{}'::jsonb) - ${removedKeys}::text[]) || ${JSON.stringify(writeRepositoryMetadata(params.set))}::jsonb`;
+    const writesRepository = Object.hasOwn(params.set, "repository");
+    const stored = writesRepository
+      ? await this.db
+          .selectFrom("connections")
+          .select(["metadata", "repository_id"])
+          .where("id", "=", params.id)
+          .where("organization_id", "=", params.organizationId)
+          .where("connection_type", "=", "VIRTUAL")
+          .executeTakeFirst()
+      : undefined;
+    const link = writesRepository
+      ? await resolveRepositoryLink(
+          this.db,
+          params.organizationId,
+          params.set,
+          stored && {
+            metadata: stored.metadata,
+            repositoryId: stored.repository_id,
+          },
+        )
+      : { metadata: params.set, repositoryId: null };
+    const next = sql`(coalesce(metadata::jsonb, '{}'::jsonb) - ${removedKeys}::text[]) || ${JSON.stringify(writeRepositoryMetadata(link.metadata))}::jsonb`;
     const result = await this.db
       .updateTable("connections")
       .set({
         metadata: sql<string>`(${next})::text`,
-        ...(Object.hasOwn(params.set, "repository") ||
-        params.unset.includes("repository")
-          ? { repository_id: boundRepositoryId(params.set) }
+        ...(writesRepository || params.unset.includes("repository")
+          ? { repository_id: link.repositoryId }
           : {}),
         updated_at: new Date().toISOString(),
         updated_by: params.by,

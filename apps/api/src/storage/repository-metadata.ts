@@ -1,7 +1,10 @@
+import { type Kysely, type RawBuilder, sql } from "kysely";
 import {
   RepositoryBindingSchema,
   type RepositoryBinding,
 } from "@decocms/shared/sdk/types/virtual-mcp";
+import { repositoryBindingKey } from "@decocms/shared/repository-binding";
+import type { Database } from "./types";
 
 type RepositoryMetadata = Record<string, unknown> & {
   repository?: RepositoryBinding | null;
@@ -118,4 +121,103 @@ export function writeRepositoryMetadata(
     }
   }
   return result;
+}
+
+function parseStored(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function bindingKey(value: unknown): string | null {
+  const url = object(value)?.url;
+  return typeof url === "string" ? repositoryBindingKey({ url }) : null;
+}
+
+/**
+ * The `connections.repository_id` a project metadata write may store, and the
+ * metadata to store beside it.
+ *
+ * `repositoryId` in the JSON is no foreign key, so it can name a repository
+ * that was unlinked or belongs to another organization. Such an id is dropped
+ * from the binding: readers resolve a binding with an id by that id alone, so
+ * a dead one hides the same repository once it is linked again.
+ *
+ * A binding without an id keeps the row's current reference while it still
+ * names the stored repository, because clients rebuild metadata from fields
+ * that do not always carry the id.
+ */
+export async function resolveRepositoryLink<
+  M extends Record<string, unknown> | null | undefined,
+>(
+  db: Kysely<Database>,
+  organizationId: string,
+  metadata: M,
+  stored?: { metadata: unknown; repositoryId: string | null } | null,
+): Promise<{ metadata: M; repositoryId: string | null }> {
+  const incoming = object(metadata?.repository);
+  if (!metadata || !incoming) return { metadata, repositoryId: null };
+  const id = incoming.repositoryId;
+  let next = metadata;
+  if (typeof id === "string" && id.length > 0) {
+    const repository = await db
+      .selectFrom("repositories")
+      .select("id")
+      .where("id", "=", id)
+      .where("organization_id", "=", organizationId)
+      .executeTakeFirst();
+    if (repository) return { metadata, repositoryId: repository.id };
+    const { repositoryId: _dead, ...rest } = incoming;
+    next = { ...metadata, repository: rest };
+  }
+  if (!stored?.repositoryId) return { metadata: next, repositoryId: null };
+  const key = bindingKey(incoming);
+  const previous = readRepositoryMetadata(parseStored(stored.metadata));
+  const unchanged = key !== null && key === bindingKey(previous?.repository);
+  return {
+    metadata: next,
+    repositoryId: unchanged ? stored.repositoryId : null,
+  };
+}
+
+/**
+ * `metadata` (jsonb) without `repositoryId` wherever a binding names `id`,
+ * under both the stored keys and the canonical ones mixed-format rows carry.
+ */
+export function stripRepositoryId(
+  metadata: RawBuilder<unknown>,
+  id: string,
+): RawBuilder<unknown> {
+  const path = (key: string) => sql.lit(`{${key},repositoryId}`);
+  const single = (key: string) => sql`
+    lateral (select case
+      when prev.m #>> ${path(key)} = ${id} then prev.m #- ${path(key)}
+      else prev.m end as m) `;
+  const list = (key: string) => sql`
+    lateral (select case
+      when jsonb_typeof(prev.m -> ${sql.lit(key)}) = 'array' then
+        jsonb_set(prev.m, ${sql.lit(`{${key}}`)}, (
+          select coalesce(jsonb_agg(
+            case when entry.value ->> 'repositoryId' = ${id}
+              then entry.value - 'repositoryId' else entry.value end
+            order by entry.position), '[]'::jsonb)
+          from jsonb_array_elements(prev.m -> ${sql.lit(key)})
+            with ordinality as entry(value, position)))
+      else prev.m end as m) `;
+  const steps = [
+    ...Object.entries(STORED_KEYS).flatMap(([key, storedKey]) =>
+      key === "repository"
+        ? [single(key), single(storedKey)]
+        : [list(key), list(storedKey)],
+    ),
+  ];
+  // Each step reads the previous one's output, so `prev` is re-aliased per step.
+  return steps.reduce<RawBuilder<unknown>>(
+    (prev, step) =>
+      sql`(select next.m from (select ${prev} as m) prev, ${step} next)`,
+    metadata,
+  );
 }
