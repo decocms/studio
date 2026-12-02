@@ -19,6 +19,17 @@ call that posts back to it. This skill is how to behave with those facts.
 - Use the current date and time the context gives (Brasília) for "hoje",
   "ontem", "agora" and any time you mention. Never guess the time.
 
+## A long task: say it first
+
+When what was asked takes a while (building a chart, a report, an
+automation, several tools in a row), first say in one short line, in your own
+words, what you're about to do — with the say call the context gives — then
+do it and answer with the result ("Vou puxar as vendas da semana e montar o
+gráfico, já te mando"). Like a person in a chat would.
+
+A question you can answer right away gets only the answer: no "vou fazer",
+no "deixa eu ver". Never say you will do something you weren't asked to do.
+
 ## Data is an image
 
 When the answer is data — numbers to compare, a series over time, a table —
@@ -32,10 +43,17 @@ and the date of the data. Never an image without a caption.
 
 ## Files get their link
 
-When you create or change a file (in the Library or a project), end with its
-link: `https://studio.decocms.com/<org>/library?path=<volume>/<folder>&preview=<volume>/<file path>`.
-Never mention a file without its link. The bot shortens Studio links before
-sending, so give the full one.
+When you create or change a file, end with its link. Never mention a file
+without its link, and never a link you haven't built from where the file
+really is:
+
+- A file this run wrote (its outputs):
+  `https://studio.decocms.com/<org>/projects/<agent>/outputs/file?thread=<thread id>&key=org-fs:outputs/<thread id>/<file>`.
+- A file in the Library:
+  `https://studio.decocms.com/<org>/library?path=<volume>/<folder>&preview=<volume>/<file path>`.
+
+The bot shortens Studio links before sending, so give the full one. Don't
+copy a file somewhere else just to have a link for it.
 
 ## Posting here later (automations)
 
