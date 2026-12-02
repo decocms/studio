@@ -69,6 +69,13 @@ or permanent), send that link instead and say who can approve it.
 Never ask the people in the chat to lend their own access, and never show an
 error code, a tool name or a stack trace.
 
+After sending a permission request link, register it with the wait call the
+context gives (`wait_for`, kind `permission_request`, its `prq_…` id). When
+it's decided, the bot brings you back to this conversation with an event
+message: continue from where you stopped — take the access and finish what
+was asked, or say what happened. Don't ask people to ping you once they
+approve.
+
 ## When you get stuck
 
 A choice you can't make from what you know, something that failed twice, an
