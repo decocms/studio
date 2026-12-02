@@ -19,6 +19,16 @@ import { createDecofileRoutes } from "./decofile";
 
 const ORG = "org";
 const BLOCK = `{"__resolveType":"page","title":"${"x".repeat(80)}"}`;
+/** `org_sites`: slug -> owner (the token's org is ORG, its project p1). */
+const SITES: Record<
+  string,
+  { organizationId: string | null; projectId: string | null }
+> = {
+  acme: { organizationId: ORG, projectId: "p1" },
+  "acme-legacy": { organizationId: ORG, projectId: null },
+  "acme-other": { organizationId: ORG, projectId: "p2" },
+  victim: { organizationId: "other-org", projectId: null },
+};
 const cacheDir = mkdtempSync(join(tmpdir(), "decofile-read-test-"));
 
 function useCache(on: boolean) {
@@ -84,6 +94,7 @@ function setup(
       storage: {
         decofilePendingBlocks: { list: async () => pending },
         organizationSettings: { get: async () => ({ flags: {} }) },
+        orgSites: { getBySlug: async (slug: string) => SITES[slug] ?? null },
         virtualMcps: {
           findById: async (id: string) => ({
             id,
@@ -113,9 +124,11 @@ function setup(
     calls,
     pending,
     read: () => app(true).request("/decofile/p1/draft"),
-    readAnonymous: (token: string) =>
+    readAnonymous: (token: string, site?: string) =>
       app(false).request(
-        `/decofile/p1/draft?token=${encodeURIComponent(token)}`,
+        `/decofile/p1/draft?token=${encodeURIComponent(token)}${
+          site === undefined ? "" : `&site=${encodeURIComponent(site)}`
+        }`,
       ),
   };
 }
@@ -187,6 +200,29 @@ for (const cache of [true, false]) {
     });
   });
 }
+
+describe("decofile GET for a named site", () => {
+  beforeEach(() => useCache(false));
+
+  it("confirms a site the token's org owns, refuses any other", async () => {
+    const { read, readAnonymous } = setup({ home: BLOCK });
+    const { token } = (await (await read()).json()) as { token: string };
+    for (const site of ["acme", "acme-legacy"]) {
+      const res = await readAnonymous(token, site);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-deco-draft-site")).toBe(site);
+    }
+    for (const site of ["victim", "acme-other", "unknown", ""]) {
+      const res = await readAnonymous(token, site);
+      expect(res.status).toBe(403);
+      expect(res.headers.get("x-deco-draft-site")).toBeNull();
+    }
+    // a runtime that names no site gets no confirmation
+    const res = await readAnonymous(token);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-deco-draft-site")).toBeNull();
+  });
+});
 
 describe("decofile GET cache reuse", () => {
   beforeEach(() => useCache(true));
