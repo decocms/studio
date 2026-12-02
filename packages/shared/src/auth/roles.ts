@@ -17,10 +17,10 @@ export const BUILTIN_ROLES = ["owner", "admin", "user"] as const;
 export type BuiltinRole = (typeof BUILTIN_ROLES)[number];
 
 /**
- * The platform-managed custom role for service users (a chat bot answering in
- * an org's channels). Its permission comes from `BOT_ROLE_TOOLS` and is
- * written into the org's `organizationRole` row when the deployment admin API
- * adds a member with it, so every org runs the same grant.
+ * The custom role for service users (a chat bot answering in an org's
+ * channels). The deployment admin API creates it in an org with the default
+ * grant `BOT_ROLE_TOOLS` the first time it adds a member with it; from then on
+ * it is the org's to edit, like any custom role.
  */
 export const BOT_ROLE = "bot";
 

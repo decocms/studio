@@ -41,10 +41,11 @@ describe("ensureBotRole", () => {
     );
   });
 
-  it("brings a changed copy back to the platform permission", async () => {
+  it("keeps what an org changed in its own bot role", async () => {
+    const custom = { self: ["MONITORING_STATS", "AUTOMATION_LIST"] };
     await database.db
       .updateTable("organizationRole")
-      .set({ permission: JSON.stringify({ self: ["*"] }) })
+      .set({ permission: JSON.stringify(custom) })
       .where("organizationId", "=", "org_1")
       .where("role", "=", BOT_ROLE)
       .execute();
@@ -52,7 +53,7 @@ describe("ensureBotRole", () => {
     await ensureBotRole(database.db, "org_1");
 
     expect(await fetchRolePermissions(database.db, "org_1", BOT_ROLE)).toEqual(
-      botRolePermission(),
+      custom,
     );
   });
 

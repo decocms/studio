@@ -23,38 +23,29 @@ export function assignableAdminRole(
 }
 
 /**
- * Writes the org's `bot` role with the platform's permission, replacing what
- * the row held: the role is platform-managed, so re-adding a bot also brings
- * an org's copy up to date with `BOT_ROLE_TOOLS`.
+ * Creates the org's `bot` role with the platform's default permission when the
+ * org has none. An existing row is left as it is: the org's owners and admins
+ * edit it in Settings → Roles like any custom role, so a bot can hold more or
+ * less in one org than in another.
  */
 export async function ensureBotRole(
   db: Kysely<Database>,
   organizationId: string,
 ): Promise<void> {
-  const permission = JSON.stringify(botRolePermission());
   const existing = await db
     .selectFrom("organizationRole")
-    .select(["id", "permission"])
+    .select(["id"])
     .where("organizationId", "=", organizationId)
     .where("role", "=", BOT_ROLE)
     .executeTakeFirst();
-  if (existing) {
-    if (existing.permission !== permission) {
-      await db
-        .updateTable("organizationRole")
-        .set({ permission })
-        .where("id", "=", existing.id)
-        .execute();
-    }
-    return;
-  }
+  if (existing) return;
   await db
     .insertInto("organizationRole")
     .values({
       id: crypto.randomUUID(),
       organizationId,
       role: BOT_ROLE,
-      permission,
+      permission: JSON.stringify(botRolePermission()),
       createdAt: new Date().toISOString(),
     })
     .execute();
