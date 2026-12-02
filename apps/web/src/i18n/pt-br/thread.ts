@@ -143,6 +143,7 @@ export const thread = {
     "Iniciando o servidor de desenvolvimento — ainda não há trabalho commitado para revisar ou publicar",
   "thread.headerActions.startingSandbox": "Preparando sandbox…",
   "thread.headerActions.submitForReview": "Enviar para revisão",
+  "thread.headerActions.publishToBranch": "Publicar no branch",
   "thread.headerActions.switchingTo": "Mudando para {branch}…",
   "thread.headerActions.unresolvedConversationsTooltip":
     "{count} conversa(s) não resolvida(s)",

@@ -137,6 +137,7 @@ export const thread = {
     "Starting the dev server — no committed work to review or publish yet",
   "thread.headerActions.startingSandbox": "Preparing sandbox…",
   "thread.headerActions.submitForReview": "Submit for review",
+  "thread.headerActions.publishToBranch": "Publish to branch",
   "thread.headerActions.switchingTo": "Switching to {branch}…",
   "thread.headerActions.unresolvedConversationsTooltip":
     "{count} unresolved conversation(s)",
