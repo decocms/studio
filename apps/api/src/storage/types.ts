@@ -1284,6 +1284,11 @@ export interface PermissionRequestTable {
   decided_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   granted_key_id: string | null;
   granted_key_enc: string | null;
+  notify_url: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   granted_key_expires_at: ColumnType<
     Date | null,
     Date | null | undefined,
