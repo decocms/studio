@@ -17,6 +17,14 @@ export const BUILTIN_ROLES = ["owner", "admin", "user"] as const;
 export type BuiltinRole = (typeof BUILTIN_ROLES)[number];
 
 /**
+ * The custom role for service users (a chat bot answering in an org's
+ * channels). The deployment admin API creates it in an org with the default
+ * grant `BOT_ROLE_TOOLS` the first time it adds a member with it; from then on
+ * it is the org's to edit, like any custom role.
+ */
+export const BOT_ROLE = "bot";
+
+/**
  * Roles with full org access — they bypass all permission checks at runtime.
  */
 export const ADMIN_ROLES: BuiltinRole[] = ["owner", "admin"];
