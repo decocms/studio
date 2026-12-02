@@ -2867,6 +2867,24 @@ export const USER_ROLE_TOOLS: ReadonlySet<string> = new Set(
 );
 
 /**
+ * Gated capabilities of the platform-managed `bot` role (BOT_ROLE): read
+ * monitoring and the data lake, manage automations. Everything else a bot
+ * reads comes from basic-usage, which AccessControl grants to every member.
+ */
+const BOT_ROLE_CAPABILITY_IDS: string[] = [
+  "monitoring:view",
+  "lake:read",
+  "automations:manage",
+];
+
+/** Tools of the `bot` role's `self` statement. Specific names only, never `"*"`. */
+export const BOT_ROLE_TOOLS: ReadonlySet<string> = new Set(
+  PERMISSION_CAPABILITIES.filter((c) =>
+    BOT_ROLE_CAPABILITY_IDS.includes(c.id),
+  ).flatMap((c) => c.tools),
+);
+
+/**
  * Group gated capabilities by their UI section (e.g., "Organization", "Automations").
  * Used to render the role editor's capability picker. (memoized)
  */

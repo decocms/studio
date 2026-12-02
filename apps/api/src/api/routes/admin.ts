@@ -22,9 +22,15 @@
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { auth, getTrustedOrigins, grantDeploymentAdmin } from "@/auth";
+import {
+  auth,
+  authOrganizationApi,
+  getTrustedOrigins,
+  grantDeploymentAdmin,
+} from "@/auth";
 import { isAlreadyMemberError } from "@/auth/is-already-member-error";
-import { BUILTIN_ROLES } from "@decocms/shared/auth/roles";
+import { BOT_ROLE } from "@decocms/shared/auth/roles";
+import { assignableAdminRole, ensureBotRole } from "@/auth/bot-role";
 import { getDb } from "@/database";
 import { getObjectStorageS3Service } from "@/object-storage/factory";
 import { createBoundObjectStorage } from "@/object-storage/bound-object-storage";
@@ -501,13 +507,14 @@ export function createAdminRoutes(): Hono<Env> {
     };
     const email =
       typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-    const role = BUILTIN_ROLES.find((builtin) => builtin === body.role);
+    const role = assignableAdminRole(body.role, hasValidAdminToken(c));
     if (!email || !role) {
       return c.json({ error: "Valid email and role are required" }, 400);
     }
 
-    const user = await getDb()
-      .db.selectFrom("user")
+    const { db } = getDb();
+    const user = await db
+      .selectFrom("user")
       .select(["id"])
       .where("email", "=", email)
       .executeTakeFirst();
@@ -518,11 +525,21 @@ export function createAdminRoutes(): Hono<Env> {
       );
     }
 
+    if (role === BOT_ROLE) {
+      const org = await db
+        .selectFrom("organization")
+        .select(["id"])
+        .where("id", "=", orgId)
+        .executeTakeFirst();
+      if (!org) return c.json({ error: "Organization not found" }, 404);
+      await ensureBotRole(db, orgId);
+    }
+
     try {
       // Headerless: a trusted server-side call, same proven bypass used by
       // ensure-user-organization.ts and the domain-join endpoint. A bad orgId
       // throws an APIError that handleApiError maps to its real status.
-      await auth.api.addMember({
+      await authOrganizationApi.addMember({
         body: { userId: user.id, organizationId: orgId, role },
       });
     } catch (error) {
