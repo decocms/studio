@@ -3,6 +3,7 @@ import {
   buildFastPreviewDraftUrl,
   buildPageRenderRequest,
   DRAFT_OFF,
+  draftPointerOf,
   resolveSectionPreviewBase,
   withDraftPointer,
 } from "./section-preview-url";
@@ -238,6 +239,7 @@ describe("buildPageRenderRequest", () => {
       decofile: DECOFILE,
       path: "/",
       pathTemplate: "/",
+      draftPointer: null,
     });
     const url = new URL(req!.src);
     expect(url.origin).toBe(PROD);
@@ -256,6 +258,7 @@ describe("buildPageRenderRequest", () => {
       decofile: DECOFILE,
       path: "/",
       pathTemplate: "/",
+      draftPointer: null,
     });
     const body = JSON.parse(req!.body);
     expect(body.__props).toEqual({
@@ -266,6 +269,20 @@ describe("buildPageRenderRequest", () => {
     expect(body.__decofile).toEqual(DECOFILE);
   });
 
+  it("carries the frame's draft grant, which the runtime requires to honour __decofile", () => {
+    const pointer = "studio.decocms.com/api/fila/decofile/vm-1/main?token=t@v1";
+    const frame = withDraftPointer(`${PROD}/`, pointer);
+    const req = buildPageRenderRequest({
+      previewBaseUrl: PROD,
+      pageBlock: PAGE_BLOCK,
+      decofile: DECOFILE,
+      path: "/",
+      pathTemplate: "/",
+      draftPointer: draftPointerOf(frame),
+    });
+    expect(new URL(req!.src).searchParams.get("__draft")).toBe(pointer);
+  });
+
   it("returns null when the page block has no __resolveType", () => {
     const req = buildPageRenderRequest({
       previewBaseUrl: PROD,
@@ -273,6 +290,7 @@ describe("buildPageRenderRequest", () => {
       decofile: DECOFILE,
       path: "/",
       pathTemplate: "/",
+      draftPointer: null,
     });
     expect(req).toBeNull();
   });

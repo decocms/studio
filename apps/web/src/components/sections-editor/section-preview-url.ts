@@ -97,6 +97,16 @@ export function withDraftPointer(
   return next.toString();
 }
 
+/** The `?__draft=` pointer a site URL carries, or null. */
+export function draftPointerOf(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).searchParams.get(DRAFT_PARAM);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fast Preview URL — the site's own page on `previewServerUrl`, carrying the
  * {@link buildDraftPointer} grant so it renders the unpublished draft.
@@ -131,6 +141,10 @@ export function buildFastPreviewDraftUrl(
  * with `__props` and resolves the page's section `$ref`s against `__decofile`.
  * `__decoFBT=0` disables deferred rendering so one POST returns the whole page.
  *
+ * The runtime honours `__decofile` only when the same request carries a draft
+ * grant it can resolve, so the frame's `?__draft=` pointer rides along. Without
+ * one, the runtime drops `__decofile` and renders the published page.
+ *
  * Returns null when the page block has no `__resolveType` (nothing to render).
  * deco-runtime only — the same assumption `resolveSectionPreviewBase` documents.
  */
@@ -145,6 +159,8 @@ export function buildPageRenderRequest(input: {
   path: string;
   /** Path template, so the page stays matched. */
   pathTemplate: string;
+  /** The frame's `?__draft=` pointer — the grant that authorizes `__decofile`. */
+  draftPointer: string | null;
 }): { src: string; body: string } | null {
   const resolveType = input.pageBlock.__resolveType;
   if (typeof resolveType !== "string" || !resolveType) return null;
@@ -159,7 +175,7 @@ export function buildPageRenderRequest(input: {
   url.searchParams.set("pathTemplate", input.pathTemplate);
   const { __resolveType: _resolveType, ...props } = input.pageBlock;
   const body = JSON.stringify({ __props: props, __decofile: input.decofile });
-  return { src: url.toString(), body };
+  return { src: withDraftPointer(url.toString(), input.draftPointer), body };
 }
 
 export function buildSectionPreviewUrl(

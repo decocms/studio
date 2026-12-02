@@ -95,6 +95,7 @@ import {
   buildGlobalSectionPreviewUrl,
   buildPageRenderRequest,
   DRAFT_OFF,
+  draftPointerOf,
   resolveSectionPreviewBase,
   withDraftPointer,
 } from "@/components/sections-editor/section-preview-url";
@@ -1304,6 +1305,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       decofile: decofile as Record<string, unknown>,
       path: resolvedPath,
       pathTemplate: currentPath,
+      draftPointer: draftPointerOf(iframeSrc),
     });
     if (!req) return;
     // Carry the selected variant like the reload-based `iframeSrc` does; else the runtime renders the variant live right now.
