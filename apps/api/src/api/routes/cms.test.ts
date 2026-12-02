@@ -71,6 +71,23 @@ describe("gates, in today's order", () => {
     expect(res.body.code).toBe("org_blocked");
   });
 
+  it("reads the plan and the org block together, not one after the other", async () => {
+    const log: string[] = [];
+    const t = cmsTestApp({ gateLog: (e) => log.push(e) });
+    expect((await t.call("POST", "acme/drafts", { name: "x" })).status).toBe(
+      200,
+    );
+    expect(log.indexOf("start:blocked")).toBeLessThan(log.indexOf("end:plan"));
+  });
+
+  it("a refusal before the plan gate leaves its read unawaited without an unhandled rejection", async () => {
+    const t = cmsTestApp({ hasCms: false });
+    t.as({ userId: "usr_ana", method: "session", orgs: ["org_2"] });
+    expect((await t.call("POST", "acme/drafts", { name: "x" })).status).toBe(
+      404,
+    );
+  });
+
   describe("403 project_not_allowed for a caller scoped to other projects", () => {
     const sites = { acme: "org_1", beta: "org_1" };
     const siteProjects = { acme: "p1", beta: "p2" };
@@ -295,6 +312,40 @@ describe("rpc: cms.index and cms.blocks", () => {
     expect(draft.body.pointer.endsWith(`@${res.body[0].result.revision}`)).toBe(
       true,
     );
+  });
+});
+
+describe("rpc: cms.draft", () => {
+  it("answers the draft resource after the batch's save, as GET drafts/:name does", async () => {
+    const t = cmsTestApp();
+    await t.call("POST", "acme/drafts", { name: "d" });
+    const before = await t.call("GET", "acme/drafts/d");
+    const res = await t.call("POST", "acme/drafts/d/rpc", [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "blocks.apply",
+        params: {
+          set: { home: { __resolveType: "website/pages/Page.tsx", path: "/" } },
+          ifMatch: { home: null },
+        },
+      },
+      { jsonrpc: "2.0", id: 2, method: "changes.list", params: {} },
+      { jsonrpc: "2.0", id: 3, method: "cms.draft", params: {} },
+    ]);
+    expect(res.status).toBe(200);
+    expect(res.body[0].error).toBeUndefined();
+    expect(Object.keys(res.body[1].result.changes)).toEqual(["home"]);
+    const after = await t.call("GET", "acme/drafts/d");
+    expect(res.body[2].result).toEqual(after.body);
+    expect(res.body[2].result.pointer).not.toBe(before.body.pointer);
+  });
+
+  it("refuses params it doesn't know", async () => {
+    const t = cmsTestApp();
+    await t.call("POST", "acme/drafts", { name: "d" });
+    const res = await t.rpc("acme", "d", "cms.draft", { x: 1 });
+    expect(res.body.error.code).toBe(-32602);
   });
 });
 

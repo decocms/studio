@@ -274,6 +274,11 @@ export interface CmsStorage extends ContentStorage {
   index(ifNoneMatch?: string): Promise<CmsIndexResult>;
   /** `cms.blocks`: the overlaid bodies of 1–50 names. */
   blocks(names: readonly string[]): Promise<CmsBlocksResult>;
+  /**
+   * The draft as `GET drafts/:name` reads it now: its index ETag and its
+   * pointer token (`draftToken`), for `cms.draft`.
+   */
+  pointerState(): Promise<{ etag: string | null; token: string }>;
 }
 
 export function createCmsStorage(options: {
@@ -507,13 +512,13 @@ export function createCmsStorage(options: {
       );
       return { index: state.index, files: state.files };
     }
-    const index = await readDraftIndex(store, site, slug).catch(
-      unavailableFrom,
-    );
+    // The names are the request's own, not the index's: the two reads go
+    // out together (one bucket round trip, not two in a row).
     const names = [...new Set(options.applyNames)];
-    const files = await readDraftFiles(store, site, slug, names).catch(
-      unavailableFrom,
-    );
+    const [index, files] = await Promise.all([
+      readDraftIndex(store, site, slug),
+      readDraftFiles(store, site, slug, names),
+    ]).catch(unavailableFrom);
     return { index, files };
   };
 
@@ -687,6 +692,19 @@ export function createCmsStorage(options: {
         sequence: read.latest?.sequence ?? 0,
         entries,
         draft,
+      };
+    },
+
+    async pointerState() {
+      // latest.json fresh: this request's earlier calls may have read it
+      // before a publish, and the pointer names the live revision.
+      const [latest, state] = await Promise.all([
+        readLive(true),
+        readDraftState(store, site, slug).catch(unavailableFrom),
+      ]);
+      return {
+        etag: state.index.etag,
+        token: draftToken(latest?.revision ?? null, state),
       };
     },
 

@@ -8,6 +8,7 @@
  *   GET    /api/cms/:site/drafts/:name                resolve (slug, ETag, preview link)
  *   DELETE /api/cms/:site/drafts/:name                discard (files, index, then row)
  *   POST   /api/cms/:site/drafts/:name/rpc            content protocol + cms.index / cms.blocks
+ *                                                    + cms.draft (the draft resource, after the batch)
  *   POST   /api/cms/:site/drafts/:name/publish        publish { message? }
  *   GET    /api/cms/:site/releases?cursor=            Releases, 50 revisions a page
  *   POST   /api/cms/:site/releases/:revision/rollback rollback / roll-forward { message? }
@@ -276,12 +277,36 @@ function gates(options: CmsRoutesOptions) {
     if (!row || organizationId === null || !admitted) {
       return fail(c, 404, "site_not_found", "Site not found");
     }
+    const write = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
+    // The admitted caller's remaining reads are independent: they start
+    // together (one round trip instead of five in a row) and are still
+    // answered in §4.1's order below. A refusal answered early leaves the
+    // others to settle unread (`quiet` keeps them from rejecting unhandled).
+    const projectId = row.projectId;
+    const scopeRead = projectId ? quiet(resolveCallerProjectScope(ctx)) : null;
+    const hasCmsRead = quiet(
+      options.hasCms
+        ? options.hasCms(c, organizationId)
+        : orgHasFeature(ctx, organizationId, "cms"),
+    );
+    const blockedRead = write
+      ? quiet(
+          options.isBlocked
+            ? options.isBlocked(c, organizationId)
+            : ctx.db
+              ? isOrgBlocked(ctx.db, organizationId)
+              : Promise.resolve(false),
+        )
+      : null;
+    const projectRead = projectId
+      ? quiet(ctx.storage.virtualMcps.findById(projectId))
+      : null;
     // A caller scoped to some of the org's projects (a custom role's
     // `projects` list) reaches only those projects' sites, as the org's
     // project tools enforce (`isProjectAllowed`).
-    if (row.projectId) {
-      const scope = await resolveCallerProjectScope(ctx);
-      if (!isProjectAllowed(scope, row.projectId)) {
+    if (scopeRead && projectId) {
+      const scope = await scopeRead;
+      if (!isProjectAllowed(scope, projectId)) {
         return fail(
           c,
           403,
@@ -292,7 +317,6 @@ function gates(options: CmsRoutesOptions) {
     }
     // Admission is membership only; the permission is what bounds an API
     // key to its allowlist (members hold all three as basic usage).
-    const write = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
     try {
       // The last matched route is the handler (middlewares register first).
       await ctx.access.check(cmsPermission(write, routePath(c, -1)));
@@ -305,9 +329,7 @@ function gates(options: CmsRoutesOptions) {
       }
       throw err;
     }
-    const hasCms = options.hasCms
-      ? await options.hasCms(c, organizationId)
-      : await orgHasFeature(ctx, organizationId, "cms");
+    const hasCms = await hasCmsRead;
     if (!hasCms) {
       return fail(
         c,
@@ -317,13 +339,7 @@ function gates(options: CmsRoutesOptions) {
       );
     }
     // A blocked organization loses its writes, as under /api/:org (enforceOrgBlock).
-    const blocked =
-      write &&
-      (options.isBlocked
-        ? await options.isBlocked(c, organizationId)
-        : ctx.db
-          ? await isOrgBlocked(ctx.db, organizationId)
-          : false);
+    const blocked = blockedRead ? await blockedRead : false;
     if (blocked) {
       return fail(
         c,
@@ -342,8 +358,8 @@ function gates(options: CmsRoutesOptions) {
       );
     }
     let project: CmsSite["project"] = null;
-    if (row.projectId) {
-      const found = await ctx.storage.virtualMcps.findById(row.projectId);
+    if (projectRead) {
+      const found = await projectRead;
       if (found && found.organization_id === organizationId) {
         project = {
           id: found.id,
@@ -370,6 +386,16 @@ function gates(options: CmsRoutesOptions) {
     );
     return next();
   });
+}
+
+/**
+ * `promise`, with a no-op handler attached so a read left unawaited (a
+ * request refused before it was needed) never rejects unhandled. Awaiting it
+ * still throws.
+ */
+function quiet<T>(promise: Promise<T>): Promise<T> {
+  promise.catch(() => {});
+  return promise;
 }
 
 function draftNameParam(c: Context<CmsEnv>): string | null {
@@ -541,7 +567,14 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     const request = uncompressed(c.req.raw);
     // Not JSON, or over the size limit: the handler answers it whole.
     if (body === undefined) return handler(request);
-    return dispatchCmsRpc(storage, handler, request, body, onError);
+    // `cms.draft`: what `GET drafts/:name` answers, read after the batch's
+    // earlier calls, so a save asks for its new preview pointer in the same
+    // request instead of a second one through the gates.
+    const draftOf = async () => {
+      const { etag, token } = await storage.pointerState();
+      return draftResource(row, etag, token, origin);
+    };
+    return dispatchCmsRpc(storage, handler, request, body, onError, draftOf);
   });
 
   app.post("/:site/drafts/:name/publish", async (c) => {
