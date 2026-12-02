@@ -435,17 +435,20 @@ func TestPublishLandsEachFileBeforeCopyingTheNext(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var liveBefore []int
+	// Sampled between each file's copy and its rename: copying everything
+	// before renaming anything would show both files in staging at once.
+	var seen []string
 	current := func() bool {
-		entries, _ := os.ReadDir(live)
-		liveBefore = append(liveBefore, len(entries))
+		inLive, _ := os.ReadDir(live)
+		inStaging, _ := os.ReadDir(staging)
+		seen = append(seen, fmt.Sprintf("live=%d staging=%d", len(inLive), len(inStaging)))
 		return true
 	}
 	if err := publishTree(src, live, staging, 1<<20, current); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(liveBefore) != "[0 1]" {
-		t.Fatalf("files live before each publish = %v, want [0 1]", liveBefore)
+	if want := "[live=0 staging=1 live=1 staging=1]"; fmt.Sprint(seen) != want {
+		t.Fatalf("between copy and rename: %v, want %s", seen, want)
 	}
 	if left, _ := os.ReadDir(staging); len(left) != 0 {
 		t.Fatalf("staging kept %d entries", len(left))
@@ -466,6 +469,22 @@ func TestPublishOverTheLimitTouchesNothing(t *testing.T) {
 	}
 	if body, _ := os.ReadFile(filepath.Join(live, "a.jsonl")); string(body) != "old" {
 		t.Fatalf("stored transcript = %q, want it untouched", body)
+	}
+}
+
+// A transcript that grows past the limit after the size check is still
+// refused: the limit is charged on the bytes actually copied.
+func TestCopyFileUpToRefusesWhatOutgrewTheLimit(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.jsonl")
+	if err := os.WriteFile(src, []byte("12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "a.jsonl")
+	if _, err := copyFileUpTo(src, dst, 4); !errors.Is(err, errSkillBudget) {
+		t.Fatalf("err = %v, want the budget error", err)
+	}
+	if n, err := copyFileUpTo(src, dst, 5); err != nil || n != 5 {
+		t.Fatalf("at the limit: n=%d err=%v, want 5 bytes copied", n, err)
 	}
 }
 

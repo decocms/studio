@@ -25,6 +25,7 @@ package orgfs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -395,6 +396,13 @@ func (l *Links) saveSession(harness, threadId string) {
 	}
 	// Id last, mirroring restore: it is the pointer, and a pointer written before
 	// the thing it points at is a pointer to nothing if the copy dies halfway.
+	// A newer save that claimed its generation after the last file still has to
+	// copy before it renames, so whatever this one renamed is overwritten; only
+	// the id needs the check again.
+	if saveGen.Load() != gen {
+		slog.Warn("claude session save: superseded; keeping the newer session id", "thread", threadId)
+		return
+	}
 	if err := os.WriteFile(filepath.Join(store, sessionIdName), id, 0o644); err != nil {
 		slog.Warn("claude session save: id write failed", "thread", threadId, "err", err)
 		return
@@ -420,8 +428,8 @@ var errSuperseded = errors.New("superseded by a newer save")
 // ponytail: a pause of over a second between close and rename still leaks that
 // one file; waiting for rclone's pending uploads (`vfs/stats`) would close it.
 func publishTree(src, live, staging string, limit int64, current func() bool) error {
-	// Sized up front: a transcript over the limit must leave the stored session
-	// untouched, not half-replaced.
+	// Sized up front so a transcript already over the limit leaves the stored
+	// session untouched rather than half-replaced.
 	var total int64
 	err := filepath.WalkDir(src, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
@@ -441,6 +449,7 @@ func publishTree(src, live, staging string, limit int64, current func() bool) er
 		return fmt.Errorf("%w (%d bytes)", errSkillBudget, total)
 	}
 	n := 0
+	left := limit
 	return filepath.WalkDir(src, func(from string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -456,20 +465,48 @@ func publishTree(src, live, staging string, limit int64, current func() bool) er
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		info, err := d.Info()
+		n++
+		tmp := filepath.Join(staging, strconv.Itoa(n))
+		// The transcript can grow between the scan and here (a save overlaps
+		// the next turn), so the limit is also charged on the bytes copied.
+		copied, err := copyFileUpTo(from, tmp, left)
 		if err != nil {
 			return err
 		}
-		n++
-		tmp := filepath.Join(staging, strconv.Itoa(n))
-		if err := copyFile(from, tmp, info.Mode().Perm()); err != nil {
-			return err
-		}
+		left -= copied
 		if !current() {
 			return errSuperseded
 		}
 		return os.Rename(tmp, to)
 	})
+}
+
+// copyFileUpTo copies src to dst unless src holds more than limit bytes.
+func copyFileUpTo(src, dst string, limit int64) (int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return 0, err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return 0, err
+	}
+	copied, err := io.CopyN(out, in, limit+1)
+	if cerr := out.Close(); err == nil || errors.Is(err, io.EOF) {
+		err = cerr
+	}
+	if err != nil {
+		return copied, err
+	}
+	if copied > limit {
+		return copied, fmt.Errorf("%w (at %s)", errSkillBudget, filepath.Base(src))
+	}
+	return copied, nil
 }
 
 // pruneStaleStaging clears staging dirs left behind by abandoned saves. Anything
