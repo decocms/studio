@@ -11,7 +11,7 @@ import { DEFAULT_MCP_APP_URL_ORIGINS } from "@decocms/shared/mcp-apps/app-url";
 import { formatPinnedViewTabId } from "@/layouts/main-panel-tabs/tab-id";
 
 /** The Editor's app tool: it opens the project's v8 site. */
-export const EDITOR_APP_TOOL = "open_site_editor";
+const EDITOR_APP_TOOL = "open_site_editor";
 
 /**
  * Sidebar row → Editor section (`SECTIONS` in the editor's `web/editor.tsx`),

@@ -93,12 +93,12 @@ export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
   if (!editorV8) return <ProjectNavRows onNavigate={onNavigate} />;
   return (
     <Suspense fallback={<ProjectNavRows onNavigate={onNavigate} />}>
-      <EditorV8ProjectNav onNavigate={onNavigate} />
+      <EditorAppProjectNav onNavigate={onNavigate} />
     </Suspense>
   );
 }
 
-function EditorV8ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
+function EditorAppProjectNav({ onNavigate }: { onNavigate?: () => void }) {
   const connections = useConnections();
   const origins = usePublicConfigOptional()?.mcpAppUrlOrigins;
   return (
