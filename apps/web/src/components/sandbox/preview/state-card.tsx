@@ -46,6 +46,22 @@ export function SandboxStateCard(props: SandboxStateCardProps) {
       props.error.code === SANDBOX_START_ERROR_CODES.githubNotAuthenticated;
     const connectionMissing =
       props.error.code === SANDBOX_START_ERROR_CODES.githubConnectionMissing;
+    if (props.error.code === SANDBOX_START_ERROR_CODES.sandboxUnavailable) {
+      // No retry: nothing on this deployment can start one.
+      return (
+        <div className="flex h-full w-full items-center justify-center bg-background p-6">
+          <div className="flex w-full max-w-md flex-col items-center gap-4 text-center">
+            <AlertTriangle className="size-12 text-muted-foreground" />
+            <h3 className="text-lg font-medium">
+              {t("sandbox.stateCard.sandboxUnavailableHeadline")}
+            </h3>
+            <p className="max-w-sm text-sm text-muted-foreground">
+              {t("sandbox.stateCard.sandboxUnavailableMessage")}
+            </p>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex h-full w-full items-center justify-center bg-background p-6">
         <div className="flex w-full max-w-md flex-col items-center gap-4 text-center">

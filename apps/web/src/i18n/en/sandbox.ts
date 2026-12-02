@@ -1442,6 +1442,9 @@ export const sandbox = {
   "sandbox.stateCard.suspendedHeadline": "Sandbox is paused",
   "sandbox.stateCard.resumeToContinue": "Resume to continue.",
   "sandbox.stateCard.retry": "Retry",
+  "sandbox.stateCard.sandboxUnavailableHeadline": "No sandbox on this Studio",
+  "sandbox.stateCard.sandboxUnavailableMessage":
+    "This draft needs a sandbox, and this Studio runs without one. To edit content without a sandbox, set a preview server URL in the project's settings, turn on Fast Preview, then start a new draft.",
   "sandbox.tableBlock.addColumn": "Add column",
   "sandbox.tableBlock.addRow": "Add row",
   "sandbox.tableBlock.headerPlaceholder": "Header {n}",

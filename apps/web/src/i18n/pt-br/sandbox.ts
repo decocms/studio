@@ -1477,6 +1477,9 @@ export const sandbox = {
   "sandbox.stateCard.resume": "Retomar",
   "sandbox.stateCard.resumeToContinue": "Retome para continuar.",
   "sandbox.stateCard.retry": "Tentar Novamente",
+  "sandbox.stateCard.sandboxUnavailableHeadline": "Este Studio não tem sandbox",
+  "sandbox.stateCard.sandboxUnavailableMessage":
+    "Este rascunho precisa de um sandbox, e este Studio roda sem um. Para editar conteúdo sem sandbox, defina a URL do servidor de preview nas configurações do projeto, ative o Fast Preview e crie um novo rascunho.",
   "sandbox.stateCard.suspendedHeadline": "O sandbox está pausado",
   "sandbox.tableBlock.addColumn": "Adicionar coluna",
   "sandbox.tableBlock.addRow": "Adicionar linha",

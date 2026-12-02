@@ -25,6 +25,12 @@ import type { ClaimFailureReason, ClaimPhase } from "./sandbox-events-context";
 
 export interface ShouldAutoStartArgs {
   executionEnabled: boolean;
+  /**
+   * The deployment has a sandbox provider (`runtime.agentSandbox` in the
+   * public config). Without one SANDBOX_START can only fail, so a new draft
+   * must not ask for it.
+   */
+  sandboxAvailable: boolean;
   hasActiveRepository: boolean;
   userId: string | null;
   branch: string | null;
@@ -60,6 +66,7 @@ export interface ShouldAutoStartArgs {
 export function shouldAutoStart(args: ShouldAutoStartArgs): boolean {
   return (
     args.executionEnabled &&
+    args.sandboxAvailable &&
     args.sessionRuntime === "sandbox" &&
     args.hasActiveRepository &&
     !!args.userId &&
@@ -296,11 +303,14 @@ export function reconcileClaimRetryEpisode(
  *  `claimRetryExhausted` holds the booting overlay while bounded auto-retry
  *  still has budget for a retryable failure — see shouldAutoRetryClaim. */
 export function deriveStartError(args: {
+  /** See `ShouldAutoStartArgs.sandboxAvailable`. Absent reads as available. */
+  sandboxAvailable?: boolean;
   mutationError: SandboxStartError | null;
   phase: ClaimPhase | null;
   startPending: boolean;
   claimRetryExhausted: boolean;
 }): SandboxStartError | null {
+  if (args.sandboxAvailable === false) return SANDBOX_UNAVAILABLE_ERROR;
   if (args.mutationError) return args.mutationError;
   if (
     args.phase?.kind === "failed" &&
@@ -311,6 +321,12 @@ export function deriveStartError(args: {
   }
   return null;
 }
+
+/** Terminal without asking the server: nothing here can start a sandbox. */
+const SANDBOX_UNAVAILABLE_ERROR: SandboxStartError = {
+  code: SANDBOX_START_ERROR_CODES.sandboxUnavailable,
+  message: "This Studio runs without a sandbox provider.",
+};
 
 export function computeDrawerStatus(state: PreviewState): DrawerStatus {
   switch (state.kind) {
@@ -396,7 +412,11 @@ import {
 } from "./use-sandbox-start";
 import { useSandboxEvents } from "./use-sandbox-events";
 import { computePreviewState } from "@/components/sandbox/preview/preview-state";
-import { decodeSandboxStartError } from "@decocms/shared/sandbox-start-errors";
+import {
+  decodeSandboxStartError,
+  SANDBOX_START_ERROR_CODES,
+} from "@decocms/shared/sandbox-start-errors";
+import { usePublicConfig } from "@/hooks/use-public-config";
 
 /**
  * Shared SANDBOX_START `onSuccess`: adopt the branch the server named and record
@@ -513,6 +533,7 @@ function useSandboxLifecycleValue({
   // ShouldAutoStartArgs.fastPreviewActive). Self-heal/claim-retry stay ungated —
   // they only ever fire for a sandbox that already exists.
   const session = useSessionRuntime(virtualMcpId);
+  const sandboxAvailable = usePublicConfig().runtime.agentSandbox;
   /** `null` until the answer is real — see `ShouldAutoStartArgs.sessionRuntime`. */
   const sessionRuntime = session.resolved ? session.runtime : null;
   /** Sent with every SANDBOX_START so the server's CMS refusal can fire. */
@@ -593,6 +614,7 @@ function useSandboxLifecycleValue({
     !isRetryableClaimFailure(failedPhase.reason) ||
     claimRetryEpisode.count >= MAX_CLAIM_AUTO_RETRIES;
   const startError = deriveStartError({
+    sandboxAvailable,
     mutationError:
       startVm.isError && startVm.error
         ? decodeSandboxStartError(startVm.error.message)
@@ -621,6 +643,7 @@ function useSandboxLifecycleValue({
     autoStartAttemptedForBranchRef.current.has(autoStartDedupKey);
   const autoStartEligible = shouldAutoStart({
     executionEnabled,
+    sandboxAvailable,
     hasActiveRepository,
     userId,
     branch,
