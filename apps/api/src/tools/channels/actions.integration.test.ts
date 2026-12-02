@@ -157,9 +157,11 @@ describe("CHANNELS_ACTION tools", () => {
             id: body.id,
             result: {
               tools: [
-                { name: "pair_number", inputSchema: { type: "object" } },
+                { name: "start_pairing", inputSchema: { type: "object" } },
                 { name: "send_message", description: "Send a message" },
                 { name: "open_inbox", description: "The inbox view" },
+                { name: "search_messages", description: "Search" },
+                { name: "create_token", description: "Mint a token" },
               ],
             },
           });
@@ -174,7 +176,7 @@ describe("CHANNELS_ACTION tools", () => {
           arguments: body.params.arguments,
         });
         if (name === "slow") await Bun.sleep(1000);
-        if (name === "pair_number" && body.params.arguments?.fail) {
+        if (name === "start_pairing" && body.params.arguments?.fail) {
           return answer({
             isError: true,
             content: [{ type: "text", text: "This number isn't paired." }],
@@ -223,11 +225,11 @@ describe("CHANNELS_ACTION tools", () => {
     await closeTestPgDatabase(database);
   });
 
-  it("lists the worker's actions with their capability, views left out", async () => {
+  it("lists the worker's allowed actions with their capability", async () => {
     expect(await list({ kind: "member", role: "user" })).toEqual({
       actions: [
         {
-          name: "pair_number",
+          name: "start_pairing",
           description: null,
           scope: "connections:manage",
           input_schema: { type: "object" },
@@ -243,7 +245,18 @@ describe("CHANNELS_ACTION tools", () => {
   });
 
   it("never runs a view", async () => {
-    await expect(call("open_inbox")).rejects.toThrow("is a view");
+    await expect(call("open_inbox")).rejects.toThrow("isn't an action");
+    await expect(
+      callWorkerTool("whatsapp", "open_inbox", {}, "member@example.com"),
+    ).rejects.toThrow("is a view");
+    expect(calls).toEqual([]);
+  });
+
+  it("forwards only actions on the source's allowlist", async () => {
+    for (const tool of ["search_messages", "create_token", "not_listed"]) {
+      await expect(call(tool)).rejects.toThrow("isn't an action");
+      await expect(send(tool)).rejects.toThrow("CHANNELS_ACTION_CALL");
+    }
     expect(calls).toEqual([]);
   });
 
@@ -269,10 +282,10 @@ describe("CHANNELS_ACTION tools", () => {
     await expect(send("send_message", {}, user)).rejects.toThrow(
       "Access denied",
     );
-    expect(await call("pair_number", {}, user)).toEqual({
-      result: { ok: true, tool: "pair_number" },
+    expect(await call("start_pairing", {}, user)).toEqual({
+      result: { ok: true, tool: "start_pairing" },
     });
-    expect(calls.map((c) => c.name)).toEqual(["pair_number"]);
+    expect(calls.map((c) => c.name)).toEqual(["start_pairing"]);
   });
 
   it("refuses a setup action without connections:manage, and acts as the key's creator", async () => {
@@ -280,7 +293,7 @@ describe("CHANNELS_ACTION tools", () => {
       kind: "apiKey",
       allowlist: { self: ["CHANNELS_ACTION_SEND", "CHANNELS_ACTION_LIST"] },
     };
-    await expect(call("pair_number", {}, sendOnly)).rejects.toThrow(
+    await expect(call("start_pairing", {}, sendOnly)).rejects.toThrow(
       "Access denied",
     );
     await send("send_message", { chat: "c1" }, sendOnly);
@@ -295,12 +308,12 @@ describe("CHANNELS_ACTION tools", () => {
 
   it("keeps each tool to its own scope", async () => {
     await expect(call("send_message")).rejects.toThrow("CHANNELS_ACTION_SEND");
-    await expect(send("pair_number")).rejects.toThrow("CHANNELS_ACTION_CALL");
+    await expect(send("start_pairing")).rejects.toThrow("CHANNELS_ACTION_CALL");
     expect(calls).toEqual([]);
   });
 
   it("surfaces the worker's error as the tool's error", async () => {
-    await expect(call("pair_number", { fail: true })).rejects.toThrow(
+    await expect(call("start_pairing", { fail: true })).rejects.toThrow(
       "This number isn't paired.",
     );
   });
@@ -313,11 +326,11 @@ describe("CHANNELS_ACTION tools", () => {
 
   it("refuses when the source has no worker configured", async () => {
     configure({ discord: `http://127.0.0.1:${worker.port}` });
-    await expect(call("pair_number")).rejects.toThrow(
+    await expect(call("start_pairing")).rejects.toThrow(
       "whatsapp has no worker configured",
     );
     configure(undefined);
-    await expect(call("pair_number")).rejects.toThrow("aren't configured");
+    await expect(call("start_pairing")).rejects.toThrow("aren't configured");
     expect(calls).toEqual([]);
   });
 

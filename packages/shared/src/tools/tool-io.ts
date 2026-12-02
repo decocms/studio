@@ -904,6 +904,75 @@ export interface StudioToolIO {
     };
     output: { result: unknown };
   };
+  CHANNELS_CONNECT_START: {
+    input: { source: "whatsapp"; handle: string };
+    output: {
+      setup_token: string;
+      expires_at: string;
+      status: {
+        state: "starting" | "pairing" | "connected" | "failed";
+        reason: "duplicate" | "mismatch" | "gone" | null;
+        qr_data_url: string | null;
+        code: string | null;
+        code_error: string | null;
+        message: string | null;
+        targets:
+          | {
+              id: string;
+              name: string | null;
+              size: number | null;
+              selected: boolean;
+              blocked: boolean;
+              last_activity_at: string | null;
+            }[]
+          | null;
+      };
+    };
+  };
+  CHANNELS_CONNECT_STATUS: {
+    input: { setup_token: string };
+    output: {
+      status: {
+        state: "starting" | "pairing" | "connected" | "failed";
+        reason: "duplicate" | "mismatch" | "gone" | null;
+        qr_data_url: string | null;
+        code: string | null;
+        code_error: string | null;
+        message: string | null;
+        targets:
+          | {
+              id: string;
+              name: string | null;
+              size: number | null;
+              selected: boolean;
+              blocked: boolean;
+              last_activity_at: string | null;
+            }[]
+          | null;
+      };
+    };
+  };
+  CHANNELS_CONNECT_SELECT: {
+    input: {
+      setup_token: string;
+      target_ids: string[];
+      name?: string | undefined;
+    };
+    output: {
+      connection: {
+        id: string;
+        source: string;
+        external_id: string;
+        name: string | null;
+        kind: string | null;
+        created_by: string | null;
+        created_at: string;
+        updated_at: string;
+        last_event_at: string | null;
+      };
+      saved: number;
+    };
+  };
   CHANNELS_LABEL_LIST: {
     input: { [x: string]: never };
     output: {
@@ -1026,11 +1095,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
+            | "failed"
             | "in_progress"
             | "requires_action"
-            | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1107,11 +1176,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
+            | "failed"
             | "in_progress"
             | "requires_action"
-            | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1219,11 +1288,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
+            | "failed"
             | "in_progress"
             | "requires_action"
-            | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -7041,11 +7110,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
+          | "failed"
           | "in_progress"
           | "requires_action"
-          | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7113,11 +7182,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
+          | "failed"
           | "in_progress"
           | "requires_action"
-          | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7161,11 +7230,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
+          | "failed"
           | "in_progress"
           | "requires_action"
-          | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7204,9 +7273,9 @@ export interface StudioToolIO {
         description?: string | null | undefined;
         hidden?: boolean | undefined;
         status?:
+          | "failed"
           | "in_progress"
           | "requires_action"
-          | "failed"
           | "completed"
           | undefined;
         metadata?:
@@ -7241,11 +7310,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
+          | "failed"
           | "in_progress"
           | "requires_action"
-          | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7287,11 +7356,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
+          | "failed"
           | "in_progress"
           | "requires_action"
-          | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7361,9 +7430,9 @@ export interface StudioToolIO {
     input: {
       org?: string | undefined;
       status?:
+        | "failed"
         | "in_progress"
         | "requires_action"
-        | "failed"
         | "completed"
         | undefined;
       kind?: "task" | "chat" | "automation" | undefined;
@@ -10450,9 +10519,9 @@ export interface StudioToolIO {
       reason?:
         | "error"
         | "not_found"
+        | "blocked"
         | "rate_limited"
         | "conflict"
-        | "blocked"
         | undefined;
       detail?: string | undefined;
     };

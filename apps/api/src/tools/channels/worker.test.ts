@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { forwardedArguments, payloadOf, rpcMessageOf, scopeOf } from "./worker";
+import {
+  actionAllowed,
+  forwardedArguments,
+  payloadOf,
+  rpcMessageOf,
+  scopeOf,
+} from "./worker";
 
 describe("rpcMessageOf", () => {
   test("reads a plain JSON answer", () => {
@@ -100,5 +106,52 @@ describe("forwardedArguments", () => {
       _viewer: "me@example.com",
     });
     expect(args._viewer).toBe("someone-else@example.com");
+  });
+});
+
+describe("actionAllowed", () => {
+  test("forwards a source's own setup actions", () => {
+    for (const tool of [
+      "start_pairing",
+      "get_pairing",
+      "request_pairing_code",
+      "save_selection",
+    ]) {
+      expect(actionAllowed("whatsapp", tool)).toBe(true);
+    }
+    expect(actionAllowed("teams", "connect_account")).toBe(true);
+  });
+
+  test("refuses tools that read across accounts or mint credentials", () => {
+    for (const source of ["whatsapp", "discord", "slack", "gchat", "teams"]) {
+      for (const tool of [
+        "search_messages",
+        "list_people",
+        "create_token",
+        "list_tokens",
+        "save_webhook",
+      ]) {
+        expect(actionAllowed(source, tool)).toBe(false);
+      }
+    }
+    expect(actionAllowed("whatsapp", "list_group_messages")).toBe(false);
+    expect(actionAllowed("whatsapp", "list_bot_org_keys")).toBe(false);
+  });
+
+  test("refuses whatever isn't listed, views and unknown sources included", () => {
+    expect(actionAllowed("whatsapp", "a_tool_added_later")).toBe(false);
+    expect(actionAllowed("whatsapp", "open_whatsapp")).toBe(false);
+    expect(actionAllowed("whatsapp", "")).toBe(false);
+    expect(actionAllowed("whatsapp", "constructor")).toBe(false);
+    expect(actionAllowed("discord", "connect_bot")).toBe(false);
+    expect(actionAllowed("not-a-source", "start_pairing")).toBe(false);
+    expect(actionAllowed("teams", "start_pairing")).toBe(false);
+  });
+
+  test("keeps the send actions for every source", () => {
+    for (const source of ["whatsapp", "discord", "slack"]) {
+      expect(actionAllowed(source, "send_message")).toBe(true);
+      expect(actionAllowed(source, "list_outbox")).toBe(true);
+    }
   });
 });

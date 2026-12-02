@@ -21,6 +21,65 @@ export type ActionScope = "channels:send" | "connections:manage";
 export const scopeOf = (tool: string): ActionScope =>
   SEND_TOOLS.has(tool) ? "channels:send" : "connections:manage";
 
+/**
+ * Setup actions `CHANNELS_ACTION_CALL` may forward, per source. The hub token
+ * is an admin on every worker, so only actions the worker itself limits to
+ * the account's owner are listed; a new worker tool is refused until added.
+ * Never list one that reads messages or people across accounts, or that
+ * mints tokens or webhooks (`search_messages`, `create_token`…).
+ */
+const SETUP_ACTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    "whatsapp",
+    new Set([
+      "start_pairing",
+      "get_pairing",
+      "request_pairing_code",
+      "reconnect_number",
+      "restart_number",
+      "save_selection",
+      "list_number_directs",
+      "get_selection_draft",
+      "save_selection_draft",
+      "set_profile",
+      "set_profile_picture",
+      "remove_profile_picture",
+      "resync_contacts",
+      "disconnect_number",
+      "remove_number",
+      "set_bot_settings",
+      "bot_leave_group",
+    ]),
+  ],
+  [
+    "gchat",
+    new Set([
+      "connect_account",
+      "disconnect_account",
+      "set_auto_tick",
+      "list_account_spaces",
+      "save_space_selection",
+      "set_products",
+      "list_account_labels",
+      "save_label_selection",
+    ]),
+  ],
+  [
+    "teams",
+    new Set([
+      "connect_account",
+      "disconnect_account",
+      "set_auto_tick",
+      "list_account_spaces",
+      "save_space_selection",
+    ]),
+  ],
+]);
+
+/** Whether Studio forwards `tool` to `source`'s worker for a caller. */
+export const actionAllowed = (source: string, tool: string): boolean =>
+  SEND_TOOLS.has(tool) || SETUP_ACTIONS.get(source)?.has(tool) === true;
+
 /** The workers' MCP App views: screens for the hub, not actions. */
 const isView = (tool: string) => tool.startsWith("open_");
 
@@ -148,7 +207,7 @@ async function rpc(
   return msg.result ?? {};
 }
 
-/** A worker's actions (views left out), with the capability each needs. */
+/** The worker's actions Studio forwards, with the capability each needs. */
 export async function listWorkerTools(source: string, timeoutMs?: number) {
   const result = await rpc(source, "tools/list", {}, timeoutMs);
   const tools = Array.isArray(result.tools)
@@ -159,7 +218,7 @@ export async function listWorkerTools(source: string, timeoutMs?: number) {
       }[])
     : [];
   return tools
-    .filter((t) => typeof t.name === "string" && !isView(t.name))
+    .filter((t) => typeof t.name === "string" && actionAllowed(source, t.name))
     .map((t) => ({
       name: t.name,
       description: t.description ?? null,
@@ -168,7 +227,10 @@ export async function listWorkerTools(source: string, timeoutMs?: number) {
     }));
 }
 
-/** Run `tool` on `source`'s worker as `viewer` (an email). */
+/**
+ * Run `tool` on `source`'s worker as `viewer` (an email). A tool name that
+ * came from a caller must pass `actionAllowed` first.
+ */
 export async function callWorkerTool(
   source: string,
   tool: string,
