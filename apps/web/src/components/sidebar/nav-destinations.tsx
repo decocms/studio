@@ -37,6 +37,16 @@ import {
 import { track } from "@/lib/posthog-client";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { useT } from "@/i18n/use-t.ts";
+import { useSearch } from "@tanstack/react-router";
+import { blocksV8Project } from "@/hooks/use-blocks-v8-project";
+import { useNavigateToAgent } from "@/hooks/use-navigate-to-agent";
+import { useActivePanelTabId } from "@/layouts/main-panel-tabs/use-panel-navigate";
+import {
+  editorDestinationRoute,
+  isEditorAppRowActive,
+  type EditorAppRoute,
+} from "./editor-app-routes";
+import { WithEditorConnection } from "./editor-connection";
 
 interface NavDestination {
   key: NavDestinationKey;
@@ -49,6 +59,8 @@ interface NavDestination {
   link: LinkProps;
   /** Announced but not built: the row opens a coming-soon page. */
   soon?: boolean;
+  /** Editor v8: the row opens the Editor app's view instead of `link`. */
+  editor?: EditorAppRoute;
 }
 
 /** Settings has no row any more, but the VALUE stays: PostHog dashboards key
@@ -102,7 +114,10 @@ export function visibleNavDestinationKeys(
 }
 
 /** The destinations, in display order. */
-function useNavDestinations(): NavDestination[] {
+function useNavDestinations(
+  /** Editor v8 only: the org's Editor MCP connection. */
+  editorConnectionId?: string | null,
+): NavDestination[] {
   const t = useT();
   const { org } = useProjectContext();
   const leafPath = useLeafRoutePath();
@@ -214,7 +229,16 @@ function useNavDestinations(): NavDestination[] {
     },
   };
 
-  return visibleNavDestinationKeys(!!scopeId, shown).map((key) => rows[key]);
+  const destinations = visibleNavDestinationKeys(!!scopeId, shown).map(
+    (key) => rows[key],
+  );
+  if (!editorConnectionId || !scopeId) return destinations;
+  /** Editor v8: a v8 site's Monitor and Settings open the Editor app. */
+  const v8Site = blocksV8Project(project);
+  return destinations.map((row) => {
+    const editor = editorDestinationRoute(row.key, editorConnectionId, v8Site);
+    return editor ? { ...row, editor } : row;
+  });
 }
 
 /** The destination list; chat opens from the sidebar header instead.
@@ -224,8 +248,49 @@ export function NavDestinationsContent({
 }: {
   onNavigate?: () => void;
 }) {
+  const editorV8 = useOrgFlag("editor_v8");
+  if (!editorV8) return <DestinationRows onNavigate={onNavigate} />;
+  return (
+    <WithEditorConnection>
+      {(editorConnectionId) => (
+        <EditorDestinationRows
+          onNavigate={onNavigate}
+          editorConnectionId={editorConnectionId}
+        />
+      )}
+    </WithEditorConnection>
+  );
+}
+
+/** Editor v8 only, so the flag-off rows run none of these hooks. */
+function EditorDestinationRows({
+  onNavigate,
+  editorConnectionId,
+}: {
+  onNavigate?: () => void;
+  editorConnectionId: string | null | undefined;
+}) {
+  const editorNav = useEditorRowNavigation();
+  return (
+    <DestinationRows
+      onNavigate={onNavigate}
+      editorConnectionId={editorConnectionId}
+      editorNav={editorNav}
+    />
+  );
+}
+
+function DestinationRows({
+  onNavigate,
+  editorConnectionId,
+  editorNav,
+}: {
+  onNavigate?: () => void;
+  editorConnectionId?: string | null;
+  editorNav?: EditorRowNavigation;
+}) {
   const t = useT();
-  const destinations = useNavDestinations();
+  const destinations = useNavDestinations(editorConnectionId);
   const isLocked = useTabLocked();
 
   return (
@@ -235,8 +300,12 @@ export function NavDestinationsContent({
           key={item.key}
           icon={item.icon}
           label={item.label}
-          isActive={item.isActive}
-          link={item.link}
+          isActive={
+            item.editor && editorNav
+              ? editorNav.isActive(item.editor)
+              : item.isActive
+          }
+          link={item.editor && editorNav ? undefined : item.link}
           trailing={
             item.soon ? (
               <Badge variant="muted">{t("common.soon")}</Badge>
@@ -246,10 +315,38 @@ export function NavDestinationsContent({
           }
           onSelect={() => {
             track("nav_destination_clicked", { destination: item.trackAs });
+            if (item.editor && editorNav) editorNav.open(item.editor);
             onNavigate?.();
           }}
         />
       ))}
     </SidebarMenu>
   );
+}
+
+/** Editor v8: opening and lighting a destination row that the Editor app
+ *  covers, like the project's Apps rows do (`project-nav.tsx`). */
+interface EditorRowNavigation {
+  open: (route: EditorAppRoute) => void;
+  isActive: (route: EditorAppRoute) => boolean;
+}
+
+function useEditorRowNavigation(): EditorRowNavigation {
+  const { project } = useProjectScope();
+  const navigateToAgent = useNavigateToAgent();
+  const leafPath = useLeafRoutePath();
+  const activeTabId = useActivePanelTabId();
+  const routeSearch = useSearch({ strict: false }) as Record<string, unknown>;
+  return {
+    open: (route: EditorAppRoute) => {
+      if (!project) return;
+      navigateToAgent(project.id, {
+        panel: route.panel,
+        search: { view: route.view },
+      });
+    },
+    isActive: (route: EditorAppRoute) =>
+      leafPath.startsWith(DESTINATION_ROUTE.projects) &&
+      isEditorAppRowActive(route, activeTabId, routeSearch.view),
+  };
 }
