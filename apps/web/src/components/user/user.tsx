@@ -9,6 +9,7 @@ import { Avatar, type AvatarProps } from "@decocms/ui/components/avatar.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useUserById } from "../../hooks/use-user-by-id";
 import { useT } from "@/i18n/use-t.ts";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
 
 export interface UserProps {
   /**
@@ -92,7 +93,10 @@ export function User({
       />
       {!avatarOnly && (
         <div className="flex flex-col">
-          <div className="text-sm font-medium">{user.name}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-sm font-medium">{user.name}</span>
+            <BotBadge email={user.email} />
+          </div>
           {showEmail && (
             <div className="text-xs text-muted-foreground">{user.email}</div>
           )}

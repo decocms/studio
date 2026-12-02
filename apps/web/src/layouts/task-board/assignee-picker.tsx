@@ -10,6 +10,7 @@ import {
 import { User01 } from "@untitledui/icons";
 import { SuperAgentIcon } from "@/components/super-agent-icon";
 import { useT } from "@/i18n/use-t.ts";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
 import { SUPER_AGENT_ASSIGNEE_ID, type Member } from "./config";
 
 export function AssigneePickerContent({
@@ -66,6 +67,7 @@ export function AssigneePickerContent({
                 size="2xs"
               />
               <span className="truncate">{m.user?.name ?? m.userId}</span>
+              <BotBadge email={m.user?.email} />
             </CommandItem>
           ))}
         </CommandGroup>

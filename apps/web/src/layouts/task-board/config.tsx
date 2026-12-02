@@ -277,7 +277,11 @@ export function runSortOrders(slot: number, count: number): number[] {
 /** Shape of an org member as returned by `useMembers()`, trimmed to the fields used here. */
 export type Member = {
   userId: string;
-  user?: { name?: string | null; image?: string | null };
+  user?: {
+    name?: string | null;
+    email?: string | null;
+    image?: string | null;
+  };
 };
 
 /**

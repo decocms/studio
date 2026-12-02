@@ -20,6 +20,7 @@ import {
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { ChevronUp, ChevronDown, Container } from "@untitledui/icons";
 import { EmptyState } from "@/components/empty-state.tsx";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
 import { IntegrationIcon } from "@/components/integration-icon.tsx";
 import { useIdSelection } from "@/hooks/use-id-selection.ts";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll.ts";
@@ -137,6 +138,7 @@ function ThreadRow({
             className="shrink-0"
           />
           <span className="truncate">{userName}</span>
+          <BotBadge email={member?.user.email} />
         </div>
       </TableCell>
       <TableCell className="w-24 px-3">

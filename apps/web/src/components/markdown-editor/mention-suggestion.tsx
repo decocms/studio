@@ -31,6 +31,7 @@ import {
 } from "@decocms/ui/components/command.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useT } from "@/i18n/use-t.ts";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
 import {
   useMentionMembers,
   type MentionMember,
@@ -422,7 +423,8 @@ function OpenMentionMenu({
                 shape="circle"
                 size="xs"
               />
-              <span className="min-w-0 flex-1 truncate">{member.name}</span>
+              <span className="min-w-0 truncate">{member.name}</span>
+              <BotBadge email={member.email} />
             </CommandItem>
           ))}
         </CommandList>
