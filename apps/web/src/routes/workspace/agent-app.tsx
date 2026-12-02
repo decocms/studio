@@ -10,7 +10,7 @@ const route = getRouteApi(
 
 function AgentAppContent() {
   const { connectionId, toolName } = route.useParams();
-  const { args } = route.useSearch();
+  const { args, view } = route.useSearch();
   const threadId = useRouteThreadId();
   const metadata = useTaskMetadata(threadId);
   const expandedTool = metadata?.expanded_tools?.find(
@@ -18,11 +18,13 @@ function AgentAppContent() {
   );
   return (
     <AppViewContent
-      key={`${connectionId}:${toolName}`}
+      // A new view remounts the app, so it opens on that section.
+      key={`${connectionId}:${toolName}${view ? `:${view}` : ""}`}
       connectionId={connectionId}
       toolName={toolName}
       args={expandedTool?.args}
       searchArgs={args}
+      view={view}
     />
   );
 }
