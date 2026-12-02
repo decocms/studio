@@ -67,7 +67,6 @@ const JSON_FIELDS = [
   "configuration_scopes",
   "configuration_secret_fields",
   "metadata",
-  "repository_id",
   "bindings",
 ] as const;
 
@@ -134,6 +133,7 @@ const PUBLIC_COLUMNS = [
   "configuration_scopes",
   "configuration_secret_fields",
   "metadata",
+  "repository_id",
   "bindings",
   "status",
   "created_at",
