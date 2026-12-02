@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -66,8 +67,8 @@ const (
 	// reads one it never wrote. The harness owns the spelling (`sessionFile` in
 	// claude-code.ts), so this mirrors it rather than the other way round.
 	localSessionUnsafe = `[^A-Za-z0-9_-]`
-	// Where a save is assembled before it replaces the live tree. Inside the
-	// store so the swap is a rename within one filesystem.
+	// Where a save writes each file before renaming it into the live tree.
+	// Inside the store so that rename stays within one filesystem.
 	projectsStaging = ".projects.staging"
 )
 
@@ -83,11 +84,10 @@ const sessionCopyBudgetBytes int64 = 64 << 20
 
 // saveGen orders the pod's saves. `withinSessionBudget` deliberately does not
 // serialize them — a leaked flight would hold any lock forever — so an abandoned
-// save can wake up long after a later one finished and still be holding a
-// staging dir it wants to swap in. Swapping it would delete the newer
-// transcript and leave the older one behind a live id: a conversation rewound
-// by a turn, or a resume that fails the run outright. A save claims a
-// generation before it copies and only swaps if it is still the newest.
+// save can wake up long after a later one finished and still be publishing.
+// Letting it would put the older transcript over the newer one behind a live
+// id: a conversation rewound by a turn. A save claims a generation before it
+// copies and publishes each file only while it is still the newest.
 var saveGen atomic.Uint64
 
 // sessionBudget is one copy's byte allowance. Fresh per call: the budget bounds
@@ -370,12 +370,8 @@ func (l *Links) saveSession(harness, threadId string) {
 		return
 	}
 
-	// Staged, then swapped. `copyTree` writes each file in place, so copying
-	// straight onto the store would overwrite a good transcript with a partial
-	// one if the pod is reclaimed mid-save — and the id still pointing at it
-	// makes that a run-killing resume rather than a fresh start. The swap's own
-	// interrupted window leaves NO transcript, which `RestoreSession` already
-	// treats as "start fresh".
+	// Published file by file through a staging dir that is never renamed: see
+	// `publishTree` for why a directory swap leaks a copy per turn on org-fs.
 	started := time.Now()
 	gen := saveGen.Add(1)
 	if err := os.MkdirAll(store, 0o755); err != nil {
@@ -383,44 +379,18 @@ func (l *Links) saveSession(harness, threadId string) {
 		return
 	}
 	pruneStaleStaging(store)
-	// Its OWN staging dir, not a shared name. A save abandoned at the budget goes
-	// on writing where nobody looks; sharing the path would let it land its
-	// leftovers in the next save's swap and put a partial transcript behind a
-	// live id — the one outcome worse than no session at all.
+	// Its OWN staging dir, not a shared name: a save abandoned at the budget goes
+	// on writing where nobody looks, and must not collide with the next one.
 	staging, err := os.MkdirTemp(store, projectsStaging+"-")
 	if err != nil {
 		slog.Warn("claude session save: staging dir failed", "thread", threadId, "err", err)
 		return
 	}
 	defer os.RemoveAll(staging)
-	if err := copyTree(src, staging, sessionBudget()); err != nil {
+	err = publishTree(src, filepath.Join(store, transcriptDir), staging, sessionCopyBudgetBytes,
+		func() bool { return saveGen.Load() == gen })
+	if err != nil {
 		slog.Warn("claude session save: transcript copy failed", "thread", threadId, "err", err)
-		return
-	}
-	// Everything below MUTATES the stored session, so re-check both things that
-	// can have changed while the copy was in the air.
-	if saveGen.Load() != gen {
-		slog.Warn("claude session save: superseded while copying; keeping the newer session",
-			"thread", threadId)
-		return
-	}
-	// `pruneStaleStaging` clears dirs by age, so a flight slow enough to be
-	// abandoned can have had its own staging swept out from under it. Renaming
-	// what is left would put a half-copied transcript behind a live id — the one
-	// outcome worse than no session at all.
-	if _, err := os.Lstat(staging); err != nil {
-		slog.Warn("claude session save: staging vanished; leaving the stored session alone",
-			"thread", threadId, "err", err)
-		return
-	}
-	live := filepath.Join(store, transcriptDir)
-	if err := os.RemoveAll(live); err != nil {
-		slog.Warn("claude session save: could not clear the previous transcript",
-			"thread", threadId, "err", err)
-		return
-	}
-	if err := os.Rename(staging, live); err != nil {
-		slog.Warn("claude session save: swap failed", "thread", threadId, "err", err)
 		return
 	}
 	// Id last, mirroring restore: it is the pointer, and a pointer written before
@@ -430,6 +400,76 @@ func (l *Links) saveSession(harness, threadId string) {
 		return
 	}
 	slog.Info("claude session saved", "thread", threadId, "took", time.Since(started))
+}
+
+// errSuperseded stops a save that a newer one has overtaken.
+var errSuperseded = errors.New("superseded by a newer save")
+
+// publishTree lays src over live one file at a time: each file is written into
+// staging and renamed onto its final path the moment it closes. Every file lands
+// whole, so a reclaimed pod never leaves a partial transcript under a live name.
+//
+// Not a directory swap. org-fs is an rclone mount with `--vfs-write-back 1s`:
+// a closed file starts uploading a second later, and renaming anything whose
+// upload has started makes rclone cancel and re-upload under the new name while
+// the PUT already in flight still lands at the old one. Renaming a whole staged
+// tree after copying it left each turn's transcript behind under the deleted
+// staging dir, where nothing lists or prunes it but the volume quota counts it.
+// A file renamed right after it closes has not started uploading.
+//
+// ponytail: a pause of over a second between close and rename still leaks that
+// one file; waiting for rclone's pending uploads (`vfs/stats`) would close it.
+func publishTree(src, live, staging string, limit int64, current func() bool) error {
+	// Sized up front: a transcript over the limit must leave the stored session
+	// untouched, not half-replaced.
+	var total int64
+	err := filepath.WalkDir(src, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		total += info.Size()
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if total > limit {
+		return fmt.Errorf("%w (%d bytes)", errSkillBudget, total)
+	}
+	n := 0
+	return filepath.WalkDir(src, func(from string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, from)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(live, rel)
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		n++
+		tmp := filepath.Join(staging, strconv.Itoa(n))
+		if err := copyFile(from, tmp, info.Mode().Perm()); err != nil {
+			return err
+		}
+		if !current() {
+			return errSuperseded
+		}
+		return os.Rename(tmp, to)
+	})
 }
 
 // pruneStaleStaging clears staging dirs left behind by abandoned saves. Anything
