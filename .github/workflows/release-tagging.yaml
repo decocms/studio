@@ -66,10 +66,17 @@ jobs:
         run: |
           set -euo pipefail
 
-          PR_DATA=$(gh api \
-            -H "Accept: application/vnd.github+json" \
-            "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
-            --jq "map(select(.merged_at != null and .merge_commit_sha == \"${EVENT_SHA}\")) | .[0] // {}")
+          # GitHub links a merge commit to its PR a little after the push
+          # event fires, so the first lookup can come back empty for a real
+          # merge (and the release would be skipped silently). Retry briefly.
+          for attempt in 1 2 3 4 5 6; do
+            PR_DATA=$(gh api \
+              -H "Accept: application/vnd.github+json" \
+              "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+              --jq "map(select(.merged_at != null and .merge_commit_sha == \"${EVENT_SHA}\")) | .[0] // {}")
+            [ "$PR_DATA" != "{}" ] && break
+            [ "$attempt" -lt 6 ] && sleep 10
+          done
 
           PR_NUMBER=$(echo "$PR_DATA" | jq -r '.number // empty')
           PR_TITLE=$(echo "$PR_DATA" | jq -r '.title // empty')
