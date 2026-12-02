@@ -28,6 +28,7 @@ const entry = (
 describe("shouldAutoStart", () => {
   const base = {
     executionEnabled: true,
+    sandboxAvailable: true,
     hasActiveRepository: true,
     userId: "u1",
     branch: "main",
@@ -40,6 +41,12 @@ describe("shouldAutoStart", () => {
 
   test("all conditions met → true", () => {
     expect(shouldAutoStart(base)).toBe(true);
+  });
+
+  // A self-hosted install without a sandbox provider: a new draft on a project
+  // without Fast Preview is a sandbox session, and its start can only fail.
+  test("a deployment without a sandbox provider → false", () => {
+    expect(shouldAutoStart({ ...base, sandboxAvailable: false })).toBe(false);
   });
 
   test("a cms session → false (sandbox-less mode never auto-boots)", () => {
@@ -349,6 +356,23 @@ describe("deriveStartError", () => {
 
   test("no error, no failed phase → null (still booting)", () => {
     expect(deriveStartError(base)).toBeNull();
+  });
+
+  test("no sandbox provider → unavailable, before anything is asked", () => {
+    expect(deriveStartError({ ...base, sandboxAvailable: false })).toEqual({
+      code: "SANDBOX_UNAVAILABLE",
+      message: "This Studio runs without a sandbox provider.",
+    });
+  });
+
+  test("no sandbox provider wins over a rejected start", () => {
+    expect(
+      deriveStartError({
+        ...base,
+        sandboxAvailable: false,
+        mutationError: { code: null, message: "boom" },
+      })?.code,
+    ).toBe("SANDBOX_UNAVAILABLE");
   });
 
   test("mutation rejection wins → surfaces the decoded error", () => {
