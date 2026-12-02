@@ -600,7 +600,7 @@ export const REPOSITORY_DEPLOYS_LIST = defineTool({
 export const REPOSITORY_DELETE = defineTool({
   name: "REPOSITORY_DELETE",
   description:
-    "Unlink a repository from the organization. Agents, tasks and syncs that referenced it keep working off their legacy metadata until relinked.",
+    "Unlink a repository from the organization. Projects and threads bound to it keep the repository URL but lose the link, and resolve by that URL or a legacy connection until the repository is linked again.",
   annotations: {
     title: "Unlink repository",
     readOnlyHint: false,
