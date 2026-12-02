@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   EDITOR_VIEW_BY_SIDEBAR_ROW,
   editorAppRoute,
+  editorDestinationRoute,
   findEditorConnection,
   isEditorAppRowActive,
   wellKnownEditorConnection,
@@ -80,21 +81,28 @@ describe("editorAppRoute", () => {
       view: "editor",
     });
     for (const row of [
+      "content",
       "calendar",
       "experiments",
+      "blog",
       "assets",
       "releases",
       "hosting",
+      "settings",
     ]) {
       expect(editorAppRoute(row, true, "conn_editor")).toEqual({
         panel,
         view: row,
       });
     }
+    expect(editorAppRoute("monitor", true, "conn_editor")).toEqual({
+      panel,
+      view: "monitoring",
+    });
   });
 
   it("leaves rows the Editor has no view for native", () => {
-    for (const row of ["blog", "e2e", "automations"]) {
+    for (const row of ["e2e", "automations", "overview", "files", "plan"]) {
       expect(editorAppRoute(row, true, "conn_editor")).toBeNull();
     }
   });
@@ -141,5 +149,40 @@ describe("wellKnownEditorConnection", () => {
     expect(editorAppRoute("assets", true, id)?.panel).toContain("editor_org_1");
     // Flag off: no route, whichever connection exists.
     expect(editorAppRoute("assets", false, id)).toBeNull();
+  });
+});
+
+describe("editorDestinationRoute", () => {
+  const panel = "app:conn_editor:open_site_editor";
+  it("flag on: Monitor and Settings open the Editor", () => {
+    expect(editorDestinationRoute("monitor", "conn_editor")).toEqual({
+      panel,
+      view: "monitoring",
+    });
+    expect(editorDestinationRoute("settings", "conn_editor")).toEqual({
+      panel,
+      view: "settings",
+    });
+  });
+
+  it("flag off (no Editor connection resolved): native pages", () => {
+    expect(editorDestinationRoute("monitor", undefined)).toBeNull();
+    expect(editorDestinationRoute("settings", null)).toBeNull();
+  });
+
+  it("never moves the other destination rows", () => {
+    for (const row of ["overview", "files", "plan", "tasks", "blog"]) {
+      expect(editorDestinationRoute(row, "conn_editor")).toBeNull();
+    }
+  });
+
+  it("lights the Settings row only on the Editor's settings view", () => {
+    const settings = editorDestinationRoute("settings", "c")!;
+    expect(isEditorAppRowActive(settings, settings.panel, "settings")).toBe(
+      true,
+    );
+    expect(isEditorAppRowActive(settings, settings.panel, "monitoring")).toBe(
+      false,
+    );
   });
 });

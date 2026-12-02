@@ -20,15 +20,28 @@ const EDITOR_APP_TOOL = "open_site_editor";
 /**
  * Sidebar row → Editor section (`SECTIONS` in the editor's `web/editor.tsx`),
  * which the app reads from `hostContext.view`. Rows not listed stay native.
+ * `content` is the Apps row that stands in for the Site Editor's Content tab
+ * (the app hides its own tabs inside Studio); `monitor` and `settings` are the
+ * project's destination rows (see {@link editorDestinationRoute}).
  */
 export const EDITOR_VIEW_BY_SIDEBAR_ROW: Readonly<Record<string, string>> = {
   "site-editor": "editor",
+  content: "content",
   calendar: "calendar",
   experiments: "experiments",
+  blog: "blog",
   assets: "assets",
   releases: "releases",
   hosting: "hosting",
+  monitor: "monitoring",
+  settings: "settings",
 };
+
+/** The project destination rows (Monitor, Settings) the Editor covers. */
+const EDITOR_DESTINATION_ROWS: ReadonlySet<string> = new Set([
+  "monitor",
+  "settings",
+]);
 
 interface ConnectionLike {
   id: string;
@@ -108,4 +121,17 @@ export function isEditorAppRowActive(
   activeView: unknown,
 ): boolean {
   return activeTabId === route.panel && (activeView ?? "editor") === route.view;
+}
+
+/**
+ * Where a project's destination row (Monitor, Settings) goes with editor v8,
+ * or null to keep its native page. Gated like the Apps rows: the flag (a
+ * resolved Editor connection) alone.
+ */
+export function editorDestinationRoute(
+  rowKey: string,
+  editorConnectionId: string | null | undefined,
+): EditorAppRoute | null {
+  if (!EDITOR_DESTINATION_ROWS.has(rowKey)) return null;
+  return editorAppRoute(rowKey, true, editorConnectionId);
 }

@@ -6,7 +6,7 @@
  *  per-thread views, such as an open file,
  *  which do not belong in durable navigation. */
 
-import { Suspense, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useSearch } from "@tanstack/react-router";
 import {
   Beaker02,
@@ -14,6 +14,7 @@ import {
   BookOpen01,
   Calendar,
   CheckDone01,
+  File06,
   Image01,
   Lightning01,
   Lock01,
@@ -59,14 +60,8 @@ import { getDeterministicIcon } from "@/components/agent-icon";
 import { resolveTabIcon } from "@/layouts/main-panel-tabs/resolve-tab-icon";
 import { TabIconGlyph } from "@/layouts/main-panel-tabs/tab-icon-glyph";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
-import { usePublicConfigOptional } from "@/hooks/use-public-config";
-import { useConnections, useProjectContext } from "@/sdk";
-import {
-  editorAppRoute,
-  findEditorConnection,
-  isEditorAppRowActive,
-  wellKnownEditorConnection,
-} from "./editor-app-routes";
+import { editorAppRoute, isEditorAppRowActive } from "./editor-app-routes";
+import { WithEditorConnection } from "./editor-connection";
 
 interface ProjectView {
   key: string;
@@ -92,35 +87,15 @@ interface ProjectView {
 export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
   const editorV8 = useOrgFlag("editor_v8");
   if (!editorV8) return <ProjectNavRows onNavigate={onNavigate} />;
-  return <EditorProjectNav onNavigate={onNavigate} />;
-}
-
-/** Editor v8 only. The built-in Editor connection wins over a manually added
- *  one: it needs no OAuth, so it never shows "Needs authorization". */
-function EditorProjectNav({ onNavigate }: { onNavigate?: () => void }) {
-  const { org } = useProjectContext();
-  const origins = usePublicConfigOptional()?.mcpAppUrlOrigins;
-  const wellKnown = wellKnownEditorConnection(org.id, origins);
-  if (wellKnown) {
-    return (
-      <ProjectNavRows onNavigate={onNavigate} editorConnectionId={wellKnown} />
-    );
-  }
   return (
-    <Suspense fallback={<ProjectNavRows onNavigate={onNavigate} />}>
-      <EditorAppProjectNav onNavigate={onNavigate} />
-    </Suspense>
-  );
-}
-
-function EditorAppProjectNav({ onNavigate }: { onNavigate?: () => void }) {
-  const connections = useConnections();
-  const origins = usePublicConfigOptional()?.mcpAppUrlOrigins;
-  return (
-    <ProjectNavRows
-      onNavigate={onNavigate}
-      editorConnectionId={findEditorConnection(connections, origins)}
-    />
+    <WithEditorConnection>
+      {(editorConnectionId) => (
+        <ProjectNavRows
+          onNavigate={onNavigate}
+          editorConnectionId={editorConnectionId}
+        />
+      )}
+    </WithEditorConnection>
   );
 }
 
@@ -182,6 +157,17 @@ function ProjectNavRows({
       isActive: (tabId) => !!tabId && isSurfaceTab(tabId),
       dataTour: LAYOUT_TOUR_ANCHORS.siteEditor,
     });
+    /** Editor v8: the Editor app hides its own tabs inside Studio, so the Site
+     *  Editor's Content tab gets a row of its own (rerouted below). */
+    if (editorConnectionId) {
+      views.push({
+        key: "content",
+        label: t("common.mainPanelTabs.content"),
+        icon: <File06 size={16} />,
+        panel: "content",
+        isActive: (tabId) => tabId === "content",
+      });
+    }
   }
   const viewRows: Record<
     ProjectNativeViewId | "blog",
