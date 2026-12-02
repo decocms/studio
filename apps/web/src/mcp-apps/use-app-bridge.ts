@@ -69,6 +69,9 @@ export interface McpHostUser {
 export interface McpHostProject {
   org: string;
   site?: string;
+  /** Editor v8: the app section to open, surfaced as hostContext.view (not
+   *  inside `project`). */
+  view?: string;
 }
 
 function buildHostContext(
@@ -98,8 +101,14 @@ function buildHostContext(
     }),
     ...(orgId != null && { orgId }),
     ...(user != null && { user }),
-    ...(project != null && { project }),
+    ...(project != null && { project: hostProject(project) }),
+    ...(project?.view != null && { view: project.view }),
   };
+}
+
+/** `project` as the app sees it: without the view, which has its own key. */
+function hostProject({ view: _view, ...project }: McpHostProject) {
+  return project;
 }
 
 // ---------------------------------------------------------------------------

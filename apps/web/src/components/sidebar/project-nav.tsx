@@ -6,7 +6,8 @@
  *  per-thread views, such as an open file,
  *  which do not belong in durable navigation. */
 
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import { useSearch } from "@tanstack/react-router";
 import {
   Beaker02,
   ClockRewind,
@@ -57,6 +58,14 @@ import { useOptimisticProjectSidebarViews } from "@/layouts/main-panel-tabs/opti
 import { getDeterministicIcon } from "@/components/agent-icon";
 import { resolveTabIcon } from "@/layouts/main-panel-tabs/resolve-tab-icon";
 import { TabIconGlyph } from "@/layouts/main-panel-tabs/tab-icon-glyph";
+import { useOrgFlag } from "@/hooks/use-organization-settings";
+import { usePublicConfigOptional } from "@/hooks/use-public-config";
+import { useConnections } from "@/sdk";
+import {
+  editorAppRoute,
+  findEditorConnection,
+  isEditorAppRowActive,
+} from "./editor-app-routes";
 
 interface ProjectView {
   key: string;
@@ -69,9 +78,45 @@ interface ProjectView {
   isActive: (tabId: string | undefined) => boolean;
   /** `data-tour` anchor, for the one row a product tour highlights. */
   dataTour?: string;
+  /** Extra search for the navigation (editor v8's `view`). */
+  search?: Record<string, unknown>;
 }
 
+/**
+ * With `editor_v8`, the rows the deco Editor covers open its MCP App when the
+ * org has an Editor connection (see `editor-app-routes.ts`). The connection
+ * list suspends, so the native rows stand in while it loads. Flag off renders
+ * exactly the native sidebar.
+ */
 export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
+  const editorV8 = useOrgFlag("editor_v8");
+  if (!editorV8) return <ProjectNavRows onNavigate={onNavigate} />;
+  return (
+    <Suspense fallback={<ProjectNavRows onNavigate={onNavigate} />}>
+      <EditorAppProjectNav onNavigate={onNavigate} />
+    </Suspense>
+  );
+}
+
+function EditorAppProjectNav({ onNavigate }: { onNavigate?: () => void }) {
+  const connections = useConnections();
+  const origins = usePublicConfigOptional()?.mcpAppUrlOrigins;
+  return (
+    <ProjectNavRows
+      onNavigate={onNavigate}
+      editorConnectionId={findEditorConnection(connections, origins)}
+    />
+  );
+}
+
+function ProjectNavRows({
+  onNavigate,
+  editorConnectionId,
+}: {
+  onNavigate?: () => void;
+  /** Editor v8 only: the org's Editor MCP connection. */
+  editorConnectionId?: string | null;
+}) {
   const t = useT();
   const { project } = useProjectScope();
   const navigateToAgent = useNavigateToAgent();
@@ -80,6 +125,7 @@ export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
   const nativeViews = useProjectNativeViewPresence(project);
   const isLocked = useTabLocked();
   const optimisticSidebarViews = useOptimisticProjectSidebarViews(project?.id);
+  const routeSearch = useSearch({ strict: false }) as Record<string, unknown>;
 
   if (!project) return null;
 
@@ -223,12 +269,26 @@ export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
     });
   }
 
+  /** Editor v8: the rows the Editor app covers open it on their section. */
+  for (const view of views) {
+    const route = editorAppRoute(
+      view.key,
+      !!editorConnectionId,
+      editorConnectionId,
+    );
+    if (!route) continue;
+    view.panel = route.panel;
+    view.search = { view: route.view };
+    view.isActive = (tabId) =>
+      isEditorAppRowActive(route, tabId, routeSearch.view);
+  }
+
   const onProject = leafPath.startsWith(DESTINATION_ROUTE.projects);
 
   /** Each app wears its catalogue tile, as on the rail and the home; a pinned
    *  app keeps its own mark on a neutral tile. */
   const appIcon = (view: ProjectView) => {
-    const app = PROJECT_APPS[view.panel as keyof typeof PROJECT_APPS];
+    const app = PROJECT_APPS[view.key as keyof typeof PROJECT_APPS];
     return (
       <span
         className={cn(
@@ -263,7 +323,10 @@ export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
            *  anchors. */
           onSelect={() => {
             track("project_nav_clicked", { surface: view.key });
-            navigateToAgent(project.id, { panel: view.panel });
+            navigateToAgent(project.id, {
+              panel: view.panel,
+              ...(view.search && { search: view.search }),
+            });
             onNavigate?.();
           }}
         />

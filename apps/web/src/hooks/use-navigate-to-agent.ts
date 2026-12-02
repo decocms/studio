@@ -32,6 +32,8 @@ interface NavigateToAgentOptions {
    *  reused and is parked as an intent for the create the route loader runs —
    *  without it, "open the CMS" could resume a sandbox session, or mint one. */
   runtime?: ThreadRuntime;
+  /** Extra search for the landed-on view (e.g. editor v8's `view`). */
+  search?: Record<string, unknown>;
 }
 
 export function useNavigateToAgent() {
@@ -57,6 +59,7 @@ export function useNavigateToAgent() {
     virtualMcpId: string,
     tabId: string,
     runtime: ThreadRuntime | undefined,
+    extraSearch: Record<string, unknown> | undefined,
   ) => {
     /** Organization destinations do not belong to an agent session. Navigate
      * there without minting a thread whose identity the route cannot encode. */
@@ -112,7 +115,10 @@ export function useNavigateToAgent() {
       agentId: virtualMcpId,
       /** No `taskId` → omit `thread` and let the target project's shell
        * resolve its own last branch/conversation. */
-      search: () => (taskId ? { thread: taskId } : {}),
+      search: () => ({
+        ...extraSearch,
+        ...(taskId ? { thread: taskId } : {}),
+      }),
       replace: false,
     });
   };
@@ -128,7 +134,7 @@ export function useNavigateToAgent() {
       void navigate(projectWorkspaceLink(org.slug, virtualMcpId));
       return;
     }
-    go(virtualMcpId, tabId, options?.runtime);
+    go(virtualMcpId, tabId, options?.runtime, options?.search);
   };
 }
 

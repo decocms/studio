@@ -23,12 +23,17 @@ export function projectToolArgs(
   };
 }
 
-/** The project context an app view sends, only with editor v8; `site` only from an explicit `metadata.siteSlug`. */
+/** The project context an app view sends, only with editor v8; `site` only from an explicit `metadata.siteSlug`; `view` only from the sidebar's `?view=`. */
 export function projectAppContext(
   editorV8: boolean,
   orgSlug: string,
   siteSlug: string | null | undefined,
+  view?: string,
 ): McpHostProject | undefined {
   if (!editorV8) return undefined;
-  return { org: orgSlug, ...(siteSlug && { site: siteSlug }) };
+  return {
+    org: orgSlug,
+    ...(siteSlug && { site: siteSlug }),
+    ...(view && { view }),
+  };
 }

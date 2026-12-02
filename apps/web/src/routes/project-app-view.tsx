@@ -178,17 +178,21 @@ export function AppViewContent({
   toolName,
   args,
   searchArgs,
+  view,
 }: {
   connectionId: string;
   toolName: string;
   args?: Record<string, unknown>;
   searchArgs?: AppArgs;
+  /** Editor v8: the app section to open (hostContext.view). */
+  view?: string;
 }) {
   const { org } = useProjectContext();
   const project = projectAppContext(
     useOrgFlag("editor_v8"),
     org.slug,
     useProjectScope().project?.metadata?.siteSlug,
+    view,
   );
   const client = useMCPClient({
     connectionId,

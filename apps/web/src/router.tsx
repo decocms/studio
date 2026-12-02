@@ -1026,6 +1026,8 @@ const agentCdnRedirectRoute = createRoute({
 // JSON string a second time.
 const appArgsSearchSchema = z.object({
   args: z.unknown().transform(parseAppArgs).optional(),
+  /** Editor v8: the app section a sidebar row opens (hostContext.view). */
+  view: z.string().optional(),
 });
 
 const agentAppRoute = createRoute({

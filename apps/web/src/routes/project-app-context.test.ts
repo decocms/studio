@@ -53,4 +53,16 @@ describe("projectAppContext", () => {
     expect(projectAppContext(true, "acme", null)).toEqual({ org: "acme" });
     expect(projectAppContext(true, "acme", "")).toEqual({ org: "acme" });
   });
+
+  test("carries the sidebar's view only with editor v8", () => {
+    expect(
+      projectAppContext(false, "acme", "store", "calendar"),
+    ).toBeUndefined();
+    expect(projectAppContext(true, "acme", "store", "calendar")).toEqual({
+      org: "acme",
+      site: "store",
+      view: "calendar",
+    });
+    expect(projectAppContext(true, "acme", null, "")).toEqual({ org: "acme" });
+  });
 });
