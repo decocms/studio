@@ -742,6 +742,10 @@ export const KEYS = {
   channels: (orgId: string) => ["channels", orgId] as const,
   channelsConnections: (orgId: string) =>
     ["channels", orgId, "connections"] as const,
+  // Outside the `channels` prefix: invalidating the lists must not re-poll a
+  // pairing in progress.
+  channelsConnect: (orgId: string, setupToken: string) =>
+    ["channels-connect", orgId, setupToken] as const,
   channelsConnection: (orgId: string, connectionId: string) =>
     ["channels", orgId, "connection", connectionId] as const,
   channelsConversations: (orgId: string, connectionId: string, query = "") =>

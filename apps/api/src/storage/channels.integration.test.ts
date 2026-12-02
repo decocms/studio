@@ -63,6 +63,12 @@ describe("ChannelsStorage", () => {
         VALUES (${id}, ${id}, ${id}, ${now})
       `.execute(database.db);
     }
+    for (const id of ["user_a", "user_b", "user_c"]) {
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES (${id}, ${`${id}@example.com`}, false, ${id}, ${now}, ${now})
+      `.execute(database.db);
+    }
   });
 
   afterAll(async () => {

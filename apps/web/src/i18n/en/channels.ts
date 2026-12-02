@@ -30,6 +30,38 @@ export const channels = {
   "channels.form.name": "Name (optional)",
   "channels.form.submit": "Connect",
   "channels.form.submitting": "Connecting…",
+  "channels.pair.description":
+    "Link a WhatsApp number to bring the groups you pick into Studio.",
+  "channels.pair.phone": "Phone number",
+  "channels.pair.phoneHint":
+    "With country code. Keep the phone at hand: you confirm the link on it.",
+  "channels.pair.start": "Get pairing code",
+  "channels.pair.starting": "Starting…",
+  "channels.pair.useAccountId": "Enter an account id instead",
+  "channels.pair.usePairing": "Pair a WhatsApp number instead",
+  "channels.pair.preparing":
+    "Preparing the number. This can take a few minutes.",
+  "channels.pair.codeTitle": "Type this code on the phone",
+  "channels.pair.codeHelp":
+    "On the phone, open WhatsApp, then Linked devices, Link a device, and Link with phone number instead.",
+  "channels.pair.codeError": "No code could be made: {reason}",
+  "channels.pair.qrHelp": "Or scan this QR code from Linked devices.",
+  "channels.pair.qrAlt": "WhatsApp pairing QR code",
+  "channels.pair.failed.duplicate":
+    "This phone is already connected as another number.",
+  "channels.pair.failed.mismatch":
+    "A different phone was linked. Use this number's own phone.",
+  "channels.pair.failed.gone": "This pairing is no longer available.",
+  "channels.pair.restart": "Start again",
+  "channels.pair.loadingGroups": "Linked. Loading the number's groups…",
+  "channels.pair.groupsTitle": "Groups to bring in",
+  "channels.pair.groupsHint":
+    "Only the groups you pick are indexed. {count} selected.",
+  "channels.pair.searchGroups": "Search groups",
+  "channels.pair.noGroups": "No groups match",
+  "channels.pair.unnamedGroup": "Unnamed group",
+  "channels.pair.members": "{count} members",
+  "channels.pair.blocked": "Blocked",
   "channels.token.title": "{name} is connected",
   "channels.token.rotatedTitle": "New token for {name}",
   "channels.token.description":
