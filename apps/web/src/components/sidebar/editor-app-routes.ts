@@ -125,14 +125,13 @@ export function isEditorAppRowActive(
 
 /**
  * Where a project's destination row (Monitor, Settings) goes with editor v8,
- * or null to keep its native page. Only a Blocks v8 site's project: any other
- * project's Monitor and Settings are not a site's, so they stay native.
+ * or null to keep its native page. Gated like the Apps rows: the flag (a
+ * resolved Editor connection) alone.
  */
 export function editorDestinationRoute(
   rowKey: string,
   editorConnectionId: string | null | undefined,
-  blocksV8Site: boolean,
 ): EditorAppRoute | null {
-  if (!blocksV8Site || !EDITOR_DESTINATION_ROWS.has(rowKey)) return null;
+  if (!EDITOR_DESTINATION_ROWS.has(rowKey)) return null;
   return editorAppRoute(rowKey, true, editorConnectionId);
 }

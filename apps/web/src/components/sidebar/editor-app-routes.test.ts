@@ -154,35 +154,30 @@ describe("wellKnownEditorConnection", () => {
 
 describe("editorDestinationRoute", () => {
   const panel = "app:conn_editor:open_site_editor";
-  it("sends a v8 site's Monitor and Settings to the Editor", () => {
-    expect(editorDestinationRoute("monitor", "conn_editor", true)).toEqual({
+  it("flag on: Monitor and Settings open the Editor", () => {
+    expect(editorDestinationRoute("monitor", "conn_editor")).toEqual({
       panel,
       view: "monitoring",
     });
-    expect(editorDestinationRoute("settings", "conn_editor", true)).toEqual({
+    expect(editorDestinationRoute("settings", "conn_editor")).toEqual({
       panel,
       view: "settings",
     });
   });
 
-  it("keeps the native pages for a project that is not a v8 site", () => {
-    expect(editorDestinationRoute("monitor", "conn_editor", false)).toBeNull();
-    expect(editorDestinationRoute("settings", "conn_editor", false)).toBeNull();
-  });
-
-  it("keeps them native without an Editor connection (flag off)", () => {
-    expect(editorDestinationRoute("monitor", undefined, true)).toBeNull();
-    expect(editorDestinationRoute("settings", null, true)).toBeNull();
+  it("flag off (no Editor connection resolved): native pages", () => {
+    expect(editorDestinationRoute("monitor", undefined)).toBeNull();
+    expect(editorDestinationRoute("settings", null)).toBeNull();
   });
 
   it("never moves the other destination rows", () => {
     for (const row of ["overview", "files", "plan", "tasks", "blog"]) {
-      expect(editorDestinationRoute(row, "conn_editor", true)).toBeNull();
+      expect(editorDestinationRoute(row, "conn_editor")).toBeNull();
     }
   });
 
   it("lights the Settings row only on the Editor's settings view", () => {
-    const settings = editorDestinationRoute("settings", "c", true)!;
+    const settings = editorDestinationRoute("settings", "c")!;
     expect(isEditorAppRowActive(settings, settings.panel, "settings")).toBe(
       true,
     );

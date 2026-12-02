@@ -38,7 +38,6 @@ import { track } from "@/lib/posthog-client";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { useT } from "@/i18n/use-t.ts";
 import { useSearch } from "@tanstack/react-router";
-import { blocksV8Project } from "@/hooks/use-blocks-v8-project";
 import { useNavigateToAgent } from "@/hooks/use-navigate-to-agent";
 import { useActivePanelTabId } from "@/layouts/main-panel-tabs/use-panel-navigate";
 import {
@@ -233,10 +232,9 @@ function useNavDestinations(
     (key) => rows[key],
   );
   if (!editorConnectionId || !scopeId) return destinations;
-  /** Editor v8: a v8 site's Monitor and Settings open the Editor app. */
-  const v8Site = blocksV8Project(project);
+  /** Editor v8: a project's Monitor and Settings open the Editor app. */
   return destinations.map((row) => {
-    const editor = editorDestinationRoute(row.key, editorConnectionId, v8Site);
+    const editor = editorDestinationRoute(row.key, editorConnectionId);
     return editor ? { ...row, editor } : row;
   });
 }
