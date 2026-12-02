@@ -15,8 +15,7 @@ const EDITOR_APP_TOOL = "open_site_editor";
 
 /**
  * Sidebar row → Editor section (`SECTIONS` in the editor's `web/editor.tsx`),
- * which the app reads from `hostContext.view`. Hosting has no Editor section,
- * so it stays native.
+ * which the app reads from `hostContext.view`. Rows not listed stay native.
  */
 export const EDITOR_VIEW_BY_SIDEBAR_ROW: Readonly<Record<string, string>> = {
   "site-editor": "editor",
@@ -24,6 +23,7 @@ export const EDITOR_VIEW_BY_SIDEBAR_ROW: Readonly<Record<string, string>> = {
   experiments: "experiments",
   assets: "assets",
   releases: "releases",
+  hosting: "hosting",
 };
 
 interface ConnectionLike {

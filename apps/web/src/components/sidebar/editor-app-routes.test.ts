@@ -78,7 +78,13 @@ describe("editorAppRoute", () => {
       panel,
       view: "editor",
     });
-    for (const row of ["calendar", "experiments", "assets", "releases"]) {
+    for (const row of [
+      "calendar",
+      "experiments",
+      "assets",
+      "releases",
+      "hosting",
+    ]) {
       expect(editorAppRoute(row, true, "conn_editor")).toEqual({
         panel,
         view: row,
@@ -87,7 +93,7 @@ describe("editorAppRoute", () => {
   });
 
   it("leaves rows the Editor has no view for native", () => {
-    for (const row of ["hosting", "blog", "e2e", "automations"]) {
+    for (const row of ["blog", "e2e", "automations"]) {
       expect(editorAppRoute(row, true, "conn_editor")).toBeNull();
     }
   });
