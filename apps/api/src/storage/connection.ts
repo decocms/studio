@@ -6,7 +6,7 @@
  */
 
 import {
-  readRepositoryMetadata,
+  readProjectRepositoryMetadata,
   resolveRepositoryLink,
   writeRepositoryMetadata,
 } from "./repository-metadata";
@@ -67,6 +67,7 @@ const JSON_FIELDS = [
   "configuration_scopes",
   "configuration_secret_fields",
   "metadata",
+  "repository_id",
   "bindings",
 ] as const;
 
@@ -101,6 +102,7 @@ type RawConnectionRow = {
   configuration_scopes: string | string[] | null;
   configuration_secret_fields: string | string[] | null;
   metadata: string | Record<string, unknown> | null;
+  repository_id: string | null;
   bindings: string | string[] | null;
   status: "active" | "inactive" | "error";
   created_at: Date | string;
@@ -943,8 +945,9 @@ export class ConnectionStorage implements ConnectionStoragePort {
       ),
       metadata:
         row.connection_type === "VIRTUAL"
-          ? readRepositoryMetadata(
+          ? readProjectRepositoryMetadata(
               parseJson<Record<string, unknown>>(row.metadata),
+              row.repository_id,
             )
           : parseJson<Record<string, unknown>>(row.metadata),
       tools: null,

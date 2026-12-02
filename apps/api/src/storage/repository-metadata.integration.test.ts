@@ -351,6 +351,70 @@ describe("repository binding persistence", () => {
     expect((await storedProject(project.id)).repositoryId).toBeNull();
   });
 
+  test("project reads take the repository id from the reference column and fall back to the binding", async () => {
+    const { repository, repo, unlinked, project } = await linkedProject(
+      "example/read-reference",
+    );
+    const stale = { ...unlinked, repositoryId: "repo_stale" };
+    const store = (githubRepo: object | null, repositoryId: string | null) =>
+      database.db
+        .updateTable("connections")
+        .set({
+          metadata: JSON.stringify(githubRepo ? { githubRepo } : {}),
+          repository_id: repositoryId,
+        })
+        .where("id", "=", project.id)
+        .where("organization_id", "=", org)
+        .execute();
+    const read = async () => {
+      const listed = await projects.list(org);
+      const generic = await connections.list(org, { includeVirtual: true });
+      const publicList = await connections.listPublic(org, {
+        includeVirtual: true,
+      });
+      return [
+        await projects.findById(project.id, org),
+        listed.find((item) => item.id === project.id),
+        await connections.findById(project.id, org),
+        await connections.findPublicById(project.id, org),
+        generic.items.find((item) => item.id === project.id),
+        publicList.items.find((item) => item.id === project.id),
+      ].map((entity) => entity?.metadata?.repository);
+    };
+    const all = (binding: object | undefined) => Array(6).fill(binding);
+
+    await store(unlinked, repository.id);
+    expect(await read()).toEqual(all(repo));
+    await store(stale, repository.id);
+    expect(await read()).toEqual(all(repo));
+    await store(stale, null);
+    expect(await read()).toEqual(all(stale));
+    await store(unlinked, null);
+    expect(await read()).toEqual(all(unlinked));
+    // The column alone names no repository to clone.
+    await store(null, repository.id);
+    expect(await read()).toEqual(all(undefined));
+  });
+
+  test("saving a project as read stores the column-derived id in its binding", async () => {
+    const { repository, repo, unlinked, project } = await linkedProject(
+      "example/read-then-save",
+    );
+    await database.db
+      .updateTable("connections")
+      .set({ metadata: JSON.stringify({ githubRepo: unlinked }) })
+      .where("id", "=", project.id)
+      .where("organization_id", "=", org)
+      .execute();
+
+    const read = await projects.findById(project.id, org);
+    await projects.update(project.id, user, { metadata: read?.metadata });
+    expect(await storedProject(project.id)).toMatchObject({
+      metadata: { githubRepo: repo },
+      repositoryId: repository.id,
+    });
+  });
+
   test("repository resolution uses the full host and path and never falls back from a foreign ID", async () => {
     const path = "group/subgroup/project";
     const local = await repositories.upsert({
