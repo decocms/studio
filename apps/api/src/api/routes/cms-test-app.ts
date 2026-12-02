@@ -42,6 +42,8 @@ export function cmsTestApp(
     siteProjects?: Record<string, string>;
     /** Whether p1's "Blocks v8 site" switch is on (default: on). */
     blocksV8?: boolean;
+    /** Called as the plan and block gates start and finish (`start:plan`, `end:blocked`, ...). */
+    gateLog?: (event: string) => void;
   } = {},
 ) {
   const delivery = memoryDeliveryStore();
@@ -128,7 +130,12 @@ export function cmsTestApp(
           : { store: delivery.store, purge: delivery.purge },
       draftTable: () => table,
       siteDomains: async () => ["www.acme.com"],
-      hasCms: async () => options.hasCms ?? true,
+      hasCms: async () => {
+        options.gateLog?.("start:plan");
+        await Promise.resolve();
+        options.gateLog?.("end:plan");
+        return options.hasCms ?? true;
+      },
       admit: async (c, organizationId) => {
         if (!(caller.orgs ?? [ORG]).includes(organizationId)) return false;
         // An admitted caller is a member, so it always has a role.
@@ -145,8 +152,12 @@ export function cmsTestApp(
         ctx.access.setRole(role);
         return true;
       },
-      isBlocked: async (_c, organizationId) =>
-        (options.blocked ?? []).includes(organizationId),
+      isBlocked: async (_c, organizationId) => {
+        options.gateLog?.("start:blocked");
+        await Promise.resolve();
+        options.gateLog?.("end:blocked");
+        return (options.blocked ?? []).includes(organizationId);
+      },
     }),
   );
   const call = async (

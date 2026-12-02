@@ -28,7 +28,10 @@ import {
   MAX_NAMES_PER_BLOCKS,
 } from "./cms-storage";
 
-const STUDIO_METHODS = new Set(["cms.index", "cms.blocks"]);
+const STUDIO_METHODS = new Set(["cms.index", "cms.blocks", "cms.draft"]);
+
+/** `cms.draft`: the draft resource (`GET drafts/:name`) as the batch left it. */
+export type DraftResourceOf = () => Promise<unknown>;
 
 type RpcId = string | number | null;
 
@@ -109,6 +112,7 @@ async function answerStudioCall(
   storage: CmsStorage,
   call: Record<string, unknown>,
   onError: (error: unknown) => void,
+  draftOf: DraftResourceOf | undefined,
 ) {
   const id = idOf(call);
   if (call.jsonrpc !== "2.0") {
@@ -121,10 +125,26 @@ async function answerStudioCall(
     );
   }
   try {
-    const result =
-      call.method === "cms.index"
-        ? await storage.index(parseIndexParams(call.params).ifNoneMatch)
-        : await storage.blocks(parseBlocksParams(call.params));
+    let result: unknown;
+    if (call.method === "cms.index") {
+      result = await storage.index(parseIndexParams(call.params).ifNoneMatch);
+    } else if (call.method === "cms.blocks") {
+      result = await storage.blocks(parseBlocksParams(call.params));
+    } else {
+      if (call.params !== undefined && !isRecord(call.params)) {
+        throw invalidParams("params must be an object");
+      }
+      if (isRecord(call.params) && Object.keys(call.params).length > 0) {
+        throw invalidParams(`unknown param "${Object.keys(call.params)[0]}"`);
+      }
+      if (!draftOf) {
+        throw new ContentProtocolError(
+          ErrorCode.MethodNotFound,
+          "method not found: cms.draft",
+        );
+      }
+      result = await draftOf();
+    }
     return { jsonrpc: "2.0", id, result };
   } catch (error) {
     if (error instanceof ContentProtocolError) return errorAnswer(id, error);
@@ -190,6 +210,7 @@ export async function dispatchCmsRpc(
   request: Request,
   body: unknown,
   onError: (error: unknown) => void = () => {},
+  draftOf?: DraftResourceOf,
 ): Promise<Response> {
   const batch = Array.isArray(body);
   const calls = batch ? body : [body];
@@ -203,7 +224,7 @@ export async function dispatchCmsRpc(
       typeof call.method === "string" &&
       STUDIO_METHODS.has(call.method)
     ) {
-      answers.push(await answerStudioCall(storage, call, onError));
+      answers.push(await answerStudioCall(storage, call, onError, draftOf));
     } else {
       answers.push(
         await answerProtocolCall(storage, handler, request.url, call),
