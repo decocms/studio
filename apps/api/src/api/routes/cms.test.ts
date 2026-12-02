@@ -760,6 +760,24 @@ describe("permissions: an API key is bounded by its own allowlist", () => {
     );
   });
 
+  it("connecting to Monitor needs CMS_SITE_TOKEN_ISSUE and an admin", async () => {
+    const t = cmsTestApp();
+    const provision = () => t.call("POST", "acme/site-tokens/provision");
+    t.as(key({ self: ["CMS_WRITE"] }));
+    expect((await provision()).body.code).toBe("forbidden");
+    // Past both gates: this Studio has no signing key configured.
+    t.as(key({ self: ["CMS_SITE_TOKEN_ISSUE"] }));
+    expect((await provision()).body.code).toBe("hosted_delivery_unconfigured");
+    for (const [role, code] of [
+      ["user", "forbidden"],
+      ["admin", "hosted_delivery_unconfigured"],
+      ["owner", "hosted_delivery_unconfigured"],
+    ]) {
+      t.as({ userId: "usr_ana", method: "session", role });
+      expect([role, (await provision()).body.code]).toEqual([role, code]);
+    }
+  });
+
   it("members keep the whole API, whatever their role", async () => {
     for (const role of ["user", "editor", "admin"]) {
       const t = cmsTestApp();
@@ -787,6 +805,9 @@ describe("cmsPermission", () => {
   it("maps reads, writes and site-token issuance by route pattern", () => {
     expect(cmsPermission(false, "/api/cms/:site/site-tokens")).toBe("CMS_READ");
     expect(cmsPermission(true, "/api/cms/:site/site-tokens")).toBe(
+      "CMS_SITE_TOKEN_ISSUE",
+    );
+    expect(cmsPermission(true, "/api/cms/:site/site-tokens/provision")).toBe(
       "CMS_SITE_TOKEN_ISSUE",
     );
     expect(cmsPermission(true, "/api/cms/:site/drafts/:name")).toBe(
