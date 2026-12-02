@@ -1,15 +1,13 @@
 import { useCapabilities } from "@/hooks/use-capability";
-import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-/** The org has invite links on and the caller can manage members. */
+/** The caller can manage members. */
 export function useCanShareInviteLinks() {
-  const enabled = useOrgFlag("invite_links_enabled");
   const { capabilities, isPrivileged } = useCapabilities();
-  return enabled && (isPrivileged || !!capabilities["members:manage"]);
+  return isPrivileged || !!capabilities["members:manage"];
 }
 
 /** Active invite links for the org; empty when the caller cannot share them. */

@@ -148,7 +148,6 @@ export interface StudioToolIO {
             plan_page_enabled?: boolean | undefined;
             plan_goals_enabled?: boolean | undefined;
             plan_engine_native?: boolean | undefined;
-            invite_links_enabled?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
           }
@@ -248,7 +247,6 @@ export interface StudioToolIO {
             plan_page_enabled?: boolean | undefined;
             plan_goals_enabled?: boolean | undefined;
             plan_engine_native?: boolean | undefined;
-            invite_links_enabled?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
           }
@@ -340,7 +338,6 @@ export interface StudioToolIO {
             plan_page_enabled?: boolean | undefined;
             plan_goals_enabled?: boolean | undefined;
             plan_engine_native?: boolean | undefined;
-            invite_links_enabled?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
           }
