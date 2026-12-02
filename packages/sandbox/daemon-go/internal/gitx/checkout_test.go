@@ -114,6 +114,36 @@ func TestCheckoutBranchCarriesChangesThatDoNotBlock(t *testing.T) {
 	}
 }
 
+// Only the blocking edit goes to the stash; an edit the target does not touch
+// stays in the tree, as it would if nothing had blocked.
+func TestCheckoutBranchStashesOnlyTheBlockingChanges(t *testing.T) {
+	origin := originWithFeatureChangingTrackedFile(t)
+	// A name that is a glob matching untouched.txt as a pathspec: it must stash
+	// this file alone.
+	const glob = "untouch*"
+	writeFile(t, origin, glob, "main\n")
+	git(t, origin, "add", ".")
+	git(t, origin, "commit", "-q", "-m", "glob on main")
+	git(t, origin, "checkout", "-q", "feature")
+	git(t, origin, "merge", "-q", "main")
+	writeFile(t, origin, glob, "feature\n")
+	git(t, origin, "commit", "-q", "-am", "glob on feature")
+	git(t, origin, "checkout", "-q", "main")
+	repo := shallowCloneOfMain(t, origin)
+	writeFile(t, repo, glob, "rewritten by the dev server\n")
+	writeFile(t, repo, "untouched.txt", "edited locally\n")
+
+	if err, _ := checkoutIn(t, repo, "feature"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, repo, "untouched.txt"); got != "edited locally\n" {
+		t.Fatalf("the unblocking edit must stay in the tree, got %q", got)
+	}
+	if got := git(t, repo, "stash", "show", "--name-only", "stash@{0}"); strings.TrimSpace(got) != glob {
+		t.Fatalf("the stash must hold only the blocking file, got %q", got)
+	}
+}
+
 // An untracked file in the target's way still blocks after the stash. The tree
 // must come back as it was, not stay half-emptied on the old branch.
 func TestCheckoutBranchRestoresTheTreeWhenTheRetryFails(t *testing.T) {

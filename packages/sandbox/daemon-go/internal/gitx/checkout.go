@@ -60,7 +60,7 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		if code := p.RunStep(git("fetch", "--depth", "1", "origin", refspec(p.Branch))); code != 0 {
 			return fmt.Errorf("git fetch origin %s exited %d", p.Branch, code)
 		}
-		if code := checkoutStashingBlockers(p, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+p.Branch)); code != 0 {
+		if code := checkoutStashingBlockers(p, "refs/remotes/origin/"+p.Branch, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+p.Branch)); code != 0 {
 			return fmt.Errorf("git checkout -B %s exited %d", p.Branch, code)
 		}
 		return nil
@@ -69,7 +69,7 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 	if probe == lsRemoteNoMatch {
 		if localBranchExists(p.RepoDir, p.Branch) {
 			p.Log(fmt.Sprintf("[orchestrator] branch '%s' not on remote; checking out local branch\r\n", p.Branch))
-			if code := checkoutStashingBlockers(p, git("checkout", p.Branch)); code != 0 {
+			if code := checkoutStashingBlockers(p, "refs/heads/"+p.Branch, git("checkout", p.Branch)); code != 0 {
 				return fmt.Errorf("git checkout %s exited %d", p.Branch, code)
 			}
 			return nil
@@ -82,7 +82,7 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		if code := p.RunStep(git("fetch", "--depth", "1", "origin", refspec(defaultBranch))); code != 0 {
 			return fmt.Errorf("git fetch origin %s exited %d", defaultBranch, code)
 		}
-		if code := checkoutStashingBlockers(p, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+defaultBranch)); code != 0 {
+		if code := checkoutStashingBlockers(p, "refs/remotes/origin/"+defaultBranch, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+defaultBranch)); code != 0 {
 			return fmt.Errorf("git checkout -B %s exited %d", p.Branch, code)
 		}
 		return nil
@@ -92,7 +92,7 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 }
 
 // checkoutStashingBlockers runs one checkout and, when uncommitted changes to
-// tracked files block it, stashes them and tries once more.
+// tracked files block it, stashes those files and tries once more.
 //
 // A sandbox tree is dirty without anyone editing it: a dev server rewrites the
 // generated files a repo tracks on every boot. Git refuses to switch when the
@@ -100,11 +100,15 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 // step, with nothing in the UI able to clear the tree.
 //
 // Stash, not discard: the same refusal protects real edits, and the daemon
-// cannot tell the two apart. Tracked files only, because untracked ones ride
-// along to the new branch today and a stash would take them off disk.
-func checkoutStashingBlockers(p CheckoutBranchParams, checkout []string) int {
+// cannot tell the two apart. Only the files `target` changes: every other edit
+// still rides along to the new branch, as it does when nothing blocks.
+func checkoutStashingBlockers(p CheckoutBranchParams, target string, checkout []string) int {
 	code := p.RunStep(checkout)
-	if code == 0 || !IsDirty(p.RepoDir) {
+	if code == 0 {
+		return code
+	}
+	blockers := editsTargetChanges(p.RepoDir, target)
+	if len(blockers) == 0 {
 		return code
 	}
 	stashHead := func() string {
@@ -112,7 +116,10 @@ func checkoutStashingBlockers(p CheckoutBranchParams, checkout []string) int {
 		return strings.TrimSpace(sha)
 	}
 	before := stashHead()
-	stash := append(CheckoutBaseArgv(p.RepoDir), "stash", "push", "-m", "before checkout of "+p.Branch)
+	stash := append(CheckoutBaseArgv(p.RepoDir), "stash", "push", "-m", "before checkout of "+p.Branch, "--")
+	for _, path := range blockers {
+		stash = append(stash, ":(literal)"+path)
+	}
 	// `stash push` exits 0 with nothing to save, so the ref is what says whether
 	// an entry exists. Popping without one would apply somebody's older stash.
 	if p.RunStep(stash) != 0 || stashHead() == before {
@@ -124,6 +131,29 @@ func checkoutStashingBlockers(p CheckoutBranchParams, checkout []string) int {
 		return retry
 	}
 	return 0
+}
+
+// editsTargetChanges lists tracked files edited since HEAD that `target` also
+// changes: the edits git refuses to overwrite.
+func editsTargetChanges(repoDir, target string) []string {
+	names := func(args ...string) []string {
+		out, ok := Try(append([]string{"diff", "--name-only", "-z", "--no-renames"}, args...), RunOpts{Cwd: repoDir})
+		if !ok {
+			return nil
+		}
+		return strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
+	}
+	changedByTarget := map[string]bool{}
+	for _, path := range names("HEAD", target) {
+		changedByTarget[path] = true
+	}
+	var blockers []string
+	for _, path := range names("HEAD") {
+		if changedByTarget[path] {
+			blockers = append(blockers, path)
+		}
+	}
+	return blockers
 }
 
 // CheckoutBaseArgv is the argv prefix for checkout's git steps.
