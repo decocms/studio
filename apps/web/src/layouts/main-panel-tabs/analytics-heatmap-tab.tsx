@@ -48,13 +48,13 @@ import { useT, type TFunction } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
 import { KEYS } from "@/lib/query-keys";
 import { fetchJson, isNotConfigured } from "./analytics-tab.tsx";
+import { HeatRangeInput } from "./analytics-heatmap-range.tsx";
 import {
   CLICK_TYPES,
   CTR_MIN_SEEN,
   FUNNEL_STEPS,
   HEAT_DEVICES,
   HEAT_MODES,
-  HEAT_MAX_DAYS,
   HEAT_RANGES,
   VIEW_PROTOCOL,
   elementCtr,
@@ -142,6 +142,7 @@ export function HeatmapView({
     from: utcDay(today - 6 * 86_400_000),
     to: utcDay(today),
   }));
+  const [pickerOpen, setPickerOpen] = useState(false);
   const period = rangeQuery(range, custom);
   const [mode, setMode] = useState<HeatMode>("clicks");
   const [clickType, setClickType] = useState<ClickType>("all");
@@ -249,33 +250,21 @@ export function HeatmapView({
           value: r,
           label: t(k(`range${r}`)),
         }))}
-        onChange={setRange}
+        onChange={(r) => {
+          setRange(r);
+          setPickerOpen(r === "custom");
+        }}
       />
       {range === "custom" && (
-        <>
-          <Input
-            type="date"
-            aria-label={t(k("rangeFrom"))}
-            className="h-8 w-36"
-            value={custom.from}
-            max={custom.to || undefined}
-            onChange={(e) => setCustom({ ...custom, from: e.target.value })}
-          />
-          <Input
-            type="date"
-            aria-label={t(k("rangeTo"))}
-            className="h-8 w-36"
-            value={custom.to}
-            min={custom.from || undefined}
-            max={utcDay(today)}
-            onChange={(e) => setCustom({ ...custom, to: e.target.value })}
-          />
-          {period === null && (
-            <span className="text-xs text-destructive">
-              {t(k("rangeInvalid"), { max: HEAT_MAX_DAYS })}
-            </span>
-          )}
-        </>
+        <HeatRangeInput
+          value={custom}
+          today={utcDay(today)}
+          locale={locale}
+          label={t(k("rangePick"))}
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          onChange={setCustom}
+        />
       )}
       {query.isFetching && model && <Spinner size="xs" />}
     </div>
