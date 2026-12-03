@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   type HubConversation,
   type HubMessage,
+  attachMedia,
   rulesOf,
   takeInOrder,
   toEvents,
 } from "./hub-forwarder";
+import { makeMediaFetcher } from "./hub-media";
 
 const conversation = (
   id: string,
@@ -227,5 +229,105 @@ describe("rulesOf", () => {
       visibility: "external",
       labels: [{ key: "account", value: "acme" }],
     });
+  });
+});
+
+describe("author and media", () => {
+  test("the author's photo and the person's photo ride along", () => {
+    const events = toEvents("whatsapp", {
+      conversations: [],
+      messages: [
+        message("g1", "m1", T1, { author_photo_url: "https://x/a.png" }),
+      ],
+      people: [
+        {
+          external_id: "p1",
+          name: "Ana",
+          email: null,
+          phone: null,
+          photo_url: "https://x/a.png",
+        },
+      ],
+    });
+    expect(events[0]).toMatchObject({
+      type: "person.upsert",
+      person: { name: "Ana", raw: { photo_url: "https://x/a.png" } },
+    });
+    expect(events[1]).toMatchObject({
+      message: {
+        author_name: "Member One",
+        raw: { withheld: false, author_photo_url: "https://x/a.png" },
+      },
+    });
+  });
+
+  test("attachMedia sets url on live files only", async () => {
+    const file = {
+      kind: "image",
+      mimetype: "image/jpeg",
+      bytes: 10,
+      r2_key: "k",
+    };
+    const live = message("g1", "m1", T1, { attachments: [{ ...file }] });
+    const withheld = message("g1", "m2", T1, {
+      attachments: [{ ...file }],
+      withheld: true,
+    });
+    const gone = message("g1", "m3", T1, {
+      attachments: [{ ...file, deleted_at: "x" }],
+    });
+    const noKey = message("g1", "m4", T1, { attachments: [{ kind: "image" }] });
+    const calls: string[] = [];
+    await attachMedia([live, withheld, gone, noKey], async (m) => {
+      calls.push(m.message_id);
+      return `https://studio/files/${m.message_id}.jpg`;
+    });
+    expect(calls).toEqual(["m1"]);
+    const [ev] = toEvents("whatsapp", {
+      conversations: [],
+      messages: [live],
+      people: [],
+    });
+    expect(ev).toMatchObject({
+      message: {
+        attachments: [
+          { type: "image/jpeg", size: 10, url: "https://studio/files/m1.jpg" },
+        ],
+      },
+    });
+  });
+
+  test("media fetcher: bearer, 404 skips, 500 throws, non-media skipped", async () => {
+    const seen: string[] = [];
+    const mk = (status: number) =>
+      makeMediaFetcher({
+        origin: "https://wa.example",
+        token: "t",
+        hoist: async () => "https://studio/api/org/files/channels-media/x.jpg",
+        fetchFn: (async (url: URL, init: RequestInit) => {
+          seen.push(
+            `${url.pathname} ${(init.headers as Record<string, string>).authorization}`,
+          );
+          return new Response("img", {
+            status,
+            headers: { "content-type": "image/jpeg" },
+          });
+        }) as unknown as typeof fetch,
+      });
+    const m = {
+      conversation_id: "1@g.us",
+      message_id: "A/B",
+      mimetype: "image/jpeg",
+      bytes: 3,
+    };
+    expect(await mk(200)(m)).toBe(
+      "https://studio/api/org/files/channels-media/x.jpg",
+    );
+    expect(seen).toEqual(["/api/media/1%40g.us/A%2FB Bearer t"]);
+    expect(await mk(404)(m)).toBeUndefined();
+    await expect(mk(500)(m)).rejects.toThrow("media 500");
+    expect(
+      await mk(200)({ ...m, mimetype: "application/pdf" }),
+    ).toBeUndefined();
   });
 });

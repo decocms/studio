@@ -20,6 +20,7 @@ import { Pool } from "pg";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { forwardConnection } from "./hub-forwarder";
+import { hubMediaFetcher } from "./hub-media";
 
 const HUB_FORWARDER_CRONTAB = "* * * * *";
 
@@ -88,12 +89,12 @@ async function hubForwarderWorkflowFn(
   // HUB_BATCH rows); shard or cap connections per tick if they number hundreds.
   for (const connection of connections) {
     const result = await DBOS.runStep(
-      () =>
+      async () =>
         forwardConnection(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
-          { rulesPass },
+          { rulesPass, fetchMedia: await hubMediaFetcher(db, connection) },
         ),
       { name: `forwardChannelConnection:${connection.id}` },
     );

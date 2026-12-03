@@ -65,6 +65,8 @@ export interface HubMessage extends HubRow {
   conversation_external_id: string;
   author_id: string | null;
   author_name: string | null;
+  /** The author's picture, from the hub's linked person (not every source has one). */
+  author_photo_url?: string | null;
   ts: Date;
   text: string | null;
   derived_text: string | null;
@@ -84,7 +86,16 @@ export interface HubPerson {
   name: string | null;
   email: string | null;
   phone: string | null;
+  photo_url?: string | null;
 }
+
+/** Fetches one message's file and returns the Studio URL it now lives at. */
+export type FetchMedia = (m: {
+  conversation_id: string;
+  message_id: string;
+  mimetype: string | undefined;
+  bytes: number | undefined;
+}) => Promise<string | undefined>;
 
 const after = (a: HubRow, b: HubCursor) =>
   a.mirrored_at > b.at || (a.mirrored_at === b.at && a.id > b.id);
@@ -204,6 +215,7 @@ export function toEvents(
         name: opt(p.name),
         email: opt(p.email),
         phone: opt(p.phone),
+        raw: p.photo_url ? { photo_url: p.photo_url } : undefined,
       },
     });
   }
@@ -226,7 +238,12 @@ export function toEvents(
         duration_ms: opt(m.duration_ms),
         edited_at: opt(m.edited_at),
         // Always sent, so a message that stops being withheld shows again.
-        raw: { withheld: m.withheld },
+        raw: {
+          withheld: m.withheld,
+          ...(m.author_photo_url
+            ? { author_photo_url: m.author_photo_url }
+            : {}),
+        },
       },
     });
     if (m.deleted_at) {
@@ -326,7 +343,9 @@ async function readHub(
     ),
     source.query<HubMessage>(
       `SELECT m.id, m.external_id, c.external_id AS conversation_external_id,
-          m.author_id, m.author_name, m.ts,
+          m.author_id,
+          coalesce(m.author_name, p.name, ps.name) AS author_name,
+          ps.photo_url AS author_photo_url, m.ts,
           CASE WHEN m.withheld THEN NULL ELSE m.text END AS text,
           CASE WHEN m.withheld THEN NULL ELSE m.derived_text END AS derived_text,
           CASE WHEN m.withheld THEN NULL ELSE m.attachments END AS attachments,
@@ -335,6 +354,8 @@ async function readHub(
           ${mirroredAt("m")} AS mirrored_at
         FROM channels.messages m
         JOIN channels.conversations c ON c.id = m.conversation_id
+        LEFT JOIN channels.people p ON p.id = m.author_id
+        LEFT JOIN channels.persons ps ON ps.id = p.person_id
         WHERE c.primary_connection = $1 AND c.personal_owner IS NULL
           AND m.personal_owner IS NULL AND ${next("m")}
         ORDER BY m.mirrored_at, m.id COLLATE "C"
@@ -351,13 +372,55 @@ async function readHub(
   const people = authors.length
     ? (
         await source.query<HubPerson>(
-          `SELECT external_id, name, email, phone FROM channels.people
-            WHERE id = ANY($1::text[])`,
+          `SELECT p.external_id, coalesce(p.name, ps.name) AS name, p.email, p.phone,
+              ps.photo_url
+            FROM channels.people p LEFT JOIN channels.persons ps ON ps.id = p.person_id
+            WHERE p.id = ANY($1::text[])`,
           [authors],
         )
       ).rows
     : [];
   return { ...batch, people };
+}
+
+/** Files fetched at once from the source's worker. */
+const MEDIA_PARALLEL = 8;
+
+/**
+ * Gives each message whose source kept a file (`r2_key`: WhatsApp) the URL the
+ * file has in Studio, as the attachment's `url`. A file the worker no longer
+ * has (fetch returns undefined) goes without; a failed fetch throws, so the
+ * tick retries from the same cursor. Withheld and deleted messages never get
+ * their file.
+ */
+export async function attachMedia(
+  messages: HubMessage[],
+  fetchMedia: FetchMedia,
+) {
+  const jobs = messages.flatMap((m) =>
+    m.withheld || m.deleted_at || !Array.isArray(m.attachments)
+      ? []
+      : m.attachments.flatMap((a: unknown) => {
+          const r = a as Record<string, unknown> | null;
+          return r && typeof r.r2_key === "string" && !r.deleted_at && !r.url
+            ? [{ m, r }]
+            : [];
+        }),
+  );
+  for (let i = 0; i < jobs.length; i += MEDIA_PARALLEL) {
+    await Promise.all(
+      jobs.slice(i, i + MEDIA_PARALLEL).map(async ({ m, r }) => {
+        const size = r.bytes ?? r.size;
+        const url = await fetchMedia({
+          conversation_id: m.conversation_external_id,
+          message_id: m.external_id,
+          mimetype: typeof r.mimetype === "string" ? r.mimetype : undefined,
+          bytes: typeof size === "number" ? size : undefined,
+        });
+        if (url) r.url = url;
+      }),
+    );
+  }
 }
 
 /**
@@ -369,7 +432,7 @@ export async function forwardConnection(
   source: Pool,
   connection: ChannelSourceSync,
   /** `rulesPass`: also run that rules pass (see `readHubRules`). */
-  opts: { limit?: number; rulesPass?: number } = {},
+  opts: { limit?: number; rulesPass?: number; fetchMedia?: FetchMedia } = {},
 ): Promise<{ forwarded: number; error?: string }> {
   const hubConnectionId = `${connection.source}:${connection.externalId}`;
   try {
@@ -379,6 +442,7 @@ export async function forwardConnection(
       connection.cursor,
       opts.limit ?? HUB_BATCH,
     );
+    if (opts.fetchMedia) await attachMedia(batch.messages, opts.fetchMedia);
     if (batch.cursor) {
       await storage.ingest(
         connection.organizationId,
