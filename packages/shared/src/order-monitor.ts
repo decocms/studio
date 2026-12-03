@@ -19,19 +19,38 @@ export type OrderMonitorStatus = "ok" | "warning" | "alert" | "low-volume";
 /** The commerce platform a store's orders are ingested from. */
 export type OrderMonitorPlatform = "vtex" | "shopify";
 
-const SHOPIFY_RULES = ORDER_MONITOR_RULES.filter(
-  (rule) => rule !== "checkout_failures",
+/**
+ * The rules a platform's stores are not judged by: what they count never
+ * reaches the lake for it, so they would only ever read zero. Such a rule is
+ * neither written nor alerted by the sweep, nor shown.
+ */
+const RULES_NOT_JUDGED: Record<
+  OrderMonitorPlatform,
+  readonly OrderMonitorRule[]
+> = {
+  vtex: [],
+  // A checkout that fails creates no Shopify order, so there are no incomplete
+  // orders to count. A declined payment is too rare a cancellation there to
+  // judge, so the ingest writes none as a denial; an expired payment arrives
+  // as a cancellation, which `cancel_spike` judges.
+  shopify: ["checkout_failures", "denied_spike"],
+};
+
+const RULES_JUDGED = new Map(
+  Object.entries(RULES_NOT_JUDGED).map(([platform, hidden]) => [
+    platform,
+    ORDER_MONITOR_RULES.filter((rule) => !hidden.includes(rule)),
+  ]),
 );
 
 /**
- * The rules a store of `platform` is judged by. Shopify has no incomplete
- * orders (a checkout that fails creates no order), so `checkout_failures`
- * would only ever read zero there: it is neither judged nor shown.
+ * The rules a store of `platform` is judged by. Every rule for a store read
+ * from a build that knew no platform, which was a VTEX one.
  */
 export function orderMonitorRules(
   platform: OrderMonitorPlatform,
 ): readonly OrderMonitorRule[] {
-  return platform === "shopify" ? SHOPIFY_RULES : ORDER_MONITOR_RULES;
+  return RULES_JUDGED.get(platform) ?? ORDER_MONITOR_RULES;
 }
 
 /** The rules any of `platforms` is judged by, in the rules' own order: a table's columns across stores. */

@@ -538,30 +538,35 @@ export function CancellationsChart({
           : null,
     };
   });
+  // A store not judged by payment denials has none in the lake to draw.
   const kinds = [
     { id: "canceled" as const, label: t("orderMonitor.canceled") },
-    { id: "denied" as const, label: t("orderMonitor.denied") },
+    ...(orderMonitorRules(day.platform).includes("denied_spike")
+      ? [{ id: "denied" as const, label: t("orderMonitor.denied") }]
+      : []),
   ];
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-0.5 self-start rounded-lg border border-border p-0.5">
-        {kinds.map((k) => (
-          <button
-            key={k.id}
-            type="button"
-            aria-pressed={kind === k.id}
-            onClick={() => setKind(k.id)}
-            className={cn(
-              "rounded-lg px-3 py-1 text-xs font-medium transition-colors",
-              kind === k.id
-                ? "bg-muted text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {k.label}
-          </button>
-        ))}
-      </div>
+      {kinds.length > 1 && (
+        <div className="flex items-center gap-0.5 self-start rounded-lg border border-border p-0.5">
+          {kinds.map((k) => (
+            <button
+              key={k.id}
+              type="button"
+              aria-pressed={kind === k.id}
+              onClick={() => setKind(k.id)}
+              className={cn(
+                "rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                kind === k.id
+                  ? "bg-muted text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      )}
       <ChartContainer
         config={{
           today: { label: t("orderMonitor.series.today"), color: COLOR_TODAY },

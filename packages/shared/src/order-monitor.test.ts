@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   ORDER_MONITOR_RULES,
+  type OrderMonitorPlatform,
   orderMonitorPlatformName,
   orderMonitorPlatformNames,
   orderMonitorRules,
@@ -12,27 +13,30 @@ describe("orderMonitorRules", () => {
     expect(orderMonitorRules("vtex")).toEqual([...ORDER_MONITOR_RULES]);
   });
 
-  test("a Shopify store is judged by every rule but checkout failures", () => {
+  test("a Shopify store is judged by neither failed checkouts nor payment denials", () => {
     expect(orderMonitorRules("shopify")).toEqual([
       "orders_drop",
-      "denied_spike",
       "cancel_spike",
     ]);
+  });
+
+  test("a store with no platform, read from an older build, keeps every rule", () => {
+    const none = undefined as unknown as OrderMonitorPlatform;
+    expect(orderMonitorRules(none)).toEqual([...ORDER_MONITOR_RULES]);
   });
 });
 
 describe("orderMonitorRulesOfAny", () => {
-  test("keeps failed checkouts while any store is a VTEX one", () => {
+  test("keeps every rule while any store is a VTEX one", () => {
     expect(orderMonitorRulesOfAny(["shopify", "vtex"])).toEqual([
       ...ORDER_MONITOR_RULES,
     ]);
     expect(orderMonitorRulesOfAny(["vtex"])).toEqual([...ORDER_MONITOR_RULES]);
   });
 
-  test("drops failed checkouts when every store is a Shopify one", () => {
+  test("drops the rules no store is judged by when every store is a Shopify one", () => {
     expect(orderMonitorRulesOfAny(["shopify", "shopify"])).toEqual([
       "orders_drop",
-      "denied_spike",
       "cancel_spike",
     ]);
   });

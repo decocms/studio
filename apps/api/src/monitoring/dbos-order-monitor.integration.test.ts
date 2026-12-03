@@ -188,7 +188,7 @@ describe("writeStates judges a store by its platform's rules", () => {
     connectionId: "conn_sweep_recorded",
     title: "Recorded Store",
   };
-  /** Every rule in alert, the failed checkouts included. */
+  /** Every rule in alert, the ones a Shopify store isn't judged by included. */
   const allAlert: Record<Rule, Verdict> = {
     orders_drop: verdict("alert"),
     denied_spike: verdict("alert", 60),
@@ -223,7 +223,7 @@ describe("writeStates judges a store by its platform's rules", () => {
     await closeTestPgDatabase(database);
   });
 
-  test("a Shopify store gets no failed-checkouts verdict and no alert for one", async () => {
+  test("a Shopify store gets no failed-checkouts or payment-denied verdict, and no alert for either", async () => {
     const written = await writeStates(
       database.db,
       shopifyStore,
@@ -233,18 +233,31 @@ describe("writeStates judges a store by its platform's rules", () => {
     );
     expect(written?.states.map((s) => s.rule)).toEqual([
       "orders_drop",
-      "denied_spike",
       "cancel_spike",
     ]);
-    expect(written?.opened).toHaveLength(3);
+    expect(written?.opened).toHaveLength(2);
     expect(await rulesOf(shopifyStore)).toEqual([
       "cancel_spike",
-      "denied_spike",
       "orders_drop",
     ]);
     expect(await alertRules(shopifyStore)).toEqual([
       "cancel_spike",
-      "denied_spike",
+      "orders_drop",
+    ]);
+  });
+
+  test("a Shopify store's next tick doesn't bring the hidden rules back", async () => {
+    const written = await writeStates(
+      database.db,
+      shopifyStore,
+      minute(8),
+      allAlert,
+      "America/Sao_Paulo",
+    );
+    // Still in alert: nothing new opens, and no state appears for a hidden rule.
+    expect(written?.opened).toEqual([]);
+    expect(await rulesOf(shopifyStore)).toEqual([
+      "cancel_spike",
       "orders_drop",
     ]);
   });

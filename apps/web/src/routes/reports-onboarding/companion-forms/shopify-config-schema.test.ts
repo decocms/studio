@@ -87,6 +87,23 @@ describe("the Shopify form's credentials", () => {
   });
 });
 
+describe("the Shopify form's store domain", () => {
+  it("is taken as typed: no check against a handle, nothing rewritten but the spaces around it", () => {
+    for (const storeDomain of [
+      "my-handle.myshopify.com",
+      "My-Handle.MyShopify.com",
+      "shop.example.com",
+      "https://my-handle.myshopify.com/",
+    ]) {
+      expect(issues({ storeDomain, accessToken: "static-token" })).toEqual({});
+      expect(
+        shopifyConfigSave({ ...blank, storeDomain: ` ${storeDomain} ` }).values
+          .storeDomain,
+      ).toBe(storeDomain);
+    }
+  });
+});
+
 describe("the Shopify form on edit", () => {
   it("keeps a stored token when the field is left blank", () => {
     expect(issues({}, { token: true, clientSecret: false })).toEqual({});
