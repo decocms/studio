@@ -29,7 +29,10 @@ export function Avatar({
       url={src ?? undefined}
       shape={square ? "square" : "circle"}
       size="sm"
-      className={cn(square && "rounded-[27%]", className)}
+      // No hairline: Studio's avatar draws one only around a picture, and a
+      // face must look the same when its picture fails to load as when the
+      // person never had one (the initials on the name's colour).
+      className={cn("outline-0", square && "rounded-[27%]", className)}
     />
   );
 }
