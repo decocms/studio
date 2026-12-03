@@ -151,6 +151,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            order_monitor_shopify?: boolean | undefined;
           }
         | null
         | undefined;
@@ -251,6 +252,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            order_monitor_shopify?: boolean | undefined;
           }
         | undefined;
       submodule_credentials?: { host: string; secretId: string }[] | undefined;
@@ -343,6 +345,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            order_monitor_shopify?: boolean | undefined;
           }
         | null
         | undefined;

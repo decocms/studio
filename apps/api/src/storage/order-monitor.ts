@@ -1,11 +1,19 @@
+import type { OrderMonitorPlatform } from "@decocms/shared/order-monitor";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { z } from "zod";
+import {
+  ingestPlatform,
+  type OrderIngestUrls,
+} from "@/monitoring/order-platforms";
 import type { Database } from "./types";
 
 /** An ingest install: one store the order monitor watches. */
 export interface MonitoredStore {
   organizationId: string;
   connectionId: string;
+  /** Absent on a sweep tick recorded before Shopify stores existed: VTEX. */
+  platform?: OrderMonitorPlatform;
   /** Who installed it; the sweep reads the org's plan as this user. */
   createdBy: string;
   /** The install's title, which names the store in an alert. */
@@ -124,15 +132,59 @@ const RERUN_COLUMNS = [
   "computed_at",
 ] as const;
 
+/** The URLs an ingest install is found by: VTEX's, and Shopify's when there is one. */
+const installUrls = (urls: OrderIngestUrls) =>
+  urls.shopify === null ? [urls.vtex] : [urls.vtex, urls.shopify];
+
 /**
  * Order-monitor verdicts (migration 255) and model forecasts (migration 275).
  * `listIngestInstalls` spans every org and exists only for the sweep; the rest
  * take the org in the WHERE clause.
+ *
+ * An install is a store when it is active and sits at one of the ingest's
+ * URLs; a Shopify one only while its org has `order_monitor_shopify` on.
  */
 export class OrderMonitorStorage {
   constructor(private readonly db: Kysely<Database>) {}
 
-  async listIngestInstalls(ingestUrl: string): Promise<MonitoredStore[]> {
+  /**
+   * `rows` that are stores, each with its platform. The flags are read only
+   * when a Shopify install is among them.
+   */
+  private async stores<
+    T extends { organization_id: string; connection_url: string | null },
+  >(
+    rows: T[],
+    urls: OrderIngestUrls,
+  ): Promise<(T & { platform: OrderMonitorPlatform })[]> {
+    const installs = rows.flatMap((row) => {
+      const platform = ingestPlatform(urls, row.connection_url);
+      return platform ? [{ ...row, platform }] : [];
+    });
+    const shopifyOrgs = [
+      ...new Set(
+        installs
+          .filter((i) => i.platform === "shopify")
+          .map((i) => i.organization_id),
+      ),
+    ];
+    if (shopifyOrgs.length === 0) return installs;
+    const settings = await this.db
+      .selectFrom("organization_settings")
+      .select(["organizationId", "flags"])
+      .where("organizationId", "in", shopifyOrgs)
+      .execute();
+    const enabled = new Set(
+      settings
+        .filter((row) => orgFlagEnabled(row.flags, "order_monitor_shopify"))
+        .map((row) => row.organizationId),
+    );
+    return installs.filter(
+      (i) => i.platform !== "shopify" || enabled.has(i.organization_id),
+    );
+  }
+
+  async listIngestInstalls(urls: OrderIngestUrls): Promise<MonitoredStore[]> {
     const rows = await this.db
       .selectFrom("connections as c")
       .innerJoin("organization as o", "o.id", "c.organization_id")
@@ -141,65 +193,92 @@ export class OrderMonitorStorage {
         "c.organization_id",
         "c.created_by",
         "c.title",
+        "c.connection_url",
         "o.slug",
       ])
-      .where("c.connection_url", "=", ingestUrl)
+      .where("c.connection_url", "in", installUrls(urls))
       .where("c.status", "=", "active")
       .orderBy("c.id")
       .execute();
-    return rows.map((r) => ({
+    return (await this.stores(rows, urls)).map((r) => ({
       organizationId: r.organization_id,
       connectionId: r.id,
+      platform: r.platform,
       createdBy: r.created_by,
       title: r.title,
       orgSlug: r.slug,
     }));
   }
 
-  /** The orgs with an active ingest install, by name: what an admin org can look into. */
+  /** The orgs with a store, by name: what an admin org can look into. */
   async listMonitoredOrgs(
-    ingestUrl: string,
+    urls: OrderIngestUrls,
   ): Promise<{ id: string; slug: string; name: string }[]> {
-    return this.db
+    const rows = await this.db
       .selectFrom("connections as c")
       .innerJoin("organization as o", "o.id", "c.organization_id")
-      .select(["o.id", "o.slug", "o.name"])
-      .where("c.connection_url", "=", ingestUrl)
+      .select([
+        "o.id",
+        "o.slug",
+        "o.name",
+        "c.organization_id",
+        "c.connection_url",
+      ])
+      .where("c.connection_url", "in", installUrls(urls))
       .where("c.status", "=", "active")
       .distinct()
       .orderBy("o.name")
       .execute();
+    const orgs = new Map(
+      (await this.stores(rows, urls)).map((r) => [
+        r.id,
+        { id: r.id, slug: r.slug, name: r.name },
+      ]),
+    );
+    return [...orgs.values()];
   }
 
-  /** The org an active ingest install belongs to; null when it isn't one. */
-  async findInstallOrg(
+  /** The store `connectionId` is: its org and platform; null when it isn't one. */
+  async findStore(
     connectionId: string,
-    ingestUrl: string,
-  ): Promise<string | null> {
-    const row = await this.db
-      .selectFrom("connections")
-      .select("organization_id")
-      .where("id", "=", connectionId)
-      .where("connection_url", "=", ingestUrl)
-      .where("status", "=", "active")
-      .executeTakeFirst();
-    return row?.organization_id ?? null;
-  }
-
-  /** The org's active ingest installs, by title. */
-  async listOrgStores(
-    organizationId: string,
-    ingestUrl: string,
-  ): Promise<{ connectionId: string; title: string }[]> {
+    urls: OrderIngestUrls,
+  ): Promise<{
+    organizationId: string;
+    platform: OrderMonitorPlatform;
+  } | null> {
     const rows = await this.db
       .selectFrom("connections")
-      .select(["id", "title"])
+      .select(["organization_id", "connection_url"])
+      .where("id", "=", connectionId)
+      .where("connection_url", "in", installUrls(urls))
+      .where("status", "=", "active")
+      .execute();
+    const [store] = await this.stores(rows, urls);
+    return store
+      ? { organizationId: store.organization_id, platform: store.platform }
+      : null;
+  }
+
+  /** The org's stores, by title. */
+  async listOrgStores(
+    organizationId: string,
+    urls: OrderIngestUrls,
+  ): Promise<
+    { connectionId: string; title: string; platform: OrderMonitorPlatform }[]
+  > {
+    const rows = await this.db
+      .selectFrom("connections")
+      .select(["id", "title", "organization_id", "connection_url"])
       .where("organization_id", "=", organizationId)
-      .where("connection_url", "=", ingestUrl)
+      .where("connection_url", "in", installUrls(urls))
       .where("status", "=", "active")
       .orderBy("title")
       .execute();
-    return rows.map((r) => ({ connectionId: r.id, title: r.title }));
+    return (await this.stores(rows, urls)).map((r) => ({
+      connectionId: r.id,
+      title: r.title,
+      platform: r.platform,
+    }));
   }
 
   /** Every state row of the org, or of one store when `connectionId` is set. */

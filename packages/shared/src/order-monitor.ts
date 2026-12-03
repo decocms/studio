@@ -16,6 +16,73 @@ export const ORDER_MONITOR_RULES = [
 export type OrderMonitorRule = (typeof ORDER_MONITOR_RULES)[number];
 export type OrderMonitorStatus = "ok" | "warning" | "alert" | "low-volume";
 
+/** The commerce platform a store's orders are ingested from. */
+export type OrderMonitorPlatform = "vtex" | "shopify";
+
+/**
+ * The rules a platform's stores are not judged by: what they count never
+ * reaches the lake for it, so they would only ever read zero. Such a rule is
+ * neither written nor alerted by the sweep, nor shown.
+ */
+const RULES_NOT_JUDGED: Record<
+  OrderMonitorPlatform,
+  readonly OrderMonitorRule[]
+> = {
+  vtex: [],
+  // A checkout that fails creates no Shopify order, so there are no incomplete
+  // orders to count. A declined payment is too rare a cancellation there to
+  // judge, so the ingest writes none as a denial; an expired payment arrives
+  // as a cancellation, which `cancel_spike` judges.
+  shopify: ["checkout_failures", "denied_spike"],
+};
+
+const RULES_JUDGED = new Map(
+  Object.entries(RULES_NOT_JUDGED).map(([platform, hidden]) => [
+    platform,
+    ORDER_MONITOR_RULES.filter((rule) => !hidden.includes(rule)),
+  ]),
+);
+
+/**
+ * The rules a store of `platform` is judged by. Every rule for a store read
+ * from a build that knew no platform, which was a VTEX one.
+ */
+export function orderMonitorRules(
+  platform: OrderMonitorPlatform,
+): readonly OrderMonitorRule[] {
+  return RULES_JUDGED.get(platform) ?? ORDER_MONITOR_RULES;
+}
+
+/** The rules any of `platforms` is judged by, in the rules' own order: a table's columns across stores. */
+export function orderMonitorRulesOfAny(
+  platforms: readonly OrderMonitorPlatform[],
+): OrderMonitorRule[] {
+  return ORDER_MONITOR_RULES.filter((rule) =>
+    platforms.some((platform) => orderMonitorRules(platform).includes(rule)),
+  );
+}
+
+/** The platform by its own name, which is the same in every language. */
+export function orderMonitorPlatformName(
+  platform: OrderMonitorPlatform,
+): string {
+  return platform === "shopify" ? "Shopify" : "VTEX";
+}
+
+/** The platforms among `platforms`, each named once, VTEX first: "VTEX", "Shopify", "VTEX + Shopify". */
+export function orderMonitorPlatformNames(
+  platforms: readonly OrderMonitorPlatform[],
+): string {
+  const names: string[] = [];
+  if (platforms.some((p) => p !== "shopify")) {
+    names.push(orderMonitorPlatformName("vtex"));
+  }
+  if (platforms.includes("shopify")) {
+    names.push(orderMonitorPlatformName("shopify"));
+  }
+  return names.join(" + ");
+}
+
 /** `warnAt`/`alertAt` are below expected for a drop, above it for a spike. Buckets are 15 minutes of the store's local day; `from` is negative while the window reaches into the day before. */
 export interface OrderMonitorVerdict {
   status: OrderMonitorStatus;
@@ -33,8 +100,8 @@ export interface OrderMonitorVerdict {
  * What makes a rule alert, per org. `orders_drop`: the hour brought less than
  * `threshold` % of expected, judged once `minVolume` orders were expected.
  * The spikes (`checkout_failures` included: orders VTEX left incomplete, which
- * never reach the order flow): `threshold` times expected, and at least
- * `minVolume` in the hour.
+ * never reach the order flow; VTEX stores only): `threshold` times expected,
+ * and at least `minVolume` in the hour.
  */
 export interface OrderMonitorThreshold {
   threshold: number;
@@ -66,8 +133,10 @@ export interface OrderMonitorRuleState {
 export interface OrderMonitorStore {
   connectionId: string;
   title: string;
-  /** Agents that aggregate the VTEX connection this store's ingest is bound to. */
+  platform: OrderMonitorPlatform;
+  /** Agents that aggregate the platform connection this store's ingest is bound to. */
   agentIds: string[];
+  /** The states of `orderMonitorRules(platform)`. */
   rules: OrderMonitorRuleState[];
 }
 
@@ -94,6 +163,7 @@ export interface OrderMonitorChannel {
 export interface OrderMonitorDay {
   at: string;
   timezone: string;
+  platform: OrderMonitorPlatform;
   /** The local day, `YYYY-MM-DD`. */
   date: string;
   /** Fully elapsed 15-minute buckets (ingest grace included): what the rules judge. */
@@ -140,6 +210,7 @@ export interface OrderMonitorDay {
     /** The baseline × today's level, as `headline.projected`; null without reference days. */
     projection: OrderMonitorForecast | null;
   };
+  /** Every rule's verdict; the store is judged by `orderMonitorRules(platform)` only. */
   verdicts: Record<OrderMonitorRule, OrderMonitorVerdict>;
   /** Hours of history the ingest still has queued; null once it's all in. Days not in yet are left out of the baseline. */
   backfill: { pending: number; total: number } | null;

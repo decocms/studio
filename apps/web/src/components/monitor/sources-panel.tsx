@@ -2,14 +2,24 @@
  * How the page names its sources.
  */
 
+import {
+  type OrderMonitorPlatform,
+  orderMonitorPlatformNames,
+} from "@decocms/shared/order-monitor";
 import type { TFunction } from "@/i18n/use-t.ts";
 import type { SourceId } from "./board";
 
-/** The platform behind a source, by its own name. */
-export function platformName(id: SourceId, t: TFunction): string {
+const VTEX_ONLY: readonly OrderMonitorPlatform[] = ["vtex"];
+
+/** The platform behind a source, by its own name; orders, by the names of `orders`. */
+export function platformName(
+  id: SourceId,
+  t: TFunction,
+  orders: readonly OrderMonitorPlatform[] = VTEX_ONLY,
+): string {
   switch (id) {
     case "orders":
-      return t("monitor.platform.orders");
+      return orderMonitorPlatformNames(orders);
     case "site":
       return t("monitor.platform.site");
     case "deploys":

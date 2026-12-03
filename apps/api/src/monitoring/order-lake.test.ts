@@ -18,6 +18,9 @@ mock.module("../customer-lake/client", () => ({
     if (sql.includes("minOrNull(changed_at)")) {
       return [{ days_ago: null }];
     }
+    if (sql.includes("FROM customer_lake.backfill_hours")) {
+      return rowsBySql.get("backfill") ?? [];
+    }
     if (sql.includes("sales_channel AS channel")) {
       if (failSql.has("channels")) throw new Error("boom");
       return rowsBySql.get("channels") ?? [];
@@ -160,6 +163,29 @@ describe("loadStoreDay", () => {
 
     expect(day?.channels).toBeUndefined();
     expect(day?.timezone).toBe("UTC");
+  });
+
+  it("reads the backfill's reach: what is still queued, and the oldest day it queued", async () => {
+    rowsBySql.set("backfill", [
+      { days_ago: "2", pending: "0", hours: "24" },
+      { days_ago: "140", pending: "3", hours: "9" },
+      { days_ago: "30", pending: "0", hours: "24" },
+    ]);
+
+    const day = await loadStoreDay("org", "conn", new Date());
+
+    expect(day?.backfill).toEqual({
+      pending: 3,
+      total: 57,
+      days: [140],
+      oldest: 140,
+    });
+  });
+
+  it("has no oldest backfill day for a store whose install queued none", async () => {
+    const day = await loadStoreDay("org", "conn", new Date());
+
+    expect(day?.backfill).toEqual({ pending: 0, total: 0, days: [] });
   });
 
   it("still returns the real orders/events data when the approximate-cancels read fails", async () => {

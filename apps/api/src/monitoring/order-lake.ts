@@ -102,7 +102,9 @@ const APPROX_CANCELS_SQL = byDay(
   ["canceled", "denied"],
 );
 
-// `order_events` starts at the install (backfill writes only `orders`).
+// A VTEX store's `order_events` start at the install: its backfill writes only
+// `orders`. The Shopify backfill writes the cancellation and expiry events of
+// the history it loads, so those start where it does (`eventHistoryDaysAgo`).
 const FIRST_EVENT_SQL = `
   SELECT ${daysAgo("minOrNull(changed_at)")} AS days_ago
   FROM customer_lake.order_events
@@ -378,6 +380,9 @@ export async function loadStoreDay(
       days: backfill
         .filter((r) => Number(r.pending) > 0)
         .map((r) => Number(r.days_ago)),
+      ...(backfill.length > 0
+        ? { oldest: Math.max(...backfill.map((r) => Number(r.days_ago))) }
+        : {}),
     },
     approximate,
     channels,

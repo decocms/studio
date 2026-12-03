@@ -50,6 +50,28 @@ describe("CancellationsChart", () => {
     expect(denied).toHaveAttribute("aria-pressed", "true");
     expect(canceled).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("keeps the payment-denied view for a VTEX store", () => {
+    const { getByRole } = render(
+      <CancellationsChart
+        day={{ ...DAY, platform: "vtex" }}
+        pushes={undefined}
+      />,
+    );
+    expect(getByRole("button", { name: "Payment denied" })).toBeInTheDocument();
+  });
+
+  it("offers no payment-denied view for a Shopify store, which has none", () => {
+    const { queryByRole } = render(
+      <CancellationsChart
+        day={{ ...DAY, platform: "shopify" }}
+        pushes={undefined}
+      />,
+    );
+    expect(queryByRole("button", { name: "Payment denied" })).toBeNull();
+    // One kind left: no toggle to choose it with.
+    expect(queryByRole("button", { name: "Canceled" })).toBeNull();
+  });
 });
 
 describe("splitRunningHour", () => {

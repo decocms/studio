@@ -54,4 +54,6 @@ export const orderMonitor = {
   "orderMonitor.noStoresTitle": "Nenhuma loja monitorada",
   "orderMonitor.noStoresBody":
     "Instale o app de ingestão de pedidos em uma conexão VTEX para acompanhar o fluxo de pedidos aqui.",
+  "orderMonitor.noStoresBodyAnyPlatform":
+    "Conecte uma loja VTEX ou Shopify com as credenciais dela para acompanhar o fluxo de pedidos aqui.",
 } satisfies Record<keyof typeof orderMonitorEn, string>;

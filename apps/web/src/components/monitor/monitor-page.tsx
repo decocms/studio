@@ -246,6 +246,16 @@ export function MonitorPage({
   };
   const stateOf = (id: SourceId) =>
     board.sources.find((s) => s.id === id)?.state ?? "off";
+  /** A source's line in a connect card: its state, and for orders its platforms. */
+  const stepOf = (source: SourceId) => {
+    const row = board.sources.find((s) => s.id === source);
+    return {
+      source,
+      state: row?.state ?? "off",
+      platforms: row?.platforms,
+      icon: row?.icon,
+    };
+  };
   const view = selection.view ?? "metrics";
   const day = selection.date ?? localDay(new Date());
   const today = day === localDay(new Date());
@@ -434,10 +444,7 @@ export function MonitorPage({
         kind="metrics"
         title={t("monitor.locked.metrics.title")}
         steps={(["orders", "analytics", "site", "deploys"] as const).map(
-          (source) => ({
-            source,
-            state: stateOf(source),
-          }),
+          stepOf,
         )}
         link={connectLink(orgSlug, scopeId)}
       >
@@ -482,8 +489,7 @@ export function MonitorPage({
             <ConnectMore
               steps={(["orders", "analytics", "site", "deploys"] as const).map(
                 (source) => ({
-                  source,
-                  state: stateOf(source),
+                  ...stepOf(source),
                   // On the Overview a store is what alerts come from.
                   meta:
                     source === "orders"

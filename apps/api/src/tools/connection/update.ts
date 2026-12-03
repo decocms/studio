@@ -18,12 +18,16 @@ import {
 import { getSettings } from "../../settings";
 import { getMcpListCache } from "../../mcp-clients/mcp-list-cache";
 import { invalidateConnectionCaches } from "../../mcp-clients/mcp-cache-invalidation";
-import { provisionOrderIngest } from "../../monitoring/order-ingest-install";
+import {
+  provisionOrderIngest,
+  storePlatform,
+} from "../../monitoring/order-ingest-install";
 import { injectSelfSentinel, validateConfiguration } from "./credential-grants";
 import { fetchToolsFromMCP } from "./fetch-tools";
 import { saveConnectionWithConfiguration } from "./save-configuration";
 import { assertMayMoveCredentials } from "./credential-origin-guard";
 import { toPublicConnection } from "./public-connection";
+import { connectionSecretFields } from "./secret-fields";
 import { assertSiteSlugUnchanged } from "../virtual/site-slug-guard";
 import { pinnedSiteSlugOnRename } from "../virtual/pin-site-slug";
 import {
@@ -315,8 +319,10 @@ export const COLLECTION_CONNECTIONS_UPDATE = defineTool({
       tools: null,
       configuration_state: finalState as Record<string, unknown>,
       configuration_scopes: finalScopes,
-      configuration_secret_fields:
+      configuration_secret_fields: connectionSecretFields(
+        { ...existing, ...data },
         fetchResult?.secretFields ?? existing.configuration_secret_fields,
+      ),
       // secretFields is null when MCP_CONFIGURATION did not answer.
       configuration_secret_delivery: fetchResult?.secretFields
         ? (fetchResult.secretDelivery ?? null)
@@ -342,8 +348,21 @@ export const COLLECTION_CONNECTIONS_UPDATE = defineTool({
     // (possibly now-unauthorized) responses aren't served against the new config.
     invalidateConnectionCaches(id);
 
-    if (savedConfigurationChanged) {
-      await provisionOrderIngest(ctx, { organization, userId, connection });
+    // A Shopify store's credential can be the connection's token alone, which
+    // is no configuration change.
+    const tokenChanged =
+      data.connection_token !== undefined &&
+      data.connection_token !== existing.connection_token;
+    if (
+      savedConfigurationChanged ||
+      (tokenChanged && storePlatform(connection) === "shopify")
+    ) {
+      await provisionOrderIngest(ctx, {
+        organization,
+        userId,
+        connection,
+        previous: existing,
+      });
     }
 
     return {

@@ -23,10 +23,12 @@
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
 import { ORDER_MONITOR_ALERT_SOURCE } from "@decocms/shared/alerts";
-import type { OrderMonitorVerdict } from "@decocms/shared/order-monitor";
+import {
+  orderMonitorRules,
+  type OrderMonitorVerdict,
+} from "@decocms/shared/order-monitor";
 import { type Kysely, sql } from "kysely";
 import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
-import { isCustomerLakeConfigured } from "@/customer-lake/client";
 import { ORDER_FORECAST_QUEUE } from "@/dispatch-queue/queue-names";
 import { getSettings } from "@/settings";
 import { AlertStorage } from "@/storage/alerts";
@@ -56,10 +58,10 @@ import {
   type TimestralService,
 } from "./order-forecast";
 import { type HourlyDay, loadHourlyHistory, loadStoreDay } from "./order-lake";
+import { orderIngestUrls } from "./order-platforms";
 import {
   baselineClose,
   evaluateStore,
-  RULES,
   type Rule,
   type Verdict,
 } from "./order-rules";
@@ -104,9 +106,9 @@ function requireDb(): Kysely<Database> {
 const storage = () => new OrderMonitorStorage(requireDb());
 
 async function loadMonitoredStores(): Promise<MonitoredStore[]> {
-  const ingestUrl = getSettings().orderMonitorIngestUrl;
-  if (!ingestUrl || !isCustomerLakeConfigured()) return [];
-  const installs = await storage().listIngestInstalls(ingestUrl);
+  const ingestUrls = orderIngestUrls();
+  if (!ingestUrls) return [];
+  const installs = await storage().listIngestInstalls(ingestUrls);
   const allowed = await Promise.all(
     installs.map((s) =>
       orgHasFeatureAsUser(s.createdBy, s.organizationId, "monitoring"),
@@ -131,7 +133,8 @@ const storeLock = (trx: Kysely<Database>, connectionId: string) =>
   );
 
 /**
- * Writes one tick's verdicts and returns them with the ones they replaced.
+ * Writes one tick's verdicts, those of the rules the store's platform is
+ * judged by, and returns them with the ones they replaced.
  * Overlapping ticks (one ran past 5 min) take turns per store, and an older
  * tick that lost the race writes nothing over newer verdicts (null). A tick
  * re-run after its write committed (crash before DBOS recorded the step) gets
@@ -140,7 +143,7 @@ const storeLock = (trx: Kysely<Database>, connectionId: string) =>
  */
 export async function writeStates(
   db: Kysely<Database>,
-  { organizationId, connectionId, orgSlug, title }: MonitoredStore,
+  { organizationId, connectionId, orgSlug, title, platform }: MonitoredStore,
   at: Date,
   verdicts: Record<Rule, Verdict>,
   timezone: string,
@@ -164,7 +167,7 @@ export async function writeStates(
         ];
       }),
     );
-    const states = RULES.map((rule) => {
+    const states = orderMonitorRules(platform ?? "vtex").map((rule) => {
       const before = prev.get(rule);
       const verdict: OrderMonitorVerdict = { ...verdicts[rule], timezone };
       return {
@@ -216,6 +219,7 @@ async function evaluateOneStore(
     const verdicts = evaluateStore(
       day,
       await loadThresholds(new AlertStorage(requireDb()), organizationId),
+      store.platform ?? "vtex",
     );
     const today = day.days[0];
     const inHour = Math.floor(day.done / 4) * 4;
