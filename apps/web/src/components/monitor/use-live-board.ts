@@ -33,6 +33,7 @@ import {
 } from "@/sdk";
 import {
   type Comparison,
+  countsAsShopifyStore,
   type Deploy,
   type Kpi,
   type MetricPoint,
@@ -159,7 +160,10 @@ export function useLiveBoard(
   const analytics = connections.filter((c) => matches(c, "google-analytics"));
   const search = connections.filter((c) => matches(c, "search-console"));
   const commerce = connections.filter(
-    (c) => matches(c, "vtex") || matches(c, "shopify"),
+    (c) =>
+      matches(c, "vtex") ||
+      (matches(c, "shopify") &&
+        countsAsShopifyStore(c.configuration_state, shopifyMonitor)),
   );
   const shopify = commerce.filter((c) => matches(c, "shopify"));
   const platforms = ordersPlatforms(

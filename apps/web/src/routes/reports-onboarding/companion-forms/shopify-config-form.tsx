@@ -78,7 +78,7 @@ export function ShopifyConfigForm({
   }, [isPending, onIsPendingChange]);
 
   const handleSubmit = form.handleSubmit(async (data) => {
-    const { values, remove, connectionToken } = shopifyConfigSave(data);
+    const { values, remove, connectionToken } = shopifyConfigSave(data, stored);
     save(values, { connectionToken, remove });
   });
 

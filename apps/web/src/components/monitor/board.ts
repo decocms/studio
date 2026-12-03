@@ -224,6 +224,22 @@ export function ordersPlatforms(
   return platforms.length > 0 ? platforms : ["vtex"];
 }
 
+/**
+ * Whether a Shopify connection counts toward the orders source. With the
+ * Shopify monitor on, only one that names its store, as the install requires:
+ * a connection signed in through OAuth carries no store domain and never gets
+ * an ingest, so counting it would leave a store pending that never arrives.
+ * Without the monitor every Shopify connection counts, as before it existed.
+ */
+export function countsAsShopifyStore(
+  configurationState: Record<string, unknown> | null | undefined,
+  shopifyMonitor: boolean,
+): boolean {
+  if (!shopifyMonitor) return true;
+  const domain = configurationState?.storeDomain;
+  return typeof domain === "string" && domain.trim() !== "";
+}
+
 export interface SourceRow {
   id: SourceId;
   state: SourceState;

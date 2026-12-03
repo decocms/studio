@@ -2,11 +2,15 @@
  * What the Shopify connection form accepts and what a submit saves.
  *
  * `storeDomain` and `apiVersion` are the MCP's configuration state. The
- * credential is one of two: a static Admin API access token, kept on the
- * connection's `connection_token` (apps created before 2026-12-01), or the
- * app's Client ID and Client secret, kept in the configuration state as
- * `clientId` and `clientSecret`, from which the Shopify MCP and the order
- * ingest each mint their own short-lived tokens. Studio mints none.
+ * credentials are one of three:
+ *
+ * - a static Admin API access token, kept on the connection's
+ *   `connection_token` (an app created before 2026-12-01);
+ * - the app's Client ID and Client secret, kept in the configuration state as
+ *   `clientId` and `clientSecret`, from which the Shopify MCP and the order
+ *   ingest each mint their own short-lived tokens. Studio mints none;
+ * - a token with the older app's Client secret (its API secret key), which the
+ *   order ingest uses only to verify the signature of the store's webhooks.
  *
  * Both secrets are write-only: the form never holds a stored one, and a field
  * left blank on edit keeps what is stored.
@@ -33,23 +37,19 @@ export interface ShopifyConfigValues {
 const filled = (value: string | undefined) => !!value?.trim();
 
 /**
- * The credentials a submit leaves the connection with. The client pair is
- * `none` with both fields blank, which is also how a stored secret is dropped
- * to go back to a static token; `partial` with only one of the two.
+ * The store domain as it is saved: what was typed, without the spaces around
+ * it, a leading `https://` and a trailing slash. Nothing compares it with the
+ * store's admin handle: an alias under myshopify.com is as good, and the order
+ * ingest keeps the canonical domain itself.
  */
-function shopifyCredentials(
-  values: ShopifyConfigValues,
-  stored: StoredShopifyCredentials,
-): { token: boolean; clientPair: "complete" | "partial" | "none" } {
-  const id = filled(values.clientId);
-  const typedSecret = filled(values.clientSecret);
-  const secret = typedSecret || (id && stored.clientSecret);
-  return {
-    token: filled(values.accessToken) || stored.token,
-    clientPair:
-      id && secret ? "complete" : id || typedSecret ? "partial" : "none",
-  };
+function normalizeStoreDomain(typed: string): string {
+  return typed
+    .trim()
+    .replace(/^https:\/\//i, "")
+    .replace(/\/+$/, "");
 }
+
+const MYSHOPIFY_DOMAIN = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i;
 
 export const makeShopifyConfigSchema = (
   stored: StoredShopifyCredentials,
@@ -57,38 +57,56 @@ export const makeShopifyConfigSchema = (
 ) =>
   z
     .object({
-      storeDomain: z
-        .string()
-        .min(1, t("reportsOnboarding.shopifyConfigForm.storeDomainRequired")),
+      storeDomain: z.string(),
       accessToken: z.string().optional(),
       clientId: z.string().optional(),
       clientSecret: z.string().optional(),
       apiVersion: z.string().optional(),
     })
     .superRefine((values, ctx) => {
-      const { token, clientPair } = shopifyCredentials(values, stored);
-      if (clientPair === "partial") {
+      const issue = (
+        path: keyof ShopifyConfigValues,
+        message:
+          | "storeDomainRequired"
+          | "storeDomainInvalid"
+          | "clientSecretRequired"
+          | "clientSecretAlone"
+          | "credentialsRequired",
+      ) =>
         ctx.addIssue({
           code: "custom",
-          path: [filled(values.clientId) ? "clientSecret" : "clientId"],
-          message: t("reportsOnboarding.shopifyConfigForm.clientPairRequired"),
+          path: [path],
+          message: t(`reportsOnboarding.shopifyConfigForm.${message}`),
         });
-      } else if (!token && clientPair === "none") {
-        ctx.addIssue({
-          code: "custom",
-          path: ["accessToken"],
-          message: t("reportsOnboarding.shopifyConfigForm.credentialsRequired"),
-        });
+
+      const storeDomain = normalizeStoreDomain(values.storeDomain);
+      if (storeDomain === "") issue("storeDomain", "storeDomainRequired");
+      else if (!MYSHOPIFY_DOMAIN.test(storeDomain)) {
+        issue("storeDomain", "storeDomainInvalid");
+      }
+
+      // A blank secret field stands for the stored one.
+      const token = filled(values.accessToken) || stored.token;
+      const clientId = filled(values.clientId);
+      const clientSecret = filled(values.clientSecret) || stored.clientSecret;
+      if (clientId && !clientSecret) {
+        issue("clientSecret", "clientSecretRequired");
+      } else if (clientSecret && !clientId && !token) {
+        issue("clientId", "clientSecretAlone");
+      } else if (!token && !clientId) {
+        issue("accessToken", "credentialsRequired");
       }
     });
 
 /**
  * What a valid submit writes: the state values to merge, the state keys to
- * drop, and the token, absent when the stored one stays. A blank secret beside
- * a Client ID is sent as the placeholder, which the server swaps for the
- * stored value.
+ * drop, and the token, absent when the stored one stays. A blank secret keeps
+ * the stored one by going out as the placeholder, which the server swaps back.
  */
-export function shopifyConfigSave(values: ShopifyConfigValues): {
+export function shopifyConfigSave(
+  values: ShopifyConfigValues,
+  stored: StoredShopifyCredentials,
+): {
   values: Record<string, string>;
   remove: string[];
   connectionToken?: string;
@@ -96,20 +114,21 @@ export function shopifyConfigSave(values: ShopifyConfigValues): {
   const apiVersion = values.apiVersion?.trim();
   const accessToken = values.accessToken?.trim();
   const clientId = values.clientId?.trim();
-  const clientSecret = values.clientSecret?.trim();
+  const clientSecret =
+    values.clientSecret?.trim() ||
+    (stored.clientSecret ? SECRET_CONFIGURATION_PLACEHOLDER : undefined);
   return {
     values: {
-      storeDomain: values.storeDomain.trim(),
+      storeDomain: normalizeStoreDomain(values.storeDomain),
       // Only persist apiVersion when set: the MCP defaults it otherwise.
       ...(apiVersion ? { apiVersion } : {}),
-      ...(clientId
-        ? {
-            clientId,
-            clientSecret: clientSecret || SECRET_CONFIGURATION_PLACEHOLDER,
-          }
-        : {}),
+      ...(clientId ? { clientId } : {}),
+      ...(clientSecret ? { clientSecret } : {}),
     },
-    remove: clientId ? [] : ["clientId", "clientSecret"],
+    remove: [
+      ...(clientId ? [] : ["clientId"]),
+      ...(clientSecret ? [] : ["clientSecret"]),
+    ],
     ...(accessToken ? { connectionToken: accessToken } : {}),
   };
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  countsAsShopifyStore,
   measureDeploy,
   ordersPlatforms,
   ordersSourceState,
@@ -59,6 +60,28 @@ describe("ordersPlatforms", () => {
 
   it("is VTEX with nothing connected, the one the Monitor connects in place", () => {
     expect(ordersPlatforms([], none, true)).toEqual(["vtex"]);
+  });
+});
+
+describe("countsAsShopifyStore", () => {
+  it("counts a connection that names its store", () => {
+    expect(
+      countsAsShopifyStore({ storeDomain: "store.myshopify.com" }, true),
+    ).toBe(true);
+  });
+
+  it("doesn't count one without a store domain, as an OAuth connection is", () => {
+    expect(countsAsShopifyStore(null, true)).toBe(false);
+    expect(countsAsShopifyStore(undefined, true)).toBe(false);
+    expect(countsAsShopifyStore({}, true)).toBe(false);
+    expect(countsAsShopifyStore({ storeDomain: "  " }, true)).toBe(false);
+    expect(countsAsShopifyStore({ storeDomain: 42 }, true)).toBe(false);
+    expect(countsAsShopifyStore({ apiVersion: "2026-07" }, true)).toBe(false);
+  });
+
+  it("counts every Shopify connection without the monitor, as before it existed", () => {
+    expect(countsAsShopifyStore(null, false)).toBe(true);
+    expect(countsAsShopifyStore({}, false)).toBe(true);
   });
 });
 
