@@ -185,8 +185,10 @@ describe("hub forwarder", () => {
         content_enc text);
       CREATE TABLE channels.people (
         id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL,
-        name text, email text, phone text,
+        name text, email text, phone text, person_id uuid,
         mirrored_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE channels.persons (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text, photo_url text);
       DO $$ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${READER}') THEN
           CREATE ROLE ${READER} NOLOGIN;
@@ -194,7 +196,7 @@ describe("hub forwarder", () => {
       END $$;
       GRANT USAGE ON SCHEMA channels TO ${READER};
       GRANT SELECT ON channels.connections, channels.conversations, channels.people,
-        channels.org_access TO ${READER};
+        channels.persons, channels.org_access TO ${READER};
       GRANT SELECT (id, source, conversation_id, external_id, author_id, author_name,
         ts, text, derived_text, kind, reply_to, thread_id, attachments, offset_ms,
         duration_ms, edited_at, deleted_at, mirrored_at, withheld, personal_owner)

@@ -229,3 +229,74 @@ describe("rulesOf", () => {
     });
   });
 });
+
+describe("author and media", () => {
+  test("the author's photo and the person's photo ride along", () => {
+    const events = toEvents("whatsapp", {
+      conversations: [],
+      messages: [
+        message("g1", "m1", T1, { author_photo_url: "https://x/a.png" }),
+      ],
+      people: [
+        {
+          external_id: "p1",
+          name: "Ana",
+          email: null,
+          phone: null,
+          photo_url: "https://x/a.png",
+        },
+      ],
+    });
+    expect(events[0]).toMatchObject({
+      type: "person.upsert",
+      person: { name: "Ana", raw: { photo_url: "https://x/a.png" } },
+    });
+    expect(events[1]).toMatchObject({
+      message: {
+        author_name: "Member One",
+        raw: { withheld: false, author_photo_url: "https://x/a.png" },
+      },
+    });
+  });
+
+  test("what the media pass noted rides on the attachment it is about", () => {
+    const file = { mimetype: "image/jpeg", bytes: 10, r2_key: "k" };
+    const ref = { conversation_id: "g1", message_id: "m1" };
+    const [ev] = toEvents("whatsapp", {
+      conversations: [],
+      messages: [
+        message("g1", "m1", T1, {
+          // A non-object entry is dropped, and positions count without it.
+          attachments: [null, file, { ...file, file_name: "old.jpg" }, file],
+          media: new Map([
+            [
+              0,
+              {
+                path: "channels/media/whatsapp/g1/m1/0.jpg",
+                media: { status: "copied" as const, ...ref },
+              },
+            ],
+            [1, { media: { status: "at_source" as const, ...ref } }],
+          ]),
+        }),
+      ],
+      people: [],
+    });
+    expect(ev).toMatchObject({
+      message: {
+        attachments: [
+          {
+            type: "image/jpeg",
+            size: 10,
+            path: "channels/media/whatsapp/g1/m1/0.jpg",
+            media: { status: "copied", ...ref },
+          },
+          { name: "old.jpg", media: { status: "at_source", ...ref } },
+          { type: "image/jpeg", size: 10 },
+        ],
+      },
+    });
+    // The source's own storage key never leaves the hub.
+    expect(JSON.stringify(ev)).not.toContain("r2_key");
+  });
+});

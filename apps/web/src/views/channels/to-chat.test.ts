@@ -2,10 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { en } from "@/i18n/en/index.ts";
 import { interpolate } from "@/i18n/interpolate.ts";
 import type { TFunction } from "@/i18n/use-t.ts";
-import { type MessageRow, toChat as toChatWith, toMedia } from "./to-chat.ts";
+import {
+  homeFileUrl,
+  type MessageRow,
+  toChat as toChatWith,
+  toMedia,
+} from "./to-chat.ts";
 
 const t: TFunction = (key, vars) => interpolate(en[key], vars);
-const toChat = (rows: MessageRow[]) => toChatWith(rows, t);
+const toChat = (rows: MessageRow[], fileUrl?: (path: string) => string) =>
+  toChatWith(rows, t, fileUrl);
 
 const row = (over: Partial<MessageRow>): MessageRow => ({
   connection_id: "chan_1",
@@ -149,6 +155,31 @@ describe("toChat", () => {
 });
 
 describe("toMedia", () => {
+  test("a file kept in the org's files loads through the org's file route", () => {
+    const path = "channels/media/whatsapp/g1~40g.us/m1/0.jpg";
+    const copied = { type: "image/jpeg", path, media: { status: "copied" } };
+    const fileUrl = (p: string) => homeFileUrl("org one", p);
+    expect(toMedia([copied], fileUrl)[0]?.url).toBe(
+      "/api/org%20one/fs/home/read?path=channels%2Fmedia%2Fwhatsapp%2Fg1~40g.us%2Fm1%2F0.jpg",
+    );
+    // A URL the source gave wins; no way to address the file leaves its name.
+    expect(
+      toMedia([{ ...copied, url: "https://x/y.jpg" }], fileUrl)[0]?.url,
+    ).toBe("https://x/y.jpg");
+    expect(toMedia([copied])[0]?.url).toBeNull();
+    expect(toMedia([{ path: "notes/secret.md" }], fileUrl)[0]?.url).toBeNull();
+    // Not copied (or a share key, which gets no path): nothing to load.
+    expect(
+      toMedia(
+        [{ type: "image/jpeg", media: { status: "at_source" } }],
+        fileUrl,
+      )[0]?.url,
+    ).toBeNull();
+    expect(
+      toChat([row({ attachments: [copied] })], fileUrl)[0]?.media?.[0]?.url,
+    ).toContain("/fs/home/read?path=channels%2Fmedia%2F");
+  });
+
   test("tells an attachment's kind by its type or mime and keeps its size", () => {
     expect(
       toMedia([

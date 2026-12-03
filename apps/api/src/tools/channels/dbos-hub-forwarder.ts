@@ -9,7 +9,9 @@
  * connections a deployment admin linked to the hub, in orgs with
  * `channels_enabled` on. Every tenth minute it also brings each linked
  * conversation's visibility and account labels back in step, one window per
- * pass, since the hub changes those without moving its cursor. Runtime deps come from a
+ * pass, since the hub changes those without moving its cursor. Each
+ * connection's copy also brings a bounded number of its messages' files into
+ * the org's files (see `hub-media.ts`). Runtime deps come from a
  * module-level registry wired by app boot via `setChannelsHubForwarderRuntime`
  * BEFORE `DBOS.launch()`.
  */
@@ -20,6 +22,7 @@ import { Pool } from "pg";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { forwardConnection } from "./hub-forwarder";
+import { hubMediaPass } from "./hub-media";
 
 const HUB_FORWARDER_CRONTAB = "* * * * *";
 
@@ -30,6 +33,9 @@ export interface ChannelsHubForwarderRuntime {
 
 /** Minutes between passes that re-read every linked conversation's rules. */
 const RULES_EVERY_MINUTES = 10;
+
+/** Time a tick may spend fetching messages' files, all connections together. */
+const MEDIA_TICK_BUDGET_MS = 20_000;
 
 let runtime: ChannelsHubForwarderRuntime | null = null;
 let sourcePool: Pool | null = null;
@@ -84,6 +90,9 @@ async function hubForwarderWorkflowFn(
     () => new ChannelsStorage(db).listSourceSyncs(),
     { name: "listChannelConnections" },
   );
+  // Files started after this wait for a later tick; it only bounds work
+  // inside the steps, so a replay choosing another moment changes nothing.
+  const mediaDeadline = Date.now() + MEDIA_TICK_BUDGET_MS;
   // ponytail: every connection every tick, one after another (each capped at
   // HUB_BATCH rows); shard or cap connections per tick if they number hundreds.
   for (const connection of connections) {
@@ -93,7 +102,14 @@ async function hubForwarderWorkflowFn(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
-          { rulesPass },
+          {
+            rulesPass,
+            // In the same step as the messages: it adds none to the workflow.
+            media: hubMediaPass(db, connection, {
+              deadline: mediaDeadline,
+              sweep: rulesPass !== undefined,
+            }),
+          },
         ),
       { name: `forwardChannelConnection:${connection.id}` },
     );

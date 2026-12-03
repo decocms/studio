@@ -49,7 +49,7 @@ import {
   connectionLabel,
   ingestUrl,
 } from "./connection-dialogs.tsx";
-import { toChat } from "./to-chat.ts";
+import { homeFileUrl, toChat } from "./to-chat.ts";
 
 type Conversation =
   StudioToolIO["CHANNELS_CONVERSATION_LIST"]["output"]["conversations"][number];
@@ -492,7 +492,7 @@ function Reader({
           ) : (
             <ChatView
               skin={skin}
-              messages={toChat(rows, t)}
+              messages={toChat(rows, t, (path) => homeFileUrl(org.slug, path))}
               onOpen={openLink}
               renderText={
                 skin === "transcript"

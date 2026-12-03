@@ -16,6 +16,7 @@
 
 import type { Pool } from "pg";
 import type {
+  ChannelAttachment,
   ChannelConversationRules,
   ChannelEvent,
   ChannelSourceSync,
@@ -65,6 +66,8 @@ export interface HubMessage extends HubRow {
   conversation_external_id: string;
   author_id: string | null;
   author_name: string | null;
+  /** The author's picture, from the hub's linked person (not every source has one). */
+  author_photo_url?: string | null;
   ts: Date;
   text: string | null;
   derived_text: string | null;
@@ -77,6 +80,11 @@ export interface HubMessage extends HubRow {
   edited_at: Date | null;
   deleted_at: Date | null;
   withheld: boolean;
+  /**
+   * What Studio did with its files, by position in `hubAttachments`: set by
+   * the tick's media pass, not read from the hub.
+   */
+  media?: Map<number, Pick<ChannelAttachment, "path" | "media">>;
 }
 
 export interface HubPerson {
@@ -84,6 +92,15 @@ export interface HubPerson {
   name: string | null;
   email: string | null;
   phone: string | null;
+  photo_url?: string | null;
+}
+
+/** What a tick does with messages' files (see `hub-media.ts`). */
+export interface MediaPass {
+  /** Before the batch is stored: copies its files and notes each on `media`. */
+  attach(messages: HubMessage[]): Promise<void>;
+  /** After it: another try at files earlier ticks left pending. Never throws. */
+  retry(): Promise<void>;
 }
 
 const after = (a: HubRow, b: HubCursor) =>
@@ -130,26 +147,37 @@ const opt = <T>(value: T | null): T | undefined => value ?? undefined;
 const strip = (source: string, id: string | null) =>
   id?.startsWith(`${source}:`) ? id.slice(source.length + 1) : opt(id);
 
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+
+/** A hub message's attachments, as the source shaped them; anything else is dropped. */
+export function hubAttachments(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((a) =>
+    a && typeof a === "object" ? [a as Record<string, unknown>] : [],
+  );
+}
+
+/** The name, type and size a source gave an attachment, whatever it calls them. */
+export function attachmentFile(r: Record<string, unknown>) {
+  const size = r.bytes ?? r.size;
+  return {
+    name: str(r.file_name) ?? str(r.filename) ?? str(r.name),
+    type: str(r.mimetype) ?? str(r.content_type) ?? str(r.type),
+    size:
+      typeof size === "number" && Number.isInteger(size) && size >= 0
+        ? size
+        : undefined,
+  };
+}
+
 /** Each source shapes its attachments; keep what the ingest contract names. */
-function attachmentsOf(value: unknown) {
-  if (!Array.isArray(value)) return undefined;
-  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-  return value.flatMap((a) => {
-    if (!a || typeof a !== "object") return [];
-    const r = a as Record<string, unknown>;
-    const size = r.bytes ?? r.size;
-    return [
-      {
-        name: str(r.file_name) ?? str(r.filename) ?? str(r.name),
-        type: str(r.mimetype) ?? str(r.content_type) ?? str(r.type),
-        size:
-          typeof size === "number" && Number.isInteger(size) && size >= 0
-            ? size
-            : undefined,
-        url: str(r.url),
-      },
-    ];
-  });
+function attachmentsOf(m: HubMessage): ChannelAttachment[] | undefined {
+  if (!Array.isArray(m.attachments)) return undefined;
+  return hubAttachments(m.attachments).map((r, index) => ({
+    ...attachmentFile(r),
+    url: str(r.url),
+    ...m.media?.get(index),
+  }));
 }
 
 /** A hub conversation's visibility and labels, as Studio keeps them. */
@@ -204,6 +232,7 @@ export function toEvents(
         name: opt(p.name),
         email: opt(p.email),
         phone: opt(p.phone),
+        raw: p.photo_url ? { photo_url: p.photo_url } : undefined,
       },
     });
   }
@@ -221,12 +250,17 @@ export function toEvents(
         kind: opt(m.kind),
         reply_to: opt(m.reply_to),
         thread_id: opt(m.thread_id),
-        attachments: m.withheld ? undefined : attachmentsOf(m.attachments),
+        attachments: m.withheld ? undefined : attachmentsOf(m),
         offset_ms: opt(m.offset_ms),
         duration_ms: opt(m.duration_ms),
         edited_at: opt(m.edited_at),
         // Always sent, so a message that stops being withheld shows again.
-        raw: { withheld: m.withheld },
+        raw: {
+          withheld: m.withheld,
+          ...(m.author_photo_url
+            ? { author_photo_url: m.author_photo_url }
+            : {}),
+        },
       },
     });
     if (m.deleted_at) {
@@ -326,7 +360,9 @@ async function readHub(
     ),
     source.query<HubMessage>(
       `SELECT m.id, m.external_id, c.external_id AS conversation_external_id,
-          m.author_id, m.author_name, m.ts,
+          m.author_id,
+          coalesce(m.author_name, p.name, ps.name) AS author_name,
+          ps.photo_url AS author_photo_url, m.ts,
           CASE WHEN m.withheld THEN NULL ELSE m.text END AS text,
           CASE WHEN m.withheld THEN NULL ELSE m.derived_text END AS derived_text,
           CASE WHEN m.withheld THEN NULL ELSE m.attachments END AS attachments,
@@ -335,6 +371,8 @@ async function readHub(
           ${mirroredAt("m")} AS mirrored_at
         FROM channels.messages m
         JOIN channels.conversations c ON c.id = m.conversation_id
+        LEFT JOIN channels.people p ON p.id = m.author_id
+        LEFT JOIN channels.persons ps ON ps.id = p.person_id
         WHERE c.primary_connection = $1 AND c.personal_owner IS NULL
           AND m.personal_owner IS NULL AND ${next("m")}
         ORDER BY m.mirrored_at, m.id COLLATE "C"
@@ -351,8 +389,10 @@ async function readHub(
   const people = authors.length
     ? (
         await source.query<HubPerson>(
-          `SELECT external_id, name, email, phone FROM channels.people
-            WHERE id = ANY($1::text[])`,
+          `SELECT p.external_id, coalesce(p.name, ps.name) AS name, p.email, p.phone,
+              ps.photo_url
+            FROM channels.people p LEFT JOIN channels.persons ps ON ps.id = p.person_id
+            WHERE p.id = ANY($1::text[])`,
           [authors],
         )
       ).rows
@@ -369,7 +409,7 @@ export async function forwardConnection(
   source: Pool,
   connection: ChannelSourceSync,
   /** `rulesPass`: also run that rules pass (see `readHubRules`). */
-  opts: { limit?: number; rulesPass?: number } = {},
+  opts: { limit?: number; rulesPass?: number; media?: MediaPass } = {},
 ): Promise<{ forwarded: number; error?: string }> {
   const hubConnectionId = `${connection.source}:${connection.externalId}`;
   try {
@@ -379,6 +419,7 @@ export async function forwardConnection(
       connection.cursor,
       opts.limit ?? HUB_BATCH,
     );
+    await opts.media?.attach(batch.messages);
     if (batch.cursor) {
       await storage.ingest(
         connection.organizationId,
@@ -394,6 +435,7 @@ export async function forwardConnection(
       );
     }
     await storage.recordSourceSync(connection.id, batch.cursor);
+    await opts.media?.retry();
     return { forwarded: batch.conversations.length + batch.messages.length };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
