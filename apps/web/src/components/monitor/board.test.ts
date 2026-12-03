@@ -1,9 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
+  connectSteps,
   countsAsShopifyStore,
   measureDeploy,
+  ordersByPlatform,
   ordersPlatforms,
+  ordersSource,
   ordersSourceState,
+  type SourceRow,
   type StoreHours,
 } from "./board";
 
@@ -58,8 +62,315 @@ describe("ordersPlatforms", () => {
     ]);
   });
 
-  it("is VTEX with nothing connected, the one the Monitor connects in place", () => {
-    expect(ordersPlatforms([], none, true)).toEqual(["vtex"]);
+  it("is everything that can be connected, with nothing connected yet", () => {
+    expect(ordersPlatforms([], none, true)).toEqual(["vtex", "shopify"]);
+    expect(ordersPlatforms([], none, false)).toEqual(["vtex"]);
+  });
+});
+
+describe("ordersByPlatform", () => {
+  const none = { vtex: 0, shopify: 0 };
+  const states = (
+    stores: Parameters<typeof ordersByPlatform>[0],
+    connections = none,
+    storesConfirmed = true,
+  ) =>
+    Object.fromEntries(
+      ordersByPlatform(stores, connections, storesConfirmed).map((row) => [
+        row.platform,
+        row.state,
+      ]),
+    );
+
+  it("offers both, VTEX first, with nothing connected", () => {
+    expect(ordersByPlatform([], none, true)).toEqual([
+      { platform: "vtex", state: "off" },
+      { platform: "shopify", state: "off" },
+    ]);
+  });
+
+  it("judges each platform on its own stores and connections", () => {
+    expect(states(["vtex"])).toEqual({ vtex: "live", shopify: "off" });
+    expect(states(["shopify", "shopify"])).toEqual({
+      vtex: "off",
+      shopify: "live",
+    });
+    expect(states(["shopify", "vtex"])).toEqual({
+      vtex: "live",
+      shopify: "live",
+    });
+    // A store connection with no store in the monitor yet still has to be finished.
+    expect(states([], { vtex: 1, shopify: 0 })).toEqual({
+      vtex: "partial",
+      shopify: "off",
+    });
+    expect(states([], { vtex: 0, shopify: 1 })).toEqual({
+      vtex: "off",
+      shopify: "partial",
+    });
+    expect(states(["vtex"], { vtex: 1, shopify: 1 })).toEqual({
+      vtex: "live",
+      shopify: "partial",
+    });
+  });
+
+  it("doesn't nag a connected store while the store list hasn't answered", () => {
+    expect(states([], { vtex: 1, shopify: 1 }, false)).toEqual({
+      vtex: "live",
+      shopify: "live",
+    });
+    expect(states([], none, false)).toEqual({ vtex: "off", shopify: "off" });
+  });
+
+  it("counts a store with no platform, from an older build, as a VTEX one", () => {
+    const stale = [undefined] as unknown as Parameters<
+      typeof ordersByPlatform
+    >[0];
+    expect(states(stale)).toEqual({ vtex: "live", shopify: "off" });
+  });
+});
+
+describe("ordersSource", () => {
+  const vtex = { app_name: "vtex", app_id: "deco/vtex", icon: "/vtex.png" };
+  const shopify = {
+    app_name: "shopify",
+    app_id: "deco/shopify",
+    icon: "/shopify.png",
+    configuration_state: { storeDomain: "store.myshopify.com" },
+  };
+  /** Signed in through OAuth: no store domain. */
+  const shopifyOAuth = { ...shopify, configuration_state: null };
+  const other = { app_name: "google-analytics", app_id: null };
+  const source = (
+    args: Partial<Parameters<typeof ordersSource>[0]> & {
+      shopifyMonitor: boolean;
+    },
+  ) =>
+    ordersSource({
+      stores: [],
+      connections: [],
+      storesConfirmed: true,
+      ...args,
+    });
+
+  describe("without the Shopify monitor", () => {
+    it("is off and VTEX's with nothing connected, with no line per platform", () => {
+      expect(source({ shopifyMonitor: false })).toEqual({
+        id: "orders",
+        state: "off",
+        platforms: ["vtex"],
+        detail: null,
+        lastEventAt: null,
+        lakeRows: null,
+        icon: null,
+      });
+    });
+
+    it("is partial with a VTEX connection and no store", () => {
+      expect(
+        source({ shopifyMonitor: false, connections: [other, vtex] }),
+      ).toEqual({
+        id: "orders",
+        state: "partial",
+        platforms: ["vtex"],
+        detail: { provider: "VTEX", count: 1 },
+        lastEventAt: null,
+        lakeRows: null,
+        icon: "/vtex.png",
+      });
+    });
+
+    it("still counts any Shopify connection toward VTEX's line, as before", () => {
+      for (const connection of [shopify, shopifyOAuth]) {
+        expect(
+          source({ shopifyMonitor: false, connections: [connection] }),
+        ).toMatchObject({
+          state: "partial",
+          platforms: ["vtex"],
+          detail: { provider: "VTEX", count: 1 },
+          icon: "/shopify.png",
+        });
+      }
+      expect(
+        "byPlatform" in
+          source({ shopifyMonitor: false, connections: [vtex, shopify] }),
+      ).toBe(false);
+    });
+
+    it("is live with a store, named by the stores", () => {
+      expect(
+        source({
+          shopifyMonitor: false,
+          stores: ["vtex"],
+          connections: [vtex],
+          lastEvaluated: "2026-12-03T17:29:00.000Z",
+        }),
+      ).toEqual({
+        id: "orders",
+        state: "live",
+        platforms: ["vtex"],
+        detail: { provider: "VTEX", count: 1 },
+        lastEventAt: "2026-12-03T17:29:00.000Z",
+        lakeRows: null,
+        icon: "/vtex.png",
+      });
+    });
+  });
+
+  describe("with the Shopify monitor", () => {
+    const lines = (row: SourceRow) =>
+      row.byPlatform?.map((p) => [p.platform, p.state, p.icon]);
+
+    it("offers VTEX and Shopify with nothing connected", () => {
+      const row = source({ shopifyMonitor: true });
+      expect(row).toMatchObject({
+        state: "off",
+        platforms: ["vtex", "shopify"],
+        detail: null,
+        icon: null,
+      });
+      expect(lines(row)).toEqual([
+        ["vtex", "off", null],
+        ["shopify", "off", null],
+      ]);
+    });
+
+    it("has VTEX to finish and Shopify to connect, with a VTEX connection only", () => {
+      const row = source({ shopifyMonitor: true, connections: [vtex] });
+      expect(row).toMatchObject({ state: "partial", platforms: ["vtex"] });
+      expect(lines(row)).toEqual([
+        ["vtex", "partial", "/vtex.png"],
+        ["shopify", "off", null],
+      ]);
+    });
+
+    it("has Shopify to finish and VTEX to connect, with a Shopify connection that names its store", () => {
+      const row = source({ shopifyMonitor: true, connections: [shopify] });
+      expect(row).toMatchObject({
+        state: "partial",
+        platforms: ["shopify"],
+        detail: { provider: "Shopify", count: 1 },
+        icon: "/shopify.png",
+      });
+      expect(lines(row)).toEqual([
+        ["vtex", "off", null],
+        ["shopify", "partial", "/shopify.png"],
+      ]);
+    });
+
+    it("doesn't count a Shopify connection with no store domain", () => {
+      const row = source({ shopifyMonitor: true, connections: [shopifyOAuth] });
+      expect(row).toMatchObject({ state: "off", detail: null });
+      expect(lines(row)).toEqual([
+        ["vtex", "off", null],
+        ["shopify", "off", null],
+      ]);
+    });
+
+    it("has both to finish with both connected and no store", () => {
+      const row = source({
+        shopifyMonitor: true,
+        connections: [shopify, vtex],
+      });
+      expect(row).toMatchObject({
+        state: "partial",
+        platforms: ["vtex", "shopify"],
+        detail: { provider: "VTEX + Shopify", count: 2 },
+      });
+      expect(lines(row)).toEqual([
+        ["vtex", "partial", "/vtex.png"],
+        ["shopify", "partial", "/shopify.png"],
+      ]);
+    });
+
+    it("keeps offering the other platform once one has a store", () => {
+      const vtexLive = source({
+        shopifyMonitor: true,
+        stores: ["vtex"],
+        connections: [vtex],
+      });
+      expect(vtexLive.state).toBe("live");
+      expect(lines(vtexLive)).toEqual([
+        ["vtex", "live", "/vtex.png"],
+        ["shopify", "off", null],
+      ]);
+
+      const shopifyLive = source({
+        shopifyMonitor: true,
+        stores: ["shopify"],
+        connections: [shopify],
+      });
+      expect(shopifyLive).toMatchObject({
+        state: "live",
+        platforms: ["shopify"],
+      });
+      expect(lines(shopifyLive)).toEqual([
+        ["vtex", "off", null],
+        ["shopify", "live", "/shopify.png"],
+      ]);
+    });
+  });
+});
+
+describe("connectSteps", () => {
+  const off = (id: SourceRow["id"]): SourceRow => ({
+    id,
+    state: "off",
+    detail: null,
+    lastEventAt: null,
+    lakeRows: null,
+  });
+
+  it("is one line per source, in the order asked, off for a source the board lacks", () => {
+    const orders: SourceRow = {
+      ...off("orders"),
+      state: "partial",
+      platforms: ["vtex"],
+      icon: "/vtex.png",
+    };
+    expect(
+      connectSteps(
+        [{ ...off("site"), state: "live" }, orders],
+        ["orders", "analytics", "site"],
+      ),
+    ).toEqual([
+      {
+        source: "orders",
+        state: "partial",
+        platforms: ["vtex"],
+        icon: "/vtex.png",
+      },
+      {
+        source: "analytics",
+        state: "off",
+        platforms: undefined,
+        icon: undefined,
+      },
+      { source: "site", state: "live", platforms: undefined, icon: undefined },
+    ]);
+  });
+
+  it("is one line per platform for an orders source that comes platform by platform", () => {
+    const orders: SourceRow = {
+      ...off("orders"),
+      platforms: ["vtex", "shopify"],
+      byPlatform: [
+        { platform: "vtex", state: "live", icon: "/vtex.png" },
+        { platform: "shopify", state: "off", icon: null },
+      ],
+    };
+    expect(
+      connectSteps([orders, off("deploys")], ["orders", "deploys"]),
+    ).toEqual([
+      { source: "orders", state: "live", platform: "vtex", icon: "/vtex.png" },
+      { source: "orders", state: "off", platform: "shopify", icon: null },
+      {
+        source: "deploys",
+        state: "off",
+        platforms: undefined,
+        icon: undefined,
+      },
+    ]);
   });
 });
 

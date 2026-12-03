@@ -7,13 +7,14 @@
  * changes source, never component.
  */
 
-import type {
-  OrderMonitorChannel,
-  OrderMonitorDay,
-  OrderMonitorPlatform,
-  OrderMonitorStatus,
-  OrderMonitorStore,
-  SiteTrafficDay,
+import {
+  type OrderMonitorChannel,
+  type OrderMonitorDay,
+  type OrderMonitorPlatform,
+  orderMonitorPlatformNames,
+  type OrderMonitorStatus,
+  type OrderMonitorStore,
+  type SiteTrafficDay,
 } from "@decocms/shared/order-monitor";
 
 export type MonitorStatus = OrderMonitorStatus;
@@ -209,7 +210,8 @@ const PLATFORMS: readonly OrderMonitorPlatform[] = ["vtex", "shopify"];
 /**
  * The platforms behind the orders source: the monitored stores', else, while
  * there is none, the store connections'. A Shopify connection counts only with
- * the org's Shopify monitor on; with nothing to go by, the source is VTEX.
+ * the org's Shopify monitor on. With nothing to go by, the source is whatever
+ * can be connected: VTEX, and Shopify too with the monitor on.
  */
 export function ordersPlatforms(
   stores: readonly OrderMonitorPlatform[],
@@ -221,7 +223,39 @@ export function ordersPlatforms(
       ? stores.includes(platform)
       : connections[platform] > 0 && (platform === "vtex" || shopifyMonitor),
   );
-  return platforms.length > 0 ? platforms : ["vtex"];
+  if (platforms.length > 0) return platforms;
+  return shopifyMonitor ? [...PLATFORMS] : ["vtex"];
+}
+
+/** The orders source for one platform it can be connected through. */
+export interface OrdersPlatformRow {
+  platform: OrderMonitorPlatform;
+  state: SourceState;
+  /** The icon of the platform's store connection; null falls back to the platform's own. */
+  icon: string | null;
+}
+
+/**
+ * The orders source platform by platform, for an org with the Shopify monitor
+ * on: each in its own state, so one can be connected while the other already
+ * is. Live with a store in the monitor, partial with a store connection that
+ * has none there yet, off with neither. A store with no platform comes from a
+ * build that knew only VTEX.
+ */
+export function ordersByPlatform(
+  stores: readonly OrderMonitorPlatform[],
+  connections: Record<OrderMonitorPlatform, number>,
+  storesConfirmed: boolean,
+): Pick<OrdersPlatformRow, "platform" | "state">[] {
+  return PLATFORMS.map((platform) => ({
+    platform,
+    state: ordersSourceState(
+      stores.filter((s) => (s === "shopify") === (platform === "shopify"))
+        .length,
+      connections[platform],
+      storesConfirmed,
+    ),
+  }));
 }
 
 /**
@@ -245,6 +279,8 @@ export interface SourceRow {
   state: SourceState;
   /** Orders only: the platforms behind it (`ordersPlatforms`). */
   platforms?: OrderMonitorPlatform[];
+  /** Orders only, with the Shopify monitor on: the source platform by platform. */
+  byPlatform?: OrdersPlatformRow[];
   /** Who provides it and how many of them, e.g. VTEX, 3 stores. */
   detail: { provider: string; count: number } | null;
   lastEventAt: string | null;
@@ -252,6 +288,120 @@ export interface SourceRow {
   lakeRows: number | null;
   /** The connected connection's own icon; null falls back to the registry's. */
   icon?: string | null;
+}
+
+/** What the orders source reads of a connection: which app it is of, and whether it names a store. */
+interface StoreConnection {
+  app_name: string | null;
+  app_id: string | null;
+  icon?: string | null;
+  configuration_state?: Record<string, unknown> | null;
+}
+
+const isOf = (connection: StoreConnection, app: string) =>
+  (connection.app_name ?? "").includes(app) ||
+  (connection.app_id ?? "").includes(app);
+
+/**
+ * The orders source: the stores in the monitor, else the store connections
+ * that could become one. A store connected without the order ingest isn't in
+ * the lake yet, which is the source's partial state.
+ */
+export function ordersSource({
+  stores,
+  connections,
+  storesConfirmed,
+  shopifyMonitor,
+  lastEvaluated,
+}: {
+  /** The platform of each store in the monitor. */
+  stores: readonly OrderMonitorPlatform[];
+  connections: readonly StoreConnection[];
+  storesConfirmed: boolean;
+  shopifyMonitor: boolean;
+  /** When the sweep last judged any of the stores. */
+  lastEvaluated?: string;
+}): SourceRow {
+  const commerce = connections.filter(
+    (c) =>
+      isOf(c, "vtex") ||
+      (isOf(c, "shopify") &&
+        countsAsShopifyStore(c.configuration_state, shopifyMonitor)),
+  );
+  const shopify = commerce.filter((c) => isOf(c, "shopify"));
+  const vtex = commerce.filter((c) => !isOf(c, "shopify"));
+  const counts = { vtex: vtex.length, shopify: shopify.length };
+  const platforms = ordersPlatforms(stores, counts, shopifyMonitor);
+  const provider = orderMonitorPlatformNames(platforms);
+  const live = stores.length > 0;
+  return {
+    id: "orders",
+    state: live
+      ? "live"
+      : ordersSourceState(0, commerce.length, storesConfirmed),
+    platforms,
+    ...(shopifyMonitor
+      ? {
+          byPlatform: ordersByPlatform(stores, counts, storesConfirmed).map(
+            (row) => ({
+              ...row,
+              icon:
+                (row.platform === "shopify" ? shopify[0] : vtex[0])?.icon ??
+                null,
+            }),
+          ),
+        }
+      : {}),
+    detail: live
+      ? { provider, count: stores.length }
+      : commerce.length > 0
+        ? { provider, count: commerce.length }
+        : null,
+    lastEventAt: live ? (lastEvaluated ?? null) : null,
+    lakeRows: null,
+    // A Shopify source shows Shopify's icon, not the first store connection's.
+    icon: (platforms.includes("vtex") ? commerce[0] : shopify[0])?.icon ?? null,
+  };
+}
+
+/** A source's line in a connect card. */
+export interface ConnectStep {
+  source: SourceId;
+  state: SourceState;
+  /** Orders only: the platform this line connects, when the source has a line per platform. */
+  platform?: OrderMonitorPlatform;
+  /** Orders only: the platforms behind the source, when it has one line. */
+  platforms?: readonly OrderMonitorPlatform[];
+  icon?: string | null;
+}
+
+/**
+ * A connect card's lines for the sources `ids`, in that order: one per
+ * source, and for a source that comes platform by platform, one per platform.
+ */
+export function connectSteps(
+  sources: readonly SourceRow[],
+  ids: readonly SourceId[],
+): ConnectStep[] {
+  return ids.flatMap((source): ConnectStep[] => {
+    const row = sources.find((s) => s.id === source);
+    if (row?.byPlatform) {
+      return row.byPlatform.map(({ platform, state, icon }) => ({
+        source,
+        state,
+        platform,
+        icon,
+      }));
+    }
+    return [
+      {
+        source,
+        state: row?.state ?? "off",
+        platforms: row?.platforms,
+        icon: row?.icon,
+      },
+    ];
+  });
 }
 
 export interface MonitorBoard {

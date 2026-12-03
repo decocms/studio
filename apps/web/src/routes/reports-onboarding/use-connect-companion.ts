@@ -3,8 +3,6 @@ import { translate } from "@/i18n/use-t";
 import { track } from "@/lib/posthog-client";
 import { reportAttributionFromSearch } from "@/routes/reports/track";
 import { KEYS, invalidateVirtualMcpQueries } from "@/lib/query-keys";
-import type { RegistryItem } from "@/components/store/types";
-import { extractConnectionData } from "@/utils/extract-connection-data";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -13,6 +11,7 @@ import {
   unwrapToolResult,
   type CompanionCardModel,
 } from "./companions-core.ts";
+import { createCompanionConnection } from "./create-companion-connection.ts";
 
 interface CompanionOrg {
   id: string;
@@ -72,26 +71,13 @@ export function useConnectCompanion({
       // Step 0: reuse an existing candidate, else install a new connection.
       let companionId = card.candidateConnectionId;
       if (!companionId) {
-        const data = extractConnectionData(
-          card.registryItem as unknown as RegistryItem,
-          org.id,
+        companionId = await createCompanionConnection({
+          selfClient,
+          registryItem: card.registryItem,
+          orgId: org.id,
           userId,
-          { remoteIndex: 0 },
-        );
-
-        // Validate connection data based on type (same guard as
-        // use-install-from-registry.ts / add-connection-dialog.tsx /
-        // connections.tsx) — an installable-looking registry item can still
-        // lack a usable remote URL or STDIO command.
-        const isStdioConnection = data.connection_type === "STDIO";
-        const hasUrl = Boolean(data.connection_url);
-        const hasStdioConfig =
-          isStdioConnection &&
-          data.connection_headers &&
-          typeof data.connection_headers === "object" &&
-          "command" in data.connection_headers;
-
-        if (!hasUrl && !hasStdioConfig) {
+        });
+        if (!companionId) {
           track("commerce_onboarding_companion_connect_failed", {
             ...basePayload,
             error: "no_connection_method",
@@ -106,13 +92,6 @@ export function useConnectCompanion({
           );
           return false;
         }
-
-        const created = await selfClient.callTool({
-          name: "COLLECTION_CONNECTIONS_CREATE",
-          arguments: { data },
-        });
-        companionId = unwrapToolResult<{ item: { id: string } }>(created).item
-          .id;
       }
       const id = companionId;
 

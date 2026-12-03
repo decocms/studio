@@ -22,11 +22,20 @@ import {
 } from "@/hooks/use-destination-route";
 import { useT } from "@/i18n/use-t.ts";
 import {
+  connectSteps,
   type MonitorBoard,
   type SourceId,
   sortSignals,
   storeTimezone,
 } from "./board";
+
+/** The sources the connect cards list, in the order to take them. */
+const CONNECT_SOURCES: readonly SourceId[] = [
+  "orders",
+  "analytics",
+  "site",
+  "deploys",
+];
 import { AlertsView } from "./alerts-view";
 import { AskData } from "./ask-data";
 import {
@@ -246,16 +255,8 @@ export function MonitorPage({
   };
   const stateOf = (id: SourceId) =>
     board.sources.find((s) => s.id === id)?.state ?? "off";
-  /** A source's line in a connect card: its state, and for orders its platforms. */
-  const stepOf = (source: SourceId) => {
-    const row = board.sources.find((s) => s.id === source);
-    return {
-      source,
-      state: row?.state ?? "off",
-      platforms: row?.platforms,
-      icon: row?.icon,
-    };
-  };
+  /** The connect cards' lines: orders come platform by platform with the Shopify monitor on. */
+  const steps = connectSteps(board.sources, CONNECT_SOURCES);
   const view = selection.view ?? "metrics";
   const day = selection.date ?? localDay(new Date());
   const today = day === localDay(new Date());
@@ -443,9 +444,7 @@ export function MonitorPage({
       <Locked
         kind="metrics"
         title={t("monitor.locked.metrics.title")}
-        steps={(["orders", "analytics", "site", "deploys"] as const).map(
-          stepOf,
-        )}
+        steps={steps}
         link={connectLink(orgSlug, scopeId)}
       >
         <NumberCards
@@ -487,16 +486,14 @@ export function MonitorPage({
         more={
           !selection.customer && (
             <ConnectMore
-              steps={(["orders", "analytics", "site", "deploys"] as const).map(
-                (source) => ({
-                  ...stepOf(source),
-                  // On the Overview a store is what alerts come from.
-                  meta:
-                    source === "orders"
-                      ? t("monitor.connect.ordersAlerts")
-                      : undefined,
-                }),
-              )}
+              steps={steps.map((step) => ({
+                ...step,
+                // On the Overview a store is what alerts come from.
+                meta:
+                  step.source === "orders"
+                    ? t("monitor.connect.ordersAlerts")
+                    : undefined,
+              }))}
               link={connectLink(orgSlug, scopeId)}
             />
           )

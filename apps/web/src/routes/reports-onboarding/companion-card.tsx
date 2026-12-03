@@ -21,7 +21,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { useMCPClient, WellKnownOrgMCPId } from "@/sdk";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { SlashCircle01 } from "@untitledui/icons";
-import { Suspense, useState } from "react";
+import { type ReactNode, Suspense, useState } from "react";
 import { toast } from "sonner";
 import type { CompanionCardModel } from "./companions-core.ts";
 import {
@@ -654,15 +654,59 @@ export function CompanionConfigDialog({
     return null;
   }
 
-  const handleDialogOpenChange = (next: boolean) => {
-    if (!next && isSavePending) {
-      return;
-    }
-    onOpenChange(next);
-  };
-
   return (
-    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
+    <CompanionFormDialog
+      card={card}
+      open={open}
+      onOpenChange={onOpenChange}
+      locked={isSavePending}
+    >
+      <FormComponent
+        card={card}
+        connectionId={connectionId}
+        companionClient={companionClient}
+        selfClient={selfClient}
+        org={org}
+        contextSiteUrl={contextSiteUrl}
+        onDone={() => onOpenChange(false)}
+        onDisconnect={() => disconnectMutation.mutate()}
+        onIsPendingChange={setIsSavePending}
+      />
+    </CompanionFormDialog>
+  );
+}
+
+/**
+ * The dialog a companion's config form opens in: the source's icon and name
+ * over the form. Shared by `CompanionConfigDialog` and by the Monitor, which
+ * opens the same form for a connection that may not exist yet.
+ */
+export function CompanionFormDialog({
+  card,
+  description,
+  open,
+  onOpenChange,
+  locked,
+  children,
+}: {
+  card: Pick<CompanionCardModel, "icon" | "title">;
+  /** In place of the reports app's own line under the name. */
+  description?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** A save is under way: the dialog doesn't close under it. */
+  locked: boolean;
+  children: ReactNode;
+}) {
+  const t = useT();
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && locked) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader className="flex-row items-center gap-3 space-y-0 text-left">
           <IntegrationIcon
@@ -675,23 +719,14 @@ export function CompanionConfigDialog({
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <DialogTitle>{card.title}</DialogTitle>
             <DialogDescription>
-              {t("reportsOnboarding.companionCard.configureDescription", {
-                title: card.title,
-              })}
+              {description ??
+                t("reportsOnboarding.companionCard.configureDescription", {
+                  title: card.title,
+                })}
             </DialogDescription>
           </div>
         </DialogHeader>
-        <FormComponent
-          card={card}
-          connectionId={connectionId}
-          companionClient={companionClient}
-          selfClient={selfClient}
-          org={org}
-          contextSiteUrl={contextSiteUrl}
-          onDone={() => onOpenChange(false)}
-          onDisconnect={() => disconnectMutation.mutate()}
-          onIsPendingChange={setIsSavePending}
-        />
+        {children}
       </DialogContent>
     </Dialog>
   );

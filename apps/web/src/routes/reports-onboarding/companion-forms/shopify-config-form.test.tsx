@@ -48,8 +48,6 @@ const renderForm = (model: CompanionCardModel) =>
   renderBare(
     <ShopifyConfigForm
       card={model}
-      connectionId="conn_shopify"
-      companionClient={inertClient}
       selfClient={inertClient}
       org={{ id: "org_1", slug: "org-1" }}
       onDone={() => {}}

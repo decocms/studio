@@ -306,6 +306,11 @@ export const monitor = {
     "This VTEX key is missing the {resources} permission. Add it to the app key's role in VTEX License Manager, then connect again.",
   "monitor.vtex.connecting": "Connecting…",
   "monitor.vtex.unavailable": "Order monitoring isn't available here",
+  "monitor.shopify.description":
+    "Your store's myshopify.com domain and the credentials of an app that can read its orders. Saving starts watching the store's orders.",
+  "monitor.shopify.unavailable": "Shopify can't be connected here",
+  "monitor.shopify.notMonitored":
+    "The store was saved, but its orders aren't being watched yet. Check the store domain and the credentials, then save again.",
   "monitor.action.revert": "Roll back",
   "monitor.chart.rollout": "Rollout",
   "monitor.deploys.caption": "What changed, and what it did in the hour after.",
