@@ -13,6 +13,8 @@ export interface ChatMessage {
   text?: string | null;
   /** Under the media, quieter: a voice note's transcript. */
   note?: string | null;
+  /** What stands where the content would be when the source kept none: "Sticker". */
+  placeholder?: string | null;
   /** Sensitive content the caller may not read: the skin says so. */
   withheld?: boolean;
   deleted?: boolean;

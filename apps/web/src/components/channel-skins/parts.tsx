@@ -117,7 +117,10 @@ export function Body({
         {t("channelSkins.withheld")}
       </span>
     );
-  if (!m.text) return null;
+  if (!m.text)
+    return m.placeholder ? (
+      <span className="sk-muted italic">{m.placeholder}</span>
+    ) : null;
   return (
     <span className="break-words whitespace-pre-wrap">
       {renderText ? renderText(m) : m.text}
