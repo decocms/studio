@@ -8,6 +8,7 @@
 
 import type { ReactNode } from "react";
 import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
+import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
 import { Page } from "@/components/page";
 import { useOptionalChatTask } from "@/components/chat/chat-context";
 import { useConflictMembers } from "@/components/sections-editor/conflict-author";
@@ -66,6 +67,19 @@ export function SiteDraftGuide({
   );
 }
 
+/**
+ * The site draft a chat points at, or `null`. A bare sandbox key (`ephemeral`,
+ * `thread:<id>`) is a repo-less run, such as an org chat left open beside a
+ * project's screen: it holds no site content, so reading a draft through it
+ * would wait on a sandbox that never answers.
+ */
+export function siteDraftBranch(
+  branch: string | null | undefined,
+): string | null {
+  if (!branch) return null;
+  return isSyntheticBranch(branch) && !branch.includes("/") ? null : branch;
+}
+
 export interface SiteDraftViewReady {
   orgSlug: string;
   virtualMcpId: string;
@@ -98,7 +112,7 @@ export function SiteDraftView({
   const t = useT();
   const { org } = useProjectContext();
   const task = useOptionalChatTask();
-  const branch = task?.currentBranch ?? null;
+  const branch = siteDraftBranch(task?.currentBranch);
   const backend = useContentBackend(virtualMcpId, branch);
   // An A/B test or campaign save's reconcile window names who made the
   // other change from the members read here (hosted v8 only).

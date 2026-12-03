@@ -1876,10 +1876,18 @@ function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
  * block, in the draft), the rebuilt experience and the one main shipped. See
  * {@link pickExperimentsTab}.
  */
-export function ExperimentsTab({ virtualMcpId }: { virtualMcpId: string }) {
+export function ExperimentsTab({
+  virtualMcpId,
+  studioTests = false,
+}: {
+  virtualMcpId: string;
+  /** The site's tests kept by Studio (`EXPERIMENT_*`), even on a Blocks v8
+   *  project: one moved to v8 while such a test still runs. */
+  studioTests?: boolean;
+}) {
   const { ui } = useSearch({ strict: false }) as { ui?: string };
   const flagEnabled = useOrgFlag("experiments_v2_enabled");
-  const v8 = useBlocksV8Project(virtualMcpId);
+  const v8 = useBlocksV8Project(virtualMcpId) && !studioTests;
   switch (pickExperimentsTab({ flagEnabled, v8, ui })) {
     case "v8":
       return <ExperimentsBlockTab virtualMcpId={virtualMcpId} />;

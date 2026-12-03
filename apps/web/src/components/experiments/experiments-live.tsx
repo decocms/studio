@@ -48,6 +48,7 @@ import {
   type SiteDraftGuideAction,
   SiteDraftView,
   type SiteDraftViewReady,
+  siteDraftBranch,
 } from "@/layouts/main-panel-tabs/site-draft-view";
 import { ExperimentStatusPill } from "./experiment-status-pill";
 import { ShareSplit, SplitDonut, shareArms } from "./split-donut";
@@ -622,7 +623,7 @@ export function ProjectExperimentsLive({
 }) {
   const t = useT();
   const task = useOptionalChatTask();
-  if (!task?.currentBranch) {
+  if (!siteDraftBranch(task?.currentBranch)) {
     return <NoDraftGuide virtualMcpId={virtualMcpId} />;
   }
   return (

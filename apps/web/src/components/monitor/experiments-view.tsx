@@ -6,7 +6,8 @@
 
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight } from "@untitledui/icons";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { resolveAgentSiteSlug } from "@decocms/shared/site-slug";
 import { Card } from "@decocms/ui/components/card.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { ProjectExperimentsLive } from "@/components/experiments/experiments-live";
@@ -24,7 +25,11 @@ import {
 } from "@/layouts/main-panel-tabs/experiments-tab";
 import { experimentsTabVisible } from "@/layouts/main-panel-tabs/experiments-tab-choice";
 import { useStudioTools } from "@/lib/studio-tools";
-import { useProjectContext, useVirtualMCPsNonBlocking } from "@/sdk";
+import {
+  useProjectContext,
+  useVirtualMCP,
+  useVirtualMCPsNonBlocking,
+} from "@/sdk";
 import { Locked } from "./locked";
 import { useSiteProjects } from "./monitor-views";
 import type { SiteProject } from "./org-insights";
@@ -88,9 +93,10 @@ function OrgExperiments({
   const studio = useStudioTools();
   const navigate = useNavigate();
   // A Blocks v8 site keeps its tests in its content, edited in its own
-  // Experiments app: linked below, not listed.
+  // Experiments app: linked below. Tests Studio still keeps for it (made
+  // before it moved to v8) are listed with everyone's.
   const v8 = useProjectsV8(projects);
-  const listed = listV7 ? projects.filter((_, i) => !v8[i]) : [];
+  const listed = listV7 ? projects : [];
   const blocks8 = projects.filter((_, i) => v8[i]);
   const results = useQueries({
     queries: listed.map((p) => ({
@@ -242,6 +248,31 @@ function ExperimentsLocked({ scopeId }: { scopeId: string | null }) {
 function ProjectExperiments({ scopeId }: { scopeId: string }) {
   const views = useControlPlaneViews();
   const v8 = useBlocksV8Project(scopeId);
+  const { locator } = useProjectContext();
+  const studio = useStudioTools();
+  const site = resolveAgentSiteSlug(useVirtualMCP(scopeId)) ?? "";
+  // A site moved to Blocks v8 can still run a test Studio keeps, with its
+  // results: those stay here until none is left.
+  const studioTests = useQuery({
+    ...experimentsQuery(locator, studio, site),
+    enabled: v8 && !!site,
+    retry: false,
+  });
+  if (v8 && studioTests.isLoading) {
+    return (
+      <div className="flex flex-col gap-3 px-4 pt-6 md:px-10">
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="h-4 w-1/3" />
+      </div>
+    );
+  }
+  if (v8 && studioTests.data?.length) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <ExperimentsTab virtualMcpId={scopeId} studioTests />
+      </div>
+    );
+  }
   // What is live, read-only: the tests are edited in the Experiments app.
   if (v8) {
     return (
