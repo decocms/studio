@@ -63,6 +63,7 @@ export class PermissionRequestStorage {
     durationSeconds: number | null;
     targetRole: string | null;
     expiresAt: Date;
+    notifyUrl?: string | null;
   }): Promise<string> {
     const id = generatePrefixedId("prq");
     await this.db
@@ -80,6 +81,7 @@ export class PermissionRequestStorage {
         decided_by: null,
         granted_key_id: null,
         granted_key_enc: null,
+        notify_url: input.notifyUrl ?? null,
       })
       .execute();
     return id;
@@ -200,6 +202,17 @@ export class PermissionRequestStorage {
       .where("expires_at", ">", new Date())
       .executeTakeFirst();
     return Number(res.numUpdatedRows) > 0;
+  }
+
+  /** Where the requester asked to hear about the decision, if anywhere. */
+  async notifyUrl(organizationId: string, id: string): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("permission_requests")
+      .select("notify_url")
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", id)
+      .executeTakeFirst();
+    return row?.notify_url ?? null;
   }
 
   /** Undo an approval whose grant failed, so it can be decided again. */

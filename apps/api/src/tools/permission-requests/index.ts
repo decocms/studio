@@ -24,6 +24,7 @@ import {
   type StudioContext,
 } from "@/core/studio-context";
 import { posthog } from "@/posthog";
+import { isPublicHttps } from "./notify-url";
 import type { PermissionRequestView } from "@/storage/permission-requests";
 
 /** How long a request can be decided. */
@@ -96,6 +97,27 @@ async function caller(ctx: StudioContext) {
 const linkOf = (ctx: StudioContext, orgSlug: string, id: string) =>
   `${ctx.baseUrl.replace(/\/+$/, "")}/permission-request/${encodeURIComponent(orgSlug)}/${encodeURIComponent(id)}`;
 
+/** Tells the requester's notify_url about the decision. Best effort, never throws. */
+async function notifyDecision(url: string, id: string, status: string) {
+  try {
+    await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id, status }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        audit: "permission_request_notify_failed",
+        request_id: id,
+        error: String(err).slice(0, 200),
+      }),
+    );
+  }
+}
+
 function audit(event: string, props: Record<string, unknown>) {
   console.info(
     JSON.stringify({ audit: `permission_request_${event}`, ...props }),
@@ -134,6 +156,15 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
       .max(DURATION_MINUTES_MAX)
       .optional()
       .describe("temporary_grant only: how long the key lasts. Default 60."),
+    notify_url: z
+      .string()
+      .url()
+      .max(500)
+      .refine(isPublicHttps, "An https URL on a public host.")
+      .optional()
+      .describe(
+        "Gets a POST {id, status} the moment the request is approved or denied (a channel bot continuing its conversation). Carries no secret: re-read the request with PERMISSION_REQUEST_GET.",
+      ),
   }),
   outputSchema: z.object({
     id: z.string(),
@@ -172,6 +203,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
           : null,
       targetRole,
       expiresAt,
+      notifyUrl: input.notify_url ?? null,
     });
     audit("created", {
       organization_id: org.id,
@@ -391,6 +423,11 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
       request.id,
     );
     if (!updated) throw new Error(NOT_FOUND);
+    const notifyUrl = await ctx.storage.permissionRequests.notifyUrl(
+      org.id,
+      request.id,
+    );
+    if (notifyUrl) void notifyDecision(notifyUrl, request.id, updated.status);
     return { request: updated };
   },
 });
