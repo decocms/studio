@@ -172,6 +172,7 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
         connectionData,
         fetchResult?.secretFields,
       ),
+      configuration_secret_delivery: fetchResult?.secretDelivery ?? null,
     });
 
     const credentialGrants =

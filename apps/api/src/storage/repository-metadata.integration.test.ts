@@ -68,8 +68,8 @@ describe("repository binding persistence", () => {
       .where("organization_id", "=", org)
       .executeTakeFirstOrThrow();
     // Compatibility: inspect stored bytes, not just the decoded application object.
-    expect(JSON.parse(String(stored.metadata))).toMatchObject({
-      githubRepo: repo,
+    expect(JSON.parse(String(stored.metadata))).toEqual({
+      githubRepo: binding("gitlab.com"),
     });
     expect(stored.metadata).not.toContain('"repository":');
     expect(stored.repository_id).toBe(repository.id);
@@ -124,7 +124,9 @@ describe("repository binding persistence", () => {
       .where("id", "=", project.id)
       .where("organization_id", "=", org)
       .executeTakeFirstOrThrow();
-    expect(JSON.parse(String(stored.metadata))).toEqual({ githubRepo: repo });
+    expect(JSON.parse(String(stored.metadata))).toEqual({
+      githubRepo: binding("github.com"),
+    });
     expect(stored.repository_id).toBe(repository.id);
   });
 
@@ -182,7 +184,7 @@ describe("repository binding persistence", () => {
         clear
           ? { marker: true }
           : {
-              githubRepo: replacement,
+              githubRepo: binding("gitlab.com"),
               githubRepos: [replacement],
               marker: true,
             },
@@ -248,7 +250,7 @@ describe("repository binding persistence", () => {
       repositoryId: null,
     });
     expect(await storedProject(other.project.id)).toEqual({
-      metadata: { githubRepo: other.repo, githubRepos: [other.repo] },
+      metadata: { githubRepo: other.unlinked, githubRepos: [other.repo] },
       repositoryId: other.repository.id,
     });
     expect((await threads.get(thread.id, org))?.metadata).toEqual({
@@ -267,7 +269,14 @@ describe("repository binding persistence", () => {
       const { repository, repo, unlinked, project } = await linkedProject(
         `example/dead-${deadId === foreign.id ? "foreign" : "missing"}`,
       );
-      // A row written before unlinking cleaned the JSON keeps the dead id.
+      // A row written while the binding still carried the id, whose
+      // repository was deleted before unlinking cleaned the JSON.
+      await database.db
+        .updateTable("connections")
+        .set({ metadata: JSON.stringify({ githubRepo: repo }) })
+        .where("id", "=", project.id)
+        .where("organization_id", "=", org)
+        .execute();
       await database.db
         .deleteFrom("repositories")
         .where("id", "=", repository.id)
@@ -396,22 +405,104 @@ describe("repository binding persistence", () => {
     expect(await read()).toEqual(all(undefined));
   });
 
-  test("saving a project as read stores the column-derived id in its binding", async () => {
+  test("saving a project as read leaves the id in the reference column only", async () => {
     const { repository, repo, unlinked, project } = await linkedProject(
       "example/read-then-save",
     );
+    // A row written while the binding still carried the id.
     await database.db
       .updateTable("connections")
-      .set({ metadata: JSON.stringify({ githubRepo: unlinked }) })
+      .set({ metadata: JSON.stringify({ githubRepo: repo }) })
       .where("id", "=", project.id)
       .where("organization_id", "=", org)
       .execute();
 
     const read = await projects.findById(project.id, org);
+    expect(read?.metadata?.repository).toEqual(repo);
     await projects.update(project.id, user, { metadata: read?.metadata });
-    expect(await storedProject(project.id)).toMatchObject({
-      metadata: { githubRepo: repo },
+    // The entity read adds `instructions`, so compare the binding alone.
+    const saved = await storedProject(project.id);
+    expect(saved.metadata.githubRepo).toEqual(unlinked);
+    expect(saved.repositoryId).toBe(repository.id);
+    expect(
+      (await projects.findById(project.id, org))?.metadata?.repository,
+    ).toEqual(repo);
+  });
+
+  test("a write to a row whose id is only in its binding moves the id to the reference column", async () => {
+    const { repository, repo, unlinked, project } =
+      await linkedProject("example/json-only");
+    const jsonOnly = () =>
+      database.db
+        .updateTable("connections")
+        .set({
+          metadata: JSON.stringify({ githubRepo: repo }),
+          repository_id: null,
+        })
+        .where("id", "=", project.id)
+        .where("organization_id", "=", org)
+        .execute();
+    const moved = {
+      metadata: { githubRepo: unlinked },
       repositoryId: repository.id,
+    };
+    const read = () => projects.findById(project.id, org);
+
+    await jsonOnly();
+    expect((await read())?.metadata?.repository).toEqual(repo);
+    // A patch of another key does not rewrite the binding.
+    await projects.patchMetadata({
+      id: project.id,
+      organizationId: org,
+      by: user,
+      set: { marker: true },
+      unset: [],
+    });
+    expect(await storedProject(project.id)).toEqual({
+      metadata: { githubRepo: repo, marker: true },
+      repositoryId: null,
+    });
+    expect((await read())?.metadata?.repository).toEqual(repo);
+
+    await jsonOnly();
+    await projects.update(project.id, user, {
+      metadata: (await read())?.metadata,
+    });
+    const roundTrip = await storedProject(project.id);
+    expect(roundTrip.metadata.githubRepo).toEqual(unlinked);
+    expect(roundTrip.repositoryId).toBe(repository.id);
+
+    // Clients that rebuild the binding without its id.
+    await jsonOnly();
+    await projects.update(project.id, user, {
+      metadata: { repository: unlinked },
+    });
+    expect(await storedProject(project.id)).toEqual(moved);
+    await jsonOnly();
+    await connections.update(project.id, {
+      metadata: { repository: unlinked },
+    });
+    expect(await storedProject(project.id)).toEqual(moved);
+    await jsonOnly();
+    await projects.patchMetadata({
+      id: project.id,
+      organizationId: org,
+      by: user,
+      set: { repository: unlinked },
+      unset: [],
+    });
+    expect(await storedProject(project.id)).toEqual(moved);
+    expect((await read())?.metadata?.repository).toEqual(repo);
+
+    // A different repository is not the one the stored id names.
+    await jsonOnly();
+    const elsewhere = { ...unlinked, url: "https://github.com/example/other" };
+    await projects.update(project.id, user, {
+      metadata: { repository: elsewhere },
+    });
+    expect(await storedProject(project.id)).toEqual({
+      metadata: { githubRepo: elsewhere },
+      repositoryId: null,
     });
   });
 

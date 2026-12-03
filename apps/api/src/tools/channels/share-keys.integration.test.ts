@@ -292,6 +292,72 @@ describe("channels share keys", () => {
     expect(asked).toHaveLength(4);
   });
 
+  it("an attachment's path goes to the org while the file is there, never to a share key", async () => {
+    const path = "channels/media/whatsapp/client-group/m-file/0.jpg";
+    const media = {
+      status: "pending" as const,
+      conversation_id: "client-group",
+      message_id: "m-file",
+    };
+    await channels.ingest(ORG_ID, connectionId, [
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-file",
+          conversation_id: "client-group",
+          ts: new Date("2026-11-02T11:00:00Z"),
+          text: "comprovante anexado",
+          attachments: [
+            { type: "image/jpeg", size: 10, path, media },
+            { name: "elsewhere.pdf", url: "https://files.example/e.pdf" },
+          ],
+        },
+      },
+    ]);
+    const asked: string[][] = [];
+    const attachments = async (principal: Principal, live: string[]) => {
+      const ctx = {
+        ...makeCtx("CHANNELS_MESSAGE_SEARCH", principal),
+        orgFs: {
+          filesExist: async (volume: string, wanted: string[]) => {
+            asked.push([volume, ...wanted]);
+            return new Set(live);
+          },
+        },
+      } as unknown as StudioContext;
+      const found = await CHANNELS_MESSAGE_SEARCH.handler(
+        { query: "comprovante", limit: 10 },
+        ctx,
+      );
+      return found.messages.map((m) => m.attachments);
+    };
+    const elsewhere = {
+      name: "elsewhere.pdf",
+      url: "https://files.example/e.pdf",
+    };
+    // There now, though the event came before the upload: the file decides.
+    expect(await attachments(owner, [path])).toEqual([
+      [
+        {
+          type: "image/jpeg",
+          size: 10,
+          path,
+          media: { ...media, status: "copied" },
+        },
+        elsewhere,
+      ],
+    ]);
+    expect(await attachments(owner, [])).toEqual([
+      [{ type: "image/jpeg", size: 10, media }, elsewhere],
+    ]);
+    expect(asked).toEqual(Array(2).fill(["home", path]));
+    // A share key's scope is channels: no path, and the org's files aren't asked.
+    expect(await attachments(shareKey([acmeValueId]), [path])).toEqual([
+      [{ type: "image/jpeg", size: 10, media }, elsewhere],
+    ]);
+    expect(asked).toHaveLength(2);
+  });
+
   it("a malformed scope reads nothing instead of everything", async () => {
     expect(await listIds(shareKey("not-a-list"))).toEqual([]);
   });

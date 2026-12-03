@@ -7,7 +7,8 @@
  * reactions, attachments as `{ name, type, size, url }` (or what a worker's
  * mirror wrote), whether it was withheld as sensitive, and nothing that says
  * which side is ours, so every message sits on the others' side. An author's
- * picture is a file of the org (`author_avatar_path`), when one is stored. A
+ * picture is a file of the org (`author_avatar_path`), when one is stored, and
+ * so is an attachment that carries a `path` instead of a `url`. A
  * message that came with no content at all still says what it was: a group
  * event as the channel's own notice, anything else by its kind.
  */
@@ -51,8 +52,15 @@ const MEDIA_LABEL: Record<ChatMedia["kind"], TranslationKey> = {
   file: "channelSkins.media.file",
 };
 
-/** An attachment as a worker sent it → one media, told by its kind or mime type. */
-export function toMedia(value: unknown): ChatMedia[] {
+/**
+ * An attachment as a worker sent it → one media, told by its kind or mime
+ * type. `fileUrl` turns the `path` of a file kept in the org's files into an
+ * address the browser can load; without it such a file shows as its name.
+ */
+export function toMedia(
+  value: unknown,
+  fileUrl?: (path: string) => string,
+): ChatMedia[] {
   const list = Array.isArray(value) ? value : value ? [value] : [];
   return list.map((a) => {
     const x = (a ?? {}) as Record<string, unknown>;
@@ -65,9 +73,13 @@ export function toMedia(value: unknown): ChatMedia[] {
         | number
         | undefined;
     const type = `${str("kind", "type") ?? ""} ${str("mimetype", "content_type", "mime") ?? ""}`;
+    // Only what Studio stored; a `path` a source sent names no file here.
+    const path = str("path")?.startsWith("channels/media/")
+      ? str("path")
+      : undefined;
     return {
       kind: mediaKind(type) ?? "file",
-      url: str("url") ?? null,
+      url: str("url") ?? (path && fileUrl ? fileUrl(path) : null),
       name: str("name", "file_name", "filename") ?? null,
       bytes: num("size", "bytes") ?? null,
       durationS: num("duration_s") ?? null,
@@ -81,13 +93,14 @@ export const homeFileUrl = (orgSlug: string, path: string) =>
 
 /**
  * `rows` newest first, as the tool returns them → oldest first, as a
- * conversation reads. `photoUrl` turns an author's picture path into an
- * address the browser can load; without it nobody has a picture.
+ * conversation reads. `fileUrl` turns the path of a file of the org (an
+ * author's picture, an attachment) into an address the browser can load;
+ * without it nobody has a picture and such an attachment shows as its name.
  */
 export function toChat(
   rows: MessageRow[],
   t: TFunction,
-  photoUrl?: (path: string) => string,
+  fileUrl?: (path: string) => string,
 ): ChatMessage[] {
   const byId = new Map(rows.map((m) => [m.id, m] as const));
   const nameOf = (m: MessageRow) =>
@@ -97,7 +110,7 @@ export function toChat(
     const quoted = m.reply_to ? byId.get(m.reply_to) : undefined;
     const who = m.author_id ?? m.author_name;
     const phone = phoneOf(m.author_id);
-    const media = toMedia(m.attachments);
+    const media = toMedia(m.attachments, fileUrl);
     const text = m.text ?? m.derived_text;
     // Nothing to draw: without a word in its place the skin shows an empty bubble.
     const empty = !text && media.length === 0 && !m.withheld && !m.deleted_at;
@@ -122,8 +135,8 @@ export function toChat(
             id: who,
             name: nameOf(m),
             // Only when stored: without one the skin draws the initials.
-            ...(photoUrl && m.author_avatar_path
-              ? { photo: photoUrl(m.author_avatar_path) }
+            ...(fileUrl && m.author_avatar_path
+              ? { photo: fileUrl(m.author_avatar_path) }
               : {}),
             // Beside a name, the number it came from (WhatsApp shows it).
             handle: m.author_name && phone ? phone : null,
