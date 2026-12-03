@@ -5,6 +5,7 @@ import {
   draftSlug,
   isAppProtocol,
   isHttpsUrl,
+  isPreviewMoment,
   mobileAppConfig,
   mobileAppLink,
   openAppUrl,
@@ -93,6 +94,47 @@ describe("mobileAppLink", () => {
       mobileAppLink({ protocol: "newbalance", slug: SLUG, path: "" }),
     ).toBe(`newbalance-dev://account/StudioPreview/${SLUG}/`);
   });
+
+  test('"Preview as of" goes in the query, after the encoded path', () => {
+    expect(
+      mobileAppLink({
+        protocol: "newbalance",
+        slug: SLUG,
+        path: "/s?q=tenis",
+        at: "2026-11-28T10:00:00-03:00",
+      }),
+    ).toBe(
+      `newbalance-dev://account/StudioPreview/${SLUG}/%2Fs%3Fq%3Dtenis?at=2026-11-28T10%3A00%3A00-03%3A00`,
+    );
+    // Not a moment: left out, the link opens the draft as of now.
+    expect(
+      mobileAppLink({ protocol: "nb", slug: "s1", path: "/", at: "amanhã" }),
+    ).toBe("nb-dev://account/StudioPreview/s1/%2F");
+  });
+});
+
+describe("isPreviewMoment", () => {
+  test("an ISO date-time with a zone", () => {
+    for (const ok of [
+      "2026-11-28T10:00:00-03:00",
+      "2026-11-28T13:00:00.000Z",
+      "2026-11-28T10:00+05:30",
+    ]) {
+      expect(isPreviewMoment(ok)).toBe(true);
+    }
+    for (const bad of [
+      "",
+      "2026-11-28",
+      "2026-11-28T10:00:00",
+      "2026-13-45T10:00:00Z",
+      "now",
+      "2026-11-28T10:00:00Z&x=1",
+      undefined,
+      1764324000000,
+    ]) {
+      expect(isPreviewMoment(bad)).toBe(false);
+    }
+  });
 });
 
 describe("validators", () => {
@@ -148,6 +190,17 @@ describe("the bridge page", () => {
     );
   });
 
+  test("openAppUrl carries the moment through parseOpenAppParams", () => {
+    const withAt = { ...params, at: "2026-11-28T10:00:00-03:00" };
+    const url = new URL(openAppUrl("https://studio.decocms.com", withAt));
+    expect(parseOpenAppParams(Object.fromEntries(url.searchParams))).toEqual(
+      withAt,
+    );
+    expect(androidIntentUrl(withAt)).toStartWith(
+      `intent://account/StudioPreview/${SLUG}/%2Flancamento-983?at=2026-11-28T10%3A00%3A00-03%3A00#Intent;`,
+    );
+  });
+
   test("openAppUrl leaves out install pages that aren't https", () => {
     const url = new URL(
       openAppUrl("https://studio.decocms.com", {
@@ -173,6 +226,8 @@ describe("the bridge page", () => {
       { protocol: "nb", slug: "../x" },
       { protocol: "nb", slug: "a/b" },
       { protocol: "nb", slug: "s1", path: 1 },
+      { protocol: "nb", slug: "s1", at: "tomorrow" },
+      { protocol: "nb", slug: "s1", at: "2026-11-28T10:00:00Z#x" },
       { protocol: "nb", slug: "s1", ios: "javascript:alert(1)" },
       { protocol: "nb", slug: "s1", apk: "http://x.example/app.apk" },
     ]) {

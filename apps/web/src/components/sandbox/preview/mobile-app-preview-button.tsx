@@ -35,6 +35,7 @@ export function MobileAppPreviewButton({
   config,
   draftPointer,
   path,
+  at,
 }: {
   virtualMcpId: string;
   config: MobileAppConfig;
@@ -42,6 +43,8 @@ export function MobileAppPreviewButton({
   draftPointer: string | null;
   /** The page the canvas shows. */
   path: string;
+  /** "Preview as of" (ISO): the app shows the draft at this moment too. */
+  at?: string;
 }) {
   const t = useT();
   const [seen, setSeen] = useLocalStorage<boolean>(
@@ -58,6 +61,7 @@ export function MobileAppPreviewButton({
           protocol: config.protocol,
           slug,
           path,
+          ...(at ? { at } : {}),
           ios: config.iosInstallUrl,
           apk: config.androidInstallUrl,
         }
