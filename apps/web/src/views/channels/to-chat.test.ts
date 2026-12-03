@@ -178,6 +178,31 @@ describe("toChat", () => {
 });
 
 describe("toMedia", () => {
+  test("a file kept in the org's files loads through the org's file route", () => {
+    const path = "channels/media/whatsapp/g1~40g.us/m1/0.jpg";
+    const copied = { type: "image/jpeg", path, media: { status: "copied" } };
+    const fileUrl = (p: string) => homeFileUrl("org one", p);
+    expect(toMedia([copied], fileUrl)[0]?.url).toBe(
+      "/api/org%20one/fs/home/read?path=channels%2Fmedia%2Fwhatsapp%2Fg1~40g.us%2Fm1%2F0.jpg",
+    );
+    // A URL the source gave wins; no way to address the file leaves its name.
+    expect(
+      toMedia([{ ...copied, url: "https://x/y.jpg" }], fileUrl)[0]?.url,
+    ).toBe("https://x/y.jpg");
+    expect(toMedia([copied])[0]?.url).toBeNull();
+    expect(toMedia([{ path: "notes/secret.md" }], fileUrl)[0]?.url).toBeNull();
+    // Not there yet (or a share key, which gets no path): nothing to load.
+    expect(
+      toMedia(
+        [{ type: "image/jpeg", media: { status: "pending" } }],
+        fileUrl,
+      )[0]?.url,
+    ).toBeNull();
+    expect(
+      toChat([row({ attachments: [copied] })], fileUrl)[0]?.media?.[0]?.url,
+    ).toContain("/fs/home/read?path=channels%2Fmedia%2F");
+  });
+
   test("tells an attachment's kind by its type or mime and keeps its size", () => {
     expect(
       toMedia([

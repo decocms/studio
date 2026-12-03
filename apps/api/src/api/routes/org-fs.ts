@@ -66,6 +66,7 @@ import {
 import { isValidVolume } from "@/file-storage/org-fs-path";
 import { orgFsWriteDenial } from "@/file-storage/org-fs-write-guard";
 import { verifyOrgFsUploadToken } from "@/file-storage/upload-grant";
+import { sniffAvatarType } from "@/file-storage/user-fs";
 import {
   buildPublicOrgFs,
   getPublicSets,
@@ -972,15 +973,31 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
       }
       const denial = await orgFsWriteDenial(ctx.storage, grant);
       if (denial) return c.json({ error: denial }, 403);
-      const contentType = c.req.header("content-type");
+      const tooLarge = (size: number) =>
+        grant.maxBytes !== undefined && size > grant.maxBytes;
+      const overLimit = () =>
+        c.json(
+          { error: `File exceeds this upload's ${grant.maxBytes}-byte limit` },
+          413,
+        );
+      if (tooLarge(Number(c.req.header("content-length")))) return overLimit();
+      const header = c.req.header("content-type");
+      let contentType =
+        header && header !== "application/octet-stream" && !grant.typeFrom
+          ? header
+          : undefined;
       const bytes = new Uint8Array(await c.req.arrayBuffer());
+      if (tooLarge(bytes.byteLength)) return overLimit();
+      if (grant.typeFrom === "image-bytes") {
+        contentType = sniffAvatarType(bytes)?.mime;
+        if (!contentType) {
+          return c.json({ error: "Not a PNG, JPEG, GIF or WebP image" }, 415);
+        }
+      }
       try {
         const entry = await ctx.orgFs.write(grant.volume, grant.path, bytes, {
           actor: grant.userId,
-          contentType:
-            contentType && contentType !== "application/octet-stream"
-              ? contentType
-              : undefined,
+          contentType,
         });
         await notifyOrgFsChange(
           getConnection(),

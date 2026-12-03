@@ -5,7 +5,8 @@
  * bytes sent straight to S3 never pass through `OrgFs.write`, so the Library
  * index never learns the file exists. The grant is the whole authentication
  * of the upload route, so it names the org, the file and the member it was
- * minted for, expires, and is signed.
+ * minted for, expires, and is signed. A channel worker gets one per file of
+ * a message (`routes/channels-events.ts`), written as a system actor.
  */
 
 import z from "zod";
@@ -20,7 +21,15 @@ const UploadGrantSchema = z.object({
   organizationId: z.string().min(1),
   volume: z.string().min(1),
   path: z.string().min(1),
+  /** The member the file is written as, or a `system:` actor. */
   userId: z.string().min(1),
+  /** A larger body is refused. */
+  maxBytes: z.number().int().positive().optional(),
+  /**
+   * What decides the stored content type instead of the request's header:
+   * the file's name, or the bytes, which must then be a raster image.
+   */
+  typeFrom: z.enum(["name", "image-bytes"]).optional(),
   /** Unix ms. */
   expiresAt: z.number(),
 });

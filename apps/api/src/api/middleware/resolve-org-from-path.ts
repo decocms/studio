@@ -80,6 +80,7 @@ const SERVICE_TOKEN_ROUTES: readonly (readonly string[])[] = [
   ["internal", "channel-accounts", "token"],
   ["internal", "channel-accounts", "claims"],
   ["channels", "connections", "*", "events"],
+  ["channels", "connections", "*", "uploads"],
   ["internal", "repositories", "resolve"],
   ["internal", "repositories", "*", "tree"],
   ["internal", "repositories", "*", "file"],
