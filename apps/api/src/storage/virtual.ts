@@ -115,8 +115,6 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
     const id = options?.id ?? generatePrefixedId("vir");
     const now = new Date().toISOString();
 
-    // Database compatibility: the reference column is written beside the JSON
-    // binding while older replicas still read the binding from metadata.
     const link = await resolveRepositoryLink(
       this.db,
       organizationId,
@@ -582,7 +580,6 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
         .where("id", "=", id)
         .where("connection_type", "=", "VIRTUAL")
         .executeTakeFirst();
-      // Dual-write, in step with the JSON — see `resolveRepositoryLink`.
       const link = await resolveRepositoryLink(
         this.db,
         stored?.organization_id ?? "",

@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import type { Kysely } from "kysely";
 import {
   readProjectRepositoryMetadata,
   readRepositoryMetadata,
+  resolveRepositoryLink,
   writeRepositoryMetadata,
 } from "./repository-metadata";
+import type { Database } from "./types";
 
 const repo = {
   owner: "group/subgroup",
@@ -140,5 +143,135 @@ describe("repository metadata database compatibility", () => {
     expect(() =>
       writeRepositoryMetadata({ repository: { ...repo, url: "not a URL" } }),
     ).toThrow();
+  });
+});
+
+describe("project repository reference on write", () => {
+  const org = "org_example";
+  const unlinked = {
+    owner: "example",
+    name: "site",
+    url: "https://github.com/example/site",
+  };
+  const linked = { ...unlinked, repositoryId: "repo_example" };
+  // Answers the one query the resolver makes: `repositories` by id and org.
+  const database = (repositories: Record<string, string>) => {
+    const filters: Record<string, unknown> = {};
+    const query = {
+      select: () => query,
+      where: (column: string, _op: string, value: unknown) => {
+        filters[column] = value;
+        return query;
+      },
+      executeTakeFirst: async () => {
+        const id = String(filters.id);
+        return repositories[id] === filters.organization_id
+          ? { id }
+          : undefined;
+      },
+    };
+    return { selectFrom: () => query } as unknown as Kysely<Database>;
+  };
+  const db = database({ repo_example: org, repo_foreign: "org_other" });
+  const storedBytes = (metadata: Record<string, unknown> | null | undefined) =>
+    JSON.parse(JSON.stringify(writeRepositoryMetadata(metadata)));
+
+  test("stores the id in the column and not in the binding", async () => {
+    const link = await resolveRepositoryLink(db, org, {
+      repository: linked,
+      additionalRepositories: [linked],
+      marker: 1,
+    });
+    expect(link.repositoryId).toBe("repo_example");
+    expect(storedBytes(link.metadata)).toEqual({
+      githubRepo: unlinked,
+      githubRepos: [linked],
+      marker: 1,
+    });
+    expect(
+      readProjectRepositoryMetadata(
+        storedBytes(link.metadata),
+        link.repositoryId,
+      )?.repository,
+    ).toEqual(linked);
+  });
+
+  test("stores no id that names a missing or foreign repository", async () => {
+    for (const repositoryId of ["repo_missing", "repo_foreign", ""]) {
+      const link = await resolveRepositoryLink(db, org, {
+        repository: { ...unlinked, repositoryId },
+      });
+      expect(link.repositoryId).toBeNull();
+      expect(storedBytes(link.metadata)).toEqual({ githubRepo: unlinked });
+    }
+  });
+
+  test("keeps the row's reference when the binding comes back without a usable id", async () => {
+    const stored = {
+      metadata: JSON.stringify({ githubRepo: unlinked }),
+      repositoryId: "repo_example",
+    };
+    for (const repository of [
+      unlinked,
+      { ...unlinked, url: "https://github.com/Example/Site.git" },
+      { ...unlinked, repositoryId: "repo_missing" },
+    ]) {
+      const link = await resolveRepositoryLink(db, org, { repository }, stored);
+      expect(link.repositoryId).toBe("repo_example");
+      expect(link.metadata.repository).not.toHaveProperty("repositoryId");
+    }
+    const moved = await resolveRepositoryLink(
+      db,
+      org,
+      { repository: { ...unlinked, url: "https://github.com/example/other" } },
+      stored,
+    );
+    expect(moved.repositoryId).toBeNull();
+  });
+
+  test("moves an id held only by the stored binding to the column", async () => {
+    const jsonOnly = (repositoryId: string) => ({
+      metadata: JSON.stringify({ githubRepo: { ...unlinked, repositoryId } }),
+      repositoryId: null,
+    });
+    const link = await resolveRepositoryLink(
+      db,
+      org,
+      { repository: unlinked },
+      jsonOnly("repo_example"),
+    );
+    expect(link.repositoryId).toBe("repo_example");
+    expect(storedBytes(link.metadata)).toEqual({ githubRepo: unlinked });
+
+    for (const dead of ["repo_missing", "repo_foreign"]) {
+      const none = await resolveRepositoryLink(
+        db,
+        org,
+        { repository: unlinked },
+        jsonOnly(dead),
+      );
+      expect(none.repositoryId).toBeNull();
+    }
+    const elsewhere = await resolveRepositoryLink(
+      db,
+      org,
+      { repository: { ...unlinked, url: "https://github.com/example/other" } },
+      jsonOnly("repo_example"),
+    );
+    expect(elsewhere.repositoryId).toBeNull();
+  });
+
+  test("leaves metadata without a binding untouched", async () => {
+    for (const metadata of [
+      null,
+      undefined,
+      { marker: 1 },
+      { repository: null },
+    ]) {
+      expect(await resolveRepositoryLink(db, org, metadata)).toEqual({
+        metadata,
+        repositoryId: null,
+      });
+    }
   });
 });

@@ -154,16 +154,21 @@ function bindingKey(value: unknown): string | null {
 
 /**
  * The `connections.repository_id` a project metadata write may store, and the
- * metadata to store beside it.
+ * metadata to store beside it. The column is the only place a write puts the
+ * id: the stored binding never carries `repositoryId`, whatever the caller
+ * sent. Deploy only after every replica reads the id from the column
+ * (`readProjectRepositoryMetadata`); a replica that reads it from the JSON
+ * sees rows written here as unlinked.
  *
- * `repositoryId` in the JSON is no foreign key, so it can name a repository
- * that was unlinked or belongs to another organization. Such an id is dropped
- * from the binding: readers resolve a binding with an id by that id alone, so
- * a dead one hides the same repository once it is linked again.
+ * The id a caller sends is no foreign key, so it can name a repository that
+ * was unlinked or belongs to another organization. Such an id is not stored.
  *
- * A binding without an id keeps the row's current reference while it still
- * names the stored repository, because clients rebuild metadata from fields
- * that do not always carry the id.
+ * A binding without a usable id keeps the row's current reference while it
+ * still names the stored repository, because clients rebuild metadata from
+ * fields that do not always carry the id. For a row written before the column
+ * existed, that reference is the id in its stored JSON: the write moves it to
+ * the column when the repository still exists, so the row does not come out
+ * unlinked.
  */
 export async function resolveRepositoryLink<
   M extends Record<string, unknown> | null | undefined,
@@ -175,26 +180,30 @@ export async function resolveRepositoryLink<
 ): Promise<{ metadata: M; repositoryId: string | null }> {
   const incoming = object(metadata?.repository);
   if (!metadata || !incoming) return { metadata, repositoryId: null };
-  const id = incoming.repositoryId;
-  let next = metadata;
-  if (typeof id === "string" && id.length > 0) {
+  const { repositoryId: id, ...unlinked } = incoming;
+  const next = { ...metadata, repository: unlinked };
+  const owned = async (candidate: unknown): Promise<string | null> => {
+    if (typeof candidate !== "string" || candidate.length === 0) return null;
     const repository = await db
       .selectFrom("repositories")
       .select("id")
-      .where("id", "=", id)
+      .where("id", "=", candidate)
       .where("organization_id", "=", organizationId)
       .executeTakeFirst();
-    if (repository) return { metadata, repositoryId: repository.id };
-    const { repositoryId: _dead, ...rest } = incoming;
-    next = { ...metadata, repository: rest };
-  }
-  if (!stored?.repositoryId) return { metadata: next, repositoryId: null };
+    return repository?.id ?? null;
+  };
+  const named = await owned(id);
+  if (named) return { metadata: next, repositoryId: named };
+  if (!stored) return { metadata: next, repositoryId: null };
   const key = bindingKey(incoming);
-  const previous = readRepositoryMetadata(parseStored(stored.metadata));
-  const unchanged = key !== null && key === bindingKey(previous?.repository);
+  const previous = readRepositoryMetadata(
+    parseStored(stored.metadata),
+  )?.repository;
+  if (key === null || key !== bindingKey(previous))
+    return { metadata: next, repositoryId: null };
   return {
     metadata: next,
-    repositoryId: unchanged ? stored.repositoryId : null,
+    repositoryId: stored.repositoryId ?? (await owned(previous?.repositoryId)),
   };
 }
 
