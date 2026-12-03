@@ -63,11 +63,10 @@ type Source = (typeof SOURCES)[number];
 export const connectionLabel = (c: Connection) => c.name ?? c.external_id;
 
 /**
- * Where every connection's worker posts its events: the token it sends names
- * the org and the connection.
+ * All a worker is configured with besides its token: the token names the org
+ * and the connection, so the address is Studio's own, the same for every one.
  */
-export const ingestUrl = () =>
-  `${window.location.origin}/api/channels/ingest/events`;
+export const studioAddress = () => window.location.origin;
 
 export function ConnectDialog({
   open,
@@ -205,8 +204,8 @@ export function ConnectDialog({
 }
 
 /**
- * The ingestion token, shown once: closing the dialog drops it. With it, the
- * address the worker posts to, so the two travel together.
+ * The ingestion token, shown once: closing the dialog drops it. With it,
+ * Studio's address, so the two travel together.
  */
 export function TokenOnceDialog({
   secret,
@@ -240,8 +239,8 @@ export function TokenOnceDialog({
               code={secret.token}
             />
             <CopySnippet
-              label={t("channels.token.endpoint")}
-              code={ingestUrl()}
+              label={t("channels.token.studioAddress")}
+              code={studioAddress()}
             />
           </div>
         )}

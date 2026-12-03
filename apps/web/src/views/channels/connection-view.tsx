@@ -47,7 +47,7 @@ import { ChannelMark } from "./channel-mark.tsx";
 import {
   type Connection,
   connectionLabel,
-  ingestUrl,
+  studioAddress,
 } from "./connection-dialogs.tsx";
 import { homeFileUrl, toChat } from "./to-chat.ts";
 
@@ -365,8 +365,8 @@ function Overview({ connection }: { connection: Connection }) {
         </p>
         <div className="rounded-lg border">
           <CopySnippet
-            label={t("channels.token.endpoint")}
-            code={ingestUrl()}
+            label={t("channels.token.studioAddress")}
+            code={studioAddress()}
           />
         </div>
       </section>
