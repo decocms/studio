@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   type HubConversation,
   type HubMessage,
+  resolveBatchFiles,
   rulesOf,
   takeInOrder,
   toEvents,
@@ -227,5 +228,188 @@ describe("rulesOf", () => {
       visibility: "external",
       labels: [{ key: "account", value: "acme" }],
     });
+  });
+});
+
+describe("resolveBatchFiles", () => {
+  const DIR = "channels/media/whatsapp/a";
+  /** An org's `home` volume holding `entries`, noting what it is asked. */
+  const volume = (entries: Record<string, "file" | "dir"> = {}) => {
+    const asked: string[][] = [];
+    return {
+      asked,
+      entries,
+      entryKinds: async (name: string, paths: string[]) => {
+        asked.push([name, ...paths]);
+        return new Map(
+          paths.flatMap((p): [string, "file" | "dir"][] =>
+            entries[p] ? [[p, entries[p]]] : [],
+          ),
+        );
+      },
+    };
+  };
+  const batchOf = (
+    conversations: HubConversation[],
+    messages: HubMessage[],
+  ) => ({ ...takeInOrder(conversations, messages, 1000), people: [] });
+  const stamp = (n: number) =>
+    `2026-11-01T10:00:00.${String(n).padStart(6, "0")}Z`;
+  const attachmentsOf = (events: Awaited<ReturnType<typeof toEvents>>) =>
+    events.flatMap((e) =>
+      e.type === "message.upsert" ? [e.message.attachments] : [],
+    );
+
+  test("a batch without attachments, deletes or withheld messages asks the org's files nothing", async () => {
+    const home = volume();
+    const batch = batchOf(
+      [conversation("a", T1)],
+      [message("a", "m1", T2), message("a", "m2", T2, { attachments: [] })],
+    );
+    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    expect(home.asked).toEqual([]);
+    expect(resolved).toEqual({
+      batch,
+      events: toEvents("whatsapp", batch),
+      remove: [],
+    });
+  });
+
+  test("without the org's files it is the batch as it came", async () => {
+    const batch = batchOf(
+      [],
+      [message("a", "m1", T1, { attachments: [{ mimetype: "image/png" }] })],
+    );
+    expect(await resolveBatchFiles("whatsapp", batch, undefined)).toEqual({
+      batch,
+      events: toEvents("whatsapp", batch),
+      remove: [],
+    });
+  });
+
+  test("one lookup for the whole batch gives each stored file's attachment its path", async () => {
+    const home = volume({
+      [`${DIR}/m1/0.ogg`]: "file",
+      [`${DIR}/m2/report.pdf`]: "file",
+    });
+    const batch = batchOf(
+      [],
+      [
+        message("a", "m1", stamp(1), {
+          attachments: [{ mimetype: "audio/ogg; codecs=opus", bytes: 9 }],
+        }),
+        message("a", "m2", stamp(2), {
+          attachments: [
+            { file_name: "report.pdf", mimetype: "application/pdf" },
+            { mimetype: "image/jpeg" },
+          ],
+        }),
+        message("a", "m3", stamp(3), {
+          attachments: [{ mimetype: "image/png" }],
+        }),
+      ],
+    );
+    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    expect(home.asked).toHaveLength(1);
+    expect(home.asked[0]?.[0]).toBe("home");
+    expect(attachmentsOf(resolved.events)).toEqual([
+      [
+        {
+          type: "audio/ogg; codecs=opus",
+          size: 9,
+          path: `${DIR}/m1/0.ogg`,
+          media: { status: "copied", conversation_id: "a", message_id: "m1" },
+        },
+      ],
+      [
+        {
+          name: "report.pdf",
+          type: "application/pdf",
+          path: `${DIR}/m2/report.pdf`,
+          media: { status: "copied", conversation_id: "a", message_id: "m2" },
+        },
+        { type: "image/jpeg" },
+      ],
+      [{ type: "image/png" }],
+    ]);
+    expect(resolved.remove).toEqual([]);
+    expect(resolved.batch).toBe(batch);
+  });
+
+  test("a folder where a file is looked for is not that file", async () => {
+    const home = volume({ [`${DIR}/m1/0.png`]: "dir" });
+    const batch = batchOf(
+      [],
+      [message("a", "m1", T1, { attachments: [{ mimetype: "image/png" }] })],
+    );
+    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    expect(attachmentsOf(resolved.events)).toEqual([[{ type: "image/png" }]]);
+  });
+
+  test("a deleted or withheld message's folder is removed only when there is one", async () => {
+    const home = volume({ [`${DIR}/m1`]: "dir", [`${DIR}/m3`]: "dir" });
+    const batch = batchOf(
+      [],
+      [
+        message("a", "m1", stamp(1), { text: null, withheld: true }),
+        message("a", "m2", stamp(2), { text: null, withheld: true }),
+        message("a", "m3", stamp(3), {
+          attachments: [{ mimetype: "image/png" }],
+          deleted_at: new Date("2026-11-02T00:00:00Z"),
+        }),
+      ],
+    );
+    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    expect(home.asked).toEqual([
+      ["home", `${DIR}/m1`, `${DIR}/m2`, `${DIR}/m3`],
+    ]);
+    expect(resolved.remove).toEqual([`${DIR}/m1`, `${DIR}/m3`]);
+    expect(resolved.batch).toBe(batch);
+  });
+
+  test("more folders to remove than a tick allows cuts the batch after the last one it takes", async () => {
+    const gone = { text: null, withheld: true };
+    const home = volume({
+      [`${DIR}/m1`]: "dir",
+      [`${DIR}/m3`]: "dir",
+      [`${DIR}/m5`]: "dir",
+    });
+    const batch = batchOf(
+      [conversation("a", stamp(2)), conversation("b", stamp(4))],
+      [
+        message("a", "m1", stamp(1), gone),
+        message("a", "m2", stamp(2), gone),
+        message("a", "m3", stamp(3), gone),
+        message("a", "m4", stamp(5)),
+        message("a", "m5", stamp(6), gone),
+      ],
+    );
+    const resolved = await resolveBatchFiles("whatsapp", batch, home, 2);
+    expect(home.asked).toHaveLength(1);
+    expect(resolved.remove).toEqual([`${DIR}/m1`, `${DIR}/m3`]);
+    expect(resolved.batch.messages.map((m) => m.external_id)).toEqual([
+      "m1",
+      "m2",
+      "m3",
+    ]);
+    // Only what the hub ordered before that message goes with it.
+    expect(resolved.batch.conversations.map((c) => c.external_id)).toEqual([
+      "a",
+    ]);
+    expect(resolved.batch.cursor).toEqual({
+      at: stamp(3),
+      id: "whatsapp:a/m3",
+    });
+    expect(resolved.events).toEqual(toEvents("whatsapp", resolved.batch));
+
+    // At the limit exactly, nothing is cut.
+    const whole = await resolveBatchFiles(
+      "whatsapp",
+      batch,
+      volume(home.entries),
+      3,
+    );
+    expect(whole.batch).toBe(batch);
+    expect(whole.remove).toHaveLength(3);
   });
 });

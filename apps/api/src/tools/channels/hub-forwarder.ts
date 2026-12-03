@@ -12,6 +12,10 @@
  * (pending = internal) and, as `account` labels, the accounts the hub's
  * `org_access` ties it to. The hub changes those without moving `mirrored_at`,
  * so rules passes re-read them, one window of conversations per pass.
+ *
+ * The hub's copy of a message doesn't say where a worker stored its files
+ * (`channel-uploads.ts`), so each batch looks them up where Studio would have
+ * put them, and removes the folder of a message deleted or withheld there.
  */
 
 import type { Pool } from "pg";
@@ -21,6 +25,8 @@ import type {
   ChannelSourceSync,
   ChannelsStorage,
 } from "@/storage/channels";
+import { planEventFiles, removeMediaDirs } from "./channel-uploads";
+import { channelMediaDir, MEDIA_VOLUME } from "./hub-media";
 
 /** Rows per connection per tick, conversations and messages together. */
 const HUB_BATCH = 1000;
@@ -31,6 +37,22 @@ const HUB_BATCH = 1000;
  * `ceil(total / RULES_BATCH)` passes.
  */
 const RULES_BATCH = 5000;
+
+/**
+ * Message folders removed per connection per tick. A batch with more ends at
+ * the message of the last one, and the next tick goes on from there.
+ */
+const MEDIA_REMOVALS_PER_TICK = 50;
+
+/** The org's `home` volume, as far as the forwarder uses it. */
+export interface ForwarderFiles {
+  /** Which of `paths` are there, files and folders: one lookup. */
+  entryKinds(
+    volume: string,
+    paths: string[],
+  ): Promise<Map<string, "file" | "dir">>;
+  delete(volume: string, path: string, opts: { actor: string }): Promise<void>;
+}
 
 /** The label key the hub's account links arrive under. */
 const ACCOUNT_LABEL_KEY = "account";
@@ -360,6 +382,63 @@ async function readHub(
   return { ...batch, people };
 }
 
+type HubBatch = Awaited<ReturnType<typeof readHub>>;
+
+/** `batch` up to and including its message `last`. */
+function cutAt(batch: HubBatch, last: HubMessage): HubBatch {
+  const cursor = { at: last.mirrored_at, id: last.id };
+  return {
+    ...batch,
+    conversations: batch.conversations.filter((c) => !after(c, cursor)),
+    messages: batch.messages.slice(0, batch.messages.indexOf(last) + 1),
+    cursor,
+  };
+}
+
+/**
+ * A batch as events, each attachment with the `path` of its file when a
+ * worker stored one, and the folders to remove (messages deleted or withheld
+ * at the hub that still have one). One lookup, and none for a batch without
+ * attachments, deletes or withheld messages. With more than `maxRemovals`
+ * folders to remove, the batch is cut after that many.
+ */
+export async function resolveBatchFiles(
+  source: string,
+  batch: HubBatch,
+  files: Pick<ForwarderFiles, "entryKinds"> | undefined,
+  maxRemovals: number = MEDIA_REMOVALS_PER_TICK,
+): Promise<{ batch: HubBatch; events: ChannelEvent[]; remove: string[] }> {
+  const events = toEvents(source, batch);
+  if (!files) return { batch, events, remove: [] };
+  const plan = planEventFiles(source, events);
+  if (plan.paths.length === 0 && plan.removed.length === 0) {
+    return { batch, events, remove: [] };
+  }
+  const kinds = await files.entryKinds(MEDIA_VOLUME, [
+    ...plan.paths,
+    ...plan.removed,
+  ]);
+  const live = new Set(
+    [...kinds].flatMap(([path, kind]) => (kind === "file" ? [path] : [])),
+  );
+  const remove = plan.removed.filter((dir) => kinds.get(dir) === "dir");
+  const lastDir = remove.length > maxRemovals ? remove[maxRemovals - 1] : null;
+  const last =
+    lastDir &&
+    batch.messages.find(
+      (m) =>
+        channelMediaDir(source, m.conversation_external_id, m.external_id) ===
+        lastDir,
+    );
+  if (!last) return { batch, events: plan.locate(live), remove };
+  const cut = cutAt(batch, last);
+  return {
+    batch: cut,
+    events: planEventFiles(source, toEvents(source, cut)).locate(live),
+    remove: remove.slice(0, maxRemovals),
+  };
+}
+
 /**
  * One connection's tick. Never throws: a failure is recorded on the
  * connection (the cursor stays) and the next connection still runs.
@@ -368,23 +447,48 @@ export async function forwardConnection(
   storage: ChannelsStorage,
   source: Pool,
   connection: ChannelSourceSync,
-  /** `rulesPass`: also run that rules pass (see `readHubRules`). */
-  opts: { limit?: number; rulesPass?: number } = {},
+  /**
+   * `rulesPass`: also run that rules pass (see `readHubRules`). `files`: the
+   * org's files, to find and remove message media; without it neither happens.
+   */
+  opts: {
+    limit?: number;
+    rulesPass?: number;
+    files?: ForwarderFiles;
+    maxRemovals?: number;
+  } = {},
 ): Promise<{ forwarded: number; error?: string }> {
   const hubConnectionId = `${connection.source}:${connection.externalId}`;
   try {
-    const batch = await readHub(
-      source,
-      hubConnectionId,
-      connection.cursor,
-      opts.limit ?? HUB_BATCH,
+    const { batch, events, remove } = await resolveBatchFiles(
+      connection.source,
+      await readHub(
+        source,
+        hubConnectionId,
+        connection.cursor,
+        opts.limit ?? HUB_BATCH,
+      ),
+      opts.files,
+      opts.maxRemovals,
     );
     if (batch.cursor) {
-      await storage.ingest(
-        connection.organizationId,
-        connection.id,
-        toEvents(connection.source, batch),
-      );
+      await storage.ingest(connection.organizationId, connection.id, events);
+    }
+    // After the messages, like the workers' route. A folder that can't be
+    // removed stays: the cursor moves on all the same.
+    const { files } = opts;
+    if (files) {
+      const failures: string[] = [];
+      for (const dir of remove) {
+        await removeMediaDirs(files, [dir]).catch((err) =>
+          failures.push(err instanceof Error ? err.message : String(err)),
+        );
+      }
+      if (failures.length > 0) {
+        console.warn(
+          `[channels-forwarder] connection ${connection.id}: ${failures.length} of ${remove.length} media folders not removed: ${failures[0]}`,
+        );
+      }
     }
     if (opts.rulesPass !== undefined) {
       await storage.applyConversationRules(

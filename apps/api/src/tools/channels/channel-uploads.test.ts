@@ -3,6 +3,8 @@ import { type ChannelEvent, ChannelEventSchema } from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
+  planEventFiles,
+  removeMediaDirs,
   resolveEventFiles,
 } from "./channel-uploads";
 
@@ -379,5 +381,160 @@ describe("resolveEventFiles", () => {
       removed: [],
     });
     expect(resolved.asked).toEqual([]);
+  });
+});
+
+describe("planEventFiles", () => {
+  const events = (list: unknown[]): ChannelEvent[] =>
+    list.map((e) => ChannelEventSchema.parse(e));
+  const message = (
+    attachments: unknown[] | undefined,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    type: "message.upsert",
+    message: {
+      id: "m1",
+      conversation_id: "g1@g.us",
+      ts: "2026-12-01T12:00:00Z",
+      attachments,
+      ...extra,
+    },
+  });
+  const located = (list: unknown[], live: string[]) => {
+    const [event] = planEventFiles("whatsapp", events(list)).locate(
+      new Set(live),
+    );
+    return event?.type === "message.upsert"
+      ? (event.message.attachments ?? [])
+      : [];
+  };
+  const copied = {
+    status: "copied" as const,
+    conversation_id: "g1@g.us",
+    message_id: "m1",
+  };
+
+  test("looks for each attachment under every name a grant may have given it", () => {
+    const plan = planEventFiles(
+      "whatsapp",
+      events([
+        message([
+          { name: "a.pdf", type: "application/pdf" },
+          { type: "image/jpeg" },
+        ]),
+      ]),
+    );
+    expect(plan.paths).toEqual([
+      `${DIR}/a.pdf`,
+      `${DIR}/0.pdf`,
+      `${DIR}/1.jpg`,
+    ]);
+    expect(plan.removed).toEqual([]);
+  });
+
+  test("a file that is there gives its attachment the path, as copied; one that isn't leaves it as it came", () => {
+    const list = [
+      message([
+        { name: "a.pdf", type: "application/pdf", size: 3 },
+        { type: "image/jpeg" },
+      ]),
+    ];
+    expect(located(list, [`${DIR}/0.pdf`])).toEqual([
+      {
+        name: "a.pdf",
+        type: "application/pdf",
+        size: 3,
+        path: `${DIR}/0.pdf`,
+        media: copied,
+      },
+      { type: "image/jpeg" },
+    ]);
+    expect(located(list, [])).toEqual([
+      { name: "a.pdf", type: "application/pdf", size: 3 },
+      { type: "image/jpeg" },
+    ]);
+  });
+
+  test("two files of one name are told apart: each takes only a path no other attachment owns", () => {
+    const twins = [
+      message([
+        { name: "a.png", type: "image/png" },
+        { name: "a.png", type: "image/png" },
+      ]),
+    ];
+    // The second is never looked for at the first's own name.
+    expect(planEventFiles("whatsapp", events(twins)).paths).toEqual([
+      `${DIR}/a.png`,
+      `${DIR}/0.png`,
+      `${DIR}/1-a.png`,
+      `${DIR}/1.png`,
+    ]);
+    expect(located(twins, [`${DIR}/a.png`])).toEqual([
+      { name: "a.png", type: "image/png", path: `${DIR}/a.png`, media: copied },
+      { name: "a.png", type: "image/png" },
+    ]);
+    expect(
+      located(twins, [`${DIR}/0.png`, `${DIR}/1.png`]).map((a) => a.path),
+    ).toEqual([`${DIR}/0.png`, `${DIR}/1.png`]);
+    expect(
+      located(twins, [`${DIR}/a.png`, `${DIR}/1-a.png`]).map((a) => a.path),
+    ).toEqual([`${DIR}/a.png`, `${DIR}/1-a.png`]);
+  });
+
+  test("an attachment that already names its path is left alone", () => {
+    const path = `${DIR}/0.jpg`;
+    const list = [message([{ type: "image/jpeg", path }])];
+    expect(planEventFiles("whatsapp", events(list)).paths).toEqual([]);
+    expect(located(list, [path])).toEqual([{ type: "image/jpeg", path }]);
+  });
+
+  test("a withheld or deleted message is looked for nowhere, and its folder is to be removed", () => {
+    const plan = planEventFiles(
+      "whatsapp",
+      events([
+        message(undefined, { raw: { withheld: true } }),
+        message([{ type: "image/jpeg" }], { id: "m2" }),
+        {
+          type: "message.delete",
+          message: { id: "m2", conversation_id: "g1@g.us" },
+        },
+        message([{ type: "image/jpeg" }], { id: "m3" }),
+      ]),
+    );
+    expect(plan.removed).toEqual([DIR, "channels/media/whatsapp/g1~40g.us/m2"]);
+    expect(plan.paths).toEqual(["channels/media/whatsapp/g1~40g.us/m3/0.jpg"]);
+  });
+
+  test("events without attachments, and a channel that can't name a folder, ask for nothing", () => {
+    const list = events([
+      message(undefined, { text: "hi" }),
+      message([]),
+      { type: "conversation.upsert", conversation: { id: "g1@g.us" } },
+      { type: "person.upsert", person: { id: "p1" } },
+    ]);
+    const plan = planEventFiles("whatsapp", list);
+    expect(plan).toMatchObject({ paths: [], removed: [] });
+    expect(plan.locate(new Set())).toEqual(list);
+    expect(
+      planEventFiles("Not A Channel", events([message([{ name: "a.pdf" }])])),
+    ).toMatchObject({ paths: [], removed: [] });
+  });
+});
+
+describe("removeMediaDirs", () => {
+  test("deletes each folder from the `home` volume as the media actor, stopping at a failure", async () => {
+    const calls: unknown[][] = [];
+    const fs = {
+      delete: async (...args: unknown[]) => {
+        calls.push(args);
+        if (args[1] === "b") throw new Error("storage down");
+      },
+    };
+    await removeMediaDirs(fs, ["a"]);
+    expect(calls).toEqual([["home", "a", { actor: "system:channels-media" }]]);
+    await expect(removeMediaDirs(fs, ["b", "c"])).rejects.toThrow(
+      "storage down",
+    );
+    expect(calls.map((c) => c[1])).toEqual(["a", "b"]);
   });
 });

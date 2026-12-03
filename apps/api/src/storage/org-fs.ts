@@ -568,6 +568,27 @@ export class OrgFsEntryStorage {
   }
 
   /**
+   * Which of `paths` are live, and as what — one batch probe however many
+   * paths (they travel as one array, not a parameter each).
+   */
+  async liveKinds(params: {
+    organizationId: string;
+    volume: string;
+    paths: string[];
+  }): Promise<Map<string, "file" | "dir">> {
+    if (params.paths.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("org_fs_entry")
+      .where("organization_id", "=", params.organizationId)
+      .where("volume", "=", params.volume)
+      .where("deleted_at", "is", null)
+      .where(sql<boolean>`path = any(${params.paths}::text[])`)
+      .select(["path", "kind"])
+      .execute();
+    return new Map(rows.map((r) => [r.path, r.kind]));
+  }
+
+  /**
    * Most recently written live files across every volume of an org, newest
    * first (`seq` desc — the same total order the change feed uses).
    */

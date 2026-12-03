@@ -173,6 +173,131 @@ describe("ChannelsStorage", () => {
     });
   });
 
+  describe("attachments a later copy of the message doesn't know the files of", () => {
+    const path = "channels/media/whatsapp/chat-1/m-1/0.png";
+    const media = {
+      status: "copied",
+      conversation_id: "chat-1",
+      message_id: "m-1",
+    };
+    const TS = "2026-01-01T10:00:00.000Z";
+    /** Stores `first`, then `second`, and reads the attachments back. */
+    const after = async (first: unknown, second: Record<string, unknown>) => {
+      const { connection } = await connect();
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-1", TS, { attachments: first }),
+      ]);
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-1", TS, second),
+      ]);
+      const { rows } = await sql<{ attachments: unknown }>`
+        SELECT attachments FROM channels.messages
+        WHERE connection_id = ${connection.id} AND external_id = 'm-1'
+      `.execute(database.db);
+      return rows[0]?.attachments;
+    };
+    const stored = [
+      { name: "a.png", type: "image/png", path, media },
+      { type: "audio/ogg" },
+    ];
+
+    test("the same file without a path keeps the stored path and media, and takes what else came", async () => {
+      expect(
+        await after(stored, {
+          attachments: [
+            { name: "a.png", type: "image/png", size: 10, url: "https://x/a" },
+            { type: "audio/ogg", size: 4 },
+          ],
+        }),
+      ).toEqual([
+        {
+          name: "a.png",
+          type: "image/png",
+          size: 10,
+          url: "https://x/a",
+          path,
+          media,
+        },
+        { type: "audio/ogg", size: 4 },
+      ]);
+      // Neither names a file: both absent counts as the same.
+      expect(
+        await after([{ path, media }, { path }], { attachments: [{}, {}] }),
+      ).toEqual([{ path, media }, { path }]);
+    });
+
+    test("another name or type at that position, or another position, is another file", async () => {
+      for (const attachments of [
+        [{ name: "b.png", type: "image/png" }],
+        [{ name: "a.png", type: "image/jpeg" }],
+        [{ type: "image/png" }],
+        [{ type: "audio/ogg" }, { name: "a.png", type: "image/png" }],
+        [],
+      ]) {
+        expect(await after(stored, { attachments })).toEqual(attachments);
+      }
+    });
+
+    test("an attachment that names its own path or state replaces the stored one", async () => {
+      const moved = "channels/media/whatsapp/chat-1/m-1/a.png";
+      const pending = { ...media, status: "pending" };
+      const atSource = { ...media, status: "at_source" };
+      expect(
+        await after(stored, {
+          attachments: [
+            { name: "a.png", type: "image/png", path: moved, media: pending },
+          ],
+        }),
+      ).toEqual([
+        { name: "a.png", type: "image/png", path: moved, media: pending },
+      ]);
+      expect(
+        await after(stored, {
+          attachments: [{ name: "a.png", type: "image/png", media: atSource }],
+        }),
+      ).toEqual([{ name: "a.png", type: "image/png", media: atSource }]);
+    });
+
+    test("a shorter list drops the rest, and an omitted one keeps everything", async () => {
+      expect(
+        await after(stored, {
+          attachments: [{ name: "a.png", type: "image/png" }],
+        }),
+      ).toEqual([{ name: "a.png", type: "image/png", path, media }]);
+      expect(await after(stored, { text: "edited" })).toEqual(stored);
+    });
+
+    test("a withheld message keeps no attachment, and a deleted one takes the list as it comes", async () => {
+      expect(
+        await after(stored, {
+          attachments: [{ name: "a.png", type: "image/png" }],
+          raw: { withheld: true },
+        }),
+      ).toBeNull();
+
+      const { connection } = await connect();
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-1", TS, { attachments: stored }),
+        {
+          type: "message.delete",
+          message: { id: "m-1", conversation_id: "chat-1" },
+        },
+      ]);
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-1", TS, {
+          attachments: [{ name: "a.png", type: "image/png" }],
+        }),
+      ]);
+      const { rows } = await sql<{ attachments: unknown }>`
+        SELECT attachments FROM channels.messages
+        WHERE connection_id = ${connection.id} AND external_id = 'm-1'
+      `.execute(database.db);
+      expect(rows[0]?.attachments).toEqual([
+        { name: "a.png", type: "image/png" },
+      ]);
+    });
+  });
+
   test("a withheld message lists as withheld, without its content", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [

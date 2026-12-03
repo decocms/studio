@@ -9,7 +9,9 @@
  * connections a deployment admin linked to the hub, in orgs with
  * `channels_enabled` on. Every tenth minute it also brings each linked
  * conversation's visibility and account labels back in step, one window per
- * pass, since the hub changes those without moving its cursor. After each
+ * pass, since the hub changes those without moving its cursor. The copy also
+ * finds the files workers stored for its messages and removes those of
+ * messages deleted or withheld (see `hub-forwarder.ts`). After each
  * connection's copy, a bounded pass keeps its people's pictures in the org's
  * files (see `hub-avatars.ts`). Runtime deps come from a
  * module-level registry wired by app boot via `setChannelsHubForwarderRuntime`
@@ -21,6 +23,7 @@ import type { Kysely } from "kysely";
 import { Pool } from "pg";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
+import { channelOrgFs } from "./channel-org-fs";
 import { syncConnectionAvatars } from "./hub-avatars";
 import { forwardConnection } from "./hub-forwarder";
 
@@ -102,7 +105,10 @@ async function hubForwarderWorkflowFn(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
-          { rulesPass },
+          {
+            rulesPass,
+            files: channelOrgFs(db, connection.organizationId),
+          },
         );
         // After the messages, in the same step: it adds none to the workflow.
         await syncConnectionAvatars(
