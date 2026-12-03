@@ -66,15 +66,23 @@ jobs:
         run: |
           set -euo pipefail
 
-          PR_DATA=$(gh api \
-            -H "Accept: application/vnd.github+json" \
-            "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
-            --jq "map(select(.merged_at != null and .merge_commit_sha == \"${EVENT_SHA}\")) | .[0] // {}")
+          # GitHub links a merge commit to its PR a little after the push
+          # event fires, so the first lookup can come back empty for a real
+          # merge (and the release would be skipped silently). Retry briefly.
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            PR_DATA=$(gh api \
+              -H "Accept: application/vnd.github+json" \
+              "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" \
+              --jq "map(select(.merged_at != null and .merge_commit_sha == \"${EVENT_SHA}\")) | .[0] // {}")
+            [ "$PR_DATA" != "{}" ] && break
+            [ "$attempt" -lt 12 ] && sleep 10
+          done
 
           PR_NUMBER=$(echo "$PR_DATA" | jq -r '.number // empty')
           PR_TITLE=$(echo "$PR_DATA" | jq -r '.title // empty')
 
           if [ -z "$PR_NUMBER" ]; then
+            echo "::warning::No merged PR found for ${{ github.sha }} after 2 minutes; no release was cut. Re-run this workflow once GitHub links the PR."
             echo "No merged PR associated with ${{ github.sha }}; skipping release bump."
             echo "pr_number=" >> "$GITHUB_OUTPUT"
             echo "pr_title=" >> "$GITHUB_OUTPUT"
