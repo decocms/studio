@@ -13,6 +13,7 @@ import {
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
+import { MEDIA_VOLUME } from "./hub-media";
 import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
 
 const SOURCES = [
@@ -71,6 +72,13 @@ const MessageSchema = z.object({
   kind: z.string().nullable(),
   reply_to: z.string().nullable(),
   thread_id: z.string().nullable(),
+  /**
+   * Each as `{ name, type, size, url }`. One whose file Studio copied also has
+   * `path`, in the org's `home` volume (`/app/org/home/<path>` in a sandbox);
+   * a share key never gets it, since it can't read the org's files. `media`
+   * says where the file is: `copied`, `pending` (not copied yet) or
+   * `at_source` (not copied; only the source has it).
+   */
   attachments: z.unknown(),
   offset_ms: z.number().nullable(),
   duration_ms: z.number().nullable(),
@@ -127,6 +135,53 @@ async function channelsOrg(ctx: StudioContext) {
 async function channelsRead(ctx: StudioContext) {
   const org = await channelsOrg(ctx);
   return { org, scope: readScopeOf(ctx) };
+}
+
+/** The copied file an attachment points to; a `path` from elsewhere is not one. */
+const pathOf = (attachment: unknown): string | null =>
+  typeof attachment === "object" &&
+  attachment !== null &&
+  "path" in attachment &&
+  typeof attachment.path === "string" &&
+  attachment.path.startsWith("channels/media/")
+    ? attachment.path
+    : null;
+
+/**
+ * Messages with their attachments' files narrowed to what this caller can
+ * load: `path` stays only on files that are there now, and on none for a
+ * share key (its scope is channels, not the org's files).
+ */
+async function withMedia<T extends { attachments: unknown }>(
+  ctx: StudioContext,
+  scope: ChannelReadScope | null,
+  messages: T[],
+): Promise<T[]> {
+  const attachmentsOf = (m: T): unknown[] =>
+    Array.isArray(m.attachments) ? m.attachments : [];
+  const paths = [
+    ...new Set(
+      messages.flatMap((m) => attachmentsOf(m).flatMap((a) => pathOf(a) ?? [])),
+    ),
+  ];
+  if (paths.length === 0) return messages;
+  const live =
+    scope || !ctx.orgFs
+      ? new Set<string>()
+      : await ctx.orgFs.filesExist(MEDIA_VOLUME, paths);
+  return messages.map((m) => ({
+    ...m,
+    attachments: Array.isArray(m.attachments)
+      ? attachmentsOf(m).map((a) => {
+          const path = pathOf(a);
+          return path === null || live.has(path)
+            ? a
+            : Object.fromEntries(
+                Object.entries(a ?? {}).filter(([key]) => key !== "path"),
+              );
+        })
+      : m.attachments,
+  }));
 }
 
 /**
@@ -370,7 +425,10 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
       },
       scope,
     );
-    return { messages: page.messages, next_before: page.nextBefore };
+    return {
+      messages: await withMedia(ctx, scope, page.messages),
+      next_before: page.nextBefore,
+    };
   },
 });
 
@@ -394,18 +452,17 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
   outputSchema: z.object({ messages: z.array(MessageSchema) }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
-    return {
-      messages: await ctx.storage.channels.searchMessages(
-        org.id,
-        {
-          query: input.query,
-          connectionId: input.connection_id,
-          labelValueIds: input.label_value_ids,
-          limit: input.limit,
-        },
-        scope,
-      ),
-    };
+    const messages = await ctx.storage.channels.searchMessages(
+      org.id,
+      {
+        query: input.query,
+        connectionId: input.connection_id,
+        labelValueIds: input.label_value_ids,
+        limit: input.limit,
+      },
+      scope,
+    );
+    return { messages: await withMedia(ctx, scope, messages) };
   },
 });
 

@@ -27,6 +27,45 @@ export const LabelKeySchema = z.string().trim().min(1).max(64);
 export const LabelValueSchema = z.string().trim().min(1).max(200);
 const visibility = z.enum(["internal", "external"]);
 
+/**
+ * Where `channels/media/<channel>/<conversation>/<message>/<file>` files live
+ * in the org's `home` volume. Segments are the forwarder's own encoding, so a
+ * `path` can't name anything outside that folder.
+ */
+const mediaPath = z
+  .string()
+  .max(1000)
+  .regex(
+    /^channels\/media\/[a-z0-9_-]{1,64}(?:\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*){3}$/,
+  );
+
+/**
+ * A file the source keeps for a message, and whether Studio copied it:
+ * - `copied`: it is in the org's files, at the attachment's `path`;
+ * - `pending`: still to copy, the forwarder tries again (`tries` so far);
+ * - `at_source`: not copied (the message is older than the copy window, or
+ *   the file is over the size limit, or it kept failing). The source's worker
+ *   still serves it at `/api/media/<conversation_id>/<message_id>`.
+ */
+const AttachmentMediaSchema = z.object({
+  status: z.enum(["copied", "pending", "at_source"]),
+  conversation_id: id,
+  message_id: id,
+  tries: z.number().int().nonnegative().optional(),
+});
+
+const AttachmentSchema = z.object({
+  name: label.optional(),
+  type: label.optional(),
+  size: z.number().int().nonnegative().optional(),
+  url: z.string().max(4000).optional(),
+  /** The file in the org's `home` volume, once copied. */
+  path: mediaPath.optional(),
+  media: AttachmentMediaSchema.optional(),
+});
+
+export type ChannelAttachment = z.infer<typeof AttachmentSchema>;
+
 export const ChannelEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("conversation.upsert"),
@@ -75,17 +114,7 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       kind: label.optional(),
       reply_to: id.optional(),
       thread_id: id.optional(),
-      attachments: z
-        .array(
-          z.object({
-            name: label.optional(),
-            type: label.optional(),
-            size: z.number().int().nonnegative().optional(),
-            url: z.string().max(4000).optional(),
-          }),
-        )
-        .max(100)
-        .optional(),
+      attachments: z.array(AttachmentSchema).max(100).optional(),
       offset_ms: z.number().int().optional(),
       duration_ms: z.number().int().nonnegative().optional(),
       edited_at: stamp.optional(),
@@ -534,6 +563,80 @@ export class ChannelsStorage {
         source_synced_at: new Date(),
       })
       .where("id", "=", connectionId)
+      .execute();
+  }
+
+  /**
+   * Messages of a connection, no older than `since`, with a file still to
+   * copy into the org's files (`attachments[].media.status = pending`),
+   * newest first.
+   *
+   * ponytail: no index serves this, so it reads the connection's messages;
+   * the forwarder asks only every few minutes or while it knows of a backlog.
+   * A partial index on the predicate is the fix once connections hold
+   * millions of messages.
+   */
+  async listPendingMedia(
+    connectionId: string,
+    since: Date,
+    limit: number,
+  ): Promise<
+    {
+      conversationId: string;
+      messageId: string;
+      attachments: ChannelAttachment[];
+    }[]
+  > {
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select(["conversation_id", "external_id", "attachments"])
+      .where("connection_id", "=", connectionId)
+      .where("ts", ">=", since)
+      .where("deleted_at", "is", null)
+      .where(
+        sql<boolean>`attachments @> '[{"media": {"status": "pending"}}]'::jsonb`,
+      )
+      .orderBy("ts", "desc")
+      .orderBy("external_id", "desc")
+      .limit(limit)
+      .execute();
+    return rows.flatMap((r) => {
+      // Loose: what else a row carries must survive the rewrite.
+      const attachments = z
+        .array(AttachmentSchema.loose())
+        .safeParse(r.attachments);
+      return attachments.success
+        ? [
+            {
+              conversationId: r.conversation_id,
+              messageId: r.external_id,
+              attachments: attachments.data,
+            },
+          ]
+        : [];
+    });
+  }
+
+  /**
+   * What became of a message's pending files. Only while the message still
+   * has the attachments `was`: one that changed meanwhile keeps the newer
+   * ones, and is looked at again.
+   */
+  async recordMedia(
+    connectionId: string,
+    conversationId: string,
+    messageId: string,
+    was: ChannelAttachment[],
+    attachments: ChannelAttachment[],
+  ): Promise<void> {
+    await this.db
+      .updateTable("channels.messages")
+      .set({ attachments: json(attachments), updated_at: new Date() })
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("external_id", "=", messageId)
+      .where("deleted_at", "is", null)
+      .where(sql<boolean>`attachments = ${JSON.stringify(was)}::jsonb`)
       .execute();
   }
 

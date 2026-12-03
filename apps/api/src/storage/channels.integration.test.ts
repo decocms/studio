@@ -261,6 +261,78 @@ describe("ChannelsStorage", () => {
     expect(await lastAt()).toBe("2026-04-01T00:00:00.000Z");
   });
 
+  test("pending files are listed for recent messages only, and recorded unless the message changed", async () => {
+    const { connection } = await connect();
+    const ref = { conversation_id: "chat-1", message_id: "m-new" };
+    const pending = {
+      type: "image/jpeg",
+      size: 10,
+      media: { status: "pending" as const, ...ref },
+    };
+    const path = "channels/media/whatsapp/chat-1/m-new/0.jpg";
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-new", "2026-11-20T10:00:00.000Z", {
+        attachments: [pending],
+      }),
+      // Older than the window asked for.
+      message("chat-1", "m-old", "2026-09-01T10:00:00.000Z", {
+        attachments: [pending],
+      }),
+      message("chat-1", "m-copied", "2026-11-20T11:00:00.000Z", {
+        attachments: [
+          { ...pending, path, media: { ...pending.media, status: "copied" } },
+        ],
+      }),
+      message("chat-1", "m-kept", "2026-11-20T12:00:00.000Z", {
+        attachments: [
+          { ...pending, media: { ...pending.media, status: "at_source" } },
+        ],
+      }),
+      message("chat-1", "m-plain", "2026-11-20T13:00:00.000Z", {
+        text: "no file",
+      }),
+    ]);
+    const since = new Date("2026-11-01T00:00:00.000Z");
+    const listed = await channels.listPendingMedia(connection.id, since, 10);
+    expect(listed).toEqual([
+      { conversationId: "chat-1", messageId: "m-new", attachments: [pending] },
+    ]);
+
+    const copied = [
+      { ...pending, path, media: { ...pending.media, status: "copied" } },
+    ] as const;
+    // The message changed since it was read: the newer attachments stay.
+    await channels.recordMedia(
+      connection.id,
+      "chat-1",
+      "m-new",
+      [{ ...pending, size: 11 }],
+      [...copied],
+    );
+    expect(
+      await channels.listPendingMedia(connection.id, since, 10),
+    ).toHaveLength(1);
+
+    await channels.recordMedia(
+      connection.id,
+      "chat-1",
+      "m-new",
+      [pending],
+      [...copied],
+    );
+    expect(await channels.listPendingMedia(connection.id, since, 10)).toEqual(
+      [],
+    );
+    const { messages } = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "chat-1",
+      limit: 10,
+    });
+    expect(messages.find((m) => m.id === "m-new")?.attachments).toEqual([
+      ...copied,
+    ]);
+  });
+
   test("a delete marks the message deleted and hides it from search", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [

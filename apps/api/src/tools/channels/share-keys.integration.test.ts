@@ -24,6 +24,7 @@ import {
   CHANNELS_CONVERSATION_LABEL,
   CHANNELS_CONVERSATION_LIST,
   CHANNELS_LABEL_CREATE,
+  CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
 } from "./index";
@@ -221,6 +222,69 @@ describe("channels share keys", () => {
       makeCtx("CHANNELS_MESSAGE_SEARCH", shareKey([acmeValueId])),
     );
     expect(found.messages).toEqual([]);
+  });
+
+  it("a copied file's path goes to the org while the file is there, never to a share key", async () => {
+    const path = "channels/media/whatsapp/client-group/m-file/0.jpg";
+    const media = {
+      status: "copied" as const,
+      conversation_id: "client-group",
+      message_id: "m-file",
+    };
+    await channels.ingest(ORG_ID, connectionId, [
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-file",
+          conversation_id: "client-group",
+          ts: new Date("2026-11-02T11:00:00Z"),
+          text: "fatura anexada",
+          attachments: [{ type: "image/jpeg", size: 10, path, media }],
+        },
+      },
+    ]);
+    const asked: string[][] = [];
+    const attachments = async (principal: Principal, live: string[]) => {
+      const ctx = {
+        ...makeCtx("CHANNELS_MESSAGE_LIST", principal),
+        orgFs: {
+          filesExist: async (volume: string, wanted: string[]) => {
+            asked.push([volume, ...wanted]);
+            return new Set(live);
+          },
+        },
+      } as unknown as StudioContext;
+      const listed = await CHANNELS_MESSAGE_LIST.handler(
+        {
+          connection_id: connectionId,
+          conversation_id: "client-group",
+          limit: 50,
+        },
+        ctx,
+      );
+      const found = await CHANNELS_MESSAGE_SEARCH.handler(
+        { query: "fatura", limit: 10 },
+        {
+          ...ctx,
+          access: makeCtx("CHANNELS_MESSAGE_SEARCH", principal).access,
+        },
+      );
+      return [...listed.messages, ...found.messages]
+        .filter((m) => m.id === "m-file")
+        .map((m) => m.attachments);
+    };
+    const withPath = [{ type: "image/jpeg", size: 10, path, media }];
+    const withoutPath = [{ type: "image/jpeg", size: 10, media }];
+    expect(await attachments(owner, [path])).toEqual([withPath, withPath]);
+    // Removed from the org's files since: no path to a file that isn't there.
+    expect(await attachments(owner, [])).toEqual([withoutPath, withoutPath]);
+    expect(asked).toEqual(Array(4).fill(["home", path]));
+    expect(await attachments(shareKey([acmeValueId]), [path])).toEqual([
+      withoutPath,
+      withoutPath,
+    ]);
+    // A share key's scope is channels: the org's files aren't even looked at.
+    expect(asked).toHaveLength(4);
   });
 
   it("a malformed scope reads nothing instead of everything", async () => {
