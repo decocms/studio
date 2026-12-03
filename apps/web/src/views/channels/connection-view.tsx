@@ -492,7 +492,7 @@ function Reader({
           ) : (
             <ChatView
               skin={skin}
-              messages={toChat(rows)}
+              messages={toChat(rows, t)}
               onOpen={openLink}
               renderText={
                 skin === "transcript"

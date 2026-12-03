@@ -325,6 +325,76 @@ describe("ChannelsStorage", () => {
     expect(found.map((m) => m.id)).toEqual(["m-2", "m-1"]);
   });
 
+  test("an author's name comes from the person when the message has none", async () => {
+    const { connection } = await connect();
+    const other = await connect();
+    await channels.ingest(orgId, other.connection.id, [
+      // Same id on another connection: not this connection's person.
+      { type: "person.upsert", person: { id: "p-3", name: "Elsewhere" } },
+    ]);
+    await channels.ingest(orgId, connection.id, [
+      { type: "person.upsert", person: { id: "p-1", name: "Ana Example" } },
+      { type: "person.upsert", person: { id: "p-2", name: "Bob Example" } },
+      message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", {
+        text: "relatório um",
+        author_id: "p-1",
+      }),
+      message("chat-1", "m-2", "2026-01-01T00:01:00.000Z", {
+        text: "relatório dois",
+        author_id: "p-2",
+        author_name: "Bob At The Time",
+      }),
+      message("chat-1", "m-3", "2026-01-01T00:02:00.000Z", {
+        text: "relatório três",
+        author_id: "p-3",
+      }),
+      message("chat-1", "m-4", "2026-01-01T00:03:00.000Z", {
+        text: "relatório quatro",
+      }),
+    ]);
+    const expected = [
+      ["m-4", null, null],
+      ["m-3", "p-3", null],
+      ["m-2", "p-2", "Bob At The Time"],
+      ["m-1", "p-1", "Ana Example"],
+    ];
+    const names = (
+      rows: {
+        id: string;
+        author_id: string | null;
+        author_name: string | null;
+      }[],
+    ) => rows.map((m) => [m.id, m.author_id, m.author_name]);
+
+    const { messages } = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "chat-1",
+      limit: 10,
+    });
+    expect(names(messages)).toEqual(expected);
+    const found = await channels.searchMessages(orgId, {
+      query: "relatório",
+      connectionId: connection.id,
+      limit: 10,
+    });
+    expect(names(found)).toEqual(expected);
+
+    // A rename shows on messages already stored.
+    await channels.ingest(orgId, connection.id, [
+      { type: "person.upsert", person: { id: "p-1", name: "Ana Renamed" } },
+    ]);
+    const renamed = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "chat-1",
+      limit: 10,
+    });
+    expect(names(renamed.messages).at(-1)).toEqual([
+      "m-1",
+      "p-1",
+      "Ana Renamed",
+    ]);
+  });
+
   test("messages page newest first through the cursor, ties broken by id", async () => {
     const { connection } = await connect();
     const ts = "2026-01-01T00:00:00.000Z";
@@ -516,11 +586,15 @@ describe("ChannelsStorage", () => {
           visibility: "external",
           labels: [{ key: "account", value: "scope-beta" }],
         }),
+        { type: "person.upsert", person: { id: "p-s", name: "Ana Example" } },
+        { type: "person.upsert", person: { id: "p-i", name: "Ivo Example" } },
         message("shared", "s1", "2026-11-01T10:00:00Z", {
           text: "fatura atrasada",
+          author_id: "p-s",
         }),
         message("internal-about", "i1", "2026-11-01T10:00:00Z", {
           text: "fatura interna",
+          author_id: "p-i",
         }),
         message("other-client", "o1", "2026-11-01T10:00:00Z", {
           text: "fatura beta",
@@ -548,7 +622,17 @@ describe("ChannelsStorage", () => {
         { query: "fatura", connectionId: connection.id, limit: 10 },
         scope,
       );
-      expect(found.map((m) => m.id)).toEqual(["s1"]);
+      expect(found.map((m) => [m.id, m.author_name])).toEqual([
+        ["s1", "Ana Example"],
+      ]);
+      const visible = await channels.listMessages(
+        orgId,
+        { connectionId: connection.id, conversationId: "shared", limit: 10 },
+        scope,
+      );
+      expect(visible.messages.map((m) => [m.id, m.author_name])).toEqual([
+        ["s1", "Ana Example"],
+      ]);
 
       const hidden = await channels.listMessages(
         orgId,
@@ -565,7 +649,7 @@ describe("ChannelsStorage", () => {
       expect(detail?.counts).toEqual({
         conversations: 1,
         messages: 1,
-        people: 0,
+        people: 1,
       });
       expect(detail?.sync).toEqual({
         linked_at: null,
