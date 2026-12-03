@@ -33,11 +33,11 @@ export const channels = {
   "channels.token.title": "{name} is connected",
   "channels.token.rotatedTitle": "New token for {name}",
   "channels.token.description":
-    "Give the channel's worker this token and address: it posts what it indexes there.",
+    "Give the channel's worker this token and Studio's address: it needs both to send what it indexes.",
   "channels.token.once":
     "This is the only time the token is shown. Closing this window discards it.",
   "channels.token.token": "Token",
-  "channels.token.endpoint": "Ingestion address",
+  "channels.token.studioAddress": "Studio address",
   "channels.token.done": "Done",
   "channels.rotate.title": "Rotate the token for {name}?",
   "channels.rotate.description":
@@ -68,7 +68,7 @@ export const channels = {
   "channels.sync.errorTitle": "The last sync failed",
   "channels.ingest.title": "Ingestion",
   "channels.ingest.description":
-    "The channel's worker posts events here with its token. Lost the token? Rotate it from the menu above.",
+    "The channel's worker needs this address and its token to send events. Lost the token? Rotate it from the menu above.",
   "channelSkins.today": "Today",
   "channelSkins.yesterday": "Yesterday",
   "channelSkins.at": "at",

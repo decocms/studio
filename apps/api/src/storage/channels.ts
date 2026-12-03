@@ -27,6 +27,52 @@ export const LabelKeySchema = z.string().trim().min(1).max(64);
 export const LabelValueSchema = z.string().trim().min(1).max(200);
 const visibility = z.enum(["internal", "external"]);
 
+/**
+ * Where `channels/media/<channel>/<conversation>/<message>/<file>` files live
+ * in the org's `home` volume. Segments are Studio's own encoding, so a `path`
+ * can't name anything outside that folder.
+ */
+const mediaPath = z
+  .string()
+  .max(1000)
+  .regex(
+    /^channels\/media\/[a-z0-9_-]{1,64}(?:\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*){3}$/,
+  );
+
+/** A person's picture, `channels/avatars/<channel>/<person>`, same encoding. */
+const avatarPath = z
+  .string()
+  .max(1000)
+  .regex(
+    /^channels\/avatars\/[a-z0-9_-]{1,64}\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*$/,
+  );
+
+/**
+ * A file the source keeps for a message, and whether Studio has it:
+ * - `copied`: it is in the org's files, at the attachment's `path`;
+ * - `pending`: not there yet (`tries` so far, where Studio does the copying);
+ * - `at_source`: not copied (the file is over the size limit, or the source
+ *   chose to keep it). Only the source has it.
+ */
+const AttachmentMediaSchema = z.object({
+  status: z.enum(["copied", "pending", "at_source"]),
+  conversation_id: id,
+  message_id: id,
+  tries: z.number().int().nonnegative().optional(),
+});
+
+const AttachmentSchema = z.object({
+  name: label.optional(),
+  type: label.optional(),
+  size: z.number().int().nonnegative().optional(),
+  url: z.string().max(4000).optional(),
+  /** The file in the org's `home` volume, once copied. */
+  path: mediaPath.optional(),
+  media: AttachmentMediaSchema.optional(),
+});
+
+export type ChannelAttachment = z.infer<typeof AttachmentSchema>;
+
 export const ChannelEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("conversation.upsert"),
@@ -59,6 +105,11 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       name: label.optional(),
       email: label.optional(),
       phone: label.optional(),
+      /**
+       * Their picture in the org's `home` volume, uploaded through a grant
+       * of the uploads route. Omitted keeps what is stored.
+       */
+      avatar_path: avatarPath.optional(),
       raw: raw.optional(),
     }),
   }),
@@ -75,17 +126,7 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       kind: label.optional(),
       reply_to: id.optional(),
       thread_id: id.optional(),
-      attachments: z
-        .array(
-          z.object({
-            name: label.optional(),
-            type: label.optional(),
-            size: z.number().int().nonnegative().optional(),
-            url: z.string().max(4000).optional(),
-          }),
-        )
-        .max(100)
-        .optional(),
+      attachments: z.array(AttachmentSchema).max(100).optional(),
       offset_ms: z.number().int().optional(),
       duration_ms: z.number().int().nonnegative().optional(),
       edited_at: stamp.optional(),
@@ -118,6 +159,22 @@ export interface ChannelConnection {
   created_at: string;
   updated_at: string;
   last_event_at: string | null;
+}
+
+/** What a connection's token resolves to: the connection and its organization. */
+export interface TokenConnection {
+  id: string;
+  organizationId: string;
+  source: string;
+  externalId: string;
+  name: string | null;
+  kind: string | null;
+  organization: {
+    id: string;
+    slug: string;
+    name: string;
+    metadata: string | null;
+  };
 }
 
 export interface ChannelLabel {
@@ -246,6 +303,47 @@ const keep = (table: string, column: string) =>
 const keepUnlessWithheld = (column: string) =>
   sql<never>`case when excluded.raw @> '{"withheld": true}'::jsonb then null else ${keep("messages", column)} end`;
 
+/**
+ * A message's incoming attachments over the stored ones. A copy of the
+ * message that doesn't know where its files are (the hub's) must not undo
+ * what a worker stored: an attachment that names neither `path` nor `media`
+ * takes both from the stored one at its position, when that is the same file
+ * (same `name` and `type`). Anything else replaces the stored list as given,
+ * and a withheld or deleted message keeps nothing.
+ */
+const mergedAttachments = sql<never>`case
+  when excluded.raw @> '{"withheld": true}'::jsonb then null
+  when excluded.attachments is null then messages.attachments
+  when messages.deleted_at is not null
+    or jsonb_typeof(excluded.attachments) <> 'array'
+    or jsonb_typeof(messages.attachments) is distinct from 'array'
+    then excluded.attachments
+  else coalesce((
+    select jsonb_agg(
+      case
+        when jsonb_typeof(incoming.value) = 'object'
+          and jsonb_typeof(stored.value) = 'object'
+          and stored.value ? 'path'
+          and not incoming.value ? 'path'
+          and not incoming.value ? 'media'
+          and incoming.value ->> 'name' is not distinct from stored.value ->> 'name'
+          and incoming.value ->> 'type' is not distinct from stored.value ->> 'type'
+        then incoming.value
+          || jsonb_build_object('path', stored.value -> 'path')
+          || case when stored.value ? 'media'
+            then jsonb_build_object('media', stored.value -> 'media')
+            else '{}'::jsonb end
+        else incoming.value
+      end
+      order by incoming.position)
+    from jsonb_array_elements(excluded.attachments)
+      with ordinality as incoming(value, position)
+    left join jsonb_array_elements(messages.attachments)
+      with ordinality as stored(value, position)
+      on stored.position = incoming.position
+  ), excluded.attachments)
+end`;
+
 /** Conversation `c` carries one of these label values. */
 function hasLabel(c: string, valueIds: string[]): RawBuilder<boolean> {
   if (valueIds.length === 0) return sql<boolean>`false`;
@@ -322,7 +420,8 @@ export interface ChannelConversationRules {
 
 /**
  * What Studio knows of a person's picture (`people.raw.avatar`): the file's
- * path in the org's `home` volume while one is stored, and when to look again.
+ * path in the org's `home` volume while one is stored (or, for a picture a
+ * worker uploads itself, where it goes), and when to look again.
  */
 export interface ChannelAvatarState {
   path?: string;
@@ -591,6 +690,28 @@ export class ChannelsStorage {
     }));
   }
 
+  /**
+   * The pictures a worker uploaded for people of a connection, by person id:
+   * the same note `recordAvatar` keeps, in one statement.
+   */
+  async recordAvatarPaths(
+    connectionId: string,
+    paths: Map<string, string>,
+    nextCheckAt: Date,
+  ): Promise<void> {
+    if (paths.size === 0) return;
+    await sql`
+      UPDATE channels.people AS p
+      SET raw = coalesce(p.raw, '{}'::jsonb) || jsonb_build_object('avatar',
+        jsonb_build_object('path', a.path, 'next_check_at', ${nextCheckAt.toISOString()}::text))
+      FROM (VALUES ${sql.join(
+        [...paths].map(([id, path]) => sql`(${id}, ${path})`),
+      )}) AS a(external_id, path)
+      WHERE p.connection_id = ${connectionId}
+        AND p.external_id = a.external_id
+    `.execute(this.db);
+  }
+
   async recordAvatar(
     connectionId: string,
     externalId: string,
@@ -674,16 +795,40 @@ export class ChannelsStorage {
     return Number(res.numDeletedRows) > 0;
   }
 
-  /** The connection a token was issued for, or null. */
-  async connectionForToken(
-    token: string,
-  ): Promise<{ id: string; organizationId: string } | null> {
+  /** The connection a token was issued for, with its organization, or null. */
+  async connectionForToken(token: string): Promise<TokenConnection | null> {
     const row = await this.db
-      .selectFrom("channels.connections")
-      .select(["id", "organization_id"])
-      .where("token_hash", "=", hashToken(token))
+      .selectFrom("channels.connections as c")
+      .innerJoin("organization as o", "o.id", "c.organization_id")
+      .select([
+        "c.id",
+        "c.organization_id",
+        "c.source",
+        "c.external_id",
+        "c.name",
+        "c.kind",
+        "o.slug as organization_slug",
+        "o.name as organization_name",
+        "o.metadata as organization_metadata",
+      ])
+      .where("c.token_hash", "=", hashToken(token))
       .executeTakeFirst();
-    return row ? { id: row.id, organizationId: row.organization_id } : null;
+    return row
+      ? {
+          id: row.id,
+          organizationId: row.organization_id,
+          source: row.source,
+          externalId: row.external_id,
+          name: row.name,
+          kind: row.kind,
+          organization: {
+            id: row.organization_id,
+            slug: row.organization_slug,
+            name: row.organization_name,
+            metadata: row.organization_metadata,
+          },
+        }
+      : null;
   }
 
   /**
@@ -841,7 +986,7 @@ export class ChannelsStorage {
                 kind: keep("messages", "kind"),
                 reply_to: keep("messages", "reply_to"),
                 thread_id: keep("messages", "thread_id"),
-                attachments: keepUnlessWithheld("attachments"),
+                attachments: mergedAttachments,
                 offset_ms: keep("messages", "offset_ms"),
                 duration_ms: keep("messages", "duration_ms"),
                 edited_at: keep("messages", "edited_at"),

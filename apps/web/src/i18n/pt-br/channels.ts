@@ -35,11 +35,11 @@ export const channels = {
   "channels.token.title": "{name} está conectado",
   "channels.token.rotatedTitle": "Novo token para {name}",
   "channels.token.description":
-    "Passe este token e este endereço ao worker do canal: é para lá que ele envia o que indexa.",
+    "Passe este token e o endereço do Studio ao worker do canal: ele precisa dos dois para enviar o que indexa.",
   "channels.token.once":
     "Esta é a única vez que o token aparece. Fechar esta janela o descarta.",
   "channels.token.token": "Token",
-  "channels.token.endpoint": "Endereço de ingestão",
+  "channels.token.studioAddress": "Endereço do Studio",
   "channels.token.done": "Pronto",
   "channels.rotate.title": "Trocar o token de {name}?",
   "channels.rotate.description":
@@ -70,7 +70,7 @@ export const channels = {
   "channels.sync.errorTitle": "A última sincronização falhou",
   "channels.ingest.title": "Ingestão",
   "channels.ingest.description":
-    "O worker do canal envia os eventos para cá com o token dele. Perdeu o token? Troque-o pelo menu acima.",
+    "O worker do canal precisa deste endereço e do token dele para enviar os eventos. Perdeu o token? Troque-o pelo menu acima.",
   "channelSkins.today": "Hoje",
   "channelSkins.yesterday": "Ontem",
   "channelSkins.at": "às",

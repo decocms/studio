@@ -27,6 +27,7 @@ import { IntegrationIcon } from "@/components/integration-icon";
 import { ProjectIcon } from "@/components/project-icon";
 import { useRepositories } from "@/hooks/use-git-providers";
 import { useInstallAnalytics } from "@/hooks/use-install-analytics";
+import type { OrderMonitorPlatform } from "@decocms/shared/order-monitor";
 import { sameRepositoryBinding } from "@decocms/shared/repository-binding";
 import { useProjectContext } from "@/sdk";
 import type { TimelinePoint } from "@/layouts/main-panel-tabs/cdn-tab";
@@ -98,7 +99,9 @@ function ConnectButton({
       </Button>
     );
   }
-  // Orders come from the order ingest, not the VTEX connection alone.
+  // Orders come from the order ingest, not the VTEX connection alone. A
+  // Shopify store arrives here without a source: its ingest is installed by
+  // saving its connection, never by VTEX's dialog.
   if (source === "orders") {
     return <VtexConnectButton label={label} {...look} />;
   }
@@ -246,6 +249,9 @@ export interface SourceStep {
   /** What the source brings to this tab, when it isn't what it brings to Metrics. */
   meta?: string;
   link?: LinkProps;
+  /** Orders only: the platforms behind the source, and the icon of its connection. */
+  platforms?: readonly OrderMonitorPlatform[];
+  icon?: string | null;
 }
 
 const NO_STEPS: readonly SourceStep[] = [];
@@ -263,37 +269,44 @@ function SourceRows({
   const iconOf = useSourceIcons(org.slug, []);
   // A VTEX connection without the order ingest still needs connecting here.
   const lead = steps.find((s) => s.state !== "live");
-  return steps.map((step) => (
-    <ListRow
-      key={step.source + (step.label ?? "")}
-      variant="divided"
-      lead={
-        <IntegrationIcon
-          icon={iconOf(step.source)}
-          name={platformName(step.source, t)}
-          size="xs"
-          fit="contain"
-        />
-      }
-      title={platformName(step.source, t)}
-      meta={step.meta ?? connectPowers(step.source, t)}
-      trailing={
-        step.state !== "live" ? (
-          <ConnectButton
-            label={step.label ?? t("monitor.connect.short")}
-            link={step.link ?? link}
-            source={step.link ? undefined : step.source}
-            quiet={step !== lead}
+  return steps.map((step) => {
+    const name = platformName(step.source, t, step.platforms);
+    const shopifyOnly =
+      step.source === "orders" &&
+      step.platforms?.length === 1 &&
+      step.platforms[0] === "shopify";
+    return (
+      <ListRow
+        key={step.source + (step.label ?? "")}
+        variant="divided"
+        lead={
+          <IntegrationIcon
+            icon={shopifyOnly ? (step.icon ?? null) : iconOf(step.source)}
+            name={name}
+            size="xs"
+            fit="contain"
           />
-        ) : (
-          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-            <Check size={14} className="text-success" />
-            {t("monitor.connect.done")}
-          </span>
-        )
-      }
-    />
-  ));
+        }
+        title={name}
+        meta={step.meta ?? connectPowers(step.source, t)}
+        trailing={
+          step.state !== "live" ? (
+            <ConnectButton
+              label={step.label ?? t("monitor.connect.short")}
+              link={step.link ?? link}
+              source={step.link || shopifyOnly ? undefined : step.source}
+              quiet={step !== lead}
+            />
+          ) : (
+            <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+              <Check size={14} className="text-success" />
+              {t("monitor.connect.done")}
+            </span>
+          )
+        }
+      />
+    );
+  });
 }
 
 /** The sources still missing, on a page that already has some: a quiet card under the numbers. */

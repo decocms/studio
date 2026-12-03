@@ -18,27 +18,23 @@
 import { createHash } from "node:crypto";
 import type { Kysely } from "kysely";
 import type { Pool } from "pg";
-import { getBaseUrl } from "@/core/server-constants";
-import { OrgFs } from "@/file-storage/org-fs";
 import { sniffAvatarType } from "@/file-storage/user-fs";
 import {
   createNoRedirectFetch,
   guardAgainstPrivateUrl,
 } from "@/mcp-clients/url-security";
-import { createBoundObjectStorage } from "@/object-storage/bound-object-storage";
-import { DevObjectStorage } from "@/object-storage/dev-object-storage";
-import { getObjectStorageS3Service } from "@/object-storage/factory";
 import { getSettings } from "@/settings";
 import {
   type ChannelAvatarState,
   type ChannelSourceSync,
   ChannelsStorage,
 } from "@/storage/channels";
-import { OrgFsEntryStorage } from "@/storage/org-fs";
 import type { Database } from "@/storage/types";
+import { channelPathSegment, channelSourceSegment } from "./channel-fs-path";
+import { channelOrgFs } from "./channel-org-fs";
 
 export const AVATAR_VOLUME = "home";
-const AVATAR_ACTOR = "system:channels-avatars";
+export const AVATAR_ACTOR = "system:channels-avatars";
 
 /** Largest picture kept; a bigger one counts as no picture. */
 export const AVATAR_MAX_BYTES = 1024 * 1024;
@@ -46,39 +42,22 @@ const FETCH_TIMEOUT_MS = 8_000;
 /** People looked at per connection per tick, and how many at once. */
 const AVATARS_PER_TICK = 20;
 const PARALLEL = 5;
-const RECHECK_MS = 24 * 60 * 60 * 1000;
+export const AVATAR_RECHECK_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 60 * 1000;
-
-/** Longest encoded id kept readable; past it the segment is a hash. */
-const MAX_SEGMENT = 200;
 
 /**
  * `channels/avatars/<source>/<id>` for a person's id at the source, or null
- * when either can't name a file. The id is one path segment: every byte
- * outside `[A-Za-z0-9_.-]` becomes `~XX` (not `%XX`, which the org
- * filesystem decodes back into slashes), and a leading dot is escaped so no
- * id is `.`, `..` or a hidden file. Reversible with `channelAvatarPersonId`,
- * except ids too long for a segment, which become `~h<sha256>`.
+ * when either can't name a file. The id is one path segment
+ * (`channelPathSegment`), reversible with `channelAvatarPersonId` except for
+ * ids too long for a segment.
  */
 export function channelAvatarPath(
   source: string,
   personExternalId: string,
 ): string | null {
-  if (!/^[a-z0-9_-]{1,64}$/.test(source) || personExternalId === "") {
-    return null;
-  }
-  let segment = "";
-  for (const byte of new TextEncoder().encode(personExternalId)) {
-    const char = String.fromCharCode(byte);
-    segment +=
-      /[A-Za-z0-9_-]/.test(char) || (char === "." && segment !== "")
-        ? char
-        : `~${byte.toString(16).toUpperCase().padStart(2, "0")}`;
-  }
-  if (segment.length > MAX_SEGMENT) {
-    segment = `~h${createHash("sha256").update(personExternalId).digest("hex")}`;
-  }
-  return `channels/avatars/${source}/${segment}`;
+  const channel = channelSourceSegment(source);
+  const person = channelPathSegment(personExternalId);
+  return channel && person ? `channels/avatars/${channel}/${person}` : null;
 }
 
 /** The id a path segment was made from; null for a hashed or foreign one. */
@@ -260,7 +239,7 @@ export async function syncAvatars(
   const one = async (person: (typeof due)[number]) => {
     const path = channelAvatarPath(connection.source, person.externalId);
     const next = (ms: number) => new Date(now() + ms).toISOString();
-    let state: ChannelAvatarState = { next_check_at: next(RECHECK_MS) };
+    let state: ChannelAvatarState = { next_check_at: next(AVATAR_RECHECK_MS) };
     try {
       const photo = path
         ? await deps.fetchAvatar(
@@ -324,14 +303,7 @@ async function readHubPhotoUrls(
 }
 
 function avatarFiles(db: Kysely<Database>, organizationId: string) {
-  const s3 = getObjectStorageS3Service();
-  const fs = new OrgFs(
-    s3
-      ? createBoundObjectStorage(s3, organizationId)
-      : new DevObjectStorage(organizationId, getBaseUrl()),
-    new OrgFsEntryStorage(db),
-    organizationId,
-  );
+  const fs = channelOrgFs(db, organizationId);
   return {
     contentHash: async (path) =>
       (await fs.stat(AVATAR_VOLUME, path))?.contentHash ?? null,

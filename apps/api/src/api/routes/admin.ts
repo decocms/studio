@@ -32,6 +32,7 @@ import { isAlreadyMemberError } from "@/auth/is-already-member-error";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { assignableAdminRole, ensureBotRole } from "@/auth/bot-role";
 import { getDb } from "@/database";
+import { installShopifyOrderIngests } from "@/monitoring/dbos-order-ingest-backfill";
 import { getObjectStorageS3Service } from "@/object-storage/factory";
 import { createBoundObjectStorage } from "@/object-storage/bound-object-storage";
 import { ChannelsStorage } from "@/storage/channels";
@@ -52,6 +53,7 @@ import { projectSite } from "@/hosted/scope";
 import { isBlocksV8Project } from "@decocms/shared/blocks-major";
 import { OrgNoticeInputSchema } from "@decocms/shared/organization/notice";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { orgFlagTurnedOn } from "@decocms/shared/organization/schema";
 import { invalidateOrgNoticeCache } from "@/core/org-notice-gate";
 import { isValidSiteSlug } from "@decocms/shared/site-slug";
 import {
@@ -627,6 +629,7 @@ export function createAdminRoutes(): Hono<Env> {
       return c.json({ error: "Organization not found" }, 404);
     }
 
+    const before = await new OrganizationSettingsStorage(db).get(orgId);
     if (mode === "replace") {
       await replaceOrgFlags(db, orgId, parsed.data);
     } else {
@@ -636,6 +639,12 @@ export function createAdminRoutes(): Hono<Env> {
       });
     }
     const settings = await new OrganizationSettingsStorage(db).get(orgId);
+    // As ORGANIZATION_SETTINGS_UPDATE does: this editor is the other way the flag turns on.
+    if (
+      orgFlagTurnedOn(before?.flags, settings?.flags, "order_monitor_shopify")
+    ) {
+      await installShopifyOrderIngests(orgId);
+    }
 
     // Same real-actor attribution as member_add (reachable while impersonating).
     const { actorId: effectiveActorId, impersonatedBy } =

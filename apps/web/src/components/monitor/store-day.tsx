@@ -27,9 +27,9 @@ import {
   TooltipTrigger,
 } from "@decocms/ui/components/tooltip.tsx";
 import {
-  ORDER_MONITOR_RULES,
   type OrderMonitorDay,
   type OrderMonitorPushes,
+  orderMonitorRules,
 } from "@decocms/shared/order-monitor";
 import { Page } from "@/components/page";
 import { Panel } from "@/components/panel";
@@ -480,7 +480,7 @@ function Body({
         </MetricCard>
       </div>
       <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {ORDER_MONITOR_RULES.map((rule) => {
+        {orderMonitorRules(day.platform).map((rule) => {
           const verdict = day.verdicts[rule];
           return (
             <MetricCard

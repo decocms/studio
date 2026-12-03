@@ -49,7 +49,10 @@ import {
   type TimelinePoint,
 } from "@/layouts/main-panel-tabs/cdn-tab";
 import { relativeChange } from "@/layouts/main-panel-tabs/monitor-v8";
-import { SiteTelemetryMonitor } from "@/layouts/main-panel-tabs/monitor-v8-tab";
+import {
+  SiteTelemetryMonitor,
+  useSiteSendsTelemetry,
+} from "@/layouts/main-panel-tabs/monitor-v8-tab";
 import { AXIS_TICK, MetricCard } from "@/layouts/task-board/analytics-sections";
 import { KEYS } from "@/lib/query-keys";
 import {
@@ -629,6 +632,9 @@ const DECO_RANGE: Record<Range, SectionRange> = {
 /**
  * A site's performance inside the Monitor: the CDN for a v7 site, the site's
  * own telemetry for a Blocks v8 one (its own screen, as the Monitor app shows it).
+ * A v8 project whose site sends no telemetry but reads Deco Analytics (one not
+ * served by a Blocks v8 runtime) keeps the CDN view with its Deco Analytics
+ * panels.
  */
 function SitePerformance({
   projectId,
@@ -666,15 +672,55 @@ function SitePerformance({
         </Frame>
       );
     }
+    const base = `/api/${org.slug}/monitor/${encodeURIComponent(v8Site)}`;
+    const telemetry = (
+      <SiteTelemetryMonitor key={v8Site} base={base} site={v8Site} embedded />
+    );
+    if (!project) return telemetry;
     return (
-      <SiteTelemetryMonitor
+      <TelemetryOrCdn
         key={v8Site}
-        base={`/api/${org.slug}/monitor/${encodeURIComponent(v8Site)}`}
-        site={v8Site}
-        embedded
+        base={base}
+        telemetry={telemetry}
+        cdn={<CdnSitePerformance projectId={projectId} project={project} />}
       />
     );
   }
+  return <CdnSitePerformance projectId={projectId} project={project} />;
+}
+
+/** The v8 screen once the site has sent telemetry; the CDN view if it never did. */
+function TelemetryOrCdn({
+  base,
+  telemetry,
+  cdn,
+}: {
+  base: string;
+  telemetry: ReactNode;
+  cdn: ReactNode;
+}) {
+  const sends = useSiteSendsTelemetry(base);
+  if (sends === undefined) {
+    return (
+      <Frame>
+        <Skeleton className="h-24 w-full rounded-xl" />
+        <Skeleton className="h-72 w-full rounded-xl" />
+      </Frame>
+    );
+  }
+  return <>{sends ? telemetry : cdn}</>;
+}
+
+function CdnSitePerformance({
+  projectId,
+  project,
+}: {
+  projectId: string;
+  project: SiteProject | undefined;
+}) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const entity = useVirtualMCP(projectId);
   const site = resolveAnalyticsSiteSlug(entity);
   if (!site) {
     return (

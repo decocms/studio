@@ -86,6 +86,16 @@ function useSiteView<T>(base: string, view: string, range: SiteRange) {
   });
 }
 
+/**
+ * Whether the site sent any telemetry in the last 7 days (`undefined` while
+ * read). Shares the Site section's 24h summary, so the screen reads it once.
+ */
+export function useSiteSendsTelemetry(base: string): boolean | undefined {
+  const summary = useSiteView<SiteSummary>(base, "summary", "24h");
+  if (summary.isLoading) return undefined;
+  return summary.data?.reason !== "no_telemetry";
+}
+
 function Card({
   title,
   subtitle,

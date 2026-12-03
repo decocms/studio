@@ -183,6 +183,12 @@ export type PlanObjective = z.infer<typeof PlanObjectiveSchema>;
  * gets its own column instead.
  */
 export const OrgFlagsSchema = z.object({
+  mcp_secrets_via_fetch: z
+    .boolean()
+    .optional()
+    .describe(
+      'Leave secret configuration fields out of the token Studio sends to an MCP whose runtime can read them back from Studio (connections with configuration_secret_delivery "fetch"). Off by default: the token carries the whole configuration.',
+    ),
   voice_mode: z.boolean().optional(),
   home_task_intake_enabled: z
     .boolean()
@@ -407,6 +413,12 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Channels: connect outside sources (WhatsApp, Discord, Slack…) whose workers push conversations into Studio, and read and search them. Off by default; with it off the CHANNELS_* tools refuse. Ingestion still answers for connections already created.",
     ),
+  order_monitor_shopify: z
+    .boolean()
+    .optional()
+    .describe(
+      "Order monitoring for Shopify stores: a Shopify connection with its store domain and token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Shopify connections the organization already has. Off by default; with it off no Shopify ingest is installed, and one already installed is neither evaluated nor listed, though it keeps writing orders to the lake until its connection is deleted.",
+    ),
 });
 
 export type OrgFlags = z.infer<typeof OrgFlagsSchema>;
@@ -427,6 +439,15 @@ export const DEFAULT_ON_FLAGS: ReadonlySet<keyof OrgFlags> = new Set([
   "home_chat_org_connections",
   "sandbox_chat_user_memory",
 ]);
+
+/** Whether `flag` went from off to on between two reads of an org's flags. */
+export function orgFlagTurnedOn(
+  before: Record<string, unknown> | null | undefined,
+  after: Record<string, unknown> | null | undefined,
+  flag: keyof OrgFlags,
+): boolean {
+  return !orgFlagEnabled(before, flag) && orgFlagEnabled(after, flag);
+}
 
 /**
  * Resolve one org flag to its effective boolean. Honors {@link DEFAULT_ON_FLAGS}

@@ -205,6 +205,105 @@ describe("evaluateStore", () => {
       expect(v.denied_spike.status).toBe("low-volume");
     }
   });
+
+  describe("event history by platform", () => {
+    const wave = { canceled: withDip(flat(0.5), 44, 48, 10) };
+    const thresholds = ORDER_MONITOR_DEFAULT_THRESHOLDS;
+    /** A backfill that is all in, back to `oldest` days ago. */
+    const loaded = (oldest: number) => ({
+      pending: 0,
+      total: oldest * 24,
+      days: [],
+      oldest,
+    });
+    const cancelSpike = (
+      overrides: Partial<StoreDay>,
+      platform: "vtex" | "shopify",
+    ) =>
+      evaluateStore(store(wave, {}, overrides), thresholds, platform)
+        .cancel_spike.status;
+
+    it("judges a Shopify store with no event at all once its backfill is all in", () => {
+      // A store that never had a cancellation: no row in `order_events`.
+      expect(
+        cancelSpike(
+          { firstEventDaysAgo: null, backfill: loaded(140) },
+          "shopify",
+        ),
+      ).toBe("alert");
+      // Its first event is recent: the backfill's reach still counts.
+      expect(
+        cancelSpike({ firstEventDaysAgo: 3, backfill: loaded(140) }, "shopify"),
+      ).toBe("alert");
+    });
+
+    it("doesn't judge a Shopify store whose backfill stops short of the baseline", () => {
+      for (const oldest of [0, 27, 28]) {
+        expect(
+          cancelSpike(
+            { firstEventDaysAgo: null, backfill: loaded(oldest) },
+            "shopify",
+          ),
+        ).toBe("low-volume");
+      }
+      expect(
+        cancelSpike(
+          { firstEventDaysAgo: null, backfill: loaded(29) },
+          "shopify",
+        ),
+      ).toBe("alert");
+    });
+
+    it("doesn't judge a Shopify store while its backfill still loads, whatever events are in", () => {
+      const loading = { pending: 12, total: 3360, days: [100], oldest: 140 };
+      expect(
+        cancelSpike({ firstEventDaysAgo: null, backfill: loading }, "shopify"),
+      ).toBe("low-volume");
+      expect(
+        cancelSpike({ firstEventDaysAgo: 120, backfill: loading }, "shopify"),
+      ).toBe("low-volume");
+    });
+
+    it("goes by a Shopify store's first event when no backfill was queued", () => {
+      const none = { pending: 0, total: 0, days: [] };
+      expect(
+        cancelSpike({ firstEventDaysAgo: 60, backfill: none }, "shopify"),
+      ).toBe("alert");
+      expect(
+        cancelSpike({ firstEventDaysAgo: null, backfill: none }, "shopify"),
+      ).toBe("low-volume");
+      expect(
+        cancelSpike({ firstEventDaysAgo: 28, backfill: undefined }, "shopify"),
+      ).toBe("low-volume");
+    });
+
+    it("keeps a VTEX store on its first event, backfill or not", () => {
+      // The same loaded backfill that lets a Shopify store be judged.
+      for (const firstEventDaysAgo of [null, 28]) {
+        expect(
+          cancelSpike({ firstEventDaysAgo, backfill: loaded(140) }, "vtex"),
+        ).toBe("low-volume");
+        expect(
+          evaluateStore(
+            store(wave, {}, { firstEventDaysAgo, backfill: loaded(140) }),
+          ).cancel_spike.status,
+        ).toBe("low-volume");
+      }
+      expect(
+        cancelSpike({ firstEventDaysAgo: 60, backfill: loaded(140) }, "vtex"),
+      ).toBe("alert");
+      // Still loading doesn't hold a VTEX store back: its events never came from the backfill.
+      expect(
+        cancelSpike(
+          {
+            firstEventDaysAgo: 60,
+            backfill: { pending: 12, total: 3360, days: [100], oldest: 140 },
+          },
+          "vtex",
+        ),
+      ).toBe("alert");
+    });
+  });
 });
 
 describe("doneBuckets", () => {
@@ -453,6 +552,42 @@ describe("buildDayView", () => {
     expect(v.cancellations.canceled.w1[0]).toBe(8); // approximation: 2 × 4
     // No 28 days of history, so no spike band.
     expect(v.cancellations.canceledWarnAt[0]).toBeNull();
+  });
+
+  it("draws a Shopify store's reference days from its events once the backfill is all in", () => {
+    const approximate = Object.fromEntries(
+      DAYS_AGO.map((d) => [d, { canceled: flat(2), denied: flat(0) }]),
+    );
+    const day = store(
+      {},
+      {},
+      {
+        firstEventDaysAgo: null,
+        approximate,
+        backfill: { pending: 0, total: 3360, days: [], oldest: 140 },
+      },
+    );
+    const shopify = buildDayView(day, at, undefined, "shopify");
+    // Within the backfill's reach: the events, and the band the rule judges by.
+    expect(shopify.cancellations.approximate).toEqual({
+      d1: false,
+      w1: false,
+      y1: true,
+    });
+    expect(shopify.cancellations.canceled.w1[0]).toBe(2); // events: 0.5 × 4
+    expect(shopify.cancellations.canceled.y1[0]).toBe(8); // approximation: 2 × 4
+    expect(shopify.cancellations.canceledWarnAt[0]).not.toBeNull();
+    expect(shopify.platform).toBe("shopify");
+
+    // The same day for a VTEX store: no event, so every reference is approximate.
+    const vtex = buildDayView(day, at);
+    expect(vtex.cancellations.approximate).toEqual({
+      d1: true,
+      w1: true,
+      y1: true,
+    });
+    expect(vtex.cancellations.canceledWarnAt[0]).toBeNull();
+    expect(vtex.platform).toBe("vtex");
   });
 
   it("splits orders by channel, busiest on D-1 first, so far vs D-1 at the same time", () => {

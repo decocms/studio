@@ -1,5 +1,5 @@
 /**
- * Real-Postgres coverage for migration 282.
+ * Real-Postgres coverage for migration 283.
  *
  * The migration is SQL over a TEXT column holding JSON, so only the database
  * can say which rows it rewrites. What has to hold: the id leaves a project's
@@ -24,16 +24,16 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../src/database/test-db-pg";
-import { down, up } from "./282-drop-project-binding-repository-id";
+import { down, up } from "./283-drop-project-binding-repository-id";
 
 setDefaultTimeout(30_000);
 
-const USER = "user_282";
-const ORG = "org_282";
-const OTHER_ORG = "org_282_other";
-const REPO = "repo_282";
-const SECOND_REPO = "repo_282_second";
-const FOREIGN_REPO = "repo_282_foreign";
+const USER = "user_283";
+const ORG = "org_283";
+const OTHER_ORG = "org_283_other";
+const REPO = "repo_283";
+const SECOND_REPO = "repo_283_second";
+const FOREIGN_REPO = "repo_283_foreign";
 
 const unlinked = {
   owner: "example",
@@ -79,7 +79,7 @@ const seeds: Record<string, Seed> = {
   },
   json_only_missing: {
     column: null,
-    metadata: json({ githubRepo: bound("repo_282_missing") }),
+    metadata: json({ githubRepo: bound("repo_283_missing") }),
   },
   json_only_empty: {
     column: null,
@@ -87,7 +87,7 @@ const seeds: Record<string, Seed> = {
   },
   json_only_number: {
     column: null,
-    metadata: json({ githubRepo: bound(282) }),
+    metadata: json({ githubRepo: bound(283) }),
   },
   canonical_matching: {
     column: REPO,
@@ -119,7 +119,7 @@ const seeds: Record<string, Seed> = {
   },
 };
 
-describe("282 drop the repository id from project bindings", () => {
+describe("283 drop the repository id from project bindings", () => {
   let database: StudioDatabase;
 
   const stored = async () => {
@@ -157,7 +157,7 @@ describe("282 drop the repository id from project bindings", () => {
 
     await sql`
       INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
-      VALUES (${USER}, 'u282@e2e.local', true, 'u282', now(), now())
+      VALUES (${USER}, 'u283@e2e.local', true, 'u283', now(), now())
     `.execute(db);
     for (const org of [ORG, OTHER_ORG]) {
       await sql`

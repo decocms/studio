@@ -113,7 +113,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
   const { mismatched = "0", unresolved = "0" } = left.rows[0] ?? {};
   console.log(
-    `[282] project bindings: removed the repository id from ${stripped.numAffectedRows ?? 0n}, ` +
+    `[283] project bindings: removed the repository id from ${stripped.numAffectedRows ?? 0n}, ` +
       `moved ${moved.numAffectedRows ?? 0n} to repository_id; left untouched: ` +
       `${mismatched} whose binding and column disagree, ` +
       `${unresolved} whose binding names no repository of the organization`,

@@ -105,6 +105,7 @@ import authRoutes from "./routes/auth";
 import mcpConsentRoutes from "./routes/mcp-consent";
 import mcpUserinfoRoutes from "./routes/mcp-userinfo";
 import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
+import { createChannelIngestRoutes } from "./routes/channels-events";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
 import {
@@ -2417,6 +2418,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // as the routes above, plus one of its own: published files here serve
   // without a session, which no `/api/:org` route may do.
   app.route(USER_FS_API_PREFIX, createUserFsRoutes());
+
+  // Channel ingestion by the connection's own token, which names the org.
+  // Instance-level because the worker holds nothing else; registered before
+  // the `:org` catch-all, so it wins over an org whose slug is `channels`.
+  app.route("/api/channels/ingest", createChannelIngestRoutes());
 
   // New canonical org-scoped API surface — all routes that depend on org context
   // live here. Old routes still work (with deprecation logs) until the cleanup

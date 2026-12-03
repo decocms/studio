@@ -63,6 +63,8 @@ export interface CompanionCardModel {
   candidateConnectionId: string | null;
   linkedConnectionId: string | null;
   configurationState: Record<string, unknown> | null;
+  /** The linked connection holds a static token: whether, never the token. */
+  hasConnectionToken: boolean;
   /** Which lane satisfied this card: "oauth" (Studio-vault companion connection),
    *  "sa" (shared service-account verified binding in reports) or "repository"
    *  (GitHub: a repository linked on the Reports connection, see
@@ -426,6 +428,7 @@ export function buildCompanionCards(args: {
         candidateConnectionId: null,
         linkedConnectionId: null,
         configurationState: null,
+        hasConnectionToken: false,
         boundVia: repo !== null ? "repository" : null,
         boundResource: null,
         connectedDetail: repo,
@@ -491,6 +494,7 @@ export function buildCompanionCards(args: {
             ),
       linkedConnectionId,
       configurationState: linkedConnection?.configuration_state ?? null,
+      hasConnectionToken: !!linkedConnection?.has_connection_token,
       boundVia,
       boundResource: saBinding?.resource ?? null,
       connectedDetail: satisfied

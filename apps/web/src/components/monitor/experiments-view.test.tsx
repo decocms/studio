@@ -25,6 +25,8 @@ const state = {
   orgFlag: false,
   v8: new Set<string>(),
   projects: [] as Array<{ id: string; title: string; site: string }>,
+  /** Sites with a test Studio keeps (`EXPERIMENT_LIST`). */
+  studioTests: new Set<string>(),
 };
 
 const restore = {
@@ -58,8 +60,16 @@ mock.module("@/components/experiments/experiments-live", () => ({
 }));
 mock.module("@/layouts/main-panel-tabs/experiments-tab", () => ({
   ...restore.tab,
-  ExperimentsTab: ({ virtualMcpId }: { virtualMcpId: string }) => (
-    <div data-testid="crud-tab">{virtualMcpId}</div>
+  ExperimentsTab: ({
+    virtualMcpId,
+    studioTests,
+  }: {
+    virtualMcpId: string;
+    studioTests?: boolean;
+  }) => (
+    <div data-testid="crud-tab" data-studio-tests={String(!!studioTests)}>
+      {virtualMcpId}
+    </div>
   ),
   ExperimentRow: ({ experiment }: { experiment: { name: string } }) => (
     <div data-testid="v7-row">{experiment.name}</div>
@@ -80,14 +90,17 @@ mock.module("@/hooks/use-experiments", () => ({
   ...restore.experiments,
   experimentsQuery: (locator: string, _studio: unknown, site: string) => ({
     queryKey: KEYS.experiments(locator, site),
-    queryFn: async () => [
-      {
-        id: `${site}-1`,
-        name: `${site} test`,
-        status: "running",
-        updatedAt: "2026-11-01T00:00:00Z",
-      },
-    ],
+    queryFn: async () =>
+      state.studioTests.has(site)
+        ? [
+            {
+              id: `${site}-1`,
+              name: `${site} test`,
+              status: "running",
+              updatedAt: "2026-11-01T00:00:00Z",
+            },
+          ]
+        : [],
   }),
 }));
 mock.module("@/lib/studio-tools", () => ({
@@ -98,6 +111,12 @@ mock.module("@/sdk", () => ({
   ...restore.sdk,
   useProjectContext: () => ({ org: { slug: "acme" }, locator: "acme/x" }),
   useVirtualMCPsNonBlocking: () => state.projects,
+  useVirtualMCP: (id: string | null | undefined) => {
+    const project = state.projects.find((p) => p.id === id);
+    return project
+      ? { ...project, metadata: { siteSlug: project.site } }
+      : null;
+  },
 }));
 mock.module("./locked", () => ({
   ...restore.locked,
@@ -115,6 +134,7 @@ beforeEach(() => {
   state.orgFlag = false;
   state.v8 = new Set();
   state.projects = [];
+  state.studioTests = new Set();
 });
 
 const body = () => within(document.body);
@@ -141,6 +161,17 @@ describe("Monitor › Experiments of one project", () => {
     expect(body().queryByTestId("crud-tab")).toBeNull();
   });
 
+  test("a Blocks v8 project still running a test Studio keeps shows it, with its results", async () => {
+    state.v8 = new Set(["vm-8"]);
+    state.projects = [{ id: "vm-8", title: "Blocks store", site: "blocks" }];
+    state.studioTests = new Set(["blocks"]);
+    await renderView(<ExperimentsView scopeId="vm-8" />);
+    const tab = await body().findByTestId("crud-tab");
+    expect(tab.textContent).toBe("vm-8");
+    expect(tab.getAttribute("data-studio-tests")).toBe("true");
+    expect(body().queryByTestId("live-view")).toBeNull();
+  });
+
   test("a v7 project keeps today's tab under the org's rollout", async () => {
     state.orgFlag = true;
     await renderView(<ExperimentsView scopeId="vm-7" />);
@@ -162,6 +193,7 @@ describe("Monitor › Experiments of the org", () => {
       { id: "vm-7", title: "Store", site: "store" },
       { id: "vm-8", title: "Blocks store", site: "blocks" },
     ];
+    state.studioTests = new Set(["store"]);
     await renderView(<ExperimentsView scopeId={null} />);
     expect((await body().findByTestId("v7-row")).textContent).toBe(
       "store test",
@@ -178,6 +210,18 @@ describe("Monitor › Experiments of the org", () => {
     ).toBeTruthy();
     expect(link.getAttribute("href")).toBe("/acme/projects/vm-8/experiments");
     expect(within(blocks8).queryByText("Store")).toBeNull();
+  });
+
+  test("lists the tests Studio still keeps for a Blocks v8 project", async () => {
+    state.orgFlag = true;
+    state.v8 = new Set(["vm-8"]);
+    state.projects = [{ id: "vm-8", title: "Blocks store", site: "blocks" }];
+    state.studioTests = new Set(["blocks"]);
+    await renderView(<ExperimentsView scopeId={null} />);
+    expect((await body().findByTestId("v7-row")).textContent).toBe(
+      "blocks test",
+    );
+    expect(body().getByTestId("monitor-blocks8-experiments")).toBeTruthy();
   });
 
   test("Blocks v8 projects open the view without the v7 rollout, listing no v7 tests", async () => {

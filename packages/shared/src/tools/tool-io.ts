@@ -112,6 +112,7 @@ export interface StudioToolIO {
       default_home_agents?: { ids: string[] } | null | undefined;
       flags?:
         | {
+            mcp_secrets_via_fetch?: boolean | undefined;
             voice_mode?: boolean | undefined;
             home_task_intake_enabled?: boolean | undefined;
             demo_mode?: boolean | undefined;
@@ -150,6 +151,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            order_monitor_shopify?: boolean | undefined;
           }
         | null
         | undefined;
@@ -211,6 +213,7 @@ export interface StudioToolIO {
       default_home_agents?: { ids: string[] } | undefined;
       flags?:
         | {
+            mcp_secrets_via_fetch?: boolean | undefined;
             voice_mode?: boolean | undefined;
             home_task_intake_enabled?: boolean | undefined;
             demo_mode?: boolean | undefined;
@@ -249,6 +252,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            order_monitor_shopify?: boolean | undefined;
           }
         | undefined;
       submodule_credentials?: { host: string; secretId: string }[] | undefined;
@@ -302,6 +306,7 @@ export interface StudioToolIO {
       default_home_agents?: { ids: string[] } | null | undefined;
       flags?:
         | {
+            mcp_secrets_via_fetch?: boolean | undefined;
             voice_mode?: boolean | undefined;
             home_task_intake_enabled?: boolean | undefined;
             demo_mode?: boolean | undefined;
@@ -340,6 +345,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            order_monitor_shopify?: boolean | undefined;
           }
         | null
         | undefined;
@@ -1028,11 +1034,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1109,11 +1115,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -1221,11 +1227,11 @@ export interface StudioToolIO {
           threadId: string;
           virtualMcpId: string | null;
           status:
+            | "expired"
             | "in_progress"
             | "requires_action"
             | "failed"
             | "completed"
-            | "expired"
             | null;
           title: string | null;
           lastMessage: string | null;
@@ -3704,6 +3710,7 @@ export interface StudioToolIO {
         has_connection_token?: boolean | undefined;
         configuration_scopes?: string[] | null | undefined;
         configuration_secret_fields?: string[] | null | undefined;
+        configuration_secret_delivery?: "fetch" | null | undefined;
       };
     };
   };
@@ -3818,6 +3825,7 @@ export interface StudioToolIO {
         has_connection_token?: boolean | undefined;
         configuration_scopes?: string[] | null | undefined;
         configuration_secret_fields?: string[] | null | undefined;
+        configuration_secret_delivery?: "fetch" | null | undefined;
       }[];
       totalCount?: number | undefined;
       hasMore?: boolean | undefined;
@@ -3916,6 +3924,7 @@ export interface StudioToolIO {
         has_connection_token?: boolean | undefined;
         configuration_scopes?: string[] | null | undefined;
         configuration_secret_fields?: string[] | null | undefined;
+        configuration_secret_delivery?: "fetch" | null | undefined;
       } | null;
     };
   };
@@ -4114,6 +4123,7 @@ export interface StudioToolIO {
         has_connection_token?: boolean | undefined;
         configuration_scopes?: string[] | null | undefined;
         configuration_secret_fields?: string[] | null | undefined;
+        configuration_secret_delivery?: "fetch" | null | undefined;
       };
     };
   };
@@ -4210,6 +4220,7 @@ export interface StudioToolIO {
         has_connection_token?: boolean | undefined;
         configuration_scopes?: string[] | null | undefined;
         configuration_secret_fields?: string[] | null | undefined;
+        configuration_secret_delivery?: "fetch" | null | undefined;
       };
     };
   };
@@ -4348,6 +4359,7 @@ export interface StudioToolIO {
         has_connection_token?: boolean | undefined;
         configuration_scopes?: string[] | null | undefined;
         configuration_secret_fields?: string[] | null | undefined;
+        configuration_secret_delivery?: "fetch" | null | undefined;
       };
       virtualMcp: {
         id: string;
@@ -7043,11 +7055,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7115,11 +7127,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7163,11 +7175,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7243,11 +7255,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;
@@ -7289,11 +7301,11 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         status:
+          | "expired"
           | "in_progress"
           | "requires_action"
           | "failed"
-          | "completed"
-          | "expired";
+          | "completed";
         created_by: string;
         hidden?: boolean | undefined;
         updated_by?: string | undefined;

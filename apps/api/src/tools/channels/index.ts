@@ -13,7 +13,7 @@ import {
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
-import { AVATAR_VOLUME } from "./hub-avatars";
+import { MEDIA_VOLUME } from "./hub-media";
 import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
 
 const SOURCES = [
@@ -72,6 +72,13 @@ const MessageSchema = z.object({
   kind: z.string().nullable(),
   reply_to: z.string().nullable(),
   thread_id: z.string().nullable(),
+  /**
+   * Each as `{ name, type, size, url }`. One whose file is in the org's files
+   * also has `path`, in the `home` volume (`/app/org/home/<path>` in a
+   * sandbox); a share key never gets it, since it can't read the org's files.
+   * `media.status` says where the file is: `copied`, `pending` (not there
+   * yet) or `at_source` (only the source has it).
+   */
   attachments: z.unknown(),
   offset_ms: z.number().nullable(),
   duration_ms: z.number().nullable(),
@@ -137,27 +144,72 @@ async function channelsRead(ctx: StudioContext) {
 }
 
 /**
- * Messages with their authors' pictures narrowed to what this caller can
- * load: files that are there now, and none for a share key (its scope is
+ * An attachment whose `path` is a stored file, apart from the rest of it; a
+ * `path` from elsewhere is not one.
+ */
+function fileOf(
+  attachment: unknown,
+): { path: string; rest: Record<string, unknown> } | null {
+  if (typeof attachment !== "object" || attachment === null) return null;
+  const { path, ...rest }: Record<string, unknown> = { ...attachment };
+  return typeof path === "string" && path.startsWith("channels/media/")
+    ? { path, rest }
+    : null;
+}
+
+/**
+ * Messages with their files narrowed to what this caller can load: an
+ * author's picture and an attachment's `path` stay only while the file is
+ * there now (one lookup for both), and never for a share key (its scope is
  * channels, not the org's files).
  */
-async function withAvatars<T extends { author_avatar_path: string | null }>(
+async function withFiles<
+  T extends { author_avatar_path: string | null; attachments: unknown },
+>(
   ctx: StudioContext,
   scope: ChannelReadScope | null,
   messages: T[],
 ): Promise<T[]> {
+  const attachmentsOf = (m: T): unknown[] =>
+    Array.isArray(m.attachments) ? m.attachments : [];
   const paths = [
-    ...new Set(messages.flatMap((m) => m.author_avatar_path ?? [])),
+    ...new Set(
+      messages.flatMap((m) => [
+        ...(m.author_avatar_path ? [m.author_avatar_path] : []),
+        ...attachmentsOf(m).flatMap((a) => fileOf(a)?.path ?? []),
+      ]),
+    ),
   ];
+  if (paths.length === 0) return messages;
   const live =
-    scope || !ctx.orgFs || paths.length === 0
+    scope || !ctx.orgFs
       ? new Set<string>()
-      : await ctx.orgFs.filesExist(AVATAR_VOLUME, paths);
-  return messages.map((m) =>
-    m.author_avatar_path && !live.has(m.author_avatar_path)
-      ? { ...m, author_avatar_path: null }
-      : m,
-  );
+      : await ctx.orgFs.filesExist(MEDIA_VOLUME, paths);
+  return messages.map((m) => ({
+    ...m,
+    author_avatar_path:
+      m.author_avatar_path && live.has(m.author_avatar_path)
+        ? m.author_avatar_path
+        : null,
+    attachments: Array.isArray(m.attachments)
+      ? attachmentsOf(m).map((a) => {
+          const file = fileOf(a);
+          if (!file) return a;
+          // A share key is told nothing of the org's files, not even whether
+          // one is there.
+          if (scope) return file.rest;
+          const there = live.has(file.path);
+          const { media } = file.rest;
+          return {
+            ...file.rest,
+            ...(there ? { path: file.path } : {}),
+            ...(typeof media === "object" && media !== null
+              ? { media: { ...media, status: there ? "copied" : "pending" } }
+              : {}),
+          };
+        })
+      : m.attachments,
+  }));
 }
 
 /**
@@ -402,7 +454,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
       scope,
     );
     return {
-      messages: await withAvatars(ctx, scope, page.messages),
+      messages: await withFiles(ctx, scope, page.messages),
       next_before: page.nextBefore,
     };
   },
@@ -438,7 +490,7 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
       },
       scope,
     );
-    return { messages: await withAvatars(ctx, scope, messages) };
+    return { messages: await withFiles(ctx, scope, messages) };
   },
 });
 
