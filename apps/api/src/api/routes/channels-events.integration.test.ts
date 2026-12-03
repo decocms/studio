@@ -167,7 +167,9 @@ describe("the channel ingestion route", () => {
   });
   describe("files a worker uploads itself", () => {
     const DIR = "channels/media/discord/chat-1/m-1";
-    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const PNG = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
 
     const grant = (
       connection: { id: string; token: string },
@@ -212,7 +214,12 @@ describe("the channel ingestion route", () => {
         expires_at: string;
       };
     };
-    const photo = { kind: "attachment", conversation_id: "chat-1", message_id: "m-1", type: "image/png" };
+    const photo = {
+      kind: "attachment",
+      conversation_id: "chat-1",
+      message_id: "m-1",
+      type: "image/png",
+    };
     const message = (attachments: unknown[], extra = {}) => ({
       type: "message.upsert",
       message: {
@@ -342,7 +349,10 @@ describe("the channel ingestion route", () => {
           events: [
             {
               type: "person.upsert",
-              person: { id: "u-1", avatar_path: "channels/avatars/discord/u-2" },
+              person: {
+                id: "u-1",
+                avatar_path: "channels/avatars/discord/u-2",
+              },
             },
           ],
         },
@@ -409,7 +419,9 @@ describe("the channel ingestion route", () => {
       expect(path).toBe("channels/avatars/discord/u-1");
       const put = await upload(upload_url, PNG);
       expect(put.status).toBe(200);
-      expect((await put.json()).entry.updatedBy).toBe("system:channels-avatars");
+      expect((await put.json()).entry.updatedBy).toBe(
+        "system:channels-avatars",
+      );
 
       const res = await post(
         "org_1",

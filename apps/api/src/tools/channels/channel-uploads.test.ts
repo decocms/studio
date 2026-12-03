@@ -158,9 +158,10 @@ describe("planChannelUpload", () => {
       ok: false,
       status: 400,
     });
-    expect(
-      plan("../home", { kind: "avatar", person_id: "p1" }),
-    ).toMatchObject({ ok: false, status: 400 });
+    expect(plan("../home", { kind: "avatar", person_id: "p1" })).toMatchObject({
+      ok: false,
+      status: 400,
+    });
   });
 });
 
@@ -288,9 +289,9 @@ describe("resolveEventFiles", () => {
       `${DIR}/a%2F..%2Fb`,
       `/${DIR}/0.jpg`,
     ]) {
-      expect(
-        ChannelEventSchema.safeParse(message([{ path }])).success,
-      ).toBe(false);
+      expect(ChannelEventSchema.safeParse(message([{ path }])).success).toBe(
+        false,
+      );
     }
     expect(
       ChannelEventSchema.safeParse({
@@ -372,7 +373,11 @@ describe("resolveEventFiles", () => {
     const resolved = await resolve("whatsapp", batch);
     if (!resolved.ok) throw new Error("expected the batch to pass");
     expect(resolved.files.events).toEqual(events(batch));
-    expect(resolved.files).toMatchObject({ copied: 0, pending: 0, removed: [] });
+    expect(resolved.files).toMatchObject({
+      copied: 0,
+      pending: 0,
+      removed: [],
+    });
     expect(resolved.asked).toEqual([]);
   });
 });

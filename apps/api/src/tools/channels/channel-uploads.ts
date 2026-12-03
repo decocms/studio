@@ -170,7 +170,9 @@ export async function resolveEventFiles(
   source: string,
   events: ChannelEvent[],
   exist: (volume: string, paths: string[]) => Promise<Set<string>>,
-): Promise<{ ok: true; files: ResolvedFiles } | { ok: false; issues: FileIssue[] }> {
+): Promise<
+  { ok: true; files: ResolvedFiles } | { ok: false; issues: FileIssue[] }
+> {
   const issues: FileIssue[] = [];
   const named = new Set<string>();
   const removed = new Set<string>();

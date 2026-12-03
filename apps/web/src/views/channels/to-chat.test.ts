@@ -193,8 +193,10 @@ describe("toMedia", () => {
     expect(toMedia([{ path: "notes/secret.md" }], fileUrl)[0]?.url).toBeNull();
     // Not there yet (or a share key, which gets no path): nothing to load.
     expect(
-      toMedia([{ type: "image/jpeg", media: { status: "pending" } }], fileUrl)[0]
-        ?.url,
+      toMedia(
+        [{ type: "image/jpeg", media: { status: "pending" } }],
+        fileUrl,
+      )[0]?.url,
     ).toBeNull();
     expect(
       toChat([row({ attachments: [copied] })], fileUrl)[0]?.media?.[0]?.url,
