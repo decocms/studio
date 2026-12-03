@@ -86,11 +86,20 @@ function setup(
     },
   } as unknown as RepoContentClient;
 
-  function app(user: boolean) {
+  /** `projects`: the caller's custom role is scoped to those projects. */
+  function app(user: boolean, projects?: string[]) {
+    const role = projects ? "editor" : "owner";
     const ctx = {
       organization: { id: ORG, slug: ORG },
-      auth: user ? { user: { id: "user", role: "owner" } } : {},
-      access: { getRole: () => "owner", check: async () => {} },
+      auth: user
+        ? {
+            user: { id: "user", role },
+            ...(projects
+              ? { permissions: { projects }, permissionsOrganizationId: ORG }
+              : {}),
+          }
+        : {},
+      access: { getRole: () => role, check: async () => {} },
       storage: {
         decofilePendingBlocks: { list: async () => pending },
         organizationSettings: { get: async () => ({ flags: {} }) },
@@ -124,6 +133,8 @@ function setup(
     calls,
     pending,
     read: () => app(true).request("/decofile/p1/draft"),
+    readScoped: (projects: string[], project: string) =>
+      app(true, projects).request(`/decofile/${project}/draft`),
     readQuery: (query: string) =>
       app(false).request(`/decofile/p1/draft?${query}`),
     readAnonymous: (token: string, site?: string) =>
@@ -202,6 +213,21 @@ for (const cache of [true, false]) {
     });
   });
 }
+
+describe("decofile GET for a role scoped to some projects", () => {
+  beforeEach(() => useCache(false));
+
+  it("reads the role's projects and refuses the org's others", async () => {
+    const { readScoped } = setup({ home: BLOCK });
+    expect((await readScoped(["p1"], "p1")).status).toBe(200);
+    const res = await readScoped(["p1"], "p2");
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code: string }).code).toBe(
+      "project_not_allowed",
+    );
+    expect((await readScoped([], "p1")).status).toBe(403);
+  });
+});
 
 describe("decofile GET for a named site", () => {
   beforeEach(() => useCache(false));
