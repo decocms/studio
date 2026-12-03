@@ -282,6 +282,10 @@ function messageFilter(
       and ${sql.join(filters, sql` and `)})`;
 }
 
+/** A person across connections: `avatarPaths`' key. */
+export const avatarKey = (connectionId: string, personId: string) =>
+  `${connectionId}\u0000${personId}`;
+
 const pairKey = (l: ChannelLabelInput) => `${l.key}\u0000${l.value}`;
 
 export interface ChannelConnectionDetail {
@@ -314,6 +318,20 @@ export interface ChannelConversationRules {
   visibility: ChannelVisibility;
   labels: ChannelLabelInput[];
 }
+
+/**
+ * What Studio knows of a person's picture (`people.raw.avatar`): the file's
+ * path in the org's `home` volume while one is stored, and when to look again.
+ */
+export interface ChannelAvatarState {
+  path?: string;
+  next_check_at: string;
+}
+
+const AvatarStateSchema = z.object({
+  path: z.string().optional(),
+  next_check_at: z.string(),
+});
 
 /** A connection as the hub forwarder sees it: where it is in the hub. */
 export interface ChannelSourceSync {
@@ -545,6 +563,81 @@ export class ChannelsStorage {
       .execute();
   }
 
+  /**
+   * People of a connection whose picture is due a look: never looked at
+   * first (the most recently seen ahead), then the longest overdue.
+   */
+  async listAvatarsDue(
+    connectionId: string,
+    limit: number,
+    now: Date,
+  ): Promise<{ externalId: string; avatar: ChannelAvatarState | null }[]> {
+    const nextCheck = sql<string | null>`raw #>> '{avatar,next_check_at}'`;
+    const rows = await this.db
+      .selectFrom("channels.people")
+      .select(["external_id", sql<unknown>`raw -> 'avatar'`.as("avatar")])
+      .where("connection_id", "=", connectionId)
+      .where(
+        sql<boolean>`coalesce(${nextCheck}, '') <= ${now.toISOString()} collate "C"`,
+      )
+      .orderBy(sql`${nextCheck} collate "C" nulls first`)
+      .orderBy("updated_at", "desc")
+      .limit(limit)
+      .execute();
+    return rows.map((r) => ({
+      externalId: r.external_id,
+      avatar: AvatarStateSchema.safeParse(r.avatar).data ?? null,
+    }));
+  }
+
+  async recordAvatar(
+    connectionId: string,
+    externalId: string,
+    avatar: ChannelAvatarState,
+  ): Promise<void> {
+    await this.db
+      .updateTable("channels.people")
+      .set({
+        raw: sql<string>`coalesce(raw, '{}'::jsonb) || jsonb_build_object('avatar', ${JSON.stringify(avatar)}::jsonb)`,
+      })
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", externalId)
+      .execute();
+  }
+
+  /**
+   * The stored picture's path for each of these people that has one, keyed
+   * by `avatarKey`.
+   */
+  async avatarPaths(
+    organizationId: string,
+    people: { connection_id: string; author_id: string | null }[],
+  ): Promise<Map<string, string>> {
+    const pairs = new Map<string, RawBuilder<unknown>>();
+    for (const p of people) {
+      if (p.author_id) {
+        pairs.set(
+          avatarKey(p.connection_id, p.author_id),
+          sql`(${p.connection_id}, ${p.author_id})`,
+        );
+      }
+    }
+    if (pairs.size === 0) return new Map();
+    const path = sql<string>`raw #>> '{avatar,path}'`;
+    const rows = await this.db
+      .selectFrom("channels.people")
+      .select(["connection_id", "external_id", path.as("path")])
+      .where("organization_id", "=", organizationId)
+      .where(
+        sql<boolean>`(connection_id, external_id) in (${sql.join([...pairs.values()])})`,
+      )
+      .where(sql<boolean>`${path} is not null`)
+      .execute();
+    return new Map(
+      rows.map((r) => [avatarKey(r.connection_id, r.external_id), r.path]),
+    );
+  }
+
   /** An org's connections with their hub link, for the deployment admin. */
   async listAdminConnections(
     organizationId: string,
@@ -733,7 +826,11 @@ export class ChannelsStorage {
               name: keep("people", "name"),
               email: keep("people", "email"),
               phone: keep("people", "phone"),
-              raw: keep("people", "raw"),
+              // `avatar` is Studio's own note (see `recordAvatar`): a new raw
+              // neither drops it nor writes it.
+              raw: sql<never>`case when excluded.raw is null then people.raw
+                else (excluded.raw - 'avatar') || jsonb_strip_nulls(
+                  jsonb_build_object('avatar', people.raw -> 'avatar')) end`,
               updated_at: now,
             }),
           )
