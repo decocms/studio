@@ -38,13 +38,13 @@ const LIST_PAGE_SIZE = 1000;
 const DEFAULT_MAX_FILE_BYTES = 500 * 1024 * 1024;
 /**
  * Per-volume soft quota; writes that would exceed it are rejected. A volume's
- * `org_fs_volume.size_limit_bytes` overrides it.
+ * `org_fs_volume.size_limit_bytes` can raise it, never lower it.
  */
 const DEFAULT_VOLUME_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
 
 export interface OrgFsLimits {
   maxFileBytes?: number;
-  /** Fixed quota for every volume; takes precedence over stored overrides. */
+  /** Fixed quota for every volume; stored per-volume limits are ignored. */
   volumeQuotaBytes?: number;
 }
 
@@ -134,16 +134,27 @@ export class OrgFs {
     this.fixedVolumeQuotaBytes = limits.volumeQuotaBytes;
   }
 
-  /** Constructor limit, else the volume's stored override, else the default. */
-  private async volumeQuotaBytes(volume: string): Promise<number> {
+  /**
+   * The quota a write of `nextBytes` total is held to. The stored limit is
+   * read only when the write would exceed the default, which keeps
+   * `org_fs_volume` off every write that fits; the cost is that a stored
+   * limit below the default has no effect.
+   */
+  private async volumeQuotaBytes(
+    volume: string,
+    nextBytes: number,
+  ): Promise<number> {
     if (this.fixedVolumeQuotaBytes !== undefined) {
       return this.fixedVolumeQuotaBytes;
+    }
+    if (nextBytes <= DEFAULT_VOLUME_QUOTA_BYTES) {
+      return DEFAULT_VOLUME_QUOTA_BYTES;
     }
     const stored = await this.manifest.volumeSizeLimitBytes(
       this.organizationId,
       volume,
     );
-    return stored ?? DEFAULT_VOLUME_QUOTA_BYTES;
+    return Math.max(stored ?? 0, DEFAULT_VOLUME_QUOTA_BYTES);
   }
 
   /** Live file count + total bytes for a volume. */
@@ -467,13 +478,10 @@ export class OrgFs {
     // has a net delta of ≤0, but the source still counts toward usage until the
     // trailing delete, so charging it would make a rename of a file larger than
     // the remaining headroom spuriously fail (or half-apply a directory move).
-    const [usage, quotaBytes, existing] = await Promise.all([
+    const [usage, existing] = await Promise.all([
       opts.skipVolumeQuota
         ? Promise.resolve(null)
         : this.manifest.usage(this.organizationId, volume),
-      opts.skipVolumeQuota
-        ? Promise.resolve(null)
-        : this.volumeQuotaBytes(volume),
       this.manifest.get(this.organizationId, volume, normalized),
     ]);
     if (existing?.kind === "dir") {
@@ -494,9 +502,11 @@ export class OrgFs {
         throw new OrgFsConflictError(`${normalized} changed since it was read`);
       }
     }
-    if (usage && quotaBytes !== null) {
+    if (usage) {
       const prior = existing?.kind === "file" ? existing.size : 0;
-      if (usage.bytes - prior + bytes.byteLength > quotaBytes) {
+      const nextBytes = usage.bytes - prior + bytes.byteLength;
+      const quotaBytes = await this.volumeQuotaBytes(volume, nextBytes);
+      if (nextBytes > quotaBytes) {
         throw new OrgFsQuotaError(
           `Write would exceed the volume quota of ${quotaBytes} bytes`,
         );

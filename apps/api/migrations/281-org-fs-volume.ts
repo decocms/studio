@@ -5,8 +5,9 @@ import { type Kysely, sql } from "kysely";
  * string on `org_fs_entry`, so a row here is optional: it exists only for a
  * volume whose settings differ from the defaults.
  *
- * `size_limit_bytes` overrides the default per-volume quota; null (or no row)
- * means the default.
+ * `size_limit_bytes` raises the default per-volume quota; null (or no row)
+ * means the default. A value below the default has no effect: the row is
+ * read only once a write would exceed the default.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
   await db.schema

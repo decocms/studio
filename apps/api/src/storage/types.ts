@@ -958,7 +958,7 @@ export interface OrgFsEntryTable {
 export interface OrgFsVolumeTable {
   organization_id: string;
   volume: string;
-  /** Per-volume quota override; null means the default quota. */
+  /** Raises the default per-volume quota; null means the default. */
   size_limit_bytes: ColumnType<
     string | null,
     string | number | null | undefined,

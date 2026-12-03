@@ -527,8 +527,12 @@ export class OrgFsEntryStorage {
   }
 
   /**
-   * The quota override stored for a volume, or null when it has none (no
+   * The size limit stored for a volume, or null when it has none (no
    * `org_fs_volume` row, or a null `size_limit_bytes`).
+   *
+   * Call it only where a limit decides something. `org_fs_volume` must stay
+   * off reads, listings, the change feed and request setup, and out of joins
+   * with `org_fs_entry`.
    */
   async volumeSizeLimitBytes(
     organizationId: string,

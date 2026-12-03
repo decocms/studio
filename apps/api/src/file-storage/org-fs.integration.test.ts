@@ -476,16 +476,24 @@ describe("OrgFs service (integration)", () => {
       ).rejects.toThrow(`volume quota of ${DEFAULT_QUOTA + 10} bytes`);
     });
 
-    it("lets a row lower the limit, for that volume only", async () => {
-      await setLimit("skills", 10);
-      await fs.write("skills", "a.txt", "1234567", { actor: ACTOR });
+    it("applies a raised limit to that volume only", async () => {
+      await setLimit("skills", DEFAULT_QUOTA + 10);
+      await fillVolume("things", DEFAULT_QUOTA);
       await expect(
-        fs.write("skills", "b.txt", "5678", { actor: ACTOR }),
-      ).rejects.toBeInstanceOf(OrgFsQuotaError);
-      const other = await fs.write("things", "b.txt", "12345678901", {
+        fs.write("things", "b.txt", "1", { actor: ACTOR }),
+      ).rejects.toThrow(`volume quota of ${DEFAULT_QUOTA} bytes`);
+    });
+
+    it("does not lower the quota for a row below the default", async () => {
+      await setLimit("skills", 10);
+      const ok = await fs.write("skills", "a.txt", "12345678901", {
         actor: ACTOR,
       });
-      expect(other.size).toBe(11);
+      expect(ok.size).toBe(11);
+      await fillVolume("skills", DEFAULT_QUOTA - 11);
+      await expect(
+        fs.write("skills", "b.txt", "1", { actor: ACTOR }),
+      ).rejects.toThrow(`volume quota of ${DEFAULT_QUOTA} bytes`);
     });
 
     it("falls back to the default when the row's limit is null", async () => {
@@ -498,7 +506,7 @@ describe("OrgFs service (integration)", () => {
       expect(ok.size).toBe(4);
     });
 
-    it("keeps an explicit constructor limit above the stored one", async () => {
+    it("ignores the stored limit when the constructor fixes one", async () => {
       await setLimit("skills", 1000);
       const small = buildFs(db, { volumeQuotaBytes: 10 });
       await expect(
