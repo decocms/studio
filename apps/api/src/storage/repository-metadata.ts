@@ -80,6 +80,21 @@ export function readRepositoryMetadata(
   return result;
 }
 
+/**
+ * A project's metadata as read from its row. `connections.repository_id` is
+ * the repository reference; the id in the JSON binding is only the fallback
+ * for rows whose column is NULL. The column names no repository by itself, so
+ * it is ignored when the row has no binding.
+ */
+export function readProjectRepositoryMetadata(
+  value: unknown,
+  repositoryId: string | null | undefined,
+): RepositoryMetadata | null {
+  const metadata = readRepositoryMetadata(value);
+  if (!repositoryId || !metadata?.repository) return metadata;
+  return { ...metadata, repository: { ...metadata.repository, repositoryId } };
+}
+
 function bindingForStorage(
   value: unknown,
 ): RepositoryBinding | null | undefined {

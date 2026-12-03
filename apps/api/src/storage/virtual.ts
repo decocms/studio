@@ -10,7 +10,7 @@
 import { urlSlugBase } from "@decocms/shared/url-slug";
 import { changeUrlSlug, withAllocatedUrlSlug } from "./url-slug";
 import {
-  readRepositoryMetadata,
+  readProjectRepositoryMetadata,
   resolveRepositoryLink,
   writeRepositoryMetadata,
   repositoryMetadataStorageKey,
@@ -47,6 +47,7 @@ type RawConnectionRow = {
   created_by: string;
   updated_by: string | null;
   metadata: string | null;
+  repository_id: string | null;
 };
 
 /** Raw database row type for connection_aggregations */
@@ -354,6 +355,7 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
         "connections.title as title",
         "connections.icon as icon",
         "connections.metadata as metadata",
+        "connections.repository_id as repository_id",
         "connections.organization_id as organization_id",
         "organization.name as organization_name",
         "organization.slug as organization_slug",
@@ -369,8 +371,9 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
       id: row.id,
       title: row.title,
       icon: row.icon,
-      metadata: readRepositoryMetadata(
+      metadata: readProjectRepositoryMetadata(
         this.parseJson<Record<string, unknown>>(row.metadata),
+        row.repository_id,
       ),
       organization_id: row.organization_id,
       organization_name: row.organization_name,
@@ -896,7 +899,7 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
 
     // Migration 091 rewrote every row to the canonical `sandboxMap` key with the strict 3-level shape;
     const { sandboxMap: rawSandboxMap, ...metadataRest } =
-      readRepositoryMetadata(rawMetadata) ?? {};
+      readProjectRepositoryMetadata(rawMetadata, row.repository_id) ?? {};
     const normalizedSandboxMap =
       rawSandboxMap !== undefined
         ? normalizeSandboxMap(rawSandboxMap)

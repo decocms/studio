@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  readProjectRepositoryMetadata,
   readRepositoryMetadata,
   writeRepositoryMetadata,
 } from "./repository-metadata";
@@ -75,6 +76,27 @@ describe("repository metadata database compatibility", () => {
     expect(readRepositoryMetadata(stored)?.repository).toEqual(replacement);
     delete stored.githubRepo;
     expect(readRepositoryMetadata(stored)).toEqual({});
+  });
+
+  test("a project's reference column decides the repository id of its binding", () => {
+    const { repositoryId: _id, ...unlinked } = repo;
+    const read = (githubRepo: unknown, column: string | null) =>
+      readProjectRepositoryMetadata({ githubRepo, source: "example" }, column);
+
+    expect(read(unlinked, "repo_column")).toEqual({
+      repository: { ...unlinked, repositoryId: "repo_column" },
+      source: "example",
+    });
+    expect(read(repo, "repo_column")?.repository?.repositoryId).toBe(
+      "repo_column",
+    );
+    expect(read(repo, null)?.repository).toEqual(repo);
+    expect(read(unlinked, null)?.repository).toEqual(unlinked);
+    expect(read(null, "repo_column")?.repository).toBeNull();
+    expect(
+      readProjectRepositoryMetadata({ source: "example" }, "repo_column"),
+    ).toEqual({ source: "example" });
+    expect(readProjectRepositoryMetadata(null, "repo_column")).toBeNull();
   });
 
   test("rejects malformed shapes without inventing a binding", () => {
