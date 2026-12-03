@@ -460,3 +460,29 @@ describe("CMS editor scroll-to message", () => {
     ).toEqual([]);
   });
 });
+
+describe("CMS editor reload message", () => {
+  it("acknowledges to the parent and reloads the page itself", () => {
+    const start = CMS_EDITOR_SCRIPT.indexOf(
+      'if (e.data && e.data.type === "cms-editor::reload")',
+    );
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = CMS_EDITOR_SCRIPT.indexOf("return;\n    }", start);
+    const calls: string[] = [];
+    new Function(
+      "e",
+      "window",
+      "location",
+      `${CMS_EDITOR_SCRIPT.slice(start, end)}return;\n    }`,
+    )(
+      { data: { type: "cms-editor::reload" } },
+      {
+        parent: {
+          postMessage: (m: { type: string }) => calls.push(m.type),
+        },
+      },
+      { reload: () => calls.push("reload") },
+    );
+    expect(calls).toEqual(["cms-editor::reloading", "reload"]);
+  });
+});

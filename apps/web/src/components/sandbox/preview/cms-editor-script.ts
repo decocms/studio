@@ -434,6 +434,11 @@ export const CMS_EDITOR_SCRIPT = `(function() {
       }
       return;
     }
+    if (e.data && e.data.type === "cms-editor::reload") {
+      window.parent.postMessage({ type: "cms-editor::reloading" }, "*");
+      location.reload();
+      return;
+    }
     if (e.data && e.data.type === "cms-editor::scroll-to" && Number.isInteger(e.data.sectionIndex)) {
       var target = getAllSections()[e.data.sectionIndex];
       // Instant: picking a variant section can reload the frame, which would cut a smooth scroll short.
