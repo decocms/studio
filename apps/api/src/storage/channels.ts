@@ -303,6 +303,47 @@ const keep = (table: string, column: string) =>
 const keepUnlessWithheld = (column: string) =>
   sql<never>`case when excluded.raw @> '{"withheld": true}'::jsonb then null else ${keep("messages", column)} end`;
 
+/**
+ * A message's incoming attachments over the stored ones. A copy of the
+ * message that doesn't know where its files are (the hub's) must not undo
+ * what a worker stored: an attachment that names neither `path` nor `media`
+ * takes both from the stored one at its position, when that is the same file
+ * (same `name` and `type`). Anything else replaces the stored list as given,
+ * and a withheld or deleted message keeps nothing.
+ */
+const mergedAttachments = sql<never>`case
+  when excluded.raw @> '{"withheld": true}'::jsonb then null
+  when excluded.attachments is null then messages.attachments
+  when messages.deleted_at is not null
+    or jsonb_typeof(excluded.attachments) <> 'array'
+    or jsonb_typeof(messages.attachments) is distinct from 'array'
+    then excluded.attachments
+  else coalesce((
+    select jsonb_agg(
+      case
+        when jsonb_typeof(incoming.value) = 'object'
+          and jsonb_typeof(stored.value) = 'object'
+          and stored.value ? 'path'
+          and not incoming.value ? 'path'
+          and not incoming.value ? 'media'
+          and incoming.value ->> 'name' is not distinct from stored.value ->> 'name'
+          and incoming.value ->> 'type' is not distinct from stored.value ->> 'type'
+        then incoming.value
+          || jsonb_build_object('path', stored.value -> 'path')
+          || case when stored.value ? 'media'
+            then jsonb_build_object('media', stored.value -> 'media')
+            else '{}'::jsonb end
+        else incoming.value
+      end
+      order by incoming.position)
+    from jsonb_array_elements(excluded.attachments)
+      with ordinality as incoming(value, position)
+    left join jsonb_array_elements(messages.attachments)
+      with ordinality as stored(value, position)
+      on stored.position = incoming.position
+  ), excluded.attachments)
+end`;
+
 /** Conversation `c` carries one of these label values. */
 function hasLabel(c: string, valueIds: string[]): RawBuilder<boolean> {
   if (valueIds.length === 0) return sql<boolean>`false`;
@@ -945,7 +986,7 @@ export class ChannelsStorage {
                 kind: keep("messages", "kind"),
                 reply_to: keep("messages", "reply_to"),
                 thread_id: keep("messages", "thread_id"),
-                attachments: keepUnlessWithheld("attachments"),
+                attachments: mergedAttachments,
                 offset_ms: keep("messages", "offset_ms"),
                 duration_ms: keep("messages", "duration_ms"),
                 edited_at: keep("messages", "edited_at"),

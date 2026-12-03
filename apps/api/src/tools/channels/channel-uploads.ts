@@ -91,6 +91,35 @@ function mediaPaths(
   ].flatMap((name) => (name ? [`${dir}/${name}`] : []));
 }
 
+/**
+ * Where each attachment of a message may be when nothing names its path: the
+ * same names `mediaPaths` accepts, best first, minus the ones that are another
+ * attachment's own name in the message, so no two attachments share a path.
+ */
+function mediaPathCandidates(
+  source: string,
+  message: { id: string; conversation_id: string },
+  attachments: ChannelAttachment[],
+): string[][] {
+  const dir = channelMediaDir(source, message.conversation_id, message.id);
+  if (!dir) return attachments.map(() => []);
+  const own = mediaFileNames(attachments);
+  const owner = new Map(own.map((name, position) => [name, position]));
+  return attachments.map((file, position) =>
+    [
+      ...new Set([
+        own[position],
+        mediaFileName(file, position),
+        mediaFileName({ type: file.type }, position),
+      ]),
+    ].flatMap((name) =>
+      name && (owner.get(name) ?? position) === position
+        ? [`${dir}/${name}`]
+        : [],
+    ),
+  );
+}
+
 type UploadPlan =
   | { ok: true; grant: Omit<OrgFsUploadGrant, "organizationId"> }
   | { ok: false; status: 400 | 413; error: string };
@@ -147,6 +176,99 @@ export function planChannelUpload(
 const isWithheld = (raw: Record<string, unknown> | undefined) =>
   raw?.withheld === true;
 
+/**
+ * The folder of a message that keeps no file (deleted or withheld at the
+ * source), to remove; null for any other event.
+ */
+function removedMediaDir(source: string, event: ChannelEvent): string | null {
+  const gone =
+    event.type === "message.delete" ||
+    (event.type === "message.upsert" && isWithheld(event.message.raw));
+  return gone
+    ? channelMediaDir(source, event.message.conversation_id, event.message.id)
+    : null;
+}
+
+/**
+ * Removes the folders of messages that keep no file. Throws on the first
+ * failure; a folder that isn't there is not one.
+ */
+export async function removeMediaDirs(
+  fs: {
+    delete(
+      volume: string,
+      path: string,
+      opts: { actor: string },
+    ): Promise<void>;
+  },
+  dirs: string[],
+): Promise<void> {
+  for (const dir of dirs) {
+    await fs.delete(MEDIA_VOLUME, dir, { actor: MEDIA_ACTOR });
+  }
+}
+
+/**
+ * The files of events that name no path (the hub's copy of a message doesn't
+ * say where a worker stored its files): every path one may be at, and the
+ * folders of the messages that keep none.
+ */
+export function planEventFiles(
+  source: string,
+  events: ChannelEvent[],
+): {
+  paths: string[];
+  removed: string[];
+  /** The events, each attachment at the first of its paths in `live`. */
+  locate(live: ReadonlySet<string>): ChannelEvent[];
+} {
+  const removed = new Set<string>();
+  for (const event of events) {
+    const dir = removedMediaDir(source, event);
+    if (dir) removed.add(dir);
+  }
+  const candidates = new Map<ChannelEvent, string[][]>();
+  for (const event of events) {
+    if (event.type !== "message.upsert" || !event.message.attachments) continue;
+    const { message } = event;
+    const dir = channelMediaDir(source, message.conversation_id, message.id);
+    // Deleted in this batch too: its folder is about to go.
+    if (!dir || removed.has(dir)) continue;
+    const attachments = message.attachments ?? [];
+    const paths = mediaPathCandidates(source, message, attachments).map(
+      (list, position) =>
+        attachments[position]?.path === undefined ? list : [],
+    );
+    if (paths.some((list) => list.length > 0)) candidates.set(event, paths);
+  }
+  return {
+    paths: [...new Set([...candidates.values()].flat(2))],
+    removed: [...removed],
+    locate: (live) =>
+      events.map((event) => {
+        const paths = candidates.get(event);
+        if (!paths || event.type !== "message.upsert") return event;
+        const { message } = event;
+        const attachments = message.attachments?.map(
+          (attachment, position): ChannelAttachment => {
+            const path = paths[position]?.find((p) => live.has(p));
+            if (path === undefined) return attachment;
+            return {
+              ...attachment,
+              path,
+              media: {
+                status: "copied",
+                conversation_id: message.conversation_id,
+                message_id: message.id,
+              },
+            };
+          },
+        );
+        return { ...event, message: { ...message, attachments } };
+      }),
+  };
+}
+
 interface ResolvedFiles {
   events: ChannelEvent[];
   /** People's pictures to note, by person id. */
@@ -192,11 +314,7 @@ export async function resolveEventFiles(
     }
     if (event.type === "conversation.upsert") return;
     if (event.type === "message.delete" || isWithheld(event.message.raw)) {
-      const dir = channelMediaDir(
-        source,
-        event.message.conversation_id,
-        event.message.id,
-      );
+      const dir = removedMediaDir(source, event);
       if (dir) removed.add(dir);
       return;
     }

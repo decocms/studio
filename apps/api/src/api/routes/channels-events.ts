@@ -55,10 +55,10 @@ import {
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
+  removeMediaDirs,
   resolveEventFiles,
 } from "@/tools/channels/channel-uploads";
 import { AVATAR_RECHECK_MS } from "@/tools/channels/hub-avatars";
-import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 import { bindOrganization } from "../middleware/resolve-org-from-path";
 import { bearerToken } from "./credential-vault";
@@ -167,11 +167,7 @@ async function ingestEvents(c: Ctx) {
   );
   // After the messages: a failure here answers 500 and the worker's
   // retry of the batch removes what is left.
-  if (orgFs) {
-    for (const dir of files.removed) {
-      await orgFs.delete(MEDIA_VOLUME, dir, { actor: MEDIA_ACTOR });
-    }
-  }
+  if (orgFs) await removeMediaDirs(orgFs, files.removed);
   const named = files.copied + files.pending;
   return c.json({
     accepted: parsed.data.events.length,

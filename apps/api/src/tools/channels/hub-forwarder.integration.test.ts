@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { Pool } from "pg";
 import type { StudioDatabase } from "@/database";
@@ -7,8 +8,11 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "@/database/test-db-pg";
+import { OrgFs } from "@/file-storage/org-fs";
+import { DevObjectStorage } from "@/object-storage/dev-object-storage";
 import { type ChannelSourceSync, ChannelsStorage } from "@/storage/channels";
-import { forwardConnection } from "./hub-forwarder";
+import { OrgFsEntryStorage } from "@/storage/org-fs";
+import { type ForwarderFiles, forwardConnection } from "./hub-forwarder";
 
 /**
  * The forwarder against a fake channels hub: a second database on the same
@@ -53,7 +57,12 @@ describe("hub forwarder", () => {
 
   const forward = async (
     id: string,
-    opts: { limit?: number; rulesPass?: number } = {},
+    opts: {
+      limit?: number;
+      rulesPass?: number;
+      files?: ForwarderFiles;
+      maxRemovals?: number;
+    } = {},
   ) => forwardConnection(channels, source, await syncOf(id), opts);
 
   /** `minutesAgo` stamps mirrored_at past the forwarder's settle window. */
@@ -100,16 +109,20 @@ describe("hub forwarder", () => {
       text?: string | null;
       withheld?: boolean;
       personal?: boolean;
+      attachments?: unknown[];
+      deleted?: boolean;
     } = {},
   ) =>
     admin.query(
       `INSERT INTO channels.messages
         (id, source, conversation_id, external_id, author_id, author_name, ts, text,
-         content_enc, withheld, personal_owner, mirrored_at)
+         content_enc, withheld, personal_owner, mirrored_at, attachments, deleted_at)
         VALUES ($1, 'whatsapp', $2, $3, 'whatsapp:person-1', 'Member One',
-          '2026-11-01T10:00:00Z', $4, 'sealed', $5, $6, now() - make_interval(mins => $7))
+          '2026-11-01T10:00:00Z', $4, 'sealed', $5, $6, now() - make_interval(mins => $7),
+          $8::jsonb, CASE WHEN $9 THEN now() END)
         ON CONFLICT (id) DO UPDATE SET text = excluded.text, withheld = excluded.withheld,
-          mirrored_at = excluded.mirrored_at`,
+          mirrored_at = excluded.mirrored_at, attachments = excluded.attachments,
+          deleted_at = excluded.deleted_at`,
       [
         `whatsapp:${conv}/${ext}`,
         `whatsapp:${conv}`,
@@ -118,6 +131,8 @@ describe("hub forwarder", () => {
         extra.withheld ?? false,
         extra.personal ? "user-1" : null,
         minutesAgo,
+        extra.attachments ? JSON.stringify(extra.attachments) : null,
+        extra.deleted ?? false,
       ],
     );
 
@@ -212,6 +227,7 @@ describe("hub forwarder", () => {
     await source?.end();
     await admin?.end();
     await closeTestPgDatabase(database);
+    await rm(`./data/assets/${orgId}`, { recursive: true, force: true });
   });
 
   test("the first sync copies conversations, messages and their authors, ids at the source", async () => {
@@ -469,5 +485,283 @@ describe("hub forwarder", () => {
     expect(conv?.labels.map((l) => `${l.key}=${l.value}`)).toEqual([
       "topic=billing",
     ]);
+  });
+
+  describe("the files workers store for its messages", () => {
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const photo = [{ mimetype: "image/png", bytes: 4 }];
+    const dirOf = (conv: string, ext: string) =>
+      `channels/media/whatsapp/${conv}/${ext}`;
+    const copied = (conv: string, ext: string) => ({
+      status: "copied" as const,
+      conversation_id: conv,
+      message_id: ext,
+    });
+    /** The org's `home` volume, as the workflow builds it. */
+    const home = () =>
+      new OrgFs(
+        new DevObjectStorage(orgId, "http://test"),
+        new OrgFsEntryStorage(database.db),
+        orgId,
+      );
+    const store = (path: string) =>
+      home().write("home", path, PNG, { actor: "system:channels-media" });
+    const there = async (path: string) =>
+      (await home().stat("home", path)) !== null;
+    /** What a read of the conversation returns (`CHANNELS_MESSAGE_LIST`). */
+    const listed = async (id: string, conv: string) =>
+      (
+        await channels.listMessages(orgId, {
+          connectionId: id,
+          conversationId: conv,
+          limit: 10,
+        })
+      ).messages.map((m) => [m.id, m.attachments]);
+    /** A worker's event for a message whose file it stored at `path`. */
+    const pushed = (id: string, conv: string, ext: string, path: string) =>
+      channels.ingest(orgId, id, [
+        {
+          type: "message.upsert",
+          message: {
+            id: ext,
+            conversation_id: conv,
+            ts: new Date("2026-11-01T10:00:00Z"),
+            attachments: [
+              { type: "image/png", size: 4, path, media: copied(conv, ext) },
+            ],
+          },
+        },
+      ]);
+
+    test("a path a worker stored is still read after the hub's copy of the message arrives, again and again", async () => {
+      const { id, hubId } = await connect();
+      const path = `${dirOf("kept-group", "m1")}/0.png`;
+      await store(path);
+      await pushed(id, "kept-group", "m1", path);
+      const kept = [
+        [
+          "m1",
+          [
+            {
+              type: "image/png",
+              size: 4,
+              path,
+              media: copied("kept-group", "m1"),
+            },
+          ],
+        ],
+      ];
+
+      await conversation(hubId, "kept-group", 10);
+      await message("kept-group", "m1", 9, { attachments: photo });
+      expect(await forward(id, { files: home() })).toEqual({ forwarded: 2 });
+      expect(await listed(id, "kept-group")).toEqual(kept);
+
+      // The hub stamps the row again on an edit or a transcript.
+      await message("kept-group", "m1", 5, {
+        text: "edited",
+        attachments: photo,
+      });
+      expect(await forward(id, { files: home() })).toEqual({ forwarded: 1 });
+      expect(await listed(id, "kept-group")).toEqual(kept);
+
+      // And the stored row alone holds on to it, whoever ingests the copy.
+      await message("kept-group", "m1", 3, {
+        text: "edited twice",
+        attachments: photo,
+      });
+      expect(await forward(id)).toEqual({ forwarded: 1 });
+      expect(await listed(id, "kept-group")).toEqual(kept);
+      expect((await studioMessages(id))[0]?.text).toBe("edited twice");
+    });
+
+    test("a row the hub's copy already overwrote gets its path back on the next pass", async () => {
+      const { id, hubId } = await connect();
+      const path = `${dirOf("lost-group", "m1")}/0.png`;
+      await store(path);
+      await conversation(hubId, "lost-group", 10);
+      await message("lost-group", "m1", 9, { attachments: photo });
+      // As the forwarder left it before it looked for files.
+      await forward(id);
+      expect(await listed(id, "lost-group")).toEqual([
+        ["m1", [{ type: "image/png", size: 4 }]],
+      ]);
+
+      await message("lost-group", "m1", 5, { attachments: photo });
+      await forward(id, { files: home() });
+      expect(await listed(id, "lost-group")).toEqual([
+        [
+          "m1",
+          [
+            {
+              type: "image/png",
+              size: 4,
+              path,
+              media: copied("lost-group", "m1"),
+            },
+          ],
+        ],
+      ]);
+    });
+
+    test("a message copied before its file gets the path from the next pass, or from the worker's event", async () => {
+      const { id, hubId } = await connect();
+      await conversation(hubId, "early-group", 10);
+      await message("early-group", "m1", 9, { attachments: photo });
+      await message("early-group", "m2", 9, { attachments: photo });
+      await forward(id, { files: home() });
+      expect(await listed(id, "early-group")).toEqual([
+        ["m2", [{ type: "image/png", size: 4 }]],
+        ["m1", [{ type: "image/png", size: 4 }]],
+      ]);
+
+      const first = `${dirOf("early-group", "m1")}/0.png`;
+      const second = `${dirOf("early-group", "m2")}/0.png`;
+      await store(first);
+      await store(second);
+      // m1: the hub stamps it again. m2: its worker sends the event.
+      await message("early-group", "m1", 5, { attachments: photo });
+      await forward(id, { files: home() });
+      await pushed(id, "early-group", "m2", second);
+      const both = [
+        [
+          "m2",
+          [
+            {
+              type: "image/png",
+              size: 4,
+              path: second,
+              media: copied("early-group", "m2"),
+            },
+          ],
+        ],
+        [
+          "m1",
+          [
+            {
+              type: "image/png",
+              size: 4,
+              path: first,
+              media: copied("early-group", "m1"),
+            },
+          ],
+        ],
+      ];
+      expect(await listed(id, "early-group")).toEqual(both);
+
+      await message("early-group", "m2", 3, { attachments: photo });
+      await forward(id, { files: home() });
+      expect(await listed(id, "early-group")).toEqual(both);
+    });
+
+    test("a message deleted at the hub loses its folder, and one that becomes withheld its attachments too", async () => {
+      const { id, hubId } = await connect();
+      const gone = `${dirOf("gone-group", "m1")}/0.png`;
+      const secret = `${dirOf("gone-group", "m2")}/0.png`;
+      const stays = `${dirOf("gone-group", "m3")}/0.png`;
+      for (const path of [gone, secret, stays]) await store(path);
+      await conversation(hubId, "gone-group", 10);
+      for (const ext of ["m1", "m2", "m3"]) {
+        await message("gone-group", ext, 9, { attachments: photo });
+      }
+      await forward(id, { files: home() });
+      expect((await listed(id, "gone-group")).map(([ext]) => ext)).toEqual([
+        "m3",
+        "m2",
+        "m1",
+      ]);
+
+      await message("gone-group", "m1", 5, {
+        attachments: photo,
+        deleted: true,
+      });
+      await message("gone-group", "m2", 5, { text: null, withheld: true });
+      expect(await forward(id, { files: home() })).toEqual({ forwarded: 2 });
+
+      expect(await there(dirOf("gone-group", "m1"))).toBe(false);
+      expect(await there(gone)).toBe(false);
+      expect(await there(dirOf("gone-group", "m2"))).toBe(false);
+      expect(await there(secret)).toBe(false);
+      expect(await there(stays)).toBe(true);
+      const rows = (
+        await channels.listMessages(orgId, {
+          connectionId: id,
+          conversationId: "gone-group",
+          limit: 10,
+        })
+      ).messages.map((m) => [m.id, m.deleted_at !== null, m.withheld]);
+      expect(rows).toEqual([
+        ["m3", false, false],
+        ["m2", false, true],
+        ["m1", true, false],
+      ]);
+      const [kept, withheld] = await listed(id, "gone-group");
+      expect(kept).toEqual([
+        "m3",
+        [
+          {
+            type: "image/png",
+            size: 4,
+            path: stays,
+            media: copied("gone-group", "m3"),
+          },
+        ],
+      ]);
+      expect(withheld).toEqual(["m2", null]);
+    });
+
+    test("a folder that can't be removed doesn't hold the cursor", async () => {
+      const { id, hubId } = await connect();
+      await store(`${dirOf("stuck-group", "m1")}/0.png`);
+      await conversation(hubId, "stuck-group", 10);
+      await message("stuck-group", "m1", 9, { text: null, withheld: true });
+      const fs = home();
+      const result = await forward(id, {
+        files: {
+          entryKinds: (volume, paths) => fs.entryKinds(volume, paths),
+          delete: async () => {
+            throw new Error("storage down");
+          },
+        },
+      });
+      expect(result).toEqual({ forwarded: 2 });
+      expect((await syncOf(id)).cursor).not.toBeNull();
+      expect(
+        (await channels.getConnection(orgId, id))?.sync.last_error,
+      ).toBeNull();
+      expect(await forward(id, { files: home() })).toEqual({ forwarded: 0 });
+    });
+
+    test("more folders than a tick removes are left to the next ticks, none skipped", async () => {
+      const { id, hubId } = await connect();
+      await conversation(hubId, "many-group", 10);
+      for (const [ext, minutesAgo] of [
+        ["m1", 9],
+        ["m2", 8],
+        ["m3", 7],
+      ] as const) {
+        await store(`${dirOf("many-group", ext)}/0.png`);
+        await message("many-group", ext, minutesAgo, {
+          text: null,
+          withheld: true,
+        });
+      }
+      const left = async () =>
+        (
+          await Promise.all(
+            ["m1", "m2", "m3"].map((ext) => there(dirOf("many-group", ext))),
+          )
+        ).filter(Boolean).length;
+
+      // The conversation and the first two messages, then the third.
+      expect(await forward(id, { files: home(), maxRemovals: 2 })).toEqual({
+        forwarded: 3,
+      });
+      expect(await left()).toBe(1);
+      expect(await forward(id, { files: home(), maxRemovals: 2 })).toEqual({
+        forwarded: 1,
+      });
+      expect(await left()).toBe(0);
+    });
   });
 });

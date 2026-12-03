@@ -18,25 +18,20 @@
 import { createHash } from "node:crypto";
 import type { Kysely } from "kysely";
 import type { Pool } from "pg";
-import { getBaseUrl } from "@/core/server-constants";
-import { OrgFs } from "@/file-storage/org-fs";
 import { sniffAvatarType } from "@/file-storage/user-fs";
 import {
   createNoRedirectFetch,
   guardAgainstPrivateUrl,
 } from "@/mcp-clients/url-security";
-import { createBoundObjectStorage } from "@/object-storage/bound-object-storage";
-import { DevObjectStorage } from "@/object-storage/dev-object-storage";
-import { getObjectStorageS3Service } from "@/object-storage/factory";
 import { getSettings } from "@/settings";
 import {
   type ChannelAvatarState,
   type ChannelSourceSync,
   ChannelsStorage,
 } from "@/storage/channels";
-import { OrgFsEntryStorage } from "@/storage/org-fs";
 import type { Database } from "@/storage/types";
 import { channelPathSegment, channelSourceSegment } from "./channel-fs-path";
+import { channelOrgFs } from "./channel-org-fs";
 
 export const AVATAR_VOLUME = "home";
 export const AVATAR_ACTOR = "system:channels-avatars";
@@ -308,14 +303,7 @@ async function readHubPhotoUrls(
 }
 
 function avatarFiles(db: Kysely<Database>, organizationId: string) {
-  const s3 = getObjectStorageS3Service();
-  const fs = new OrgFs(
-    s3
-      ? createBoundObjectStorage(s3, organizationId)
-      : new DevObjectStorage(organizationId, getBaseUrl()),
-    new OrgFsEntryStorage(db),
-    organizationId,
-  );
+  const fs = channelOrgFs(db, organizationId);
   return {
     contentHash: async (path) =>
       (await fs.stat(AVATAR_VOLUME, path))?.contentHash ?? null,
