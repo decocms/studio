@@ -26,6 +26,11 @@ describe("isServiceTokenPath", () => {
     expect(isServiceTokenPath("/api/org_1/internal/repositories/resolve")).toBe(
       true,
     );
+    for (const route of ["events", "uploads"]) {
+      expect(
+        isServiceTokenPath(`/api/org_1/channels/connections/chan_x/${route}`),
+      ).toBe(true);
+    }
     for (const route of [
       "tree",
       "file",

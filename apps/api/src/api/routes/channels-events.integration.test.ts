@@ -1,6 +1,7 @@
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { rm } from "node:fs/promises";
 import { auth } from "../../auth";
 import type { StudioDatabase } from "../../database";
 import {
@@ -10,6 +11,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { ChannelsStorage } from "../../storage/channels";
+import { OrgFsEntryStorage } from "../../storage/org-fs";
 import { createApp } from "../app";
 
 describe("the channel ingestion route", () => {
@@ -76,6 +78,7 @@ describe("the channel ingestion route", () => {
     vi.restoreAllMocks();
     if (app) await app.shutdown();
     if (database) await closeTestPgDatabase(database);
+    await rm("./data/assets/org_1", { recursive: true, force: true });
   });
 
   it("refuses a missing, malformed or unknown token, another connection's, and another org's alike", async () => {
@@ -161,5 +164,333 @@ describe("the channel ingestion route", () => {
     expect(conversations).toEqual([
       expect.objectContaining({ id: "chat-1", title: "general" }),
     ]);
+  });
+  describe("files a worker uploads itself", () => {
+    const DIR = "channels/media/discord/chat-1/m-1";
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    const grant = (
+      connection: { id: string; token: string },
+      body: unknown,
+      org = "org_1",
+    ) =>
+      app.fetch(
+        new Request(
+          `http://test/api/${org}/channels/connections/${connection.id}/uploads`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${connection.token}`,
+              "content-type": "application/json",
+            },
+            body: typeof body === "string" ? body : JSON.stringify(body),
+          },
+        ),
+      );
+    /** The grant's upload URL, taken as the app serves it. */
+    const upload = (
+      uploadUrl: string,
+      bytes: Uint8Array<ArrayBuffer>,
+      type?: string,
+    ) =>
+      app.fetch(
+        new Request(`http://test${new URL(uploadUrl).pathname}`, {
+          method: "PUT",
+          headers: type ? { "content-type": type } : {},
+          body: bytes,
+        }),
+      );
+    const granted = async (
+      connection: { id: string; token: string },
+      body: unknown,
+    ) => {
+      const res = await grant(connection, body);
+      expect(res.status).toBe(200);
+      return (await res.json()) as {
+        path: string;
+        upload_url: string;
+        expires_at: string;
+      };
+    };
+    const photo = { kind: "attachment", conversation_id: "chat-1", message_id: "m-1", type: "image/png" };
+    const message = (attachments: unknown[], extra = {}) => ({
+      type: "message.upsert",
+      message: {
+        id: "m-1",
+        conversation_id: "chat-1",
+        author_id: "u-1",
+        ts: "2026-01-01T00:00:00.000Z",
+        attachments,
+        ...extra,
+      },
+    });
+    const stored = async (connectionId: string) =>
+      (
+        await channels.listMessages("org_1", {
+          connectionId,
+          conversationId: "chat-1",
+          limit: 10,
+        })
+      ).messages;
+    const files = () => new OrgFsEntryStorage(database.db);
+
+    it("grant, upload, event: the message carries the file's path and the file is the system's", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const before = Date.now();
+      const { path, upload_url, expires_at } = await granted(mine, photo);
+      expect(path).toBe(`${DIR}/0.png`);
+      expect(Date.parse(expires_at)).toBeGreaterThan(before + 9 * 60_000);
+      expect(Date.parse(expires_at)).toBeLessThanOrEqual(
+        Date.now() + 10 * 60_000,
+      );
+
+      // The stored type follows the name, whatever the worker's header says.
+      const put = await upload(upload_url, PNG, "text/html");
+      expect(put.status).toBe(200);
+      expect((await put.json()).entry).toMatchObject({
+        path,
+        size: PNG.byteLength,
+        updatedBy: "system:channels-media",
+      });
+
+      const res = await post(
+        "org_1",
+        mine.id,
+        { events: [message([{ type: "image/png", size: 8, path }])] },
+        mine.token,
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        accepted: 1,
+        media: { copied: 1, pending: 0 },
+      });
+      expect((await stored(mine.id))[0]?.attachments).toEqual([
+        {
+          type: "image/png",
+          size: 8,
+          path,
+          media: {
+            status: "copied",
+            conversation_id: "chat-1",
+            message_id: "m-1",
+          },
+        },
+      ]);
+    });
+
+    it("an event sent before its file leaves the attachment pending, and settles when sent again", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const { path, upload_url } = await granted(mine, photo);
+      const batch = { events: [message([{ type: "image/png", path }])] };
+      const statusOf = async () => {
+        const [first] = await stored(mine.id);
+        const list: unknown[] = Array.isArray(first?.attachments)
+          ? first.attachments
+          : [];
+        return list[0];
+      };
+
+      const early = await post("org_1", mine.id, batch, mine.token);
+      expect(await early.json()).toEqual({
+        accepted: 1,
+        media: { copied: 0, pending: 1 },
+      });
+      expect(await statusOf()).toMatchObject({
+        media: { status: "pending" },
+      });
+
+      expect((await upload(upload_url, PNG)).status).toBe(200);
+      const again = await post("org_1", mine.id, batch, mine.token);
+      expect(await again.json()).toEqual({
+        accepted: 1,
+        media: { copied: 1, pending: 0 },
+      });
+      expect(await statusOf()).toMatchObject({
+        media: { status: "copied" },
+      });
+    });
+
+    it("refuses a path that is not this connection's, conversation's and message's own, storing nothing", async () => {
+      const mine = await connect("org_1", "bot-1");
+      for (const path of [
+        "channels/media/slack/chat-1/m-1/0.png",
+        "channels/media/discord/chat-2/m-1/0.png",
+        "channels/media/discord/chat-1/m-2/0.png",
+        `${DIR}/1.png`,
+        "users/someone/notes.md",
+      ]) {
+        const res = await post(
+          "org_1",
+          mine.id,
+          { events: [message([{ type: "image/png", path }])] },
+          mine.token,
+        );
+        expect(res.status).toBe(400);
+        expect((await res.json()).details[0].path).toEqual([
+          "events",
+          0,
+          "message",
+          "attachments",
+          0,
+          "path",
+        ]);
+      }
+      const person = await post(
+        "org_1",
+        mine.id,
+        {
+          events: [
+            {
+              type: "person.upsert",
+              person: { id: "u-1", avatar_path: "channels/avatars/discord/u-2" },
+            },
+          ],
+        },
+        mine.token,
+      );
+      expect(person.status).toBe(400);
+      expect(await stored(mine.id)).toEqual([]);
+    });
+
+    it("gives no grant to a missing or unknown token, another connection's, or another org's", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const sibling = await connect("org_1", "bot-2");
+      const foreign = await connect("org_456", "bot-1");
+      const attempts: [string, string, string][] = [
+        ["org_1", mine.id, ""],
+        ["org_1", mine.id, `chit_${"0".repeat(64)}`],
+        ["org_1", mine.id, sibling.token],
+        ["org_1", mine.id, foreign.token],
+        ["org_456", mine.id, mine.token],
+        ["org_456", foreign.id, mine.token],
+      ];
+      for (const [org, id, token] of attempts) {
+        const res = await grant({ id, token }, photo, org);
+        expect(res.status).toBe(401);
+        expect(await res.json()).toEqual({ error: "Unauthorized" });
+      }
+    });
+
+    it("refuses a malformed request, an oversized file and a picture that is not an image", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const MB = 1024 * 1024;
+      const cases: [unknown, number][] = [
+        ["not json", 400],
+        [{ kind: "attachment", conversation_id: "chat-1" }, 400],
+        [{ ...photo, message_id: "m".repeat(513) }, 400],
+        [{ ...photo, position: 100 }, 400],
+        [{ ...photo, size: 25 * MB + 1 }, 413],
+        [{ kind: "avatar", person_id: "u-1", size: MB + 1 }, 413],
+        [{ kind: "avatar", person_id: "u-1", type: "image/svg+xml" }, 400],
+      ];
+      for (const [body, status] of cases) {
+        expect((await grant(mine, body)).status).toBe(status);
+      }
+
+      // What the worker declared is not what bounds the upload: the grant is.
+      const avatar = await granted(mine, { kind: "avatar", person_id: "u-1" });
+      const big = new Uint8Array(MB + 1);
+      big.set(PNG);
+      expect((await upload(avatar.upload_url, big)).status).toBe(413);
+      const html = new TextEncoder().encode("<svg onload=alert(1)>");
+      expect((await upload(avatar.upload_url, html, "image/png")).status).toBe(
+        415,
+      );
+      expect(await files().get("org_1", "home", avatar.path)).toBeNull();
+    });
+
+    it("a person's picture: grant, upload, and the person's messages show it", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const { path, upload_url } = await granted(mine, {
+        kind: "avatar",
+        person_id: "u-1",
+        type: "image/png",
+      });
+      expect(path).toBe("channels/avatars/discord/u-1");
+      const put = await upload(upload_url, PNG);
+      expect(put.status).toBe(200);
+      expect((await put.json()).entry.updatedBy).toBe("system:channels-avatars");
+
+      const res = await post(
+        "org_1",
+        mine.id,
+        {
+          events: [
+            {
+              type: "person.upsert",
+              person: { id: "u-1", name: "Someone", avatar_path: path },
+            },
+            message([]),
+          ],
+        },
+        mine.token,
+      );
+      expect(await res.json()).toEqual({
+        accepted: 2,
+        media: { copied: 1, pending: 0 },
+      });
+      expect((await stored(mine.id))[0]?.author_avatar_path).toBe(path);
+
+      // A later upsert without the picture keeps it.
+      await post(
+        "org_1",
+        mine.id,
+        {
+          events: [
+            { type: "person.upsert", person: { id: "u-1", raw: { a: 1 } } },
+          ],
+        },
+        mine.token,
+      );
+      expect((await stored(mine.id))[0]?.author_avatar_path).toBe(path);
+    });
+
+    it("a full volume answers the upload with the filesystem's 413", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const { path, upload_url } = await granted(mine, photo);
+      // Manifest-only file: counts toward usage without storing the bytes.
+      await files().putFile({
+        organizationId: "org_1",
+        volume: "home",
+        path: "filler.bin",
+        parent: "",
+        contentHash: "0".repeat(64),
+        size: 10 * 1024 * 1024 * 1024,
+        actor: "user_1",
+      });
+      const put = await upload(upload_url, PNG);
+      expect(put.status).toBe(413);
+      expect((await put.json()).error).toContain("volume quota");
+      expect(await files().get("org_1", "home", path)).toBeNull();
+    });
+
+    it("a message deleted or withheld at the source loses its files", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const send = (events: unknown[]) =>
+        post("org_1", mine.id, { events }, mine.token);
+      const put = async () => {
+        const { path, upload_url } = await granted(mine, photo);
+        expect((await upload(upload_url, PNG)).status).toBe(200);
+        await send([message([{ type: "image/png", path }])]);
+        return path;
+      };
+
+      const path = await put();
+      const deleted = await send([
+        {
+          type: "message.delete",
+          message: { id: "m-1", conversation_id: "chat-1" },
+        },
+      ]);
+      expect(await deleted.json()).toEqual({ accepted: 1 });
+      expect(await files().get("org_1", "home", path)).toBeNull();
+
+      await put();
+      await send([
+        message([{ type: "image/png", path }], { raw: { withheld: true } }),
+      ]);
+      expect(await files().get("org_1", "home", path)).toBeNull();
+      expect((await stored(mine.id))[0]?.attachments).toBeNull();
+    });
   });
 });

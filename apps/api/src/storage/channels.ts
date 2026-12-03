@@ -27,6 +27,52 @@ export const LabelKeySchema = z.string().trim().min(1).max(64);
 export const LabelValueSchema = z.string().trim().min(1).max(200);
 const visibility = z.enum(["internal", "external"]);
 
+/**
+ * Where `channels/media/<channel>/<conversation>/<message>/<file>` files live
+ * in the org's `home` volume. Segments are Studio's own encoding, so a `path`
+ * can't name anything outside that folder.
+ */
+const mediaPath = z
+  .string()
+  .max(1000)
+  .regex(
+    /^channels\/media\/[a-z0-9_-]{1,64}(?:\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*){3}$/,
+  );
+
+/** A person's picture, `channels/avatars/<channel>/<person>`, same encoding. */
+const avatarPath = z
+  .string()
+  .max(1000)
+  .regex(
+    /^channels\/avatars\/[a-z0-9_-]{1,64}\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*$/,
+  );
+
+/**
+ * A file the source keeps for a message, and whether Studio has it:
+ * - `copied`: it is in the org's files, at the attachment's `path`;
+ * - `pending`: not there yet (`tries` so far, where Studio does the copying);
+ * - `at_source`: not copied (the file is over the size limit, or the source
+ *   chose to keep it). Only the source has it.
+ */
+const AttachmentMediaSchema = z.object({
+  status: z.enum(["copied", "pending", "at_source"]),
+  conversation_id: id,
+  message_id: id,
+  tries: z.number().int().nonnegative().optional(),
+});
+
+const AttachmentSchema = z.object({
+  name: label.optional(),
+  type: label.optional(),
+  size: z.number().int().nonnegative().optional(),
+  url: z.string().max(4000).optional(),
+  /** The file in the org's `home` volume, once copied. */
+  path: mediaPath.optional(),
+  media: AttachmentMediaSchema.optional(),
+});
+
+export type ChannelAttachment = z.infer<typeof AttachmentSchema>;
+
 export const ChannelEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("conversation.upsert"),
@@ -59,6 +105,11 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       name: label.optional(),
       email: label.optional(),
       phone: label.optional(),
+      /**
+       * Their picture in the org's `home` volume, uploaded through a grant
+       * of the uploads route. Omitted keeps what is stored.
+       */
+      avatar_path: avatarPath.optional(),
       raw: raw.optional(),
     }),
   }),
@@ -75,17 +126,7 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       kind: label.optional(),
       reply_to: id.optional(),
       thread_id: id.optional(),
-      attachments: z
-        .array(
-          z.object({
-            name: label.optional(),
-            type: label.optional(),
-            size: z.number().int().nonnegative().optional(),
-            url: z.string().max(4000).optional(),
-          }),
-        )
-        .max(100)
-        .optional(),
+      attachments: z.array(AttachmentSchema).max(100).optional(),
       offset_ms: z.number().int().optional(),
       duration_ms: z.number().int().nonnegative().optional(),
       edited_at: stamp.optional(),
@@ -322,7 +363,8 @@ export interface ChannelConversationRules {
 
 /**
  * What Studio knows of a person's picture (`people.raw.avatar`): the file's
- * path in the org's `home` volume while one is stored, and when to look again.
+ * path in the org's `home` volume while one is stored (or, for a picture a
+ * worker uploads itself, where it goes), and when to look again.
  */
 export interface ChannelAvatarState {
   path?: string;
@@ -591,6 +633,28 @@ export class ChannelsStorage {
     }));
   }
 
+  /**
+   * The pictures a worker uploaded for people of a connection, by person id:
+   * the same note `recordAvatar` keeps, in one statement.
+   */
+  async recordAvatarPaths(
+    connectionId: string,
+    paths: Map<string, string>,
+    nextCheckAt: Date,
+  ): Promise<void> {
+    if (paths.size === 0) return;
+    await sql`
+      UPDATE channels.people AS p
+      SET raw = coalesce(p.raw, '{}'::jsonb) || jsonb_build_object('avatar',
+        jsonb_build_object('path', a.path, 'next_check_at', ${nextCheckAt.toISOString()}::text))
+      FROM (VALUES ${sql.join(
+        [...paths].map(([id, path]) => sql`(${id}, ${path})`),
+      )}) AS a(external_id, path)
+      WHERE p.connection_id = ${connectionId}
+        AND p.external_id = a.external_id
+    `.execute(this.db);
+  }
+
   async recordAvatar(
     connectionId: string,
     externalId: string,
@@ -677,13 +741,15 @@ export class ChannelsStorage {
   /** The connection a token was issued for, or null. */
   async connectionForToken(
     token: string,
-  ): Promise<{ id: string; organizationId: string } | null> {
+  ): Promise<{ id: string; organizationId: string; source: string } | null> {
     const row = await this.db
       .selectFrom("channels.connections")
-      .select(["id", "organization_id"])
+      .select(["id", "organization_id", "source"])
       .where("token_hash", "=", hashToken(token))
       .executeTakeFirst();
-    return row ? { id: row.id, organizationId: row.organization_id } : null;
+    return row
+      ? { id: row.id, organizationId: row.organization_id, source: row.source }
+      : null;
   }
 
   /**

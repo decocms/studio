@@ -85,6 +85,7 @@ describe("ChannelsStorage", () => {
     expect(await channels.connectionForToken(token)).toEqual({
       id: connection.id,
       organizationId: orgId,
+      source: connection.source,
     });
   });
 
