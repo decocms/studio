@@ -64,7 +64,7 @@ mock.module("./use-panel-navigate", () => ({
   usePanelNavigate: () => ({ openPanel: () => {} }),
 }));
 
-const { SiteDraftView } = await import("./site-draft-view");
+const { SiteDraftView, siteDraftBranch } = await import("./site-draft-view");
 
 function wrapper({ children }: { children: ReactNode }) {
   return (
@@ -111,5 +111,21 @@ describe("SiteDraftView (Experiments and Calendar)", () => {
       view().unmount();
       expect(asked.every((enabled) => enabled === false)).toBe(true);
     }
+  });
+});
+
+describe("siteDraftBranch", () => {
+  test("a repo-less run's bare sandbox key is no draft", () => {
+    expect(siteDraftBranch("thread:thrd_1")).toBeNull();
+    expect(siteDraftBranch("ephemeral")).toBeNull();
+    expect(siteDraftBranch(null)).toBeNull();
+    expect(siteDraftBranch("")).toBeNull();
+  });
+
+  test("a draft branch and a repo-bound thread key stay", () => {
+    expect(siteDraftBranch("draft-1")).toBe("draft-1");
+    expect(siteDraftBranch("thread:thrd_1/conn_1")).toBe(
+      "thread:thrd_1/conn_1",
+    );
   });
 });
