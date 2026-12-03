@@ -429,6 +429,88 @@ describe("OrgFs service (integration)", () => {
     expect(ok.size).toBe(3);
   });
 
+  describe("stored per-volume limit", () => {
+    const DEFAULT_QUOTA = 10 * 1024 * 1024 * 1024;
+
+    async function setLimit(volume: string, limit: number | null) {
+      await sql`
+        INSERT INTO org_fs_volume (organization_id, volume, size_limit_bytes)
+        VALUES (${ORG}, ${volume}, ${limit})
+        ON CONFLICT (organization_id, volume) DO UPDATE
+          SET size_limit_bytes = EXCLUDED.size_limit_bytes,
+              updated_at = now()
+      `.execute(db.db);
+    }
+
+    /** Manifest-only file: counts toward usage without storing the bytes. */
+    async function fillVolume(volume: string, size: number) {
+      await new OrgFsEntryStorage(db.db).putFile({
+        organizationId: ORG,
+        volume,
+        path: "filler.bin",
+        parent: "",
+        contentHash: "0".repeat(64),
+        size,
+        actor: ACTOR,
+      });
+    }
+
+    it("applies the default quota when the volume has no row", async () => {
+      await fillVolume("skills", DEFAULT_QUOTA - 4);
+      await expect(
+        fs.write("skills", "b.txt", "12345", { actor: ACTOR }),
+      ).rejects.toThrow(`volume quota of ${DEFAULT_QUOTA} bytes`);
+      const ok = await fs.write("skills", "b.txt", "1234", { actor: ACTOR });
+      expect(ok.size).toBe(4);
+    });
+
+    it("lets a row raise the limit above the default", async () => {
+      await setLimit("skills", DEFAULT_QUOTA + 10);
+      await fillVolume("skills", DEFAULT_QUOTA);
+      const ok = await fs.write("skills", "b.txt", "1234567890", {
+        actor: ACTOR,
+      });
+      expect(ok.size).toBe(10);
+      await expect(
+        fs.write("skills", "c.txt", "1", { actor: ACTOR }),
+      ).rejects.toThrow(`volume quota of ${DEFAULT_QUOTA + 10} bytes`);
+    });
+
+    it("lets a row lower the limit, for that volume only", async () => {
+      await setLimit("skills", 10);
+      await fs.write("skills", "a.txt", "1234567", { actor: ACTOR });
+      await expect(
+        fs.write("skills", "b.txt", "5678", { actor: ACTOR }),
+      ).rejects.toBeInstanceOf(OrgFsQuotaError);
+      const other = await fs.write("things", "b.txt", "12345678901", {
+        actor: ACTOR,
+      });
+      expect(other.size).toBe(11);
+    });
+
+    it("falls back to the default when the row's limit is null", async () => {
+      await setLimit("skills", null);
+      await fillVolume("skills", DEFAULT_QUOTA - 4);
+      await expect(
+        fs.write("skills", "b.txt", "12345", { actor: ACTOR }),
+      ).rejects.toThrow(`volume quota of ${DEFAULT_QUOTA} bytes`);
+      const ok = await fs.write("skills", "b.txt", "1234", { actor: ACTOR });
+      expect(ok.size).toBe(4);
+    });
+
+    it("keeps an explicit constructor limit above the stored one", async () => {
+      await setLimit("skills", 1000);
+      const small = buildFs(db, { volumeQuotaBytes: 10 });
+      await expect(
+        small.write("skills", "a.txt", "12345678901", { actor: ACTOR }),
+      ).rejects.toBeInstanceOf(OrgFsQuotaError);
+    });
+
+    it("rejects a non-positive stored limit", async () => {
+      await expect(setLimit("skills", 0)).rejects.toThrow();
+    });
+  });
+
   // backfillFromStorage relies on recursive prefix listing (S3 semantics), so
   // it must run against a real S3 backend (MinIO), NOT DevObjectStorage whose
   // list() is single-directory only. CI's storage-integration job provides
