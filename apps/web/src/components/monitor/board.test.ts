@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { measureDeploy, ordersSourceState, type StoreHours } from "./board";
+import {
+  measureDeploy,
+  ordersPlatforms,
+  ordersSourceState,
+  type StoreHours,
+} from "./board";
 
 describe("ordersSourceState", () => {
   it("is live when a store came back", () => {
@@ -13,6 +18,47 @@ describe("ordersSourceState", () => {
   });
   it("fails open to live when the store read hasn't answered (the bug)", () => {
     expect(ordersSourceState(0, 1, false)).toBe("live");
+  });
+});
+
+describe("ordersPlatforms", () => {
+  const none = { vtex: 0, shopify: 0 };
+
+  it("is VTEX without the Shopify monitor, whatever is connected", () => {
+    expect(ordersPlatforms([], none, false)).toEqual(["vtex"]);
+    expect(ordersPlatforms([], { vtex: 0, shopify: 2 }, false)).toEqual([
+      "vtex",
+    ]);
+    expect(ordersPlatforms(["vtex"], { vtex: 1, shopify: 1 }, false)).toEqual([
+      "vtex",
+    ]);
+  });
+
+  it("goes by the stores even without the monitor: another org's, looked into", () => {
+    expect(ordersPlatforms(["shopify"], none, false)).toEqual(["shopify"]);
+  });
+
+  it("is the stores' platforms once any is monitored, VTEX first", () => {
+    expect(ordersPlatforms(["shopify"], { vtex: 1, shopify: 1 }, true)).toEqual(
+      ["shopify"],
+    );
+    expect(ordersPlatforms(["shopify", "vtex", "shopify"], none, true)).toEqual(
+      ["vtex", "shopify"],
+    );
+  });
+
+  it("is the store connections' platforms while no store is monitored", () => {
+    expect(ordersPlatforms([], { vtex: 0, shopify: 1 }, true)).toEqual([
+      "shopify",
+    ]);
+    expect(ordersPlatforms([], { vtex: 2, shopify: 1 }, true)).toEqual([
+      "vtex",
+      "shopify",
+    ]);
+  });
+
+  it("is VTEX with nothing connected, the one the Monitor connects in place", () => {
+    expect(ordersPlatforms([], none, true)).toEqual(["vtex"]);
   });
 });
 

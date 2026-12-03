@@ -1,12 +1,18 @@
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
-import { requireAuth, requireOrganization } from "../../core/studio-context";
+import {
+  getUserId,
+  requireAuth,
+  requireOrganization,
+} from "../../core/studio-context";
+import { provisionShopifyOrderIngests } from "../../monitoring/order-ingest-install";
 import {
   SidebarItemSchema,
   SimpleModeConfigSchema,
   DefaultHomeAgentsConfigSchema,
   GIT_CREDENTIALS_MAX,
   OrgFlagsSchema,
+  orgFlagEnabled,
   PlanObjectiveSchema,
   SubmoduleCredentialSchema,
 } from "@decocms/shared/organization/schema";
@@ -95,6 +101,15 @@ export const ORGANIZATION_SETTINGS_UPDATE = defineTool({
       throw new Error("Cannot update settings for a different organization");
     }
 
+    // Read before the write, and only for the one flag whose turning on acts.
+    const turnsOnShopifyMonitor =
+      input.flags?.order_monitor_shopify === true &&
+      !orgFlagEnabled(
+        (await ctx.storage.organizationSettings.get(input.organizationId))
+          ?.flags,
+        "order_monitor_shopify",
+      );
+
     const settings = await ctx.storage.organizationSettings.upsert(
       input.organizationId,
       {
@@ -106,6 +121,13 @@ export const ORGANIZATION_SETTINGS_UPDATE = defineTool({
         submodule_credentials: input.submodule_credentials,
       },
     );
+
+    // The org's Shopify connections were saved while the flag kept them from
+    // getting the order ingest, and nothing saves them again on its own.
+    const userId = getUserId(ctx);
+    if (turnsOnShopifyMonitor && userId) {
+      await provisionShopifyOrderIngests(ctx, { organization, userId });
+    }
 
     // Convert dates to ISO strings for JSON Schema compatibility
     return {

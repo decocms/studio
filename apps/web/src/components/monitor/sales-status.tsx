@@ -6,12 +6,13 @@
  * day, or several added up.
  */
 
-import type {
-  SiteTrafficDay,
-  OrderMonitorDay,
-  OrderMonitorForecast,
-  OrderMonitorSales,
-  OrderMonitorSeries,
+import {
+  type SiteTrafficDay,
+  type OrderMonitorDay,
+  type OrderMonitorForecast,
+  orderMonitorPlatformNames,
+  type OrderMonitorSales,
+  type OrderMonitorSeries,
 } from "@decocms/shared/order-monitor";
 import {
   Bar,
@@ -463,7 +464,11 @@ export function SalesStatus({
           )}
         </div>
         <span className="flex items-center gap-3">
-          <span className="text-meta">{t("monitor.sales.source")}</span>
+          <span className="text-meta">
+            {t("monitor.sales.source", {
+              platform: orderMonitorPlatformNames(days.map((d) => d.platform)),
+            })}
+          </span>
           {picker}
         </span>
       </header>

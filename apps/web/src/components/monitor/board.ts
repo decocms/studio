@@ -10,6 +10,7 @@
 import type {
   OrderMonitorChannel,
   OrderMonitorDay,
+  OrderMonitorPlatform,
   OrderMonitorStatus,
   OrderMonitorStore,
   SiteTrafficDay,
@@ -203,9 +204,31 @@ export function ordersSourceState(
   return storesConfirmed ? "partial" : "live";
 }
 
+const PLATFORMS: readonly OrderMonitorPlatform[] = ["vtex", "shopify"];
+
+/**
+ * The platforms behind the orders source: the monitored stores', else, while
+ * there is none, the store connections'. A Shopify connection counts only with
+ * the org's Shopify monitor on; with nothing to go by, the source is VTEX.
+ */
+export function ordersPlatforms(
+  stores: readonly OrderMonitorPlatform[],
+  connections: Record<OrderMonitorPlatform, number>,
+  shopifyMonitor: boolean,
+): OrderMonitorPlatform[] {
+  const platforms = PLATFORMS.filter((platform) =>
+    stores.length > 0
+      ? stores.includes(platform)
+      : connections[platform] > 0 && (platform === "vtex" || shopifyMonitor),
+  );
+  return platforms.length > 0 ? platforms : ["vtex"];
+}
+
 export interface SourceRow {
   id: SourceId;
   state: SourceState;
+  /** Orders only: the platforms behind it (`ordersPlatforms`). */
+  platforms?: OrderMonitorPlatform[];
   /** Who provides it and how many of them, e.g. VTEX, 3 stores. */
   detail: { provider: string; count: number } | null;
   lastEventAt: string | null;

@@ -20,10 +20,12 @@
  * same rule as the task board's analytics.
  */
 
-import type {
-  OrderMonitorRuleState,
-  OrderMonitorStore,
-  OrderMonitorVerdict,
+import {
+  type OrderMonitorPlatform,
+  type OrderMonitorRuleState,
+  orderMonitorRules,
+  type OrderMonitorStore,
+  type OrderMonitorVerdict,
 } from "@decocms/shared/order-monitor";
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -46,10 +48,15 @@ import { isCustomerLakeConfigured } from "@/customer-lake/client";
 import { loadThresholds } from "@/monitoring/order-alerts";
 import { withModel } from "@/monitoring/order-forecast";
 import { loadStoreDay, loadStoreTimezone } from "@/monitoring/order-lake";
+import {
+  ingestBoundTo,
+  type OrderIngestUrls,
+  orderIngestUrls,
+} from "@/monitoring/order-platforms";
 import { listPushes } from "@/monitoring/order-pushes";
 import { addSiteTraffic, loadSiteTraffic } from "@/monitoring/site-traffic";
 import { isTimezone } from "@/monitoring/timezone";
-import { buildDayView, RULES, type Rule } from "@/monitoring/order-rules";
+import { buildDayView, type Rule } from "@/monitoring/order-rules";
 import { getSettings } from "@/settings";
 import { OrderMonitorStorage } from "@/storage/order-monitor";
 
@@ -61,7 +68,7 @@ interface Gate {
   organizationId: string;
   storage: OrderMonitorStorage;
   /** Null = the monitor is off on this deployment. */
-  ingestUrl: string | null;
+  ingestUrls: OrderIngestUrls | null;
 }
 
 async function gate(c: C): Promise<Gate | Response> {
@@ -77,12 +84,11 @@ async function gate(c: C): Promise<Gate | Response> {
       403,
     );
   }
-  const url = getSettings().orderMonitorIngestUrl;
   return {
     ctx,
     organizationId: org.id,
     storage: new OrderMonitorStorage(ctx.db),
-    ingestUrl: url && isCustomerLakeConfigured() ? url : null,
+    ingestUrls: orderIngestUrls(),
   };
 }
 
@@ -108,8 +114,8 @@ async function scopeOf(g: Gate, c: C): Promise<Scope | Response> {
       403,
     );
   }
-  if (!g.ingestUrl) return { orgs: [], crossOrg: true };
-  const all = await g.storage.listMonitoredOrgs(g.ingestUrl);
+  if (!g.ingestUrls) return { orgs: [], crossOrg: true };
+  const all = await g.storage.listMonitoredOrgs(g.ingestUrls);
   return {
     orgs: ref === "all" ? all : all.filter((o) => o.slug === ref),
     crossOrg: true,
@@ -121,29 +127,29 @@ async function isMonitorAdmin(g: Gate): Promise<boolean> {
   return isAdminOrgId(g.organizationId) && (await isTaskBoardAdminCtx(g.ctx));
 }
 
-/** The org of the store, when it is an active ingest install of an org in scope. */
-async function ownedStore(
-  g: Gate,
-  scope: Scope,
-  connectionId: string,
-): Promise<string | null> {
-  if (!g.ingestUrl) return null;
-  const orgId = await g.storage.findInstallOrg(connectionId, g.ingestUrl);
-  return orgId && scope.orgs.some((o) => o.id === orgId) ? orgId : null;
+/** The store, when it is one of an org in scope: its org and platform. */
+async function ownedStore(g: Gate, scope: Scope, connectionId: string) {
+  if (!g.ingestUrls) return null;
+  const store = await g.storage.findStore(connectionId, g.ingestUrls);
+  return store && scope.orgs.some((o) => o.id === store.organizationId)
+    ? store
+    : null;
 }
 
-/** The agents that aggregate the VTEX connection the install is bound to (`state.VTEX`). */
-async function storeAgentIds(g: Gate, connectionId: string): Promise<string[]> {
+/** The agents that aggregate the platform connection the install is bound to (`state.VTEX`, `state.SHOPIFY`). */
+async function storeAgentIds(
+  g: Gate,
+  connectionId: string,
+  platform: OrderMonitorPlatform,
+): Promise<string[]> {
   const install = await g.ctx.storage.connections.findById(
     connectionId,
     g.organizationId,
   );
-  const binding = z
-    .object({ VTEX: z.object({ value: z.string() }) })
-    .safeParse(install?.configuration_state);
-  if (!binding.success) return [];
+  const bound = ingestBoundTo(install?.configuration_state, platform);
+  if (typeof bound !== "string") return [];
   const agents = await g.storage.listAggregatingAgents(g.organizationId, [
-    binding.data.VTEX.value,
+    bound,
   ]);
   return [...new Set(agents.map((a) => a.agentId))];
 }
@@ -162,12 +168,12 @@ export const createOrderMonitorRoutes = () => {
   app.get("/admin-orgs", async (c) => {
     const g = await gate(c);
     if (g instanceof Response) return g;
-    if (!g.ingestUrl || !(await isMonitorAdmin(g))) {
+    if (!g.ingestUrls || !(await isMonitorAdmin(g))) {
       return c.json({ isAdmin: false, orgs: [] });
     }
     return c.json({
       isAdmin: true,
-      orgs: await g.storage.listMonitoredOrgs(g.ingestUrl),
+      orgs: await g.storage.listMonitoredOrgs(g.ingestUrls),
     });
   });
 
@@ -206,7 +212,8 @@ export const createOrderMonitorRoutes = () => {
   app.get("/ingest", async (c) => {
     const g = await gate(c);
     if (g instanceof Response) return g;
-    return c.json({ ingestUrl: g.ingestUrl });
+    // VTEX's: the ingest the Monitor's own connect dialog installs.
+    return c.json({ ingestUrl: g.ingestUrls?.vtex ?? null });
   });
 
   app.get("/stores", async (c) => {
@@ -214,8 +221,8 @@ export const createOrderMonitorRoutes = () => {
     if (g instanceof Response) return g;
     const scope = await scopeOf(g, c);
     if (scope instanceof Response) return scope;
-    if (!g.ingestUrl) return c.json({ stores: [] });
-    const ingestUrl = g.ingestUrl;
+    if (!g.ingestUrls) return c.json({ stores: [] });
+    const ingestUrls = g.ingestUrls;
     if (scope.crossOrg) {
       auditTaskBoardAdminAction({
         action: "order_monitor_read",
@@ -227,15 +234,16 @@ export const createOrderMonitorRoutes = () => {
     const perOrg = await Promise.all(
       scope.orgs.map(async (org) => {
         const [stores, states] = await Promise.all([
-          g.storage.listOrgStores(org.id, ingestUrl),
+          g.storage.listOrgStores(org.id, ingestUrls),
           g.storage.listStates(org.id),
         ]);
         return Promise.all(
           stores.map(async (store): Promise<OrderMonitorStore> => {
+            const judged: readonly string[] = orderMonitorRules(store.platform);
             const rules: OrderMonitorRuleState[] = states
               .filter((s) => s.connectionId === store.connectionId)
               .filter((s): s is typeof s & { rule: Rule } =>
-                (RULES as readonly string[]).includes(s.rule),
+                judged.includes(s.rule),
               )
               .map((s) => ({
                 rule: s.rule,
@@ -250,9 +258,10 @@ export const createOrderMonitorRoutes = () => {
               title: scope.crossOrg
                 ? `${org.name} · ${store.title}`
                 : store.title,
+              platform: store.platform,
               agentIds: scope.crossOrg
                 ? []
-                : await storeAgentIds(g, store.connectionId),
+                : await storeAgentIds(g, store.connectionId, store.platform),
               rules,
             };
           }),
@@ -268,10 +277,11 @@ export const createOrderMonitorRoutes = () => {
     const scope = await scopeOf(g, c);
     if (scope instanceof Response) return scope;
     const connectionId = c.req.param("connectionId");
-    const orgId = await ownedStore(g, scope, connectionId);
-    if (!orgId) {
+    const store = await ownedStore(g, scope, connectionId);
+    if (!store) {
       return c.json({ error: "Store not found in organization" }, 404);
     }
+    const orgId = store.organizationId;
     const at = parseAt(c.req.query("at"));
     if (!at) return c.json({ error: "at must be an ISO timestamp" }, 400);
     try {
@@ -287,7 +297,7 @@ export const createOrderMonitorRoutes = () => {
       }
       // The chart's bands are the thresholds the sweep judges by.
       const thresholds = await loadThresholds(g.ctx.storage.alerts, orgId);
-      const view = buildDayView(day, at, thresholds);
+      const view = buildDayView(day, at, thresholds, store.platform);
       if (!getSettings().timestralUrl || !view.forecast.projection) {
         return c.json(view);
       }

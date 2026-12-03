@@ -162,6 +162,119 @@ describe("writeStates opens an alert when a rule crosses into alert", () => {
   });
 });
 
+describe("writeStates judges a store by its platform's rules", () => {
+  let database: StudioDatabase;
+  let alerts: AlertStorage;
+  const ORG_P = "org_sweep_platforms";
+  const USER_P = "user_sweep_platforms";
+  const vtexStore: MonitoredStore = {
+    organizationId: ORG_P,
+    connectionId: "conn_sweep_vtex",
+    platform: "vtex",
+    createdBy: USER_P,
+    title: "VTEX Store",
+    orgSlug: "sweep-platforms",
+  };
+  const shopifyStore: MonitoredStore = {
+    ...vtexStore,
+    connectionId: "conn_sweep_shopify",
+    platform: "shopify",
+    title: "Shopify Store",
+  };
+  // A tick recorded before stores had a platform.
+  const { platform: _platform, ...recorded } = vtexStore;
+  const recordedStore: MonitoredStore = {
+    ...recorded,
+    connectionId: "conn_sweep_recorded",
+    title: "Recorded Store",
+  };
+  /** Every rule in alert, the failed checkouts included. */
+  const allAlert: Record<Rule, Verdict> = {
+    orders_drop: verdict("alert"),
+    denied_spike: verdict("alert", 60),
+    cancel_spike: verdict("alert", 60),
+    checkout_failures: verdict("alert", 60),
+  };
+  const rulesOf = async (store: MonitoredStore) =>
+    (
+      await new OrderMonitorStorage(database.db).listStates(
+        ORG_P,
+        store.connectionId,
+      )
+    )
+      .map((s) => s.rule)
+      .sort();
+  const alertRules = async (store: MonitoredStore) =>
+    (await alerts.list(ORG_P)).alerts
+      .filter((a) => a.subjectId === store.connectionId)
+      .map((a) => a.rule)
+      .sort();
+
+  beforeAll(async () => {
+    database = await connectTestPgDatabase();
+    await resetTestPgDatabase(database);
+    alerts = new AlertStorage(database.db);
+    await insertStore(database, vtexStore, USER_P);
+    await insertStore(database, shopifyStore, USER_P);
+    await insertStore(database, recordedStore, USER_P);
+  });
+
+  afterAll(async () => {
+    await closeTestPgDatabase(database);
+  });
+
+  test("a Shopify store gets no failed-checkouts verdict and no alert for one", async () => {
+    const written = await writeStates(
+      database.db,
+      shopifyStore,
+      minute(3),
+      allAlert,
+      "America/Sao_Paulo",
+    );
+    expect(written?.states.map((s) => s.rule)).toEqual([
+      "orders_drop",
+      "denied_spike",
+      "cancel_spike",
+    ]);
+    expect(written?.opened).toHaveLength(3);
+    expect(await rulesOf(shopifyStore)).toEqual([
+      "cancel_spike",
+      "denied_spike",
+      "orders_drop",
+    ]);
+    expect(await alertRules(shopifyStore)).toEqual([
+      "cancel_spike",
+      "denied_spike",
+      "orders_drop",
+    ]);
+  });
+
+  test("a VTEX store keeps every rule, with or without a recorded platform", async () => {
+    for (const store of [vtexStore, recordedStore]) {
+      const written = await writeStates(
+        database.db,
+        store,
+        minute(3),
+        allAlert,
+        "America/Sao_Paulo",
+      );
+      expect(written?.opened).toHaveLength(4);
+      expect(await rulesOf(store)).toEqual([
+        "cancel_spike",
+        "checkout_failures",
+        "denied_spike",
+        "orders_drop",
+      ]);
+      expect(await alertRules(store)).toEqual([
+        "cancel_spike",
+        "checkout_failures",
+        "denied_spike",
+        "orders_drop",
+      ]);
+    }
+  });
+});
+
 describe("the sweep's model forecast", () => {
   let database: StudioDatabase;
   let storage: OrderMonitorStorage;

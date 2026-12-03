@@ -11,8 +11,12 @@ import {
   OrderMonitorStorage,
   type StoredOrderForecast,
 } from "./order-monitor";
+import { OrganizationSettingsStorage } from "./organization-settings";
 
 const INGEST_URL = "https://ingest.example.com/mcp";
+const SHOPIFY_URL = "https://ingest.example.com/shopify/mcp";
+const VTEX_ONLY = { vtex: INGEST_URL, shopify: null };
+const BOTH = { vtex: INGEST_URL, shopify: SHOPIFY_URL };
 
 describe("OrderMonitorStorage", () => {
   let database: StudioDatabase;
@@ -24,13 +28,14 @@ describe("OrderMonitorStorage", () => {
     id: string,
     url: string,
     status: "active" | "inactive",
+    organizationId = orgId,
   ) {
     const now = new Date().toISOString();
     await database.db
       .insertInto("connections")
       .values({
         id,
-        organization_id: orgId,
+        organization_id: organizationId,
         created_by: userId,
         updated_by: null,
         title: id,
@@ -83,15 +88,128 @@ describe("OrderMonitorStorage", () => {
   });
 
   test("lists only active installs of the ingest URL", async () => {
-    expect(await storage.listIngestInstalls(INGEST_URL)).toEqual([
+    expect(await storage.listIngestInstalls(VTEX_ONLY)).toEqual([
       {
         organizationId: orgId,
         connectionId: "conn_om_store",
+        platform: "vtex",
         createdBy: userId,
         title: "conn_om_store",
         orgSlug: orgId,
       },
     ]);
+  });
+
+  describe("Shopify installs", () => {
+    const otherOrg = "org_order_monitor_shopify_only";
+    const settings = () => new OrganizationSettingsStorage(database.db);
+    const storeIds = async () =>
+      (await storage.listIngestInstalls(BOTH)).map((s) => [
+        s.connectionId,
+        s.platform,
+      ]);
+    // Sorted here: the storage orders by name, in the database's collation.
+    const orgIds = async () =>
+      (await storage.listMonitoredOrgs(BOTH)).map((o) => o.id).sort();
+
+    beforeAll(async () => {
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES (${otherOrg}, ${otherOrg}, ${otherOrg}, ${new Date().toISOString()})
+      `.execute(database.db);
+      await insertConnection("conn_om_shopify", SHOPIFY_URL, "active");
+      await insertConnection("conn_om_shopify_paused", SHOPIFY_URL, "inactive");
+      await insertConnection(
+        "conn_om_shopify_elsewhere",
+        SHOPIFY_URL,
+        "active",
+        otherOrg,
+      );
+    });
+
+    test("are not stores while the org's flag is unset or off", async () => {
+      expect(await storeIds()).toEqual([["conn_om_store", "vtex"]]);
+      expect(await storage.findStore("conn_om_shopify", BOTH)).toBeNull();
+      expect(await storage.listOrgStores(orgId, BOTH)).toEqual([
+        {
+          connectionId: "conn_om_store",
+          title: "conn_om_store",
+          platform: "vtex",
+        },
+      ]);
+      expect(await orgIds()).toEqual([orgId]);
+
+      await settings().upsert(orgId, {
+        flags: { order_monitor_shopify: false },
+      });
+      expect(await storeIds()).toEqual([["conn_om_store", "vtex"]]);
+      expect(await storage.findStore("conn_om_shopify", BOTH)).toBeNull();
+    });
+
+    test("are stores of the org that turned the flag on, and of no other", async () => {
+      await settings().upsert(orgId, {
+        flags: { order_monitor_shopify: true },
+      });
+
+      expect(await storeIds()).toEqual([
+        ["conn_om_shopify", "shopify"],
+        ["conn_om_store", "vtex"],
+      ]);
+      expect(await storage.findStore("conn_om_shopify", BOTH)).toEqual({
+        organizationId: orgId,
+        platform: "shopify",
+      });
+      expect(await storage.findStore("conn_om_store", BOTH)).toEqual({
+        organizationId: orgId,
+        platform: "vtex",
+      });
+      expect(await storage.listOrgStores(orgId, BOTH)).toEqual([
+        {
+          connectionId: "conn_om_shopify",
+          title: "conn_om_shopify",
+          platform: "shopify",
+        },
+        {
+          connectionId: "conn_om_store",
+          title: "conn_om_store",
+          platform: "vtex",
+        },
+      ]);
+      // An inactive install is no store, whatever the flag says.
+      expect(
+        await storage.findStore("conn_om_shopify_paused", BOTH),
+      ).toBeNull();
+      // The other org's install is still behind its own flag.
+      expect(
+        await storage.findStore("conn_om_shopify_elsewhere", BOTH),
+      ).toBeNull();
+      expect(await storage.listOrgStores(otherOrg, BOTH)).toEqual([]);
+      // Two stores, one org: listed once.
+      expect(await orgIds()).toEqual([orgId]);
+    });
+
+    test("make an org with no other store a monitored one", async () => {
+      await settings().upsert(otherOrg, {
+        flags: { order_monitor_shopify: true },
+      });
+      expect(await orgIds()).toEqual([otherOrg, orgId]);
+      expect(
+        await storage.findStore("conn_om_shopify_elsewhere", BOTH),
+      ).toEqual({ organizationId: otherOrg, platform: "shopify" });
+    });
+
+    test("are not found on a deployment with no Shopify ingest URL", async () => {
+      expect(await storage.findStore("conn_om_shopify", VTEX_ONLY)).toBeNull();
+      expect(
+        (await storage.listIngestInstalls(VTEX_ONLY)).map(
+          (s) => s.connectionId,
+        ),
+      ).toEqual(["conn_om_store"]);
+      expect(await storage.listOrgStores(otherOrg, VTEX_ONLY)).toEqual([]);
+      expect(
+        (await storage.listMonitoredOrgs(VTEX_ONLY)).map((o) => o.id),
+      ).toEqual([orgId]);
+    });
   });
 
   test("upserts one row per rule and replaces it on the next tick", async () => {

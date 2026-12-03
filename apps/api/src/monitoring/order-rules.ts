@@ -17,6 +17,7 @@ import {
 import type {
   OrderMonitorDay,
   OrderMonitorForecast,
+  OrderMonitorPlatform,
   OrderMonitorRule as Rule,
   OrderMonitorSales,
   OrderMonitorSeries,
@@ -378,6 +379,7 @@ export function buildDayView(
   day: StoreDay,
   at: Date,
   thresholds: OrderMonitorThresholds = ORDER_MONITOR_DEFAULT_THRESHOLDS,
+  platform: OrderMonitorPlatform = "vtex",
 ): OrderMonitorDay {
   const today = day.days[0];
   const placed = series(day, "placed");
@@ -442,6 +444,7 @@ export function buildDayView(
   return {
     at: at.toISOString(),
     timezone: day.timezone,
+    platform,
     // en-CA formats as YYYY-MM-DD.
     date: at.toLocaleDateString("en-CA", { timeZone: day.timezone }),
     done: day.done,

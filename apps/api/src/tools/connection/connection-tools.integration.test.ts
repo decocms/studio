@@ -30,6 +30,8 @@ import {
   CREDENTIAL_CONFIGURATION_READ_SCOPE,
 } from "../../storage/connection-credential-vault";
 import { DownstreamTokenStorage } from "../../storage/downstream-token";
+import { OrganizationSettingsStorage } from "../../storage/organization-settings";
+import { ORGANIZATION_SETTINGS_UPDATE } from "../organization";
 import * as fetchToolsModule from "./fetch-tools";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { orderIngestId } from "../../monitoring/order-ingest-install";
@@ -1681,6 +1683,498 @@ describe("Connection Tools", () => {
           scope: CREDENTIAL_CONFIGURATION_READ_SCOPE,
         }),
       ).resolves.toBe(false);
+    });
+  });
+
+  describe("Shopify order ingest", () => {
+    const vtexIngestUrl = "https://order-ingest.invalid/mcp";
+    const ingestUrl = "https://order-ingest.invalid/shopify/mcp";
+    const scopes = [
+      `SHOPIFY::${CREDENTIAL_CONFIGURATION_READ_SCOPE}`,
+      `SHOPIFY::${CREDENTIAL_ACCESS_TOKEN_READ_SCOPE}`,
+    ];
+    const original = getSettings();
+    const monitorSettings = (orderMonitorIngestUrl: string) => ({
+      ...original,
+      plansEnabled: false,
+      orderMonitorIngestUrl,
+      customerLakeUrl: "https://lake.invalid",
+      customerLakeAdminPassword: "lake-admin",
+      customerLakeTenantSecret: "lake-tenant",
+    });
+    let inertSettings: StudioContext["storage"]["organizationSettings"];
+    beforeAll(() => {
+      setGlobalSettings(monitorSettings(vtexIngestUrl));
+      // The flag is read from the org's real settings row.
+      inertSettings = ctx.storage.organizationSettings;
+      ctx.storage.organizationSettings = new OrganizationSettingsStorage(
+        database.db,
+      );
+    });
+    afterAll(() => {
+      setGlobalSettings(original);
+      ctx.storage.organizationSettings = inertSettings;
+    });
+
+    const setFlag = (on: boolean) =>
+      ctx.storage.organizationSettings.upsert("org_123", {
+        flags: { order_monitor_shopify: on },
+      });
+
+    const store = { storeDomain: "store.example.com", apiVersion: "2026-01" };
+
+    const ingestsAt = async (url: string) =>
+      (
+        await ctx.storage.connections.list("org_123", {
+          where: { field: ["connection_url"], operator: "eq", value: url },
+        })
+      ).items;
+    const ingestsBoundTo = async (shopifyId: string) =>
+      (await ingestsAt(ingestUrl)).filter(
+        (c) =>
+          (c.configuration_state?.SHOPIFY as { value?: string } | undefined)
+            ?.value === shopifyId,
+      );
+    const hasGrants = (shopifyId: string) =>
+      Promise.all(
+        [
+          CREDENTIAL_CONFIGURATION_READ_SCOPE,
+          CREDENTIAL_ACCESS_TOKEN_READ_SCOPE,
+        ].map((scope) =>
+          ctx.storage.connectionCredentialVault.hasGrant({
+            organizationId: "org_123",
+            subjectConnectionId: orderIngestId(shopifyId),
+            targetConnectionId: shopifyId,
+            scope,
+          }),
+        ),
+      );
+
+    const createShopify = (
+      id: string,
+      fields: {
+        configuration_state?: Record<string, unknown>;
+        connection_token?: string | null;
+      } = {},
+    ) =>
+      ctx.storage.connections.create({
+        id,
+        organization_id: "org_123",
+        created_by: "user_1",
+        title: "Shopify",
+        app_id: "deco/shopify",
+        app_name: "shopify",
+        connection_type: "HTTP",
+        connection_url: `https://${id.replaceAll("_", "-")}.invalid/mcp`,
+        connection_token: null,
+        tools: null,
+        ...fields,
+      });
+
+    /** The ingest answers every configuration save; the calls made to it are kept. */
+    const mockIngest = () => {
+      const callTool = vi.fn().mockResolvedValue({});
+      setMockMcpClient({ callTool });
+      vi.spyOn(fetchToolsModule, "fetchToolsFromMCP").mockResolvedValue({
+        tools: null,
+        scopes: null,
+      });
+      return () =>
+        callTool.mock.calls
+          .map((call) => call[0])
+          .filter((call) => call.arguments.state?.SHOPIFY);
+    };
+
+    it("installs nothing while the org's flag is off", async () => {
+      await setFlag(false);
+      const shopify = await createShopify("conn_shopify_flag_off");
+      const installs = mockIngest();
+
+      const result = await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id: shopify.id,
+          data: {
+            configuration_state: store,
+            connection_token: "static-token",
+          },
+        },
+        ctx,
+      );
+
+      expect(result.item.configuration_state).toMatchObject(store);
+      expect(await ingestsAt(ingestUrl)).toHaveLength(0);
+      await expect(
+        ctx.storage.connections.findById(orderIngestId(shopify.id)),
+      ).resolves.toBeNull();
+      expect(installs()).toHaveLength(0);
+    });
+
+    it("installs the ingest once the Shopify connection has its store and token, and only once", async () => {
+      await setFlag(true);
+      const shopify = await createShopify("conn_shopify_auto_ingest");
+      const installs = mockIngest();
+
+      await COLLECTION_CONNECTIONS_UPDATE.execute(
+        { id: shopify.id, data: { configuration_state: store } },
+        ctx,
+      );
+      expect(await ingestsBoundTo(shopify.id)).toHaveLength(0);
+
+      // The token alone: no configuration change, and still the save that completes it.
+      await COLLECTION_CONNECTIONS_UPDATE.execute(
+        { id: shopify.id, data: { connection_token: "static-token" } },
+        ctx,
+      );
+
+      const [ingest, ...rest] = await ingestsBoundTo(shopify.id);
+      expect(rest).toHaveLength(0);
+      expect(ingest).toMatchObject({
+        id: orderIngestId(shopify.id),
+        title: "Shopify order monitoring",
+        connection_type: "HTTP",
+        connection_url: ingestUrl,
+        configuration_state: {
+          SHOPIFY: { __type: "shopify", value: shopify.id },
+        },
+        configuration_scopes: scopes,
+        status: "active",
+      });
+      expect(await hasGrants(shopify.id)).toEqual([true, true]);
+      const [install, ...others] = installs();
+      expect(others).toHaveLength(0);
+      expect(install?.name).toBe("ON_MCP_CONFIGURATION");
+      expect(install?.arguments.scopes).toEqual(scopes);
+      expect(install?.arguments.firstRun).toBe(true);
+      expect(install?.arguments.vault.subjectConnectionId).toBe(
+        orderIngestId(shopify.id),
+      );
+      // Nothing of it lands at VTEX's URL.
+      expect(
+        (await ingestsAt(vtexIngestUrl)).filter(
+          (c) => c.id === orderIngestId(shopify.id),
+        ),
+      ).toHaveLength(0);
+
+      await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id: shopify.id,
+          data: {
+            configuration_state: { ...store, apiVersion: "2026-04" },
+            connection_token: "rotated-token",
+          },
+        },
+        ctx,
+      );
+      expect(await ingestsBoundTo(shopify.id)).toHaveLength(1);
+      expect(installs()).toHaveLength(1);
+    });
+
+    it("installs it for a connection created with the app's client credentials and no token", async () => {
+      await setFlag(true);
+      const installs = mockIngest();
+      const shopifyId = "conn_shopify_client_credentials";
+
+      await COLLECTION_CONNECTIONS_CREATE.execute(
+        {
+          data: {
+            id: shopifyId,
+            title: "Shopify",
+            app_id: "deco/shopify",
+            app_name: "shopify",
+            connection_type: "HTTP",
+            connection_url: "https://shopify-client-credentials.invalid/mcp",
+            connection_token: null,
+            configuration_state: {
+              ...store,
+              clientId: "client-id",
+              clientSecret: "client-secret",
+            },
+          },
+        },
+        ctx,
+      );
+
+      expect((await ingestsBoundTo(shopifyId)).map((c) => c.id)).toEqual([
+        orderIngestId(shopifyId),
+      ]);
+      expect(await hasGrants(shopifyId)).toEqual([true, true]);
+      expect(installs()).toHaveLength(1);
+    });
+
+    it("never returns the client secret, and keeps it when the placeholder comes back", async () => {
+      await setFlag(false);
+      mockIngest();
+      const credentials = {
+        ...store,
+        clientId: "client-id",
+        clientSecret: "client-secret",
+      };
+      const stored = async (id: string) =>
+        (await ctx.storage.connections.findById(id))?.configuration_state;
+
+      const created = await COLLECTION_CONNECTIONS_CREATE.execute(
+        {
+          data: {
+            id: "conn_shopify_masked_secret",
+            title: "Shopify",
+            app_id: "deco/shopify",
+            app_name: "shopify",
+            connection_type: "HTTP",
+            connection_url: "https://shopify-masked-secret.invalid/mcp",
+            connection_token: null,
+            configuration_state: credentials,
+          },
+        },
+        ctx,
+      );
+      const id = created.item.id;
+      const masked = {
+        ...credentials,
+        clientSecret: SECRET_CONFIGURATION_PLACEHOLDER,
+      };
+      expect(created.item.configuration_state).toEqual(masked);
+      expect(
+        (await COLLECTION_CONNECTIONS_GET.execute({ id }, ctx)).item
+          ?.configuration_state,
+      ).toEqual(masked);
+      expect(
+        (await COLLECTION_CONNECTIONS_LIST.execute({}, ctx)).items.find(
+          (c) => c.id === id,
+        )?.configuration_state,
+      ).toEqual(masked);
+      expect(await stored(id)).toEqual(credentials);
+
+      // An edit that leaves the secret blank sends the placeholder back.
+      const edited = await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id,
+          data: { configuration_state: { ...masked, clientId: "client-id-2" } },
+        },
+        ctx,
+      );
+      expect(edited.item.configuration_state).toEqual({
+        ...masked,
+        clientId: "client-id-2",
+      });
+      expect(await stored(id)).toEqual({
+        ...credentials,
+        clientId: "client-id-2",
+      });
+
+      // Back to a static token: the pair leaves the state, secret included.
+      const cleared = await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id,
+          data: {
+            configuration_state: store,
+            connection_token: "static-token",
+          },
+        },
+        ctx,
+      );
+      expect(cleared.item.configuration_state).toEqual(store);
+      expect(await stored(id)).toEqual(store);
+    });
+
+    it("installs nothing for a connection missing its store or every credential", async () => {
+      await setFlag(true);
+      const installs = mockIngest();
+      const noStore = await createShopify("conn_shopify_no_store", {
+        connection_token: "static-token",
+      });
+      const noCredential = await createShopify("conn_shopify_no_credential");
+
+      await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id: noStore.id,
+          data: { configuration_state: { storeDomain: "", apiVersion: "x" } },
+        },
+        ctx,
+      );
+      await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id: noCredential.id,
+          data: {
+            configuration_state: { ...store, clientId: "client-id" },
+            connection_token: "",
+          },
+        },
+        ctx,
+      );
+
+      expect(await ingestsBoundTo(noStore.id)).toHaveLength(0);
+      expect(await ingestsBoundTo(noCredential.id)).toHaveLength(0);
+      expect(installs()).toHaveLength(0);
+    });
+
+    it("keeps the Shopify save and leaves no ingest behind when the ingest rejects it", async () => {
+      await setFlag(true);
+      const shopify = await createShopify("conn_shopify_rejected");
+      setMockMcpClient({
+        callTool: vi.fn(async (call: { arguments: { state?: object } }) =>
+          call.arguments.state && "SHOPIFY" in call.arguments.state
+            ? {
+                isError: true,
+                content: [{ type: "text", text: "Shopify 401 Unauthorized" }],
+              }
+            : {},
+        ),
+      });
+      vi.spyOn(fetchToolsModule, "fetchToolsFromMCP").mockResolvedValue({
+        tools: null,
+        scopes: null,
+      });
+
+      const result = await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id: shopify.id,
+          data: {
+            configuration_state: store,
+            connection_token: "static-token",
+          },
+        },
+        ctx,
+      );
+
+      expect(result.item.configuration_state).toMatchObject(store);
+      expect(result.item.has_connection_token).toBe(true);
+      expect(await ingestsBoundTo(shopify.id)).toHaveLength(0);
+      await expect(
+        ctx.storage.connections.findById(orderIngestId(shopify.id)),
+      ).resolves.toBeNull();
+      expect(await hasGrants(shopify.id)).toEqual([false, false]);
+    });
+
+    it("installs nothing when the configured ingest URL gives no Shopify one", async () => {
+      await setFlag(true);
+      const shopify = await createShopify("conn_shopify_bad_ingest_url");
+      const installs = mockIngest();
+      const before = (await ctx.storage.connections.list("org_123")).totalCount;
+      try {
+        for (const url of ["not a url", ingestUrl]) {
+          setGlobalSettings(monitorSettings(url));
+          await COLLECTION_CONNECTIONS_UPDATE.execute(
+            {
+              id: shopify.id,
+              data: {
+                configuration_state: { ...store, apiVersion: url },
+                connection_token: "static-token",
+              },
+            },
+            ctx,
+          );
+        }
+      } finally {
+        setGlobalSettings(monitorSettings(vtexIngestUrl));
+      }
+
+      expect(installs()).toHaveLength(0);
+      expect((await ctx.storage.connections.list("org_123")).totalCount).toBe(
+        before,
+      );
+    });
+
+    it("leaves a VTEX connection's ingest as it is, with the flag on", async () => {
+      await setFlag(true);
+      const vtexId = "conn_vtex_beside_shopify";
+      const callTool = vi.fn().mockResolvedValue({});
+      setMockMcpClient({ callTool });
+      vi.spyOn(fetchToolsModule, "fetchToolsFromMCP").mockResolvedValue({
+        tools: null,
+        scopes: null,
+      });
+
+      await COLLECTION_CONNECTIONS_CREATE.execute(
+        {
+          data: {
+            id: vtexId,
+            title: "VTEX",
+            app_id: "deco/vtex",
+            app_name: "vtex",
+            connection_type: "HTTP",
+            connection_url: "https://vtex-beside-shopify.invalid/mcp",
+            connection_token: null,
+            configuration_state: {
+              accountName: "store",
+              appKey: "key",
+              appToken: "token",
+            },
+          },
+        },
+        ctx,
+      );
+
+      const ingest = await ctx.storage.connections.findById(
+        orderIngestId(vtexId),
+      );
+      expect(ingest).toMatchObject({
+        title: "VTEX order monitoring",
+        connection_url: vtexIngestUrl,
+        configuration_state: { VTEX: { __type: "vtex", value: vtexId } },
+        configuration_scopes: [`VTEX::${CREDENTIAL_CONFIGURATION_READ_SCOPE}`],
+      });
+    });
+
+    it("installs it on the org's existing Shopify connections when the flag turns on, and only then", async () => {
+      await setFlag(false);
+      const ready = await createShopify("conn_shopify_existing", {
+        configuration_state: store,
+        connection_token: "static-token",
+      });
+      const incomplete = await createShopify("conn_shopify_existing_no_token", {
+        configuration_state: store,
+      });
+      // A VTEX connection whose ingest is gone: turning Shopify on must not bring it back.
+      const vtex = await ctx.storage.connections.create({
+        id: "conn_vtex_without_ingest",
+        organization_id: "org_123",
+        created_by: "user_1",
+        title: "VTEX",
+        app_id: "deco/vtex",
+        app_name: "vtex",
+        connection_type: "HTTP",
+        connection_url: "https://vtex-without-ingest.invalid/mcp",
+        connection_token: null,
+        tools: null,
+        configuration_state: {
+          accountName: "store",
+          appKey: "key",
+          appToken: "token",
+        },
+      });
+      const installs = mockIngest();
+      const turnOn = () =>
+        ORGANIZATION_SETTINGS_UPDATE.execute(
+          { organizationId: "org_123", flags: { order_monitor_shopify: true } },
+          ctx,
+        );
+
+      // Another flag's update installs nothing.
+      await ORGANIZATION_SETTINGS_UPDATE.execute(
+        { organizationId: "org_123", flags: { voice_mode: true } },
+        ctx,
+      );
+      expect(await ingestsBoundTo(ready.id)).toHaveLength(0);
+
+      const result = await turnOn();
+      expect(result.flags?.order_monitor_shopify).toBe(true);
+      expect((await ingestsBoundTo(ready.id)).map((c) => c.id)).toEqual([
+        orderIngestId(ready.id),
+      ]);
+      expect(await ingestsBoundTo(incomplete.id)).toHaveLength(0);
+      await expect(
+        ctx.storage.connections.findById(orderIngestId(vtex.id)),
+      ).resolves.toBeNull();
+      expect(
+        installs().filter(
+          (call) => call.arguments.state.SHOPIFY.value === ready.id,
+        ),
+      ).toHaveLength(1);
+
+      // Already on: an ingest removed since is not installed again.
+      await ctx.storage.connections.delete(orderIngestId(ready.id));
+      await turnOn();
+      expect(await ingestsBoundTo(ready.id)).toHaveLength(0);
     });
   });
 

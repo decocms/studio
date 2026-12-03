@@ -39,11 +39,11 @@ import {
 } from "@decocms/ui/components/tooltip.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import {
-  ORDER_MONITOR_RULES,
   type OrderMonitorChannel,
   type OrderMonitorDay,
   type OrderMonitorPushes,
   type OrderMonitorRule,
+  orderMonitorRules,
   type OrderMonitorStatus,
 } from "@decocms/shared/order-monitor";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
@@ -987,7 +987,7 @@ export function OrderMonitorDayView({
         <PushStrips pushes={pushes} />
       </Section>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        {ORDER_MONITOR_RULES.map((rule) => {
+        {orderMonitorRules(day.platform).map((rule) => {
           const verdict = verdicts[rule];
           return (
             <div

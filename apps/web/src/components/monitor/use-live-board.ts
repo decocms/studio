@@ -5,13 +5,17 @@
  * nothing feeds stay null, so the page leaves them out instead of faking.
  */
 
-import type { OrderMonitorChannel } from "@decocms/shared/order-monitor";
+import {
+  type OrderMonitorChannel,
+  orderMonitorPlatformNames,
+} from "@decocms/shared/order-monitor";
 import { useMonitorOrg } from "./monitor-org-context";
 import { sameRepositoryBinding } from "@decocms/shared/repository-binding";
 import { resolveAgentSiteSlug } from "@decocms/shared/site-slug";
 import { localInstant } from "@/components/order-monitor/order-monitor-day";
 import { useAlerts } from "@/hooks/use-alerts";
 import { useFeature } from "@/hooks/use-entitlements";
+import { useOrgFlag } from "@/hooks/use-organization-settings";
 import {
   useRepositories,
   useRepositoryDeploys,
@@ -33,6 +37,7 @@ import {
   type Kpi,
   type MetricPoint,
   type MonitorBoard,
+  ordersPlatforms,
   ordersSourceState,
   type ProjectRow,
   measureDeploy,
@@ -62,6 +67,7 @@ export function useLiveBoard(
   // Off the plan, the order monitor answers 403: no stores, not a broken page.
   const monitoring = useFeature("monitoring");
   const storesEnabled = config.orderMonitorEnabled === true && monitoring;
+  const shopifyMonitor = useOrgFlag("order_monitor_shopify");
   const storesQuery = useOrderMonitorStores(orgSlug, storesEnabled);
   const allStores = monitoring ? (storesQuery.data ?? []) : [];
   // Another org's board: its stores and sites only; your alerts, projects,
@@ -152,9 +158,19 @@ export function useLiveBoard(
   );
   const analytics = connections.filter((c) => matches(c, "google-analytics"));
   const search = connections.filter((c) => matches(c, "search-console"));
-  const vtex = connections.filter(
+  const commerce = connections.filter(
     (c) => matches(c, "vtex") || matches(c, "shopify"),
   );
+  const shopify = commerce.filter((c) => matches(c, "shopify"));
+  const platforms = ordersPlatforms(
+    stores.map((s) => s.platform),
+    { vtex: commerce.length - shopify.length, shopify: shopify.length },
+    shopifyMonitor,
+  );
+  const provider = orderMonitorPlatformNames(platforms);
+  // A Shopify source shows Shopify's icon, not the first store connection's.
+  const ordersIcon =
+    (platforms.includes("vtex") ? commerce[0] : shopify[0])?.icon ?? null;
   const lastEvaluated = stores
     .flatMap((s) => s.rules.map((r) => r.evaluatedAt))
     .sort()
@@ -165,20 +181,22 @@ export function useLiveBoard(
       ? {
           id: "orders",
           state: "live",
-          detail: { provider: "VTEX", count: stores.length },
+          platforms,
+          detail: { provider, count: stores.length },
           lastEventAt: lastEvaluated ?? null,
           lakeRows: null,
-          icon: vtex[0]?.icon ?? null,
+          icon: ordersIcon,
         }
       : {
           // A store connected without the order ingest isn't in the lake yet.
           id: "orders",
-          state: ordersSourceState(0, vtex.length, storesConfirmed),
+          state: ordersSourceState(0, commerce.length, storesConfirmed),
+          platforms,
           detail:
-            vtex.length > 0 ? { provider: "VTEX", count: vtex.length } : null,
+            commerce.length > 0 ? { provider, count: commerce.length } : null,
           lastEventAt: null,
           lakeRows: null,
-          icon: vtex[0]?.icon ?? null,
+          icon: ordersIcon,
         },
     {
       id: "site",

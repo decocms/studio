@@ -24,6 +24,7 @@ import {
 } from "./credential-grants";
 import { fetchToolsFromMCP } from "./fetch-tools";
 import { toPublicConnection } from "./public-connection";
+import { connectionSecretFields } from "./secret-fields";
 import {
   buildVirtualUrl,
   ConnectionCreateDataSchema,
@@ -167,7 +168,10 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
       tools: null,
       configuration_state: configurationState,
       configuration_scopes: configurationScopes,
-      configuration_secret_fields: fetchResult?.secretFields ?? null,
+      configuration_secret_fields: connectionSecretFields(
+        connectionData,
+        fetchResult?.secretFields,
+      ),
     });
 
     const credentialGrants =

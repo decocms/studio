@@ -1,6 +1,5 @@
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { useEffect } from "react";
 import {
   Form,
@@ -14,30 +13,37 @@ import { Input } from "@decocms/ui/components/input.tsx";
 import { PasswordInput } from "@decocms/ui/components/password-input.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { DialogFooter } from "@decocms/ui/components/dialog.tsx";
-import { useT, type TFunction } from "@/i18n/use-t.ts";
+import { useT } from "@/i18n/use-t.ts";
+import type { CompanionCardModel } from "../companions-core.ts";
+import {
+  makeShopifyConfigSchema,
+  shopifyConfigSave,
+  type ShopifyConfigValues,
+  type StoredShopifyCredentials,
+} from "./shopify-config-schema.ts";
 import { useSaveCompanionConfig } from "./use-save-companion-config.ts";
 import type { CompanionFormProps } from "./types.ts";
 
-// storeDomain + apiVersion are the MCP's configuration.state (StateSchema in the
-// Shopify MCP); the accessToken is a static bearer that lives on the
-// connection's `connection_token`, never in configuration_state. See
-// use-save-companion-config.ts for the split.
-// Token: required on first configure; blank on edit keeps the stored one.
-const makeSchema = (configured: boolean, t: TFunction) =>
-  z
-    .object({
-      storeDomain: z
-        .string()
-        .min(1, t("reportsOnboarding.shopifyConfigForm.storeDomainRequired")),
-      accessToken: z.string().optional(),
-      apiVersion: z.string().optional(),
-    })
-    .refine((data) => configured || Boolean(data.accessToken?.trim()), {
-      path: ["accessToken"],
-      message: t("reportsOnboarding.shopifyConfigForm.accessTokenRequired"),
-    });
+const text = (value: unknown) => (typeof value === "string" ? value : "");
 
-type FormData = z.infer<ReturnType<typeof makeSchema>>;
+/** The credentials the connection already holds, read for presence only. */
+const storedCredentials = (
+  card: CompanionCardModel,
+): StoredShopifyCredentials => ({
+  token: card.hasConnectionToken,
+  clientSecret: text(card.configurationState?.clientSecret) !== "",
+});
+
+/** The form as it opens: both secrets are write-only, so never prefilled. */
+const formValues = (
+  state: CompanionCardModel["configurationState"],
+): ShopifyConfigValues => ({
+  storeDomain: text(state?.storeDomain),
+  accessToken: "",
+  clientId: text(state?.clientId),
+  clientSecret: "",
+  apiVersion: text(state?.apiVersion),
+});
 
 export function ShopifyConfigForm({
   card,
@@ -48,23 +54,15 @@ export function ShopifyConfigForm({
   onIsPendingChange,
 }: CompanionFormProps) {
   const t = useT();
-  const form = useForm<FormData>({
-    resolver: zodResolver(makeSchema(card.configured, t)),
-    defaultValues: {
-      storeDomain: (card.configurationState?.storeDomain as string) || "",
-      // Write-only: never prefilled; blank on edit keeps the stored token.
-      accessToken: "",
-      apiVersion: (card.configurationState?.apiVersion as string) || "",
-    },
+  const stored = storedCredentials(card);
+  const form = useForm<ShopifyConfigValues>({
+    resolver: zodResolver(makeShopifyConfigSchema(stored, t)),
+    defaultValues: formValues(card.configurationState),
   });
 
   // oxlint-disable-next-line ban-use-effect/ban-use-effect -- sync form when config changes from server
   useEffect(() => {
-    form.reset({
-      storeDomain: (card.configurationState?.storeDomain as string) || "",
-      accessToken: "",
-      apiVersion: (card.configurationState?.apiVersion as string) || "",
-    });
+    form.reset(formValues(card.configurationState));
   }, [card.configurationState, form]);
 
   const { save, isPending, error } = useSaveCompanionConfig({
@@ -80,17 +78,8 @@ export function ShopifyConfigForm({
   }, [isPending, onIsPendingChange]);
 
   const handleSubmit = form.handleSubmit(async (data) => {
-    const apiVersion = data.apiVersion?.trim();
-    const accessToken = data.accessToken?.trim();
-    save(
-      {
-        storeDomain: data.storeDomain.trim(),
-        // Only persist apiVersion when set — the MCP defaults it otherwise.
-        ...(apiVersion ? { apiVersion } : {}),
-      },
-      // Omit the token when left blank so an existing one survives an edit.
-      accessToken ? { connectionToken: accessToken } : undefined,
-    );
+    const { values, remove, connectionToken } = shopifyConfigSave(data);
+    save(values, { connectionToken, remove });
   });
 
   return (
@@ -135,6 +124,57 @@ export function ShopifyConfigForm({
                   placeholder={t(
                     "reportsOnboarding.shopifyConfigForm.accessTokenPlaceholder",
                   )}
+                  {...field}
+                  disabled={isPending}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+
+        <p className="text-sm text-muted-foreground">
+          {t("reportsOnboarding.shopifyConfigForm.clientCredentialsHint")}
+        </p>
+
+        <FormField
+          control={form.control}
+          name="clientId"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>
+                {t("reportsOnboarding.shopifyConfigForm.clientIdLabel")}
+              </FormLabel>
+              <FormControl>
+                <Input autoComplete="off" {...field} disabled={isPending} />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+
+        <FormField
+          control={form.control}
+          name="clientSecret"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>
+                {t("reportsOnboarding.shopifyConfigForm.clientSecretLabel")}
+              </FormLabel>
+              <FormControl>
+                <PasswordInput
+                  showLabel={t("common.show")}
+                  hideLabel={t("common.hide")}
+                  copyLabel={t("common.copy")}
+                  copiedLabel={t("common.copied")}
+                  autoComplete="new-password"
+                  placeholder={
+                    stored.clientSecret
+                      ? t(
+                          "reportsOnboarding.shopifyConfigForm.clientSecretStoredPlaceholder",
+                        )
+                      : undefined
+                  }
                   {...field}
                   disabled={isPending}
                 />

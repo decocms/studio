@@ -132,9 +132,17 @@ export const reportsOnboarding = {
     "Enter the store domain",
   "reportsOnboarding.shopifyConfigForm.accessTokenLabel":
     "Admin API access token",
-  "reportsOnboarding.shopifyConfigForm.accessTokenRequired":
-    "Enter the Admin API access token",
   "reportsOnboarding.shopifyConfigForm.accessTokenPlaceholder": "shpat_...",
+  "reportsOnboarding.shopifyConfigForm.clientCredentialsHint":
+    "An app created on or after December 1, 2026 has no access token: enter its Client ID and Client secret instead.",
+  "reportsOnboarding.shopifyConfigForm.clientIdLabel": "Client ID",
+  "reportsOnboarding.shopifyConfigForm.clientSecretLabel": "Client secret",
+  "reportsOnboarding.shopifyConfigForm.clientSecretStoredPlaceholder":
+    "Leave blank to keep the saved secret",
+  "reportsOnboarding.shopifyConfigForm.credentialsRequired":
+    "Enter the Admin API access token, or the app's Client ID and Client secret",
+  "reportsOnboarding.shopifyConfigForm.clientPairRequired":
+    "Enter both the Client ID and the Client secret",
   "reportsOnboarding.shopifyConfigForm.apiVersionLabel":
     "API version (optional)",
   "reportsOnboarding.shopifyConfigForm.apiVersionPlaceholder": "2026-07",

@@ -407,6 +407,12 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Channels: connect outside sources (WhatsApp, Discord, Slack…) whose workers push conversations into Studio, and read and search them. Off by default; with it off the CHANNELS_* tools refuse. Ingestion still answers for connections already created.",
     ),
+  order_monitor_shopify: z
+    .boolean()
+    .optional()
+    .describe(
+      "Order monitoring for Shopify stores: a Shopify connection with its store domain and token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Shopify connections the organization already has. Off by default; with it off no Shopify ingest is installed and one already installed is neither evaluated nor listed.",
+    ),
 });
 
 export type OrgFlags = z.infer<typeof OrgFlagsSchema>;
