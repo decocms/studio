@@ -28,6 +28,7 @@ const SITES: Record<
   "acme-legacy": { organizationId: ORG, projectId: null },
   "acme-other": { organizationId: ORG, projectId: "p2" },
   victim: { organizationId: "other-org", projectId: null },
+  tombstone: { organizationId: null, projectId: null },
 };
 const cacheDir = mkdtempSync(join(tmpdir(), "decofile-read-test-"));
 
@@ -215,7 +216,7 @@ describe("decofile GET for a named site", () => {
       expect(res.status).toBe(200);
       expect(res.headers.get("x-deco-draft-site")).toBe(site);
     }
-    for (const site of ["victim", "unknown", ""]) {
+    for (const site of ["victim", "tombstone", "unknown", ""]) {
       const res = await readAnonymous(token, site);
       expect(res.status).toBe(403);
       expect(res.headers.get("x-deco-draft-site")).toBeNull();
