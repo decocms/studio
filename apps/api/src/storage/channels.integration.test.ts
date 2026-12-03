@@ -86,6 +86,10 @@ describe("ChannelsStorage", () => {
       id: connection.id,
       organizationId: orgId,
       source: connection.source,
+      externalId: connection.external_id,
+      name: "Support line",
+      kind: null,
+      organization: { id: orgId, slug: orgId, name: orgId, metadata: null },
     });
   });
 

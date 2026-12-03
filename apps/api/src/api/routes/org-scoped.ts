@@ -118,7 +118,7 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   app.route("/", createReportsShareRoutes()); // /api/:org/internal/commerce-diagnostic/share-invite — service-token share invite
   app.route("/", createOrganizationNoticeServiceRoutes()); // /api/:org/internal/organization-notices
   app.route("/", createChannelAccountServiceRoutes()); // /api/:org/internal/channel-accounts
-  app.route("/", createChannelEventsRoutes()); // /api/:org/channels/connections/:connectionId/events — a channel worker's own token
+  app.route("/", createChannelEventsRoutes()); // /api/:org/channels/connections/:connectionId/{events,uploads} — a channel worker's own token; /api/channels/ingest (app.ts) needs no path
   app.route("/", createInternalRepositoryRoutes()); // /api/:org/internal/repositories/... — service-token repository reads
   app.route("/", createThreadOutputsRoutes()); // /api/:org/threads/:threadId/outputs
   app.route("/tools", createToolsRestRoutes()); // /api/:org/tools[/:toolName] — REST builtin-tool dispatch

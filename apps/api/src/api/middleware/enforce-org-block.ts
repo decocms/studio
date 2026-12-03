@@ -16,6 +16,13 @@ import {
 } from "../../core/org-notice-gate";
 import type { Env } from "../hono-env";
 
+/** What a blocked organization's refused write answers, with a 403. */
+export const ORG_BLOCKED_BODY = {
+  error:
+    "This organization is blocked. Resolve the outstanding notice to restore access.",
+  code: "org_blocked",
+} as const;
+
 export const enforceOrgBlock: MiddlewareHandler<Env> = async (c, next) => {
   if (!isBlockableOrgRequest(c.req.method, c.req.path)) {
     return next();
@@ -28,14 +35,7 @@ export const enforceOrgBlock: MiddlewareHandler<Env> = async (c, next) => {
   }
 
   if (await isOrgBlocked(ctx.db, organizationId)) {
-    return c.json(
-      {
-        error:
-          "This organization is blocked. Resolve the outstanding notice to restore access.",
-        code: "org_blocked",
-      },
-      403,
-    );
+    return c.json(ORG_BLOCKED_BODY, 403);
   }
 
   return next();

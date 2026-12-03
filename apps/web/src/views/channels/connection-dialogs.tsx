@@ -44,7 +44,6 @@ export type Connection =
 /** What the token dialog shows: the token, and the connection it opens. */
 export interface Secret {
   token: string;
-  connectionId: string;
   name: string;
   /** A new connection, or a new token for one that was there. */
   rotated: boolean;
@@ -63,9 +62,11 @@ type Source = (typeof SOURCES)[number];
 
 export const connectionLabel = (c: Connection) => c.name ?? c.external_id;
 
-/** Where a connection's worker posts its events, by the org's id. */
-export const ingestUrl = (orgId: string, connectionId: string) =>
-  `${window.location.origin}/api/${orgId}/channels/connections/${connectionId}/events`;
+/**
+ * All a worker is configured with besides its token: the token names the org
+ * and the connection, so the address is Studio's own, the same for every one.
+ */
+export const studioAddress = () => window.location.origin;
 
 export function ConnectDialog({
   open,
@@ -96,7 +97,6 @@ export function ConnectDialog({
       setName("");
       onCreated({
         token,
-        connectionId: connection.id,
         name: connectionLabel(connection),
         rotated: false,
       });
@@ -204,8 +204,8 @@ export function ConnectDialog({
 }
 
 /**
- * The ingestion token, shown once: closing the dialog drops it. With it, the
- * address the worker posts to, so the two travel together.
+ * The ingestion token, shown once: closing the dialog drops it. With it,
+ * Studio's address, so the two travel together.
  */
 export function TokenOnceDialog({
   secret,
@@ -215,7 +215,6 @@ export function TokenOnceDialog({
   onClose: () => void;
 }) {
   const t = useT();
-  const { org } = useProjectContext();
   return (
     <Dialog open={secret !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-xl">
@@ -240,8 +239,8 @@ export function TokenOnceDialog({
               code={secret.token}
             />
             <CopySnippet
-              label={t("channels.token.endpoint")}
-              code={ingestUrl(org.id, secret.connectionId)}
+              label={t("channels.token.studioAddress")}
+              code={studioAddress()}
             />
           </div>
         )}
@@ -280,8 +279,7 @@ export function ConnectionConfirm({
   const rotate = useMutation({
     mutationFn: (id: string) =>
       studio.call("CHANNELS_CONNECTION_ROTATE_TOKEN", { id }),
-    onSuccess: ({ token }, id) =>
-      onToken({ token, connectionId: id, name, rotated: true }),
+    onSuccess: ({ token }) => onToken({ token, name, rotated: true }),
     onError: (error: Error) => toast.error(error.message),
   });
   const remove = useMutation({

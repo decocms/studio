@@ -161,6 +161,22 @@ export interface ChannelConnection {
   last_event_at: string | null;
 }
 
+/** What a connection's token resolves to: the connection and its organization. */
+export interface TokenConnection {
+  id: string;
+  organizationId: string;
+  source: string;
+  externalId: string;
+  name: string | null;
+  kind: string | null;
+  organization: {
+    id: string;
+    slug: string;
+    name: string;
+    metadata: string | null;
+  };
+}
+
 export interface ChannelLabel {
   key_id: string;
   key: string;
@@ -779,17 +795,39 @@ export class ChannelsStorage {
     return Number(res.numDeletedRows) > 0;
   }
 
-  /** The connection a token was issued for, or null. */
-  async connectionForToken(
-    token: string,
-  ): Promise<{ id: string; organizationId: string; source: string } | null> {
+  /** The connection a token was issued for, with its organization, or null. */
+  async connectionForToken(token: string): Promise<TokenConnection | null> {
     const row = await this.db
-      .selectFrom("channels.connections")
-      .select(["id", "organization_id", "source"])
-      .where("token_hash", "=", hashToken(token))
+      .selectFrom("channels.connections as c")
+      .innerJoin("organization as o", "o.id", "c.organization_id")
+      .select([
+        "c.id",
+        "c.organization_id",
+        "c.source",
+        "c.external_id",
+        "c.name",
+        "c.kind",
+        "o.slug as organization_slug",
+        "o.name as organization_name",
+        "o.metadata as organization_metadata",
+      ])
+      .where("c.token_hash", "=", hashToken(token))
       .executeTakeFirst();
     return row
-      ? { id: row.id, organizationId: row.organization_id, source: row.source }
+      ? {
+          id: row.id,
+          organizationId: row.organization_id,
+          source: row.source,
+          externalId: row.external_id,
+          name: row.name,
+          kind: row.kind,
+          organization: {
+            id: row.organization_id,
+            slug: row.organization_slug,
+            name: row.organization_name,
+            metadata: row.organization_metadata,
+          },
+        }
       : null;
   }
 
