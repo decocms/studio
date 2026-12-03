@@ -411,7 +411,7 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Order monitoring for Shopify stores: a Shopify connection with its store domain and token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Shopify connections the organization already has. Off by default; with it off no Shopify ingest is installed and one already installed is neither evaluated nor listed.",
+      "Order monitoring for Shopify stores: a Shopify connection with its store domain and token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Shopify connections the organization already has. Off by default; with it off no Shopify ingest is installed, and one already installed is neither evaluated nor listed, though it keeps writing orders to the lake until its connection is deleted.",
     ),
 });
 
@@ -433,6 +433,15 @@ export const DEFAULT_ON_FLAGS: ReadonlySet<keyof OrgFlags> = new Set([
   "home_chat_org_connections",
   "sandbox_chat_user_memory",
 ]);
+
+/** Whether `flag` went from off to on between two reads of an org's flags. */
+export function orgFlagTurnedOn(
+  before: Record<string, unknown> | null | undefined,
+  after: Record<string, unknown> | null | undefined,
+  flag: keyof OrgFlags,
+): boolean {
+  return !orgFlagEnabled(before, flag) && orgFlagEnabled(after, flag);
+}
 
 /**
  * Resolve one org flag to its effective boolean. Honors {@link DEFAULT_ON_FLAGS}

@@ -353,7 +353,12 @@ export const COLLECTION_CONNECTIONS_UPDATE = defineTool({
       savedConfigurationChanged ||
       (tokenChanged && storePlatform(connection) === "shopify")
     ) {
-      await provisionOrderIngest(ctx, { organization, userId, connection });
+      await provisionOrderIngest(ctx, {
+        organization,
+        userId,
+        connection,
+        previous: existing,
+      });
     }
 
     return {

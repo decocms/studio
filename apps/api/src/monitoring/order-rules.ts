@@ -69,8 +69,13 @@ export interface StoreDay {
   firstEventDaysAgo: number | null;
   /** Chart only: cancellations by `orders.updated_at`, for reference days before the first event. */
   approximate?: Partial<Record<DayAgo, Pick<DaySeries, "canceled" | "denied">>>;
-  /** The install's history backfill: hours still queued, of all it queued, and the days (back from day 0) those hours fall on. */
-  backfill?: { pending: number; total: number; days: number[] };
+  /** The install's history backfill: hours still queued, of all it queued, the days (back from day 0) those hours fall on, and the oldest day it queued, absent when it queued none. */
+  backfill?: {
+    pending: number;
+    total: number;
+    days: number[];
+    oldest?: number;
+  };
   /** Chart only: orders placed per sales channel on day 0 and D-1. */
   channels?: {
     id: string;
@@ -206,19 +211,40 @@ function spike(
   return { status, ...window, observed, expected, warnAt, alertAt };
 }
 
-// Cancellations count by when they happened, and `order_events` starts at the
-// install: until the oldest baseline day is fully covered, a spike can't be judged.
-function hasEventHistory(day: StoreDay): boolean {
-  return (
-    day.firstEventDaysAgo !== null &&
-    day.firstEventDaysAgo > BASELINE_DAYS[BASELINE_DAYS.length - 1]!
-  );
+/**
+ * The local day a store's `order_events` go back to, in days before day 0;
+ * null when it has none to count by yet.
+ *
+ * VTEX's start at the install, since its backfill writes only `orders`: the
+ * day of its first event. Shopify's backfill writes the cancellations and
+ * expiries of the history it loads, so once all of it is in, its oldest day is
+ * where the events start, even for a store that never had one. While it still
+ * loads, the events of the days it reaches are partial, and none count.
+ */
+function eventHistoryDaysAgo(
+  day: StoreDay,
+  platform: OrderMonitorPlatform,
+): number | null {
+  const oldest = day.backfill?.oldest;
+  if (platform !== "shopify" || !day.backfill || oldest === undefined) {
+    return day.firstEventDaysAgo;
+  }
+  if (day.backfill.pending > 0) return null;
+  return Math.max(oldest, day.firstEventDaysAgo ?? oldest);
+}
+
+// Cancellations count by when they happened: until the events cover the
+// oldest baseline day in full, a spike can't be judged.
+function hasEventHistory(day: StoreDay, platform: OrderMonitorPlatform) {
+  const start = eventHistoryDaysAgo(day, platform);
+  return start !== null && start > BASELINE_DAYS[BASELINE_DAYS.length - 1]!;
 }
 
 /** Every rule's verdict for one store, over the hour that ended at `day.done`. */
 export function evaluateStore(
   day: StoreDay,
   thresholds: OrderMonitorThresholds = ORDER_MONITOR_DEFAULT_THRESHOLDS,
+  platform: OrderMonitorPlatform = "vtex",
 ): Record<Rule, Verdict> {
   const placed = series(day, "placed");
   // Indexes into the series with the eve in front.
@@ -251,7 +277,7 @@ export function evaluateStore(
   };
 
   const recent = recentLevel(placed.today, placed.refs, from, to, lv);
-  const judged = !dst && hasEventHistory(day);
+  const judged = !dst && hasEventHistory(day, platform);
   const rate = (kind: "canceled" | "denied", rule: Rule) => {
     const s = series(day, kind);
     return spike(
@@ -384,21 +410,21 @@ export function buildDayView(
   const today = day.days[0];
   const placed = series(day, "placed");
   const canceled = series(day, "canceled");
-  const verdicts = evaluateStore(day, thresholds);
+  const verdicts = evaluateStore(day, thresholds, platform);
   // The level the verdict used: the hours before its window, so an outage
   // hour doesn't pull the expected line down with it.
   const lv = verdicts.orders_drop.level;
-  const hasHistory = hasEventHistory(day);
+  const hasHistory = hasEventHistory(day, platform);
+  const eventsFrom = eventHistoryDaysAgo(day, platform);
   // Hour h in the series with the eve in front.
   const span = (h: number) => [h * 4 + WINDOW, h * 4 + 4 + WINDOW] as const;
   const baseHour = (refs: number[][], h: number) => baseSum(refs, ...span(h));
 
   const soFar = (a: number[], h: number) =>
     h * 4 < day.done ? sum(a, h * 4, Math.min(h * 4 + 4, day.done)) : null;
-  // A reference day before the install has no events; the chart falls back to
-  // the approximation, the rules never do.
-  const preInstall = (d: DayAgo) =>
-    day.firstEventDaysAgo === null || d > day.firstEventDaysAgo;
+  // A reference day before the events start has none; the chart falls back
+  // to the approximation, the rules never do.
+  const preInstall = (d: DayAgo) => eventsFrom === null || d > eventsFrom;
   const cancels = (d: DayAgo, kind: "canceled" | "denied") =>
     (preInstall(d) ? day.approximate?.[d]?.[kind] : undefined) ??
     day.days[d][kind];

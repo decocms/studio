@@ -2,8 +2,9 @@
  * The order ingest a store's connection gets once it has its credentials: the
  * install that feeds the Monitor's order rules. Made when the connection is
  * saved, so a store whose credentials were entered anywhere is watched without
- * a separate "Connect store". A VTEX connection always; a Shopify one only in
- * an org with `order_monitor_shopify` on.
+ * a separate "Connect store", and removed with the connection. A VTEX
+ * connection always; a Shopify one only in an org with `order_monitor_shopify`
+ * on.
  */
 
 import {
@@ -27,8 +28,14 @@ import {
   orderIngestUrls,
 } from "./order-platforms";
 
-const VTEX_APP_ID = "deco/vtex";
-const SHOPIFY_APP_ID = "deco/shopify";
+/** The app a store connection of each platform is made from, by either of its two names. */
+export const STORE_APP: Record<
+  OrderMonitorPlatform,
+  { appId: string; appName: string }
+> = {
+  vtex: { appId: "deco/vtex", appName: "vtex" },
+  shopify: { appId: "deco/shopify", appName: "shopify" },
+};
 
 /**
  * What the ingest declares per platform: its binding's type, and the reads of
@@ -63,30 +70,53 @@ type StoreConnection = Pick<
 const filled = (value: unknown) =>
   typeof value === "string" && value.trim() !== "";
 
+/** The platform `connection` is a store connection of, by its app; null for any other connection. */
+function storeApp(
+  connection: Pick<ConnectionEntity, "app_id" | "app_name">,
+): OrderMonitorPlatform | null {
+  // VTEX first, as when it was the only one.
+  for (const platform of ["vtex", "shopify"] as const) {
+    const { appId, appName } = STORE_APP[platform];
+    if (connection.app_id === appId || connection.app_name === appName) {
+      return platform;
+    }
+  }
+  return null;
+}
+
 /** The platform `connection` is a store of, once it holds what its ingest leases; null otherwise. */
 export function storePlatform(
   connection: StoreConnection,
 ): OrderMonitorPlatform | null {
   const state = connection.configuration_state;
-  if (connection.app_id === VTEX_APP_ID || connection.app_name === "vtex") {
-    return !!state?.accountName && !!state.appKey && !!state.appToken
-      ? "vtex"
-      : null;
+  switch (storeApp(connection)) {
+    case "vtex":
+      return !!state?.accountName && !!state.appKey && !!state.appToken
+        ? "vtex"
+        : null;
+    case "shopify": {
+      // A static Admin API token on the connection, or the app's client
+      // credentials in its configuration, which the ingest mints its own
+      // short-lived tokens from: an app created since 2026-12-01 has no static
+      // one. A client secret beside a token only verifies webhooks.
+      const credentials =
+        filled(connection.connection_token) ||
+        (filled(state?.clientId) && filled(state?.clientSecret));
+      return filled(state?.storeDomain) && credentials ? "shopify" : null;
+    }
+    default:
+      return null;
   }
-  if (
-    connection.app_id === SHOPIFY_APP_ID ||
-    connection.app_name === "shopify"
-  ) {
-    // A static Admin API token on the connection, or the app's client
-    // credentials in its configuration, which the ingest mints its own
-    // short-lived tokens from: an app created since 2026-12-01 has no static one.
-    const credentials =
-      filled(connection.connection_token) ||
-      (filled(state?.clientId) && filled(state?.clientSecret));
-    return filled(state?.storeDomain) && credentials ? "shopify" : null;
-  }
-  return null;
 }
+
+/** What the Shopify ingest leases from its store connection. */
+const shopifyLease = (connection: StoreConnection) => [
+  connection.configuration_state?.storeDomain,
+  connection.configuration_state?.apiVersion,
+  connection.configuration_state?.clientId,
+  connection.configuration_state?.clientSecret,
+  connection.connection_token,
+];
 
 /** One per store connection, so two saves racing to install it collide on the id. */
 export function orderIngestId(storeConnectionId: string): string {
@@ -107,6 +137,11 @@ async function shopifyMonitorEnabled(
  * includes it. Best-effort: the save that calls this has already landed, so a
  * failure (a key the platform rejects, an ingest that is down) is logged, not
  * thrown.
+ *
+ * `previous` is the connection before the save. A Shopify ingest registers its
+ * webhooks on one store with one app's credentials, so when either changed the
+ * ingest already bound is configured again. A VTEX one leases its key on every
+ * use and is left as it is.
  */
 export async function provisionOrderIngest(
   ctx: StudioContext,
@@ -114,12 +149,19 @@ export async function provisionOrderIngest(
     organization: OrganizationScope;
     userId: string;
     connection: ConnectionEntity;
+    previous?: StoreConnection;
   },
 ): Promise<void> {
   const platform = storePlatform(params.connection);
   if (!platform) return;
   const ingestUrl = orderIngestUrls()?.[platform];
   if (!ingestUrl) return;
+  const { previous, ...install } = params;
+  const next = shopifyLease(params.connection);
+  const reconfigure =
+    platform === "shopify" &&
+    previous !== undefined &&
+    shopifyLease(previous).some((value, i) => value !== next[i]);
   try {
     if (
       platform === "shopify" &&
@@ -130,7 +172,12 @@ export async function provisionOrderIngest(
     if (!(await orgHasFeature(ctx, params.organization.id, "monitoring"))) {
       return;
     }
-    await ensureOrderIngest(ctx, { ...params, platform, ingestUrl });
+    await ensureOrderIngest(ctx, {
+      ...install,
+      platform,
+      ingestUrl,
+      reconfigure,
+    });
   } catch (error) {
     console.error(
       `[order-ingest] installing the order ingest on a ${orderMonitorPlatformName(platform)} connection failed`,
@@ -141,36 +188,60 @@ export async function provisionOrderIngest(
 }
 
 /**
- * The org's Shopify connections get their ingest: what turning
- * `order_monitor_shopify` on does, since the flag kept every save of them so
- * far from installing one. Each install is `provisionOrderIngest`, which skips
- * a connection without its credentials or with an ingest already; never throws.
+ * The order ingests bound to a store connection that was just deleted go with
+ * it: left behind, the store would keep being judged on a lake nothing writes
+ * to any more, and `orders_drop` would alert on a store that is gone. Deleting
+ * an ingest takes its verdicts and forecasts along; the ingest worker stops on
+ * its next lease, which Studio now refuses. Best-effort, like the install: the
+ * deletion that calls this has already landed.
  */
-export async function provisionShopifyOrderIngests(
+export async function removeOrderIngests(
   ctx: StudioContext,
-  params: { organization: OrganizationScope; userId: string },
+  params: {
+    organizationId: string;
+    connection: Pick<ConnectionEntity, "id" | "app_id" | "app_name">;
+  },
 ): Promise<void> {
+  const { organizationId, connection } = params;
+  const platform = storeApp(connection);
+  if (!platform) return;
   try {
-    const { items } = await ctx.storage.connections.list(
-      params.organization.id,
-      {
-        where: {
-          operator: "or",
-          conditions: [
-            { field: ["app_id"], operator: "eq", value: SHOPIFY_APP_ID },
-            { field: ["app_name"], operator: "eq", value: "shopify" },
-          ],
-        },
-      },
+    // The one the save installs, by its id, and any installed another way
+    // (the Monitor's own dialog), by the URL it sits at.
+    const ingestUrl = orderIngestUrls()?.[platform];
+    const [own, installed] = await Promise.all([
+      ctx.storage.connections.findById(
+        orderIngestId(connection.id),
+        organizationId,
+      ),
+      ingestUrl
+        ? ctx.storage.connections
+            .list(organizationId, {
+              where: {
+                field: ["connection_url"],
+                operator: "eq",
+                value: ingestUrl,
+              },
+            })
+            .then((result) => result.items)
+        : [],
+    ]);
+    const bound = new Set(
+      [...(own ? [own] : []), ...installed]
+        .filter(
+          (c) =>
+            ingestBoundTo(c.configuration_state, platform) === connection.id,
+        )
+        .map((c) => c.id),
     );
-    for (const connection of items) {
-      if (connection.status !== "active") continue;
-      await provisionOrderIngest(ctx, { ...params, connection });
+    for (const id of bound) {
+      await ctx.storage.connections.delete(id);
+      invalidateConnectionCaches(id);
     }
   } catch (error) {
     console.error(
-      "[order-ingest] installing the order ingest on the org's Shopify connections failed",
-      { organizationId: params.organization.id },
+      `[order-ingest] removing the order ingest of a deleted ${orderMonitorPlatformName(platform)} connection failed`,
+      { connectionId: connection.id },
       error,
     );
   }
@@ -178,11 +249,12 @@ export async function provisionShopifyOrderIngests(
 
 /**
  * The install itself, past the deployment, flag and plan gates: reuses an
- * ingest already bound to this store connection (no-op) or an unbound one,
- * else creates one, then saves its binding, which leases the store's
- * credentials and has the ingest register the store's order hook. An ingest
+ * ingest already bound to this store connection or an unbound one, else
+ * creates one, then saves its binding, which leases the store's credentials
+ * and has the ingest register the store's order hook. An ingest already bound
+ * is left alone unless `reconfigure` asks for that save again. An ingest
  * created here that fails to bind is deleted, so no store lists that never
- * gets data.
+ * gets data; one that was there before a failed save stays, with its grants.
  */
 async function ensureOrderIngest(
   ctx: StudioContext,
@@ -192,6 +264,7 @@ async function ensureOrderIngest(
     connection: ConnectionEntity;
     platform: OrderMonitorPlatform;
     ingestUrl: string;
+    reconfigure: boolean;
   },
 ): Promise<void> {
   const {
@@ -200,6 +273,7 @@ async function ensureOrderIngest(
     connection: store,
     platform,
     ingestUrl,
+    reconfigure,
   } = params;
   const boundTo = (ingest: ConnectionEntity) =>
     ingestBoundTo(ingest.configuration_state, platform);
@@ -207,9 +281,10 @@ async function ensureOrderIngest(
     organization.id,
     { where: { field: ["connection_url"], operator: "eq", value: ingestUrl } },
   );
-  if (ingests.some((c) => boundTo(c) === store.id)) return;
+  const bound = ingests.find((c) => boundTo(c) === store.id);
+  if (bound && !reconfigure) return;
 
-  let ingest = ingests.find((c) => boundTo(c) === undefined);
+  let ingest = bound ?? ingests.find((c) => boundTo(c) === undefined);
   const created = !ingest;
   if (!ingest) {
     const id = orderIngestId(store.id);

@@ -4,8 +4,43 @@ import {
   DEFAULT_ON_FLAGS,
   ModelSlotSchema,
   orgFlagEnabled,
+  orgFlagTurnedOn,
   SubmoduleCredentialSchema,
 } from "./schema";
+
+describe("orgFlagTurnedOn", () => {
+  const flag = "order_monitor_shopify";
+
+  it("is true only when the flag went from off to on", () => {
+    expect(orgFlagTurnedOn(null, { [flag]: true }, flag)).toBe(true);
+    expect(orgFlagTurnedOn({}, { [flag]: true }, flag)).toBe(true);
+    expect(orgFlagTurnedOn({ [flag]: false }, { [flag]: true }, flag)).toBe(
+      true,
+    );
+  });
+
+  it("is false when it was already on, stays off, or turns off", () => {
+    expect(orgFlagTurnedOn({ [flag]: true }, { [flag]: true }, flag)).toBe(
+      false,
+    );
+    expect(orgFlagTurnedOn(null, null, flag)).toBe(false);
+    expect(orgFlagTurnedOn({}, { voice_mode: true }, flag)).toBe(false);
+    expect(orgFlagTurnedOn({ [flag]: true }, { [flag]: false }, flag)).toBe(
+      false,
+    );
+    // A replace that drops the key leaves it unset, which is off.
+    expect(orgFlagTurnedOn({ [flag]: true }, {}, flag)).toBe(false);
+  });
+
+  it("counts a default-on flag as on while unset", () => {
+    expect(
+      orgFlagTurnedOn({}, { reviewer_enabled: true }, "reviewer_enabled"),
+    ).toBe(false);
+    expect(
+      orgFlagTurnedOn({ reviewer_enabled: false }, {}, "reviewer_enabled"),
+    ).toBe(true);
+  });
+});
 
 describe("orgFlagEnabled", () => {
   it("default-on flags read as enabled unless stored exactly false", () => {

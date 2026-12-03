@@ -219,6 +219,7 @@ async function evaluateOneStore(
     const verdicts = evaluateStore(
       day,
       await loadThresholds(new AlertStorage(requireDb()), organizationId),
+      store.platform ?? "vtex",
     );
     const today = day.days[0];
     const inHour = Math.floor(day.done / 4) * 4;
