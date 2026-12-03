@@ -2,6 +2,7 @@ process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { rm } from "node:fs/promises";
+import { sql } from "kysely";
 import { auth } from "../../auth";
 import type { StudioDatabase } from "../../database";
 import {
@@ -10,7 +11,9 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
+import { invalidateOrgNoticeCache } from "../../core/org-notice-gate";
 import { ChannelsStorage } from "../../storage/channels";
+import { OrganizationNoticeStorage } from "../../storage/organization-notices";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import { createApp } from "../app";
 
@@ -503,6 +506,288 @@ describe("the channel ingestion route", () => {
       ]);
       expect(await files().get("org_1", "home", path)).toBeNull();
       expect((await stored(mine.id))[0]?.attachments).toBeNull();
+    });
+  });
+
+  describe("by the token alone", () => {
+    const call = (
+      route: "whoami" | "events" | "uploads",
+      bearer: string,
+      body?: unknown,
+    ) =>
+      app.fetch(
+        new Request(`http://test/api/channels/ingest/${route}`, {
+          method: route === "whoami" ? "GET" : "POST",
+          headers: {
+            ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+            "content-type": "application/json",
+          },
+          body:
+            route === "whoami"
+              ? undefined
+              : typeof body === "string"
+                ? body
+                : JSON.stringify(body),
+        }),
+      );
+    const photo = {
+      kind: "attachment",
+      conversation_id: "chat-1",
+      message_id: "m-1",
+      type: "image/png",
+    };
+    const bodies = {
+      whoami: undefined,
+      events: { events: events(1) },
+      uploads: photo,
+    };
+    const routes = ["whoami", "events", "uploads"] as const;
+    const addOrg = (id: string, slug: string, metadata?: string) =>
+      database.db
+        .insertInto("organization")
+        .values({
+          id,
+          slug,
+          name: slug,
+          metadata: metadata ?? null,
+          createdAt: new Date().toISOString(),
+        })
+        .execute();
+    const setFlag = (org: string, on: boolean) =>
+      sql`
+        INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
+        VALUES (${org}, ${JSON.stringify({ channels_enabled: on })}::jsonb, now(), now())
+        ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
+      `.execute(database.db);
+
+    it("whoami names the token's organization and connection, and nothing else", async () => {
+      await addOrg("org_ingest", "ingest-team");
+      const created = await channels.createConnection({
+        organizationId: "org_ingest",
+        source: "whatsapp",
+        externalId: "+5500000000000",
+        name: "Support line",
+        kind: "business",
+      });
+      if (!created) throw new Error("connection not created");
+      const bare = await connect("org_1", "bot-1");
+
+      const res = await call("whoami", created.token);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        organization: { id: "org_ingest", slug: "ingest-team" },
+        connection: {
+          id: created.connection.id,
+          source: "whatsapp",
+          external_id: "+5500000000000",
+          name: "Support line",
+          kind: "business",
+        },
+      });
+      expect(await (await call("whoami", bare.token)).json()).toEqual({
+        organization: { id: "org_1", slug: "org_1" },
+        connection: {
+          id: bare.id,
+          source: "discord",
+          external_id: "bot-1",
+          name: null,
+          kind: null,
+        },
+      });
+    });
+
+    it("refuses a missing, malformed, unknown, rotated or deleted token, and an archived org's, alike", async () => {
+      const rotated = await connect("org_1", "bot-1");
+      expect(await channels.rotateToken("org_1", rotated.id)).toMatch(/^chit_/);
+      const deleted = await connect("org_1", "bot-2");
+      await channels.deleteConnection("org_1", deleted.id);
+      await addOrg("org_gone", "gone-team", JSON.stringify({ archived: true }));
+      const archived = await connect("org_gone", "bot-1");
+
+      for (const token of [
+        "",
+        "not-a-token",
+        `chit_${"0".repeat(64)}`,
+        rotated.token,
+        `${rotated.token}0`,
+        rotated.token.toUpperCase(),
+        deleted.token,
+        archived.token,
+      ]) {
+        for (const route of routes) {
+          const res = await call(route, token, bodies[route]);
+          expect(res.status).toBe(401);
+          expect(await res.json()).toEqual({ error: "Unauthorized" });
+        }
+      }
+    });
+
+    it("events: the same answers as under the org's path, into the token's connection only", async () => {
+      await addOrg("org_ingest", "ingest-team");
+      const mine = await connect("org_ingest", "bot-1");
+      const sibling = await connect("org_ingest", "bot-2");
+      const foreign = await connect("org_1", "bot-1");
+
+      for (const body of [
+        "not json",
+        {},
+        { events: [] },
+        { events: events(501) },
+      ]) {
+        const byToken = await call("events", mine.token, body);
+        const byPath = await post("ingest-team", mine.id, body, mine.token);
+        expect(byToken.status).toBe(400);
+        expect(await byToken.json()).toEqual(await byPath.json());
+      }
+
+      const batch = {
+        events: [
+          {
+            type: "conversation.upsert",
+            conversation: { id: "chat-1", kind: "channel", title: "general" },
+          },
+          ...events(3),
+        ],
+      };
+      const res = await call("events", mine.token, batch);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ accepted: 4 });
+      expect(
+        await (await post("ingest-team", mine.id, batch, mine.token)).json(),
+      ).toEqual({ accepted: 4 });
+
+      const messagesOf = async (org: string, connectionId: string) =>
+        (
+          await channels.listMessages(org, {
+            connectionId,
+            conversationId: "chat-1",
+            limit: 10,
+          })
+        ).messages;
+      expect(await messagesOf("org_ingest", mine.id)).toHaveLength(3);
+      expect(await messagesOf("org_ingest", sibling.id)).toEqual([]);
+      expect(await messagesOf("org_1", foreign.id)).toEqual([]);
+    });
+
+    it("uploads: the grant points at the org's own upload route, and the file lands there", async () => {
+      await addOrg("org_ingest", "ingest-team");
+      const mine = await connect("org_ingest", "bot-1");
+      const png = new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ]);
+
+      for (const [body, status] of [
+        ["not json", 400],
+        [{ kind: "attachment", conversation_id: "chat-1" }, 400],
+        [{ ...photo, size: 25 * 1024 * 1024 + 1 }, 413],
+      ] as const) {
+        const byToken = await call("uploads", mine.token, body);
+        const byPath = await app.fetch(
+          new Request(
+            `http://test/api/ingest-team/channels/connections/${mine.id}/uploads`,
+            {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${mine.token}`,
+                "content-type": "application/json",
+              },
+              body: typeof body === "string" ? body : JSON.stringify(body),
+            },
+          ),
+        );
+        expect(byToken.status).toBe(status);
+        expect(await byToken.json()).toEqual(await byPath.json());
+      }
+
+      const res = await call("uploads", mine.token, photo);
+      expect(res.status).toBe(200);
+      const { path, upload_url } = (await res.json()) as {
+        path: string;
+        upload_url: string;
+      };
+      expect(path).toBe("channels/media/discord/chat-1/m-1/0.png");
+      const target = new URL(upload_url).pathname;
+      expect(target).toStartWith("/api/ingest-team/fs/home/upload/");
+
+      try {
+        const put = await app.fetch(
+          new Request(`http://test${target}`, { method: "PUT", body: png }),
+        );
+        expect(put.status).toBe(200);
+        expect(
+          await new OrgFsEntryStorage(database.db).get(
+            "org_ingest",
+            "home",
+            path,
+          ),
+        ).not.toBeNull();
+
+        const sent = await call("events", mine.token, {
+          events: [
+            {
+              type: "message.upsert",
+              message: {
+                id: "m-1",
+                conversation_id: "chat-1",
+                ts: "2026-01-01T00:00:00.000Z",
+                attachments: [{ type: "image/png", path }],
+              },
+            },
+          ],
+        });
+        expect(await sent.json()).toEqual({
+          accepted: 1,
+          media: { copied: 1, pending: 0 },
+        });
+      } finally {
+        await rm("./data/assets/org_ingest", { recursive: true, force: true });
+      }
+    });
+
+    it("ingests whatever `channels_enabled` says, as the org's path does", async () => {
+      const mine = await connect("org_1", "bot-1");
+      for (const on of [false, true]) {
+        await setFlag("org_1", on);
+        const batch = { events: events(1) };
+        expect((await call("events", mine.token, batch)).status).toBe(200);
+        expect((await post("org_1", mine.id, batch, mine.token)).status).toBe(
+          200,
+        );
+        expect((await call("uploads", mine.token, photo)).status).toBe(200);
+        expect((await call("whoami", mine.token)).status).toBe(200);
+      }
+    });
+
+    it("a blocked org's writes answer 403 as under its path; whoami still answers", async () => {
+      await addOrg("org_ingest_blocked", "blocked-team");
+      const mine = await connect("org_ingest_blocked", "bot-1");
+      await new OrganizationNoticeStorage(database.db).setActive({
+        organizationId: "org_ingest_blocked",
+        notice: { severity: "block", title: "Blocked", message: "Blocked" },
+        by: "user_1",
+      });
+      invalidateOrgNoticeCache("org_ingest_blocked");
+
+      const byPath = await post(
+        "blocked-team",
+        mine.id,
+        { events: events(1) },
+        mine.token,
+      );
+      expect(byPath.status).toBe(403);
+      const refusal = await byPath.json();
+      expect(refusal.code).toBe("org_blocked");
+      for (const route of ["events", "uploads"] as const) {
+        const res = await call(route, mine.token, bodies[route]);
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual(refusal);
+      }
+      expect((await call("whoami", mine.token)).status).toBe(200);
+      // Auth still comes first: a blocked org is not disclosed to a bad token.
+      expect(
+        (await call("events", `chit_${"0".repeat(64)}`, bodies.events)).status,
+      ).toBe(401);
+      invalidateOrgNoticeCache("org_ingest_blocked");
     });
   });
 });

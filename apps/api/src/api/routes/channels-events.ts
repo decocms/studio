@@ -1,18 +1,27 @@
 /**
  * Channel ingestion: a channel worker pushes normalized events for one
  * connection, authenticated by that connection's own token (`chit_…`). The
- * organization and the connection come from the token, never from the body;
- * the path only has to agree with them.
+ * organization and the connection come from the token, never from the body.
+ * The token is all a worker stores:
  *
- *   POST /api/:org/channels/connections/:connectionId/events
- *   Authorization: Bearer chit_<64 hex>
+ *   GET  /api/channels/ingest/whoami
+ *   → 200 { "organization": { "id", "slug" },
+ *           "connection": { "id", "source", "external_id", "name", "kind" } }
+ *   POST /api/channels/ingest/events
  *   { "events": ChannelEvent[] }  (1..500)
  *   → 200 { "accepted": n }
+ *   POST /api/channels/ingest/uploads
+ *
+ * all three with `Authorization: Bearer chit_<64 hex>`. The older addresses
+ * name the org and the connection too, and only have to agree with the token:
+ *
+ *   POST /api/:org/channels/connections/:connectionId/events
+ *   POST /api/:org/channels/connections/:connectionId/uploads
  *
  * A message's files and people's pictures are stored by the worker too, in
  * the org's `home` volume, one file at a time:
  *
- *   1. POST /api/:org/channels/connections/:connectionId/uploads
+ *   1. POST …/uploads
  *      { "kind": "attachment", "conversation_id", "message_id",
  *        "name"?, "type"?, "size"?, "position"? }
  *      or { "kind": "avatar", "person_id", "type"?, "size"? }
@@ -24,18 +33,25 @@
  *      "pending" } }: a file not there yet leaves its attachment `pending`.
  *
  * Studio builds every path and accepts no other (`channel-uploads.ts`).
- * Neither route is rate limited: a batch is bounded by its size, an upload by
- * the volume's quota.
+ * No route here is rate limited: a batch is bounded by its size, an upload by
+ * the volume's quota. Under either address a blocked organization's writes
+ * answer 403 `org_blocked`; an archived organization's token is refused.
  */
 
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { isOrgBlocked } from "@/core/org-notice-gate";
 import { getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
 import { mintOrgFsUploadToken } from "@/file-storage/upload-grant";
-import { CHANNEL_TOKEN_PREFIX, ChannelEventSchema } from "@/storage/channels";
+import {
+  CHANNEL_TOKEN_PREFIX,
+  ChannelEventSchema,
+  type TokenConnection,
+} from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
@@ -43,6 +59,8 @@ import {
 } from "@/tools/channels/channel-uploads";
 import { AVATAR_RECHECK_MS } from "@/tools/channels/hub-avatars";
 import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
+import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
+import { bindOrganization } from "../middleware/resolve-org-from-path";
 import { bearerToken } from "./credential-vault";
 
 const MAX_BODY_SIZE = 1_048_576; // 1MB
@@ -53,129 +71,186 @@ const ChannelEventsBodySchema = z.object({
   events: z.array(ChannelEventSchema).min(1).max(500),
 });
 
-type Ctx = Context<{ Variables: { studioContext: StudioContext } }>;
+type Env = {
+  Variables: {
+    studioContext: StudioContext;
+    channelConnection: TokenConnection;
+  };
+};
+type Ctx = Context<Env>;
 
-/** The connection the request's token belongs to, when the path agrees. */
-async function connectionOf(c: Ctx) {
-  const ctx = c.get("studioContext");
+/** The connection the request's token was issued for. */
+async function connectionOf(c: Ctx): Promise<TokenConnection | null> {
   const token = bearerToken(c.req.header("authorization"));
-  const owner =
-    token && TOKEN.test(token)
-      ? await ctx.storage.channels.connectionForToken(token)
-      : null;
-  return owner &&
-    owner.id === c.req.param("connectionId") &&
-    owner.organizationId === ctx.organization?.id
-    ? owner
+  return token && TOKEN.test(token)
+    ? c.get("studioContext").storage.channels.connectionForToken(token)
     : null;
 }
 
 // One answer for every failure: no hint which part was wrong.
 const unauthorized = (c: Ctx) => c.json({ error: "Unauthorized" }, 401);
 
+/** Under `/api/:org`: the path has to agree with the token. */
+const pathAgreesWithToken: MiddlewareHandler<Env> = async (c, next) => {
+  const owner = await connectionOf(c);
+  if (
+    !owner ||
+    owner.id !== c.req.param("connectionId") ||
+    owner.organizationId !== c.get("studioContext").organization?.id
+  ) {
+    return unauthorized(c);
+  }
+  c.set("channelConnection", owner);
+  return next();
+};
+
+/**
+ * With no org in the path the token names it: bind the request to the
+ * connection's organization as `resolveOrgFromPath` would, and refuse what
+ * that path refuses (an archived org, a blocked org's writes).
+ */
+const organizationFromToken: MiddlewareHandler<Env> = async (c, next) => {
+  const ctx = c.get("studioContext");
+  const owner = await connectionOf(c);
+  if (!owner || isOrgArchived(owner.organization)) return unauthorized(c);
+  bindOrganization(ctx, owner.organization, undefined);
+  if (
+    c.req.method !== "GET" &&
+    (await isOrgBlocked(ctx.db, owner.organizationId))
+  ) {
+    return c.json(ORG_BLOCKED_BODY, 403);
+  }
+  c.set("channelConnection", owner);
+  return next();
+};
+
+const eventsBodyLimit = bodyLimit({
+  maxSize: MAX_BODY_SIZE,
+  onError: (c) => c.json({ error: "Payload too large" }, 413),
+});
+const uploadsBodyLimit = bodyLimit({
+  maxSize: MAX_UPLOAD_REQUEST_SIZE,
+  onError: (c) => c.json({ error: "Payload too large" }, 413),
+});
+
+async function ingestEvents(c: Ctx) {
+  const ctx = c.get("studioContext");
+  const owner = c.get("channelConnection");
+
+  const parsed = ChannelEventsBodySchema.safeParse(
+    await c.req.json().catch(() => null),
+  );
+  if (!parsed.success) {
+    return c.json({ error: "Invalid body", details: parsed.error.issues }, 400);
+  }
+  const { orgFs } = ctx;
+  const resolved = await resolveEventFiles(
+    owner.source,
+    parsed.data.events,
+    async (volume, paths) =>
+      orgFs ? orgFs.filesExist(volume, paths) : new Set<string>(),
+  );
+  if (!resolved.ok) {
+    return c.json({ error: "Invalid body", details: resolved.issues }, 400);
+  }
+  const { files } = resolved;
+
+  await ctx.storage.channels.ingest(
+    owner.organizationId,
+    owner.id,
+    files.events,
+  );
+  await ctx.storage.channels.recordAvatarPaths(
+    owner.id,
+    files.avatars,
+    new Date(Date.now() + AVATAR_RECHECK_MS),
+  );
+  // After the messages: a failure here answers 500 and the worker's
+  // retry of the batch removes what is left.
+  if (orgFs) {
+    for (const dir of files.removed) {
+      await orgFs.delete(MEDIA_VOLUME, dir, { actor: MEDIA_ACTOR });
+    }
+  }
+  const named = files.copied + files.pending;
+  return c.json({
+    accepted: parsed.data.events.length,
+    ...(named > 0
+      ? { media: { copied: files.copied, pending: files.pending } }
+      : {}),
+  });
+}
+
+async function grantUpload(c: Ctx) {
+  const ctx = c.get("studioContext");
+  const owner = c.get("channelConnection");
+
+  const parsed = ChannelUploadRequestSchema.safeParse(
+    await c.req.json().catch(() => null),
+  );
+  if (!parsed.success) {
+    return c.json({ error: "Invalid body", details: parsed.error.issues }, 400);
+  }
+  if (!ctx.orgFs) {
+    return c.json({ error: "Object storage not configured" }, 503);
+  }
+  const plan = planChannelUpload(owner.source, parsed.data);
+  if (!plan.ok) return c.json({ error: plan.error }, plan.status);
+
+  const { grant } = plan;
+  const token = mintOrgFsUploadToken({
+    organizationId: owner.organizationId,
+    ...grant,
+  });
+  const org = encodeURIComponent(
+    ctx.organization?.slug ?? owner.organizationId,
+  );
+  return c.json({
+    path: grant.path,
+    upload_url: `${getPublicUrl()}/api/${org}/fs/${grant.volume}/upload/${token}`,
+    expires_at: new Date(grant.expiresAt).toISOString(),
+  });
+}
+
+/** `/api/:org/channels/connections/:connectionId/{events,uploads}`. */
 export function createChannelEventsRoutes() {
-  const app = new Hono<{ Variables: { studioContext: StudioContext } }>();
-
+  const app = new Hono<Env>();
+  const base = "/channels/connections/:connectionId";
   app.post(
-    "/channels/connections/:connectionId/events",
-    bodyLimit({
-      maxSize: MAX_BODY_SIZE,
-      onError: (c) => c.json({ error: "Payload too large" }, 413),
-    }),
-    async (c) => {
-      const ctx = c.get("studioContext");
-      const owner = await connectionOf(c);
-      if (!owner) return unauthorized(c);
-
-      const parsed = ChannelEventsBodySchema.safeParse(
-        await c.req.json().catch(() => null),
-      );
-      if (!parsed.success) {
-        return c.json(
-          { error: "Invalid body", details: parsed.error.issues },
-          400,
-        );
-      }
-      const { orgFs } = ctx;
-      const resolved = await resolveEventFiles(
-        owner.source,
-        parsed.data.events,
-        async (volume, paths) =>
-          orgFs ? orgFs.filesExist(volume, paths) : new Set<string>(),
-      );
-      if (!resolved.ok) {
-        return c.json({ error: "Invalid body", details: resolved.issues }, 400);
-      }
-      const { files } = resolved;
-
-      await ctx.storage.channels.ingest(
-        owner.organizationId,
-        owner.id,
-        files.events,
-      );
-      await ctx.storage.channels.recordAvatarPaths(
-        owner.id,
-        files.avatars,
-        new Date(Date.now() + AVATAR_RECHECK_MS),
-      );
-      // After the messages: a failure here answers 500 and the worker's
-      // retry of the batch removes what is left.
-      if (orgFs) {
-        for (const dir of files.removed) {
-          await orgFs.delete(MEDIA_VOLUME, dir, { actor: MEDIA_ACTOR });
-        }
-      }
-      const named = files.copied + files.pending;
-      return c.json({
-        accepted: parsed.data.events.length,
-        ...(named > 0
-          ? { media: { copied: files.copied, pending: files.pending } }
-          : {}),
-      });
-    },
+    `${base}/events`,
+    eventsBodyLimit,
+    pathAgreesWithToken,
+    ingestEvents,
   );
-
   app.post(
-    "/channels/connections/:connectionId/uploads",
-    bodyLimit({
-      maxSize: MAX_UPLOAD_REQUEST_SIZE,
-      onError: (c) => c.json({ error: "Payload too large" }, 413),
-    }),
-    async (c) => {
-      const ctx = c.get("studioContext");
-      const owner = await connectionOf(c);
-      if (!owner) return unauthorized(c);
-
-      const parsed = ChannelUploadRequestSchema.safeParse(
-        await c.req.json().catch(() => null),
-      );
-      if (!parsed.success) {
-        return c.json(
-          { error: "Invalid body", details: parsed.error.issues },
-          400,
-        );
-      }
-      if (!ctx.orgFs) {
-        return c.json({ error: "Object storage not configured" }, 503);
-      }
-      const plan = planChannelUpload(owner.source, parsed.data);
-      if (!plan.ok) return c.json({ error: plan.error }, plan.status);
-
-      const { grant } = plan;
-      const token = mintOrgFsUploadToken({
-        organizationId: owner.organizationId,
-        ...grant,
-      });
-      const org = encodeURIComponent(
-        ctx.organization?.slug ?? owner.organizationId,
-      );
-      return c.json({
-        path: grant.path,
-        upload_url: `${getPublicUrl()}/api/${org}/fs/${grant.volume}/upload/${token}`,
-        expires_at: new Date(grant.expiresAt).toISOString(),
-      });
-    },
+    `${base}/uploads`,
+    uploadsBodyLimit,
+    pathAgreesWithToken,
+    grantUpload,
   );
+  return app;
+}
 
+/** `/api/channels/ingest/{whoami,events,uploads}`: the token alone. */
+export function createChannelIngestRoutes() {
+  const app = new Hono<Env>();
+  app.get("/whoami", organizationFromToken, (c) => {
+    const owner = c.get("channelConnection");
+    return c.json({
+      organization: {
+        id: owner.organization.id,
+        slug: owner.organization.slug,
+      },
+      connection: {
+        id: owner.id,
+        source: owner.source,
+        external_id: owner.externalId,
+        name: owner.name,
+        kind: owner.kind,
+      },
+    });
+  });
+  app.post("/events", eventsBodyLimit, organizationFromToken, ingestEvents);
+  app.post("/uploads", uploadsBodyLimit, organizationFromToken, grantUpload);
   return app;
 }

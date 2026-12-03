@@ -44,7 +44,6 @@ export type Connection =
 /** What the token dialog shows: the token, and the connection it opens. */
 export interface Secret {
   token: string;
-  connectionId: string;
   name: string;
   /** A new connection, or a new token for one that was there. */
   rotated: boolean;
@@ -63,9 +62,12 @@ type Source = (typeof SOURCES)[number];
 
 export const connectionLabel = (c: Connection) => c.name ?? c.external_id;
 
-/** Where a connection's worker posts its events, by the org's id. */
-export const ingestUrl = (orgId: string, connectionId: string) =>
-  `${window.location.origin}/api/${orgId}/channels/connections/${connectionId}/events`;
+/**
+ * Where every connection's worker posts its events: the token it sends names
+ * the org and the connection.
+ */
+export const ingestUrl = () =>
+  `${window.location.origin}/api/channels/ingest/events`;
 
 export function ConnectDialog({
   open,
@@ -96,7 +98,6 @@ export function ConnectDialog({
       setName("");
       onCreated({
         token,
-        connectionId: connection.id,
         name: connectionLabel(connection),
         rotated: false,
       });
@@ -215,7 +216,6 @@ export function TokenOnceDialog({
   onClose: () => void;
 }) {
   const t = useT();
-  const { org } = useProjectContext();
   return (
     <Dialog open={secret !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-xl">
@@ -241,7 +241,7 @@ export function TokenOnceDialog({
             />
             <CopySnippet
               label={t("channels.token.endpoint")}
-              code={ingestUrl(org.id, secret.connectionId)}
+              code={ingestUrl()}
             />
           </div>
         )}
@@ -280,8 +280,7 @@ export function ConnectionConfirm({
   const rotate = useMutation({
     mutationFn: (id: string) =>
       studio.call("CHANNELS_CONNECTION_ROTATE_TOKEN", { id }),
-    onSuccess: ({ token }, id) =>
-      onToken({ token, connectionId: id, name, rotated: true }),
+    onSuccess: ({ token }) => onToken({ token, name, rotated: true }),
     onError: (error: Error) => toast.error(error.message),
   });
   const remove = useMutation({

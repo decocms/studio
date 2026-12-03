@@ -366,7 +366,7 @@ function Overview({ connection }: { connection: Connection }) {
         <div className="rounded-lg border">
           <CopySnippet
             label={t("channels.token.endpoint")}
-            code={ingestUrl(org.id, connection.id)}
+            code={ingestUrl()}
           />
         </div>
       </section>
