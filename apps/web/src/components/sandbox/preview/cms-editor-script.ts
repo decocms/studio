@@ -49,19 +49,32 @@ export const CMS_EDITOR_SCRIPT = `(function() {
     saveScrollPending = true;
     requestAnimationFrame(function() { saveScrollPending = false; saveScroll(); });
   }, { passive: true });
+  // Offset still being restored; leaving mid-restore keeps it instead of the half-scrolled one.
+  var pendingRestore = null;
+  // Editing a field outlasts the last scroll event; stamp on leave too.
+  window.addEventListener("pagehide", function() {
+    if (!pendingRestore) return saveScroll();
+    try {
+      sessionStorage.setItem(SCROLL_KEY, JSON.stringify({
+        x: pendingRestore.x || 0, y: pendingRestore.y || 0, t: Date.now()
+      }));
+    } catch (_) {}
+  });
   (function restoreScroll() {
     var raw = null;
     try { raw = sessionStorage.getItem(SCROLL_KEY); } catch (_) {}
     if (!raw) return;
     var saved = null;
     try { saved = JSON.parse(raw); } catch (_) { return; }
-    if (!saved || (Date.now() - saved.t) > 10000) return;
+    if (!saved || (Date.now() - saved.t) > 30000) return;
     if (!saved.x && !saved.y) return;
     var attempts = 0;
+    pendingRestore = saved;
     var apply = function() {
       attempts++;
       window.scrollTo(saved.x || 0, saved.y || 0);
       if (attempts < 8) setTimeout(apply, 120);
+      else pendingRestore = null;
     };
     apply();
   })();
@@ -419,6 +432,12 @@ export const CMS_EDITOR_SCRIPT = `(function() {
         applyColor(lastKind);
         if (highlight.style.display !== "none") positionHighlight(lastSection);
       }
+      return;
+    }
+    if (e.data && e.data.type === "cms-editor::scroll-to" && Number.isInteger(e.data.sectionIndex)) {
+      var target = getAllSections()[e.data.sectionIndex];
+      // Instant: picking a variant section can reload the frame, which would cut a smooth scroll short.
+      if (target) target.scrollIntoView({ block: "start" });
       return;
     }
     // Parent-driven clear: the cross-origin iframe can't self-detect a frame exit.

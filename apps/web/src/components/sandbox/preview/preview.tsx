@@ -1562,12 +1562,19 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     win.postMessage({ type: "cms-editor::deactivate" }, origin);
   };
 
-  /** v8: the wireframe scrolls a section picked in the list into view. */
+  /** Scroll a section picked in the list into view: v8 via the wireframe, v7 via the injected script. */
   const scrollToSection = (sectionIndex: number) => {
-    channelRef.current?.wireframe({
-      type: "wireframe:scroll-to",
-      sectionIndex,
-    });
+    if (v8) {
+      channelRef.current?.wireframe({
+        type: "wireframe:scroll-to",
+        sectionIndex,
+      });
+      return;
+    }
+    const win = previewIframeRef.current?.contentWindow;
+    const origin = editorBridgeOrigin;
+    if (!win || !origin) return;
+    win.postMessage({ type: "cms-editor::scroll-to", sectionIndex }, origin);
   };
 
   // Parent-driven clear: the cross-origin iframe can't self-detect a frame exit.
