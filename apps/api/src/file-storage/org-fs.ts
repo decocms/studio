@@ -707,6 +707,19 @@ export class OrgFs {
     return new Set(found);
   }
 
+  /** Which of `paths` are there, files and directories — one batch query. */
+  async entryKinds(
+    volume: string,
+    paths: string[],
+  ): Promise<Map<string, "file" | "dir">> {
+    assertValidVolume(volume);
+    return this.manifest.liveKinds({
+      organizationId: this.organizationId,
+      volume,
+      paths: paths.map((p) => normalizeFsPath(p)),
+    });
+  }
+
   /**
    * Most recently written live files across every volume, newest first.
    * Powers the Library page's "Recently added" feed.

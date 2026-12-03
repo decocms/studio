@@ -39,10 +39,10 @@ import { CHANNEL_TOKEN_PREFIX, ChannelEventSchema } from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
+  removeMediaDirs,
   resolveEventFiles,
 } from "@/tools/channels/channel-uploads";
 import { AVATAR_RECHECK_MS } from "@/tools/channels/hub-avatars";
-import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
 import { bearerToken } from "./credential-vault";
 
 const MAX_BODY_SIZE = 1_048_576; // 1MB
@@ -120,11 +120,7 @@ export function createChannelEventsRoutes() {
       );
       // After the messages: a failure here answers 500 and the worker's
       // retry of the batch removes what is left.
-      if (orgFs) {
-        for (const dir of files.removed) {
-          await orgFs.delete(MEDIA_VOLUME, dir, { actor: MEDIA_ACTOR });
-        }
-      }
+      if (orgFs) await removeMediaDirs(orgFs, files.removed);
       const named = files.copied + files.pending;
       return c.json({
         accepted: parsed.data.events.length,
