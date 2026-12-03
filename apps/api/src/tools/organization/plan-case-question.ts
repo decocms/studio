@@ -11,8 +11,8 @@
 import { generateObject } from "ai";
 import { z } from "zod";
 import { BUSINESS_CASE_LIMITS } from "@decocms/shared/business-case";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { retry } from "@decocms/shared/std";
+import { orgHasAiService } from "../../core/ai-service";
 import { defineTool } from "../../core/define-tool";
 import { resolveTier } from "../../core/resolve-tier";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
@@ -135,9 +135,8 @@ export const PLAN_CASE_NEXT_QUESTION = defineTool({
     requireAuth(ctx);
     await ctx.access.check();
     const org = requireOrganization(ctx);
-    const settings = await ctx.storage.organizationSettings.get(org.id);
-    if (!orgFlagEnabled(settings?.flags, "plan_page_enabled")) {
-      throw new Error("The Plan page is not enabled for this organization");
+    if (!(await orgHasAiService(ctx, org.id))) {
+      throw new Error("The AI service is not enabled for this organization");
     }
 
     if (input.answers.length >= PLAN_CASE_MAX_QUESTIONS) {

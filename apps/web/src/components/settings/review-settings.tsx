@@ -20,7 +20,6 @@ import {
   Pilcrow01,
   SearchLg,
   Stars02,
-  Target04,
   Terminal,
   UserSquare,
 } from "@untitledui/icons";
@@ -416,12 +415,6 @@ export function PlanSettings() {
   return (
     <SettingsSection title={t("settings.plan.sectionTitle")}>
       <SettingsCard>
-        <FlagToggle
-          flag="plan_page_enabled"
-          icon={<Target04 size={16} />}
-          titleKey="settings.plan.pageTitle"
-          descriptionKey="settings.plan.pageDescription"
-        />
         <FlagToggle
           flag="plan_goals_enabled"
           icon={<Flag01 size={16} />}

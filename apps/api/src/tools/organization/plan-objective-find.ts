@@ -1,7 +1,7 @@
 /** ORGANIZATION_PLAN_OBJECTIVE_FIND — proposes the store goal; a member saves it with ORGANIZATION_PLAN_OBJECTIVE_SET. */
 
 import { z } from "zod";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { orgHasAiService } from "../../core/ai-service";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
 import {
@@ -28,9 +28,8 @@ export const ORGANIZATION_PLAN_OBJECTIVE_FIND = defineTool({
     requireAuth(ctx);
     await ctx.access.check();
     const org = requireOrganization(ctx);
-    const settings = await ctx.storage.organizationSettings.get(org.id);
-    if (!orgFlagEnabled(settings?.flags, "plan_page_enabled")) {
-      throw new Error("The Plan page is not enabled for this organization");
+    if (!(await orgHasAiService(ctx, org.id))) {
+      throw new Error("The AI service is not enabled for this organization");
     }
     return firstFinding(await findBrandGoals(ctx, org.id, { limit: 1 }));
   },

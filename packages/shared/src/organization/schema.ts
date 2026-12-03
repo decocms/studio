@@ -383,23 +383,17 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Hide the `deco-cms/blog` app's own blocks (`blog/*`) everywhere a post is written — the inserter, the format briefs, and generated drafts — so only the site's own `site/sections/Blog/Post/*` blocks are eligible, plus, in the inserter, the sections under the blog app's `customSectionPaths`. Off by default. Blocks already present in a post keep rendering; this only governs what can be added.",
     ),
-  plan_page_enabled: z
-    .boolean()
-    .optional()
-    .describe(
-      "The Plan page: the store goal, which Jev picks from the store's data while it is empty, and a composer that turns an idea into a business case written by the agent. Off by default; with it off, Plan stays a coming-soon page.",
-    ),
   plan_goals_enabled: z
     .boolean()
     .optional()
     .describe(
-      "Plan goals: the Plan page offers the organization's list of goals instead of a single store goal. Any member adds a goal or picks the one they work toward, and each business case is tied to a goal. Needs plan_page_enabled. Off by default; with it off, the Plan page keeps the single store goal.",
+      "Plan goals: the Plan page offers the organization's list of goals instead of a single store goal. Any member adds a goal or picks the one they work toward, and each business case is tied to a goal. Off by default; with it off, the Plan page keeps the single store goal.",
     ),
   plan_engine_native: z
     .boolean()
     .optional()
     .describe(
-      "The Plan page's store diagnosis uses the engine built into Studio instead of the external diagnosis service. Needs plan_page_enabled. Off by default; with it off, the Studio engine's tools refuse and the Plan page keeps using the external service.",
+      "The Plan page's store diagnosis uses the engine built into Studio instead of the external diagnosis service. Off by default; with it off, the Studio engine's tools refuse and the Plan page keeps using the external service.",
     ),
   blog_view_enabled: z
     .boolean()

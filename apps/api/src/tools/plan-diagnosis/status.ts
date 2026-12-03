@@ -19,7 +19,7 @@ type Status = z.infer<typeof StatusSchema>;
 export const PLAN_DIAGNOSIS_STATUS = defineTool({
   name: "PLAN_DIAGNOSIS_STATUS",
   description:
-    "Whether the store diagnosis behind the Plan page is set up for this organization. `connection_id` is the external engine's connection; null when the diagnosis runs inside Studio (`plan_engine_native`). `reason` says why not: `flag_off` (the Plan page is off), `service_unset` (this deployment has no diagnosis service) or `not_connected` (no BigQuery dataset is connected, or its connection is gone). Read-only.",
+    "Whether the store diagnosis behind the Plan page is set up for this organization. `connection_id` is the external engine's connection; null when the diagnosis runs inside Studio (`plan_engine_native`). `reason` says why not: `service_unset` (this deployment has no diagnosis service) or `not_connected` (no BigQuery dataset is connected, or its connection is gone). `flag_off` is a retired reason kept for contract stability. Read-only.",
   annotations: {
     title: "Store Diagnosis Status",
     readOnlyHint: true,

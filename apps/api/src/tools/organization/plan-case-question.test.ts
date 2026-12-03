@@ -7,7 +7,9 @@ type Ctx = Parameters<typeof PLAN_CASE_NEXT_QUESTION.handler>[1];
 
 function makeCtx(
   modelOutput: unknown,
-  flags: Record<string, unknown> | null = { plan_page_enabled: true },
+  keys: Array<{ id: string; providerId: string }> = [
+    { id: "key_1", providerId: "openrouter" },
+  ],
 ) {
   const requests: LanguageModelV4CallOptions[] = [];
   const models: string[] = [];
@@ -18,7 +20,6 @@ function makeCtx(
     storage: {
       organizationSettings: {
         get: async () => ({
-          ...(flags ? { flags } : {}),
           simple_mode: {
             tiers: {
               fast: { keyId: "key_1", modelId: "fast-model" },
@@ -28,7 +29,7 @@ function makeCtx(
         }),
       },
       aiProviderKeys: {
-        list: async () => [{ id: "key_1", providerId: "openrouter" }],
+        list: async () => keys,
       },
     },
     aiProviders: {
@@ -81,9 +82,10 @@ const ASKING = {
 };
 
 describe("PLAN_CASE_NEXT_QUESTION", () => {
-  it("refuses unless the Plan page is on", async () => {
-    for (const flags of [null, {}, { plan_page_enabled: false }]) {
-      const { ctx, models } = makeCtx(ASKING, flags);
+  it("refuses unless the AI service is on", async () => {
+    // No keys, and a non-hosted (coding-agent) key: neither is the AI service.
+    for (const keys of [[], [{ id: "cc", providerId: "claude-code" }]]) {
+      const { ctx, models } = makeCtx(ASKING, keys);
       await expect(
         PLAN_CASE_NEXT_QUESTION.handler({ idea: "busca", answers: [] }, ctx),
       ).rejects.toThrow(/not enabled/);

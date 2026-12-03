@@ -23,7 +23,7 @@ import { planDiagnosisAvailability } from "./config";
 export const PLAN_DIAGNOSIS_SETUP = defineTool({
   name: "PLAN_DIAGNOSIS_SETUP",
   description:
-    "Connect the store diagnosis behind the Plan page to the organization's BigQuery connection and the dataset holding the store's GA4 export. With `plan_engine_native` the binding is saved for the diagnosis inside Studio and `connection_id` is null; otherwise it creates the organization's diagnosis connection, or updates it when it exists. Fails with `flag_off` when the Plan page is off and `service_unset` when this deployment has no diagnosis service.",
+    "Connect the store diagnosis behind the Plan page to the organization's BigQuery connection and the dataset holding the store's GA4 export. With `plan_engine_native` the binding is saved for the diagnosis inside Studio and `connection_id` is null; otherwise it creates the organization's diagnosis connection, or updates it when it exists. Fails with `service_unset` when this deployment has no diagnosis service.",
   annotations: {
     title: "Set Up Store Diagnosis",
     readOnlyHint: false,
@@ -63,10 +63,10 @@ export const PLAN_DIAGNOSIS_SETUP = defineTool({
 
     const availability = await planDiagnosisAvailability(ctx, organization.id);
     if (!availability.ok) {
+      // Only `service_unset` reaches here now that the Plan page is no longer
+      // flag-gated (see planDiagnosisAvailability).
       throw new Error(
-        availability.reason === "flag_off"
-          ? "flag_off: the Plan page is not enabled for this organization"
-          : "service_unset: this deployment has no store diagnosis service",
+        "service_unset: this deployment has no store diagnosis service",
       );
     }
 
