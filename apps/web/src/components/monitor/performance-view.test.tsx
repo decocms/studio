@@ -1,0 +1,146 @@
+import { setupComponentTest } from "../../../test/setup";
+setupComponentTest();
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { render, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import * as realV8 from "@/hooks/use-blocks-v8-project";
+import * as realTelemetry from "@/layouts/main-panel-tabs/monitor-v8-tab";
+import * as realSdk from "@/sdk";
+import * as realDecoStack from "./deco-stack";
+import type { SiteProject } from "./org-insights";
+
+const state = {
+  v8: true,
+  /** `useSiteSendsTelemetry`: `undefined` while read. */
+  sends: undefined as boolean | undefined,
+};
+
+const restore = {
+  v8: { ...realV8 },
+  telemetry: { ...realTelemetry },
+  sdk: { ...realSdk },
+  decoStack: { ...realDecoStack },
+};
+const realFetch = globalThis.fetch;
+afterAll(() => {
+  globalThis.fetch = realFetch;
+  mock.module("@/hooks/use-blocks-v8-project", () => restore.v8);
+  mock.module(
+    "@/layouts/main-panel-tabs/monitor-v8-tab",
+    () => restore.telemetry,
+  );
+  mock.module("@/sdk", () => restore.sdk);
+  mock.module("./deco-stack", () => restore.decoStack);
+});
+
+mock.module("@/hooks/use-blocks-v8-project", () => ({
+  ...restore.v8,
+  useBlocksV8Project: () => state.v8,
+  blocksV8Project: () => state.v8,
+}));
+mock.module("@/layouts/main-panel-tabs/monitor-v8-tab", () => ({
+  ...restore.telemetry,
+  SiteTelemetryMonitor: ({ site }: { site: string }) => (
+    <div data-testid="telemetry">{site}</div>
+  ),
+  useSiteSendsTelemetry: () => state.sends,
+}));
+mock.module("@/sdk", () => ({
+  ...restore.sdk,
+  useProjectContext: () => ({ org: { slug: "acme" }, locator: "acme/x" }),
+  useVirtualMCP: () => ({ id: "vm-1", metadata: { siteSlug: "store" } }),
+  useVirtualMCPsNonBlocking: () => [],
+}));
+mock.module("./deco-stack", () => ({
+  ...restore.decoStack,
+  DecoStack: () => <div data-testid="deco-analytics" />,
+}));
+// The CDN serves nothing for a site off deco's CDN.
+globalThis.fetch = (async () =>
+  new Response(JSON.stringify({ data: null }), {
+    headers: { "content-type": "application/json" },
+  })) as unknown as typeof fetch;
+
+const { PerformanceScreen } = await import("./performance-view");
+
+const PROJECT: SiteProject = {
+  id: "vm-1",
+  title: "Store",
+  site: "store",
+  analyticsSite: "store",
+  icon: null,
+  repository: null,
+};
+
+beforeEach(() => {
+  state.v8 = true;
+  state.sends = undefined;
+});
+
+const body = () => within(document.body);
+
+async function renderScreen(projects: SiteProject[] = [PROJECT]) {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <PerformanceScreen
+        projects={projects}
+        scopeId="vm-1"
+        onProject={() => {}}
+      />
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: ["/acme/monitoring"] }),
+  });
+  await router.load();
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("Monitor › Performance of a Blocks v8 project", () => {
+  test("a site that sends telemetry gets the v8 screen", async () => {
+    state.sends = true;
+    await renderScreen();
+    expect((await body().findByTestId("telemetry")).textContent).toBe("store");
+    expect(body().queryByTestId("deco-analytics")).toBeNull();
+  });
+
+  test("a site that never sent telemetry keeps its Deco Analytics panels", async () => {
+    state.sends = false;
+    await renderScreen();
+    expect(await body().findByTestId("deco-analytics")).toBeTruthy();
+    expect(body().queryByTestId("telemetry")).toBeNull();
+  });
+
+  test("waits for the answer, showing neither", async () => {
+    await renderScreen();
+    expect(body().queryByTestId("telemetry")).toBeNull();
+    expect(body().queryByTestId("deco-analytics")).toBeNull();
+  });
+
+  test("without a Deco Analytics site, the v8 screen stays as is", async () => {
+    state.sends = false;
+    await renderScreen([]);
+    expect(await body().findByTestId("telemetry")).toBeTruthy();
+  });
+});
+
+describe("Monitor › Performance of a v7 project", () => {
+  test("keeps the CDN view with its Deco Analytics panels", async () => {
+    state.v8 = false;
+    state.sends = true;
+    await renderScreen();
+    expect(await body().findByTestId("deco-analytics")).toBeTruthy();
+    expect(body().queryByTestId("telemetry")).toBeNull();
+  });
+});
