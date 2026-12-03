@@ -17,6 +17,7 @@
 
 import {
   getProjectScope,
+  isProjectAllowed,
   projectScopeFilter,
   unionProjectScopes,
 } from "@decocms/shared/auth/project-scope";
@@ -60,6 +61,17 @@ export async function resolveCallerProjectScope(
     ),
   );
   return unionProjectScopes(scopes);
+}
+
+/**
+ * Whether the caller may reach `projectId`: a route that takes a project from
+ * its path refuses one outside the caller's role (403 `project_not_allowed`).
+ */
+export async function callerMayReachProject(
+  ctx: StudioContext,
+  projectId: string,
+): Promise<boolean> {
+  return isProjectAllowed(await resolveCallerProjectScope(ctx), projectId);
 }
 
 const NO_HIDDEN_PROJECTS: ReadonlySet<string> = new Set();
