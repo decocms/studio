@@ -66,11 +66,14 @@ export async function resolveCallerProjectScope(
 /**
  * Whether the caller may reach `projectId`: a route that takes a project from
  * its path refuses one outside the caller's role (403 `project_not_allowed`).
+ * Decopilot and Studio Pack agents aren't projects, so a role's project list
+ * never hides them (as `resolveHiddenProjectIds` keeps them visible).
  */
 export async function callerMayReachProject(
   ctx: StudioContext,
   projectId: string,
 ): Promise<boolean> {
+  if (!isScopableProject({ id: projectId })) return true;
   return isProjectAllowed(await resolveCallerProjectScope(ctx), projectId);
 }
 

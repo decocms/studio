@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { callerMayReachProject, isCardInVisibleProject } from "./project-scope";
 import type { StudioContext } from "./studio-context";
+import { getDecopilotId } from "@decocms/shared/sdk";
 
 const hidden = new Set(["vir_hidden"]);
 const card = (overrides: {
@@ -75,5 +76,15 @@ describe("callerMayReachProject", () => {
       false,
     );
     expect(await callerMayReachProject(ctx("editor", []), "p1")).toBe(false);
+  });
+
+  it("admits Decopilot whatever the role's project list", async () => {
+    const decopilot = getDecopilotId("org");
+    expect(await callerMayReachProject(ctx("editor", ["p1"]), decopilot)).toBe(
+      true,
+    );
+    expect(await callerMayReachProject(ctx("editor", []), decopilot)).toBe(
+      true,
+    );
   });
 });
