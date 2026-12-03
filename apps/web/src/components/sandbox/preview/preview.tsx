@@ -2383,6 +2383,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
               config={mobileApp}
               draftPointer={hostedPointer}
               path={resolvedPath}
+              at={appliedPreviewOptions.at}
             />
           )}
           <ToolbarIconButton

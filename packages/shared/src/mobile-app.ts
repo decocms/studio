@@ -64,19 +64,37 @@ export interface OpenAppParams {
   slug: string;
   /** The page open in the editor; `""` when unknown. */
   path: string;
+  /** "Preview as of": the moment the app shows the draft at (ISO date-time). */
+  at?: string;
   /** iOS install page. */
   ios?: string;
   /** Android install page. */
   apk?: string;
 }
 
-/** The Dev build's link to a draft page: `<protocol>-dev://account/StudioPreview/<slug>/<path>`. */
+/**
+ * The Dev build's link to a draft page:
+ * `<protocol>-dev://account/StudioPreview/<slug>/<path>`, plus `?at=<moment>`
+ * when "Preview as of" is set (campaigns run as they will then). The path is
+ * encoded, so the `?` always starts the query.
+ */
 export function mobileAppLink({
   protocol,
   slug,
   path,
-}: Pick<OpenAppParams, "protocol" | "slug" | "path">): string {
-  return `${protocol}-dev://account/StudioPreview/${slug}/${encodeURIComponent(path)}`;
+  at,
+}: Pick<OpenAppParams, "protocol" | "slug" | "path" | "at">): string {
+  const query = isPreviewMoment(at) ? `?at=${encodeURIComponent(at)}` : "";
+  return `${protocol}-dev://account/StudioPreview/${slug}/${encodeURIComponent(path)}${query}`;
+}
+
+/** A "Preview as of" moment: an ISO date-time a Date can read. */
+export function isPreviewMoment(at: unknown): at is string {
+  return (
+    typeof at === "string" &&
+    /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(at) &&
+    !Number.isNaN(Date.parse(at))
+  );
 }
 
 /** An https URL (an install page). */
@@ -101,6 +119,7 @@ export function openAppUrl(origin: string, params: OpenAppParams): string {
   url.searchParams.set("protocol", params.protocol);
   url.searchParams.set("slug", params.slug);
   url.searchParams.set("path", params.path);
+  if (isPreviewMoment(params.at)) url.searchParams.set("at", params.at);
   if (isHttpsUrl(params.ios)) url.searchParams.set("ios", params.ios);
   if (isHttpsUrl(params.apk)) url.searchParams.set("apk", params.apk);
   return url.href;
@@ -110,16 +129,18 @@ export function openAppUrl(origin: string, params: OpenAppParams): string {
 export function parseOpenAppParams(
   search: Record<string, unknown>,
 ): OpenAppParams | null {
-  const { protocol, slug, path = "", ios, apk } = search;
+  const { protocol, slug, path = "", at, ios, apk } = search;
   if (!isAppProtocol(protocol)) return null;
   if (typeof slug !== "string" || !SLUG_RE.test(slug)) return null;
   if (typeof path !== "string") return null;
+  if (at !== undefined && !isPreviewMoment(at)) return null;
   if (ios !== undefined && !isHttpsUrl(ios)) return null;
   if (apk !== undefined && !isHttpsUrl(apk)) return null;
   return {
     protocol,
     slug,
     path,
+    ...(at ? { at } : {}),
     ...(ios ? { ios } : {}),
     ...(apk ? { apk } : {}),
   };

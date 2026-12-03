@@ -10,7 +10,11 @@ import { MobileAppPreviewButton } from "./mobile-app-preview-button";
 
 const POINTER = "delivery.decocms.com/sites/nb/drafts/s1/index.json@e3";
 
-function show(config: MobileAppConfig, draftPointer: string | null = POINTER) {
+function show(
+  config: MobileAppConfig,
+  draftPointer: string | null = POINTER,
+  at?: string,
+) {
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
@@ -19,6 +23,7 @@ function show(config: MobileAppConfig, draftPointer: string | null = POINTER) {
           config={config}
           draftPointer={draftPointer}
           path="/lancamento-983"
+          at={at}
         />
       </TooltipProvider>
     </QueryClientProvider>,
@@ -66,6 +71,20 @@ describe("MobileAppPreviewButton", () => {
     ).toBeTruthy();
     expect(panel.getByText(/Scan with the camera/)).toBeTruthy();
     expect(panel.getByRole("img")).toBeTruthy();
+    view.unmount();
+  });
+
+  test('"Preview as of" goes into the app link', () => {
+    const { open, view } = show(
+      { protocol: "newbalance" },
+      POINTER,
+      "2026-11-28T10:00:00-03:00",
+    );
+    expect(
+      open().getByText(
+        "newbalance-dev://account/StudioPreview/s1/%2Flancamento-983?at=2026-11-28T10%3A00%3A00-03%3A00",
+      ),
+    ).toBeTruthy();
     view.unmount();
   });
 
