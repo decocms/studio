@@ -950,6 +950,24 @@ export class ChannelsStorage {
     return byConversation;
   }
 
+  /**
+   * Messages with their author's person row, when the source sent one. A
+   * source may send the name only on the person, and joining at read keeps it
+   * current after a rename. The join is on `people_pk`, so at most one row.
+   */
+  private messagesWithAuthor() {
+    return this.db
+      .selectFrom("channels.messages as m")
+      .leftJoin("channels.people as p", (join) =>
+        join
+          .onRef("p.connection_id", "=", "m.connection_id")
+          .onRef("p.external_id", "=", "m.author_id")
+          .onRef("p.organization_id", "=", "m.organization_id"),
+      )
+      .selectAll("m")
+      .select("p.name as person_name");
+  }
+
   /** A conversation's messages, newest first; deleted ones included, marked. */
   async listMessages(
     organizationId: string,
@@ -964,9 +982,7 @@ export class ChannelsStorage {
     const before = opts.before
       ? decodeCursor(opts.before, MessageCursor)
       : null;
-    let q = this.db
-      .selectFrom("channels.messages as m")
-      .selectAll("m")
+    let q = this.messagesWithAuthor()
       .where("m.organization_id", "=", organizationId)
       .where("m.connection_id", "=", opts.connectionId)
       .where("m.conversation_id", "=", opts.conversationId);
@@ -1004,9 +1020,7 @@ export class ChannelsStorage {
     },
     scope: ChannelReadScope | null = null,
   ): Promise<ChannelMessage[]> {
-    let q = this.db
-      .selectFrom("channels.messages as m")
-      .selectAll("m")
+    let q = this.messagesWithAuthor()
       .where("m.organization_id", "=", organizationId)
       .where("m.deleted_at", "is", null)
       .where(
@@ -1477,6 +1491,7 @@ function messageOf(row: {
   external_id: string;
   author_id: string | null;
   author_name: string | null;
+  person_name: string | null;
   ts: Date;
   text: string | null;
   derived_text: string | null;
@@ -1495,7 +1510,7 @@ function messageOf(row: {
     conversation_id: row.conversation_id,
     id: row.external_id,
     author_id: row.author_id,
-    author_name: row.author_name,
+    author_name: row.author_name ?? row.person_name,
     ts: iso(row.ts),
     text: row.text,
     derived_text: row.derived_text,
