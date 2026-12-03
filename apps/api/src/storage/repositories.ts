@@ -234,10 +234,12 @@ export class RepositoryStorage {
   }
 
   /**
-   * Unlink a repository. Bindings in project and thread metadata that name it
-   * lose their `repositoryId` in the same transaction: that JSON has no
-   * foreign key, and a binding left pointing at the deleted row never resolves
-   * again, not even once the repository is linked back under a new id.
+   * Unlink a repository. `connections.repository_id` clears through its
+   * foreign key. The bindings that keep the id in JSON (a project's additional
+   * repositories, and thread bindings) lose it in the same transaction: that
+   * JSON has no foreign key, and a binding left pointing at the deleted row
+   * never resolves again, not even once the repository is linked back under a
+   * new id.
    */
   async delete(id: string, organizationId: string): Promise<boolean> {
     try {

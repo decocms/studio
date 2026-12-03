@@ -81,7 +81,7 @@ describe("repository metadata database compatibility", () => {
     expect(readRepositoryMetadata(stored)).toEqual({});
   });
 
-  test("a project's reference column decides the repository id of its binding", () => {
+  test("a project's repository id comes from its reference column only", () => {
     const { repositoryId: _id, ...unlinked } = repo;
     const read = (githubRepo: unknown, column: string | null) =>
       readProjectRepositoryMetadata({ githubRepo, source: "example" }, column);
@@ -93,7 +93,9 @@ describe("repository metadata database compatibility", () => {
     expect(read(repo, "repo_column")?.repository?.repositoryId).toBe(
       "repo_column",
     );
-    expect(read(repo, null)?.repository).toEqual(repo);
+    // An id left in the stored binding is not a reference.
+    expect(read(repo, null)?.repository).toEqual(unlinked);
+    expect(read(repo, "")?.repository).toEqual(unlinked);
     expect(read(unlinked, null)?.repository).toEqual(unlinked);
     expect(read(null, "repo_column")?.repository).toBeNull();
     expect(

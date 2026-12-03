@@ -360,7 +360,7 @@ describe("repository binding persistence", () => {
     expect((await storedProject(project.id)).repositoryId).toBeNull();
   });
 
-  test("project reads take the repository id from the reference column and fall back to the binding", async () => {
+  test("project reads take the repository id from the reference column only", async () => {
     const { repository, repo, unlinked, project } = await linkedProject(
       "example/read-reference",
     );
@@ -396,8 +396,11 @@ describe("repository binding persistence", () => {
     expect(await read()).toEqual(all(repo));
     await store(stale, repository.id);
     expect(await read()).toEqual(all(repo));
+    // A stale id in the binding with an empty column reads as unlinked.
     await store(stale, null);
-    expect(await read()).toEqual(all(stale));
+    expect(await read()).toEqual(all(unlinked));
+    await store(repo, null);
+    expect(await read()).toEqual(all(unlinked));
     await store(unlinked, null);
     expect(await read()).toEqual(all(unlinked));
     // The column alone names no repository to clone.
@@ -449,7 +452,7 @@ describe("repository binding persistence", () => {
     const read = () => projects.findById(project.id, org);
 
     await jsonOnly();
-    expect((await read())?.metadata?.repository).toEqual(repo);
+    expect((await read())?.metadata?.repository).toEqual(unlinked);
     // A patch of another key does not rewrite the binding.
     await projects.patchMetadata({
       id: project.id,
@@ -462,7 +465,7 @@ describe("repository binding persistence", () => {
       metadata: { githubRepo: repo, marker: true },
       repositoryId: null,
     });
-    expect((await read())?.metadata?.repository).toEqual(repo);
+    expect((await read())?.metadata?.repository).toEqual(unlinked);
 
     await jsonOnly();
     await projects.update(project.id, user, {

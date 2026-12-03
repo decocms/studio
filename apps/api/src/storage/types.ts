@@ -280,9 +280,9 @@ export interface MCPConnectionTable {
    * The repository a VIRTUAL connection (an agent) works in — migration 205.
    * Null for every other connection type, and for an agent with no repository.
    *
-   * Preferred over `metadata.repository`, which is still written and read as
-   * the fallback until the expand completes. A GitLab project in subgroups
-   * only fits here: the JSON's `owner`/`name` pair cannot carry a namespace.
+   * The binding in `metadata` describes the repository (owner, name, URL) and
+   * no longer carries its id; readers add this column's value to the binding
+   * as `repositoryId`.
    */
   repository_id: string | null;
 

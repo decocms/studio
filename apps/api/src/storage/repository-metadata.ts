@@ -82,17 +82,21 @@ export function readRepositoryMetadata(
 
 /**
  * A project's metadata as read from its row. `connections.repository_id` is
- * the repository reference; the id in the JSON binding is only the fallback
- * for rows whose column is NULL. The column names no repository by itself, so
- * it is ignored when the row has no binding.
+ * the only repository reference: an id still present in the stored binding is
+ * not read, so a binding whose column is NULL is unlinked. The column names no
+ * repository by itself, so it is ignored when the row has no binding.
  */
 export function readProjectRepositoryMetadata(
   value: unknown,
   repositoryId: string | null | undefined,
 ): RepositoryMetadata | null {
   const metadata = readRepositoryMetadata(value);
-  if (!repositoryId || !metadata?.repository) return metadata;
-  return { ...metadata, repository: { ...metadata.repository, repositoryId } };
+  if (!metadata?.repository) return metadata;
+  const { repositoryId: _stored, ...binding } = metadata.repository;
+  return {
+    ...metadata,
+    repository: repositoryId ? { ...binding, repositoryId } : binding,
+  };
 }
 
 function bindingForStorage(
@@ -156,19 +160,17 @@ function bindingKey(value: unknown): string | null {
  * The `connections.repository_id` a project metadata write may store, and the
  * metadata to store beside it. The column is the only place a write puts the
  * id: the stored binding never carries `repositoryId`, whatever the caller
- * sent. Deploy only after every replica reads the id from the column
- * (`readProjectRepositoryMetadata`); a replica that reads it from the JSON
- * sees rows written here as unlinked.
+ * sent.
  *
  * The id a caller sends is no foreign key, so it can name a repository that
  * was unlinked or belongs to another organization. Such an id is not stored.
  *
  * A binding without a usable id keeps the row's current reference while it
  * still names the stored repository, because clients rebuild metadata from
- * fields that do not always carry the id. For a row written before the column
- * existed, that reference is the id in its stored JSON: the write moves it to
- * the column when the repository still exists, so the row does not come out
- * unlinked.
+ * fields that do not always carry the id. A row whose id is only in its
+ * stored JSON was written by a release that predates the column; reads treat
+ * it as unlinked, and the write moves the id to the column when the
+ * repository still exists.
  */
 export async function resolveRepositoryLink<
   M extends Record<string, unknown> | null | undefined,
