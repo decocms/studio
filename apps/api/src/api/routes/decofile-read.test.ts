@@ -206,15 +206,16 @@ for (const cache of [true, false]) {
 describe("decofile GET for a named site", () => {
   beforeEach(() => useCache(false));
 
-  it("confirms a site the token's org owns, refuses any other", async () => {
+  it("confirms a site the token's org owns, whatever its project; refuses any other", async () => {
     const { read, readAnonymous, readQuery } = setup({ home: BLOCK });
     const { token } = (await (await read()).json()) as { token: string };
-    for (const site of ["acme", "acme-legacy"]) {
+    // the org is the boundary: a site linked to another of its projects passes
+    for (const site of ["acme", "acme-legacy", "acme-other"]) {
       const res = await readAnonymous(token, site);
       expect(res.status).toBe(200);
       expect(res.headers.get("x-deco-draft-site")).toBe(site);
     }
-    for (const site of ["victim", "acme-other", "unknown", ""]) {
+    for (const site of ["victim", "unknown", ""]) {
       const res = await readAnonymous(token, site);
       expect(res.status).toBe(403);
       expect(res.headers.get("x-deco-draft-site")).toBeNull();

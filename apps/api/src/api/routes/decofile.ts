@@ -409,13 +409,12 @@ export function createDecofileRoutes(
     // A site runtime pulling a draft anonymously names itself (`?site=`): it
     // renders the draft with ITS secrets, so the token's org must own that
     // site, and the runtime only uses a draft whose response confirms it.
+    // The org is the boundary (its secrets are the ones rendered): a draft
+    // from another of the org's projects is still the org's own.
     const site = scope.userId ? undefined : c.req.query("site");
     if (site !== undefined) {
       const owner = await c.var.studioContext.storage.orgSites.getBySlug(site);
-      if (
-        owner?.organizationId !== scope.organizationId ||
-        (owner.projectId !== null && owner.projectId !== scope.virtualMcpId)
-      ) {
+      if (owner?.organizationId !== scope.organizationId) {
         return c.json({ error: "This draft is not for that site" }, 403);
       }
     }
