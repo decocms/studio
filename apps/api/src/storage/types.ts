@@ -951,6 +951,23 @@ export interface OrgFsEntryTable {
   share_secret: string | null;
 }
 
+/**
+ * Optional per-volume settings for the org filesystem. Volumes are not
+ * registered here: a row exists only to override a default.
+ */
+export interface OrgFsVolumeTable {
+  organization_id: string;
+  volume: string;
+  /** Raises the default per-volume quota; null means the default. */
+  size_limit_bytes: ColumnType<
+    string | null,
+    string | number | null | undefined,
+    string | number | null
+  >;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** Public DTO for a file config — never exposes access key / secret key. */
 export interface FileConfigInfo {
   id: string;
@@ -3095,6 +3112,9 @@ export interface Database {
 
   // Org filesystem manifest (indexes the `_fs/{volume}/...` keyspace)
   org_fs_entry: OrgFsEntryTable;
+
+  // Optional per-volume settings for the org filesystem
+  org_fs_volume: OrgFsVolumeTable;
 
   // OAuth PKCE state table (short-lived, server-side verifier storage)
   oauth_pkce_states: OAuthPkceStateTable;

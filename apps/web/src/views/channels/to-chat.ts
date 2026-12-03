@@ -7,13 +7,15 @@
  * reactions, no pictures of people, attachments as `{ name, type, size, url }`
  * (or what a worker's mirror wrote), whether it was withheld as sensitive,
  * and nothing that says which side is ours, so every message sits on the
- * others' side.
+ * others' side. A message that came with no content at all still says what it
+ * was: a group event as the channel's own notice, anything else by its kind.
  */
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import type {
   ChatMedia,
   ChatMessage,
 } from "@/components/channel-skins/index.tsx";
+import type { TFunction, TranslationKey } from "@/i18n/use-t.ts";
 
 export type MessageRow =
   StudioToolIO["CHANNELS_MESSAGE_LIST"]["output"]["messages"][number];
@@ -24,6 +26,28 @@ const PHONE = /^\+?(\d{8,15})(@s\.whatsapp\.net|@c\.us)?$/;
 const phoneOf = (id: string | null) => {
   const m = id ? PHONE.exec(id) : null;
   return m ? `+${m[1]}` : null;
+};
+
+/** A kind a worker names ("sticker", "image/webp", "ptt") → the media it is. */
+const mediaKind = (type: string): ChatMedia["kind"] | null =>
+  /sticker/.test(type)
+    ? "sticker"
+    : /image/.test(type)
+      ? "image"
+      : /video/.test(type)
+        ? "video"
+        : /audio|voice|ptt/.test(type)
+          ? "audio"
+          : /file|document/.test(type)
+            ? "file"
+            : null;
+
+const MEDIA_LABEL: Record<ChatMedia["kind"], TranslationKey> = {
+  image: "channelSkins.media.image",
+  video: "channelSkins.media.video",
+  audio: "channelSkins.media.audio",
+  sticker: "channelSkins.media.sticker",
+  file: "channelSkins.media.file",
 };
 
 /** An attachment as a worker sent it → one media, told by its kind or mime type. */
@@ -40,17 +64,8 @@ export function toMedia(value: unknown): ChatMedia[] {
         | number
         | undefined;
     const type = `${str("kind", "type") ?? ""} ${str("mimetype", "content_type", "mime") ?? ""}`;
-    const kind: ChatMedia["kind"] = /sticker/.test(type)
-      ? "sticker"
-      : /image/.test(type)
-        ? "image"
-        : /video/.test(type)
-          ? "video"
-          : /audio|voice|ptt/.test(type)
-            ? "audio"
-            : "file";
     return {
-      kind,
+      kind: mediaKind(type) ?? "file",
       url: str("url") ?? null,
       name: str("name", "file_name", "filename") ?? null,
       bytes: num("size", "bytes") ?? null,
@@ -60,7 +75,7 @@ export function toMedia(value: unknown): ChatMedia[] {
 }
 
 /** `rows` newest first, as the tool returns them → oldest first, as a conversation reads. */
-export function toChat(rows: MessageRow[]): ChatMessage[] {
+export function toChat(rows: MessageRow[], t: TFunction): ChatMessage[] {
   const byId = new Map(rows.map((m) => [m.id, m] as const));
   const nameOf = (m: MessageRow) =>
     m.author_name ?? phoneOf(m.author_id) ?? m.author_id;
@@ -69,6 +84,23 @@ export function toChat(rows: MessageRow[]): ChatMessage[] {
     const quoted = m.reply_to ? byId.get(m.reply_to) : undefined;
     const who = m.author_id ?? m.author_name;
     const phone = phoneOf(m.author_id);
+    const media = toMedia(m.attachments);
+    const text = m.text ?? m.derived_text;
+    // Nothing to draw: without a word in its place the skin shows an empty bubble.
+    const empty = !text && media.length === 0 && !m.withheld && !m.deleted_at;
+    if (empty && m.kind === "system") {
+      // The source sends no more than who caused it; an id alone names no one.
+      const name = m.author_name ?? phone;
+      return {
+        id: m.id,
+        ts: m.ts,
+        author: null,
+        system: name
+          ? t("channelSkins.groupEventBy", { name })
+          : t("channelSkins.groupEvent"),
+      };
+    }
+    const kind = mediaKind(m.kind ?? "");
     return {
       id: m.id,
       ts: m.ts,
@@ -81,8 +113,11 @@ export function toChat(rows: MessageRow[]): ChatMessage[] {
           }
         : null,
       // A voice note's transcript is its text; beside a caption it goes under it.
-      text: m.text ?? m.derived_text,
+      text,
       note: m.text ? m.derived_text : null,
+      placeholder: empty
+        ? t(kind ? MEDIA_LABEL[kind] : "channelSkins.unsupported")
+        : null,
       // Sensitive at the source: the skin says so where the content would be.
       withheld: m.withheld,
       deleted: !!m.deleted_at,
@@ -93,7 +128,7 @@ export function toChat(rows: MessageRow[]): ChatMessage[] {
             text: quoted.text ?? quoted.derived_text,
           }
         : null,
-      media: toMedia(m.attachments),
+      media,
       offsetMs: m.offset_ms,
     };
   });

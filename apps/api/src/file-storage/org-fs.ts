@@ -36,11 +36,15 @@ const LIST_PAGE_SIZE = 1000;
 
 /** Per-file ceiling for org-fs objects. */
 const DEFAULT_MAX_FILE_BYTES = 500 * 1024 * 1024;
-/** Per-volume soft quota; writes that would exceed it are rejected. */
+/**
+ * Per-volume soft quota; writes that would exceed it are rejected. A volume's
+ * `org_fs_volume.size_limit_bytes` can raise it, never lower it.
+ */
 const DEFAULT_VOLUME_QUOTA_BYTES = 10 * 1024 * 1024 * 1024;
 
 export interface OrgFsLimits {
   maxFileBytes?: number;
+  /** Fixed quota for every volume; stored per-volume limits are ignored. */
   volumeQuotaBytes?: number;
 }
 
@@ -118,7 +122,7 @@ function sha256(bytes: Uint8Array): string {
  */
 export class OrgFs {
   private readonly maxFileBytes: number;
-  private readonly volumeQuotaBytes: number;
+  private readonly fixedVolumeQuotaBytes: number | undefined;
 
   constructor(
     private readonly storage: BoundObjectStorage,
@@ -127,8 +131,30 @@ export class OrgFs {
     limits: OrgFsLimits = {},
   ) {
     this.maxFileBytes = limits.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
-    this.volumeQuotaBytes =
-      limits.volumeQuotaBytes ?? DEFAULT_VOLUME_QUOTA_BYTES;
+    this.fixedVolumeQuotaBytes = limits.volumeQuotaBytes;
+  }
+
+  /**
+   * The quota a write of `nextBytes` total is held to. The stored limit is
+   * read only when the write would exceed the default, which keeps
+   * `org_fs_volume` off every write that fits; the cost is that a stored
+   * limit below the default has no effect.
+   */
+  private async volumeQuotaBytes(
+    volume: string,
+    nextBytes: number,
+  ): Promise<number> {
+    if (this.fixedVolumeQuotaBytes !== undefined) {
+      return this.fixedVolumeQuotaBytes;
+    }
+    if (nextBytes <= DEFAULT_VOLUME_QUOTA_BYTES) {
+      return DEFAULT_VOLUME_QUOTA_BYTES;
+    }
+    const stored = await this.manifest.volumeSizeLimitBytes(
+      this.organizationId,
+      volume,
+    );
+    return Math.max(stored ?? 0, DEFAULT_VOLUME_QUOTA_BYTES);
   }
 
   /** Live file count + total bytes for a volume. */
@@ -478,9 +504,11 @@ export class OrgFs {
     }
     if (usage) {
       const prior = existing?.kind === "file" ? existing.size : 0;
-      if (usage.bytes - prior + bytes.byteLength > this.volumeQuotaBytes) {
+      const nextBytes = usage.bytes - prior + bytes.byteLength;
+      const quotaBytes = await this.volumeQuotaBytes(volume, nextBytes);
+      if (nextBytes > quotaBytes) {
         throw new OrgFsQuotaError(
-          `Write would exceed the volume quota of ${this.volumeQuotaBytes} bytes`,
+          `Write would exceed the volume quota of ${quotaBytes} bytes`,
         );
       }
     }

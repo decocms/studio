@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { type MessageRow, toChat, toMedia } from "./to-chat.ts";
+import { en } from "@/i18n/en/index.ts";
+import { interpolate } from "@/i18n/interpolate.ts";
+import type { TFunction } from "@/i18n/use-t.ts";
+import { type MessageRow, toChat as toChatWith, toMedia } from "./to-chat.ts";
+
+const t: TFunction = (key, vars) => interpolate(en[key], vars);
+const toChat = (rows: MessageRow[]) => toChatWith(rows, t);
 
 const row = (over: Partial<MessageRow>): MessageRow => ({
   connection_id: "chan_1",
@@ -72,6 +78,62 @@ describe("toChat", () => {
       withheld: true,
       text: null,
     });
+  });
+
+  test("names an author by the resolved name, without a handle when the id is no phone", () => {
+    const [m] = toChat([
+      row({ author_id: "person-0001", author_name: "Ana Example", text: "hi" }),
+    ]);
+    expect(m?.author).toEqual({
+      id: "person-0001",
+      name: "Ana Example",
+      handle: null,
+    });
+  });
+
+  test("reads a system message with no content as the channel's notice", () => {
+    const chat = toChat([
+      row({ id: "m3", kind: "system", author_id: "person-0001" }),
+      row({ id: "m2", kind: "system" }),
+      row({
+        id: "m1",
+        kind: "system",
+        author_id: "person-0001",
+        author_name: "Ana Example",
+      }),
+    ]);
+    expect(chat.map((m) => [m.system, m.author])).toEqual([
+      ["Ana Example · group event", null],
+      ["Group event", null],
+      // An id that resolves to no name names no one.
+      ["Group event", null],
+    ]);
+  });
+
+  test("keeps a system message that says something as a message", () => {
+    const [m] = toChat([row({ kind: "system", text: "Pinned a message" })]);
+    expect(m?.system).toBeUndefined();
+    expect(m).toMatchObject({ text: "Pinned a message", placeholder: null });
+  });
+
+  test("labels a message with no content by its kind", () => {
+    const label = (over: Partial<MessageRow>) =>
+      toChat([row(over)])[0]?.placeholder;
+    expect(label({ kind: "sticker" })).toBe("Sticker");
+    expect(label({ kind: "ptt" })).toBe("Audio");
+    expect(label({ kind: "document" })).toBe("File");
+    expect(label({ kind: "poll" })).toBe("Unsupported message");
+    expect(label({ kind: null })).toBe("Unsupported message");
+    // Something to show, or a reason it isn't shown: no label.
+    expect(label({ kind: "sticker", text: "caption" })).toBeNull();
+    expect(label({ kind: "sticker", derived_text: "described" })).toBeNull();
+    expect(
+      label({ kind: "sticker", attachments: [{ type: "sticker" }] }),
+    ).toBeNull();
+    expect(label({ kind: "sticker", withheld: true })).toBeNull();
+    expect(
+      label({ kind: "sticker", deleted_at: "2026-11-27T12:05:00.000Z" }),
+    ).toBeNull();
   });
 
   test("marks deleted and edited messages and keeps a call's offset", () => {
