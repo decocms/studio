@@ -566,10 +566,13 @@ describe("hub forwarder", () => {
       expect(await listed(id, "kept-group")).toEqual(kept);
 
       // And the stored row alone holds on to it, whoever ingests the copy.
-      await message("kept-group", "m1", 3, { attachments: photo });
+      await message("kept-group", "m1", 3, {
+        text: "edited twice",
+        attachments: photo,
+      });
       expect(await forward(id)).toEqual({ forwarded: 1 });
       expect(await listed(id, "kept-group")).toEqual(kept);
-      expect((await studioMessages(id))[0]?.text).toBe("edited");
+      expect((await studioMessages(id))[0]?.text).toBe("edited twice");
     });
 
     test("a row the hub's copy already overwrote gets its path back on the next pass", async () => {
@@ -680,20 +683,31 @@ describe("hub forwarder", () => {
       expect(await there(dirOf("gone-group", "m2"))).toBe(false);
       expect(await there(secret)).toBe(false);
       expect(await there(stays)).toBe(true);
-      expect(await listed(id, "gone-group")).toEqual([
-        [
-          "m3",
-          [
-            {
-              type: "image/png",
-              size: 4,
-              path: stays,
-              media: copied("gone-group", "m3"),
-            },
-          ],
-        ],
-        ["m2", null],
+      const rows = (
+        await channels.listMessages(orgId, {
+          connectionId: id,
+          conversationId: "gone-group",
+          limit: 10,
+        })
+      ).messages.map((m) => [m.id, m.deleted_at !== null, m.withheld]);
+      expect(rows).toEqual([
+        ["m3", false, false],
+        ["m2", false, true],
+        ["m1", true, false],
       ]);
+      const [kept, withheld] = await listed(id, "gone-group");
+      expect(kept).toEqual([
+        "m3",
+        [
+          {
+            type: "image/png",
+            size: 4,
+            path: stays,
+            media: copied("gone-group", "m3"),
+          },
+        ],
+      ]);
+      expect(withheld).toEqual(["m2", null]);
     });
 
     test("a folder that can't be removed doesn't hold the cursor", async () => {
