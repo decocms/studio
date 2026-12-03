@@ -419,6 +419,9 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_ACTION_LIST",
   "CHANNELS_ACTION_CALL",
   "CHANNELS_ACTION_SEND",
+  "CHANNELS_CONNECT_START",
+  "CHANNELS_CONNECT_STATUS",
+  "CHANNELS_CONNECT_SELECT",
   "CHANNELS_LABEL_LIST",
   "CHANNELS_LABEL_CREATE",
   "CHANNELS_LABEL_DELETE",
@@ -1928,6 +1931,21 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_CONNECT_START",
+    description: "Start connecting a channel account from Studio",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECT_STATUS",
+    description: "Follow a channel account being connected",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECT_SELECT",
+    description: "Pick what a channel account brings in and connect it",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_LABEL_LIST",
     description: "List the organization's channel labels",
     category: "Connections",
@@ -2518,6 +2536,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_CONNECTION_DELETE",
       // Pairing, bots, groups: everything a channel's worker does but send.
       "CHANNELS_ACTION_CALL",
+      "CHANNELS_CONNECT_START",
+      "CHANNELS_CONNECT_STATUS",
+      "CHANNELS_CONNECT_SELECT",
       // The org's label vocabulary (who carries a label is channels:share).
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",

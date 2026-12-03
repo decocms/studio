@@ -357,6 +357,83 @@ export class ChannelsStorage {
     return row ? { connection: connectionOf(row), token } : null;
   }
 
+  /** Whether another org's connection is the one linked to this hub account. */
+  async linkedElsewhere(
+    organizationId: string,
+    source: string,
+    externalId: string,
+    db: Kysely<Database> = this.db,
+  ): Promise<boolean> {
+    const row = await db
+      .selectFrom("channels.connections")
+      .select("id")
+      .where("source", "=", source)
+      .where("external_id", "=", externalId)
+      .where("organization_id", "!=", organizationId)
+      .where("source_linked_at", "is not", null)
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /**
+   * The connection for an account the org just proved it holds (it paired it
+   * through Studio), linked to the hub. Null when another org's connection
+   * is already linked to that account: a hub account feeds one org. The org's
+   * own connection for the account, if any, is linked and returned.
+   */
+  async createLinkedConnection(input: {
+    organizationId: string;
+    source: string;
+    externalId: string;
+    name?: string;
+    kind?: string;
+    linkedBy: string;
+  }): Promise<ChannelConnection | null> {
+    return this.db.transaction().execute(async (trx) => {
+      // Two orgs finishing the same account at once must not both link it.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`channels-link:${input.source}:${input.externalId}`}, 0))`.execute(
+        trx,
+      );
+      if (
+        await this.linkedElsewhere(
+          input.organizationId,
+          input.source,
+          input.externalId,
+          trx,
+        )
+      ) {
+        return null;
+      }
+      const now = new Date();
+      const row = await trx
+        .insertInto("channels.connections")
+        .values({
+          id: generatePrefixedId("chan"),
+          organization_id: input.organizationId,
+          source: input.source,
+          external_id: input.externalId,
+          name: input.name ?? null,
+          kind: input.kind ?? null,
+          // The hub feeds this connection; no worker is handed the token.
+          token_hash: newToken().hash,
+          created_by: input.linkedBy,
+          source_linked_at: now,
+          source_linked_by: input.linkedBy,
+        })
+        .onConflict((oc) =>
+          oc.columns(["organization_id", "source", "external_id"]).doUpdateSet({
+            source_linked_at: sql`coalesce(channels.connections.source_linked_at, excluded.source_linked_at)`,
+            source_linked_by: sql`coalesce(channels.connections.source_linked_by, excluded.source_linked_by)`,
+            updated_at: now,
+          }),
+        )
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      return connectionOf(row);
+    });
+  }
+
   /** A new token for a connection; the old one stops working at once. */
   async rotateToken(
     organizationId: string,

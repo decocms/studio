@@ -32,6 +32,39 @@ export const channels = {
   "channels.form.name": "Nome (opcional)",
   "channels.form.submit": "Conectar",
   "channels.form.submitting": "Conectando…",
+  "channels.pair.description":
+    "Conecte um número de WhatsApp para trazer ao Studio os grupos que você escolher.",
+  "channels.pair.phone": "Número de telefone",
+  "channels.pair.phoneHint":
+    "Com o código do país. Tenha o telefone em mãos: a ligação é confirmada nele.",
+  "channels.pair.start": "Gerar código de pareamento",
+  "channels.pair.starting": "Iniciando…",
+  "channels.pair.useAccountId": "Informar um id de conta",
+  "channels.pair.usePairing": "Parear um número de WhatsApp",
+  "channels.pair.preparing":
+    "Preparando o número. Isso pode levar alguns minutos.",
+  "channels.pair.codeTitle": "Digite este código no telefone",
+  "channels.pair.codeHelp":
+    "No telefone, abra o WhatsApp, depois Dispositivos conectados, Conectar dispositivo e Conectar com número de telefone.",
+  "channels.pair.codeError": "Não foi possível gerar o código: {reason}",
+  "channels.pair.qrHelp":
+    "Ou escaneie este QR code em Dispositivos conectados.",
+  "channels.pair.qrAlt": "QR code de pareamento do WhatsApp",
+  "channels.pair.failed.duplicate":
+    "Este telefone já está conectado como outro número.",
+  "channels.pair.failed.mismatch":
+    "Outro telefone foi conectado. Use o telefone deste número.",
+  "channels.pair.failed.gone": "Este pareamento não está mais disponível.",
+  "channels.pair.restart": "Recomeçar",
+  "channels.pair.loadingGroups": "Conectado. Carregando os grupos do número…",
+  "channels.pair.groupsTitle": "Grupos a trazer",
+  "channels.pair.groupsHint":
+    "Só os grupos escolhidos são indexados. {count} selecionados.",
+  "channels.pair.searchGroups": "Buscar grupos",
+  "channels.pair.noGroups": "Nenhum grupo encontrado",
+  "channels.pair.unnamedGroup": "Grupo sem nome",
+  "channels.pair.members": "{count} participantes",
+  "channels.pair.blocked": "Bloqueado",
   "channels.token.title": "{name} está conectado",
   "channels.token.rotatedTitle": "Novo token para {name}",
   "channels.token.description":

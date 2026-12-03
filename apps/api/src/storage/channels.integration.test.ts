@@ -63,6 +63,12 @@ describe("ChannelsStorage", () => {
         VALUES (${id}, ${id}, ${id}, ${now})
       `.execute(database.db);
     }
+    for (const id of ["user_a", "user_b", "user_c"]) {
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES (${id}, ${`${id}@example.com`}, false, ${id}, ${now}, ${now})
+      `.execute(database.db);
+    }
   });
 
   afterAll(async () => {
@@ -96,6 +102,93 @@ describe("ChannelsStorage", () => {
         source: connection.source,
         externalId: connection.external_id,
       }),
+    ).toBeNull();
+  });
+
+  test("a connection made by pairing is linked to the hub from the start", async () => {
+    const externalId = `n_linked${++n}`;
+    const connection = await channels.createLinkedConnection({
+      organizationId: orgId,
+      source: "whatsapp",
+      externalId,
+      name: "Paired line",
+      kind: "indexer",
+      linkedBy: "user_a",
+    });
+    expect(connection).toMatchObject({
+      source: "whatsapp",
+      external_id: externalId,
+      name: "Paired line",
+      kind: "indexer",
+      created_by: "user_a",
+    });
+    const [admin] = (await channels.listAdminConnections(orgId)).filter(
+      (c) => c.external_id === externalId,
+    );
+    expect(admin?.linked_by).toBe("user_a");
+    expect(admin?.linked_at).not.toBeNull();
+  });
+
+  test("a hub account linked in one org can't be linked in another", async () => {
+    const externalId = `n_linked${++n}`;
+    const input = { source: "whatsapp", externalId, linkedBy: "user_a" };
+    const first = await channels.createLinkedConnection({
+      ...input,
+      organizationId: orgId,
+    });
+    expect(await channels.linkedElsewhere(orgId, "whatsapp", externalId)).toBe(
+      false,
+    );
+    expect(
+      await channels.linkedElsewhere(otherOrg, "whatsapp", externalId),
+    ).toBe(true);
+    expect(
+      await channels.createLinkedConnection({
+        ...input,
+        organizationId: otherOrg,
+        linkedBy: "user_b",
+      }),
+    ).toBeNull();
+    expect(await channels.listConnections(otherOrg)).not.toContainEqual(
+      expect.objectContaining({ external_id: externalId }),
+    );
+    // Finishing twice in the same org returns the same connection.
+    const again = await channels.createLinkedConnection({
+      ...input,
+      organizationId: orgId,
+      linkedBy: "user_c",
+    });
+    expect(again?.id).toBe(first?.id);
+    const [admin] = (await channels.listAdminConnections(orgId)).filter(
+      (c) => c.external_id === externalId,
+    );
+    expect(admin?.linked_by).toBe("user_a");
+  });
+
+  test("another org's unlinked claim on an account id doesn't block pairing it", async () => {
+    const externalId = `n_linked${++n}`;
+    const claim = await channels.createConnection({
+      organizationId: otherOrg,
+      source: "whatsapp",
+      externalId,
+    });
+    const mine = await channels.createConnection({
+      organizationId: orgId,
+      source: "whatsapp",
+      externalId,
+    });
+    const linked = await channels.createLinkedConnection({
+      organizationId: orgId,
+      source: "whatsapp",
+      externalId,
+      linkedBy: "user_a",
+    });
+    // The org's own unlinked connection becomes the linked one.
+    expect(linked?.id).toBe(mine?.connection.id);
+    expect(
+      (await channels.listAdminConnections(otherOrg)).find(
+        (c) => c.id === claim?.connection.id,
+      )?.linked_at,
     ).toBeNull();
   });
 

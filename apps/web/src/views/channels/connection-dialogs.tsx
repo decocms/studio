@@ -37,6 +37,7 @@ import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
+import { WhatsappConnect } from "./connect-whatsapp.tsx";
 
 export type Connection =
   StudioToolIO["CHANNELS_CONNECTION_LIST"]["output"]["connections"][number];
@@ -83,6 +84,10 @@ export function ConnectDialog({
   const [source, setSource] = useState<Source>("whatsapp");
   const [externalId, setExternalId] = useState("");
   const [name, setName] = useState("");
+  /** WhatsApp pairs from here by default; the account id stays as a way in. */
+  const [byAccountId, setByAccountId] = useState(false);
+  const [pairingStarted, setPairingStarted] = useState(false);
+  const pairing = source === "whatsapp" && !byAccountId;
 
   const create = useMutation({
     mutationFn: () =>
@@ -110,94 +115,131 @@ export function ConnectDialog({
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (!o) create.reset();
+        if (!o) {
+          create.reset();
+          setPairingStarted(false);
+        }
         onOpenChange(o);
       }}
     >
       <DialogContent className="sm:max-w-lg">
-        <form
-          className="flex flex-col gap-5"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (externalId.trim()) create.mutate();
-          }}
-        >
+        <div className="flex flex-col gap-5">
           <DialogHeader>
             <DialogTitle>{t("channels.form.title")}</DialogTitle>
             <DialogDescription>
-              {t("channels.form.description")}
+              {pairing
+                ? t("channels.pair.description")
+                : t("channels.form.description")}
             </DialogDescription>
           </DialogHeader>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="mb-2 text-sm font-medium">
-              {t("channels.form.source")}
-            </legend>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {SOURCES.map((s) => (
-                <label
-                  key={s}
-                  className={cn(
-                    "focus-within-ring flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-sm transition-colors",
-                    source === s
-                      ? "border-foreground/40 bg-accent font-medium"
-                      : "hover:bg-accent/50",
-                  )}
+          {!pairingStarted && (
+            <>
+              <fieldset className="flex flex-col gap-2">
+                <legend className="mb-2 text-sm font-medium">
+                  {t("channels.form.source")}
+                </legend>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {SOURCES.map((s) => (
+                    <label
+                      key={s}
+                      className={cn(
+                        "focus-within-ring flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-sm transition-colors",
+                        source === s
+                          ? "border-foreground/40 bg-accent font-medium"
+                          : "hover:bg-accent/50",
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="channel-source"
+                        value={s}
+                        checked={source === s}
+                        onChange={() => setSource(s)}
+                        className="sr-only"
+                      />
+                      <ChannelMark source={s} className="size-6" />
+                      <span className="truncate">{channelName(s)}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              {source === "whatsapp" && (
+                <button
+                  type="button"
+                  className="self-start text-sm text-muted-foreground underline-offset-4 hover:underline"
+                  onClick={() => setByAccountId(!byAccountId)}
                 >
-                  <input
-                    type="radio"
-                    name="channel-source"
-                    value={s}
-                    checked={source === s}
-                    onChange={() => setSource(s)}
-                    className="sr-only"
-                  />
-                  <ChannelMark source={s} className="size-6" />
-                  <span className="truncate">{channelName(s)}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="channel-external-id">
-              {t("channels.form.externalId")}
-            </Label>
-            <Input
-              id="channel-external-id"
-              required
-              maxLength={512}
-              value={externalId}
-              onChange={(e) => setExternalId(e.target.value)}
-            />
-            <p className="text-xs text-muted-foreground">
-              {t("channels.form.externalIdHint")}
-            </p>
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="channel-name">{t("channels.form.name")}</Label>
-            <Input
-              id="channel-name"
-              maxLength={200}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
-          {create.isError && (
-            <p role="alert" className="text-sm text-destructive">
-              {create.error.message}
-            </p>
+                  {byAccountId
+                    ? t("channels.pair.usePairing")
+                    : t("channels.pair.useAccountId")}
+                </button>
+              )}
+            </>
           )}
-          <DialogFooter>
-            <Button
-              type="submit"
-              variant="brand"
-              disabled={!externalId.trim() || create.isPending}
+          {pairing ? (
+            <WhatsappConnect
+              onStarted={setPairingStarted}
+              onConnected={(connection) => {
+                toast.success(
+                  t("channels.token.title", {
+                    name: connectionLabel(connection),
+                  }),
+                );
+                setPairingStarted(false);
+                onOpenChange(false);
+              }}
+            />
+          ) : (
+            <form
+              className="flex flex-col gap-5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (externalId.trim()) create.mutate();
+              }}
             >
-              {create.isPending
-                ? t("channels.form.submitting")
-                : t("channels.form.submit")}
-            </Button>
-          </DialogFooter>
-        </form>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="channel-external-id">
+                  {t("channels.form.externalId")}
+                </Label>
+                <Input
+                  id="channel-external-id"
+                  required
+                  maxLength={512}
+                  value={externalId}
+                  onChange={(e) => setExternalId(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t("channels.form.externalIdHint")}
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="channel-name">{t("channels.form.name")}</Label>
+                <Input
+                  id="channel-name"
+                  maxLength={200}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              </div>
+              {create.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {create.error.message}
+                </p>
+              )}
+              <DialogFooter>
+                <Button
+                  type="submit"
+                  variant="brand"
+                  disabled={!externalId.trim() || create.isPending}
+                >
+                  {create.isPending
+                    ? t("channels.form.submitting")
+                    : t("channels.form.submit")}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );

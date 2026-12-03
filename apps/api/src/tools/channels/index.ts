@@ -13,7 +13,25 @@ import {
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
-import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
+import {
+  CONNECT_SOURCES,
+  type ConnectAdapter,
+  ConnectStatusSchema,
+  ConnectTargetSchema,
+  connectAdapter,
+  type WorkerCall,
+} from "./connect";
+import {
+  CONNECT_TTL_MS,
+  mintConnectToken,
+  verifyConnectToken,
+} from "./connect-token";
+import {
+  actionAllowed,
+  callWorkerTool,
+  listWorkerTools,
+  scopeOf,
+} from "./worker";
 
 const SOURCES = [
   "whatsapp",
@@ -447,6 +465,11 @@ async function runAction(
   ctx: StudioContext,
 ) {
   const source = await workerSource(ctx, input.connection_id);
+  if (!actionAllowed(source, input.tool)) {
+    throw new Error(
+      `'${input.tool}' isn't an action Studio runs on ${source}. See CHANNELS_ACTION_LIST.`,
+    );
+  }
   const viewer = await viewerEmail(ctx);
   return {
     result: await callWorkerTool(source, input.tool, input.arguments, viewer),
@@ -525,6 +548,184 @@ export const CHANNELS_ACTION_SEND = defineTool({
       );
     }
     return runAction(input, ctx);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Connecting an account from Studio: start, follow, pick, done.
+// ---------------------------------------------------------------------------
+
+const SetupToken = z.string().min(1).max(4000);
+
+const ConnectProgress = ConnectStatusSchema.extend({
+  /** What the linked account can bring in; null until it is connected. */
+  targets: z.array(ConnectTargetSchema).nullable(),
+});
+
+/** The caller's own pairing, as its setup token names it. */
+async function connectSession(ctx: StudioContext, setupToken: string) {
+  const org = await channelsWrite(ctx);
+  const userId = getUserId(ctx);
+  const grant =
+    userId &&
+    verifyConnectToken(setupToken, { organizationId: org.id, userId });
+  if (!grant) {
+    throw new Error("This setup expired or isn't yours. Start again.");
+  }
+  const viewer = await viewerEmail(ctx);
+  const call: WorkerCall = (tool, args, timeoutMs) =>
+    callWorkerTool(grant.source, tool, args, viewer, timeoutMs);
+  return { org, userId, grant, call, adapter: connectAdapter(grant.source) };
+}
+
+async function progressOf(
+  adapter: ConnectAdapter,
+  call: WorkerCall,
+  account: string,
+  status: z.infer<typeof ConnectStatusSchema>,
+): Promise<z.infer<typeof ConnectProgress>> {
+  if (status.state !== "connected") return { ...status, targets: null };
+  try {
+    return { ...status, targets: await adapter.targets(call, account) };
+  } catch (error) {
+    // Just linked: the worker may not have the account's list yet.
+    return {
+      ...status,
+      targets: null,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export const CHANNELS_CONNECT_START = defineTool({
+  name: "CHANNELS_CONNECT_START",
+  description:
+    "Start connecting a channel account to this organization from Studio (WhatsApp: the phone number, with country code). Returns a `setup_token` for CHANNELS_CONNECT_STATUS and CHANNELS_CONNECT_SELECT, and where the pairing stands: a `code` to type on the phone and/or a QR to scan. A pairing you already started is resumed.",
+  annotations: {
+    title: "Start Connecting a Channel",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  inputSchema: z.object({
+    source: z.enum(CONNECT_SOURCES),
+    handle: z.string().trim().min(1).max(64),
+  }),
+  outputSchema: z.object({
+    setup_token: z.string(),
+    expires_at: z.string(),
+    status: ConnectProgress,
+  }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    const userId = getUserId(ctx);
+    if (!userId) {
+      throw new Error("Connecting a channel needs a person, not only a key.");
+    }
+    const adapter = connectAdapter(input.source);
+    const handle = adapter.normalizeHandle(input.handle);
+    const viewer = await viewerEmail(ctx);
+    const call: WorkerCall = (tool, args, timeoutMs) =>
+      callWorkerTool(input.source, tool, args, viewer, timeoutMs);
+    const { account, status } = await adapter.start(call, handle);
+    const expiresAt = Date.now() + CONNECT_TTL_MS;
+    return {
+      setup_token: mintConnectToken({
+        organizationId: org.id,
+        userId,
+        source: input.source,
+        account,
+        handle,
+        expiresAt,
+      }),
+      expires_at: new Date(expiresAt).toISOString(),
+      status: await progressOf(adapter, call, account, status),
+    };
+  },
+});
+
+export const CHANNELS_CONNECT_STATUS = defineTool({
+  name: "CHANNELS_CONNECT_STATUS",
+  description:
+    "Where a pairing started with CHANNELS_CONNECT_START stands: `starting`, `pairing` (a QR to scan; `code` when a new one had to be made), `connected` (with `targets`, what the account can bring in) or `failed`. Poll about every 3 s.",
+  annotations: {
+    title: "Channel Connect Status",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  inputSchema: z.object({ setup_token: SetupToken }),
+  outputSchema: z.object({ status: ConnectProgress }),
+  handler: async (input, ctx) => {
+    const { grant, call, adapter } = await connectSession(
+      ctx,
+      input.setup_token,
+    );
+    const status = await adapter.status(call, grant.account, grant.handle);
+    return {
+      status: await progressOf(adapter, call, grant.account, status),
+    };
+  },
+});
+
+export const CHANNELS_CONNECT_SELECT = defineTool({
+  name: "CHANNELS_CONNECT_SELECT",
+  description:
+    "Finish connecting: choose which of the account's `targets` (WhatsApp groups) Studio brings in, by id, and create the channel connection already linked to the hub. Only works once CHANNELS_CONNECT_STATUS says `connected`.",
+  annotations: {
+    title: "Finish Connecting a Channel",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  inputSchema: z.object({
+    setup_token: SetupToken,
+    target_ids: z.array(z.string().min(1).max(512)).min(1).max(2000),
+    name: z.string().trim().min(1).max(200).optional(),
+  }),
+  outputSchema: z.object({
+    connection: ConnectionSchema,
+    saved: z.number(),
+  }),
+  handler: async (input, ctx) => {
+    const { org, userId, grant, call, adapter } = await connectSession(
+      ctx,
+      input.setup_token,
+    );
+    const status = await adapter.status(call, grant.account, grant.handle);
+    if (status.state !== "connected") {
+      throw new Error("This account isn't linked yet.");
+    }
+    const taken = () =>
+      new ConflictError(
+        "This account is already connected to another organization.",
+      );
+    // Before the worker starts indexing for an org that can't have it.
+    if (
+      await ctx.storage.channels.linkedElsewhere(
+        org.id,
+        grant.source,
+        grant.account,
+      )
+    ) {
+      throw taken();
+    }
+    const { saved } = await adapter.select(call, grant.account, [
+      ...new Set(input.target_ids),
+    ]);
+    const connection = await ctx.storage.channels.createLinkedConnection({
+      organizationId: org.id,
+      source: grant.source,
+      externalId: grant.account,
+      name: input.name ?? adapter.defaultName(grant.handle),
+      kind: adapter.kind,
+      linkedBy: userId,
+    });
+    if (!connection) throw taken();
+    return { connection, saved };
   },
 });
 

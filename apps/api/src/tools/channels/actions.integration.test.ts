@@ -30,6 +30,9 @@ import {
   CHANNELS_ACTION_CALL,
   CHANNELS_ACTION_LIST,
   CHANNELS_ACTION_SEND,
+  CHANNELS_CONNECT_SELECT,
+  CHANNELS_CONNECT_START,
+  CHANNELS_CONNECT_STATUS,
 } from "./index";
 import { callWorkerTool } from "./worker";
 
@@ -74,6 +77,8 @@ describe("CHANNELS_ACTION tools", () => {
   let connectionId: string;
   let foreignConnectionId: string;
   const calls: Call[] = [];
+  /** What the fake worker's `get_pairing` says. */
+  let pairingState = "qr";
   const originalSettings = getSettings();
 
   const configure = (urls: Record<string, string> | undefined) =>
@@ -86,6 +91,7 @@ describe("CHANNELS_ACTION tools", () => {
   function makeCtx(
     toolName: string,
     principal: Principal = { kind: "member", role: "owner" },
+    orgId = ORG_ID,
   ): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
     return {
@@ -100,7 +106,7 @@ describe("CHANNELS_ACTION tools", () => {
               }
             : { id: USER_ID },
       },
-      organization: { id: ORG_ID, slug: ORG_ID, name: ORG_ID },
+      organization: { id: orgId, slug: orgId, name: orgId },
       access: new AccessControl(
         USER_ID,
         toolName,
@@ -108,7 +114,7 @@ describe("CHANNELS_ACTION tools", () => {
         role,
         "self",
         undefined,
-        ORG_ID,
+        orgId,
       ),
       storage: { channels, users, organizationSettings },
     } as unknown as StudioContext;
@@ -157,9 +163,11 @@ describe("CHANNELS_ACTION tools", () => {
             id: body.id,
             result: {
               tools: [
-                { name: "pair_number", inputSchema: { type: "object" } },
+                { name: "restart_number", inputSchema: { type: "object" } },
                 { name: "send_message", description: "Send a message" },
                 { name: "open_inbox", description: "The inbox view" },
+                { name: "search_messages", description: "Search" },
+                { name: "create_token", description: "Mint a token" },
               ],
             },
           });
@@ -174,13 +182,42 @@ describe("CHANNELS_ACTION tools", () => {
           arguments: body.params.arguments,
         });
         if (name === "slow") await Bun.sleep(1000);
-        if (name === "pair_number" && body.params.arguments?.fail) {
+        if (name === "restart_number" && body.params.arguments?.fail) {
           return answer({
             isError: true,
             content: [{ type: "text", text: "This number isn't paired." }],
           });
         }
-        return answer({ structuredContent: { ok: true, tool: name } });
+        const connect: Record<string, unknown> = {
+          start_pairing: { id: "n_paired1", reused: false },
+          get_pairing: {
+            state: pairingState,
+            qr_data_url:
+              pairingState === "qr" ? "data:image/png;base64,AAAA" : null,
+            code_live: false,
+            message: null,
+            duplicate: null,
+          },
+          request_pairing_code: { code: "ABCD1234" },
+          list_number_groups: {
+            groups: [
+              {
+                jid: "1@g.us",
+                subject: "Team",
+                size: 3,
+                blocked: null,
+                selected: false,
+                others: [],
+                last: null,
+                mine: null,
+              },
+            ],
+          },
+          save_selection: { saved: 1, spool_remaining: null },
+        };
+        return answer({
+          structuredContent: connect[name] ?? { ok: true, tool: name },
+        });
       },
     });
 
@@ -194,9 +231,11 @@ describe("CHANNELS_ACTION tools", () => {
     channels = new ChannelsStorage(database.db);
     users = new UserStorage(database.db);
     organizationSettings = new OrganizationSettingsStorage(database.db);
-    await organizationSettings.upsert(ORG_ID, {
-      flags: { channels_enabled: true },
-    });
+    for (const org of [ORG_ID, OTHER_ORG_ID]) {
+      await organizationSettings.upsert(org, {
+        flags: { channels_enabled: true },
+      });
+    }
     const own = await channels.createConnection({
       organizationId: ORG_ID,
       source: "whatsapp",
@@ -214,6 +253,7 @@ describe("CHANNELS_ACTION tools", () => {
 
   beforeEach(() => {
     calls.length = 0;
+    pairingState = "qr";
     configure({ whatsapp: `http://127.0.0.1:${worker.port}` });
   });
 
@@ -223,11 +263,11 @@ describe("CHANNELS_ACTION tools", () => {
     await closeTestPgDatabase(database);
   });
 
-  it("lists the worker's actions with their capability, views left out", async () => {
+  it("lists the worker's allowed actions with their capability", async () => {
     expect(await list({ kind: "member", role: "user" })).toEqual({
       actions: [
         {
-          name: "pair_number",
+          name: "restart_number",
           description: null,
           scope: "connections:manage",
           input_schema: { type: "object" },
@@ -243,7 +283,18 @@ describe("CHANNELS_ACTION tools", () => {
   });
 
   it("never runs a view", async () => {
-    await expect(call("open_inbox")).rejects.toThrow("is a view");
+    await expect(call("open_inbox")).rejects.toThrow("isn't an action");
+    await expect(
+      callWorkerTool("whatsapp", "open_inbox", {}, "member@example.com"),
+    ).rejects.toThrow("is a view");
+    expect(calls).toEqual([]);
+  });
+
+  it("forwards only actions on the source's allowlist", async () => {
+    for (const tool of ["search_messages", "create_token", "not_listed"]) {
+      await expect(call(tool)).rejects.toThrow("isn't an action");
+      await expect(send(tool)).rejects.toThrow("CHANNELS_ACTION_CALL");
+    }
     expect(calls).toEqual([]);
   });
 
@@ -269,10 +320,10 @@ describe("CHANNELS_ACTION tools", () => {
     await expect(send("send_message", {}, user)).rejects.toThrow(
       "Access denied",
     );
-    expect(await call("pair_number", {}, user)).toEqual({
-      result: { ok: true, tool: "pair_number" },
+    expect(await call("restart_number", {}, user)).toEqual({
+      result: { ok: true, tool: "restart_number" },
     });
-    expect(calls.map((c) => c.name)).toEqual(["pair_number"]);
+    expect(calls.map((c) => c.name)).toEqual(["restart_number"]);
   });
 
   it("refuses a setup action without connections:manage, and acts as the key's creator", async () => {
@@ -280,7 +331,7 @@ describe("CHANNELS_ACTION tools", () => {
       kind: "apiKey",
       allowlist: { self: ["CHANNELS_ACTION_SEND", "CHANNELS_ACTION_LIST"] },
     };
-    await expect(call("pair_number", {}, sendOnly)).rejects.toThrow(
+    await expect(call("restart_number", {}, sendOnly)).rejects.toThrow(
       "Access denied",
     );
     await send("send_message", { chat: "c1" }, sendOnly);
@@ -295,12 +346,14 @@ describe("CHANNELS_ACTION tools", () => {
 
   it("keeps each tool to its own scope", async () => {
     await expect(call("send_message")).rejects.toThrow("CHANNELS_ACTION_SEND");
-    await expect(send("pair_number")).rejects.toThrow("CHANNELS_ACTION_CALL");
+    await expect(send("restart_number")).rejects.toThrow(
+      "CHANNELS_ACTION_CALL",
+    );
     expect(calls).toEqual([]);
   });
 
   it("surfaces the worker's error as the tool's error", async () => {
-    await expect(call("pair_number", { fail: true })).rejects.toThrow(
+    await expect(call("restart_number", { fail: true })).rejects.toThrow(
       "This number isn't paired.",
     );
   });
@@ -313,12 +366,102 @@ describe("CHANNELS_ACTION tools", () => {
 
   it("refuses when the source has no worker configured", async () => {
     configure({ discord: `http://127.0.0.1:${worker.port}` });
-    await expect(call("pair_number")).rejects.toThrow(
+    await expect(call("restart_number")).rejects.toThrow(
       "whatsapp has no worker configured",
     );
     configure(undefined);
-    await expect(call("pair_number")).rejects.toThrow("aren't configured");
+    await expect(call("restart_number")).rejects.toThrow("aren't configured");
     expect(calls).toEqual([]);
+  });
+
+  describe("connecting an account from Studio", () => {
+    const start = (orgId = ORG_ID, handle = "+55 11 99999-9999") =>
+      CHANNELS_CONNECT_START.handler(
+        { source: "whatsapp", handle },
+        makeCtx("CHANNELS_CONNECT_START", undefined, orgId),
+      );
+    const status = (setupToken: string, orgId = ORG_ID) =>
+      CHANNELS_CONNECT_STATUS.handler(
+        { setup_token: setupToken },
+        makeCtx("CHANNELS_CONNECT_STATUS", undefined, orgId),
+      );
+    const select = (setupToken: string, ids: string[], orgId = ORG_ID) =>
+      CHANNELS_CONNECT_SELECT.handler(
+        { setup_token: setupToken, target_ids: ids },
+        makeCtx("CHANNELS_CONNECT_SELECT", undefined, orgId),
+      );
+
+    it("refuses a phone that isn't a full number before calling the worker", async () => {
+      await expect(start(ORG_ID, "12345")).rejects.toThrow("Invalid phone");
+      expect(calls).toEqual([]);
+    });
+
+    it("pairs a number, follows it and creates the connection linked to the hub", async () => {
+      const started = await start();
+      expect(started.status).toMatchObject({
+        state: "pairing",
+        code: "ABCD1234",
+        targets: null,
+      });
+      expect(calls.map((c) => c.name)).toEqual([
+        "start_pairing",
+        "get_pairing",
+        "request_pairing_code",
+      ]);
+      expect(calls[2]?.arguments).toEqual({
+        account: "n_paired1",
+        phone: "5511999999999",
+        _viewer: "member@example.com",
+      });
+
+      await expect(status(started.setup_token, OTHER_ORG_ID)).rejects.toThrow(
+        "isn't yours",
+      );
+      await expect(status("not-a-token")).rejects.toThrow("isn't yours");
+      await expect(select(started.setup_token, ["1@g.us"])).rejects.toThrow(
+        "isn't linked yet",
+      );
+
+      pairingState = "connected";
+      const followed = await status(started.setup_token);
+      expect(followed.status.state).toBe("connected");
+      expect(followed.status.targets).toEqual([
+        {
+          id: "1@g.us",
+          name: "Team",
+          size: 3,
+          selected: false,
+          blocked: false,
+          last_activity_at: null,
+        },
+      ]);
+
+      await expect(select(started.setup_token, ["9@g.us"])).rejects.toThrow(
+        "isn't one this number can bring in",
+      );
+      const { connection, saved } = await select(started.setup_token, [
+        "1@g.us",
+      ]);
+      expect(saved).toBe(1);
+      expect(connection).toMatchObject({
+        source: "whatsapp",
+        external_id: "n_paired1",
+        name: "+5511999999999",
+        kind: "indexer",
+        created_by: USER_ID,
+      });
+      expect((await channels.listSourceSyncs()).map((s) => s.id)).toContain(
+        connection.id,
+      );
+
+      // The same hub account, paired again from another organization.
+      calls.length = 0;
+      const other = await start(OTHER_ORG_ID);
+      await expect(
+        select(other.setup_token, ["1@g.us"], OTHER_ORG_ID),
+      ).rejects.toThrow("another organization");
+      expect(calls.map((c) => c.name)).not.toContain("save_selection");
+    });
   });
 
   it("gives up on a worker that doesn't answer in time", async () => {
