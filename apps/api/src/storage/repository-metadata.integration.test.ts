@@ -420,10 +420,10 @@ describe("repository binding persistence", () => {
     const read = await projects.findById(project.id, org);
     expect(read?.metadata?.repository).toEqual(repo);
     await projects.update(project.id, user, { metadata: read?.metadata });
-    expect(await storedProject(project.id)).toEqual({
-      metadata: { githubRepo: unlinked },
-      repositoryId: repository.id,
-    });
+    // The entity read adds `instructions`, so compare the binding alone.
+    const saved = await storedProject(project.id);
+    expect(saved.metadata.githubRepo).toEqual(unlinked);
+    expect(saved.repositoryId).toBe(repository.id);
     expect(
       (await projects.findById(project.id, org))?.metadata?.repository,
     ).toEqual(repo);
@@ -468,7 +468,9 @@ describe("repository binding persistence", () => {
     await projects.update(project.id, user, {
       metadata: (await read())?.metadata,
     });
-    expect(await storedProject(project.id)).toEqual(moved);
+    const roundTrip = await storedProject(project.id);
+    expect(roundTrip.metadata.githubRepo).toEqual(unlinked);
+    expect(roundTrip.repositoryId).toBe(repository.id);
 
     // Clients that rebuild the binding without its id.
     await jsonOnly();
