@@ -7,7 +7,7 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../database/test-db-pg";
-import { type ChannelEvent, ChannelsStorage, avatarKey } from "./channels";
+import { type ChannelEvent, ChannelsStorage } from "./channels";
 
 describe("ChannelsStorage", () => {
   let database: StudioDatabase;
@@ -556,18 +556,44 @@ describe("ChannelsStorage", () => {
       },
     ]);
 
-    const authors = [
-      { connection_id: connection.id, author_id: "users/1" },
-      { connection_id: connection.id, author_id: "p-2" },
-      { connection_id: connection.id, author_id: null },
-      // The same id on another connection has its own state.
-      { connection_id: other.connection.id, author_id: "users/1" },
-    ];
-    expect([...(await channels.avatarPaths(orgId, authors))]).toEqual([
-      [avatarKey(connection.id, "users/1"), path],
+    // A read gets the recorded path with the author, per connection.
+    for (const id of [connection.id, other.connection.id]) {
+      await channels.ingest(orgId, id, [
+        message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", {
+          text: "fotografia",
+          author_id: "users/1",
+        }),
+        message("chat-1", "m-2", "2026-01-01T00:01:00.000Z", {
+          text: "fotografia",
+          author_id: "p-2",
+        }),
+      ]);
+    }
+    const listed = async (connectionId: string) =>
+      (
+        await channels.listMessages(orgId, {
+          connectionId,
+          conversationId: "chat-1",
+          limit: 10,
+        })
+      ).messages.map((m) => [m.id, m.author_avatar_path]);
+    expect(await listed(connection.id)).toEqual([
+      ["m-2", null],
+      ["m-1", path],
     ]);
-    expect((await channels.avatarPaths(otherOrg, authors)).size).toBe(0);
-    expect((await channels.avatarPaths(orgId, [])).size).toBe(0);
+    expect(await listed(other.connection.id)).toEqual([
+      ["m-2", null],
+      ["m-1", null],
+    ]);
+    const found = await channels.searchMessages(orgId, {
+      query: "fotografia",
+      connectionId: connection.id,
+      limit: 10,
+    });
+    expect(found.map((m) => [m.id, m.author_avatar_path])).toEqual([
+      ["m-2", null],
+      ["m-1", path],
+    ]);
   });
 
   test("deleting the organization takes its channels", async () => {

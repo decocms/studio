@@ -844,6 +844,7 @@ export interface StudioToolIO {
         edited_at: string | null;
         deleted_at: string | null;
         withheld: boolean;
+        author_avatar_path: string | null;
       }[];
       next_before: string | null;
     };
@@ -874,6 +875,7 @@ export interface StudioToolIO {
         edited_at: string | null;
         deleted_at: string | null;
         withheld: boolean;
+        author_avatar_path: string | null;
       }[];
     };
   };

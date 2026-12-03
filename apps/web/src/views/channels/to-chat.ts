@@ -4,11 +4,12 @@
  * source); the skins never see a row.
  *
  * What Studio keeps of a message is what the ingestion route accepts: no
- * reactions, no pictures of people, attachments as `{ name, type, size, url }`
- * (or what a worker's mirror wrote), whether it was withheld as sensitive,
- * and nothing that says which side is ours, so every message sits on the
- * others' side. A message that came with no content at all still says what it
- * was: a group event as the channel's own notice, anything else by its kind.
+ * reactions, attachments as `{ name, type, size, url }` (or what a worker's
+ * mirror wrote), whether it was withheld as sensitive, and nothing that says
+ * which side is ours, so every message sits on the others' side. An author's
+ * picture is a file of the org (`author_avatar_path`), when one is stored. A
+ * message that came with no content at all still says what it was: a group
+ * event as the channel's own notice, anything else by its kind.
  */
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import type {
@@ -74,8 +75,20 @@ export function toMedia(value: unknown): ChatMedia[] {
   });
 }
 
-/** `rows` newest first, as the tool returns them → oldest first, as a conversation reads. */
-export function toChat(rows: MessageRow[], t: TFunction): ChatMessage[] {
+/** Where the browser loads a file of the org's `home` volume from. */
+export const homeFileUrl = (orgSlug: string, path: string) =>
+  `/api/${encodeURIComponent(orgSlug)}/fs/home/read?path=${encodeURIComponent(path)}`;
+
+/**
+ * `rows` newest first, as the tool returns them → oldest first, as a
+ * conversation reads. `photoUrl` turns an author's picture path into an
+ * address the browser can load; without it nobody has a picture.
+ */
+export function toChat(
+  rows: MessageRow[],
+  t: TFunction,
+  photoUrl?: (path: string) => string,
+): ChatMessage[] {
   const byId = new Map(rows.map((m) => [m.id, m] as const));
   const nameOf = (m: MessageRow) =>
     m.author_name ?? phoneOf(m.author_id) ?? m.author_id;
@@ -108,6 +121,10 @@ export function toChat(rows: MessageRow[], t: TFunction): ChatMessage[] {
         ? {
             id: who,
             name: nameOf(m),
+            // Only when stored: without one the skin draws the initials.
+            ...(photoUrl && m.author_avatar_path
+              ? { photo: photoUrl(m.author_avatar_path) }
+              : {}),
             // Beside a name, the number it came from (WhatsApp shows it).
             handle: m.author_name && phone ? phone : null,
           }
