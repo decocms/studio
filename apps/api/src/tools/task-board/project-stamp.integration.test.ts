@@ -63,9 +63,8 @@ describe("project stamp on task board cards", () => {
         oauth_config: null,
         configuration_state: null,
         configuration_scopes: null,
-        metadata: JSON.stringify(
-          repository ? { githubRepo: { ...repository, repositoryId } } : {},
-        ),
+        metadata: JSON.stringify(repository ? { githubRepo: repository } : {}),
+        repository_id: repository ? repositoryId : null,
         bindings: null,
         status: "active",
         pinned: false,
