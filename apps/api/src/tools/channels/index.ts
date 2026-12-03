@@ -13,6 +13,7 @@ import {
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
+import { AVATAR_VOLUME } from "./hub-avatars";
 import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
 
 const SOURCES = [
@@ -78,6 +79,12 @@ const MessageSchema = z.object({
   deleted_at: z.string().nullable(),
   /** Sensitive at the source: no content was kept, say so instead. */
   withheld: z.boolean(),
+  /**
+   * The author's picture, as a path in the org's `home` volume
+   * (`/app/org/home/<path>` in a sandbox); null without one, and always
+   * null for a share key, which can't read the org's files.
+   */
+  author_avatar_path: z.string().nullable(),
 });
 
 const limit = (max: number) => z.number().int().min(1).max(max).default(50);
@@ -127,6 +134,30 @@ async function channelsOrg(ctx: StudioContext) {
 async function channelsRead(ctx: StudioContext) {
   const org = await channelsOrg(ctx);
   return { org, scope: readScopeOf(ctx) };
+}
+
+/**
+ * Messages with their authors' pictures narrowed to what this caller can
+ * load: files that are there now, and none for a share key (its scope is
+ * channels, not the org's files).
+ */
+async function withAvatars<T extends { author_avatar_path: string | null }>(
+  ctx: StudioContext,
+  scope: ChannelReadScope | null,
+  messages: T[],
+): Promise<T[]> {
+  const paths = [
+    ...new Set(messages.flatMap((m) => m.author_avatar_path ?? [])),
+  ];
+  const live =
+    scope || !ctx.orgFs || paths.length === 0
+      ? new Set<string>()
+      : await ctx.orgFs.filesExist(AVATAR_VOLUME, paths);
+  return messages.map((m) =>
+    m.author_avatar_path && !live.has(m.author_avatar_path)
+      ? { ...m, author_avatar_path: null }
+      : m,
+  );
 }
 
 /**
@@ -370,7 +401,10 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
       },
       scope,
     );
-    return { messages: page.messages, next_before: page.nextBefore };
+    return {
+      messages: await withAvatars(ctx, scope, page.messages),
+      next_before: page.nextBefore,
+    };
   },
 });
 
@@ -394,18 +428,17 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
   outputSchema: z.object({ messages: z.array(MessageSchema) }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
-    return {
-      messages: await ctx.storage.channels.searchMessages(
-        org.id,
-        {
-          query: input.query,
-          connectionId: input.connection_id,
-          labelValueIds: input.label_value_ids,
-          limit: input.limit,
-        },
-        scope,
-      ),
-    };
+    const messages = await ctx.storage.channels.searchMessages(
+      org.id,
+      {
+        query: input.query,
+        connectionId: input.connection_id,
+        labelValueIds: input.label_value_ids,
+        limit: input.limit,
+      },
+      scope,
+    );
+    return { messages: await withAvatars(ctx, scope, messages) };
   },
 });
 

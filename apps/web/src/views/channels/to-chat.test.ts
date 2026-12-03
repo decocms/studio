@@ -2,10 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { en } from "@/i18n/en/index.ts";
 import { interpolate } from "@/i18n/interpolate.ts";
 import type { TFunction } from "@/i18n/use-t.ts";
-import { type MessageRow, toChat as toChatWith, toMedia } from "./to-chat.ts";
+import {
+  homeFileUrl,
+  type MessageRow,
+  toChat as toChatWith,
+  toMedia,
+} from "./to-chat.ts";
 
 const t: TFunction = (key, vars) => interpolate(en[key], vars);
-const toChat = (rows: MessageRow[]) => toChatWith(rows, t);
+const toChat = (rows: MessageRow[], photoUrl?: (path: string) => string) =>
+  toChatWith(rows, t, photoUrl);
 
 const row = (over: Partial<MessageRow>): MessageRow => ({
   connection_id: "chan_1",
@@ -25,10 +31,33 @@ const row = (over: Partial<MessageRow>): MessageRow => ({
   edited_at: null,
   deleted_at: null,
   withheld: false,
+  author_avatar_path: null,
   ...over,
 });
 
 describe("toChat", () => {
+  test("gives an author the stored picture, through the org's file route", () => {
+    const rows = [
+      row({
+        id: "m2",
+        author_id: "users/42",
+        author_name: "Ana Example",
+        author_avatar_path: "channels/avatars/gchat/users~2F42",
+      }),
+      row({ id: "m1", author_id: "p-2", author_name: "Bob Example" }),
+    ];
+    const photos = (chat: ReturnType<typeof toChat>) =>
+      chat.map((m) => m.author?.photo);
+    expect(
+      photos(toChat(rows, (path) => homeFileUrl("org one", path))),
+    ).toEqual([
+      undefined,
+      "/api/org%20one/fs/home/read?path=channels%2Favatars%2Fgchat%2Fusers~2F42",
+    ]);
+    // No way to address the file: initials for everyone.
+    expect(photos(toChat(rows))).toEqual([undefined, undefined]);
+  });
+
   test("turns the tool's newest-first rows into a conversation read oldest first", () => {
     const chat = toChat([
       row({ id: "m2", ts: "2026-11-27T12:01:00.000Z", text: "second" }),

@@ -24,6 +24,7 @@ import {
   CHANNELS_CONVERSATION_LABEL,
   CHANNELS_CONVERSATION_LIST,
   CHANNELS_LABEL_CREATE,
+  CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
 } from "./index";
@@ -221,6 +222,74 @@ describe("channels share keys", () => {
       makeCtx("CHANNELS_MESSAGE_SEARCH", shareKey([acmeValueId])),
     );
     expect(found.messages).toEqual([]);
+  });
+
+  it("an author's picture path goes to the org while the file is there, never to a share key", async () => {
+    const path = "channels/avatars/whatsapp/p-1";
+    await channels.ingest(ORG_ID, connectionId, [
+      { type: "person.upsert", person: { id: "p-1", name: "Ana Example" } },
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-photo",
+          conversation_id: "client-group",
+          author_id: "p-1",
+          ts: new Date("2026-11-02T10:00:00Z"),
+          text: "orçamento aprovado",
+        },
+      },
+    ]);
+    await channels.recordAvatar(connectionId, "p-1", {
+      path,
+      next_check_at: "2026-11-03T10:00:00.000Z",
+    });
+    const asked: string[][] = [];
+    const paths = async (principal: Principal, live: string[]) => {
+      const ctx = {
+        ...makeCtx("CHANNELS_MESSAGE_LIST", principal),
+        orgFs: {
+          filesExist: async (volume: string, wanted: string[]) => {
+            asked.push([volume, ...wanted]);
+            return new Set(live);
+          },
+        },
+      } as unknown as StudioContext;
+      const listed = await CHANNELS_MESSAGE_LIST.handler(
+        {
+          connection_id: connectionId,
+          conversation_id: "client-group",
+          limit: 10,
+        },
+        ctx,
+      );
+      const found = await CHANNELS_MESSAGE_SEARCH.handler(
+        { query: "orçamento", limit: 10 },
+        {
+          ...ctx,
+          access: makeCtx("CHANNELS_MESSAGE_SEARCH", principal).access,
+        },
+      );
+      return [...listed.messages, ...found.messages].map((m) => [
+        m.id,
+        m.author_avatar_path,
+      ]);
+    };
+    expect(await paths(owner, [path])).toEqual([
+      ["m-photo", path],
+      ["m-photo", path],
+    ]);
+    // Removed from the org's files since: no path to a file that isn't there.
+    expect(await paths(owner, [])).toEqual([
+      ["m-photo", null],
+      ["m-photo", null],
+    ]);
+    expect(asked).toEqual(Array(4).fill(["home", path]));
+    expect(await paths(shareKey([acmeValueId]), [path])).toEqual([
+      ["m-photo", null],
+      ["m-photo", null],
+    ]);
+    // A share key's scope is channels: the org's files aren't even looked at.
+    expect(asked).toHaveLength(4);
   });
 
   it("a malformed scope reads nothing instead of everything", async () => {

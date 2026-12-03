@@ -481,6 +481,121 @@ describe("ChannelsStorage", () => {
     expect(await channels.connectionForToken(token)).toBeNull();
   });
 
+  test("a person's picture state: who is due, what is kept, what a read gets", async () => {
+    const { connection } = await connect();
+    const other = await connect();
+    const person = (
+      id: string,
+      raw?: Record<string, unknown>,
+    ): ChannelEvent => ({
+      type: "person.upsert",
+      person: { id, name: id, raw },
+    });
+    await channels.ingest(orgId, connection.id, [
+      person("users/1"),
+      person("p-2", { source_note: "kept" }),
+      person("p-3"),
+    ]);
+    await channels.ingest(orgId, other.connection.id, [person("users/1")]);
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    const due = async (limit = 10) =>
+      (await channels.listAvatarsDue(connection.id, limit, now)).map(
+        (p) => p.externalId,
+      );
+    expect((await due()).sort()).toEqual(["p-2", "p-3", "users/1"]);
+    expect(await due(2)).toHaveLength(2);
+
+    const path = "channels/avatars/whatsapp/users~2F1";
+    await channels.recordAvatar(connection.id, "users/1", {
+      path,
+      next_check_at: "2026-01-02T00:00:00.000Z",
+    });
+    await channels.recordAvatar(connection.id, "p-2", {
+      next_check_at: "2025-12-31T00:00:00.000Z",
+    });
+    // Never looked at first, then the overdue; the one checked for later waits.
+    expect(await due()).toEqual(["p-3", "p-2"]);
+    expect(
+      await channels.listAvatarsDue(
+        connection.id,
+        10,
+        new Date("2026-01-03T00:00:00.000Z"),
+      ),
+    ).toContainEqual({
+      externalId: "users/1",
+      avatar: { path, next_check_at: "2026-01-02T00:00:00.000Z" },
+    });
+
+    // A source's raw neither drops the note nor writes one.
+    await channels.ingest(orgId, connection.id, [
+      person("users/1", { photo_url: "https://cdn.example/a.png" }),
+      person("p-2"),
+      person("p-3", { avatar: { path: "elsewhere", next_check_at: "x" } }),
+    ]);
+    const raws = await database.db
+      .selectFrom("channels.people")
+      .select(["external_id", "raw"])
+      .where("connection_id", "=", connection.id)
+      .orderBy("external_id")
+      .execute();
+    expect(raws).toEqual([
+      {
+        external_id: "p-2",
+        raw: {
+          source_note: "kept",
+          avatar: { next_check_at: "2025-12-31T00:00:00.000Z" },
+        },
+      },
+      { external_id: "p-3", raw: {} },
+      {
+        external_id: "users/1",
+        raw: {
+          photo_url: "https://cdn.example/a.png",
+          avatar: { path, next_check_at: "2026-01-02T00:00:00.000Z" },
+        },
+      },
+    ]);
+
+    // A read gets the recorded path with the author, per connection.
+    for (const id of [connection.id, other.connection.id]) {
+      await channels.ingest(orgId, id, [
+        message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", {
+          text: "fotografia",
+          author_id: "users/1",
+        }),
+        message("chat-1", "m-2", "2026-01-01T00:01:00.000Z", {
+          text: "fotografia",
+          author_id: "p-2",
+        }),
+      ]);
+    }
+    const listed = async (connectionId: string) =>
+      (
+        await channels.listMessages(orgId, {
+          connectionId,
+          conversationId: "chat-1",
+          limit: 10,
+        })
+      ).messages.map((m) => [m.id, m.author_avatar_path]);
+    expect(await listed(connection.id)).toEqual([
+      ["m-2", null],
+      ["m-1", path],
+    ]);
+    expect(await listed(other.connection.id)).toEqual([
+      ["m-2", null],
+      ["m-1", null],
+    ]);
+    const found = await channels.searchMessages(orgId, {
+      query: "fotografia",
+      connectionId: connection.id,
+      limit: 10,
+    });
+    expect(found.map((m) => [m.id, m.author_avatar_path])).toEqual([
+      ["m-2", null],
+      ["m-1", path],
+    ]);
+  });
+
   test("deleting the organization takes its channels", async () => {
     const org = "org_channels_gone";
     await sql`

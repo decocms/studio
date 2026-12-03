@@ -179,6 +179,11 @@ export interface ChannelMessage {
   deleted_at: string | null;
   /** Sensitive at the source (`raw.withheld`): its content was never kept. */
   withheld: boolean;
+  /**
+   * Where the author's picture was last stored in the org's `home` volume.
+   * The file may be gone since, and not every reader may have it.
+   */
+  author_avatar_path: string | null;
 }
 
 export const CHANNEL_TOKEN_PREFIX = "chit_";
@@ -314,6 +319,20 @@ export interface ChannelConversationRules {
   visibility: ChannelVisibility;
   labels: ChannelLabelInput[];
 }
+
+/**
+ * What Studio knows of a person's picture (`people.raw.avatar`): the file's
+ * path in the org's `home` volume while one is stored, and when to look again.
+ */
+export interface ChannelAvatarState {
+  path?: string;
+  next_check_at: string;
+}
+
+const AvatarStateSchema = z.object({
+  path: z.string().optional(),
+  next_check_at: z.string(),
+});
 
 /** A connection as the hub forwarder sees it: where it is in the hub. */
 export interface ChannelSourceSync {
@@ -545,6 +564,48 @@ export class ChannelsStorage {
       .execute();
   }
 
+  /**
+   * People of a connection whose picture is due a look: never looked at
+   * first (the most recently seen ahead), then the longest overdue.
+   */
+  async listAvatarsDue(
+    connectionId: string,
+    limit: number,
+    now: Date,
+  ): Promise<{ externalId: string; avatar: ChannelAvatarState | null }[]> {
+    const nextCheck = sql<string | null>`raw #>> '{avatar,next_check_at}'`;
+    const rows = await this.db
+      .selectFrom("channels.people")
+      .select(["external_id", sql<unknown>`raw -> 'avatar'`.as("avatar")])
+      .where("connection_id", "=", connectionId)
+      .where(
+        sql<boolean>`coalesce(${nextCheck}, '') <= ${now.toISOString()} collate "C"`,
+      )
+      .orderBy(sql`${nextCheck} collate "C" nulls first`)
+      .orderBy("updated_at", "desc")
+      .limit(limit)
+      .execute();
+    return rows.map((r) => ({
+      externalId: r.external_id,
+      avatar: AvatarStateSchema.safeParse(r.avatar).data ?? null,
+    }));
+  }
+
+  async recordAvatar(
+    connectionId: string,
+    externalId: string,
+    avatar: ChannelAvatarState,
+  ): Promise<void> {
+    await this.db
+      .updateTable("channels.people")
+      .set({
+        raw: sql<string>`coalesce(raw, '{}'::jsonb) || jsonb_build_object('avatar', ${JSON.stringify(avatar)}::jsonb)`,
+      })
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", externalId)
+      .execute();
+  }
+
   /** An org's connections with their hub link, for the deployment admin. */
   async listAdminConnections(
     organizationId: string,
@@ -733,7 +794,11 @@ export class ChannelsStorage {
               name: keep("people", "name"),
               email: keep("people", "email"),
               phone: keep("people", "phone"),
-              raw: keep("people", "raw"),
+              // `avatar` is Studio's own note (see `recordAvatar`): a new raw
+              // neither drops it nor writes it.
+              raw: sql<never>`case when excluded.raw is null then people.raw
+                else (excluded.raw - 'avatar') || jsonb_strip_nulls(
+                  jsonb_build_object('avatar', people.raw -> 'avatar')) end`,
               updated_at: now,
             }),
           )
@@ -965,7 +1030,10 @@ export class ChannelsStorage {
           .onRef("p.organization_id", "=", "m.organization_id"),
       )
       .selectAll("m")
-      .select("p.name as person_name");
+      .select([
+        "p.name as person_name",
+        sql<string | null>`p.raw #>> '{avatar,path}'`.as("person_avatar_path"),
+      ]);
   }
 
   /** A conversation's messages, newest first; deleted ones included, marked. */
@@ -1492,6 +1560,7 @@ function messageOf(row: {
   author_id: string | null;
   author_name: string | null;
   person_name: string | null;
+  person_avatar_path: string | null;
   ts: Date;
   text: string | null;
   derived_text: string | null;
@@ -1526,5 +1595,6 @@ function messageOf(row: {
       typeof row.raw === "object" &&
       row.raw !== null &&
       (row.raw as { withheld?: unknown }).withheld === true,
+    author_avatar_path: row.person_avatar_path,
   };
 }

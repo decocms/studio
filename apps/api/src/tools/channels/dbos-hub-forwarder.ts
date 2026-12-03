@@ -9,7 +9,9 @@
  * connections a deployment admin linked to the hub, in orgs with
  * `channels_enabled` on. Every tenth minute it also brings each linked
  * conversation's visibility and account labels back in step, one window per
- * pass, since the hub changes those without moving its cursor. Runtime deps come from a
+ * pass, since the hub changes those without moving its cursor. After each
+ * connection's copy, a bounded pass keeps its people's pictures in the org's
+ * files (see `hub-avatars.ts`). Runtime deps come from a
  * module-level registry wired by app boot via `setChannelsHubForwarderRuntime`
  * BEFORE `DBOS.launch()`.
  */
@@ -19,6 +21,7 @@ import type { Kysely } from "kysely";
 import { Pool } from "pg";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
+import { syncConnectionAvatars } from "./hub-avatars";
 import { forwardConnection } from "./hub-forwarder";
 
 const HUB_FORWARDER_CRONTAB = "* * * * *";
@@ -30,6 +33,9 @@ export interface ChannelsHubForwarderRuntime {
 
 /** Minutes between passes that re-read every linked conversation's rules. */
 const RULES_EVERY_MINUTES = 10;
+
+/** Time a tick may spend on people's pictures, all connections together. */
+const AVATARS_TICK_BUDGET_MS = 25_000;
 
 let runtime: ChannelsHubForwarderRuntime | null = null;
 let sourcePool: Pool | null = null;
@@ -84,17 +90,29 @@ async function hubForwarderWorkflowFn(
     () => new ChannelsStorage(db).listSourceSyncs(),
     { name: "listChannelConnections" },
   );
+  // All connections' avatar passes share this much of a tick; what is left
+  // waits for the next one.
+  const avatarsDeadline = Date.now() + AVATARS_TICK_BUDGET_MS;
   // ponytail: every connection every tick, one after another (each capped at
   // HUB_BATCH rows); shard or cap connections per tick if they number hundreds.
   for (const connection of connections) {
     const result = await DBOS.runStep(
-      () =>
-        forwardConnection(
+      async () => {
+        const forwarded = await forwardConnection(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
           { rulesPass },
-        ),
+        );
+        // After the messages, in the same step: it adds none to the workflow.
+        await syncConnectionAvatars(
+          db,
+          hubPool(sourceDatabaseUrl),
+          connection,
+          avatarsDeadline,
+        );
+        return forwarded;
+      },
       { name: `forwardChannelConnection:${connection.id}` },
     );
     if (result.error) {
