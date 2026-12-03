@@ -313,6 +313,11 @@ export const monitor = {
     "Falta a permissão {resources} nessa key da VTEX. Adicione-a ao perfil da app key no License Manager da VTEX e conecte de novo.",
   "monitor.vtex.connecting": "Conectando…",
   "monitor.vtex.unavailable": "O monitor de pedidos não está disponível aqui",
+  "monitor.shopify.description":
+    "O domínio myshopify.com da loja e as credenciais de um app que possa ler os pedidos dela. Ao salvar, os pedidos da loja passam a ser acompanhados.",
+  "monitor.shopify.unavailable": "Não é possível conectar a Shopify aqui",
+  "monitor.shopify.notMonitored":
+    "A loja foi salva, mas os pedidos dela ainda não estão sendo acompanhados. Confira o domínio da loja e as credenciais e salve de novo.",
   "monitor.action.revert": "Reverter",
   "monitor.chart.rollout": "Rollout",
   "monitor.deploys.caption": "O que mudou, e o que isso fez na hora seguinte.",

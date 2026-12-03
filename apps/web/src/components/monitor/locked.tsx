@@ -34,8 +34,9 @@ import type { TimelinePoint } from "@/layouts/main-panel-tabs/cdn-tab";
 import { useT } from "@/i18n/use-t.ts";
 import { openNewProjectDialog } from "@/components/projects/new-project-store";
 import { ConnectSourceDialog } from "@/routes/reports-onboarding/connect-source-dialog";
+import { ShopifyConnectButton } from "./shopify-connect-dialog";
 import { VtexConnectButton } from "./vtex-connect-dialog";
-import type { SourceId, SourceState } from "./board";
+import type { ConnectStep, SourceId } from "./board";
 import type { SiteProject } from "./org-insights";
 import { connectPowers, platformName } from "./sources-panel";
 import {
@@ -71,12 +72,15 @@ function ConnectButton({
   label,
   link,
   source,
+  platform,
   quiet = false,
 }: {
   label: string;
   /** Where to go when the source can't be connected in place. */
   link: LinkProps;
   source?: SourceId;
+  /** Orders only: the platform the line connects, when it connects one. */
+  platform?: OrderMonitorPlatform;
   /** An outline button, for a source that isn't the one to start with. */
   quiet?: boolean;
 }) {
@@ -99,11 +103,15 @@ function ConnectButton({
       </Button>
     );
   }
-  // Orders come from the order ingest, not the VTEX connection alone. A
-  // Shopify store arrives here without a source: its ingest is installed by
-  // saving its connection, never by VTEX's dialog.
+  // Orders come from the order ingest, not the store connection alone. VTEX's
+  // is installed by its own dialog here; Shopify's by the server, when the
+  // Shopify connection is saved, so its line opens that connection's form.
   if (source === "orders") {
-    return <VtexConnectButton label={label} {...look} />;
+    return platform === "shopify" ? (
+      <ShopifyConnectButton label={label} {...look} />
+    ) : (
+      <VtexConnectButton label={label} {...look} />
+    );
   }
   if (!field) {
     return (
@@ -241,18 +249,16 @@ function ConnectGlyph({ kind }: { kind: LockedKind }) {
 }
 
 /** One source in the card: connected, or the button that connects it. */
-export interface SourceStep {
-  source: SourceId;
-  state: SourceState;
+export interface SourceStep extends ConnectStep {
   /** For a step that isn't connecting (a first experiment). */
   label?: string;
   /** What the source brings to this tab, when it isn't what it brings to Metrics. */
   meta?: string;
   link?: LinkProps;
-  /** Orders only: the platforms behind the source, and the icon of its connection. */
-  platforms?: readonly OrderMonitorPlatform[];
-  icon?: string | null;
 }
+
+/** Shopify's own mark, for a line with no Shopify connection to take one from. */
+const SHOPIFY_ICON = "/connections/shopify.png";
 
 const NO_STEPS: readonly SourceStep[] = [];
 
@@ -267,25 +273,25 @@ function SourceRows({
   const t = useT();
   const { org } = useProjectContext();
   const iconOf = useSourceIcons(org.slug, []);
-  // A VTEX connection without the order ingest still needs connecting here.
+  // A store connection without the order ingest still needs connecting here.
   const lead = steps.find((s) => s.state !== "live");
   return steps.map((step) => {
-    const name = platformName(step.source, t, step.platforms);
+    // A line of one platform, else the source's single line under its platforms' names.
+    const platforms = step.platform ? [step.platform] : step.platforms;
+    const name = platformName(step.source, t, platforms);
     const shopifyOnly =
       step.source === "orders" &&
-      step.platforms?.length === 1 &&
-      step.platforms[0] === "shopify";
+      platforms?.length === 1 &&
+      platforms[0] === "shopify";
+    const icon = !shopifyOnly
+      ? iconOf(step.source)
+      : (step.icon ?? (step.platform ? SHOPIFY_ICON : null));
     return (
       <ListRow
-        key={step.source + (step.label ?? "")}
+        key={step.source + (step.platform ?? "") + (step.label ?? "")}
         variant="divided"
         lead={
-          <IntegrationIcon
-            icon={shopifyOnly ? (step.icon ?? null) : iconOf(step.source)}
-            name={name}
-            size="xs"
-            fit="contain"
-          />
+          <IntegrationIcon icon={icon} name={name} size="xs" fit="contain" />
         }
         title={name}
         meta={step.meta ?? connectPowers(step.source, t)}
@@ -294,7 +300,8 @@ function SourceRows({
             <ConnectButton
               label={step.label ?? t("monitor.connect.short")}
               link={step.link ?? link}
-              source={step.link || shopifyOnly ? undefined : step.source}
+              source={step.link ? undefined : step.source}
+              platform={step.platform}
               quiet={step !== lead}
             />
           ) : (

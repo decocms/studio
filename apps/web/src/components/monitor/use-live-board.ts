@@ -5,10 +5,7 @@
  * nothing feeds stay null, so the page leaves them out instead of faking.
  */
 
-import {
-  type OrderMonitorChannel,
-  orderMonitorPlatformNames,
-} from "@decocms/shared/order-monitor";
+import type { OrderMonitorChannel } from "@decocms/shared/order-monitor";
 import { useMonitorOrg } from "./monitor-org-context";
 import { sameRepositoryBinding } from "@decocms/shared/repository-binding";
 import { resolveAgentSiteSlug } from "@decocms/shared/site-slug";
@@ -33,13 +30,11 @@ import {
 } from "@/sdk";
 import {
   type Comparison,
-  countsAsShopifyStore,
   type Deploy,
   type Kpi,
   type MetricPoint,
   type MonitorBoard,
-  ordersPlatforms,
-  ordersSourceState,
+  ordersSource,
   type ProjectRow,
   measureDeploy,
   type Signal,
@@ -159,49 +154,19 @@ export function useLiveBoard(
   );
   const analytics = connections.filter((c) => matches(c, "google-analytics"));
   const search = connections.filter((c) => matches(c, "search-console"));
-  const commerce = connections.filter(
-    (c) =>
-      matches(c, "vtex") ||
-      (matches(c, "shopify") &&
-        countsAsShopifyStore(c.configuration_state, shopifyMonitor)),
-  );
-  const shopify = commerce.filter((c) => matches(c, "shopify"));
-  const platforms = ordersPlatforms(
-    stores.map((s) => s.platform),
-    { vtex: commerce.length - shopify.length, shopify: shopify.length },
-    shopifyMonitor,
-  );
-  const provider = orderMonitorPlatformNames(platforms);
-  // A Shopify source shows Shopify's icon, not the first store connection's.
-  const ordersIcon =
-    (platforms.includes("vtex") ? commerce[0] : shopify[0])?.icon ?? null;
   const lastEvaluated = stores
     .flatMap((s) => s.rules.map((r) => r.evaluatedAt))
     .sort()
     .at(-1);
 
   const sources: SourceRow[] = [
-    stores.length > 0
-      ? {
-          id: "orders",
-          state: "live",
-          platforms,
-          detail: { provider, count: stores.length },
-          lastEventAt: lastEvaluated ?? null,
-          lakeRows: null,
-          icon: ordersIcon,
-        }
-      : {
-          // A store connected without the order ingest isn't in the lake yet.
-          id: "orders",
-          state: ordersSourceState(0, commerce.length, storesConfirmed),
-          platforms,
-          detail:
-            commerce.length > 0 ? { provider, count: commerce.length } : null,
-          lastEventAt: null,
-          lakeRows: null,
-          icon: ordersIcon,
-        },
+    ordersSource({
+      stores: stores.map((s) => s.platform),
+      connections,
+      storesConfirmed,
+      shopifyMonitor,
+      lastEvaluated,
+    }),
     {
       id: "site",
       state: sites.length > 0 ? "live" : "off",

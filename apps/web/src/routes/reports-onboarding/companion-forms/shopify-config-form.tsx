@@ -45,14 +45,30 @@ const formValues = (
   apiVersion: text(state?.apiVersion),
 });
 
+/**
+ * The form reads nothing through the connection's own MCP, so it also opens
+ * for a connection that doesn't exist yet: `createConnection` then makes it on
+ * the first save. The reports flow passes a linked connection and neither.
+ */
+type ShopifyConfigFormProps = Pick<
+  CompanionFormProps,
+  "card" | "selfClient" | "org" | "onDone" | "onIsPendingChange"
+> & {
+  /** The connection to save to when the card names none, made at that moment. */
+  createConnection?: () => Promise<string>;
+  /** After a save landed, before `onDone`. */
+  onSaved?: () => void | Promise<void>;
+};
+
 export function ShopifyConfigForm({
   card,
-  companionClient: _companionClient,
   selfClient,
   org,
   onDone,
   onIsPendingChange,
-}: CompanionFormProps) {
+  createConnection,
+  onSaved,
+}: ShopifyConfigFormProps) {
   const t = useT();
   const stored = storedCredentials(card);
   const form = useForm<ShopifyConfigValues>({
@@ -70,6 +86,8 @@ export function ShopifyConfigForm({
     selfClient,
     org,
     onDone,
+    createConnection,
+    onSaved,
   });
 
   // oxlint-disable-next-line ban-use-effect/ban-use-effect -- notify parent of save pending state
