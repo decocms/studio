@@ -1,27 +1,33 @@
 import { describe, expect, it, mock } from "bun:test";
-import { ORGANIZATION_PLAN_OBJECTIVE_FIND } from "./plan-objective-find";
 
-function makeCtx(flags: Record<string, unknown> | null) {
-  const get = mock(async () => (flags ? { flags } : null));
-  const ctx = {
+// The Plan page gate is `orgCanUseBoardAi` (kanban feature + AI budget), tested
+// on its own in plan-feature-gate.test.ts. Here we only assert this tool is
+// gated by it, so we mock it and drive the yes/no.
+let canUseBoardAi = false;
+mock.module("../../core/board-ai", () => ({
+  orgCanUseBoardAi: () => Promise.resolve(canUseBoardAi),
+}));
+
+const { ORGANIZATION_PLAN_OBJECTIVE_FIND } = await import(
+  "./plan-objective-find"
+);
+
+function makeCtx() {
+  return {
     auth: { user: { id: "user-1" } },
     organization: { id: "org-a" },
     access: { check: mock(async () => {}) },
-    storage: { organizationSettings: { get } },
+    storage: {},
   } as unknown as Parameters<
     typeof ORGANIZATION_PLAN_OBJECTIVE_FIND.handler
   >[1];
-  return { ctx, get };
 }
 
 describe("ORGANIZATION_PLAN_OBJECTIVE_FIND", () => {
-  it("refuses unless the Plan page is on", async () => {
-    for (const flags of [null, {}, { plan_page_enabled: false }]) {
-      const { ctx, get } = makeCtx(flags);
-      await expect(
-        ORGANIZATION_PLAN_OBJECTIVE_FIND.handler({}, ctx),
-      ).rejects.toThrow(/not enabled/);
-      expect(get).toHaveBeenCalledWith("org-a");
-    }
+  it("refuses unless the org can use the board AI", async () => {
+    canUseBoardAi = false;
+    await expect(
+      ORGANIZATION_PLAN_OBJECTIVE_FIND.handler({}, makeCtx()),
+    ).rejects.toThrow(/cannot use/);
   });
 });

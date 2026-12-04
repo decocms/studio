@@ -3,7 +3,12 @@ import { z } from "zod";
 import type { StudioContext } from "../../core/studio-context";
 import { getSettings } from "../../settings";
 
-/** Why the diagnosis can't be used, as the Plan page reads it. */
+/**
+ * Why the diagnosis can't be used, as the Plan page reads it. `flag_off` is a
+ * retired reason kept for contract stability — the Plan page no longer sits
+ * behind a feature flag, so this module never returns it anymore. `service_unset`
+ * (no external engine and the built-in one off) is the only "off" it produces.
+ */
 export type PlanDiagnosisUnavailable = "flag_off" | "service_unset";
 
 const EngineUrlSchema = z.url({ protocol: /^https?$/ });
@@ -15,9 +20,11 @@ function resolvePlanDiagnosisMcpUrl(): string | undefined {
 }
 
 /**
- * The diagnosis exists only with the Plan page on. With `plan_engine_native`
- * it runs inside Studio; otherwise only where this deployment knows the
- * external engine.
+ * Which diagnosis engine serves this org's Plan page, if any. With
+ * `plan_engine_native` it runs inside Studio; otherwise only where this
+ * deployment knows the external engine. No longer gated by the retired
+ * `plan_page_enabled` flag — the Plan page is open to every org with the AI
+ * service, gated in the UI — so this never returns `flag_off`.
  */
 export async function planDiagnosisAvailability(
   ctx: StudioContext,
@@ -28,9 +35,6 @@ export async function planDiagnosisAvailability(
   | { ok: false; reason: PlanDiagnosisUnavailable }
 > {
   const settings = await ctx.storage.organizationSettings.get(organizationId);
-  if (!orgFlagEnabled(settings?.flags, "plan_page_enabled")) {
-    return { ok: false, reason: "flag_off" };
-  }
   if (orgFlagEnabled(settings?.flags, "plan_engine_native")) {
     return { ok: true, engine: "native" };
   }

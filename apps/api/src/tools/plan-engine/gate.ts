@@ -8,8 +8,14 @@ import {
 import { mediaViewSigner, withMediaUrls } from "@/plan-engine/adapters/media";
 
 /**
- * The organization a Plan engine tool acts for. Refuses unless the org has
- * the Plan page and the built-in engine on.
+ * The organization a Plan engine tool acts for. Refuses unless the built-in
+ * engine is on.
+ *
+ * It no longer checks the retired `plan_page_enabled` flag: the Plan page is
+ * now open to every org with the AI service, gated in the UI. The engine stays
+ * reachable without an AI model on purpose — STORE_VIEW reports `ai_provider`
+ * as a setup need rather than refusing — so this does not gate on the AI
+ * service itself; `plan_engine_native` still selects the built-in engine.
  */
 export async function engineOrg(
   ctx: StudioContext,
@@ -18,11 +24,6 @@ export async function engineOrg(
   const org = requireOrganization(ctx);
   await ctx.access.check();
   const settings = await ctx.storage.organizationSettings.get(org.id);
-  if (!orgFlagEnabled(settings?.flags, "plan_page_enabled")) {
-    throw new Error(
-      "flag_off: the Plan page is off for this organization (plan_page_enabled)",
-    );
-  }
   if (!orgFlagEnabled(settings?.flags, "plan_engine_native")) {
     throw new Error(
       "flag_off: the built-in store diagnosis is off for this organization (plan_engine_native)",

@@ -4,7 +4,7 @@ import { ComingSoonPage } from "@/components/coming-soon/coming-soon-page";
 import { OpportunityDetailPage } from "@/components/plan/opportunities/opportunity-detail";
 import { parseOpportunityId } from "@/components/plan/opportunities/opportunity-view";
 import { useCreateCaseFromOpportunity } from "@/components/plan/opportunities/use-create-case";
-import { useOrgFlag } from "@/hooks/use-organization-settings";
+import { useBoardAiEnabled } from "@/hooks/use-entitlements";
 
 function OpportunityContent() {
   const params = useParams({ strict: false });
@@ -29,7 +29,7 @@ function OpportunityContent() {
 }
 
 export default function PlanOpportunityRoute() {
-  const enabled = useOrgFlag("plan_page_enabled");
+  const enabled = useBoardAiEnabled();
   return (
     <ChatLayout.Content>
       {enabled ? <OpportunityContent /> : <ComingSoonPage kind="plan" />}

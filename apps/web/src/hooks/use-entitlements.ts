@@ -144,6 +144,25 @@ export function useFeature(feature: Feature | null): boolean {
 }
 
 /**
+ * Whether the org may use the task board's AI — the exact condition the board
+ * enforces before it dispatches a Super Agent run: the `kanban` feature is in
+ * the plan AND the AI budget is not spent (the composer gates both the same
+ * way; see `components/chat/input.tsx`). This is the Plan page's gate — it
+ * replaced the retired `plan_page_enabled` flag and its manual per-site switch.
+ *
+ * Holds the answer until the plan has SETTLED, so an org the plan excludes
+ * never flashes the real Plan page (which would fire its plan-engine queries)
+ * before the gate resolves. With plans off (self-hosted) it is settled at once
+ * and both reads fail open, so the page behaves exactly as before.
+ */
+export function useBoardAiEnabled(): boolean {
+  const settled = useFeaturesSettled();
+  const hasBoard = useFeature("kanban");
+  const budgetExhausted = useAiBudgetExhausted();
+  return settled && hasBoard && !budgetExhausted;
+}
+
+/**
  * Whether the plan answer has SETTLED — i.e. `useFeature` below is returning a
  * real decision rather than its fail-open default.
  *

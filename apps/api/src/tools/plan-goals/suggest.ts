@@ -1,7 +1,7 @@
 /** PLAN_GOAL_SUGGEST: proposes Plan goals; a member saves the ones they accept with PLAN_GOAL_CREATE. */
 
 import { z } from "zod";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { orgCanUseBoardAi } from "@/core/board-ai";
 import { defineTool } from "@/core/define-tool";
 import {
   findBrandGoals,
@@ -25,9 +25,10 @@ export const PLAN_GOAL_SUGGEST = defineTool({
 
   handler: async (_input, ctx) => {
     const who = await caller(ctx);
-    const settings = await ctx.storage.organizationSettings.get(who.orgId);
-    if (!orgFlagEnabled(settings?.flags, "plan_page_enabled")) {
-      throw new Error("The Plan page is not enabled for this organization");
+    if (!(await orgCanUseBoardAi(ctx, who.orgId))) {
+      throw new Error(
+        "The Plan page needs the task board AI (the kanban feature and AI budget), which this organization cannot use",
+      );
     }
     const goals = await ctx.storage.planGoals.list(
       who.orgId,

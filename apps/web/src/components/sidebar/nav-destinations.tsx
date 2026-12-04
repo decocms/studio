@@ -35,6 +35,7 @@ import {
   type ProjectNavViewId,
 } from "@/layouts/main-panel-tabs/project-sidebar-views";
 import { track } from "@/lib/posthog-client";
+import { useBoardAiEnabled } from "@/hooks/use-entitlements";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { useT } from "@/i18n/use-t.ts";
 import { useSearch } from "@tanstack/react-router";
@@ -122,7 +123,7 @@ function useNavDestinations(
   const leafPath = useLeafRoutePath();
   const scopeId = useScopeId();
   const { project } = useProjectScope();
-  const planEnabled = useOrgFlag("plan_page_enabled");
+  const planEnabled = useBoardAiEnabled();
   const pendingSidebarViews = useOptimisticProjectSidebarViews(project?.id);
   const shown = selectedProjectNavViews(project?.metadata, pendingSidebarViews);
 

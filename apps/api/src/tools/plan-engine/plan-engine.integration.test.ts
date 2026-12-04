@@ -228,7 +228,7 @@ describe("PLAN_UX tools", () => {
     );
     for (const org of [ORG_A, ORG_B]) {
       await organizationSettings.upsert(org, {
-        flags: { plan_page_enabled: true, plan_engine_native: true },
+        flags: { plan_engine_native: true },
       });
     }
   });
@@ -238,18 +238,14 @@ describe("PLAN_UX tools", () => {
   });
 
   describe("gate", () => {
-    it("refuses with plan_engine_native off, and with the Plan page off", async () => {
+    it("refuses with plan_engine_native off", async () => {
+      // The retired `plan_page_enabled` flag no longer gates the engine; the
+      // built-in engine still requires `plan_engine_native`.
       await organizationSettings.upsert(ORG_A, {
         flags: { plan_engine_native: false },
       });
       await expect(call(PLAN_UX_STORE_VIEW, {})).rejects.toThrow(
         /^flag_off: .*plan_engine_native/,
-      );
-      await organizationSettings.upsert(ORG_A, {
-        flags: { plan_page_enabled: false, plan_engine_native: true },
-      });
-      await expect(call(PLAN_UX_SITE_PROFILE_GET, {})).rejects.toThrow(
-        /^flag_off: .*plan_page_enabled/,
       );
     });
 

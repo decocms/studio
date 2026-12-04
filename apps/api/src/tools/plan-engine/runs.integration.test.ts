@@ -267,7 +267,7 @@ describe("PLAN_UX run tools and planUxDiagnosisWorkflow", () => {
       // The org loses its model after the tool's preflight, as the run opens.
       if (orgId === dropModelOnRun) {
         await organizationSettings.upsert(orgId, {
-          flags: { plan_page_enabled: true, plan_engine_native: true },
+          flags: { plan_engine_native: true },
           simple_mode: { tiers: NO_TIERS },
         });
       }
@@ -285,7 +285,7 @@ describe("PLAN_UX run tools and planUxDiagnosisWorkflow", () => {
     `.execute(database.db);
     for (const org of [ORG, OTHER]) {
       await organizationSettings.upsert(org, {
-        flags: { plan_page_enabled: true, plan_engine_native: true },
+        flags: { plan_engine_native: true },
         simple_mode: {
           tiers: {
             fast: null,
@@ -377,7 +377,7 @@ describe("PLAN_UX run tools and planUxDiagnosisWorkflow", () => {
   describe("PLAN_UX_DIAGNOSIS_START", () => {
     it("refuses with plan_engine_native off", async () => {
       await organizationSettings.upsert(ORG, {
-        flags: { plan_page_enabled: true, plan_engine_native: false },
+        flags: { plan_engine_native: false },
       });
       await expect(
         PLAN_UX_DIAGNOSIS_START.handler({}, makeCtx()),
@@ -525,7 +525,7 @@ describe("PLAN_UX run tools and planUxDiagnosisWorkflow", () => {
         presignedGetUrl: unused,
       } as unknown as BoundObjectStorage;
       await organizationSettings.upsert(ORG, {
-        flags: { plan_page_enabled: true, plan_engine_native: true },
+        flags: { plan_engine_native: true },
       });
       await planEngine.upsertSiteProfile(ORG, { domain: "loja.example" });
       const out = await PLAN_UX_DIAGNOSIS_START.handler(

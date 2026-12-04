@@ -173,7 +173,7 @@ describe("PLAN_DIAGNOSIS tools", () => {
       await connections.delete(id);
     }
     await organizationSettings.upsert(ORG_ID, {
-      flags: { plan_page_enabled: true, plan_engine_native: false },
+      flags: { plan_engine_native: false },
     });
     await createBigQueryConnection(BIGQUERY_ID, ORG_ID);
     await createBigQueryConnection(FOREIGN_BIGQUERY_ID, OTHER_ORG_ID);
@@ -250,25 +250,6 @@ describe("PLAN_DIAGNOSIS tools", () => {
     ]);
   });
 
-  it("refuses when plan_page_enabled is off", async () => {
-    await organizationSettings.upsert(ORG_ID, {
-      flags: { plan_page_enabled: false },
-    });
-
-    await expect(setup(validInput)).rejects.toThrow(/^flag_off/);
-    expect(await status()).toEqual({
-      configured: false,
-      connection_id: null,
-      reason: "flag_off",
-    });
-    expect(
-      await connections.findById(
-        WellKnownOrgMCPId.PLAN_DIAGNOSIS(ORG_ID),
-        ORG_ID,
-      ),
-    ).toBeNull();
-  });
-
   it("refuses without org write access", async () => {
     // A key that may read the status, and nothing else.
     const readOnlyKey: Principal = {
@@ -332,7 +313,7 @@ describe("PLAN_DIAGNOSIS tools", () => {
   describe("with plan_engine_native on", () => {
     const enableNative = () =>
       organizationSettings.upsert(ORG_ID, {
-        flags: { plan_page_enabled: true, plan_engine_native: true },
+        flags: { plan_engine_native: true },
       });
     const binding = () =>
       planBigQueryBinding(makeCtx("PLAN_DIAGNOSIS_STATUS"), ORG_ID);
@@ -405,14 +386,6 @@ describe("PLAN_DIAGNOSIS tools", () => {
         reason: "not_connected",
       });
       expect(await binding()).toBeNull();
-    });
-
-    it("still answers flag_off with the Plan page off", async () => {
-      await organizationSettings.upsert(ORG_ID, {
-        flags: { plan_page_enabled: false, plan_engine_native: true },
-      });
-      expect(await status()).toMatchObject({ reason: "flag_off" });
-      await expect(setup(validInput)).rejects.toThrow(/^flag_off/);
     });
   });
 });
