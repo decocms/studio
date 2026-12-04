@@ -25,7 +25,7 @@ export function DecoStack({
   section,
   range,
 }: {
-  project: SiteProject;
+  project: Pick<SiteProject, "analyticsSite">;
   section: DecoSectionId;
   range: SectionRange;
 }) {
