@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { isCardInVisibleProject } from "./project-scope";
+import { callerMayReachProject, isCardInVisibleProject } from "./project-scope";
+import type { StudioContext } from "./studio-context";
+import { getDecopilotId } from "@decocms/shared/sdk";
 
 const hidden = new Set(["vir_hidden"]);
 const card = (overrides: {
@@ -47,5 +49,42 @@ describe("isCardInVisibleProject", () => {
         }),
       ),
     ).toBe(false);
+  });
+});
+
+describe("callerMayReachProject", () => {
+  const ctx = (role: string, projects?: string[]) =>
+    ({
+      auth: {
+        user: { id: "u", role },
+        ...(projects
+          ? { permissions: { projects }, permissionsOrganizationId: "org" }
+          : {}),
+      },
+      organization: { id: "org", role },
+      access: { getRole: () => role },
+    }) as unknown as StudioContext;
+
+  it("admits every project for an unscoped or admin caller", async () => {
+    expect(await callerMayReachProject(ctx("owner"), "p2")).toBe(true);
+    expect(await callerMayReachProject(ctx("admin", ["p1"]), "p2")).toBe(true);
+  });
+
+  it("admits only the projects a scoped role lists", async () => {
+    expect(await callerMayReachProject(ctx("editor", ["p1"]), "p1")).toBe(true);
+    expect(await callerMayReachProject(ctx("editor", ["p1"]), "p2")).toBe(
+      false,
+    );
+    expect(await callerMayReachProject(ctx("editor", []), "p1")).toBe(false);
+  });
+
+  it("admits Decopilot whatever the role's project list", async () => {
+    const decopilot = getDecopilotId("org");
+    expect(await callerMayReachProject(ctx("editor", ["p1"]), decopilot)).toBe(
+      true,
+    );
+    expect(await callerMayReachProject(ctx("editor", []), decopilot)).toBe(
+      true,
+    );
   });
 });

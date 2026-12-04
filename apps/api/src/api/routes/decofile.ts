@@ -80,6 +80,7 @@ import {
 import { readCommittedMeta } from "@/decofile/read-meta";
 import { projectPackagePath } from "@/hosted/blocks-major";
 import { orgHasFeature } from "@/core/plan-feature-gate";
+import { callerMayReachProject } from "@/core/project-scope";
 import type { Env } from "../hono-env";
 
 interface DecofileScope {
@@ -243,6 +244,18 @@ const resolveDecofileScope = createMiddleware<DecofileEnv>(async (c, next) => {
   const virtualMcp = await ctx.storage.virtualMcps.findById(virtualMcpId);
   if (!virtualMcp || virtualMcp.organization_id !== organization.id) {
     return c.json({ error: "Virtual MCP not found" }, 404);
+  }
+  // A member whose role is scoped to some of the org's projects reaches only
+  // those projects' drafts, as the org's project tools enforce. An anonymous
+  // reader holds a draft token, which only such a member could have minted.
+  if (userId && !(await callerMayReachProject(ctx, virtualMcpId))) {
+    return c.json(
+      {
+        error: "This project is outside your access",
+        code: "project_not_allowed",
+      },
+      403,
+    );
   }
   const metadata = (virtualMcp.metadata as Record<string, unknown>) ?? null;
 
