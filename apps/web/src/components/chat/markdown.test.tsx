@@ -27,6 +27,19 @@ describe("MarkdownImage", () => {
     expect(img).not.toBeNull();
     expect(img?.getAttribute("alt")).toBe("Image");
   });
+
+  it("reads an image in the run's sandbox output from the org filesystem", () => {
+    const { container } = renderWithQueryClient(
+      <OrgFileOpenContext.Provider
+        value={{ orgSlug: "acme", threadId: "t_1", open: () => {} }}
+      >
+        <MemoizedMarkdown id="out" text="![meme](/app/org/output/meme.png)" />
+      </OrgFileOpenContext.Provider>,
+    );
+    expect(container.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/acme/fs/outputs/read?path=t_1%2Fmeme.png",
+    );
+  });
 });
 
 describe("confirmed file references", () => {
