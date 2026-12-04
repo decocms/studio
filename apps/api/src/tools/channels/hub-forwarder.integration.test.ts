@@ -487,6 +487,98 @@ describe("hub forwarder", () => {
     ]);
   });
 
+  test("a conversation the hub hands to another connection moves in Studio, copied once", async () => {
+    const a = await connect();
+    const b = await connect();
+    await conversation(a.hubId, "handover-group", 10, { title: "Handover" });
+    await message("handover-group", "m1", 9);
+    await message("handover-group", "m2", 8);
+    expect(await forward(a.id)).toEqual({ forwarded: 3 });
+    // The other connection is already past those rows in the hub.
+    await conversation(b.hubId, "settled-group", 7);
+    await message("settled-group", "x1", 6);
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+    const { value } = await channels.createLabel(orgId, {
+      key: "topic",
+      value: "handover",
+    });
+    if (!value) throw new Error("no value");
+    await channels.labelConversation(orgId, {
+      connectionId: a.id,
+      conversationId: "handover-group",
+      add: [value.id],
+      remove: [],
+    });
+
+    // The hub re-stamps the conversation, not its messages.
+    await admin.query(
+      `UPDATE channels.conversations
+        SET primary_connection = $1, mirrored_at = now() - interval '4 minutes'
+        WHERE id = 'whatsapp:handover-group'`,
+      [b.hubId],
+    );
+    await message("handover-group", "m3", 3);
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+
+    const moved = async () =>
+      (await studioMessages(b.id))
+        .filter((m) => m.conversation_id === "handover-group")
+        .map((m) => [m.external_id, m.text, m.raw]);
+    expect(await moved()).toEqual([
+      ["m1", "text of m1", { withheld: false }],
+      ["m2", "text of m2", { withheld: false }],
+      ["m3", "text of m3", { withheld: false }],
+    ]);
+    expect(await studioMessages(a.id)).toEqual([]);
+    const listed = async (connectionId: string) =>
+      (
+        await channels.listConversations(orgId, { connectionId, limit: 10 })
+      ).conversations.map((c) => ({
+        id: c.id,
+        title: c.title,
+        visibility: c.visibility,
+        labels: c.labels.map((l) => `${l.key}=${l.value}`),
+      }));
+    expect(await listed(a.id)).toEqual([]);
+    expect(await listed(b.id)).toContainEqual({
+      id: "handover-group",
+      title: "Handover",
+      visibility: "internal",
+      labels: ["topic=handover"],
+    });
+    const { messages } = await channels.listMessages(orgId, {
+      connectionId: b.id,
+      conversationId: "handover-group",
+      limit: 10,
+    });
+    expect(messages.map((m) => m.author_name)).toEqual([
+      "Member One",
+      "Member One",
+      "Member One",
+    ]);
+
+    // Neither cursor brings anything back, and nothing returns to the first.
+    expect(await forward(a.id)).toEqual({ forwarded: 0 });
+    expect(await forward(b.id)).toEqual({ forwarded: 0 });
+    expect(await studioMessages(a.id)).toEqual([]);
+
+    // Later changes to the messages it brought reach them where they are.
+    await message("handover-group", "m1", 2, { text: "edited" });
+    await message("handover-group", "m2", 2, { text: null, withheld: true });
+    await admin.query(
+      `UPDATE channels.conversations SET visibility = 'external' WHERE id = 'whatsapp:handover-group'`,
+    );
+    expect(await forward(b.id, { rulesPass: 0 })).toEqual({ forwarded: 2 });
+    expect(await moved()).toEqual([
+      ["m1", "edited", { withheld: false }],
+      ["m2", null, { withheld: true }],
+      ["m3", "text of m3", { withheld: false }],
+    ]);
+    expect(await listed(b.id)).toContainEqual(
+      expect.objectContaining({ id: "handover-group", visibility: "external" }),
+    );
+  });
+
   describe("the files workers store for its messages", () => {
     const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     const photo = [{ mimetype: "image/png", bytes: 4 }];

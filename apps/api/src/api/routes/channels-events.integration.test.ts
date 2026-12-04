@@ -168,6 +168,56 @@ describe("the channel ingestion route", () => {
       expect.objectContaining({ id: "chat-1", title: "general" }),
     ]);
   });
+  it("moves a conversation that starts arriving under another connection of the org", async () => {
+    const first = await connect("org_1", "bot-1");
+    const second = await connect("org_1", "bot-2");
+    const upsert = {
+      type: "conversation.upsert",
+      conversation: { id: "chat-1", kind: "channel", title: "general" },
+    };
+    const sent = await post(
+      "org_1",
+      first.id,
+      { events: [upsert, ...events(2)] },
+      first.token,
+    );
+    expect(sent.status).toBe(200);
+    const again = await post(
+      "org_1",
+      second.id,
+      {
+        events: [
+          upsert,
+          {
+            type: "message.upsert",
+            message: {
+              id: "m-2",
+              conversation_id: "chat-1",
+              ts: "2026-01-01T00:00:01.000Z",
+              text: "from the second",
+            },
+          },
+        ],
+      },
+      second.token,
+    );
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ accepted: 2 });
+
+    const { conversations } = await channels.listConversations("org_1", {
+      limit: 10,
+    });
+    expect(conversations.map((c) => [c.connection_id, c.id, c.title])).toEqual([
+      [second.id, "chat-1", "general"],
+    ]);
+    const page = await channels.listMessages("org_1", {
+      connectionId: second.id,
+      conversationId: "chat-1",
+      limit: 10,
+    });
+    expect(page.messages.map((m) => m.id)).toEqual(["m-2", "m-1", "m-0"]);
+  });
+
   describe("files a worker uploads itself", () => {
     const DIR = "channels/media/discord/chat-1/m-1";
     const PNG = new Uint8Array([

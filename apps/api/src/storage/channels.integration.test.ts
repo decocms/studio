@@ -120,16 +120,20 @@ describe("ChannelsStorage", () => {
     const batch: ChannelEvent[] = [
       {
         type: "conversation.upsert",
-        conversation: { id: "chat-1", kind: "group", title: "Team" },
+        conversation: { id: "chat-twice", kind: "group", title: "Team" },
       },
       { type: "person.upsert", person: { id: "p-1", name: "Person One" } },
-      message("chat-1", "m-1", "2026-01-01T10:00:00.000Z", {
+      message("chat-twice", "m-1", "2026-01-01T10:00:00.000Z", {
         text: "first",
         attachments: [{ name: "a.png", type: "image/png", size: 10 }],
       }),
-      message("chat-1", "m-2", "2026-01-01T10:01:00.000Z", { text: "draft" }),
+      message("chat-twice", "m-2", "2026-01-01T10:01:00.000Z", {
+        text: "draft",
+      }),
       // The same key again in one batch: the last one wins.
-      message("chat-1", "m-2", "2026-01-01T10:01:00.000Z", { text: "second" }),
+      message("chat-twice", "m-2", "2026-01-01T10:01:00.000Z", {
+        text: "second",
+      }),
     ];
     await channels.ingest(orgId, connection.id, batch);
     await channels.ingest(orgId, connection.id, batch);
@@ -139,7 +143,7 @@ describe("ChannelsStorage", () => {
 
     const { messages } = await channels.listMessages(orgId, {
       connectionId: connection.id,
-      conversationId: "chat-1",
+      conversationId: "chat-twice",
       limit: 10,
     });
     expect(messages.map((m) => [m.id, m.text])).toEqual([

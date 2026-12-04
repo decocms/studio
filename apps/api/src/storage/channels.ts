@@ -2,10 +2,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, type RawBuilder, sql, type Transaction } from "kysely";
 import { z } from "zod";
+import {
+  ConversationCopiesChanged,
+  conversationHolders,
+  copyPeople,
+  lockConversations,
+  settleConversations,
+} from "./channels-moves";
 import type { ChannelVisibility, Database } from "./types";
 
 /**
- * Channels (migrations 276, 279, 284): connections to outside sources and what
+ * Channels (migrations 276, 279, 284, 285): connections to outside sources and what
  * their workers push through the ingestion route. Every read and write is
  * scoped by organization; ingestion is scoped by the connection its token
  * belongs to. A share key narrows reads further (`ChannelReadScope`).
@@ -1059,26 +1066,60 @@ export class ChannelsStorage {
    * Apply a batch of events in one transaction, one statement per kind of
    * row. Upserts are idempotent: an omitted (or null) field keeps what was
    * stored. A message whose conversation hasn't arrived gets a stub.
+   *
+   * A conversation another connection of the organization holds for the same
+   * source moves here, or the batch is applied to it where it is: the rule
+   * is in `channels-moves.ts`. Either way no event is dropped.
    */
   async ingest(
     organizationId: string,
     connectionId: string,
     events: ChannelEvent[],
   ): Promise<void> {
-    const base = {
-      connection_id: connectionId,
-      organization_id: organizationId,
-    };
+    let moves = true;
+    for (let attempt = 1; ; attempt++) {
+      const state = { moving: false };
+      try {
+        await this.applyBatch(organizationId, connectionId, events, {
+          moves,
+          onMoving: () => {
+            state.moving = true;
+          },
+        });
+        return;
+      } catch (err) {
+        if (attempt >= INGEST_ATTEMPTS) throw err;
+        if (state.moving && isQueryCanceled(err)) {
+          // The move ran out of time and rolled back whole: apply the batch
+          // to the conversations where they are.
+          moves = false;
+        } else if (
+          !(err instanceof ConversationCopiesChanged) &&
+          !isDeadlock(err)
+        ) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  private async applyBatch(
+    organizationId: string,
+    connectionId: string,
+    events: ChannelEvent[],
+    opts: { moves: boolean; onMoving: () => void },
+  ): Promise<void> {
     const conversations = lastByKey(
       events.flatMap((e) =>
         e.type === "conversation.upsert" ? [e.conversation] : [],
       ),
       (c) => c.id,
     );
+    // In id order, so concurrent batches take the rows in the same order.
     const people = lastByKey(
       events.flatMap((e) => (e.type === "person.upsert" ? [e.person] : [])),
       (p) => p.id,
-    );
+    ).sort((a, b) => (a.id < b.id ? -1 : 1));
     const messages = lastByKey(
       events.flatMap((e) => (e.type === "message.upsert" ? [e.message] : [])),
       (m) => `${m.conversation_id}\u0000${m.id}`,
@@ -1093,14 +1134,48 @@ export class ChannelsStorage {
       if (!prev || m.ts > prev) latest.set(m.conversation_id, m.ts);
     }
     const now = new Date();
+    const claims = new Set([
+      ...conversations.map((c) => c.id),
+      ...messages.map((m) => m.conversation_id),
+    ]);
+    const referenced = [
+      ...new Set([...claims, ...deletes.map((d) => d.conversation_id)]),
+    ];
+    const kinds = new Map(
+      conversations.flatMap((c) => (c.kind ? [[c.id, c.kind] as const] : [])),
+    );
 
     await this.db.transaction().execute(async (trx) => {
+      const settled = await settleConversations(trx, {
+        organizationId,
+        connectionId,
+        referenced,
+        claims,
+        kinds,
+        now,
+        ...opts,
+      });
+      /** A conversation's rows go under the connection that holds it. */
+      const at = (conversationId: string) => ({
+        connection_id: settled.homeOf(conversationId),
+        organization_id: organizationId,
+      });
+      /** The batch's rows grouped by that connection. */
+      const byHome = <T>(items: T[], idOf: (item: T) => string) => {
+        const groups = new Map<string, T[]>();
+        for (const item of items) {
+          const home = settled.homeOf(idOf(item));
+          groups.set(home, [...(groups.get(home) ?? []), item]);
+        }
+        return groups;
+      };
+
       if (conversations.length) {
         await trx
           .insertInto("channels.conversations")
           .values(
             conversations.map((c) => ({
-              ...base,
+              ...at(c.id),
               external_id: c.id,
               kind: c.kind ?? "unknown",
               title: c.title ?? null,
@@ -1131,17 +1206,17 @@ export class ChannelsStorage {
 
         // An omitted visibility keeps what is stored, so it can't ride the
         // upsert above (the insert needs the column's default).
-        const visible = conversations.flatMap((c) =>
-          c.visibility ? [{ id: c.id, visibility: c.visibility }] : [],
-        );
-        await setVisibility(trx, connectionId, visible);
+        for (const [home, held] of byHome(conversations, (c) => c.id)) {
+          const visible = held.flatMap((c) =>
+            c.visibility ? [{ id: c.id, visibility: c.visibility }] : [],
+          );
+          await setVisibility(trx, home, visible);
 
-        const labelled = new Map(
-          conversations.flatMap((c) =>
-            c.labels ? [[c.id, c.labels] as const] : [],
-          ),
-        );
-        await replaceIngestLabels(trx, organizationId, connectionId, labelled);
+          const labelled = new Map(
+            held.flatMap((c) => (c.labels ? [[c.id, c.labels] as const] : [])),
+          );
+          await replaceIngestLabels(trx, organizationId, home, labelled);
+        }
       }
 
       if (people.length) {
@@ -1149,7 +1224,8 @@ export class ChannelsStorage {
           .insertInto("channels.people")
           .values(
             people.map((p) => ({
-              ...base,
+              connection_id: connectionId,
+              organization_id: organizationId,
               external_id: p.id,
               name: p.name ?? null,
               email: p.email ?? null,
@@ -1179,7 +1255,7 @@ export class ChannelsStorage {
           .insertInto("channels.messages")
           .values(
             messages.map((m) => ({
-              ...base,
+              ...at(m.conversation_id),
               conversation_id: m.conversation_id,
               external_id: m.id,
               author_id: m.author_id ?? null,
@@ -1226,7 +1302,7 @@ export class ChannelsStorage {
           .insertInto("channels.conversations")
           .values(
             [...latest].map(([conversationId, ts]) => ({
-              ...base,
+              ...at(conversationId),
               external_id: conversationId,
               last_message_at: ts,
               updated_at: now,
@@ -1240,18 +1316,44 @@ export class ChannelsStorage {
           .execute();
       }
 
+      // Messages applied to a conversation another connection holds: their
+      // authors, and the batch's people, resolve under that connection too.
+      for (const [home, held] of byHome(messages, (m) => m.conversation_id)) {
+        if (home === connectionId) continue;
+        const ids = new Set([
+          ...people.map((p) => p.id),
+          ...held.flatMap((m) => (m.author_id ? [m.author_id] : [])),
+        ]);
+        if (ids.size === 0) continue;
+        await copyPeople(trx, {
+          organizationId,
+          from: [connectionId],
+          to: home,
+          source: sql`SELECT ${connectionId}::text, v.id FROM (VALUES ${sql.join(
+            [...ids].sort().map((id) => sql`(${id})`),
+          )}) AS v(id)`,
+          prefer: "copied",
+          now,
+        });
+      }
+
       if (deletes.length) {
-        // Only messages already stored: a delete for one never seen is dropped.
+        // Only messages already stored: a delete for one never seen is
+        // dropped. Applied to every copy of the conversation still held.
         await sql`
           UPDATE channels.messages AS m
           SET deleted_at = d.deleted_at, updated_at = ${now}
           FROM (VALUES ${sql.join(
-            deletes.map(
-              (d) =>
-                sql`(${d.conversation_id}, ${d.id}, ${d.deleted_at ?? now}::timestamptz)`,
+            deletes.flatMap((d) =>
+              settled
+                .holdersOf(d.conversation_id)
+                .map(
+                  (holder) =>
+                    sql`(${holder}, ${d.conversation_id}, ${d.id}, ${d.deleted_at ?? now}::timestamptz)`,
+                ),
             ),
-          )}) AS d(conversation_id, external_id, deleted_at)
-          WHERE m.connection_id = ${connectionId}
+          )}) AS d(connection_id, conversation_id, external_id, deleted_at)
+          WHERE m.connection_id = d.connection_id
             AND m.conversation_id = d.conversation_id
             AND m.external_id = d.external_id
         `.execute(trx);
@@ -1651,7 +1753,10 @@ export class ChannelsStorage {
     if (input.add.some((id) => !known.has(id))) return null;
 
     try {
-      await this.writeConversationLabels(organizationId, input);
+      // Gone since the check above: it moved to another connection.
+      if (!(await this.writeConversationLabels(organizationId, input))) {
+        return null;
+      }
     } catch (err) {
       // The conversation or a value went away since the checks above.
       if (isForeignKeyViolation(err)) return null;
@@ -1682,8 +1787,12 @@ export class ChannelsStorage {
       remove: string[];
       visibility?: ChannelVisibility;
     },
-  ): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+  ): Promise<boolean> {
+    return this.db.transaction().execute(async (trx) => {
+      const held = await lockConversations(trx, input.connectionId, [
+        input.conversationId,
+      ]);
+      if (!held.has(input.conversationId)) return false;
       if (input.remove.length) {
         await trx
           .deleteFrom("channels.conversation_labels")
@@ -1718,6 +1827,7 @@ export class ChannelsStorage {
           { id: input.conversationId, visibility: input.visibility },
         ]);
       }
+      return true;
     });
   }
 
@@ -1725,6 +1835,9 @@ export class ChannelsStorage {
    * Bring stored conversations' visibility and ingestion labels in step with
    * the source, touching only the ones that differ. Conversations not stored
    * yet are skipped: they arrive with their rules. Returns how many changed.
+   *
+   * A conversation that another connection of the organization still holds
+   * for the same source (its move was put off) gets its rules there.
    */
   async applyConversationRules(
     organizationId: string,
@@ -1732,6 +1845,30 @@ export class ChannelsStorage {
     rules: ChannelConversationRules[],
   ): Promise<number> {
     if (rules.length === 0) return 0;
+    const holders = await conversationHolders(
+      this.db,
+      organizationId,
+      connectionId,
+      rules.map((r) => r.id),
+    );
+    const byHolder = new Map<string, ChannelConversationRules[]>();
+    for (const rule of rules) {
+      for (const holder of holders.get(rule.id) ?? []) {
+        byHolder.set(holder, [...(byHolder.get(holder) ?? []), rule]);
+      }
+    }
+    let changed = 0;
+    for (const [holder, held] of byHolder) {
+      changed += await this.applyRulesAt(organizationId, holder, held);
+    }
+    return changed;
+  }
+
+  private async applyRulesAt(
+    organizationId: string,
+    connectionId: string,
+    rules: ChannelConversationRules[],
+  ): Promise<number> {
     const ids = rules.map((r) => r.id);
     const stored = await this.db
       .selectFrom("channels.conversations")
@@ -1784,20 +1921,42 @@ export class ChannelsStorage {
       }
     }
     if (visible.length === 0 && relabel.size === 0) return 0;
-    await this.db.transaction().execute(async (trx) => {
-      await setVisibility(trx, connectionId, visible);
-      await replaceIngestLabels(trx, organizationId, connectionId, relabel);
+    const changed = [
+      ...new Set([...visible.map((v) => v.id), ...relabel.keys()]),
+    ];
+    return this.db.transaction().execute(async (trx) => {
+      // Only the ones still here: one may have moved since it was read.
+      const held = await lockConversations(trx, connectionId, changed);
+      await setVisibility(
+        trx,
+        connectionId,
+        visible.filter((v) => held.has(v.id)),
+      );
+      await replaceIngestLabels(
+        trx,
+        organizationId,
+        connectionId,
+        new Map([...relabel].filter(([id]) => held.has(id))),
+      );
+      return held.size;
     });
-    return new Set([...visible.map((v) => v.id), ...relabel.keys()]).size;
   }
 }
 
 type Db = Kysely<Database> | Transaction<Database>;
 
-const isForeignKeyViolation = (err: unknown) =>
+/** How often a batch is applied before its failure is the caller's. */
+const INGEST_ATTEMPTS = 3;
+
+const hasCode = (err: unknown, code: string) =>
   typeof err === "object" &&
   err !== null &&
-  (err as { code?: unknown }).code === "23503";
+  (err as { code?: unknown }).code === code;
+
+const isForeignKeyViolation = (err: unknown) => hasCode(err, "23503");
+/** A statement past its timeout. */
+const isQueryCanceled = (err: unknown) => hasCode(err, "57014");
+const isDeadlock = (err: unknown) => hasCode(err, "40P01");
 
 /** Set visibility where it changed; conversations not stored are skipped. */
 async function setVisibility(
