@@ -602,7 +602,7 @@ const SETUP_STEPS_CONFIG = [
   },
   {
     icon: Users03,
-    labelKey: "routes.onboarding.step.enablingAutoJoin",
+    labelKey: "routes.onboarding.step.enablingJoinRequests",
     claimOnly: true,
   },
 ] as const;

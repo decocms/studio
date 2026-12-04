@@ -16,6 +16,7 @@ const ORG_A_NAME = `Commerce E2E A ${RUN_ID}`;
 const ORG_B_NAME = `Commerce E2E B ${RUN_ID}`;
 const MIXED_AUTO_ORG_ID = `e2e_commerce_mixed_auto_${RUN_ID}`;
 const MIXED_REQUEST_ORG_ID = `e2e_commerce_mixed_request_${RUN_ID}`;
+const SINGLE_REQUEST_ORG_ID = `e2e_commerce_single_request_${RUN_ID}`;
 const ONBOARDING_ARCHIVED_ORG_ID = `e2e_commerce_onboarding_archived_${RUN_ID}`;
 const SEEDED_ORG_IDS = [
   ORG_A_ID,
@@ -24,6 +25,7 @@ const SEEDED_ORG_IDS = [
   `e2e_commerce_archived_${RUN_ID}`,
   MIXED_AUTO_ORG_ID,
   MIXED_REQUEST_ORG_ID,
+  SINGLE_REQUEST_ORG_ID,
   ONBOARDING_ARCHIVED_ORG_ID,
 ];
 const PASSWORD = "Playwright123!";
@@ -536,7 +538,7 @@ test.describe("Commerce onboarding route isolation", () => {
       [orgId, domain],
     );
     expect(claimRow.rows[0]).toEqual({
-      join_mode: "auto",
+      join_mode: "request",
       verification_status: "verified",
       verification_method: "email",
     });
@@ -608,6 +610,39 @@ test.describe("Commerce onboarding route isolation", () => {
       [user.userId, autoOrg.id],
     );
     expect(autoMemberRow.rows).toHaveLength(0);
+  });
+
+  test("does not auto-join a single request-mode domain org during commerce recovery", async ({
+    page,
+  }) => {
+    const domain = `commerce-e2e-${RUN_ID}-request.test`;
+    const requestOrg = {
+      id: SINGLE_REQUEST_ORG_ID,
+      name: `Commerce E2E Single Request ${RUN_ID}`,
+      slug: `commerce-e2e-${RUN_ID}-single-request`,
+      domain,
+      joinMode: "request" as const,
+    };
+    await seedDomainOrg(db, requestOrg);
+    const user = await signUpViaApi(page.context().request, {
+      email: uniqueEmail("commerce-request", domain),
+      name: `Commerce Request ${RUN_ID}`,
+    });
+    await verifyUserAndClearMembership(db, user.userId);
+
+    await page.goto("/reports-onboarding");
+
+    await expect(page.getByText(requestOrg.name)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Request to join" }),
+    ).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/reports-onboarding");
+
+    const memberRow = await db.query<{ id: string }>(
+      `SELECT id FROM "member" WHERE "userId" = $1 AND "organizationId" = $2`,
+      [user.userId, requestOrg.id],
+    );
+    expect(memberRow.rows).toHaveLength(0);
   });
 
   test("does not auto-join archived domain orgs during commerce recovery", async ({

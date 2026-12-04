@@ -178,3 +178,93 @@ test.describe("Onboarding: multi-org auto-join picker", () => {
     });
   });
 });
+
+/**
+ * A creator-claimed domain defaults to "request" join mode, so the common
+ * case for a second same-domain signup is one org that needs admin approval.
+ */
+test.describe("Onboarding: single request-mode org", () => {
+  const REQUEST_DOMAIN = `acme-e2e-request-${Date.now()}.test`;
+  const REQUEST_ORG_ID = `e2e_org_request_${Date.now()}`;
+  const REQUEST_ORG_SLUG = `e2e-acme-request-${Date.now()}`;
+  const REQUEST_ORG_NAME = "Acme E2E Request";
+  let db: Client;
+
+  test.beforeAll(async () => {
+    db = await connectDevDb();
+    const now = new Date().toISOString();
+    await db.query(
+      `INSERT INTO "organization" (id, name, slug, "createdAt")
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO NOTHING`,
+      [REQUEST_ORG_ID, REQUEST_ORG_NAME, REQUEST_ORG_SLUG, now],
+    );
+    await db.query(
+      `INSERT INTO organization_domains
+         (id, organization_id, domain, join_mode, verification_status,
+          verification_method, verified_at, created_at, updated_at)
+       VALUES
+         (gen_random_uuid()::text, $1, $2, 'request', 'verified', 'email', $3, $3, $3)`,
+      [REQUEST_ORG_ID, REQUEST_DOMAIN, now],
+    );
+  });
+
+  test.afterAll(async () => {
+    if (!db) return;
+    await db.query(
+      `DELETE FROM organization_join_requests WHERE organization_id = $1`,
+      [REQUEST_ORG_ID],
+    );
+    await db.query(`DELETE FROM organization_domains WHERE domain = $1`, [
+      REQUEST_DOMAIN,
+    ]);
+    await db.query(`DELETE FROM "member" WHERE "organizationId" = $1`, [
+      REQUEST_ORG_ID,
+    ]);
+    await db.query(`DELETE FROM "organization" WHERE id = $1`, [
+      REQUEST_ORG_ID,
+    ]);
+    await db.end();
+  });
+
+  test("offers request-to-join without adding the user as a member", async ({
+    page,
+  }) => {
+    const email = `corp-${Date.now()}-${Math.floor(Math.random() * 100000)}@${REQUEST_DOMAIN}`;
+    await signUp(page, { email });
+    const userRow = await db.query<{ id: string }>(
+      `SELECT id FROM "user" WHERE email = $1`,
+      [email],
+    );
+    const userId = userRow.rows[0]?.id;
+    if (!userId) {
+      throw new Error("Test user not found in DB after signup");
+    }
+    // Same setup as the multi-org spec: verify the email and drop the org
+    // the unverified signup created so the user lands on /onboarding.
+    await db.query(`UPDATE "user" SET "emailVerified" = true WHERE id = $1`, [
+      userId,
+    ]);
+    await db.query(`DELETE FROM "member" WHERE "userId" = $1`, [userId]);
+
+    const onboarding = new OnboardingPage(page);
+    await onboarding.goto();
+    await onboarding.expectRequestPicker([REQUEST_ORG_NAME]);
+    await onboarding.requestToJoinOrg(REQUEST_ORG_NAME);
+
+    expect(new URL(page.url()).pathname).toBe("/onboarding");
+
+    const requests = await db.query<{ status: string }>(
+      `SELECT status FROM organization_join_requests
+       WHERE organization_id = $1 AND user_id = $2`,
+      [REQUEST_ORG_ID, userId],
+    );
+    expect(requests.rows).toEqual([{ status: "pending" }]);
+
+    const members = await db.query<{ id: string }>(
+      `SELECT id FROM "member" WHERE "userId" = $1 AND "organizationId" = $2`,
+      [userId, REQUEST_ORG_ID],
+    );
+    expect(members.rows).toHaveLength(0);
+  });
+});

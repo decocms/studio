@@ -246,8 +246,9 @@ async function ensureUserOrganizationInTransaction(options: {
       userId: user.id,
     });
 
+    // Same-domain signups ask to join; an admin approves them.
     await lockedDomainStorage.add(created.id, domain, {
-      joinMode: "auto",
+      joinMode: "request",
       verificationStatus: "verified",
       verificationMethod: "email",
     });
@@ -300,7 +301,7 @@ async function repairMissingDomainClaimForExistingOrganization(
 
   // Repairs retries after org creation succeeded but adding the domain claim failed.
   await domainStorage.add(organization.id, domain, {
-    joinMode: "auto",
+    joinMode: "request",
     verificationStatus: "verified",
     verificationMethod: "email",
   });

@@ -185,7 +185,7 @@ export const routes = {
   "routes.onboarding.accessSingle": "Você tem acesso a uma organização",
   "routes.onboarding.allowSignups": "Permitir inscrições @{domain}",
   "routes.onboarding.allowSignupsDescription":
-    "Qualquer pessoa com um e-mail verificado @{domain} pode ingressar nesta organização",
+    "Qualquer pessoa com um e-mail verificado @{domain} pode solicitar entrada nesta organização",
   "routes.onboarding.checkFailed":
     "Não foi possível verificar {domain} para uma organização existente.",
   "routes.onboarding.checking": "Verificando {domain}...",
@@ -212,8 +212,8 @@ export const routes = {
     "Configure sua organização para começar",
   "routes.onboarding.step.claimingDomain": "Reivindicando domínio de e-mail",
   "routes.onboarding.step.creatingOrg": "Criando organização",
-  "routes.onboarding.step.enablingAutoJoin":
-    "Habilitando auto-join para sua equipe",
+  "routes.onboarding.step.enablingJoinRequests":
+    "Habilitando solicitações de entrada para sua equipe",
   "routes.onboarding.uploadOrgLogo": "Fazer upload do logotipo da organização",
   "routes.onboarding.welcomeTitle": "Bem-vindo ao deco",
   "routes.reports.failedToLoadReportAriaLabel":

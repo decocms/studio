@@ -505,7 +505,7 @@ app.post("/domain-join", async (c) => {
  *
  * For first-time corporate email users: creates an org (using a custom name
  * if provided, otherwise derived from the domain) and optionally claims the
- * domain with auto-join enabled.
+ * domain in "request" join mode (same-domain users ask, an admin approves).
  *
  * Body (all optional):
  *   - name: custom org name (else derived from domain)
@@ -637,9 +637,10 @@ app.post("/domain-setup", async (c) => {
     // the user can retry claiming later.
     if (shouldClaimDomain) {
       // The creator's verified corporate email proves this domain (email
-      // trust), so it's verified immediately with auto-join on.
+      // trust), so it's verified immediately. Same-domain users still need
+      // an admin's approval to join.
       await domainStorage.add(orgId, emailDomain, {
-        joinMode: "auto",
+        joinMode: "request",
         verificationStatus: "verified",
         verificationMethod: "email",
       });

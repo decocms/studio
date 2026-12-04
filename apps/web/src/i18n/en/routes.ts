@@ -184,7 +184,7 @@ export const routes = {
   "routes.onboarding.accessSingle": "You have access to an organization",
   "routes.onboarding.allowSignups": "Allow @{domain} sign-ups",
   "routes.onboarding.allowSignupsDescription":
-    "Anyone with a verified @{domain} email can join this org",
+    "Anyone with a verified @{domain} email can request to join this org",
   "routes.onboarding.checkFailed":
     "Couldn't check {domain} for an existing organization.",
   "routes.onboarding.checking": "Checking {domain}...",
@@ -211,7 +211,8 @@ export const routes = {
     "Set up your organization to get started",
   "routes.onboarding.step.claimingDomain": "Claiming email domain",
   "routes.onboarding.step.creatingOrg": "Creating organization",
-  "routes.onboarding.step.enablingAutoJoin": "Enabling auto-join for your team",
+  "routes.onboarding.step.enablingJoinRequests":
+    "Enabling join requests for your team",
   "routes.onboarding.uploadOrgLogo": "Upload organization logo",
   "routes.onboarding.welcomeTitle": "Welcome to deco",
   "routes.reports.failedToLoadReportAriaLabel": "Couldn't load the Deco Score",
