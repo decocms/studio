@@ -548,7 +548,7 @@ export interface BoundAction {
 }
 
 /** Whether a share key, or a virtual connection that stores one, runs `tool`. */
-export function shareable(source: string, tool: string): boolean {
+function shareable(source: string, tool: string): boolean {
   const entry = entryOf(source, tool);
   return typeof entry === "object" && entry.share !== undefined;
 }
