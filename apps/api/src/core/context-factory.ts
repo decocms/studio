@@ -12,7 +12,7 @@ import { CodexSubscriptionStorage } from "../storage/codex-subscriptions";
 
 import { SpanStatusCode, type Meter, type Tracer } from "@opentelemetry/api";
 import type { Kysely } from "kysely";
-import { grantedScopes } from "../auth/mcp-userinfo";
+import { grantedScopes, isTokenUsable } from "../auth/mcp-userinfo";
 import { CHANNELS_TOKEN_AUDIENCE, verifyStudioToken } from "../auth/jwt";
 import { CredentialVault } from "../encryption/credential-vault";
 import { getSettings } from "../settings";
@@ -292,6 +292,8 @@ export interface AuthContext {
   permissions?: Permission; // Permissions from API key or custom role (MCP OAuth)
   userId?: string; // User ID for server-side API key operations
   apiKeyId?: string; // Set when the principal authenticated with an API key
+  /** Tool names from an MCP OAuth token's `self:` scopes; absent when it has none. */
+  oauthToolScopes?: ReadonlySet<string>;
   /** Org `role`/`permissions` were resolved for — they must not decide a
    *  check against a different one. */
   organizationId?: string;
@@ -315,6 +317,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
     permissions,
     userId,
     apiKeyId,
+    oauthToolScopes,
     organizationId: authOrganizationId,
     authMethod,
     db,
@@ -342,6 +345,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
   return {
     isApiKeyPrincipal,
+    oauthToolScopes,
     hasPermission: async (
       requestedPermission: Permission,
       options?: { organizationId?: string; role?: string },
@@ -888,6 +892,7 @@ async function authenticateRequest(
   user?: AuthenticatedUser;
   role?: string;
   permissions?: Permission; // Permissions from API key or custom role (for non-browser sessions)
+  oauthToolScopes?: ReadonlySet<string>;
   apiKeyId?: string;
   apiKey?: StudioContext["auth"]["apiKey"];
   tokenOrganizationId?: string;
@@ -903,10 +908,15 @@ async function authenticateRequest(
       () =>
         auth.api.getMcpSession({
           headers: req.headers,
-        }) as Promise<{ userId: string; scopes: string | null } | null>,
+        }) as Promise<{
+          userId: string;
+          scopes: string | null;
+          accessTokenExpiresAt: Date | string | null;
+        } | null>,
     );
 
-    if (session) {
+    // Better Auth's getMcpSession returns the token row without checking expiry.
+    if (session && isTokenUsable(session, new Date())) {
       const userId = session.userId;
 
       // For MCP OAuth sessions we need to query the database directly because
@@ -998,17 +1008,22 @@ async function authenticateRequest(
         );
       }
 
+      const scopes = grantedScopes(session.scopes);
+      const toolScopes = [...scopes]
+        .filter((scope) => scope.startsWith("self:"))
+        .map((scope) => scope.slice("self:".length));
+
       return {
         method: "mcpOAuth",
         user: {
           id: userId,
           role,
-          email: grantedScopes(session.scopes).has("email")
-            ? membership?.email
-            : undefined,
+          email: scopes.has("email") ? membership?.email : undefined,
         },
         role,
         permissions,
+        oauthToolScopes:
+          toolScopes.length > 0 ? new Set(toolScopes) : undefined,
         organization,
       };
     }
@@ -1706,6 +1721,7 @@ export async function createStudioContextFactory(
       permissions: authResult.permissions,
       userId: authResult.user?.id, // For server-side API key operations
       apiKeyId: authResult.apiKeyId, // Enables scoped-key enforcement
+      oauthToolScopes: authResult.oauthToolScopes,
       organizationId: authResult.organization?.id, // tenant role/permissions came from
     });
 
