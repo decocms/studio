@@ -1,6 +1,6 @@
 /** Editor v8 only: the org's deco Editor connection, for the sidebar rows that
  *  open the Editor MCP App (see `editor-app-routes.ts`). Render it only with
- *  the `editor_v8` flag on.
+ *  the current project's "Editor v8" on.
  *
  *  The built-in Editor connection wins over a manually added one: it needs no
  *  OAuth, so it never shows "Needs authorization". Without it the connection

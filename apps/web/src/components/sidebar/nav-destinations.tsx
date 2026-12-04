@@ -1,3 +1,4 @@
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 /** The org-wide destination rows: real `<Link>`s, so nav paints on the first
  *  frame. Projects are a tree below these, not rows here.
  *
@@ -36,7 +37,6 @@ import {
 } from "@/layouts/main-panel-tabs/project-sidebar-views";
 import { track } from "@/lib/posthog-client";
 import { useBoardAiEnabled } from "@/hooks/use-entitlements";
-import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { useT } from "@/i18n/use-t.ts";
 import { useSearch } from "@tanstack/react-router";
 import { useNavigateToAgent } from "@/hooks/use-navigate-to-agent";
@@ -247,7 +247,7 @@ export function NavDestinationsContent({
 }: {
   onNavigate?: () => void;
 }) {
-  const editorV8 = useOrgFlag("editor_v8");
+  const editorV8 = useCurrentProjectEditorV8();
   if (!editorV8) return <DestinationRows onNavigate={onNavigate} />;
   return (
     <WithEditorConnection>

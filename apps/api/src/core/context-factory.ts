@@ -326,6 +326,10 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
   // explicit wildcard. Only genuine API keys (apiKeyId present) are gated this
   // way; browser sessions, MCP OAuth, and studio JWTs keep the role-based path.
   const isApiKeyPrincipal = !!apiKeyId;
+  // Better Auth acts as the key's owner only on these calls (see API_KEY_SESSION_CALL).
+  const sessionArgs = isApiKeyPrincipal
+    ? { headers, [API_KEY_SESSION_CALL]: true }
+    : { headers };
 
   // Better Auth holds no session for these credentials, so its session-gated
   // organization endpoints reject them; read through its adapter instead.
@@ -489,14 +493,14 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       update: async (data) => {
         return auth.api.updateOrganization({
-          headers,
+          ...sessionArgs,
           body: data,
         });
       },
 
       delete: async (organizationId) => {
         await auth.api.deleteOrganization({
-          headers,
+          ...sessionArgs,
           body: { organizationId },
         });
       },
@@ -509,7 +513,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
             : null;
         }
         return auth.api.getFullOrganization({
-          headers,
+          ...sessionArgs,
           query: organizationId ? { organizationId } : undefined,
         });
       },
@@ -523,7 +527,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
           ? userId
             ? await listOrganizationsForUser(auth, userId)
             : []
-          : await auth.api.listOrganizations({ headers });
+          : await auth.api.listOrganizations(sessionArgs);
         return activeOrganizations(orgs);
       },
 
@@ -539,14 +543,14 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       removeMember: async (data) => {
         return auth.api.removeMember({
-          headers,
+          ...sessionArgs,
           body: data,
         });
       },
 
       updateMemberRole: async (data) => {
         return auth.api.updateMemberRole({
-          headers,
+          ...sessionArgs,
           body: data,
         } as unknown as Parameters<typeof auth.api.updateMemberRole>[0]);
       },
@@ -567,11 +571,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       list: async () => {
-        // Uses headers - Better Auth's sessionMiddleware handles this
-        // enableSessionForAPIKeys: true creates a session for API key auth
-        return auth.api.listApiKeys({
-          headers,
-        });
+        return auth.api.listApiKeys(sessionArgs);
       },
 
       update: async (data) => {
@@ -586,10 +586,8 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       delete: async (keyId) => {
-        // Uses headers - Better Auth's sessionMiddleware handles this
-        // enableSessionForAPIKeys: true creates a session for API key auth
         await auth.api.deleteApiKey({
-          headers,
+          ...sessionArgs,
           body: { keyId },
         });
       },
@@ -606,6 +604,7 @@ import {
   rolesOf,
 } from "@decocms/shared/auth/roles";
 import {
+  API_KEY_SESSION_CALL,
   checkApiKeyPermission,
   checkRolePermission,
 } from "../auth/api-key-permissions";
@@ -898,17 +897,12 @@ async function authenticateRequest(
   const authHeader = req.headers.get("Authorization");
 
   // Try OAuth session first (getMcpSession)
-  // Add X-MCP-Session-Auth header to tell the API key plugin this is an MCP OAuth session
-  // so it won't try to validate the Bearer token as an API key
   try {
-    const mcpHeaders = new Headers(req.headers);
-    mcpHeaders.set("X-MCP-Session-Auth", "true");
-
     const session = await timings.measure(
       "auth_get_mcp_session",
       () =>
         auth.api.getMcpSession({
-          headers: mcpHeaders,
+          headers: req.headers,
         }) as Promise<{ userId: string; scopes: string | null } | null>,
     );
 

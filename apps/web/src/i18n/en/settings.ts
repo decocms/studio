@@ -407,7 +407,7 @@ export const settings = {
     "Add other apps of a project's repository and view them side by side in the preview. Each one runs its own dev server in the sandbox.",
   "settings.editorV8.title": "Editor v8",
   "settings.editorV8.description":
-    "Show connection apps, such as the site editor, in chat when an agent calls them, and open project apps with the project's organization and site.",
+    "For this project: show connection apps, such as the site editor, in chat when an agent calls them, and open the project's apps with its organization and site.",
   "settings.cmsAutoCommit.title": "Commit each save to the branch",
   "settings.cmsAutoCommit.description":
     "In Fast Preview, every save becomes a commit on the branch being edited. Turned off, saves stay in Studio: the editor and the preview show them, but they reach the branch only when someone publishes or submits for review, as a single commit. Until then they are not in the repository, so a pull request, a deploy preview, or anyone working on the branch outside Studio won't see them.",
@@ -816,9 +816,6 @@ export const settings = {
   "settings.domainSettings.failedUpdate": "Failed to update",
   "settings.domainSettings.failedVerify": "Failed to verify",
   "settings.domainSettings.joinMode": "Join mode",
-  "settings.domainSettings.joinModeAuto": "Auto-join",
-  "settings.domainSettings.joinModeHelpAuto":
-    "Anyone with a verified @{domain} email joins automatically.",
   "settings.domainSettings.joinModeHelpOff":
     "Not discoverable — no one can find or join through this domain.",
   "settings.domainSettings.joinModeHelpRequest":

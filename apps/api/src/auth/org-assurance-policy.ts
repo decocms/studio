@@ -1,7 +1,7 @@
 import { disposableEmailBlocklist } from "disposable-email-domains-js";
 
 /**
- * Public and disposable email providers that should be skipped for domain-based auto-join.
+ * Public and disposable email providers that never count as a company domain.
  */
 const GENERIC_EMAIL_DOMAINS = new Set([
   "gmail.com",
@@ -78,7 +78,7 @@ export interface EmailUserLike {
 }
 
 export interface DomainRecordLike {
-  joinMode: "off" | "auto" | "request";
+  joinMode: "off" | "request";
   verificationStatus: "pending" | "verified";
 }
 

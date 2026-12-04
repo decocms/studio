@@ -102,13 +102,7 @@ describe("org assurance policy", () => {
     ).toBe("no-name");
   });
 
-  test("only treats verified auto and request domain records as discoverable", () => {
-    expect(
-      isDiscoverableDomainRecord({
-        verificationStatus: "verified",
-        joinMode: "auto",
-      }),
-    ).toBe(true);
+  test("only treats verified request domain records as discoverable", () => {
     expect(
       isDiscoverableDomainRecord({
         verificationStatus: "verified",
@@ -124,7 +118,7 @@ describe("org assurance policy", () => {
     expect(
       isDiscoverableDomainRecord({
         verificationStatus: "pending",
-        joinMode: "auto",
+        joinMode: "request",
       }),
     ).toBe(false);
   });

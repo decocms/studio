@@ -345,7 +345,7 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Editor v8: agent runs show a connection tool called through the `decocms` CLI as that tool, so its MCP App (e.g. the site editor) renders in chat; project app views pass the project's `org`/`site` to UI tools that declare them. Off by default.",
+      "Deprecated, read by nothing: Editor v8 is now a per-project setting (`editorV8` on COLLECTION_VIRTUAL_MCP_UPDATE). Was: agent runs show a connection tool called through the `decocms` CLI as that tool, so its MCP App (e.g. the site editor) renders in chat; project app views pass the project's `org`/`site` to UI tools that declare them. Off by default.",
     ),
   blog_ai_enabled: z
     .boolean()

@@ -509,12 +509,6 @@ export function BlocksEditorSettings({
               descriptionKey="settings.multiAppPreview.description"
             />
             <FlagToggle
-              flag="editor_v8"
-              icon={<LayoutAlt01 size={16} />}
-              titleKey="settings.editorV8.title"
-              descriptionKey="settings.editorV8.description"
-            />
-            <FlagToggle
               flag="cms_auto_commit"
               icon={<GitCommit size={16} />}
               titleKey="settings.cmsAutoCommit.title"

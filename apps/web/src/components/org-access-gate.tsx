@@ -1,4 +1,3 @@
-import { AutoDomainJoinScreen } from "@/components/auto-domain-join-screen";
 import { NoAccessScreen } from "@/components/no-access-screen";
 import { PendingInviteScreen } from "@/components/pending-invite-screen";
 import { RequestPendingScreen } from "@/components/request-pending-screen";
@@ -10,8 +9,8 @@ import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 /**
  * Renders the right "you can't enter here yet" screen when the shell layout's
  * activeOrg fetch comes back null. Hits /api/auth/custom/org-access-status to
- * differentiate no-access / pending-invite / auto-domain-join / can-request /
- * request-pending / not-found.
+ * differentiate no-access / pending-invite / can-request / request-pending /
+ * not-found.
  */
 export function OrgAccessGate({ orgSlug }: { orgSlug: string }) {
   const { data } = useOrgAccessStatus(orgSlug);
@@ -51,17 +50,6 @@ export function OrgAccessGate({ orgSlug }: { orgSlug: string }) {
         orgName={data.organization.name}
         orgSlug={data.organization.slug}
         orgLogo={data.organization.logo}
-      />
-    );
-  }
-
-  if (data.status === "auto-domain-join") {
-    return (
-      <AutoDomainJoinScreen
-        orgName={data.organization.name}
-        orgSlug={data.organization.slug}
-        orgLogo={data.organization.logo}
-        domain={data.organization.domain ?? ""}
       />
     );
   }

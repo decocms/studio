@@ -539,7 +539,7 @@ export function createAdminRoutes(): Hono<Env> {
 
     try {
       // Headerless: a trusted server-side call, same proven bypass used by
-      // ensure-user-organization.ts and the domain-join endpoint. A bad orgId
+      // ensure-user-organization.ts. A bad orgId
       // throws an APIError that handleApiError maps to its real status.
       await authOrganizationApi.addMember({
         body: { userId: user.id, organizationId: orgId, role },

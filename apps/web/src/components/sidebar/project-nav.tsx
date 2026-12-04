@@ -1,3 +1,4 @@
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 /** A project's durable views, continuing the org-wide rows above them as one
  *  list. Renders only in project context: an organization has no Site Editor,
  *  and falling back would put one project's rows under an organization header.
@@ -59,7 +60,6 @@ import { useOptimisticProjectSidebarViews } from "@/layouts/main-panel-tabs/opti
 import { getDeterministicIcon } from "@/components/agent-icon";
 import { resolveTabIcon } from "@/layouts/main-panel-tabs/resolve-tab-icon";
 import { TabIconGlyph } from "@/layouts/main-panel-tabs/tab-icon-glyph";
-import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { editorAppRoute, isEditorAppRowActive } from "./editor-app-routes";
 import { WithEditorConnection } from "./editor-connection";
 
@@ -79,13 +79,13 @@ interface ProjectView {
 }
 
 /**
- * With `editor_v8`, the rows the deco Editor covers open its MCP App when the
+ * With the project's "Editor v8" on, the rows the deco Editor covers open its MCP App when the
  * org has an Editor connection (see `editor-app-routes.ts`). The connection
- * list suspends, so the native rows stand in while it loads. Flag off renders
+ * list suspends, so the native rows stand in while it loads. Off renders
  * exactly the native sidebar.
  */
 export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
-  const editorV8 = useOrgFlag("editor_v8");
+  const editorV8 = useCurrentProjectEditorV8();
   if (!editorV8) return <ProjectNavRows onNavigate={onNavigate} />;
   return (
     <WithEditorConnection>
