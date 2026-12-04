@@ -10,6 +10,7 @@ import {
   verifyStripeSignature,
   type HandledStripeEvent,
   type StripeEvent,
+  topUpPaymentFromSession,
 } from "./stripe-webhook";
 
 const SECRET = "whsec_test_secret";
@@ -146,7 +147,11 @@ describe("subscriptionFunnelEvent", () => {
   test("topUp wins over the type mapping and carries the amount", () => {
     const r = subscriptionFunnelEvent(evt("checkout.session.completed"), {
       ...handled,
-      topUp: { creditCents: 5000, referenceId: "stripe-topup:cs_1" },
+      topUp: {
+        creditCents: 5000,
+        referenceId: "stripe-topup:cs_1",
+        payment: null,
+      },
     });
     expect(r).toEqual({
       name: "credits_topup_succeeded",
@@ -389,5 +394,64 @@ describe("planIdForStripe", () => {
     // The guard must not break the customer.subscription.updated path, whose
     // items have a price and no `amount` field.
     expect(planIdForPrices(sub("price_ultra"), MAP)).toBe("ultra");
+  });
+});
+
+describe("topUpPaymentFromSession", () => {
+  test("reads the price before tax and the fee from the metadata", () => {
+    expect(
+      topUpPaymentFromSession(
+        {
+          amount_subtotal: 11500,
+          amount_total: 12100,
+          currency: "brl",
+          metadata: { amountCents: "10000", feePercent: "15" },
+        },
+        1873,
+      ),
+    ).toEqual({
+      paidCents: 11500,
+      currency: "brl",
+      feeCents: 1500,
+      feePercent: 15,
+    });
+  });
+
+  test("an older USD session uses the credit as the pre-fee price", () => {
+    expect(
+      topUpPaymentFromSession(
+        { amount_subtotal: 2300, currency: "usd", metadata: {} },
+        2000,
+      ),
+    ).toEqual({
+      paidCents: 2300,
+      currency: "usd",
+      feeCents: 300,
+      feePercent: null,
+    });
+  });
+
+  test("an older BRL session cannot say what the fee was", () => {
+    expect(
+      topUpPaymentFromSession(
+        { amount_subtotal: 11500, currency: "brl", metadata: {} },
+        1873,
+      ),
+    ).toBe(null);
+  });
+
+  test("no amount or currency, or a price under the base, is null", () => {
+    expect(topUpPaymentFromSession({ currency: "usd" }, 2000)).toBe(null);
+    expect(topUpPaymentFromSession({ amount_subtotal: 2300 }, 2000)).toBe(null);
+    expect(
+      topUpPaymentFromSession(
+        {
+          amount_subtotal: 1000,
+          currency: "usd",
+          metadata: { amountCents: "2000" },
+        },
+        2000,
+      ),
+    ).toBe(null);
   });
 });

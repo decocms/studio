@@ -381,7 +381,11 @@ describe("applyStripeEvent", () => {
     expect(result).toEqual({
       handled: true,
       organizationId: ORG_BASIL,
-      topUp: { creditCents: 1000, referenceId: "stripe-topup:cs_topup_1" },
+      topUp: {
+        creditCents: 1000,
+        referenceId: "stripe-topup:cs_topup_1",
+        payment: null,
+      },
     });
     // Top-ups never touch subscription state (no watermark either).
     expect(await storage.getBilling(ORG_BASIL)).toEqual(before);
@@ -449,7 +453,11 @@ describe("applyStripeEvent", () => {
     expect(confirmed).toEqual({
       handled: true,
       organizationId: ORG,
-      topUp: { creditCents: 2500, referenceId: "stripe-topup:cs_topup_async" },
+      topUp: {
+        creditCents: 2500,
+        referenceId: "stripe-topup:cs_topup_async",
+        payment: null,
+      },
     });
 
     // A redelivered completed event that is NOW paid mints the same
