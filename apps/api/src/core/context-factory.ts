@@ -601,6 +601,54 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
           body: { keyId },
         });
       },
+
+      verify: async (key) => {
+        try {
+          const result = (await auth.api.verifyApiKey({ body: { key } })) as {
+            valid?: boolean;
+            key?: {
+              id: string;
+              userId: string;
+              metadata?: Record<string, unknown> | null;
+              permissions?: Permission | null;
+            } | null;
+          } | null;
+          if (!result?.valid || !result.key) return null;
+          const metadata = result.key.metadata ?? {};
+          const organization = metadata.organization;
+          const organizationId =
+            typeof organization === "object" &&
+            organization !== null &&
+            "id" in organization &&
+            typeof organization.id === "string"
+              ? organization.id
+              : null;
+          // Same refusal as a request made with the key: an archived
+          // organization's keys open nothing. Without a database to ask,
+          // nothing is known, so nothing opens.
+          if (
+            organizationId &&
+            (!db ||
+              (await isOrgArchivedCached(
+                db,
+                DEFAULT_TIMINGS,
+                organizationId,
+                "auth_query_org_for_api_key",
+              )))
+          ) {
+            return null;
+          }
+          return {
+            id: result.key.id,
+            userId: result.key.userId,
+            permissions: result.key.permissions ?? {},
+            metadata,
+          };
+        } catch {
+          // An unknown key throws; the reason carries nothing worth keeping.
+          return null;
+        }
+      },
     },
   };
 }

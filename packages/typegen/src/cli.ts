@@ -2,6 +2,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import process from "node:process";
@@ -159,11 +160,15 @@ async function cmdTools(args: string[]): Promise<void> {
 
 async function cmdCall(args: string[]): Promise<void> {
   const opts = common(args);
-  const [, name, inputArg] = positionals(args); // [0] is "call"
+  const [, name, arg] = positionals(args); // [0] is "call"
   if (!name) {
-    console.error("Error: usage: typegen call <TOOL_NAME> '<json-input>'");
+    console.error(
+      "Error: usage: typegen call <TOOL_NAME> '<json-input>' (or - to read it from stdin)",
+    );
     process.exit(1);
   }
+  // One argument can't exceed 128 KiB on Linux: a base64 file goes on stdin.
+  const inputArg = arg === "-" ? readFileSync(0, "utf8") : arg;
   let input: unknown = {};
   if (inputArg) {
     try {

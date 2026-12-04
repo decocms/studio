@@ -69,6 +69,14 @@ export type UpdateApiKeyResult = Awaited<
  * Encapsulates HTTP context internally, keeping StudioContext HTTP-agnostic
  * Return types are derived from BetterAuthInstance.api using Awaited<ReturnType<>>
  */
+/** A key that verified: who made it, what it may do, what it carries. */
+export interface VerifiedApiKey {
+  id: string;
+  userId: string;
+  permissions: Permission;
+  metadata: Record<string, unknown>;
+}
+
 export interface BoundAuthClient {
   /**
    * Check if the authenticated user has the specified permission
@@ -185,6 +193,13 @@ export interface BoundAuthClient {
      * Delete an API key (instant revocation)
      */
     delete(keyId: string): Promise<void>;
+
+    /**
+     * What a key presented as plaintext is right now, or null when it is
+     * unknown, revoked, expired, disabled or its organization is archived.
+     * Never throws and never logs the key.
+     */
+    verify(key: string): Promise<VerifiedApiKey | null>;
   };
 }
 

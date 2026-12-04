@@ -25,6 +25,8 @@ import { PlanRefusedHighlight } from "./plan-refused";
 import { useHighlightFlags } from "./use-highlight-count";
 import { useFeature } from "@/hooks/use-entitlements";
 import { parseErrorMessage } from "./parse-error-message";
+import { isPayloadTooLargeError } from "../chat-post-error";
+import { MAX_ATTACHMENTS_MB } from "../message-size";
 import { useChatRequestOptions } from "./use-chat-request-options";
 import type { SuggestTaskToolPart, UserAskToolPart } from "../types";
 
@@ -77,9 +79,21 @@ function StatusHighlight(props: StatusHighlightProps) {
               });
         })();
 
-  const { summary, rawDetails } = isError
-    ? parseErrorMessage(rawMessage)
-    : { summary: rawMessage, rawDetails: null };
+  // Over the body cap: the same turn fails the same way however it is sent,
+  // so there is nothing for "Fix in chat" to do — the user has to drop files.
+  const tooLarge =
+    props.variant === "error" && isPayloadTooLargeError(props.error);
+
+  const { summary, rawDetails } = tooLarge
+    ? {
+        summary: t("chat.chatContext.messageTooLarge", {
+          limit: MAX_ATTACHMENTS_MB,
+        }),
+        rawDetails: null,
+      }
+    : isError
+      ? parseErrorMessage(rawMessage)
+      : { summary: rawMessage, rawDetails: null };
 
   return (
     <CollapsibleHighlight
@@ -90,7 +104,7 @@ function StatusHighlight(props: StatusHighlightProps) {
       variant={variant}
       onClose={onDismiss}
       footerRight={
-        isError ? (
+        tooLarge ? undefined : isError ? (
           <Button
             size="sm"
             variant="outline"

@@ -50,6 +50,35 @@ describe("generate_image", () => {
     expect(key).toStartWith("generated-images/");
   });
 
+  it("puts a sandbox run's image in the run's output folder", async () => {
+    const writes: Array<{ volume: string; path: string; threadId?: string }> =
+      [];
+    const ctx = contextWithImageModel([]);
+    const result = await GENERATE_IMAGE.handler({ prompt: "a red fox" }, {
+      ...ctx,
+      auth: { ...ctx.auth, boundThreadId: "thrd_1" },
+      orgFs: {
+        write: async (
+          volume: string,
+          path: string,
+          _bytes: Uint8Array,
+          opts: { threadId?: string },
+        ) => {
+          writes.push({ volume, path, threadId: opts.threadId });
+        },
+      },
+    } as unknown as typeof ctx);
+
+    const name = writes[0]!.path.split("/")[1]!;
+    expect(writes).toEqual([
+      { volume: "outputs", path: `thrd_1/${name}`, threadId: "thrd_1" },
+    ]);
+    expect(parseStudioStorageKey(result.images[0]!.uri)).toBe(
+      `_fs/outputs/thrd_1/${name}`,
+    );
+    expect(result.images[0]!.path).toBe(`/app/org/output/${name}`);
+  });
+
   it("runs the requested model, size and OpenAI options on the OpenRouter key", async () => {
     const calls: string[] = [];
     const requests: unknown[] = [];

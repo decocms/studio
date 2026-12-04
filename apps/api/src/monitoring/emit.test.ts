@@ -5,7 +5,7 @@ import type {
   LogRecord,
 } from "@opentelemetry/api-logs";
 import { MONITORING_LOG_ATTR, MONITORING_LOG_TYPE_VALUE } from "./schema";
-import { emitMonitoringLog } from "./emit";
+import { emitMonitoringLog, withoutSecretArguments } from "./emit";
 import type { EmitMonitoringLogParams } from "./emit";
 import { setMonitoringLoggerProvider } from "./logger";
 
@@ -215,5 +215,24 @@ describe("emitMonitoringLog", () => {
     );
     expect(input).toContain(`"image":"[base64 ${image.length} chars]"`);
     expect(input).not.toContain(image.slice(0, 64));
+  });
+});
+
+describe("withoutSecretArguments", () => {
+  it("blanks an argument that is a credential, under a prefixed name too", () => {
+    const args = { key: "sk_example_0123456789", name: "Client" };
+    const blanked = { key: "[REDACTED:api_key]", name: "Client" };
+    expect(withoutSecretArguments("CHANNELS_CONNECTION_ADD", args)).toEqual(
+      blanked,
+    );
+    expect(
+      withoutSecretArguments("self_CHANNELS_CONNECTION_ADD", args),
+    ).toEqual(blanked);
+    expect(args.key).toBe("sk_example_0123456789");
+  });
+
+  it("leaves every other tool's arguments as they are", () => {
+    const args = { key: "account", value: "x" };
+    expect(withoutSecretArguments("CHANNELS_LABEL_CREATE", args)).toBe(args);
   });
 });

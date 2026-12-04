@@ -118,6 +118,7 @@ describe("channels permissions", () => {
   it("keeps channels:manage out of the built-in user, who still manages ordinary connections", () => {
     const manage = [
       "CHANNELS_CONNECTION_CREATE",
+      "CHANNELS_CONNECTION_ADD",
       "CHANNELS_CONNECTION_ROTATE_TOKEN",
       "CHANNELS_CONNECTION_DELETE",
       "CHANNELS_ACTION_CALL",

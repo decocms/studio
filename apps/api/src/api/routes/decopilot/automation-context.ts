@@ -77,6 +77,9 @@ export function createAutomationContextFactory(
     // undefined values from the unauthenticated base context.
     ctx.boundAuth = createBoundAuthClient({
       auth: ctx.authInstance,
+      // Without it a key can't be verified here (`apiKey.verify` checks the
+      // key's organization), and a channel added with a key reads empty.
+      db: deps.db,
       headers: new Headers(),
       role: membership.role,
       permissions,

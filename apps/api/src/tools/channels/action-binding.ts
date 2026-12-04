@@ -527,16 +527,21 @@ export function bindAction(
   tool: string,
   args: Record<string, unknown>,
   account: string,
-  { share = false }: { share?: boolean } = {},
+  {
+    share = false,
+    who = "A shared channels key",
+  }: {
+    share?: boolean;
+    /** Who a share refusal names: a key, or the channel that stores one. */
+    who?: string;
+  } = {},
 ): BoundAction {
   if (share && tool !== "send_message") {
-    throw new Error(
-      `A shared channels key can only run send_message, not '${tool}'.`,
-    );
+    throw new Error(`${who} can only run send_message, not '${tool}'.`);
   }
   const entry = entryOf(source, tool);
   if (share && (typeof entry !== "object" || !entry.share)) {
-    throw new Error(`A shared channels key can't send through ${source}.`);
+    throw new Error(`${who} can't send through ${source}.`);
   }
   const spec = actionOf(source, tool);
   const allowed = settable(spec, share);
@@ -548,7 +553,7 @@ export function bindAction(
     const names = extra.map((k) => `'${k}'`).join(", ");
     throw new Error(
       share
-        ? `A shared channels key can't set ${names}: only ${allowed.join(", ")}.`
+        ? `${who} can't set ${names}: only ${allowed.join(", ")}.`
         : `'${tool}' doesn't take ${names} through Studio: only ${allowed.join(", ") || "no arguments"}.`,
     );
   }
