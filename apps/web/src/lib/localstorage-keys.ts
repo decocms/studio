@@ -43,6 +43,10 @@ export const LOCALSTORAGE_KEYS = {
   lastOrgSlug: () => `studio:last-org-slug`,
   lastLocation: () => `studio:last-location`,
   connectionsTab: (org: string) => `studio:connections:tab:${org}`,
+  /** Plan's setup stops asking for the site's repository: someone skipped
+   *  it, or picked one, which the next run reads. */
+  planRepoNeedDismissed: (orgId: string) =>
+    `studio:plan:repo-need-dismissed:${orgId}`,
   taskLastViewed: (locator: ProjectLocator) =>
     `studio:chat:task-last-viewed:${locator}`,
   /** Whether a sidebar project section (`folderId`, or "loose") is unfolded. */

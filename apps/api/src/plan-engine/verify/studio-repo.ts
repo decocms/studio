@@ -35,7 +35,9 @@ export interface RepoIdentity {
 }
 
 /** `owner/name` or a repository URL; without a host, GitHub. */
-function parseCodeRepo(raw: string): { host: string; path: string } | null {
+export function parseCodeRepo(
+  raw: string,
+): { host: string; path: string } | null {
   const t = raw.trim();
   if (t.includes("://")) return parseRepoUrl(t);
   const path = t.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
