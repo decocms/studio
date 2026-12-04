@@ -615,14 +615,19 @@ describe("createStudioContextFactory", () => {
       expect(await canCall(token, "COLLECTION_CONNECTIONS_CREATE")).toBe(false);
     });
 
-    it("keeps role-based access for the full scope set and for OIDC-only tokens", async () => {
-      const allToolScopes = Object.values(getToolsByCategory())
+    it("keeps role-based access for full-set tokens, including tools missing from the set, and for OIDC-only tokens", async () => {
+      const toolScopes = Object.values(getToolsByCategory())
         .flat()
-        .map((tool) => `self:${tool.name}`)
-        .join(" ");
+        .map((tool) => `self:${tool.name}`);
+      // A full-set token issued before COLLECTION_CONNECTIONS_CREATE shipped.
+      const withoutCreate = toolScopes.filter(
+        (scope) => scope !== "self:COLLECTION_CONNECTIONS_CREATE",
+      );
+      expect(withoutCreate.length).toBe(toolScopes.length - 1);
 
       for (const scopes of [
-        `openid ${allToolScopes}`,
+        `openid ${toolScopes.join(" ")}`,
+        `openid ${withoutCreate.join(" ")}`,
         "openid profile email offline_access",
       ]) {
         const token = { scopes, accessTokenExpiresAt: hourFromNow() };

@@ -12,6 +12,7 @@ import { CodexSubscriptionStorage } from "../storage/codex-subscriptions";
 
 import { SpanStatusCode, type Meter, type Tracer } from "@opentelemetry/api";
 import type { Kysely } from "kysely";
+import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
 import { grantedScopes, isTokenUsable } from "../auth/mcp-userinfo";
 import { CHANNELS_TOKEN_AUDIENCE, verifyStudioToken } from "../auth/jwt";
 import { CredentialVault } from "../encryption/credential-vault";
@@ -249,6 +250,11 @@ export function resolveCallerConnectionId(
 ): string | undefined {
   return user?.connectionId ?? req?.headers.get("x-caller-id") ?? undefined;
 }
+
+// The `self:<TOOL>` scopes auth/index.ts advertises.
+// ponytail: an OAuth token counts as narrowed only below half of these (heuristic ceiling); upgrade path = store an explicit "all tools" marker scope at consent.
+const ADVERTISED_TOOL_SCOPE_COUNT = Object.values(getToolsByCategory()).flat()
+  .length;
 
 /**
  * Extract the canonical organization slug from an org-scoped API path.
@@ -1023,7 +1029,10 @@ async function authenticateRequest(
         role,
         permissions,
         oauthToolScopes:
-          toolScopes.length > 0 ? new Set(toolScopes) : undefined,
+          toolScopes.length > 0 &&
+          toolScopes.length < ADVERTISED_TOOL_SCOPE_COUNT / 2
+            ? new Set(toolScopes)
+            : undefined,
         organization,
       };
     }
