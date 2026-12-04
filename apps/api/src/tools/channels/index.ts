@@ -729,7 +729,7 @@ export const CHANNELS_ACTION_LIST = defineTool({
       z.object({
         name: z.string(),
         description: z.string().nullable(),
-        scope: z.enum(["channels:send", "connections:manage"]),
+        scope: z.enum(["channels:send", "channels:manage"]),
         input_schema: z.unknown(),
       }),
     ),

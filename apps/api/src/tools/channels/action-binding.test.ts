@@ -52,14 +52,12 @@ describe("the inventory", () => {
     }
   });
 
-  test("sending needs channels:send, setup connections:manage", () => {
+  test("sending needs channels:send, setup channels:manage", () => {
     for (const tool of ["send_message", "list_outbox", "cancel_message"]) {
       expect(actionOf("whatsapp", tool).scope).toBe("channels:send");
     }
     expect(actionOf("discord", "update_message").scope).toBe("channels:send");
-    expect(actionOf("whatsapp", "set_profile").scope).toBe(
-      "connections:manage",
-    );
+    expect(actionOf("whatsapp", "set_profile").scope).toBe("channels:manage");
   });
 });
 
@@ -449,7 +447,7 @@ describe("listedActions", () => {
       {
         name: "restart_number",
         description: null,
-        scope: "connections:manage",
+        scope: "channels:manage",
         input_schema: null,
       },
     ]);

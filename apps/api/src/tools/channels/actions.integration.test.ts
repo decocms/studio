@@ -30,6 +30,10 @@ import {
   CHANNELS_ACTION_CALL,
   CHANNELS_ACTION_LIST,
   CHANNELS_ACTION_SEND,
+  CHANNELS_CONNECTION_CREATE,
+  CHANNELS_CONNECTION_DELETE,
+  CHANNELS_CONNECTION_ROTATE_TOKEN,
+  CHANNELS_LABEL_CREATE,
 } from "./index";
 import { callWorkerTool } from "./worker";
 
@@ -382,7 +386,7 @@ describe("CHANNELS_ACTION tools", () => {
         {
           name: "restart_number",
           description: null,
-          scope: "connections:manage",
+          scope: "channels:manage",
           input_schema: { type: "object", properties: {}, required: [] },
         },
         {
@@ -555,18 +559,53 @@ describe("CHANNELS_ACTION tools", () => {
     expect(calls.map((c) => c.name)).toEqual(["list_outbox"]);
   });
 
-  it("refuses to send without channels:send, which the built-in user lacks", async () => {
+  it("refuses the built-in user both sending and setup: it lacks channels:send and channels:manage", async () => {
     const user: Principal = { kind: "member", role: "user" };
     await expect(send("list_outbox", {}, user)).rejects.toThrow(
       "Access denied",
     );
-    expect(await call("restart_number", {}, user)).toEqual({
+    await expect(call("restart_number", {}, user)).rejects.toThrow(
+      "Access denied",
+    );
+    expect(calls).toEqual([]);
+    expect(
+      await call("restart_number", {}, { kind: "member", role: "admin" }),
+    ).toEqual({
       result: { ok: true, tool: "restart_number" },
     });
-    expect(calls.map((c) => c.name)).toEqual(["restart_number"]);
   });
 
-  it("refuses a setup action without connections:manage, and acts as the key's creator", async () => {
+  it("keeps connecting, rotating, deleting and the label vocabulary from the built-in user", async () => {
+    const as = (tool: string) =>
+      makeCtx(tool, { kind: "member", role: "user" });
+    const denied = "Access denied";
+    await expect(
+      CHANNELS_CONNECTION_CREATE.handler(
+        { source: "whatsapp", external_id: "account-9" },
+        as("CHANNELS_CONNECTION_CREATE"),
+      ),
+    ).rejects.toThrow(denied);
+    await expect(
+      CHANNELS_CONNECTION_ROTATE_TOKEN.handler(
+        { id: connectionId },
+        as("CHANNELS_CONNECTION_ROTATE_TOKEN"),
+      ),
+    ).rejects.toThrow(denied);
+    await expect(
+      CHANNELS_CONNECTION_DELETE.handler(
+        { id: connectionId },
+        as("CHANNELS_CONNECTION_DELETE"),
+      ),
+    ).rejects.toThrow(denied);
+    await expect(
+      CHANNELS_LABEL_CREATE.handler(
+        { key: "account" },
+        as("CHANNELS_LABEL_CREATE"),
+      ),
+    ).rejects.toThrow(denied);
+  });
+
+  it("refuses a setup action without channels:manage, and acts as the key's creator", async () => {
     const sendOnly: Principal = {
       kind: "apiKey",
       allowlist: { self: ["CHANNELS_ACTION_SEND", "CHANNELS_ACTION_LIST"] },

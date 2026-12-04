@@ -8,7 +8,7 @@
  * A tool that isn't listed doesn't run, so a new worker tool starts closed.
  */
 
-export type ActionScope = "channels:send" | "connections:manage";
+export type ActionScope = "channels:send" | "channels:manage";
 
 export interface ActionSpec {
   scope: ActionScope;
@@ -59,7 +59,7 @@ const manage = (
   args: readonly string[] = [],
   omit?: readonly string[],
 ): ActionSpec => ({
-  scope: "connections:manage",
+  scope: "channels:manage",
   account: arg,
   args,
   ...(omit ? { omit } : {}),
