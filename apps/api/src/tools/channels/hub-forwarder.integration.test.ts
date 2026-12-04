@@ -442,8 +442,12 @@ describe("hub forwarder", () => {
 
   test("a visibility set in Studio survives the hub's copies and rules passes", async () => {
     const { id, hubId } = await connect();
-    await conversation(hubId, "shared-group", 10, { visibility: "internal" });
-    await conversation(hubId, "kept-group", 10, { visibility: "external" });
+    await conversation(hubId, "opened-here-group", 10, {
+      visibility: "internal",
+    });
+    await conversation(hubId, "external-in-hub-group", 10, {
+      visibility: "external",
+    });
     await forward(id);
     const visibilityOf = async () =>
       new Map(
@@ -456,20 +460,24 @@ describe("hub forwarder", () => {
       );
     await channels.labelConversation(orgId, {
       connectionId: id,
-      conversationId: "shared-group",
+      conversationId: "opened-here-group",
       add: [],
       remove: [],
       visibility: "external",
     });
 
     // The hub sends both again, still saying the opposite of Studio.
-    await conversation(hubId, "shared-group", 5, { visibility: "internal" });
-    await conversation(hubId, "kept-group", 5, { visibility: "external" });
+    await conversation(hubId, "opened-here-group", 5, {
+      visibility: "internal",
+    });
+    await conversation(hubId, "external-in-hub-group", 5, {
+      visibility: "external",
+    });
     await forward(id);
     await forward(id, { rulesPass: 0 });
     const after = await visibilityOf();
-    expect(after.get("shared-group")).toBe("external");
-    expect(after.get("kept-group")).toBe("internal");
+    expect(after.get("opened-here-group")).toBe("external");
+    expect(after.get("external-in-hub-group")).toBe("internal");
   });
 
   test("a rules pass picks up changes the hub makes without moving its cursor", async () => {
