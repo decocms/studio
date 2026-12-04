@@ -193,6 +193,11 @@ export default function PermissionRequestRoute() {
     hour: "2-digit",
     minute: "2-digit",
   });
+  // A whole connection is stored as `*`: say what it grants.
+  const toolLabel = (resource: string, tool: string) =>
+    tool === "*" && resource.startsWith("conn_")
+      ? t("common.permissionRequestScreen.allTools")
+      : tool;
   const already = new Set(
     Object.entries(target_role_permissions ?? {}).flatMap(([res, tools]) =>
       tools.map((tool) => `${res}\u0000${tool}`),
@@ -280,8 +285,8 @@ export default function PermissionRequestRoute() {
                       )}
                     >
                       {temporary || !already.has(`${resource}\u0000${tool}`)
-                        ? `${temporary ? "" : "+ "}${tool}`
-                        : tool}
+                        ? `${temporary ? "" : "+ "}${toolLabel(resource, tool)}`
+                        : toolLabel(resource, tool)}
                     </code>
                   ))}
                 </div>
@@ -307,7 +312,7 @@ export default function PermissionRequestRoute() {
                         key={`${resource}:${tool}`}
                         className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-muted-foreground"
                       >
-                        {tool}
+                        {toolLabel(resource, tool)}
                       </code>
                     )),
                 )
