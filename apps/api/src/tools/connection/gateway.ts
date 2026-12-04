@@ -11,7 +11,7 @@
 
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { isEditorV8Project } from "@decocms/shared/editor-v8";
 import { MCP_LIST_TOOLS_TIMEOUT_MS } from "../../core/constants";
 import { defineTool } from "../../core/define-tool";
 import { InvalidInputError } from "../../core/invalid-input-error";
@@ -327,16 +327,38 @@ export const CONNECTION_TOOL_CALL = defineTool({
       name: input.toolName,
       arguments: input.arguments,
     });
-    // Editor v8: `_meta` lets the chat render the tool's MCP App.
+    // Editor v8 (on the calling thread's project): `_meta` lets the chat
+    // render the tool's MCP App.
     const withMeta =
       result._meta !== undefined &&
-      orgFlagEnabled(
-        (await ctx.storage.organizationSettings.get(organization.id))?.flags,
-        "editor_v8",
-      );
+      (await callerProjectHasEditorV8(ctx, organization.id));
     return connectionToolResult(result, withMeta);
   },
 });
+
+/**
+ * Whether the project of the thread this call runs in has "Editor v8" on: a
+ * sandbox run's key is bound to its thread (`boundThreadId`); an in-process
+ * run sets `metadata.threadId`. No thread, or a thread with no project of this
+ * org (an org-level chat), reads as off.
+ */
+async function callerProjectHasEditorV8(
+  ctx: StudioContext,
+  organizationId: string,
+): Promise<boolean> {
+  const threadId = ctx.auth.boundThreadId ?? ctx.metadata.threadId;
+  if (!threadId) return false;
+  const thread = await ctx.storage.threads.get(threadId).catch(() => null);
+  if (!thread?.virtual_mcp_id) return false;
+  const project = await ctx.storage.virtualMcps.findById(
+    thread.virtual_mcp_id,
+    organizationId,
+  );
+  return (
+    project?.organization_id === organizationId &&
+    isEditorV8Project(project.metadata)
+  );
+}
 
 /** The connection tool's result as `CONNECTION_TOOL_CALL` returns it; `_meta` (for MCP Apps) only under editor v8. */
 export function connectionToolResult(

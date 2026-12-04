@@ -1,5 +1,6 @@
 import { BLOCKS_V8_METADATA_KEY } from "@decocms/shared/blocks-major";
 import { DECO_ANALYTICS_METADATA_KEY } from "@decocms/shared/deco-analytics";
+import { EDITOR_V8_METADATA_KEY } from "@decocms/shared/editor-v8";
 
 /**
  * Metadata keys only the server writes. A client write (the settings form,
@@ -7,12 +8,15 @@ import { DECO_ANALYTICS_METADATA_KEY } from "@decocms/shared/deco-analytics";
  * - `sandboxMap`: the per-user sandbox handles.
  * - `blocksV8`: the "Blocks v8 site" switch, which an org admin flips with
  *   the update tool's `blocksV8` field (tools/virtual/blocks-v8-switch.ts).
+ * - `editorV8`: the project's "Editor v8" setting, flipped with the update
+ *   tool's `editorV8` field (tools/virtual/editor-v8-switch.ts).
  * - `decoAnalytics`: a site deco doesn't host's analytics registration; a
  *   client that could rewrite its id could read another site's traffic.
  */
 const SERVER_MANAGED_KEYS = [
   "sandboxMap",
   BLOCKS_V8_METADATA_KEY,
+  EDITOR_V8_METADATA_KEY,
   DECO_ANALYTICS_METADATA_KEY,
 ] as const;
 

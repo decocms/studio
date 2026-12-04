@@ -1,3 +1,4 @@
+import { EDITOR_V8_METADATA_KEY } from "@decocms/shared/editor-v8";
 /**
  * Connection Storage Implementation
  *
@@ -40,7 +41,6 @@ import {
   isDecopilot,
   redactSecretConfiguration,
 } from "@decocms/shared/sdk";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getConnectionSlug } from "@decocms/shared/utils/connection-slug";
 import { urlSlugBase } from "@decocms/shared/url-slug";
 import { CONNECTION_DECRYPT_DISABLE_THRESHOLD } from "../core/constants";
@@ -271,7 +271,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
   /**
    * The well-known deco Editor connection for `id` (`editor_<orgId>`): built
-   * in memory, only when that org has `editor_v8` on and the allowlist names
+   * in memory, only when one of that org's projects has "Editor v8" on
+   * (`metadata.editorV8`) and the allowlist names
    * an editor origin. Null otherwise — the same answer as any unknown id.
    */
   private async findEditorConnection(
@@ -283,16 +284,20 @@ export class ConnectionStorage implements ConnectionStoragePort {
     if (organizationId && organizationId !== idOrgId) return null;
     const origin = editorConnectionOrigin(this.editorOrigins());
     if (!origin) return null;
+    // The connection is the org's, "Editor v8" is a project's: it exists while
+    // at least one of the org's projects has it on (each project's own
+    // setting gates what that project shows).
     const row = await this.db
-      .selectFrom("organization_settings")
-      .select("flags")
-      .where("organizationId", "=", idOrgId)
+      .selectFrom("connections")
+      .select("id")
+      .where("organization_id", "=", idOrgId)
+      .where("connection_type", "=", "VIRTUAL")
+      .where(
+        sql<SqlBool>`(metadata::jsonb ->> ${EDITOR_V8_METADATA_KEY}) = 'true'`,
+      )
+      .limit(1)
       .executeTakeFirst();
-    const flags =
-      typeof row?.flags === "string" ? safeJsonParse(row.flags) : row?.flags;
-    if (!orgFlagEnabled(flags as Record<string, unknown> | null, "editor_v8")) {
-      return null;
-    }
+    if (!row) return null;
     return getWellKnownEditorConnection(idOrgId, origin);
   }
 
@@ -964,11 +969,3 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
 const BUILT_IN_EDITOR_ERROR =
   "The deco Editor connection is built in and cannot be changed";
-
-function safeJsonParse(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
-}

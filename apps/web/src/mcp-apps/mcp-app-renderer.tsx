@@ -1,3 +1,4 @@
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useMCPReadResource, useUiResourceHtml } from "@/sdk";
@@ -20,7 +21,6 @@ import { authClient } from "@/lib/auth-client";
 import { type McpHostProject, useAppBridge } from "./use-app-bridge.ts";
 import { track } from "../lib/posthog-client";
 import { usePreferences } from "../hooks/use-preferences.ts";
-import { useOrgFlag } from "../hooks/use-organization-settings.ts";
 import { usePublicConfigOptional } from "../hooks/use-public-config.ts";
 
 // Module-level dedup so a given MCP app resource fires `mcp_app_opened` at
@@ -52,13 +52,13 @@ function useResourceHtml(
 }
 
 /**
- * The URL to load the app from instead of `srcdoc`: only with the `editor_v8`
- * org flag on, and only when the resource's advertised `_meta["deco/appUrl"]`
+ * The URL to load the app from instead of `srcdoc`: only with the current
+ * project's "Editor v8" on (off with no project), and only when the resource's advertised `_meta["deco/appUrl"]`
  * has an origin in the deployment allowlist (`/api/config`
  * `mcpAppUrlOrigins`). Null otherwise, and the frame renders as before.
  */
 function useAllowedAppUrl(appUrl: string | null | undefined): string | null {
-  const editorV8 = useOrgFlag("editor_v8");
+  const editorV8 = useCurrentProjectEditorV8();
   const origins = usePublicConfigOptional()?.mcpAppUrlOrigins;
   if (!editorV8) return null;
   return allowedMcpAppUrl(appUrl, origins)?.url ?? null;
