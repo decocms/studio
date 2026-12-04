@@ -41,6 +41,7 @@ import {
   virtualExternalId,
   virtualMessages,
 } from "./virtual";
+import { withSentFile } from "./send-file";
 import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
 
 const SOURCES = [
@@ -1007,7 +1008,12 @@ async function runAction(
       throw new Error(NOT_ITS_MESSAGE);
     }
   }
-  const result = await runBound(ctx, target, input.tool, bound);
+  const result = await runBound(
+    ctx,
+    target,
+    input.tool,
+    await withSentFile(bound, ctx),
+  );
   return { result: boundResult(bound.spec, result, target.account) };
 }
 
@@ -1027,6 +1033,12 @@ interface ShareSendTarget {
   who: string;
   outOfScope: string;
   unverified: string;
+  /**
+   * The organization whose files a send may read by path: a virtual
+   * connection's own request. Null for a request made with the key, whose
+   * organization is the issuer, never the one whose agent holds it.
+   */
+  files: StudioContext | null;
 }
 
 /**
@@ -1082,6 +1094,7 @@ async function sendThroughShareKey(
   ) {
     throw new Error(NOT_ITS_MESSAGE);
   }
+  const sent = await withSentFile(bound, key.files);
   let result: unknown;
   try {
     result = await runBound(
@@ -1089,9 +1102,9 @@ async function sendThroughShareKey(
       target,
       input.tool,
       {
-        ...bound,
+        ...sent,
         arguments: {
-          ...bound.arguments,
+          ...sent.arguments,
           source: `share:${key.keyId}`.slice(0, 40),
         },
       },
@@ -1151,6 +1164,7 @@ async function sendThroughVirtual(
     outOfScope: "That conversation isn't in this channel.",
     // The other side's setup is not this organization's to read about.
     unverified: VIRTUAL_READ_ONLY,
+    files: ctx,
   });
 }
 
@@ -1241,7 +1255,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection, as you (send_message, update_message, cancel_message, list_outbox, where CHANNELS_ACTION_LIST shows them, with their inputs). It goes out as the connection's own account, to a conversation that connection holds; the queue shows only that account's messages. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack).",
+    "Send, edit or cancel a message through a channel connection, as you (send_message, update_message, cancel_message, list_outbox, where CHANNELS_ACTION_LIST shows them, with their inputs). It goes out as the connection's own account, to a conversation that connection holds; the queue shows only that account's messages. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack). To send an image on whatsapp, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). Discord and slack take no file.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -1266,6 +1280,7 @@ export const CHANNELS_ACTION_SEND = defineTool({
         who: "A shared channels key",
         outOfScope: OUT_OF_SCOPE,
         unverified: UNVERIFIED,
+        files: null,
       });
     }
     const { rows, origins } = await virtualConnections(

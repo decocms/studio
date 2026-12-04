@@ -23,6 +23,30 @@ export interface Redactor {
 }
 
 // ============================================================================
+// File bytes
+// ============================================================================
+
+/** Arguments that carry a file's bytes in base64 (a channel send's `image`). */
+const BASE64_KEYS = new Set(["image"]);
+const BASE64_SHAPE = /^[A-Za-z0-9+/=\s]+$/;
+/** Shorter values are left alone: they hold no file worth hiding. */
+const MIN_BASE64_LENGTH = 256;
+
+/**
+ * `JSON.stringify` replacer that logs a file's base64 as its length, never
+ * its content: a send's image is message content, and its size alone would
+ * fill the log's cap.
+ */
+export function base64Replacer(key: string, value: unknown): unknown {
+  return BASE64_KEYS.has(key) &&
+    typeof value === "string" &&
+    value.length >= MIN_BASE64_LENGTH &&
+    BASE64_SHAPE.test(value)
+    ? `[base64 ${value.length} chars]`
+    : value;
+}
+
+// ============================================================================
 // Regex-Based Redactor (Default Implementation)
 // ============================================================================
 

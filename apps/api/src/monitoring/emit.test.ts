@@ -197,6 +197,25 @@ describe("emitMonitoringLog", () => {
     expect(output).not.toContain("[TRUNCATED]");
     expect(JSON.parse(output)).toEqual({ data: "hello" });
   });
+
+  it("logs a channel send's image as its length, never its bytes", () => {
+    const image = Buffer.alloc(3000, 7).toString("base64");
+    emitMonitoringLog(
+      makeParams({
+        toolName: "CHANNELS_ACTION_SEND",
+        toolArguments: {
+          connection_id: "chc_1",
+          tool: "send_message",
+          arguments: { group_jid: "g@g.us", image, mimetype: "image/png" },
+        },
+      }),
+    );
+    const input = String(
+      emittedRecords[0]!.attributes![MONITORING_LOG_ATTR.INPUT],
+    );
+    expect(input).toContain(`"image":"[base64 ${image.length} chars]"`);
+    expect(input).not.toContain(image.slice(0, 64));
+  });
 });
 
 describe("withoutSecretArguments", () => {

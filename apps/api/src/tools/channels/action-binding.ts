@@ -8,7 +8,32 @@
  * A tool that isn't listed doesn't run, so a new worker tool starts closed.
  */
 
+import {
+  HOME_MOUNT_PATH,
+  SANDBOX_ORG_ROOT,
+} from "@decocms/shared/organization/home-mount";
+
 export type ActionScope = "channels:send" | "channels:manage";
+
+/**
+ * A file the caller names by its path in its own organization's files
+ * instead of sending its bytes: Studio reads it and fills the worker's
+ * arguments (`send-file.ts`). The path itself never reaches the worker.
+ */
+export interface FileArg {
+  /** The argument naming the file. */
+  path: string;
+  /** The worker's argument for the bytes, in base64. */
+  data: string;
+  /** The worker's argument for their type. */
+  type: string;
+  /** The types the worker sends, as told from the bytes. */
+  types: readonly string[];
+  /** `types` as an error names them. */
+  kinds: string;
+  /** The largest file the worker takes, measured as it measures the base64. */
+  maxBytes: number;
+}
 
 export interface ActionSpec {
   scope: ActionScope;
@@ -37,6 +62,8 @@ export interface ActionSpec {
     key: string;
     from: readonly { tool: string; list: string; key: string }[];
   };
+  /** A file the caller may name by path for one of `args`. */
+  file?: FileArg;
   /** What else a caller may set. */
   args: readonly string[];
   /** What a share key may set besides the conversation; absent: not for keys. */
@@ -90,6 +117,16 @@ const ACCESS_TOOLS = [
   "api_reference",
 ];
 
+/** A WhatsApp image, as the worker's `imageOf` checks it (≤ 5 MB). */
+const WHATSAPP_IMAGE: FileArg = {
+  path: "image_path",
+  data: "image",
+  type: "mimetype",
+  types: ["image/jpeg", "image/png", "image/webp"],
+  kinds: "a JPEG, PNG or WebP image",
+  maxBytes: 5 * 1024 * 1024,
+};
+
 /**
  * Every tool of every worker (their `tools/index.ts`), and what Studio does
  * with it. The account id is the one the hub mirrors as the connection's
@@ -104,6 +141,9 @@ const INVENTORY: Record<string, Inventory> = {
       // A customer chat (`…@s.whatsapp.net`) goes out through whichever Cloud
       // API number talks to it: the worker ignores `bot` there.
       conversation: { arg: "group_jid", replyTo: "reply_to", shape: /@g\.us$/ },
+      // Discord's embed takes only a public URL and Slack only text: no
+      // other worker sends a file's bytes.
+      file: WHATSAPP_IMAGE,
       args: ["text", "image", "mimetype", "source"],
       share: ["text", "image", "mimetype"],
     },
@@ -449,12 +489,14 @@ const STAMPED = [
 
 /** What a caller may set on `spec`, the account aside. */
 function settable(spec: ActionSpec, share: boolean): string[] {
+  const args = share ? (spec.share ?? []) : spec.args;
   return [
     ...(spec.conversation ? [spec.conversation.arg] : []),
     ...(spec.conversation?.replyTo ? [spec.conversation.replyTo] : []),
     ...(spec.outbox ? [spec.outbox] : []),
     ...(spec.picks ? [spec.picks.arg] : []),
-    ...(share ? (spec.share ?? []) : spec.args),
+    ...args,
+    ...(spec.file && args.includes(spec.file.data) ? [spec.file.path] : []),
   ];
 }
 
@@ -470,6 +512,8 @@ export interface BoundAction {
   outboxId: number | null;
   /** The conversations picked, to verify as the account's. */
   picks: string[] | null;
+  /** The file `spec.file` names, to read for the worker (`withSentFile`). */
+  filePath: string | null;
 }
 
 /**
@@ -515,9 +559,26 @@ export function bindAction(
   }
   const forward: Record<string, unknown> = {};
   for (const key of allowed) {
-    if (args[key] !== undefined) forward[key] = args[key];
+    if (key !== spec.file?.path && args[key] !== undefined) {
+      forward[key] = args[key];
+    }
   }
   if (spec.account) forward[spec.account] = account;
+
+  let filePath: string | null = null;
+  const file = spec.file;
+  if (file && allowed.includes(file.path) && args[file.path] !== undefined) {
+    const named = args[file.path];
+    if (forward[file.data] !== undefined || forward[file.type] !== undefined) {
+      throw new Error(
+        `Send '${file.data}' (with '${file.type}') or '${file.path}', not both.`,
+      );
+    }
+    if (typeof named !== "string" || named.length === 0) {
+      throw new Error(`'${file.path}' must be a file's path.`);
+    }
+    filePath = named;
+  }
 
   let conversationId: string | null = null;
   let replyTo: string | null = null;
@@ -570,6 +631,7 @@ export function bindAction(
     replyTo,
     outboxId,
     picks,
+    filePath,
   };
 }
 
@@ -680,16 +742,36 @@ export function boundResult(
   return spec.omit ? without(out, spec.omit) : out;
 }
 
+/** How a tool's listed schema describes `file`'s path. */
+function filePathSchema(file: FileArg) {
+  return {
+    type: "string",
+    description: `Instead of '${file.data}': ${file.kinds} of at most ${file.maxBytes / (1024 * 1024)} MB in the organization's home folder, as '${SANDBOX_ORG_ROOT}/${HOME_MOUNT_PATH}/<path>' or <path> inside it. Studio reads it as you and sends its bytes.`,
+  };
+}
+
 /** A tool's input schema with only what a caller may set. */
-function listedSchema(schema: unknown, allowed: string[]): unknown {
+function listedSchema(
+  schema: unknown,
+  allowed: string[],
+  file: FileArg | undefined,
+): unknown {
   if (!isRecord(schema) || !isRecord(schema.properties)) return schema ?? null;
   return {
     ...schema,
-    properties: Object.fromEntries(
-      Object.entries(schema.properties).filter(([key]) =>
-        allowed.includes(key),
+    properties: {
+      ...Object.fromEntries(
+        Object.entries(schema.properties).filter(([key]) =>
+          allowed.includes(key),
+        ),
       ),
-    ),
+      // Only while the worker still takes the bytes it stands for.
+      ...(file &&
+      allowed.includes(file.path) &&
+      Object.hasOwn(schema.properties, file.data)
+        ? { [file.path]: filePathSchema(file) }
+        : {}),
+    },
     ...(Array.isArray(schema.required)
       ? { required: schema.required.filter((key) => allowed.includes(key)) }
       : {}),
@@ -709,7 +791,11 @@ export function listedActions(
         name: tool.name,
         description: tool.description ?? null,
         scope: spec.scope,
-        input_schema: listedSchema(tool.inputSchema, settable(spec, false)),
+        input_schema: listedSchema(
+          tool.inputSchema,
+          settable(spec, false),
+          spec.file,
+        ),
       },
     ];
   });

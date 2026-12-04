@@ -120,6 +120,14 @@ describe("a channel added with a share key", () => {
 
   const member: Principal = { kind: "member", role: "owner" };
 
+  /** An organization's files, as a request in it gets them. */
+  const orgFsOf = (orgId: string) =>
+    new OrgFs(
+      new DevObjectStorage(orgId, "http://test"),
+      new OrgFsEntryStorage(database.db),
+      orgId,
+    );
+
   function makeCtx(
     orgId: string,
     toolName: string,
@@ -171,6 +179,7 @@ describe("a channel added with a share key", () => {
       vault,
       db: database.db,
       storage: { channels, organizationSettings, users },
+      orgFs: orgFsOf(orgId),
     } as unknown as StudioContext;
   }
 
@@ -505,7 +514,9 @@ describe("a channel added with a share key", () => {
     setGlobalSettings(originalSettings);
     worker.stop(true);
     await closeTestPgDatabase(database);
-    await rm(`./data/assets/${OWNER}`, { recursive: true, force: true });
+    for (const org of [OWNER, RECEIVER]) {
+      await rm(`./data/assets/${org}`, { recursive: true, force: true });
+    }
   });
 
   describe("adding it", () => {
@@ -1213,6 +1224,51 @@ describe("a channel added with a share key", () => {
             },
           },
         ]);
+      });
+
+      it("sends an image by its path in the receiving org's files, never the issuer's", async () => {
+        const png = new Uint8Array([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+        ]);
+        const actor = "system:test";
+        await orgFsOf(RECEIVER).write("home", "shots/plan.png", png, { actor });
+        // The issuer has a different file at the same path, and one of its own.
+        await orgFsOf(OWNER).write("home", "shots/plan.png", JPEG, { actor });
+        await orgFsOf(OWNER).write("home", "shots/theirs.jpg", JPEG, { actor });
+
+        await send(sending, "send_message", {
+          group_jid: "client@g.us",
+          image_path: "/app/org/home/shots/plan.png",
+          text: "the plan",
+        });
+        expect(calls).toEqual([
+          {
+            name: "send_message",
+            arguments: {
+              group_jid: "client@g.us",
+              text: "the plan",
+              image: Buffer.from(png).toString("base64"),
+              mimetype: "image/png",
+              bot: "+5500000009001",
+              source: `share:${SEND_KEY_ID}`,
+              _viewer: `${OWNER_USER}@test.com`,
+            },
+          },
+        ]);
+        calls.length = 0;
+        await expect(
+          send(sending, "send_message", {
+            group_jid: "client@g.us",
+            image_path: "shots/theirs.jpg",
+          }),
+        ).rejects.toThrow("File not found");
+        await expect(
+          send(sending, "send_message", {
+            group_jid: "client@g.us",
+            image_path: "/app/org/home/../../shots/theirs.jpg",
+          }),
+        ).rejects.toThrow("must be a file in the organization's home folder");
+        expect(calls).toEqual([]);
       });
 
       it("refuses an image to a conversation the key doesn't read", async () => {

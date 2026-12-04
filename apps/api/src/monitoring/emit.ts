@@ -16,7 +16,7 @@
 import type { Context } from "@opentelemetry/api";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import { getMonitoringLogger } from "./logger";
-import { RegexRedactor } from "./redactor";
+import { base64Replacer, RegexRedactor } from "./redactor";
 import { MONITORING_LOG_ATTR, MONITORING_LOG_TYPE_VALUE } from "./schema";
 import { truncateString } from "./truncate-string";
 
@@ -88,11 +88,12 @@ export function emitMonitoringLog(
       truncateString(
         JSON.stringify(
           withoutSecretArguments(params.toolName, params.toolArguments ?? {}),
+          base64Replacer,
         ),
       ),
     );
     const redactedOutput = redactor.redactString(
-      truncateString(JSON.stringify(params.result ?? {})),
+      truncateString(JSON.stringify(params.result ?? {}, base64Replacer)),
     );
     const redactedErrorMessage = params.errorMessage
       ? redactor.redactString(truncateString(params.errorMessage))
