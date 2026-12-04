@@ -25,7 +25,7 @@ const DOMAIN_REGEX =
 // Bounds how many distinct domains a member can claim for one org.
 const MAX_DOMAINS_PER_ORG = 50;
 
-const JOIN_MODE = z.enum(["off", "auto", "request"]);
+const JOIN_MODE = z.enum(["off", "request"]);
 
 const domainSchema = z.object({
   id: z.string(),
@@ -174,7 +174,7 @@ export const ORGANIZATION_DOMAIN_ADD = defineTool({
 export const ORGANIZATION_DOMAIN_UPDATE = defineTool({
   name: "ORGANIZATION_DOMAIN_UPDATE",
   description:
-    "Set the join mode for a claimed domain. Discoverable modes (auto/request) require the domain to be verified.",
+    "Set the join mode for a claimed domain. Request mode requires the domain to be verified.",
   annotations: {
     title: "Update Organization Domain",
     readOnlyHint: false,
@@ -199,9 +199,7 @@ export const ORGANIZATION_DOMAIN_UPDATE = defineTool({
     }
 
     if (input.joinMode !== "off" && domain.verificationStatus !== "verified") {
-      throw new Error(
-        "Verify the domain before enabling auto-join or requests.",
-      );
+      throw new Error("Verify the domain before enabling join requests.");
     }
 
     const updated = await ctx.storage.organizationDomains.updateJoinMode(

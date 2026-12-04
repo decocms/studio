@@ -7,6 +7,15 @@ import type {
   OrganizationDomain,
 } from "./types";
 
+/**
+ * Rows written before auto-join was removed (and by a previous release still
+ * running during a rollout) hold `auto`. Anything that is not `off` reads as
+ * `request`, so a legacy value can never grant membership.
+ */
+function toJoinMode(value: string): DomainJoinMode {
+  return value === "off" ? "off" : "request";
+}
+
 function toEntity(
   record: Record<string, unknown> & {
     id: string;
@@ -25,7 +34,7 @@ function toEntity(
     id: record.id,
     organizationId: record.organization_id,
     domain: record.domain,
-    joinMode: record.join_mode as DomainJoinMode,
+    joinMode: toJoinMode(record.join_mode),
     verificationStatus:
       record.verification_status === "verified" ? "verified" : "pending",
     verificationMethod:

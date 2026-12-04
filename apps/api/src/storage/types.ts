@@ -2023,7 +2023,7 @@ export interface SandboxProviderStateTable {
 // Organization Domain Table Definition
 // ============================================================================
 
-export type DomainJoinMode = "off" | "auto" | "request";
+export type DomainJoinMode = "off" | "request";
 export type DomainVerificationStatus = "pending" | "verified";
 export type DomainVerificationMethod = "email" | "dns";
 
@@ -3169,7 +3169,7 @@ export interface Database {
   // Generic org-scoped KV store
   kv: KVTable;
 
-  // Organization domain claims (for auto-join / request-to-join)
+  // Organization domain claims (for request-to-join)
   organization_domains: OrganizationDomainTable;
 
   // Pending/decided requests to join an org

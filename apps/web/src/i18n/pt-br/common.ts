@@ -42,12 +42,6 @@ export const common = {
   "common.authEntry.autoLoginFailedWithError": "Falha no auto-login: {error}",
   "common.authEntry.noLoginOptions": "Nenhuma opção de login disponível",
   "common.authEntry.tryRestartingServer": "Tente reiniciar o servidor.",
-  "common.autoDomainJoinScreen.enterOrg": "Entrar em {orgName}",
-  "common.autoDomainJoinScreen.joinDescription":
-    "Qualquer pessoa com um e-mail @{domain} pode entrar nesta organização.",
-  "common.autoDomainJoinScreen.joinError": "Falha ao entrar na organização",
-  "common.autoDomainJoinScreen.joinPrompt": "Entrar em {orgName}?",
-  "common.autoDomainJoinScreen.joining": "Entrando…",
   "common.capabilityLoadError.description":
     "Algo deu errado ao verificar seu acesso. Isso geralmente é temporário.",
   "common.capabilityLoadError.title":

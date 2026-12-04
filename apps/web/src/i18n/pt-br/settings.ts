@@ -834,9 +834,6 @@ export const settings = {
   "settings.domainSettings.failedUpdate": "Falha ao atualizar",
   "settings.domainSettings.failedVerify": "Falha ao verificar",
   "settings.domainSettings.joinMode": "Modo de entrada",
-  "settings.domainSettings.joinModeAuto": "Entrada autom\u00e1tica",
-  "settings.domainSettings.joinModeHelpAuto":
-    "Qualquer pessoa com um e-mail @{domain} verificado entra automaticamente.",
   "settings.domainSettings.joinModeHelpOff":
     "N\u00e3o detect\u00e1vel \u2014 ningu\u00e9m pode encontrar ou se juntar atrav\u00e9s deste dom\u00ednio.",
   "settings.domainSettings.joinModeHelpRequest":

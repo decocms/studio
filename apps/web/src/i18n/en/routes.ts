@@ -82,8 +82,8 @@ export const routes = {
   "routes.reportsOnboarding.couldNotVerifyCommerceSetting":
     "Unable to verify Deco Score configuration.",
   "routes.reportsOnboarding.createNewOrg": "Create new organization",
-  "routes.reportsOnboarding.emailAccessMultipleOrgs":
-    "Your email can access more than one organization. Choose where commerce setup should continue.",
+  "routes.reportsOnboarding.emailMatchesOrgApproval":
+    "Your email domain matches an organization that requires admin approval to join. Request access, or create a new organization to continue now.",
   "routes.reportsOnboarding.onboardingNeedsSupport":
     "Commerce onboarding needs support",
   "routes.reportsOnboarding.onboardingUnavailable":
@@ -179,20 +179,15 @@ export const routes = {
     "Processing authentication...",
   "routes.oauthCallbackAiProvider.windowCloseAuto":
     "This window will close automatically.",
-  "routes.onboarding.accessMultiple":
-    "You have access to multiple organizations",
-  "routes.onboarding.accessSingle": "You have access to an organization",
   "routes.onboarding.allowSignups": "Allow @{domain} sign-ups",
   "routes.onboarding.allowSignupsDescription":
-    "Anyone with a verified @{domain} email can join this org",
+    "Anyone with a verified @{domain} email can request to join this org",
   "routes.onboarding.checkFailed":
     "Couldn't check {domain} for an existing organization.",
   "routes.onboarding.checking": "Checking {domain}...",
   "routes.onboarding.continue": "Continue",
   "routes.onboarding.createNewOrg": "Create a new organization instead",
   "routes.onboarding.creating": "Creating...",
-  "routes.onboarding.emailMatchesOrg":
-    "Your email domain matches an existing organization.",
   "routes.onboarding.emailMatchesOrgApproval":
     "Your email domain matches an organization that requires admin approval to join.",
   "routes.onboarding.failedCreateOrg": "Failed to create organization",
@@ -211,7 +206,8 @@ export const routes = {
     "Set up your organization to get started",
   "routes.onboarding.step.claimingDomain": "Claiming email domain",
   "routes.onboarding.step.creatingOrg": "Creating organization",
-  "routes.onboarding.step.enablingAutoJoin": "Enabling auto-join for your team",
+  "routes.onboarding.step.enablingJoinRequests":
+    "Enabling join requests for your team",
   "routes.onboarding.uploadOrgLogo": "Upload organization logo",
   "routes.onboarding.welcomeTitle": "Welcome to deco",
   "routes.reports.failedToLoadReportAriaLabel": "Couldn't load the Deco Score",
