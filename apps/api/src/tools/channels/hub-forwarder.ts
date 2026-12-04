@@ -8,10 +8,11 @@
  * Personal rows never leave the hub. Sensitive (withheld) messages arrive
  * without content and clear whatever content Studio had for them.
  *
- * Who else may read a conversation comes along too: the hub's `visibility`
- * (pending = internal) and, as `account` labels, the accounts the hub's
- * `org_access` ties it to. The hub changes those without moving `mirrored_at`,
- * so rules passes re-read them, one window of conversations per pass.
+ * The accounts the hub's `org_access` ties a conversation to come along as
+ * `account` labels. The hub changes those without moving `mirrored_at`, so
+ * rules passes re-read them, one window of conversations per pass. The hub's
+ * `visibility` is not copied: Studio owns a conversation's visibility, so a
+ * new one arrives internal and a stored one keeps what was set here.
  *
  * The hub's copy of a message doesn't say where a worker stored its files
  * (`channel-uploads.ts`), so each batch looks them up where Studio would have
@@ -77,8 +78,6 @@ export interface HubConversation extends HubRow {
   started_at: Date | null;
   last_message_at: Date | null;
   deleted_at: Date | null;
-  /** internal | external | null (pending: nobody outside the owner). */
-  visibility: string | null;
   /** The accounts the hub's `org_access` ties it to. */
   accounts: string[] | null;
 }
@@ -174,15 +173,13 @@ function attachmentsOf(value: unknown) {
   });
 }
 
-/** A hub conversation's visibility and labels, as Studio keeps them. */
+/** A hub conversation's account links, as the labels Studio keeps. */
 export function rulesOf(c: {
   external_id: string;
-  visibility: string | null;
   accounts: string[] | null;
 }): ChannelConversationRules {
   return {
     id: c.external_id,
-    visibility: c.visibility === "external" ? "external" : "internal",
     labels: [...new Set(c.accounts ?? [])]
       .filter((a) => a.trim().length > 0 && a.length <= 200)
       .sort()
@@ -213,7 +210,6 @@ export function toEvents(
         started_at: opt(c.started_at),
         last_message_at: opt(c.last_message_at),
         deleted_at: opt(c.deleted_at),
-        visibility: rulesOf(c).visibility,
         labels: rulesOf(c).labels,
       },
     });
@@ -289,8 +285,8 @@ const ACCOUNTS_OF = `coalesce((SELECT array_agg(DISTINCT a.account_slug ORDER BY
     WHERE a.conversation_id = c.id AND a.account_slug IS NOT NULL), '{}') AS accounts`;
 
 /**
- * One window of a hub connection's conversations, with their visibility and
- * accounts: window `pass` modulo how many windows there are.
+ * One window of a hub connection's conversations, with their accounts:
+ * window `pass` modulo how many windows there are.
  */
 async function readHubRules(
   source: Pool,
@@ -311,10 +307,9 @@ async function readHubRules(
   const offset = (Math.abs(Math.trunc(pass)) % windows) * RULES_BATCH;
   const { rows } = await source.query<{
     external_id: string;
-    visibility: string | null;
     accounts: string[] | null;
   }>(
-    `SELECT external_id, visibility, ${ACCOUNTS_OF}
+    `SELECT external_id, ${ACCOUNTS_OF}
       FROM channels.conversations c
       WHERE primary_connection = $1 AND personal_owner IS NULL
       ORDER BY id COLLATE "C"
@@ -338,7 +333,7 @@ async function readHub(
   const [conversations, messages] = await Promise.all([
     source.query<HubConversation>(
       `SELECT id, external_id, kind, title, parent_id, space, started_at,
-          last_message_at, deleted_at, visibility, ${ACCOUNTS_OF},
+          last_message_at, deleted_at, ${ACCOUNTS_OF},
           ${mirroredAt("c")} AS mirrored_at
         FROM channels.conversations c
         WHERE primary_connection = $1 AND personal_owner IS NULL AND ${next("c")}

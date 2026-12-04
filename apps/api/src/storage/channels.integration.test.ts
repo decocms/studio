@@ -813,6 +813,45 @@ describe("ChannelsStorage", () => {
       expect(c?.labels.map((l) => l.value)).toEqual(["two"]);
     });
 
+    test("an event names visibility only for a new conversation, never for a stored one", async () => {
+      const { connection } = await connect();
+      const visibilityOf = async (id: string) =>
+        (
+          await channels.listConversations(orgId, {
+            connectionId: connection.id,
+            limit: 10,
+          })
+        ).conversations.find((c) => c.id === id)?.visibility;
+
+      await channels.ingest(orgId, connection.id, [
+        conv("born-external", { visibility: "external" }),
+        conv("born-internal"),
+      ]);
+      expect(await visibilityOf("born-external")).toBe("external");
+      expect(await visibilityOf("born-internal")).toBe("internal");
+
+      // The source says the opposite later: nothing moves.
+      await channels.ingest(orgId, connection.id, [
+        conv("born-external", { visibility: "internal", title: "Renamed" }),
+        conv("born-internal", { visibility: "external" }),
+      ]);
+      expect(await visibilityOf("born-external")).toBe("external");
+      expect(await visibilityOf("born-internal")).toBe("internal");
+
+      // A person's choice holds against the source too.
+      await channels.labelConversation(orgId, {
+        connectionId: connection.id,
+        conversationId: "born-internal",
+        add: [],
+        remove: [],
+        visibility: "external",
+      });
+      await channels.ingest(orgId, connection.id, [
+        conv("born-internal", { visibility: "internal" }),
+      ]);
+      expect(await visibilityOf("born-internal")).toBe("external");
+    });
+
     test("a share key reads only external conversations with one of its labels", async () => {
       const { connection } = await connect();
       await channels.ingest(orgId, connection.id, [
@@ -1064,7 +1103,6 @@ describe("ChannelsStorage", () => {
       });
       const rule = {
         id: "both",
-        visibility: "internal" as const,
         labels: [{ key: "account", value: "pinned" }],
       };
       expect(
@@ -1113,21 +1151,21 @@ describe("ChannelsStorage", () => {
         orgId,
         connection.id,
         [
-          {
-            id: "same",
-            visibility: "external",
-            labels: [{ key: "account", value: "r1" }],
-          },
-          {
-            id: "changes",
-            visibility: "external",
-            labels: [{ key: "account", value: "r2" }],
-          },
-          { id: "not-stored", visibility: "external", labels: [] },
+          { id: "same", labels: [{ key: "account", value: "r1" }] },
+          { id: "changes", labels: [{ key: "account", value: "r2" }] },
+          { id: "not-stored", labels: [] },
         ],
       );
       expect(changed).toBe(1);
       expect(await count("conversations", connection.id)).toBe(2);
+      // Relabeling leaves each one's visibility as it was.
+      const page = await channels.listConversations(orgId, {
+        connectionId: connection.id,
+        limit: 10,
+      });
+      expect(
+        Object.fromEntries(page.conversations.map((c) => [c.id, c.visibility])),
+      ).toEqual({ same: "external", changes: "internal" });
     });
   });
 });

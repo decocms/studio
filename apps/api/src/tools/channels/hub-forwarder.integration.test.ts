@@ -419,7 +419,7 @@ describe("hub forwarder", () => {
     await setFlag(orgId, true);
   });
 
-  test("brings the hub's visibility and accounts along as visibility and labels", async () => {
+  test("brings the hub's accounts along as labels; a new conversation is internal whatever the hub says", async () => {
     const { id, hubId } = await connect();
     await conversation(hubId, "client-group", 10, { visibility: "external" });
     await grant("client-group", "acme");
@@ -431,13 +431,53 @@ describe("hub forwarder", () => {
       limit: 10,
     });
     const byId = new Map(page.conversations.map((c) => [c.id, c]));
-    expect(byId.get("client-group")?.visibility).toBe("external");
+    // External in the hub: Studio decides that for itself.
+    expect(byId.get("client-group")?.visibility).toBe("internal");
     expect(
       byId.get("client-group")?.labels.map((l) => `${l.key}=${l.value}`),
     ).toEqual(["account=acme"]);
-    // Pending in the hub is internal here.
     expect(byId.get("pending-group")?.visibility).toBe("internal");
     expect(byId.get("pending-group")?.labels).toEqual([]);
+  });
+
+  test("a visibility set in Studio survives the hub's copies and rules passes", async () => {
+    const { id, hubId } = await connect();
+    await conversation(hubId, "opened-here-group", 10, {
+      visibility: "internal",
+    });
+    await conversation(hubId, "external-in-hub-group", 10, {
+      visibility: "external",
+    });
+    await forward(id);
+    const visibilityOf = async () =>
+      new Map(
+        (
+          await channels.listConversations(orgId, {
+            connectionId: id,
+            limit: 10,
+          })
+        ).conversations.map((c) => [c.id, c.visibility]),
+      );
+    await channels.labelConversation(orgId, {
+      connectionId: id,
+      conversationId: "opened-here-group",
+      add: [],
+      remove: [],
+      visibility: "external",
+    });
+
+    // The hub sends both again, still saying the opposite of Studio.
+    await conversation(hubId, "opened-here-group", 5, {
+      visibility: "internal",
+    });
+    await conversation(hubId, "external-in-hub-group", 5, {
+      visibility: "external",
+    });
+    await forward(id);
+    await forward(id, { rulesPass: 0 });
+    const after = await visibilityOf();
+    expect(after.get("opened-here-group")).toBe("external");
+    expect(after.get("external-in-hub-group")).toBe("internal");
   });
 
   test("a rules pass picks up changes the hub makes without moving its cursor", async () => {
@@ -460,7 +500,8 @@ describe("hub forwarder", () => {
     [conv] = (
       await channels.listConversations(orgId, { connectionId: id, limit: 10 })
     ).conversations;
-    expect(conv?.visibility).toBe("external");
+    // The labels follow the hub; the visibility stays Studio's.
+    expect(conv?.visibility).toBe("internal");
     expect(conv?.labels.map((l) => l.value)).toEqual(["acme"]);
 
     // A label a person set survives the source dropping its own.
