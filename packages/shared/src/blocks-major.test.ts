@@ -269,6 +269,8 @@ describe("one v8 detector", () => {
         "the switch's writer: isBlocksV8Project on the stored metadata",
       "apps/web/src/views/virtual-mcp/settings/blocks-v8-site-section.tsx#BlocksV8SiteSection":
         "UI component: the admin's switch",
+      "apps/web/src/components/settings/review-settings.tsx#EditorV8Section":
+        "UI component: the org's editor_v8 flag switch, not a decision",
     };
     const definition =
       /(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*[vV]8[\w$]*)\s*(?:[=(<]|:\s*\(|:\s*[A-Z][\w$<>, |]*\s*=\s*(?:async\s*)?\()/g;
