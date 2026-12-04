@@ -1952,7 +1952,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "CHANNELS_SHARE_KEY_CREATE",
     description:
-      "Create a key another organization uses to read labeled conversations",
+      "Create a key another organization uses to read, and optionally post to, labeled conversations",
     category: "Connections",
     dangerous: true,
   },
@@ -2559,7 +2559,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:share",
     label: "Share channels",
     description:
-      "Label conversations, set their visibility, and create keys another organization uses to read the external, labeled ones",
+      "Label conversations, set their visibility, and create keys another organization uses to read the external, labeled ones and, when you choose, post to them",
     section: "Connections & Agents",
     tools: ["CHANNELS_CONVERSATION_LABEL", "CHANNELS_SHARE_KEY_CREATE"],
     dangerous: true,

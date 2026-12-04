@@ -46,7 +46,12 @@ const HUB_TOKEN = "hub-token-test";
 
 type Principal =
   | { kind: "member"; role: string; email?: string }
-  | { kind: "apiKey"; allowlist: Permission };
+  | {
+      kind: "apiKey";
+      allowlist: Permission;
+      /** A share key carries its scope here. */
+      metadata?: Record<string, unknown>;
+    };
 
 /** A bound auth that answers the way the real one does for each principal. */
 function boundAuthFor(principal: Principal): BoundAuthClient {
@@ -73,6 +78,8 @@ describe("CHANNELS_ACTION tools", () => {
   let worker: ReturnType<typeof Bun.serve>;
   let connectionId: string;
   let foreignConnectionId: string;
+  let secondConnectionId: string;
+  let acmeValueId: string;
   const calls: Call[] = [];
   const originalSettings = getSettings();
 
@@ -99,6 +106,16 @@ describe("CHANNELS_ACTION tools", () => {
                 role,
               }
             : { id: USER_ID },
+        ...(principal.kind === "apiKey" && principal.metadata
+          ? {
+              apiKey: {
+                id: "key_share",
+                name: "share",
+                userId: USER_ID,
+                metadata: principal.metadata,
+              },
+            }
+          : {}),
       },
       organization: { id: ORG_ID, slug: ORG_ID, name: ORG_ID },
       access: new AccessControl(
@@ -134,11 +151,31 @@ describe("CHANNELS_ACTION tools", () => {
     tool: string,
     args: Record<string, unknown> = {},
     principal?: Principal,
+    id = connectionId,
   ) =>
     CHANNELS_ACTION_SEND.handler(
-      { connection_id: connectionId, tool, arguments: args },
+      { connection_id: id, tool, arguments: args },
       makeCtx("CHANNELS_ACTION_SEND", principal),
     );
+
+  /** A share key for the `acme` account, with the tools a sending one gets. */
+  const shareKey = (
+    scope: Record<string, unknown> = {},
+    allowlist: Permission = {
+      self: ["CHANNELS_MESSAGE_LIST", "CHANNELS_ACTION_SEND"],
+    },
+  ): Principal => ({
+    kind: "apiKey",
+    allowlist,
+    metadata: {
+      channelsScope: {
+        labelValueIds: [acmeValueId],
+        visibility: "external",
+        canSend: true,
+        ...scope,
+      },
+    },
+  });
 
   beforeAll(async () => {
     worker = Bun.serve({
@@ -210,6 +247,73 @@ describe("CHANNELS_ACTION tools", () => {
     if (!own || !foreign) throw new Error("connections not created");
     connectionId = own.connection.id;
     foreignConnectionId = foreign.connection.id;
+    const second = await channels.createConnection({
+      organizationId: ORG_ID,
+      source: "whatsapp",
+      externalId: "+5500000000003",
+    });
+    if (!second) throw new Error("connection not created");
+    secondConnectionId = second.connection.id;
+    const acme = [{ key: "account", value: "acme" }];
+    await channels.ingest(ORG_ID, connectionId, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "client@g.us",
+          visibility: "external",
+          labels: acme,
+        },
+      },
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "internal@g.us",
+          visibility: "internal",
+          labels: acme,
+        },
+      },
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "other-client@g.us",
+          visibility: "external",
+          labels: [{ key: "account", value: "globex" }],
+        },
+      },
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-client",
+          conversation_id: "client@g.us",
+          ts: new Date("2026-11-01T10:00:00Z"),
+          text: "hello",
+        },
+      },
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-internal",
+          conversation_id: "internal@g.us",
+          ts: new Date("2026-11-01T10:00:00Z"),
+          text: "between us",
+        },
+      },
+    ]);
+    await channels.ingest(ORG_ID, secondConnectionId, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "second-client@g.us",
+          visibility: "external",
+          labels: acme,
+        },
+      },
+    ]);
+    const value = (await channels.listLabels(ORG_ID))
+      .find((k) => k.key === "account")
+      ?.values.find((v) => v.value === "acme");
+    if (!value) throw new Error("label missing");
+    acmeValueId = value.id;
   });
 
   beforeEach(() => {
@@ -319,6 +423,133 @@ describe("CHANNELS_ACTION tools", () => {
     configure(undefined);
     await expect(call("pair_number")).rejects.toThrow("aren't configured");
     expect(calls).toEqual([]);
+  });
+
+  describe("through a share key", () => {
+    it("a key created to send sends to a conversation it reads, as its creator", async () => {
+      const result = await send(
+        "send_message",
+        { group_jid: "client@g.us", text: "hello", reply_to: "m-client" },
+        shareKey(),
+      );
+      // The worker's answer named the sending account; the key isn't told.
+      expect(result).toEqual({ result: {} });
+      expect(calls).toEqual([
+        {
+          auth: `Bearer ${HUB_TOKEN}`,
+          name: "send_message",
+          arguments: {
+            group_jid: "client@g.us",
+            text: "hello",
+            reply_to: "m-client",
+            source: "share:key_share",
+            _viewer: `${USER_ID}@test.com`,
+          },
+        },
+      ]);
+    });
+
+    it("a key without send can't send, whatever its permissions say", async () => {
+      const args = { group_jid: "client@g.us", text: "hello" };
+      await expect(
+        send("send_message", args, shareKey({ canSend: false })),
+      ).rejects.toThrow("can only read");
+      // A key from before the choice existed has no field at all.
+      await expect(
+        send("send_message", args, shareKey({ canSend: undefined })),
+      ).rejects.toThrow("can only read");
+      await expect(
+        send("send_message", args, shareKey({ canSend: "yes" })),
+      ).rejects.toThrow();
+      await expect(
+        send(
+          "send_message",
+          args,
+          shareKey({}, { self: ["CHANNELS_MESSAGE_LIST"] }),
+        ),
+      ).rejects.toThrow("Access denied");
+      expect(calls).toEqual([]);
+    });
+
+    it("refuses a conversation the key doesn't read", async () => {
+      const outOfScope = "the conversation isn't one it reads";
+      for (const group_jid of [
+        "internal@g.us",
+        "other-client@g.us",
+        "second-client@g.us",
+        "unknown@g.us",
+      ]) {
+        await expect(
+          send("send_message", { group_jid, text: "hello" }, shareKey()),
+        ).rejects.toThrow(outOfScope);
+      }
+      // Its own conversation, asked through another connection.
+      for (const id of [secondConnectionId, foreignConnectionId, "chc_none"]) {
+        await expect(
+          send(
+            "send_message",
+            { group_jid: "client@g.us", text: "hello" },
+            shareKey(),
+            id,
+          ),
+        ).rejects.toThrow(outOfScope);
+      }
+      await expect(
+        send(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello" },
+          shareKey({ labelValueIds: [] }),
+        ),
+      ).rejects.toThrow(outOfScope);
+      expect(calls).toEqual([]);
+    });
+
+    it("refuses to answer a message of another conversation", async () => {
+      await expect(
+        send(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello", reply_to: "m-internal" },
+          shareKey(),
+        ),
+      ).rejects.toThrow("isn't in that conversation");
+      expect(calls).toEqual([]);
+    });
+
+    it("refuses arguments that pick the account or another target", async () => {
+      const base = { group_jid: "client@g.us", text: "hello" };
+      for (const forged of [
+        { bot: "another-bot" },
+        { account: "another-number" },
+        { channel_id: "another-channel" },
+        { source: "someone-else" },
+        { _sender: "token" },
+      ]) {
+        await expect(
+          send("send_message", { ...base, ...forged }, shareKey()),
+        ).rejects.toThrow("can't set");
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("runs no send action but send_message", async () => {
+      for (const tool of ["list_outbox", "cancel_message", "update_message"]) {
+        await expect(send(tool, { id: 1 }, shareKey())).rejects.toThrow(
+          "can only run send_message",
+        );
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("runs no setup action and lists none, even with a wildcard allowlist", async () => {
+      const key = shareKey({}, { "*": ["*"] });
+      await expect(call("pair_number", {}, key)).rejects.toThrow(
+        "can only read and send messages",
+      );
+      await expect(list(key)).rejects.toThrow(
+        "can only read and send messages",
+      );
+      expect(calls).toEqual([]);
+    });
   });
 
   it("gives up on a worker that doesn't answer in time", async () => {
