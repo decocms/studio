@@ -243,9 +243,13 @@ describe("createGuardedRedirectFetch", () => {
   const post = { method: "POST", body: '{"id":1}' };
   const auth = { authorization: "Bearer secret" };
 
-  it("follows a same-origin 307 and resends the method, body and credentials", async () => {
+  it("follows a 307 the guard allows and resends the method, body and credentials", async () => {
     seen.length = 0;
-    const res = await createGuardedRedirectFetch(guardAgainstPrivateUrl)(
+    const allowSameOrigin = async (url: string) =>
+      new URL(url).origin === server.url.origin
+        ? null
+        : guardAgainstPrivateUrl(url);
+    const res = await createGuardedRedirectFetch(allowSameOrigin)(
       `${server.url.origin}/mcp`,
       { ...post, headers: auth },
     );

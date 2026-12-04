@@ -216,9 +216,9 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /**
  * Wraps `fetch` to follow redirects the way `fetch` does (307/308 resend the
  * method and body; 301/302 turn a POST into a GET; 303 turns anything but
- * HEAD into a GET), but vets every hop that leaves the first URL's origin
- * with `guard` and drops `Authorization` when a hop changes origin. The first
- * URL is the caller's to vet.
+ * HEAD into a GET), but vets every hop with `guard` and drops
+ * `Authorization` when a hop changes origin. The first URL is the caller's
+ * to vet.
  */
 export function createGuardedRedirectFetch(
   guard: (url: string) => Promise<string | null>,
@@ -230,7 +230,6 @@ export function createGuardedRedirectFetch(
 ): (url: string | URL, init?: RequestInit) => Promise<Response> {
   return async (input, init = {}) => {
     let url = new URL(input);
-    const firstOrigin = url.origin;
     let method = (init.method ?? "GET").toUpperCase();
     let body = init.body;
     const headers = new Headers(init.headers);
@@ -251,11 +250,9 @@ export function createGuardedRedirectFetch(
         throw new Error("Too many redirects from the remote server");
       }
       const next = new URL(location, url);
-      if (next.origin !== firstOrigin) {
-        const blocked = await guard(next.href);
-        if (blocked) {
-          throw new Error(`Refusing to follow a redirect: ${blocked}`);
-        }
+      const blocked = await guard(next.href);
+      if (blocked) {
+        throw new Error(`Refusing to follow a redirect: ${blocked}`);
       }
       if (next.origin !== url.origin) headers.delete("authorization");
 
