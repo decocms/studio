@@ -59,7 +59,7 @@ export function entryMarker(entry: {
   return entry.contentHash ?? `${entry.size}-${entry.updatedAt}`;
 }
 
-function fsUrl(
+export function fsUrl(
   orgSlug: string,
   volume: string,
   op: string,
