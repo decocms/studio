@@ -19,6 +19,32 @@ const WorkerTool = z.object({
 /** Fields only Studio writes; whatever a caller sent in them is dropped. */
 const STAMPED = ["_viewer", "_org", "_member", "_owner", "_access"];
 
+/**
+ * A worker's own refusal. Its words can name other accounts (another bot's
+ * id, a number's owner email, conversation ids), so `message` is redacted
+ * and `detail` keeps the original for the server log only.
+ */
+export class WorkerRefusal extends Error {
+  constructor(readonly detail: string) {
+    super(redacted(detail));
+    this.name = "WorkerRefusal";
+  }
+}
+
+const MAX_REFUSAL = 200;
+
+/** A worker's words with emails, ids and phone numbers taken out. */
+export function redacted(text: string): string {
+  const out = text
+    .replace(/\b[\w.-]+@(g\.us|s\.whatsapp\.net|lid)\b/g, "[chat]")
+    .replace(/[^\s@<>"'(),;:]+@[^\s@<>"'(),;:]+\.[^\s@<>"'(),;:]+/g, "[email]")
+    .replace(/\+?\d[\d\s-]{6,}\d/g, "[id]")
+    .replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}\b/g, "[id]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return out.length > MAX_REFUSAL ? `${out.slice(0, MAX_REFUSAL)}…` : out;
+}
+
 const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -73,7 +99,9 @@ export function payloadOf(result: Record<string, unknown>): unknown {
     ? (result.content as { type?: string; text?: string }[])
     : [];
   const text = content.find((c) => c.type === "text")?.text;
-  if (result.isError) throw new Error(text ?? "The channel refused the call.");
+  if (result.isError) {
+    throw new WorkerRefusal(text ?? "The channel refused the call.");
+  }
   if (result.structuredContent !== undefined) return result.structuredContent;
   try {
     return text ? JSON.parse(text) : null;
@@ -134,9 +162,9 @@ async function rpc(
     throw error;
   }
   if (!res.ok)
-    throw new Error(`${source}: ${res.status} ${text.slice(0, 200)}`);
+    throw new WorkerRefusal(`${source}: ${res.status} ${text.slice(0, 500)}`);
   const msg = rpcMessageOf(text);
-  if (msg.error) throw new Error(`${source}: ${msg.error.message}`);
+  if (msg.error) throw new WorkerRefusal(`${source}: ${msg.error.message}`);
   return msg.result ?? {};
 }
 

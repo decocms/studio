@@ -6,6 +6,7 @@ import {
   inventory,
   listedActions,
   outboxLookup,
+  picksLookup,
   shareSendResult,
 } from "./action-binding";
 
@@ -305,6 +306,56 @@ describe("bindAction", () => {
         ).toThrow("can't set");
       }
     });
+  });
+});
+
+describe("picks", () => {
+  test("a WhatsApp selection names its jids, to check against the account's pickers", () => {
+    const bound = bindAction(
+      "whatsapp",
+      "save_selection",
+      {
+        account: "other",
+        groups: [
+          { jid: "g1@g.us", selected: true },
+          { jid: "g1@g.us", selected: true },
+          { jid: "d1@s.whatsapp.net", selected: false },
+        ],
+        finish: true,
+      },
+      ACCOUNT,
+    );
+    expect(bound.picks).toEqual(["g1@g.us", "d1@s.whatsapp.net"]);
+    expect(bound.arguments.account).toBe(ACCOUNT);
+    const lookups = picksLookup("whatsapp", bound.spec, ACCOUNT);
+    expect(lookups.map((l) => [l.tool, l.arguments])).toEqual([
+      ["list_number_groups", { account: ACCOUNT }],
+      ["list_number_directs", { account: ACCOUNT }],
+    ]);
+    expect(
+      lookups[0]?.ids({ groups: [{ jid: "g1@g.us" }, { nope: 1 }] }),
+    ).toEqual(["g1@g.us"]);
+    // An answer it can't read lists nothing: every pick is refused.
+    expect(lookups[1]?.ids(null)).toEqual([]);
+  });
+
+  test("refuses a selection that isn't a list of jids", () => {
+    for (const groups of ["g1@g.us", [{ selected: true }], [{ jid: 1 }]]) {
+      expect(() =>
+        bindAction("whatsapp", "save_selection", { groups }, ACCOUNT),
+      ).toThrow("must list items with a 'jid'");
+    }
+  });
+
+  test("tools whose worker checks the ids itself carry no picks", () => {
+    for (const [source, tool, args] of [
+      ["gchat", "save_space_selection", { space_ids: ["spaces/1"] }],
+      ["teams", "save_space_selection", { space_ids: ["chats/1"] }],
+      ["slack", "save_conversation_selection", { conversation_ids: ["C1"] }],
+      ["discord", "save_channel_selection", { channels: ["1"] }],
+    ] as const) {
+      expect(bindAction(source, tool, args, ACCOUNT).picks).toBeNull();
+    }
   });
 });
 

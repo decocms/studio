@@ -247,6 +247,34 @@ describe("CHANNELS_ACTION tools", () => {
             content: [{ type: "text", text: "This number isn't paired." }],
           });
         }
+        if (
+          (name === "set_profile" && args.name === "leaky") ||
+          (name === "send_message" && args.text === "refuse")
+        ) {
+          return answer({
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: "Bot 123456789012345678 can't send there: ask owner@example.com about 5500000000009@g.us.",
+              },
+            ],
+          });
+        }
+        if (name === "list_number_groups") {
+          return answer({
+            structuredContent: {
+              groups: [{ jid: "client@g.us", selected: true, others: [] }],
+            },
+          });
+        }
+        if (name === "list_number_directs") {
+          return answer({
+            structuredContent: {
+              items: [{ jid: "5500000000008@s.whatsapp.net", selected: false }],
+            },
+          });
+        }
         if (name === "list_outbox") {
           // Asked for one message, it answers with it whoever queued it.
           return answer({
@@ -559,6 +587,92 @@ describe("CHANNELS_ACTION tools", () => {
     expect(calls.map((c) => c.name)).toEqual(["list_outbox"]);
   });
 
+  it("picks only conversations the account already has, per the worker's own pickers", async () => {
+    const own = [
+      { jid: "client@g.us", selected: true },
+      { jid: "5500000000008@s.whatsapp.net", selected: true },
+    ];
+    expect(await call("save_selection", { groups: own, finish: true })).toEqual(
+      { result: { ok: true, tool: "save_selection" } },
+    );
+    expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+      [
+        "list_number_groups",
+        { account: ACCOUNT, _viewer: "member@example.com" },
+      ],
+      [
+        "list_number_directs",
+        { account: ACCOUNT, _viewer: "member@example.com" },
+      ],
+      [
+        "save_selection",
+        {
+          groups: own,
+          finish: true,
+          account: ACCOUNT,
+          _viewer: "member@example.com",
+        },
+      ],
+    ]);
+    calls.length = 0;
+    // A group of another organization's number, named by its jid.
+    await expect(
+      call("save_selection", {
+        groups: [...own, { jid: "someone-elses@g.us", selected: true }],
+      }),
+    ).rejects.toThrow("aren't this connection's account's");
+    await expect(
+      call("save_selection", { groups: [{ selected: true }] }),
+    ).rejects.toThrow("must list items with a 'jid'");
+    expect(calls.map((c) => c.name)).not.toContain("save_selection");
+  });
+
+  it("answers a message only of the conversation it sends to", async () => {
+    await send("send_message", {
+      group_jid: "client@g.us",
+      text: "hello",
+      reply_to: "m-client",
+    });
+    expect(calls.map((c) => c.name)).toEqual(["send_message"]);
+    calls.length = 0;
+    for (const reply_to of ["m-internal", "unknown"]) {
+      await expect(
+        send("send_message", { group_jid: "client@g.us", text: "x", reply_to }),
+      ).rejects.toThrow("isn't in that conversation");
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("tells a member the worker's refusal without the ids and emails in it", async () => {
+    const refusal = await call("set_profile", { name: "leaky" }).catch(
+      (e: Error) => e.message,
+    );
+    expect(refusal).toContain("can't send there");
+    for (const leaked of [
+      "123456789012345678",
+      "owner@example.com",
+      "5500000000009@g.us",
+    ]) {
+      expect(refusal).not.toContain(leaked);
+    }
+  });
+
+  it("links an account to one organization only", async () => {
+    // Another org's connection to the same account is linked.
+    expect(
+      await channels.setSourceLink(ORG_ID, unlinkedConnectionId, "admin"),
+    ).toBe("taken");
+    expect(await channels.setSourceLink(ORG_ID, "chan_none", "admin")).toBe(
+      "not_found",
+    );
+    expect(await channels.setSourceLink(ORG_ID, connectionId, "admin")).toBe(
+      "done",
+    );
+    await expect(list(undefined, unlinkedConnectionId)).rejects.toThrow(
+      "isn't verified",
+    );
+  });
+
   it("refuses the built-in user both sending and setup: it lacks channels:send and channels:manage", async () => {
     const user: Principal = { kind: "member", role: "user" };
     await expect(send("list_outbox", {}, user)).rejects.toThrow(
@@ -730,6 +844,15 @@ describe("CHANNELS_ACTION tools", () => {
         ),
       ).rejects.toThrow(outOfScope);
       expect(calls).toEqual([]);
+    });
+
+    it("learns only that the send failed when the worker refuses it", async () => {
+      const refusal = await send(
+        "send_message",
+        { group_jid: "client@g.us", text: "refuse" },
+        shareKey(),
+      ).catch((e: Error) => e.message);
+      expect(refusal).toBe("The channel didn't take this message.");
     });
 
     it("sends nothing through a connection nobody verified", async () => {

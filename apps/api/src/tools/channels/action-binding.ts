@@ -25,6 +25,18 @@ export interface ActionSpec {
    * queued: Studio asks the source's `list_outbox` first.
    */
   outbox?: string;
+  /**
+   * The argument listing conversations to pick (`[{ <key>, … }]`), each of
+   * which must be one the account already has: Studio asks the worker's
+   * pickers (`from`) first. A worker that stores what it is given would
+   * otherwise take any id, and the hub copy then brings that conversation's
+   * history into the organization.
+   */
+  picks?: {
+    arg: string;
+    key: string;
+    from: readonly { tool: string; list: string; key: string }[];
+  };
   /** What else a caller may set. */
   args: readonly string[];
   /** What a share key may set besides the conversation; absent: not for keys. */
@@ -108,7 +120,17 @@ const INVENTORY: Record<string, Inventory> = {
     request_pairing_code: manage("account", ["phone"]),
     reconnect_number: manage("account", [], ["duplicate"]),
     restart_number: manage("account"),
-    save_selection: manage("account", ["groups", "finish"]),
+    save_selection: {
+      ...manage("account", ["finish"]),
+      picks: {
+        arg: "groups",
+        key: "jid",
+        from: [
+          { tool: "list_number_groups", list: "groups", key: "jid" },
+          { tool: "list_number_directs", list: "items", key: "jid" },
+        ],
+      },
+    },
     list_number_directs: manage("account"),
     get_selection_draft: manage("account"),
     save_selection_draft: manage("account", ["groups"]),
@@ -411,6 +433,9 @@ export function actionOf(source: string, tool: string): ActionSpec {
   return entry;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
 /** Fields only Studio or a worker's gate writes; a caller's are dropped. */
 const STAMPED = [
   "_viewer",
@@ -428,6 +453,7 @@ function settable(spec: ActionSpec, share: boolean): string[] {
     ...(spec.conversation ? [spec.conversation.arg] : []),
     ...(spec.conversation?.replyTo ? [spec.conversation.replyTo] : []),
     ...(spec.outbox ? [spec.outbox] : []),
+    ...(spec.picks ? [spec.picks.arg] : []),
     ...(share ? (spec.share ?? []) : spec.args),
   ];
 }
@@ -442,6 +468,8 @@ export interface BoundAction {
   replyTo: string | null;
   /** The queued message to verify as the account's. */
   outboxId: number | null;
+  /** The conversations picked, to verify as the account's. */
+  picks: string[] | null;
 }
 
 /**
@@ -516,11 +544,29 @@ export function bindAction(
     }
     outboxId = id;
   }
-  return { spec, arguments: forward, conversationId, replyTo, outboxId };
+  let picks: string[] | null = null;
+  if (spec.picks) {
+    const { arg, key } = spec.picks;
+    const list = forward[arg];
+    if (list !== undefined) {
+      if (
+        !Array.isArray(list) ||
+        !list.every((item) => isRecord(item) && typeof item[key] === "string")
+      ) {
+        throw new Error(`'${arg}' must list items with a '${key}'.`);
+      }
+      picks = [...new Set(list.map((item) => String(item[key])))];
+    }
+  }
+  return {
+    spec,
+    arguments: forward,
+    conversationId,
+    replyTo,
+    outboxId,
+    picks,
+  };
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 const NOT_UNDERSTOOD = "The channel worker's answer wasn't understood.";
 
@@ -556,6 +602,41 @@ export function outboxLookup(
       );
     },
   };
+}
+
+/**
+ * The worker calls that list what `account` can pick for `spec`, and how to
+ * read the ids out of their answers. An answer that isn't understood lists
+ * nothing, so every pick is refused.
+ */
+export function picksLookup(
+  source: string,
+  spec: ActionSpec,
+  account: string,
+): {
+  tool: string;
+  arguments: Record<string, unknown>;
+  ids: (result: unknown) => string[];
+}[] {
+  if (!spec.picks) return [];
+  return spec.picks.from.map(({ tool, list, key }) => {
+    const entry = entryOf(source, tool);
+    if (typeof entry !== "object" || !entry.account) {
+      throw new Error(`${source}'s '${tool}' can't list one account's picks.`);
+    }
+    return {
+      tool,
+      arguments: { [entry.account]: account },
+      ids: (result) => {
+        const rows = isRecord(result) ? result[list] : undefined;
+        return Array.isArray(rows)
+          ? rows.flatMap((row) =>
+              isRecord(row) && typeof row[key] === "string" ? [row[key]] : [],
+            )
+          : [];
+      },
+    };
+  });
 }
 
 function without(value: unknown, fields: readonly string[]): unknown {

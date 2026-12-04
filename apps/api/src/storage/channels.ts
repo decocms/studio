@@ -817,23 +817,40 @@ export class ChannelsStorage {
   /**
    * Link a connection to its account in the hub (`linkedBy` = who decided),
    * or unlink it (`null`). Unlinking stops the copy; what was copied stays.
+   * An account belongs to one organization: linking it while another
+   * organization's connection to the same account is linked answers `taken`.
    */
   async setSourceLink(
     organizationId: string,
     connectionId: string,
     linkedBy: string | null,
-  ): Promise<boolean> {
-    const res = await this.db
-      .updateTable("channels.connections")
+  ): Promise<"done" | "not_found" | "taken"> {
+    let q = this.db
+      .updateTable("channels.connections as k")
       .set({
         source_linked_at: linkedBy ? new Date() : null,
         source_linked_by: linkedBy,
         updated_at: new Date(),
       })
+      .where("k.organization_id", "=", organizationId)
+      .where("k.id", "=", connectionId);
+    if (linkedBy) {
+      q = q.where(
+        sql<boolean>`not exists (select 1 from channels.connections o
+          where o.source = k.source and o.external_id = k.external_id
+            and o.organization_id <> k.organization_id
+            and o.source_linked_at is not null)`,
+      );
+    }
+    const res = await q.executeTakeFirst();
+    if (Number(res.numUpdatedRows) > 0) return "done";
+    const exists = await this.db
+      .selectFrom("channels.connections")
+      .select("id")
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
       .executeTakeFirst();
-    return Number(res.numUpdatedRows) > 0;
+    return exists ? "taken" : "not_found";
   }
 
   /** Deletes the connection and, by cascade, everything it brought in. */

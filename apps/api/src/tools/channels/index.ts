@@ -22,9 +22,10 @@ import {
   boundResult,
   listedActions,
   outboxLookup,
+  picksLookup,
   shareSendResult,
 } from "./action-binding";
-import { callWorkerTool, listWorkerTools } from "./worker";
+import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
 
 const SOURCES = [
   "whatsapp",
@@ -590,6 +591,8 @@ const ActionOutput = z.object({ result: z.unknown() });
 const NOT_ITS_CONVERSATION =
   "That conversation isn't one of this connection's.";
 
+const NOT_ITS_MESSAGE = "The message to answer isn't in that conversation.";
+
 /**
  * Run a bound action: the worker only checks that the account can act where
  * it is told, so the conversation and the queued message it names are
@@ -602,21 +605,52 @@ async function runBound(
   bound: BoundAction,
 ) {
   const viewer = await viewerEmail(ctx);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    try {
+      return await callWorkerTool(target.source, name, args, viewer);
+    } catch (error) {
+      // The worker's own words, unredacted, stay in the server log; never
+      // the arguments, which carry message content.
+      if (error instanceof WorkerRefusal) {
+        console.warn(
+          JSON.stringify({
+            event: "channels_action_refused",
+            source: target.source,
+            tool: name,
+            detail: error.detail.slice(0, 500),
+          }),
+        );
+      }
+      throw error;
+    }
+  };
   if (bound.outboxId !== null) {
     const lookup = outboxLookup(target.source, target.account, bound.outboxId);
-    const queued = await callWorkerTool(
-      target.source,
-      "list_outbox",
-      lookup.arguments,
-      viewer,
-    );
-    if (!lookup.holds(queued)) {
+    if (!lookup.holds(await call("list_outbox", lookup.arguments))) {
       throw new Error(
         "That message isn't one this connection's account queued.",
       );
     }
   }
-  return callWorkerTool(target.source, tool, bound.arguments, viewer);
+  if (bound.picks !== null && bound.picks.length > 0) {
+    const known = new Set<string>();
+    for (const lookup of picksLookup(
+      target.source,
+      bound.spec,
+      target.account,
+    )) {
+      for (const id of lookup.ids(await call(lookup.tool, lookup.arguments))) {
+        known.add(id);
+      }
+    }
+    const stray = bound.picks.filter((id) => !known.has(id));
+    if (stray.length > 0) {
+      throw new Error(
+        `${stray.length} of the picked conversations aren't this connection's account's: refresh the list and pick again.`,
+      );
+    }
+  }
+  return call(tool, bound.arguments);
 }
 
 /** A member's action on the connection's account, for `scope`'s tool. */
@@ -634,18 +668,26 @@ async function runAction(
     input.arguments,
     target.account,
   );
-  if (
-    bound.conversationId !== null &&
-    !(await ctx.storage.channels.holdsConversation(
-      orgId,
-      {
-        connectionId: input.connection_id,
-        conversationId: bound.conversationId,
-      },
-      null,
-    ))
-  ) {
-    throw new Error(NOT_ITS_CONVERSATION);
+  if (bound.conversationId !== null) {
+    const conversation = {
+      connectionId: input.connection_id,
+      conversationId: bound.conversationId,
+    };
+    if (
+      !(await ctx.storage.channels.holdsConversation(orgId, conversation, null))
+    ) {
+      throw new Error(NOT_ITS_CONVERSATION);
+    }
+    if (
+      bound.replyTo !== null &&
+      !(await ctx.storage.channels.holdsConversation(
+        orgId,
+        { ...conversation, messageId: bound.replyTo },
+        null,
+      ))
+    ) {
+      throw new Error(NOT_ITS_MESSAGE);
+    }
   }
   const result = await runBound(ctx, target, input.tool, bound);
   return { result: boundResult(bound.spec, result, target.account) };
@@ -700,15 +742,25 @@ async function sendThroughShareKey(
       scope,
     ))
   ) {
-    throw new Error("The message to answer isn't in that conversation.");
+    throw new Error(NOT_ITS_MESSAGE);
   }
-  const result = await runBound(ctx, target, input.tool, {
-    ...bound,
-    arguments: {
-      ...bound.arguments,
-      source: `share:${ctx.auth.apiKey?.id ?? ""}`.slice(0, 40),
-    },
-  });
+  let result: unknown;
+  try {
+    result = await runBound(ctx, target, input.tool, {
+      ...bound,
+      arguments: {
+        ...bound.arguments,
+        source: `share:${ctx.auth.apiKey?.id ?? ""}`.slice(0, 40),
+      },
+    });
+  } catch (error) {
+    // Another organization holds the key: it learns that the send failed,
+    // not how the owner's channel is set up.
+    if (error instanceof WorkerRefusal) {
+      throw new Error("The channel didn't take this message.");
+    }
+    throw error;
+  }
   return { result: shareSendResult(result) };
 }
 
