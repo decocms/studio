@@ -1117,18 +1117,20 @@ func main() {
 	d.branchStatus = gitx.NewBranchStatusMonitor(repoDir, d.broadcaster, d.emitFileChanged)
 
 	d.orchestrator = setup.NewOrchestrator(setup.OrchestratorDeps{
-		AppRoot:       appRoot,
-		RepoDir:       repoDir,
-		LogsDir:       tmpDir,
-		Store:         d.store,
-		TaskManager:   d.tasks,
-		SetStatus:     d.setStatus,
-		GetStatus:     d.getStatus,
-		Broadcaster:   d.broadcaster,
-		InstallState:  d.installState,
-		Lifecycle:     d.lifecycle,
-		BranchStatus:  d.branchStatus,
-		CommitSigning: gitx.CommitSigningFromEnv(),
+		AppRoot:     appRoot,
+		RepoDir:     repoDir,
+		LogsDir:     tmpDir,
+		Store:       d.store,
+		TaskManager: d.tasks,
+		// Off unless the image sets it: a start-path change rolls out on its own.
+		StartExitRetries: envInt("SANDBOX_DEV_START_EXIT_RETRIES", 0, 0),
+		SetStatus:        d.setStatus,
+		GetStatus:        d.getStatus,
+		Broadcaster:      d.broadcaster,
+		InstallState:     d.installState,
+		Lifecycle:        d.lifecycle,
+		BranchStatus:     d.branchStatus,
+		CommitSigning:    gitx.CommitSigningFromEnv(),
 	})
 	d.store.Subscribe(func(e config.ApplyEvent) {
 		d.orchestrator.Handle(e.Transition)
