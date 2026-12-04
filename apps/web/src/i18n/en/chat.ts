@@ -77,6 +77,8 @@ export const chat = {
   "chat.chatContext.failedToCancel": "Failed to cancel",
   "chat.chatContext.failedToQueueMessage": "Failed to queue message",
   "chat.chatContext.failedToSendEditedMessage": "Failed to send edited message",
+  "chat.chatContext.messageTooLarge":
+    "This message is too large to send. Attachments in one message can add up to about {limit} MB — remove a file and try again.",
   "chat.chatContext.stillSendingPreviousMessage":
     "Still sending your previous message — try again in a moment",
   "chat.chatContext.useChatPrefsMissingContext":

@@ -21,6 +21,16 @@ const PLAN_PREFIXES = {
 
 export type PlanRefusalKind = keyof typeof PLAN_PREFIXES;
 
+const PAYLOAD_TOO_LARGE_PREFIX = "[PAYLOAD_TOO_LARGE]";
+
+/** The route refused the body as over its byte cap. Resending the same turn,
+ *  or asking the agent to "fix" it, can only fail the same way. */
+export function isPayloadTooLargeError(
+  error: Error | null | undefined,
+): boolean {
+  return error?.message.startsWith(PAYLOAD_TOO_LARGE_PREFIX) ?? false;
+}
+
 /**
  * The message to throw for a non-2xx response body.
  *
@@ -29,6 +39,11 @@ export type PlanRefusalKind = keyof typeof PLAN_PREFIXES;
  * already classifies those for display.
  */
 export function chatPostErrorMessage(body: string, status: number): string {
+  // A proxy in front of the route may answer 413 with its own HTML page, so
+  // the status, not the body, decides.
+  if (status === 413) {
+    return `${PAYLOAD_TOO_LARGE_PREFIX} ${parseEnvelope(body)?.message ?? "Payload too large"}`;
+  }
   const parsed = parseEnvelope(body);
   if (!parsed) return body || `POST /messages failed (${status})`;
   const prefix = PLAN_PREFIXES[parsed.code as PlanRefusalKind];

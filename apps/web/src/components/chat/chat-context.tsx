@@ -147,6 +147,12 @@ import {
 import { useThreadActions, useThreadManager } from "./store/hooks";
 import { useNewChatHarness } from "./use-new-chat-harness";
 import { derivePartsFromTiptapDoc } from "./derive-parts";
+import { isPayloadTooLargeError } from "./chat-post-error";
+import {
+  exceedsMessageBodyLimit,
+  MAX_ATTACHMENTS_MB,
+  stripFileDataFromTiptapDoc,
+} from "./message-size";
 import type { VirtualMCPInfo } from "./select-virtual-mcp";
 import type { ChatMessage, ChatMode, Metadata } from "./types";
 import type { Task } from "./task/types";
@@ -1463,11 +1469,16 @@ function useActiveTaskStream(taskId: string): ChatStreamContextValue {
           queuedOk = false;
           dropPendingBody(capturedTaskId, message.id);
           removeMessage(capturedTaskId, message.id);
-          setChatError(err instanceof Error ? err : new Error(String(err)));
+          const error = err instanceof Error ? err : new Error(String(err));
+          setChatError(error);
           toast.error(
-            err instanceof Error
-              ? err.message
-              : t("chat.chatContext.failedToQueueMessage"),
+            isPayloadTooLargeError(error)
+              ? t("chat.chatContext.messageTooLarge", {
+                  limit: MAX_ATTACHMENTS_MB,
+                })
+              : err instanceof Error
+                ? err.message
+                : t("chat.chatContext.failedToQueueMessage"),
           );
         }
         // Reconcile the optimistic row against the gate's authoritative list.
@@ -1486,20 +1497,8 @@ function useActiveTaskStream(taskId: string): ChatStreamContextValue {
     const parts = params.parts ?? derivePartsFromTiptapDoc(params.tiptapDoc);
     if (parts.length === 0) return;
 
-    // Synchronous per-thread latch — drop a re-entrant send (double-Enter)
-    // before it mints a second message id and double-queues the draft.
-    if (sendInFlight.has(taskId)) return;
-    sendInFlight.add(taskId);
-
-    // Drop any error banner from a prior turn — explicitly sending a new
-    // message means the user has moved on and a stale "network error"
-    // toast on top of a fresh request is just noise. (finishReason is
-    // cleared inside conn.submit synchronously.)
-    setChatError(null);
-    setTiptapDoc(undefined);
-
     const messageMetadata: Metadata = {
-      tiptapDoc: params.tiptapDoc,
+      tiptapDoc: stripFileDataFromTiptapDoc(params.tiptapDoc),
       created_at: new Date().toISOString(),
       user: {
         avatar: user?.image ?? undefined,
@@ -1513,6 +1512,27 @@ function useActiveTaskStream(taskId: string): ChatStreamContextValue {
       parts,
       metadata: messageMetadata,
     };
+
+    // The composer checks this before handing over a draft; this catches the
+    // other callers (autosend, programmatic sends) before the route's 413.
+    if (exceedsMessageBodyLimit(userMessage)) {
+      toast.error(
+        t("chat.chatContext.messageTooLarge", { limit: MAX_ATTACHMENTS_MB }),
+      );
+      return;
+    }
+
+    // Synchronous per-thread latch — drop a re-entrant send (double-Enter)
+    // before it double-queues the draft.
+    if (sendInFlight.has(taskId)) return;
+    sendInFlight.add(taskId);
+
+    // Drop any error banner from a prior turn — explicitly sending a new
+    // message means the user has moved on and a stale "network error"
+    // toast on top of a fresh request is just noise. (finishReason is
+    // cleared inside conn.submit synchronously.)
+    setChatError(null);
+    setTiptapDoc(undefined);
 
     await dispatchUserMessage(userMessage);
   }
