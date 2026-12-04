@@ -816,9 +816,6 @@ export const settings = {
   "settings.domainSettings.failedUpdate": "Failed to update",
   "settings.domainSettings.failedVerify": "Failed to verify",
   "settings.domainSettings.joinMode": "Join mode",
-  "settings.domainSettings.joinModeAuto": "Auto-join",
-  "settings.domainSettings.joinModeHelpAuto":
-    "Anyone with a verified @{domain} email joins automatically.",
   "settings.domainSettings.joinModeHelpOff":
     "Not discoverable — no one can find or join through this domain.",
   "settings.domainSettings.joinModeHelpRequest":

@@ -16,7 +16,6 @@ export type OrgAccessStatus =
       invitation: { id: string };
       organization: OrgAccessStatusOrg;
     }
-  | { status: "auto-domain-join"; organization: OrgAccessStatusOrg }
   | { status: "can-request"; organization: OrgAccessStatusOrg }
   | { status: "request-pending"; organization: OrgAccessStatusOrg }
   | { status: "no-access"; organization: OrgAccessStatusOrg }

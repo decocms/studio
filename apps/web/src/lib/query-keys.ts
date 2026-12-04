@@ -313,7 +313,7 @@ export const KEYS = {
   activeOrganization: (org: string | undefined) =>
     ["activeOrganization", org] as const,
 
-  // Org access status (for /:org gate — pending invite / auto-join / no access)
+  // Org access status (for /:org gate — pending invite / join request / no access)
   orgAccessStatus: (slug: string) => ["org-access-status", slug] as const,
 
   // Home next-actions — agent prompts under Chat.Input.

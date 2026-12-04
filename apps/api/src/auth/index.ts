@@ -691,20 +691,6 @@ export const auth = betterAuth({
                 });
               }
             }
-
-            if (result.status === "joined") {
-              posthog.capture({
-                distinctId: user.id,
-                event: "organization_domain_joined",
-                groups: { organization: result.organization.id },
-                properties: {
-                  organization_id: result.organization.id,
-                  organization_slug: result.organization.slug,
-                  email_domain: result.domain,
-                  joined_via: result.createdVia,
-                },
-              });
-            }
           } catch (error) {
             posthog.captureException(error, user.id);
             console.error("Failed to ensure organization on signup:", error);

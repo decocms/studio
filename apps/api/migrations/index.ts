@@ -23,6 +23,7 @@ import * as migration279channelslabels from "./279-channels-labels";
 import * as migration280permissionrequests from "./280-permission-requests";
 import * as migration281orgfsvolume from "./281-org-fs-volume";
 import * as migration282connectionsecretdelivery from "./282-connection-secret-delivery";
+import * as migration283organizationdomainsretireautojoin from "./283-organization-domains-retire-auto-join";
 import * as migration284channelsvirtualconnections from "./284-channels-virtual-connections";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
@@ -606,6 +607,8 @@ const migrations: Record<string, Migration> = {
   "280-permission-requests": migration280permissionrequests,
   "281-org-fs-volume": migration281orgfsvolume,
   "282-connection-secret-delivery": migration282connectionsecretdelivery,
+  "283-organization-domains-retire-auto-join":
+    migration283organizationdomainsretireautojoin,
   "284-channels-virtual-connections": migration284channelsvirtualconnections,
 };
 

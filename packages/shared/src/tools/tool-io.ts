@@ -3355,7 +3355,7 @@ export interface StudioToolIO {
       domains: {
         id: string;
         domain: string;
-        joinMode: "request" | "off" | "auto";
+        joinMode: "request" | "off";
         verificationStatus: "pending" | "verified";
         verificationMethod: "email" | "dns" | null;
         verifiedAt: string | null;
@@ -3365,14 +3365,11 @@ export interface StudioToolIO {
     };
   };
   ORGANIZATION_DOMAIN_ADD: {
-    input: {
-      domain: string;
-      joinMode?: "request" | "off" | "auto" | undefined;
-    };
+    input: { domain: string; joinMode?: "request" | "off" | undefined };
     output: {
       id: string;
       domain: string;
-      joinMode: "request" | "off" | "auto";
+      joinMode: "request" | "off";
       verificationStatus: "pending" | "verified";
       verificationMethod: "email" | "dns" | null;
       verifiedAt: string | null;
@@ -3381,11 +3378,11 @@ export interface StudioToolIO {
     };
   };
   ORGANIZATION_DOMAIN_UPDATE: {
-    input: { id: string; joinMode: "request" | "off" | "auto" };
+    input: { id: string; joinMode: "request" | "off" };
     output: {
       id: string;
       domain: string;
-      joinMode: "request" | "off" | "auto";
+      joinMode: "request" | "off";
       verificationStatus: "pending" | "verified";
       verificationMethod: "email" | "dns" | null;
       verifiedAt: string | null;
@@ -3400,7 +3397,7 @@ export interface StudioToolIO {
       domain: {
         id: string;
         domain: string;
-        joinMode: "request" | "off" | "auto";
+        joinMode: "request" | "off";
         verificationStatus: "pending" | "verified";
         verificationMethod: "email" | "dns" | null;
         verifiedAt: string | null;

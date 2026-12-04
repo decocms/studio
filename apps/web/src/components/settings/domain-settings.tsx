@@ -22,18 +22,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
-type JoinMode = "off" | "auto" | "request";
+type JoinMode = "off" | "request";
 
 /** Explains what each join mode does, for the description under a verified domain. */
 function joinModeHelp(mode: JoinMode, domain: string, t: TFunction): string {
-  switch (mode) {
-    case "auto":
-      return t("settings.domainSettings.joinModeHelpAuto", { domain });
-    case "request":
-      return t("settings.domainSettings.joinModeHelpRequest", { domain });
-    default:
-      return t("settings.domainSettings.joinModeHelpOff");
-  }
+  return mode === "request"
+    ? t("settings.domainSettings.joinModeHelpRequest", { domain })
+    : t("settings.domainSettings.joinModeHelpOff");
 }
 
 export function DomainSettings() {
@@ -175,9 +170,6 @@ export function DomainSettings() {
                         <SelectContent>
                           <SelectItem value="off">
                             {t("settings.domainSettings.joinModeOff")}
-                          </SelectItem>
-                          <SelectItem value="auto">
-                            {t("settings.domainSettings.joinModeAuto")}
                           </SelectItem>
                           <SelectItem value="request">
                             {t("settings.domainSettings.joinModeRequest")}

@@ -58,17 +58,12 @@ interface CommerceOrganization {
   name: string;
   slug: string;
   logo: string | null;
-  joinMode?: "auto" | "request";
+  joinMode?: "request";
 }
 
 interface EnsureOrganizationResponse {
   success: boolean;
-  status?:
-    | "created"
-    | "joined"
-    | "already_has_organization"
-    | "ambiguous"
-    | "skipped";
+  status?: "created" | "already_has_organization" | "ambiguous" | "skipped";
   organization?: CommerceOrganization;
   organizations?: CommerceOrganization[];
   domain?: string | null;
@@ -357,7 +352,6 @@ function CommerceOnboardingContent({
       if (
         data.success &&
         (data.status === "created" ||
-          data.status === "joined" ||
           data.status === "already_has_organization") &&
         data.organization
       ) {
@@ -478,7 +472,6 @@ function CommerceOnboardingContent({
   if (
     ensureResult?.success &&
     (ensureResult.status === "created" ||
-      ensureResult.status === "joined" ||
       ensureResult.status === "already_has_organization") &&
     ensureResult.organization
   ) {
@@ -497,7 +490,7 @@ function CommerceOnboardingContent({
         <div className="grid gap-10">
           <CommerceHeader
             title={t("routes.reportsOnboarding.chooseOrg")}
-            description={t("routes.reportsOnboarding.emailAccessMultipleOrgs")}
+            description={t("routes.reportsOnboarding.emailMatchesOrgApproval")}
           />
           <ScrollReveal className="-mx-1 -my-1 max-h-[60vh] overflow-y-auto px-1 py-1">
             <OrganizationChoice
