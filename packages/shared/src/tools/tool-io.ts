@@ -891,7 +891,7 @@ export interface StudioToolIO {
       actions: {
         name: string;
         description: string | null;
-        scope: "channels:send" | "connections:manage";
+        scope: "channels:send" | "channels:manage";
         input_schema: unknown;
       }[];
     };

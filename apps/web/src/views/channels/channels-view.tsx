@@ -28,6 +28,7 @@ import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { EmptyState } from "@/components/empty-state.tsx";
 import { Page } from "@/components/page";
+import { useCapability } from "@/hooks/use-capability.ts";
 import { useOrgFlagState } from "@/hooks/use-organization-settings";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
@@ -102,6 +103,7 @@ function ChannelsBrowser() {
   // The connection stays while its dialog closes, so the title never empties.
   const [target, setTarget] = useState<Connection | null>(null);
   const [confirm, setConfirm] = useState<"rotate" | "delete" | null>(null);
+  const canManage = useCapability("channels:manage").granted;
 
   const go = (next: {
     connection?: string;
@@ -149,12 +151,14 @@ function ChannelsBrowser() {
     });
   }
 
-  const connectButton = (
+  // Connecting, rotating and deleting need channels:manage; a member
+  // without it reads what is connected and is offered none of the three.
+  const connectButton = canManage ? (
     <Button size="sm" variant="brand" onClick={() => setConnecting(true)}>
       <Plus size={14} />
       {t("channels.connect")}
     </Button>
-  );
+  ) : undefined;
 
   const dialogs = (
     <>
@@ -192,7 +196,7 @@ function ChannelsBrowser() {
     return (
       <>
         {breadcrumbs}
-        {current && (
+        {current && canManage && (
           <Page.Actions>
             <ConnectionMenu
               onRotate={() => ask(current, "rotate")}
@@ -283,14 +287,18 @@ function ChannelsBrowser() {
             <MessageChatSquare size={48} className="text-muted-foreground" />
           }
           title={t("channels.emptyTitle")}
-          description={t("channels.emptyDescription")}
+          description={t(
+            canManage
+              ? "channels.emptyDescription"
+              : "channels.emptyDescriptionNoManage",
+          )}
           actions={connectButton}
         />
       ) : (
         <ConnectionList
           connections={list}
           onOpen={(id) => go({ connection: id })}
-          onAsk={ask}
+          onAsk={canManage ? ask : undefined}
         />
       )}
       {dialogs}
@@ -353,7 +361,8 @@ function ConnectionList({
 }: {
   connections: Connection[];
   onOpen: (id: string) => void;
-  onAsk: (c: Connection, action: "rotate" | "delete") => void;
+  /** Absent for a member who can't rotate or delete: no row menu. */
+  onAsk?: (c: Connection, action: "rotate" | "delete") => void;
 }) {
   const t = useT();
   const [{ language }] = usePreferences();
@@ -400,10 +409,12 @@ function ConnectionList({
           >
             <button type="button" onClick={() => onOpen(c.id)} />
           </ListRow>
-          <ConnectionMenu
-            onRotate={() => onAsk(c, "rotate")}
-            onDelete={() => onAsk(c, "delete")}
-          />
+          {onAsk && (
+            <ConnectionMenu
+              onRotate={() => onAsk(c, "rotate")}
+              onDelete={() => onAsk(c, "delete")}
+            />
+          )}
         </li>
       ))}
     </ul>

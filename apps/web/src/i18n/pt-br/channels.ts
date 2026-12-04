@@ -9,6 +9,8 @@ export const channels = {
   "channels.emptyTitle": "Nenhum canal conectado",
   "channels.emptyDescription":
     "Conecte um número de WhatsApp, um bot do Discord ou outra conta para ver as conversas dela aqui.",
+  "channels.emptyDescriptionNoManage":
+    'Nada conectado ainda. Conectar um canal exige a permissão "Manage channels": peça a um owner ou admin.',
   "channels.errorTitle": "Não foi possível carregar os canais",
   "channels.notFoundTitle": "Este canal não está aqui",
   "channels.notFoundDescription":

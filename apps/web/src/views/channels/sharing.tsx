@@ -61,7 +61,7 @@ export function useSharingAccess() {
     /** Label conversations, set visibility, make and revoke share keys. */
     canShare: useCapability("channels:share").granted,
     /** Create and delete the org's label keys and values. */
-    canManageLabels: useCapability("connections:manage").granted,
+    canManageLabels: useCapability("channels:manage").granted,
   };
 }
 
