@@ -983,7 +983,9 @@ export class ChannelsStorage {
         updated_at: new Date(),
       })
       .where("k.organization_id", "=", organizationId)
-      .where("k.id", "=", connectionId);
+      .where("k.id", "=", connectionId)
+      // A virtual connection has nothing in the hub to link.
+      .where("k.virtual_origin_id", "is", null);
     if (linkedBy) {
       q = q.where(
         sql<boolean>`not exists (select 1 from channels.connections o
