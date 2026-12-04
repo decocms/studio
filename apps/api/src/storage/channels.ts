@@ -524,6 +524,38 @@ export class ChannelsStorage {
   }
 
   /**
+   * Whether a share key reads this conversation of the org's connection and,
+   * when `messageId` is given, the conversation holds that message.
+   */
+  async isInScope(
+    organizationId: string,
+    target: {
+      connectionId: string;
+      conversationId: string;
+      messageId?: string;
+    },
+    scope: ChannelReadScope,
+  ): Promise<boolean> {
+    let q = this.db
+      .selectFrom("channels.conversations as c")
+      .select("c.external_id")
+      .where("c.organization_id", "=", organizationId)
+      .where("c.connection_id", "=", target.connectionId)
+      .where("c.external_id", "=", target.conversationId);
+    for (const filter of conversationFilters("c", scope)) q = q.where(filter);
+    if (target.messageId !== undefined) {
+      q = q.where(
+        sql<boolean>`exists (select 1 from channels.messages m
+          where m.organization_id = c.organization_id
+            and m.connection_id = c.connection_id
+            and m.conversation_id = c.external_id
+            and m.external_id = ${target.messageId})`,
+      );
+    }
+    return (await q.executeTakeFirst()) !== undefined;
+  }
+
+  /**
    * A connection with what it holds and where its hub sync stands. Under a
    * share key the counts cover only what it may read (people = the authors
    * of those messages), and the sync state stays hidden.

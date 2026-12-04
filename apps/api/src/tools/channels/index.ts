@@ -14,6 +14,7 @@ import {
   LabelValueSchema,
 } from "@/storage/channels";
 import { MEDIA_VOLUME } from "./hub-media";
+import { shareSendOf, shareSendResult } from "./share-send";
 import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
 
 const SOURCES = [
@@ -102,9 +103,14 @@ const LabelValueIds = z.array(z.string().min(1).max(100)).min(1).max(50);
 const ChannelsScopeSchema = z.object({
   labelValueIds: z.array(z.string().min(1).max(100)).max(50),
   visibility: z.literal("external"),
+  /** Also post to the conversations it reads; keys without it only read. */
+  canSend: z.boolean().optional(),
 });
 
-/** The read-only tools a share key gets, and nothing else. */
+/** A share key's narrowing: what it reads and whether it may post there. */
+type ShareScope = ChannelReadScope & { canSend: boolean };
+
+/** The read-only tools every share key gets. */
 const SHARE_KEY_TOOLS = [
   "CHANNELS_CONNECTION_LIST",
   "CHANNELS_CONNECTION_GET",
@@ -114,15 +120,24 @@ const SHARE_KEY_TOOLS = [
   "CHANNELS_LABEL_LIST",
 ];
 
+/** The one tool a share key created with `can_send` gets besides those. */
+const SHARE_KEY_SEND_TOOL = "CHANNELS_ACTION_SEND";
+
 /**
  * The narrowing a share key carries (`metadata.channelsScope`), or null for a
- * caller without one. Malformed narrowing reads nothing, never everything.
+ * caller without one. Malformed narrowing reads nothing and sends nothing,
+ * never everything.
  */
-function readScopeOf(ctx: StudioContext): ChannelReadScope | null {
+function readScopeOf(ctx: StudioContext): ShareScope | null {
   const raw = ctx.auth.apiKey?.metadata?.channelsScope;
   if (raw === undefined) return null;
   const parsed = ChannelsScopeSchema.safeParse(raw);
-  return { labelValueIds: parsed.success ? parsed.data.labelValueIds : [] };
+  return parsed.success
+    ? {
+        labelValueIds: parsed.data.labelValueIds,
+        canSend: parsed.data.canSend === true,
+      }
+    : { labelValueIds: [], canSend: false };
 }
 
 /** Access first, then the product flag: the flag never widens access. */
@@ -228,11 +243,19 @@ function forScope<
     : connection;
 }
 
-/** A change: never through a share key, whatever its permissions say. */
+/**
+ * A change: never through a share key, whatever its permissions say. The one
+ * thing a share key may do besides reading is `sendThroughShareKey`.
+ */
 async function channelsWrite(ctx: StudioContext) {
   const org = await channelsOrg(ctx);
-  if (readScopeOf(ctx)) {
-    throw new Error("A shared channels key can only read.");
+  const scope = readScopeOf(ctx);
+  if (scope) {
+    throw new Error(
+      scope.canSend
+        ? "A shared channels key can only read and send messages."
+        : "A shared channels key can only read.",
+    );
   }
   return org;
 }
@@ -494,11 +517,14 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
   },
 });
 
-/** The worker behind an org's connection, after access and the flag. */
-async function workerSource(ctx: StudioContext, connectionId: string) {
-  const org = await channelsWrite(ctx);
+/** The worker behind an org's connection. */
+async function workerSource(
+  ctx: StudioContext,
+  orgId: string,
+  connectionId: string,
+) {
   const source = await ctx.storage.channels.connectionSource(
-    org.id,
+    orgId,
     connectionId,
   );
   if (!source) throw new Error(NOT_FOUND);
@@ -530,12 +556,73 @@ const ActionOutput = z.object({ result: z.unknown() });
 async function runAction(
   input: z.infer<typeof ActionInput>,
   ctx: StudioContext,
+  orgId: string,
 ) {
-  const source = await workerSource(ctx, input.connection_id);
+  const source = await workerSource(ctx, orgId, input.connection_id);
   const viewer = await viewerEmail(ctx);
   return {
     result: await callWorkerTool(source, input.tool, input.arguments, viewer),
   };
+}
+
+const OUT_OF_SCOPE =
+  "This key can't send there: the conversation isn't one it reads.";
+
+/**
+ * A share key's send: only with `canSend`, only `send_message`, and only to a
+ * conversation of this connection the key reads, checked here because the
+ * worker would send anywhere. The worker gets arguments Studio wrote, acts as
+ * the person who created the key (it takes no other viewer) and records the
+ * key as the message's `source`.
+ */
+async function sendThroughShareKey(
+  input: z.infer<typeof ActionInput>,
+  ctx: StudioContext,
+  orgId: string,
+  scope: ShareScope,
+) {
+  if (!scope.canSend) throw new Error("A shared channels key can only read.");
+  const source = await ctx.storage.channels.connectionSource(
+    orgId,
+    input.connection_id,
+  );
+  // An unknown connection answers as a conversation out of scope does.
+  if (!source) throw new Error(OUT_OF_SCOPE);
+  const send = shareSendOf(source, input.tool, input.arguments);
+  const reads = await ctx.storage.channels.isInScope(
+    orgId,
+    {
+      connectionId: input.connection_id,
+      conversationId: send.conversationId,
+    },
+    scope,
+  );
+  if (!reads) throw new Error(OUT_OF_SCOPE);
+  if (
+    send.replyTo !== null &&
+    !(await ctx.storage.channels.isInScope(
+      orgId,
+      {
+        connectionId: input.connection_id,
+        conversationId: send.conversationId,
+        messageId: send.replyTo,
+      },
+      scope,
+    ))
+  ) {
+    throw new Error("The message to answer isn't in that conversation.");
+  }
+  const viewer = await viewerEmail(ctx);
+  const result = await callWorkerTool(
+    source,
+    input.tool,
+    {
+      ...send.arguments,
+      source: `share:${ctx.auth.apiKey?.id ?? ""}`.slice(0, 40),
+    },
+    viewer,
+  );
+  return { result: shareSendResult(result) };
 }
 
 export const CHANNELS_ACTION_LIST = defineTool({
@@ -560,11 +647,14 @@ export const CHANNELS_ACTION_LIST = defineTool({
       }),
     ),
   }),
-  handler: async (input, ctx) => ({
-    actions: await listWorkerTools(
-      await workerSource(ctx, input.connection_id),
-    ),
-  }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    return {
+      actions: await listWorkerTools(
+        await workerSource(ctx, org.id, input.connection_id),
+      ),
+    };
+  },
 });
 
 export const CHANNELS_ACTION_CALL = defineTool({
@@ -586,14 +676,15 @@ export const CHANNELS_ACTION_CALL = defineTool({
         `'${input.tool}' sends or changes what was sent: run it with CHANNELS_ACTION_SEND.`,
       );
     }
-    return runAction(input, ctx);
+    const org = await channelsWrite(ctx);
+    return runAction(input, ctx, org.id);
   },
 });
 
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection's worker, as you (send_message, update_message, cancel_message, list_outbox). See CHANNELS_ACTION_LIST for their inputs.",
+    "Send, edit or cancel a message through a channel connection's worker, as you (send_message, update_message, cancel_message, list_outbox). See CHANNELS_ACTION_LIST for their inputs. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack).",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -609,7 +700,9 @@ export const CHANNELS_ACTION_SEND = defineTool({
         `'${input.tool}' isn't a send action: run it with CHANNELS_ACTION_CALL.`,
       );
     }
-    return runAction(input, ctx);
+    const { org, scope } = await channelsRead(ctx);
+    if (scope) return sendThroughShareKey(input, ctx, org.id, scope);
+    return runAction(input, ctx, org.id);
   },
 });
 
@@ -741,7 +834,7 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
 export const CHANNELS_SHARE_KEY_CREATE = defineTool({
   name: "CHANNELS_SHARE_KEY_CREATE",
   description:
-    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. Revoke it like any API key. The key is shown only this once.",
+    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. With `can_send` the key also posts messages to those same conversations through CHANNELS_ACTION_SEND; they go out as the channel's bot, recorded under your name. Revoke it like any API key. The key is shown only this once.",
   annotations: {
     title: "Create Channel Share Key",
     readOnlyHint: false,
@@ -752,6 +845,12 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
   inputSchema: z.object({
     name: z.string().trim().min(1).max(64),
     label_value_ids: LabelValueIds,
+    can_send: z
+      .boolean()
+      .optional()
+      .describe(
+        "Also let the key send messages to the conversations it reads. Off: read only.",
+      ),
     expires_in_days: z.number().int().min(1).max(3650).optional(),
   }),
   outputSchema: z.object({
@@ -770,10 +869,14 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
     if (known.length !== labelValueIds.length) {
       throw new Error("A label value isn't this organization's.");
     }
-    const permissions = { self: SHARE_KEY_TOOLS };
+    const permissions = {
+      self: input.can_send
+        ? [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL]
+        : SHARE_KEY_TOOLS,
+    };
     if (!(await ctx.access.canGrant(permissions))) {
       throw new Error(
-        "Insufficient privileges: a share key cannot read what you can't.",
+        "Insufficient privileges: a share key cannot read or send what you can't.",
       );
     }
     const created = await ctx.boundAuth.apiKey.create({
@@ -783,7 +886,11 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
         ? input.expires_in_days * 24 * 60 * 60
         : undefined,
       metadata: {
-        channelsScope: { labelValueIds, visibility: "external" },
+        channelsScope: {
+          labelValueIds,
+          visibility: "external",
+          ...(input.can_send ? { canSend: true } : {}),
+        },
         organization: ctx.organization,
       },
     });

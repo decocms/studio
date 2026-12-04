@@ -952,6 +952,7 @@ export interface StudioToolIO {
     input: {
       name: string;
       label_value_ids: string[];
+      can_send?: boolean | undefined;
       expires_in_days?: number | undefined;
     };
     output: {

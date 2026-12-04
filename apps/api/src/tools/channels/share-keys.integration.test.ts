@@ -410,6 +410,63 @@ describe("channels share keys", () => {
     expect(data?.metadata).toMatchObject({
       channelsScope: { labelValueIds: [acmeValueId], visibility: "external" },
     });
+    expect(data?.metadata).not.toHaveProperty("channelsScope.canSend");
+  });
+
+  it("creates a key that also sends only when asked to", async () => {
+    await CHANNELS_SHARE_KEY_CREATE.handler(
+      { name: "acme writes", label_value_ids: [acmeValueId], can_send: true },
+      makeCtx("CHANNELS_SHARE_KEY_CREATE", owner),
+    );
+    const data = created.at(-1);
+    expect(data?.permissions).toEqual({
+      self: [
+        "CHANNELS_CONNECTION_LIST",
+        "CHANNELS_CONNECTION_GET",
+        "CHANNELS_CONVERSATION_LIST",
+        "CHANNELS_MESSAGE_LIST",
+        "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_LABEL_LIST",
+        "CHANNELS_ACTION_SEND",
+      ],
+    });
+    expect(data?.metadata).toMatchObject({
+      channelsScope: {
+        labelValueIds: [acmeValueId],
+        visibility: "external",
+        canSend: true,
+      },
+    });
+  });
+
+  it("a creator who can't send can't create a key that sends", async () => {
+    const reader: Principal = {
+      kind: "apiKey",
+      allowlist: {
+        self: [
+          "CHANNELS_SHARE_KEY_CREATE",
+          "CHANNELS_CONNECTION_LIST",
+          "CHANNELS_CONNECTION_GET",
+          "CHANNELS_CONVERSATION_LIST",
+          "CHANNELS_MESSAGE_LIST",
+          "CHANNELS_MESSAGE_SEARCH",
+          "CHANNELS_LABEL_LIST",
+        ],
+      },
+    };
+    const before = created.length;
+    await expect(
+      CHANNELS_SHARE_KEY_CREATE.handler(
+        { name: "sends", label_value_ids: [acmeValueId], can_send: true },
+        makeCtx("CHANNELS_SHARE_KEY_CREATE", reader),
+      ),
+    ).rejects.toThrow("Insufficient privileges");
+    expect(created).toHaveLength(before);
+    await CHANNELS_SHARE_KEY_CREATE.handler(
+      { name: "reads", label_value_ids: [acmeValueId] },
+      makeCtx("CHANNELS_SHARE_KEY_CREATE", reader),
+    );
+    expect(created).toHaveLength(before + 1);
   });
 
   it("refuses label values that aren't the org's", async () => {
