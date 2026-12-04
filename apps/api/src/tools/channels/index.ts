@@ -1,4 +1,3 @@
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -148,15 +147,11 @@ function readScopeOf(ctx: StudioContext): ShareScope | null {
     : { labelValueIds: [], canSend: false };
 }
 
-/** Access first, then the product flag: the flag never widens access. */
+/** Every organization has Channels: the caller's access is the only gate. */
 async function channelsOrg(ctx: StudioContext) {
   requireAuth(ctx);
   const org = requireOrganization(ctx);
   await ctx.access.check();
-  const settings = await ctx.storage.organizationSettings.get(org.id);
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
-    throw new Error("Channels are not enabled for this organization");
-  }
   return org;
 }
 

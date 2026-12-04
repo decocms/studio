@@ -1,12 +1,9 @@
 export const channels = {
   "channels.nav": "Channels",
-  "channels.unavailableTitle": "Channels aren't enabled",
-  "channels.unavailableDescription":
-    "Channels aren't turned on for this organization.",
   "channels.connect": "Connect a channel",
   "channels.emptyTitle": "No channels connected",
   "channels.emptyDescription":
-    "Connect a WhatsApp number, a Discord bot or another account so its conversations show up here.",
+    "Channels bring conversations from WhatsApp, Discord, Slack and other outside sources into Studio, where your team and your agents read and search them. Connect an account to get the token its worker sends them with.",
   "channels.errorTitle": "Couldn't load channels",
   "channels.notFoundTitle": "This channel isn't here",
   "channels.notFoundDescription":

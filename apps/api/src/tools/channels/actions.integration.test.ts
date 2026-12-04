@@ -231,9 +231,6 @@ describe("CHANNELS_ACTION tools", () => {
     channels = new ChannelsStorage(database.db);
     users = new UserStorage(database.db);
     organizationSettings = new OrganizationSettingsStorage(database.db);
-    await organizationSettings.upsert(ORG_ID, {
-      flags: { channels_enabled: true },
-    });
     const own = await channels.createConnection({
       organizationId: ORG_ID,
       source: "whatsapp",

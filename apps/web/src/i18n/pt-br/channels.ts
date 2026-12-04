@@ -2,13 +2,10 @@ import type { channels as channelsEn } from "../en/channels.ts";
 
 export const channels = {
   "channels.nav": "Canais",
-  "channels.unavailableTitle": "Canais não estão ativados",
-  "channels.unavailableDescription":
-    "Canais não estão ligados para esta organização.",
   "channels.connect": "Conectar um canal",
   "channels.emptyTitle": "Nenhum canal conectado",
   "channels.emptyDescription":
-    "Conecte um número de WhatsApp, um bot do Discord ou outra conta para ver as conversas dela aqui.",
+    "Canais trazem para o Studio as conversas do WhatsApp, Discord, Slack e outras fontes externas, onde o seu time e os seus agentes leem e buscam. Conecte uma conta para receber o token com que o worker dela envia as conversas.",
   "channels.errorTitle": "Não foi possível carregar os canais",
   "channels.notFoundTitle": "Este canal não está aqui",
   "channels.notFoundDescription":
