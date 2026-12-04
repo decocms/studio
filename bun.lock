@@ -76,6 +76,7 @@
         "better-auth": "1.4.22",
         "croner": "^9.1.0",
         "degit": "^2.8.4",
+        "disposable-email-domains-js": "2.6.0",
         "hono": "^4.10.7",
         "jose": "^6.0.11",
         "nanoid": "^5.1.6",
@@ -2164,6 +2165,8 @@
     "devlop": ["devlop@1.1.0", "", { "dependencies": { "dequal": "^2.0.0" } }, "sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA=="],
 
     "diff": ["diff@8.0.4", "", {}, "sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw=="],
+
+    "disposable-email-domains-js": ["disposable-email-domains-js@2.6.0", "", {}, "sha512-1p2KFygBedsesqeF0WONLFNVvM2UR5U6GcTjb3UnnTunXVFVzz0dFNLmgVxGGsP1KsH0hXigptNX65ybB2bXFA=="],
 
     "doctrine": ["doctrine@3.0.0", "", { "dependencies": { "esutils": "^2.0.2" } }, "sha512-yS+Q5i3hBf7GBkd4KG8a7eBNNWNGLTaEwwYWUijIYM7zrlYDM0BFXHjjPWlWZ1Rg7UaddZeIDmi9jF3HmqiQ2w=="],
 
