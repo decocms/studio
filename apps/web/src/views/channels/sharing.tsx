@@ -262,12 +262,16 @@ export function LabelChecklist({
                   onSelect={() => onToggle(v.id)}
                   className="cursor-pointer gap-2"
                 >
-                  <Checkbox
-                    checked={stateOf(v.id)}
-                    tabIndex={-1}
+                  {/* Drawn only: the item is what is clicked. Inside a form the
+                      checkbox echoes each change as a click of its own, which
+                      must not reach the item and toggle it again. */}
+                  <span
                     aria-hidden
-                    className="pointer-events-none"
-                  />
+                    className="pointer-events-none flex"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Checkbox checked={stateOf(v.id)} tabIndex={-1} />
+                  </span>
                   <span className="min-w-0 flex-1 truncate">{v.value}</span>
                   {locked && (
                     <Lock01

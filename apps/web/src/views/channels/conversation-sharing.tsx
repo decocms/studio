@@ -172,7 +172,6 @@ export function ConversationSharing({
               save({ visibility: value });
             }
           }}
-          className="w-full *:data-[slot=toggle-group-item]:flex-1"
         >
           <ToggleGroupItem value="internal">
             {t("channelsSharing.internal")}

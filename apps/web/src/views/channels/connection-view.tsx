@@ -311,7 +311,7 @@ export function ConnectionView({
                         )}
                       </span>
                       <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
-                        <span className="min-w-0 truncate text-xs text-muted-foreground">
+                        <span className="shrink-0 text-xs text-muted-foreground">
                           {c.kind !== "unknown"
                             ? c.kind
                             : channelName(connection.source)}

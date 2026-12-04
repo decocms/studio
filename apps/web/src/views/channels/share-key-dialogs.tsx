@@ -146,7 +146,7 @@ export function ShareKeyDialog({
             <div className="overflow-hidden rounded-lg border">
               <LabelChecklist
                 keys={keys}
-                className="max-h-44"
+                className="max-h-60"
                 stateOf={(id) => valueIds.includes(id)}
                 onToggle={(id) =>
                   setValueIds(

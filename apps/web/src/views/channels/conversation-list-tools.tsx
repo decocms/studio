@@ -94,7 +94,6 @@ export function ConversationFilterButton({
                   value === "internal" || value === "external" ? value : null,
               })
             }
-            className="w-full *:data-[slot=toggle-group-item]:flex-1"
           >
             <ToggleGroupItem value="all">
               {t("channelsSharing.filterAll")}
