@@ -210,3 +210,64 @@ export function createNoRedirectFetch(
     return res;
   };
 }
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Wraps `fetch` to follow redirects the way `fetch` does (307/308 resend the
+ * method and body; 301/302 turn a POST into a GET; 303 turns anything but
+ * HEAD into a GET), but vets every hop with `guard` and drops
+ * `Authorization` when a hop changes origin. The first URL is the caller's
+ * to vet.
+ */
+export function createGuardedRedirectFetch(
+  guard: (url: string) => Promise<string | null>,
+  fetchImpl: (
+    url: string | URL,
+    init?: RequestInit,
+  ) => Promise<Response> = fetch,
+  maxRedirects = 5,
+): (url: string | URL, init?: RequestInit) => Promise<Response> {
+  return async (input, init = {}) => {
+    let url = new URL(input);
+    let method = (init.method ?? "GET").toUpperCase();
+    let body = init.body;
+    const headers = new Headers(init.headers);
+
+    for (let hop = 0; ; hop++) {
+      const res = await fetchImpl(url, {
+        ...init,
+        method,
+        body,
+        headers,
+        redirect: "manual",
+      });
+      const location = res.headers.get("location");
+      if (!REDIRECT_STATUSES.has(res.status) || !location) return res;
+      await res.body?.cancel().catch(() => {});
+
+      if (hop >= maxRedirects) {
+        throw new Error("Too many redirects from the remote server");
+      }
+      const next = new URL(location, url);
+      const blocked = await guard(next.href);
+      if (blocked) {
+        throw new Error(`Refusing to follow a redirect: ${blocked}`);
+      }
+      if (next.origin !== url.origin) headers.delete("authorization");
+
+      const toGet =
+        res.status === 303
+          ? method !== "GET" && method !== "HEAD"
+          : (res.status === 301 || res.status === 302) && method === "POST";
+      if (toGet) {
+        method = "GET";
+        body = undefined;
+        headers.delete("content-type");
+      } else if (body instanceof ReadableStream) {
+        throw new Error("Cannot resend a streamed request body on redirect");
+      }
+      url = next;
+    }
+  };
+}

@@ -204,6 +204,14 @@ export interface ChannelLabel {
   value: string;
 }
 
+/**
+ * A label on a conversation, with who keeps it there: a person (`manual`) or
+ * the source through ingestion (`ingest`), which puts it back when removed.
+ */
+export interface ChannelConversationLabel extends ChannelLabel {
+  source: "manual" | "ingest";
+}
+
 export interface ChannelLabelKey {
   id: string;
   key: string;
@@ -220,7 +228,7 @@ export interface ChannelConversation {
   started_at: string | null;
   last_message_at: string | null;
   visibility: ChannelVisibility;
-  labels: ChannelLabel[];
+  labels: ChannelConversationLabel[];
 }
 
 /**
@@ -1230,8 +1238,11 @@ export class ChannelsStorage {
     organizationId: string,
     opts: {
       connectionId?: string;
+      /** With `connectionId`, that one conversation. */
+      conversationId?: string;
       query?: string;
       labelValueIds?: string[];
+      visibility?: ChannelVisibility;
       limit: number;
       cursor?: string;
       /**
@@ -1239,6 +1250,12 @@ export class ChannelsStorage {
        * the rows and in the cursor's order (a virtual connection's own id).
        */
       as?: string;
+      /**
+       * Break ties between conversations by their ids' bytes instead of the
+       * database's collation, so pages from several places (an org's own and
+       * its virtual connections') merge in one order outside the database.
+       */
+      byteOrder?: boolean;
     },
     scope: ChannelReadScope | null = null,
   ): Promise<{
@@ -1259,6 +1276,12 @@ export class ChannelsStorage {
     if (opts.connectionId) {
       q = q.where("c.connection_id", "=", opts.connectionId);
     }
+    if (opts.conversationId) {
+      q = q.where("c.external_id", "=", opts.conversationId);
+    }
+    if (opts.visibility) {
+      q = q.where("c.visibility", "=", opts.visibility);
+    }
     if (opts.query) {
       q = q.where("c.title", "ilike", `%${escapeLike(opts.query)}%`);
     }
@@ -1266,7 +1289,10 @@ export class ChannelsStorage {
       const listed = opts.as
         ? sql<string>`${opts.as}::text`
         : sql<string>`c.connection_id`;
-      const tail = sql<boolean>`(${listed}, c.external_id) < (${after.c}, ${after.e})`;
+      const tail = opts.byteOrder
+        ? sql<boolean>`(${listed} collate "C", c.external_id collate "C")
+            < (${after.c}::text collate "C", ${after.e}::text collate "C")`
+        : sql<boolean>`(${listed}, c.external_id) < (${after.c}, ${after.e})`;
       q = q.where(
         after.at === null
           ? sql<boolean>`c.last_message_at is null and ${tail}`
@@ -1277,8 +1303,16 @@ export class ChannelsStorage {
     }
     const rows = await q
       .orderBy(sql`c.last_message_at desc nulls last`)
-      .orderBy("c.connection_id", "desc")
-      .orderBy("c.external_id", "desc")
+      .orderBy(
+        opts.byteOrder
+          ? sql`c.connection_id collate "C" desc`
+          : sql`c.connection_id desc`,
+      )
+      .orderBy(
+        opts.byteOrder
+          ? sql`c.external_id collate "C" desc`
+          : sql`c.external_id desc`,
+      )
       .limit(opts.limit + 1)
       .execute();
     const page = rows.slice(0, opts.limit);
@@ -1313,8 +1347,8 @@ export class ChannelsStorage {
     organizationId: string,
     conversations: { connection_id: string; external_id: string }[],
     scope: ChannelReadScope | null,
-  ): Promise<Map<string, ChannelLabel[]>> {
-    const byConversation = new Map<string, ChannelLabel[]>();
+  ): Promise<Map<string, ChannelConversationLabel[]>> {
+    const byConversation = new Map<string, ChannelConversationLabel[]>();
     if (conversations.length === 0) return byConversation;
     if (scope && scope.labelValueIds.length === 0) return byConversation;
     let q = this.db
@@ -1328,6 +1362,7 @@ export class ChannelsStorage {
         "k.key",
         "v.id as value_id",
         "v.value",
+        "l.source",
       ])
       .where("l.organization_id", "=", organizationId)
       .where(
@@ -1345,6 +1380,7 @@ export class ChannelsStorage {
         key: r.key,
         value_id: r.value_id,
         value: r.value,
+        source: r.source,
       });
       byConversation.set(key, list);
     }
@@ -1566,7 +1602,10 @@ export class ChannelsStorage {
       remove: string[];
       visibility?: ChannelVisibility;
     },
-  ): Promise<{ visibility: ChannelVisibility; labels: ChannelLabel[] } | null> {
+  ): Promise<{
+    visibility: ChannelVisibility;
+    labels: ChannelConversationLabel[];
+  } | null> {
     const conversation = await this.db
       .selectFrom("channels.conversations")
       .select(["connection_id", "external_id"])

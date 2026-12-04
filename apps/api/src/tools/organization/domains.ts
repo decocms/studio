@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { GENERIC_EMAIL_DOMAINS } from "../../auth";
+import { isCorporateEmailDomain } from "../../auth/org-assurance-policy";
 import {
   checkDomainTxt,
   generateVerificationToken,
@@ -61,7 +61,7 @@ function normalizeDomain(raw: string): string {
       `Invalid domain format: "${domain}". Must be a valid domain like "acme.com"`,
     );
   }
-  if (GENERIC_EMAIL_DOMAINS.has(domain)) {
+  if (!isCorporateEmailDomain(domain)) {
     throw new Error(
       `Cannot claim generic email domain "${domain}". Only corporate domains are allowed.`,
     );
@@ -200,6 +200,11 @@ export const ORGANIZATION_DOMAIN_UPDATE = defineTool({
 
     if (input.joinMode !== "off" && domain.verificationStatus !== "verified") {
       throw new Error("Verify the domain before enabling join requests.");
+    }
+    if (input.joinMode !== "off" && !isCorporateEmailDomain(domain.domain)) {
+      throw new Error(
+        `Cannot enable join requests for public or disposable email domain "${domain.domain}".`,
+      );
     }
 
     const updated = await ctx.storage.organizationDomains.updateJoinMode(

@@ -53,6 +53,8 @@ import {
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
 } from "./index";
+import { forgetOpenedShareKeys } from "./virtual";
+import { createBoundAuthClient } from "../../core/context-factory";
 
 /**
  * A channel added with a share key, through the tools and its file route:
@@ -178,6 +180,8 @@ describe("a channel added with a share key", () => {
     input: I,
     principal?: Principal,
   ): Promise<Awaited<O>> {
+    // Each call opens the stored key anew, as one made seconds later would.
+    forgetOpenedShareKeys();
     try {
       const output = await tool.handler(
         input,
@@ -225,7 +229,11 @@ describe("a channel added with a share key", () => {
   const files = new Hono<{ Variables: { studioContext: StudioContext } }>();
 
   /** GET the file route as the receiving org; a `url` a tool returned, or parts. */
-  const fetchFile = (url: string, principal?: Principal) => {
+  const fetchFile = (
+    url: string,
+    principal?: Principal,
+    headers?: Record<string, string>,
+  ) => {
     const app = new Hono<{ Variables: { studioContext: StudioContext } }>();
     app.use("*", async (c, next) => {
       c.set(
@@ -235,7 +243,8 @@ describe("a channel added with a share key", () => {
       await next();
     });
     app.route(`/api/${RECEIVER}`, files);
-    return app.request(`http://test${url}`);
+    forgetOpenedShareKeys();
+    return app.request(`http://test${url}`, { headers });
   };
 
   const fileUrl = (
@@ -266,6 +275,11 @@ describe("a channel added with a share key", () => {
               { name: "send_message", description: "Send a message" },
               { name: "list_outbox" },
             ],
+          });
+        }
+        if (body.params.arguments?.text === "break") {
+          return new Response("account +5500000009001 is banned", {
+            status: 500,
           });
         }
         calls.push({
@@ -370,6 +384,13 @@ describe("a channel added with a share key", () => {
               type: "image/jpeg",
               size: 4,
               path: PHOTO,
+              media: copied("client-group", "m-file"),
+            },
+            { name: "elsewhere.pdf", url: "https://files.example/e.pdf" },
+            {
+              type: "image/jpeg",
+              url: "https://files.example/gone.jpg",
+              path: "channels/media/whatsapp/client-group/m-file/1.jpg",
               media: copied("client-group", "m-file"),
             },
           ],
@@ -686,7 +707,47 @@ describe("a channel added with a share key", () => {
             message_id: "m-file",
           },
         },
+        // What the source said of where a file is stays on the other side:
+        // one never stored, and one whose stored file is gone.
+        { name: "elsewhere.pdf" },
+        {
+          type: "image/jpeg",
+          media: {
+            status: "pending",
+            conversation_id: "client-group",
+            message_id: "m-file",
+          },
+        },
       ]);
+    });
+
+    it("finds one conversation by id, and has none that are external", async () => {
+      const list = async (input: {
+        conversation_id?: string;
+        visibility?: "internal" | "external";
+      }) =>
+        (
+          await receive(CHANNELS_CONVERSATION_LIST, {
+            connection_id: whatsapp,
+            limit: 50,
+            ...input,
+          })
+        ).conversations.map((c) => c.id);
+      expect(await list({ conversation_id: "client-group" })).toEqual([
+        "client-group",
+      ]);
+      expect(await list({ conversation_id: "other-client" })).toEqual([]);
+      expect(await list({ visibility: "internal" })).toEqual(["client-group"]);
+      expect(await list({ visibility: "external" })).toEqual([]);
+      // Unfiltered by connection, the same holds for the merged list.
+      expect(
+        (
+          await receive(CHANNELS_CONVERSATION_LIST, {
+            visibility: "external",
+            limit: 50,
+          })
+        ).conversations,
+      ).toEqual([]);
     });
 
     it("reads nothing outside the key's scope", async () => {
@@ -774,8 +835,20 @@ describe("a channel added with a share key", () => {
         expect(res.status).toBe(200);
         expect(new Uint8Array(await res.arrayBuffer())).toEqual(JPEG);
         expect(res.headers.get("x-content-type-options")).toBe("nosniff");
-        expect(res.headers.get("cache-control")).toBe("private, max-age=0");
+        expect(res.headers.get("cache-control")).toBe("private, max-age=300");
       }
+    });
+
+    it("serves one byte range of a file", async () => {
+      const url = fileUrl(whatsapp, "client-group", "m-file", PHOTO);
+      const part = await fetchFile(url, undefined, { range: "bytes=1-2" });
+      expect(part.status).toBe(206);
+      expect(part.headers.get("content-range")).toBe("bytes 1-2/4");
+      expect(new Uint8Array(await part.arrayBuffer())).toEqual(
+        JPEG.subarray(1, 3),
+      );
+      const past = await fetchFile(url, undefined, { range: "bytes=9-" });
+      expect(past.status).toBe(416);
     });
 
     it("answers 404 for anything else", async () => {
@@ -848,6 +921,20 @@ describe("a channel added with a share key", () => {
       activity: null,
       file: 404,
     };
+
+    it("takes a key it just opened as still open for a few seconds, no longer", async () => {
+      forgetOpenedShareKeys();
+      const list = () =>
+        CHANNELS_CONVERSATION_LIST.handler(
+          { connection_id: whatsapp, limit: 50 },
+          makeCtx(RECEIVER, "CHANNELS_CONVERSATION_LIST"),
+        );
+      expect((await list()).conversations).toHaveLength(1);
+      keys.delete(KEY);
+      expect((await list()).conversations).toHaveLength(1);
+      forgetOpenedShareKeys();
+      expect((await list()).conversations).toEqual([]);
+    });
 
     it("reads empty once the key is revoked, and still lists the channel", async () => {
       keys.delete(KEY);
@@ -1090,6 +1177,15 @@ describe("a channel added with a share key", () => {
         ]);
       });
 
+      it("says nothing of why the worker refused", async () => {
+        await expect(
+          send(sending, "send_message", {
+            group_jid: "client-group",
+            text: "break",
+          }),
+        ).rejects.toThrow("The message couldn't be sent. Try again later.");
+      });
+
       it("refuses a conversation or a message the key doesn't read", async () => {
         const outside = "That conversation isn't in this channel.";
         for (const group_jid of [
@@ -1171,6 +1267,46 @@ describe("a channel added with a share key", () => {
     });
   });
 
+  describe("opening a key outside a request", () => {
+    // How a scheduled agent's context builds its auth: no headers, the
+    // member's role, and the database (`automation-context.ts`).
+    const verified = {
+      valid: true,
+      key: {
+        id: KEY_ID,
+        userId: OWNER_USER,
+        permissions: { self: READ_TOOLS },
+        metadata: { organization: { id: OWNER } },
+      },
+    };
+    const auth = (result: unknown) =>
+      ({ api: { verifyApiKey: async () => result } }) as never;
+    const background = (result: unknown, withDb = true) =>
+      createBoundAuthClient({
+        auth: auth(result),
+        headers: new Headers(),
+        role: "owner",
+        userId: RECEIVER_USER,
+        ...(withDb ? { db: database.db } : {}),
+      });
+
+    it("verifies a key with the database at hand", async () => {
+      expect(await background(verified).apiKey.verify(KEY)).toEqual({
+        id: KEY_ID,
+        userId: OWNER_USER,
+        permissions: { self: READ_TOOLS },
+        metadata: { organization: { id: OWNER } },
+      });
+    });
+
+    it("opens nothing for an invalid key or without a database", async () => {
+      expect(
+        await background({ valid: false, key: null }).apiKey.verify(KEY),
+      ).toBeNull();
+      expect(await background(verified, false).apiKey.verify(KEY)).toBeNull();
+    });
+  });
+
   it("told the receiving org nothing that names the other side", () => {
     const forbidden = [
       OWNER,
@@ -1188,6 +1324,8 @@ describe("a channel added with a share key", () => {
       `"${OWNER_USER}"`,
       "+5500000009001",
       "T0OWNER",
+      "files.example",
+      "banned",
       `${OWNER} whatsapp`,
       "hidden",
     ];

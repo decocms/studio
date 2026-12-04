@@ -108,6 +108,13 @@ export interface BoundAuthClient {
    */
   isApiKeyPrincipal?: boolean;
 
+  /**
+   * Tool names an MCP OAuth token was granted through `self:` scopes. When
+   * present, `AccessControl` allows only these tools, even for admin/owner.
+   * Absent for every other principal and for tokens without a `self:` scope.
+   */
+  oauthToolScopes?: ReadonlySet<string>;
+
   // Organization APIs (bound with headers)
   organization: {
     create(data: {

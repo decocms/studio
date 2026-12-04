@@ -744,8 +744,28 @@ export const KEYS = {
     ["channels", orgId, "connections"] as const,
   channelsConnection: (orgId: string, connectionId: string) =>
     ["channels", orgId, "connection", connectionId] as const,
-  channelsConversations: (orgId: string, connectionId: string, query = "") =>
-    ["channels", orgId, "conversations", connectionId, query] as const,
+  // Every list of a connection's conversations, whatever its search and filters.
+  channelsConversationLists: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "conversations", connectionId] as const,
+  channelsConversations: (
+    orgId: string,
+    connectionId: string,
+    query = "",
+    filter = "",
+  ) =>
+    ["channels", orgId, "conversations", connectionId, query, filter] as const,
+  // Every conversation of a connection asked for by id.
+  channelsConversationDetails: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "conversation", connectionId] as const,
+  channelsConversation: (
+    orgId: string,
+    connectionId: string,
+    conversationId: string,
+  ) =>
+    ["channels", orgId, "conversation", connectionId, conversationId] as const,
+  channelsLabels: (orgId: string) => ["channels", orgId, "labels"] as const,
+  channelsShareKeys: (orgId: string) =>
+    ["channels", orgId, "share-keys"] as const,
   channelsMessages: (
     orgId: string,
     connectionId: string,

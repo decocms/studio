@@ -49,12 +49,10 @@ import { seedOrgDb } from "./org";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
 import { ADMIN_ROLES, type BuiltinRole } from "@decocms/shared/auth/roles";
+import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
 import { createSSOConfig } from "./sso";
-import {
-  displayNameFromEmail,
-  GENERIC_EMAIL_DOMAINS,
-} from "./org-assurance-policy";
+import { displayNameFromEmail } from "./org-assurance-policy";
 import {
   ensureUserOrganization,
   type AuthOrganizationApi,
@@ -348,20 +346,7 @@ const plugins = [
       minExpiresIn: 5 / 1440, // 5 minutes in days (default is 1 day)
     },
     enableSessionForAPIKeys: true,
-    customAPIKeyGetter: (ctx) => {
-      // Skip API key validation when MCP OAuth session auth is being used
-      // The Bearer token in this case is an OAuth access token, not an API key
-      const isMcpSessionAuth = ctx.headers?.get("X-MCP-Session-Auth");
-      if (isMcpSessionAuth === "true") {
-        return null;
-      }
-
-      const header = ctx.headers?.get("Authorization");
-      if (header?.startsWith("Bearer ")) {
-        return header.replace("Bearer ", "").trim();
-      }
-      return null;
-    },
+    customAPIKeyGetter: apiKeyForSessionCall,
     // No `defaultPermissions`: every key is created with an explicit scope (the
     // API_KEY_CREATE tool requires `permissions`, and the internal minters pass
     // their own). A key is authorized solely by its allowlist — see
@@ -445,8 +430,6 @@ const plugins = [
     ? [passkey(createPasskeyConfig(getBaseUrl()))]
     : []),
 ];
-
-export { GENERIC_EMAIL_DOMAINS };
 
 const databaseUrl = getDatabaseUrl();
 

@@ -26,6 +26,7 @@ import {
   resolveVirtual,
   type ShareScope,
   type VirtualOrigin,
+  VIRTUAL_FAN_OUT,
   virtualConversation,
   virtualExternalId,
   virtualMessages,
@@ -66,6 +67,14 @@ const LabelSchema = z.object({
   value: z.string(),
 });
 
+/**
+ * A label on a conversation. `source` says who keeps it there: a person
+ * (`manual`) or the channel's source (`ingest`), which puts it back.
+ */
+const ConversationLabelSchema = LabelSchema.extend({
+  source: z.enum(["manual", "ingest"]),
+});
+
 const VisibilitySchema = z.enum(["internal", "external"]);
 
 const ConversationSchema = z.object({
@@ -79,7 +88,7 @@ const ConversationSchema = z.object({
   last_message_at: z.string().nullable(),
   /** internal: only this org; external: also share keys for one of its labels. */
   visibility: VisibilitySchema,
-  labels: z.array(LabelSchema),
+  labels: z.array(ConversationLabelSchema),
 });
 
 const MessageSchema = z.object({
@@ -582,7 +591,7 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LIST = defineTool({
   name: "CHANNELS_CONVERSATION_LIST",
   description:
-    "List channel conversations, newest activity first, with their visibility and labels. Filter by connection, by a piece of the title, or by label values (any of them, ids from CHANNELS_LABEL_LIST); page with the returned cursor.",
+    "List channel conversations, newest activity first, with their visibility and labels. Filter by connection, by a piece of the title, by visibility, or by label values (any of them, ids from CHANNELS_LABEL_LIST); `conversation_id` with `connection_id` returns that one conversation. Page with the returned cursor.",
   annotations: {
     title: "List Channel Conversations",
     readOnlyHint: true,
@@ -592,8 +601,10 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
   },
   inputSchema: z.object({
     connection_id: z.string().min(1).max(100).optional(),
+    conversation_id: z.string().min(1).max(512).optional(),
     query: z.string().trim().min(1).max(200).optional(),
     label_value_ids: LabelValueIds.optional(),
+    visibility: VisibilitySchema.optional(),
     limit: limit(200),
     cursor: z.string().max(2000).optional(),
   }),
@@ -613,13 +624,25 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
     const emptyPage = { conversations: [], nextCursor: null };
     const listVirtual = async (row: ChannelVirtualConnection) => {
       const origin = origins.get(row.id);
-      // The label filter names this org's labels, which these never carry.
-      if (!origin || input.label_value_ids?.length) return emptyPage;
+      // The label filter names this org's labels, which these never carry,
+      // and here every one of them is internal: nobody else reads it.
+      if (
+        !origin ||
+        input.label_value_ids?.length ||
+        input.visibility === "external"
+      ) {
+        return emptyPage;
+      }
       const page = await ctx.storage.channels.listConversations(
         origin.organizationId,
         {
           connectionId: origin.connectionId,
           as: row.id,
+          byteOrder: true,
+          // A conversation's id is only unique inside its connection.
+          conversationId: input.connection_id
+            ? input.conversation_id
+            : undefined,
           query: input.query,
           limit: input.limit,
           cursor: input.cursor,
@@ -643,17 +666,25 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
       org.id,
       {
         connectionId: input.connection_id,
+        // A conversation's id is only unique inside its connection.
+        conversationId: input.connection_id ? input.conversation_id : undefined,
         query: input.query,
         labelValueIds: input.label_value_ids,
+        visibility: input.visibility,
         limit: input.limit,
         cursor: input.cursor,
+        // Merged below with the virtual connections' pages, in one order.
+        byteOrder: rows.length > 0,
       },
       scope,
     );
     if (rows.length === 0) {
       return { conversations: own.conversations, next_cursor: own.nextCursor };
     }
-    const pages = [own, ...(await Promise.all(rows.map(listVirtual)))];
+    const pages = [
+      own,
+      ...(await Promise.all(rows.slice(0, VIRTUAL_FAN_OUT).map(listVirtual))),
+    ];
     const conversations = mergeConversations(
       pages.map((p) => p.conversations),
       input.limit,
@@ -802,7 +833,12 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
     if (rows.length === 0) return { messages: own };
     return {
       messages: mergeMessages(
-        [own, ...(await Promise.all(rows.map(searchVirtual)))],
+        [
+          own,
+          ...(await Promise.all(
+            rows.slice(0, VIRTUAL_FAN_OUT).map(searchVirtual),
+          )),
+        ],
         input.limit,
       ),
     };
@@ -913,13 +949,37 @@ async function sendThroughShareKey(
   ) {
     throw new Error("The message to answer isn't in that conversation.");
   }
-  const result = await callWorkerTool(
-    source,
-    input.tool,
-    { ...send.arguments, source: `share:${target.keyId}`.slice(0, 40) },
-    await target.viewer(),
-  );
+  const viewer = await target.viewer();
+  let result: unknown;
+  try {
+    result = await callWorkerTool(
+      source,
+      input.tool,
+      { ...send.arguments, source: `share:${target.keyId}`.slice(0, 40) },
+      viewer,
+    );
+  } catch (error) {
+    // The worker's own words can name the sending account or quote what it
+    // was sent, so the caller on the other side of the key gets none of
+    // them. Only the kind of failure is kept here, never its text.
+    console.error("[channels] a send through a share key failed", {
+      source,
+      keyId: target.keyId,
+      reason: workerFailureKind(error),
+    });
+    throw new Error("The message couldn't be sent. Try again later.");
+  }
   return { result: shareSendResult(result) };
+}
+
+/** What went wrong at a worker, without anything the worker said. */
+function workerFailureKind(error: unknown): string {
+  if (!(error instanceof Error)) return "unknown";
+  const status = /^[a-z0-9_-]+: (\d{3})\b/.exec(error.message)?.[1];
+  if (status) return `http_${status}`;
+  if (error.message.endsWith("didn't answer in time.")) return "timeout";
+  if (error.message.includes("configured")) return "not_configured";
+  return "refused";
 }
 
 const VIRTUAL_READ_ONLY = "This channel can't send messages.";
@@ -935,6 +995,14 @@ async function sendThroughVirtual(
   origin: VirtualOrigin | undefined,
 ) {
   if (!origin?.scope.canSend) throw new Error(VIRTUAL_READ_ONLY);
+  // The worker records the key, which names neither who used it nor from
+  // where; this line is the record of which member of which org sent.
+  console.info("[channels] send through a virtual connection", {
+    organizationId: ctx.organization?.id,
+    userId: getUserId(ctx),
+    connectionId: input.connection_id,
+    keyId: origin.keyId,
+  });
   return sendThroughShareKey(input, ctx, {
     organizationId: origin.organizationId,
     connectionId: origin.connectionId,
@@ -1183,7 +1251,7 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
   }),
   outputSchema: z.object({
     visibility: VisibilitySchema,
-    labels: z.array(LabelSchema),
+    labels: z.array(ConversationLabelSchema),
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
@@ -1281,5 +1349,88 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       key: created.key,
       expires_at: expiresAt,
     };
+  },
+});
+
+const ShareKeySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The label value ids in its scope, including ones deleted since. */
+  label_value_ids: z.array(z.string()),
+  can_send: z.boolean(),
+  expires_at: z.string().nullable(),
+  created_at: z.string().nullable(),
+});
+
+const isoOf = (value: unknown): string | null => {
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === "string" ? value : null;
+};
+
+/**
+ * The caller's API keys that are share keys of this organization. Better
+ * Auth lists a person's own keys, so another member's are not here.
+ */
+async function ownShareKeys(ctx: StudioContext, orgId: string) {
+  const keys = (await ctx.boundAuth.apiKey.list()) ?? [];
+  return keys.flatMap((key) => {
+    const metadata: Record<string, unknown> = key.metadata ?? {};
+    const owner = z.object({ id: z.string() }).safeParse(metadata.organization);
+    if (!owner.success || owner.data.id !== orgId) return [];
+    if (metadata.channelsScope === undefined) return [];
+    const scope = ChannelsScopeSchema.safeParse(metadata.channelsScope);
+    return [
+      {
+        id: key.id,
+        name: key.name ?? "",
+        // A malformed scope reads nothing, and is listed as reading nothing.
+        label_value_ids: scope.success ? scope.data.labelValueIds : [],
+        can_send: scope.success && scope.data.canSend === true,
+        expires_at: isoOf(key.expiresAt),
+        created_at: isoOf(key.createdAt),
+      },
+    ];
+  });
+}
+
+export const CHANNELS_SHARE_KEY_LIST = defineTool({
+  name: "CHANNELS_SHARE_KEY_LIST",
+  description:
+    "List the channel share keys you created in this organization: the label values each reads through, whether it also sends, and when it expires. Key values are never shown again; other members' keys are not listed.",
+  annotations: {
+    title: "List Channel Share Keys",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({}),
+  outputSchema: z.object({ keys: z.array(ShareKeySchema) }),
+  handler: async (_, ctx) => {
+    const org = await channelsWrite(ctx);
+    return { keys: await ownShareKeys(ctx, org.id) };
+  },
+});
+
+export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
+  name: "CHANNELS_SHARE_KEY_REVOKE",
+  description:
+    "Revoke one of the channel share keys you created in this organization. It stops reading and sending at once and cannot be restored.",
+  annotations: {
+    title: "Revoke Channel Share Key",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ id: z.string().min(1).max(100) }),
+  outputSchema: z.object({ revoked: z.boolean() }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    const keys = await ownShareKeys(ctx, org.id);
+    // Only a share key of this organization: other API keys have their own tool.
+    if (!keys.some((key) => key.id === input.id)) return { revoked: false };
+    await ctx.boundAuth.apiKey.delete(input.id);
+    return { revoked: true };
   },
 });

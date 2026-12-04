@@ -17,6 +17,7 @@ import {
 } from "../../core/studio-context";
 import { getSettings } from "../../settings";
 import { getMcpListCache } from "../../mcp-clients/mcp-list-cache";
+import { assertConnectionUrlAllowed } from "../../mcp-clients/outbound";
 import { invalidateConnectionCaches } from "../../mcp-clients/mcp-cache-invalidation";
 import {
   provisionOrderIngest,
@@ -251,6 +252,8 @@ export const COLLECTION_CONNECTIONS_UPDATE = defineTool({
         "STDIO connections are only available in local mode (--local-mode).",
       );
     }
+
+    assertConnectionUrlAllowed(finalConnectionType, finalConnectionUrl);
 
     // Fetch tools from the MCP server.
     // If the connection uses OAuth (token stored in downstream_tokens), use the

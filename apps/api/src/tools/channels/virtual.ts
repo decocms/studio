@@ -86,6 +86,36 @@ export async function openShareKey(
 }
 
 /**
+ * How long a stored key that was just opened is taken as still opening the
+ * same way. A page of a conversation asks for its messages and then for each
+ * of their files, and every one would otherwise verify the key again (a
+ * write to the key's usage row each time). A revoked or narrowed key keeps
+ * opening for at most this long, on the pods that opened it just before.
+ */
+const OPENED_TTL_MS = 5_000;
+const OPENED_MAX = 1_000;
+
+/**
+ * Keyed by the stored ciphertext, which is unique to the organization that
+ * stored it. Oldest first, so the size cap drops the stalest.
+ */
+const recentlyOpened = new Map<
+  string,
+  { key: Promise<OpenedShareKey | null>; until: number }
+>();
+
+/** Open every stored key anew on its next use. */
+export function forgetOpenedShareKeys(): void {
+  recentlyOpened.clear();
+}
+
+/**
+ * How many virtual connections one unfiltered list or search reads besides
+ * the organization's own; past it, the rest are read by naming them.
+ */
+export const VIRTUAL_FAN_OUT = 20;
+
+/**
  * Where each of an organization's virtual connections reads, for a caller
  * running `tool`. One left out reads empty: its key no longer opens, no
  * longer permits that tool, or was issued by this same organization.
@@ -96,17 +126,22 @@ export async function resolveVirtual(
   connections: ChannelVirtualConnection[],
   tool: string,
 ): Promise<Map<string, VirtualOrigin>> {
-  const opened = new Map<string, Promise<OpenedShareKey | null>>();
+  const now = Date.now();
   const open = (encryptedKey: string) => {
-    const known = opened.get(encryptedKey);
-    if (known) return known;
-    const pending = ctx.vault
+    const known = recentlyOpened.get(encryptedKey);
+    if (known && known.until > now) return known.key;
+    const key = ctx.vault
       .decrypt(encryptedKey)
-      .then((key) => openShareKey(ctx, key))
+      .then((plain) => openShareKey(ctx, plain))
       // A key that can't be decrypted or checked opens nothing.
       .catch(() => null);
-    opened.set(encryptedKey, pending);
-    return pending;
+    recentlyOpened.delete(encryptedKey);
+    recentlyOpened.set(encryptedKey, { key, until: now + OPENED_TTL_MS });
+    for (const [stale, entry] of recentlyOpened) {
+      if (entry.until > now && recentlyOpened.size <= OPENED_MAX) break;
+      recentlyOpened.delete(stale);
+    }
+    return key;
   };
   const origins = new Map<string, VirtualOrigin>();
   for (const connection of connections) {
@@ -153,6 +188,23 @@ export function fileOf(
     : null;
 }
 
+/**
+ * An attachment without the address its source gave it. That address belongs
+ * to the organization that issued the key (its files, or a third party's
+ * signed link): this organization's browsers and agents are not sent there.
+ */
+function withoutUrl(attachment: unknown): unknown {
+  if (
+    typeof attachment !== "object" ||
+    attachment === null ||
+    Array.isArray(attachment)
+  ) {
+    return attachment;
+  }
+  const { url: _url, ...rest }: Record<string, unknown> = { ...attachment };
+  return rest;
+}
+
 /** Where a file of a virtual connection's message is read from. */
 export const virtualFileUrl = (
   organizationSlug: string,
@@ -175,7 +227,8 @@ export const originFiles = (ctx: StudioContext, origin: VirtualOrigin) =>
  * Messages read through a virtual connection, as its organization sees them:
  * under the connection's own id, and with each stored file as an address of
  * this organization's (`virtualFileUrl`) instead of a path, since the file
- * isn't in its `home` volume. A file that isn't there now gets no address,
+ * isn't in its `home` volume. That address is the only one an attachment
+ * keeps (`withoutUrl`). A file that isn't there now gets no address,
  * and neither does any when the organization has no slug to address it by.
  */
 export async function virtualMessages<
@@ -225,11 +278,12 @@ export async function virtualMessages<
       attachments: Array.isArray(m.attachments)
         ? attachmentsOf(m).map((a) => {
             const file = fileOf(a);
-            if (!file) return a;
+            if (!file) return withoutUrl(a);
             const there = live.has(file.path);
-            const { media } = file.rest;
+            const { url: _url, ...rest } = file.rest;
+            const { media } = rest;
             return {
-              ...file.rest,
+              ...rest,
               ...(there ? { url: urlOf(file.path) } : {}),
               ...(typeof media === "object" && media !== null
                 ? { media: { ...media, status: there ? "copied" : "pending" } }

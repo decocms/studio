@@ -6,7 +6,10 @@
  */
 
 import { getSettings } from "../../settings";
+import { getBaseUrl, getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
+import { shopifyIngestUrl } from "@/monitoring/order-platforms";
+import { resolveReportsMcpUrl } from "@/tools/reports/auth-client";
 import {
   type ConnectionEntity,
   isStdioParameters,
@@ -20,6 +23,11 @@ import { createClientPool } from "./client-pool";
 import { internalizeMcpUrl } from "./internalize-url";
 import { createStdioTransport } from "./transport-stdio";
 import {
+  createGuardedRedirectFetch,
+  guardAgainstPrivateUrl,
+  isPrivateUrl,
+} from "../url-security";
+import {
   composeTransport,
   AuthTransport,
   MonitoringTransport,
@@ -28,6 +36,69 @@ import {
 // Singleton pool for STDIO connections — child processes must persist across requests.
 // Separate from the per-request pool on StudioContext (used by HTTP/SSE).
 const stdioPool = createClientPool();
+
+function sameUrl(
+  configured: string | null | undefined,
+  part: "origin" | "href",
+  target: URL,
+): boolean {
+  return (
+    !!configured &&
+    URL.canParse(configured) &&
+    new URL(configured)[part] === target[part]
+  );
+}
+
+/**
+ * Targets the private-network check skips: Studio's own origin (the self
+ * connection); the exact reports, plan-diagnosis and order-ingest MCP URLs
+ * Studio writes as connection URLs (exact, so other paths on those services
+ * stay checked); and every URL in single-tenant local mode or when the
+ * deployment allows private MCP servers (MCP_ALLOW_PRIVATE_URLS).
+ */
+function isTrustedMcpTarget(url: string): boolean {
+  const settings = getSettings();
+  if (settings.localMode || settings.mcpAllowPrivateUrls) return true;
+  if (!URL.canParse(url)) return false;
+  const target = new URL(url);
+  const ingestUrl = settings.orderMonitorIngestUrl;
+  return (
+    [getBaseUrl(), getPublicUrl()].some((studio) =>
+      sameUrl(studio, "origin", target),
+    ) ||
+    [
+      resolveReportsMcpUrl(),
+      settings.planDiagnosisMcpUrl,
+      ingestUrl,
+      ingestUrl && shopifyIngestUrl(ingestUrl),
+    ].some((operator) => sameUrl(operator, "href", target))
+  );
+}
+
+function guardRedirectTarget(url: string): Promise<string | null> {
+  return isTrustedMcpTarget(url)
+    ? Promise.resolve(null)
+    : guardAgainstPrivateUrl(url);
+}
+
+/** Rejects saving a remote connection whose URL names a private-network host. */
+export function assertConnectionUrlAllowed(
+  connectionType: ConnectionEntity["connection_type"],
+  url: string | null | undefined,
+): void {
+  if (
+    connectionType !== "HTTP" &&
+    connectionType !== "SSE" &&
+    connectionType !== "Websocket"
+  ) {
+    return;
+  }
+  if (url && !isTrustedMcpTarget(url) && isPrivateUrl(url)) {
+    throw new Error(
+      "connection_url: URLs targeting private networks are not allowed",
+    );
+  }
+}
 
 // Shared by every outbound transport: auth first, then monitoring.
 function withAuthAndMonitoring(
@@ -124,17 +195,38 @@ export async function createOutboundClient(
         throw new Error(`${connection.connection_type} connection missing URL`);
       }
       const connectionUrl = connection.connection_url;
+      type GuardedFetch = ReturnType<typeof createGuardedRedirectFetch>;
       const makeBaseTransport =
         connection.connection_type === "SSE"
-          ? (url: URL, headers: Record<string, string>) =>
-              new SSEClientTransport(url, { requestInit: { headers } })
-          : (url: URL, headers: Record<string, string>) =>
+          ? (url: URL, headers: Record<string, string>, fetch: GuardedFetch) =>
+              new SSEClientTransport(url, { requestInit: { headers }, fetch })
+          : (url: URL, headers: Record<string, string>, fetch: GuardedFetch) =>
               new StreamableHTTPClientTransport(url, {
                 requestInit: { headers },
+                fetch,
               });
 
       // Deferred: only builds headers (DB lookup + JWT issuance) on a cache miss.
       return ctx.getOrCreateClient(async () => {
+        const storedUrl = new URL(connectionUrl);
+        const targetUrl = internalizeMcpUrl(
+          storedUrl,
+          getSettings().mcpInternalHostMap,
+        );
+        // Redirects within this origin skip a new check: a MCP_INTERNAL_HOST_MAP
+        // target (operator-configured) or a host the guard just vetted.
+        let vettedOrigin = targetUrl === storedUrl ? null : targetUrl.origin;
+        if (targetUrl === storedUrl && !isTrustedMcpTarget(connectionUrl)) {
+          const blocked = await guardAgainstPrivateUrl(connectionUrl);
+          if (blocked) throw new Error(blocked);
+          vettedOrigin = storedUrl.origin;
+        }
+        const fetch = createGuardedRedirectFetch((url) =>
+          new URL(url).origin === vettedOrigin
+            ? Promise.resolve(null)
+            : guardRedirectTarget(url),
+        );
+
         const headers = await buildRequestHeaders(connection, ctx, superUser);
 
         const httpParams = connection.connection_headers;
@@ -142,13 +234,7 @@ export async function createOutboundClient(
           Object.assign(headers, sanitizeCustomHeaders(httpParams.headers));
         }
 
-        let transport: Transport = makeBaseTransport(
-          internalizeMcpUrl(
-            new URL(connectionUrl),
-            getSettings().mcpInternalHostMap,
-          ),
-          headers,
-        );
+        let transport: Transport = makeBaseTransport(targetUrl, headers, fetch);
 
         transport = withAuthAndMonitoring(transport, {
           ctx,

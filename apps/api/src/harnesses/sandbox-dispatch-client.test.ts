@@ -1394,13 +1394,13 @@ describe("studioCliForRun", () => {
     expect(studioCliForRun({ org: "acme" }, undefined)).toEqual({
       org: "acme",
     });
-    expect(studioCliForRun({ org: "acme" }, { editor_v8: false })).toEqual({
+    expect(studioCliForRun({ org: "acme" }, { editorV8: false })).toEqual({
       org: "acme",
     });
   });
 
   test("turns on connection apps with editor v8", () => {
-    expect(studioCliForRun({ org: "acme" }, { editor_v8: true })).toEqual({
+    expect(studioCliForRun({ org: "acme" }, { editorV8: true })).toEqual({
       org: "acme",
       connectionApps: true,
     });

@@ -13,6 +13,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
+  CheckSquare,
   ChevronLeft,
   MessageChatSquare,
   MessageTextSquare01,
@@ -26,11 +27,11 @@ import {
 } from "@decocms/ui/components/alert.tsx";
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
+import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import { MetricCard } from "@decocms/ui/components/metric-card.tsx";
 import { SearchInput } from "@decocms/ui/components/search-input.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import { ChatView, skinOf } from "@/components/channel-skins/index.tsx";
 import { ChatText } from "@/components/channel-skins/text.tsx";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
@@ -49,10 +50,29 @@ import {
   connectionLabel,
   studioAddress,
 } from "./connection-dialogs.tsx";
+import {
+  ActiveFilters,
+  BulkBar,
+  type ConversationFilter,
+  ConversationFilterButton,
+  filterCount,
+  NO_FILTER,
+} from "./conversation-list-tools.tsx";
+import {
+  ConversationSharing,
+  SharingSummary,
+  useConversation,
+} from "./conversation-sharing.tsx";
+import {
+  type Conversation,
+  ExternalMark,
+  LabelChip,
+  useSharingAccess,
+} from "./sharing.tsx";
 import { homeFileUrl, toChat } from "./to-chat.ts";
 
-type Conversation =
-  StudioToolIO["CHANNELS_CONVERSATION_LIST"]["output"]["conversations"][number];
+/** How many labels a list row names before it counts the rest. */
+const ROW_LABELS = 2;
 
 /** Servers, workspaces and spaces are square at their source; people and groups round. */
 const squareFaces = (source: string) =>
@@ -64,24 +84,45 @@ export function ConnectionView({
   connection,
   conversationId,
   onOpen,
+  onManageLabels,
 }: {
   connection: Connection;
   conversationId: string | undefined;
   onOpen: (conversation: Conversation | null) => void;
+  /** To the org's labels and share keys. */
+  onManageLabels: () => void;
 }) {
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const [{ language }] = usePreferences();
+  // A connection added with a key has nothing to share on: its conversations
+  // take no labels or visibility, so none of those controls are offered.
+  const canShare = useSharingAccess().canShare && !connection.virtual;
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim(), 300);
+  const [filter, setFilter] = useState<ConversationFilter>(NO_FILTER);
+  // Selecting is a mode: while it is on, a row's click picks it. The picked
+  // rows are kept whole, so they stay picked when a search hides them.
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Record<string, Conversation>>({});
+  const filtered = filterCount(filter) > 0;
 
   const conversations = useInfiniteQuery({
-    queryKey: KEYS.channelsConversations(org.id, connection.id, query),
+    queryKey: KEYS.channelsConversations(
+      org.id,
+      connection.id,
+      query,
+      JSON.stringify(filter),
+    ),
     queryFn: ({ pageParam }) =>
       studio.call("CHANNELS_CONVERSATION_LIST", {
         connection_id: connection.id,
         query: query || undefined,
+        visibility: filter.visibility ?? undefined,
+        label_value_ids: filter.labelValueIds.length
+          ? filter.labelValueIds
+          : undefined,
         cursor: pageParam,
         limit: 50,
       }),
@@ -91,6 +132,19 @@ export function ConnectionView({
   const rows = conversations.data?.pages.flatMap((p) => p.conversations) ?? [];
   const current = rows.find((c) => c.id === conversationId);
   const open = !!conversationId;
+  // What is picked, as the list has it now where it does.
+  const selected = Object.values(picked).map(
+    (c) => rows.find((r) => r.id === c.id) ?? c,
+  );
+  const pick = (c: Conversation) => {
+    const { [c.id]: was, ...rest } = picked;
+    setPicked(was ? rest : { ...rest, [c.id]: c });
+  };
+  const allPicked = rows.length > 0 && rows.every((c) => picked[c.id]);
+  const stopSelecting = () => {
+    setSelecting(false);
+    setPicked({});
+  };
 
   return (
     <>
@@ -123,14 +177,69 @@ export function ConnectionView({
             open ? "hidden" : "flex shrink-0",
           )}
         >
-          <div className="shrink-0 p-2.5 pb-1.5">
-            <SearchInput
-              value={search}
-              onChange={setSearch}
-              placeholder={t("channels.searchConversations")}
-              isSearching={conversations.isFetching && !conversations.isPending}
-            />
-          </div>
+          {selecting ? (
+            <div className="flex h-[3.25rem] shrink-0 items-center gap-2.5 px-4 pt-1">
+              <Checkbox
+                checked={
+                  allPicked
+                    ? true
+                    : selected.length > 0
+                      ? "indeterminate"
+                      : false
+                }
+                aria-label={t("channelsSharing.selectAll")}
+                onCheckedChange={(checked) =>
+                  setPicked(
+                    checked === true
+                      ? {
+                          ...picked,
+                          ...Object.fromEntries(rows.map((c) => [c.id, c])),
+                        }
+                      : {},
+                  )
+                }
+              />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {selected.length === 1
+                  ? t("channelsSharing.selectedOne")
+                  : t("channelsSharing.selected", { count: selected.length })}
+              </span>
+              <Button variant="ghost" size="sm" onClick={stopSelecting}>
+                {t("channelsSharing.cancelSelection")}
+              </Button>
+            </div>
+          ) : (
+            <div className="flex shrink-0 items-center gap-1.5 p-2.5 pb-1.5">
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder={t("channels.searchConversations")}
+                isSearching={
+                  conversations.isFetching && !conversations.isPending
+                }
+                className="min-w-0 flex-1"
+              />
+              {!connection.virtual && (
+                <ConversationFilterButton
+                  filter={filter}
+                  onChange={setFilter}
+                />
+              )}
+              {canShare && (
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label={t("channelsSharing.select")}
+                  title={t("channelsSharing.select")}
+                  className="shrink-0"
+                  onClick={() => setSelecting(true)}
+                >
+                  <CheckSquare size={14} />
+                </Button>
+              )}
+            </div>
+          )}
+          <ActiveFilters filter={filter} onChange={setFilter} />
           <div className="min-h-0 flex-1 px-1.5 pb-2 @2xl:overflow-y-auto">
             {conversations.isPending ? (
               LOADING_ROWS.map((k, i) => (
@@ -153,48 +262,84 @@ export function ConnectionView({
               <p className="px-3 py-8 text-center text-sm text-muted-foreground">
                 {query
                   ? t("channels.noConversationsMatch", { query })
-                  : t("channels.noConversations")}
+                  : filtered
+                    ? t("channelsSharing.noConversationsFiltered")
+                    : t("channels.noConversations")}
               </p>
             ) : (
               rows.map((c) => (
-                <button
+                <div
                   key={c.id}
-                  type="button"
-                  aria-current={c.id === conversationId ? "true" : undefined}
-                  onClick={() => onOpen(c)}
                   className={cn(
-                    "focus-ring flex w-full min-w-0 items-center gap-3 rounded-lg px-2.5 py-2 text-left transition-colors",
-                    c.id === conversationId
+                    "flex w-full min-w-0 items-center gap-3 rounded-lg px-2.5 transition-colors",
+                    (selecting ? picked[c.id] : c.id === conversationId)
                       ? "bg-accent"
                       : "hover:bg-accent/50",
                   )}
                 >
-                  <Avatar
-                    fallback={c.title ?? c.id}
-                    shape={squareFaces(connection.source) ? "square" : "circle"}
-                    size="md"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                        {c.title ?? c.id}
-                      </span>
-                      {c.last_message_at && (
-                        <span className="text-meta shrink-0">
-                          {formatRelativeTime(
-                            new Date(c.last_message_at),
-                            language,
-                          )}
+                  {selecting && (
+                    <Checkbox
+                      checked={!!picked[c.id]}
+                      aria-label={t("channelsSharing.selectRow", {
+                        name: c.title ?? c.id,
+                      })}
+                      onCheckedChange={() => pick(c)}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    aria-current={
+                      !selecting && c.id === conversationId ? "true" : undefined
+                    }
+                    // While selecting, the row picks too; the checkbox names it.
+                    tabIndex={selecting ? -1 : undefined}
+                    onClick={() => (selecting ? pick(c) : onOpen(c))}
+                    className="focus-ring flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 text-left"
+                  >
+                    <Avatar
+                      fallback={c.title ?? c.id}
+                      shape={
+                        squareFaces(connection.source) ? "square" : "circle"
+                      }
+                      size="md"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline gap-2">
+                        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                          {c.title ?? c.id}
                         </span>
-                      )}
+                        {c.last_message_at && (
+                          <span className="text-meta shrink-0">
+                            {formatRelativeTime(
+                              new Date(c.last_message_at),
+                              language,
+                            )}
+                          </span>
+                        )}
+                      </span>
+                      <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {c.kind !== "unknown"
+                            ? c.kind
+                            : channelName(connection.source)}
+                        </span>
+                        {c.visibility === "external" && <ExternalMark />}
+                        {c.labels.slice(0, ROW_LABELS).map((l) => (
+                          <span key={l.value_id} className="flex min-w-0">
+                            <LabelChip label={l} compact />
+                          </span>
+                        ))}
+                        {c.labels.length > ROW_LABELS && (
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {t("channelsSharing.moreLabels", {
+                              count: c.labels.length - ROW_LABELS,
+                            })}
+                          </span>
+                        )}
+                      </span>
                     </span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {c.kind !== "unknown"
-                        ? c.kind
-                        : channelName(connection.source)}
-                    </span>
-                  </span>
-                </button>
+                  </button>
+                </div>
               ))
             )}
             {conversations.hasNextPage && (
@@ -210,6 +355,13 @@ export function ConnectionView({
               </div>
             )}
           </div>
+          {selecting && (
+            <BulkBar
+              connectionId={connection.id}
+              selected={selected}
+              onDone={stopSelecting}
+            />
+          )}
         </section>
 
         {/* What is open; with nothing open, the connection itself. */}
@@ -228,6 +380,7 @@ export function ConnectionView({
               conversationId={conversationId}
               conversation={current}
               onBack={() => onOpen(null)}
+              onManageLabels={onManageLabels}
             />
           ) : (
             <Overview connection={connection} />
@@ -407,18 +560,24 @@ function Fact({
 function Reader({
   connection,
   conversationId,
-  conversation,
+  conversation: fromList,
   onBack,
+  onManageLabels,
 }: {
   connection: Connection;
   conversationId: string;
   /** Its row in the list, when the list has it. */
   conversation: Conversation | undefined;
   onBack: () => void;
+  onManageLabels: () => void;
 }) {
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
+  const conversation =
+    useConversation(connection.id, conversationId, fromList).data ?? fromList;
+  // Until asked for, the panel shows where there is room beside the messages.
+  const [panel, setPanel] = useState<boolean | null>(null);
 
   const messages = useInfiniteQuery({
     queryKey: KEYS.channelsMessages(org.id, connection.id, conversationId),
@@ -467,63 +626,86 @@ function Reader({
               .join(" · ")}
           </div>
         </div>
+        {conversation && !connection.virtual && (
+          <SharingSummary
+            conversation={conversation}
+            onOpen={() => setPanel(panel === null ? true : !panel)}
+          />
+        )}
       </header>
-      <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto">
-        <div className="flex flex-1 flex-col *:flex-1">
-          {messages.isPending ? (
-            <div className="space-y-3 p-4">
-              {["a", "b", "c", "d", "e"].map((k, i) => (
-                <Skeleton
-                  key={k}
-                  className="h-10"
-                  style={{ width: `${[45, 60, 35, 55, 40][i]}%` }}
-                />
-              ))}
-            </div>
-          ) : messages.isError ? (
-            <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
-              <p className="text-sm text-destructive">
-                {messages.error.message}
+      <div className="relative flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col-reverse overflow-y-auto">
+          <div className="flex flex-1 flex-col *:flex-1">
+            {messages.isPending ? (
+              <div className="space-y-3 p-4">
+                {["a", "b", "c", "d", "e"].map((k, i) => (
+                  <Skeleton
+                    key={k}
+                    className="h-10"
+                    style={{ width: `${[45, 60, 35, 55, 40][i]}%` }}
+                  />
+                ))}
+              </div>
+            ) : messages.isError ? (
+              <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+                <p className="text-sm text-destructive">
+                  {messages.error.message}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void messages.refetch()}
+                >
+                  {t("channels.retry")}
+                </Button>
+              </div>
+            ) : rows.length === 0 ? (
+              <p className="flex items-center justify-center p-8 text-sm text-muted-foreground">
+                {t("channels.noMessages")}
               </p>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void messages.refetch()}
-              >
-                {t("channels.retry")}
-              </Button>
-            </div>
-          ) : rows.length === 0 ? (
-            <p className="flex items-center justify-center p-8 text-sm text-muted-foreground">
-              {t("channels.noMessages")}
-            </p>
-          ) : (
-            <ChatView
-              skin={skin}
-              messages={toChat(rows, t, (path) => homeFileUrl(org.slug, path))}
-              onOpen={openLink}
-              renderText={
-                skin === "transcript"
-                  ? undefined
-                  : (m) => <ChatText text={m.text ?? ""} open={openLink} />
-              }
-              header={
-                messages.hasNextPage ? (
-                  <div className="py-2 text-center">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={messages.isFetchingNextPage}
-                      onClick={() => void messages.fetchNextPage()}
-                    >
-                      {t("channels.loadOlder")}
-                    </Button>
-                  </div>
-                ) : null
-              }
-            />
-          )}
+            ) : (
+              <ChatView
+                skin={skin}
+                messages={toChat(rows, t, (path) =>
+                  homeFileUrl(org.slug, path),
+                )}
+                onOpen={openLink}
+                renderText={
+                  skin === "transcript"
+                    ? undefined
+                    : (m) => <ChatText text={m.text ?? ""} open={openLink} />
+                }
+                header={
+                  messages.hasNextPage ? (
+                    <div className="py-2 text-center">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={messages.isFetchingNextPage}
+                        onClick={() => void messages.fetchNextPage()}
+                      >
+                        {t("channels.loadOlder")}
+                      </Button>
+                    </div>
+                  ) : null
+                }
+              />
+            )}
+          </div>
         </div>
+        {conversation && !connection.virtual && panel !== false && (
+          <ConversationSharing
+            connectionId={connection.id}
+            conversation={conversation}
+            onClose={() => setPanel(false)}
+            onManageLabels={onManageLabels}
+            className={cn(
+              // Narrow, it lies over the messages; wide, beside them.
+              "absolute inset-y-0 right-0 z-10 w-full max-w-xs @5xl:static @5xl:w-72 @5xl:shrink-0",
+              panel === null && "hidden @5xl:flex",
+            )}
+          />
+        )}
       </div>
     </>
   );

@@ -14,13 +14,15 @@ import {
   auth,
   authConfig,
   authOrganizationApi,
-  GENERIC_EMAIL_DOMAINS,
   resetPasswordEnabled,
 } from "../../auth";
 import { getDb } from "../../database";
 import { ensureUserOrganization } from "../../auth/ensure-user-organization";
 import { isAlreadyMemberError } from "../../auth/is-already-member-error";
-import { isDiscoverableDomainRecord } from "../../auth/org-assurance-policy";
+import {
+  isCorporateEmailDomain,
+  isDiscoverableDomainRecord,
+} from "../../auth/org-assurance-policy";
 import {
   createEmailSender,
   findEmailProvider,
@@ -283,11 +285,11 @@ app.get("/domain-lookup", async (c) => {
     return c.json({ success: false, error: "Authentication required" }, 401);
   }
   if (!session.user.emailVerified) {
-    return c.json({ found: false, organizations: [] });
+    return c.json({ found: false, organizations: [], corporate: false });
   }
   const domain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!domain || GENERIC_EMAIL_DOMAINS.has(domain)) {
-    return c.json({ found: false, organizations: [] });
+  if (!domain || !isCorporateEmailDomain(domain)) {
+    return c.json({ found: false, organizations: [], corporate: false });
   }
 
   try {
@@ -300,7 +302,7 @@ app.get("/domain-lookup", async (c) => {
     );
 
     if (records.length === 0) {
-      return c.json({ found: false, organizations: [] });
+      return c.json({ found: false, organizations: [], corporate: true });
     }
 
     const orgs = await getDb()
@@ -332,6 +334,7 @@ app.get("/domain-lookup", async (c) => {
     return c.json({
       found: organizations.length > 0,
       organizations,
+      corporate: true,
     });
   } catch (error) {
     console.error("[Auth] Domain lookup failed:", error);
@@ -366,7 +369,7 @@ app.post("/domain-setup", async (c) => {
     return c.json({ success: false, error: "Email must be verified" }, 403);
   }
   const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!emailDomain || GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
+  if (!emailDomain) {
     return c.json({ success: false, error: "Corporate email required" }, 403);
   }
 
@@ -385,6 +388,9 @@ app.post("/domain-setup", async (c) => {
   const customLogo =
     typeof body.logo === "string" && body.logo.length > 0 ? body.logo : null;
   const shouldClaimDomain = body.claimDomain !== false;
+  if (shouldClaimDomain && !isCorporateEmailDomain(emailDomain)) {
+    return c.json({ success: false, error: "Corporate email required" }, 403);
+  }
 
   try {
     const db = getDb().db;
@@ -637,7 +643,7 @@ app.get("/org-access-status/:slug", async (c) => {
   // mode → can-request, or request-pending if one already exists.
   if (session.user.emailVerified) {
     const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-    if (emailDomain && !GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
+    if (emailDomain && isCorporateEmailDomain(emailDomain)) {
       const domainRecord = await new OrganizationDomainStorage(
         db,
       ).getByOrgAndDomain(org.id, emailDomain);
@@ -749,7 +755,7 @@ app.post("/domain-request-join", async (c) => {
     );
   }
   const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!emailDomain || GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
+  if (!emailDomain || !isCorporateEmailDomain(emailDomain)) {
     return c.json(
       { success: false, error: "Generic email domains cannot request access" },
       403,

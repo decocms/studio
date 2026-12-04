@@ -13,6 +13,7 @@ import {
   Key01,
   MessageChatSquare,
   Plus,
+  Tag01,
 } from "@untitledui/icons";
 import { type ReactNode, useState } from "react";
 import { Button } from "@decocms/ui/components/button.tsx";
@@ -47,6 +48,7 @@ import {
   TokenOnceDialog,
 } from "./connection-dialogs.tsx";
 import { ConnectionView } from "./connection-view.tsx";
+import { SharingSettings } from "./sharing-settings.tsx";
 
 function Loading() {
   return (
@@ -95,6 +97,7 @@ function ChannelsBrowser() {
   const search = useSearch({ strict: false }) as {
     connection?: string;
     conversation?: string;
+    view?: string;
   };
   const [connecting, setConnecting] = useState(false);
   const [addingKey, setAddingKey] = useState(false);
@@ -103,13 +106,18 @@ function ChannelsBrowser() {
   const [target, setTarget] = useState<Connection | null>(null);
   const [confirm, setConfirm] = useState<"rotate" | "delete" | null>(null);
 
-  const go = (next: { connection?: string; conversation?: string }) =>
+  const go = (next: {
+    connection?: string;
+    conversation?: string;
+    view?: "sharing";
+  }) =>
     navigate({
       to: ".",
       search: (prev: Record<string, unknown>) => ({
         ...prev,
         connection: next.connection,
         conversation: next.conversation,
+        view: next.view,
       }),
     });
 
@@ -119,6 +127,8 @@ function ChannelsBrowser() {
   });
   const list = connections.data?.connections ?? [];
   const connectionId = search.connection;
+  // The org's labels and share keys, a level beside the connections.
+  const sharing = !connectionId && search.view === "sharing";
   const current = list.find((c) => c.id === connectionId);
 
   const ask = (c: Connection, action: "rotate" | "delete") => {
@@ -132,6 +142,13 @@ function ChannelsBrowser() {
       key: "channels-connection",
       label: current ? connectionLabel(current) : connectionId,
       onSelect: () => go({ connection: connectionId }),
+    });
+  }
+  if (sharing) {
+    crumbs.push({
+      key: "channels-sharing",
+      label: t("channelsSharing.title"),
+      onSelect: () => go({ view: "sharing" }),
     });
   }
 
@@ -201,6 +218,7 @@ function ChannelsBrowser() {
             connection={current}
             conversationId={search.conversation}
             onOpen={(c) => go({ connection: current.id, conversation: c?.id })}
+            onManageLabels={() => go({ view: "sharing" })}
           />
         ) : connections.isPending ? (
           <Loading />
@@ -228,10 +246,32 @@ function ChannelsBrowser() {
     );
   }
 
+  if (sharing) {
+    return (
+      <DocumentPage>
+        {breadcrumbs}
+        <SharingSettings />
+      </DocumentPage>
+    );
+  }
+
   return (
     <DocumentPage>
       {breadcrumbs}
-      {list.length > 0 && <Page.Actions>{connectButton}</Page.Actions>}
+      <Page.Actions
+        secondary={
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => go({ view: "sharing" })}
+          >
+            <Tag01 size={14} />
+            {t("channelsSharing.title")}
+          </Button>
+        }
+      >
+        {list.length > 0 && connectButton}
+      </Page.Actions>
       {connections.isPending ? (
         <ConnectionsSkeleton />
       ) : connections.isError ? (

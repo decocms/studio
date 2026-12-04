@@ -15,6 +15,7 @@ import {
 } from "../../core/studio-context";
 import { getSettings } from "../../settings";
 import { getMcpListCache } from "../../mcp-clients/mcp-list-cache";
+import { assertConnectionUrlAllowed } from "../../mcp-clients/outbound";
 import { provisionOrderIngest } from "../../monitoring/order-ingest-install";
 import { notifyMcpConfiguration } from "./on-configuration";
 import {
@@ -126,6 +127,11 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
         "STDIO connections are only available in local mode (--local-mode).",
       );
     }
+
+    assertConnectionUrlAllowed(
+      connectionData.connection_type,
+      connectionData.connection_url,
+    );
 
     // Fetch tools and configuration scopes from the MCP server before creating the connection
     // VIRTUAL connections return null since tools are fetched dynamically

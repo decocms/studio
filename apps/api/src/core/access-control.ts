@@ -108,6 +108,14 @@ export class AccessControl {
   }
 
   /**
+   * Whether the caller may call `resource`, without granting or throwing (a
+   * second permission inside a tool that already passed `check()`).
+   */
+  async can(resource: string): Promise<boolean> {
+    return this.checkResource(resource);
+  }
+
+  /**
    * Whether the caller may GRANT `requested` into an API key. Every
    * (resource, tool) in the map must be something the caller can already
    * exercise, so a key can never be minted broader than its creator's own
@@ -248,6 +256,16 @@ export class AccessControl {
    * Better Auth grant.
    */
   private async checkMemberAccess(resource: string): Promise<boolean> {
+    // Before the role grants; matching `resource` covers HTTP routes (no tool) and renamed tools' legacy scopes.
+    const toolScopes = this.boundAuth?.oauthToolScopes;
+    if (
+      toolScopes &&
+      this.connectionId === "self" &&
+      !toolScopes.has(resource) &&
+      !(this.toolName && toolScopes.has(this.toolName))
+    ) {
+      return false;
+    }
     if (this.userId && this.role && BASIC_USAGE_TOOLS.has(resource)) {
       return true;
     }

@@ -12,7 +12,8 @@ import { CodexSubscriptionStorage } from "../storage/codex-subscriptions";
 
 import { SpanStatusCode, type Meter, type Tracer } from "@opentelemetry/api";
 import type { Kysely } from "kysely";
-import { grantedScopes } from "../auth/mcp-userinfo";
+import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
+import { grantedScopes, isTokenUsable } from "../auth/mcp-userinfo";
 import { CHANNELS_TOKEN_AUDIENCE, verifyStudioToken } from "../auth/jwt";
 import { CredentialVault } from "../encryption/credential-vault";
 import { getSettings } from "../settings";
@@ -250,6 +251,11 @@ export function resolveCallerConnectionId(
   return user?.connectionId ?? req?.headers.get("x-caller-id") ?? undefined;
 }
 
+// The `self:<TOOL>` scopes auth/index.ts advertises.
+// ponytail: an OAuth token counts as narrowed only below half of these (heuristic ceiling); upgrade path = store an explicit "all tools" marker scope at consent.
+const ADVERTISED_TOOL_SCOPE_COUNT = Object.values(getToolsByCategory()).flat()
+  .length;
+
 /**
  * Extract the canonical organization slug from an org-scoped API path.
  * Header hints are still supported for legacy, unscoped routes, but the URL
@@ -292,6 +298,8 @@ export interface AuthContext {
   permissions?: Permission; // Permissions from API key or custom role (MCP OAuth)
   userId?: string; // User ID for server-side API key operations
   apiKeyId?: string; // Set when the principal authenticated with an API key
+  /** Tool names from an MCP OAuth token's `self:` scopes; absent when it has none. */
+  oauthToolScopes?: ReadonlySet<string>;
   /** Org `role`/`permissions` were resolved for — they must not decide a
    *  check against a different one. */
   organizationId?: string;
@@ -315,6 +323,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
     permissions,
     userId,
     apiKeyId,
+    oauthToolScopes,
     organizationId: authOrganizationId,
     authMethod,
     db,
@@ -326,6 +335,10 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
   // explicit wildcard. Only genuine API keys (apiKeyId present) are gated this
   // way; browser sessions, MCP OAuth, and studio JWTs keep the role-based path.
   const isApiKeyPrincipal = !!apiKeyId;
+  // Better Auth acts as the key's owner only on these calls (see API_KEY_SESSION_CALL).
+  const sessionArgs = isApiKeyPrincipal
+    ? { headers, [API_KEY_SESSION_CALL]: true }
+    : { headers };
 
   // Better Auth holds no session for these credentials, so its session-gated
   // organization endpoints reject them; read through its adapter instead.
@@ -338,6 +351,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
   return {
     isApiKeyPrincipal,
+    oauthToolScopes,
     hasPermission: async (
       requestedPermission: Permission,
       options?: { organizationId?: string; role?: string },
@@ -489,14 +503,14 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       update: async (data) => {
         return auth.api.updateOrganization({
-          headers,
+          ...sessionArgs,
           body: data,
         });
       },
 
       delete: async (organizationId) => {
         await auth.api.deleteOrganization({
-          headers,
+          ...sessionArgs,
           body: { organizationId },
         });
       },
@@ -509,7 +523,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
             : null;
         }
         return auth.api.getFullOrganization({
-          headers,
+          ...sessionArgs,
           query: organizationId ? { organizationId } : undefined,
         });
       },
@@ -523,7 +537,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
           ? userId
             ? await listOrganizationsForUser(auth, userId)
             : []
-          : await auth.api.listOrganizations({ headers });
+          : await auth.api.listOrganizations(sessionArgs);
         return activeOrganizations(orgs);
       },
 
@@ -539,14 +553,14 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       removeMember: async (data) => {
         return auth.api.removeMember({
-          headers,
+          ...sessionArgs,
           body: data,
         });
       },
 
       updateMemberRole: async (data) => {
         return auth.api.updateMemberRole({
-          headers,
+          ...sessionArgs,
           body: data,
         } as unknown as Parameters<typeof auth.api.updateMemberRole>[0]);
       },
@@ -567,11 +581,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       list: async () => {
-        // Uses headers - Better Auth's sessionMiddleware handles this
-        // enableSessionForAPIKeys: true creates a session for API key auth
-        return auth.api.listApiKeys({
-          headers,
-        });
+        return auth.api.listApiKeys(sessionArgs);
       },
 
       update: async (data) => {
@@ -586,10 +596,8 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       delete: async (keyId) => {
-        // Uses headers - Better Auth's sessionMiddleware handles this
-        // enableSessionForAPIKeys: true creates a session for API key auth
         await auth.api.deleteApiKey({
-          headers,
+          ...sessionArgs,
           body: { keyId },
         });
       },
@@ -654,6 +662,7 @@ import {
   rolesOf,
 } from "@decocms/shared/auth/roles";
 import {
+  API_KEY_SESSION_CALL,
   checkApiKeyPermission,
   checkRolePermission,
 } from "../auth/api-key-permissions";
@@ -937,6 +946,7 @@ async function authenticateRequest(
   user?: AuthenticatedUser;
   role?: string;
   permissions?: Permission; // Permissions from API key or custom role (for non-browser sessions)
+  oauthToolScopes?: ReadonlySet<string>;
   apiKeyId?: string;
   apiKey?: StudioContext["auth"]["apiKey"];
   tokenOrganizationId?: string;
@@ -946,21 +956,21 @@ async function authenticateRequest(
   const authHeader = req.headers.get("Authorization");
 
   // Try OAuth session first (getMcpSession)
-  // Add X-MCP-Session-Auth header to tell the API key plugin this is an MCP OAuth session
-  // so it won't try to validate the Bearer token as an API key
   try {
-    const mcpHeaders = new Headers(req.headers);
-    mcpHeaders.set("X-MCP-Session-Auth", "true");
-
     const session = await timings.measure(
       "auth_get_mcp_session",
       () =>
         auth.api.getMcpSession({
-          headers: mcpHeaders,
-        }) as Promise<{ userId: string; scopes: string | null } | null>,
+          headers: req.headers,
+        }) as Promise<{
+          userId: string;
+          scopes: string | null;
+          accessTokenExpiresAt: Date | string | null;
+        } | null>,
     );
 
-    if (session) {
+    // Better Auth's getMcpSession returns the token row without checking expiry.
+    if (session && isTokenUsable(session, new Date())) {
       const userId = session.userId;
 
       // For MCP OAuth sessions we need to query the database directly because
@@ -1052,17 +1062,25 @@ async function authenticateRequest(
         );
       }
 
+      const scopes = grantedScopes(session.scopes);
+      const toolScopes = [...scopes]
+        .filter((scope) => scope.startsWith("self:"))
+        .map((scope) => scope.slice("self:".length));
+
       return {
         method: "mcpOAuth",
         user: {
           id: userId,
           role,
-          email: grantedScopes(session.scopes).has("email")
-            ? membership?.email
-            : undefined,
+          email: scopes.has("email") ? membership?.email : undefined,
         },
         role,
         permissions,
+        oauthToolScopes:
+          toolScopes.length > 0 &&
+          toolScopes.length < ADVERTISED_TOOL_SCOPE_COUNT / 2
+            ? new Set(toolScopes)
+            : undefined,
         organization,
       };
     }
@@ -1760,6 +1778,7 @@ export async function createStudioContextFactory(
       permissions: authResult.permissions,
       userId: authResult.user?.id, // For server-side API key operations
       apiKeyId: authResult.apiKeyId, // Enables scoped-key enforcement
+      oauthToolScopes: authResult.oauthToolScopes,
       organizationId: authResult.organization?.id, // tenant role/permissions came from
     });
 

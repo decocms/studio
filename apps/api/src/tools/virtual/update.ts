@@ -26,6 +26,11 @@ import {
   requireOrgAdminForBlocksV8Switch,
 } from "./blocks-v8-switch";
 import {
+  editorV8SwitchPatch,
+  refuseEditorV8MetadataWrite,
+  requireOrgManageForEditorV8Switch,
+} from "./editor-v8-switch";
+import {
   metadataKeptOnClear,
   stripServerManagedMetadata,
 } from "../strip-server-managed-metadata";
@@ -95,6 +100,7 @@ export const COLLECTION_VIRTUAL_MCP_UPDATE = defineTool({
       prompts,
       metadata: rawMetadata,
       blocksV8,
+      editorV8,
       ...updateData
     } = input.data;
     // The site slug is set once, by the create/import flow; never changed here.
@@ -106,6 +112,13 @@ export const COLLECTION_VIRTUAL_MCP_UPDATE = defineTool({
         ? null
         : blocksV8SwitchPatch(existing.metadata, blocksV8);
     if (blocksV8Patch) requireOrgAdminForBlocksV8Switch(ctx);
+    // The "Editor v8" setting: only `editorV8`, only with org:manage.
+    refuseEditorV8MetadataWrite(existing.metadata, rawMetadata);
+    const editorV8Patch =
+      editorV8 === undefined
+        ? null
+        : editorV8SwitchPatch(existing.metadata, editorV8);
+    if (editorV8Patch) await requireOrgManageForEditorV8Switch(ctx);
     if (
       rawMetadata?.assetStorageConfigId &&
       rawMetadata.assetStorageConfigId !==
@@ -192,6 +205,16 @@ export const COLLECTION_VIRTUAL_MCP_UPDATE = defineTool({
         id: input.id,
         organizationId: organization.id,
         ...blocksV8Patch,
+        by: userId,
+      });
+      virtualMcp =
+        (await ctx.storage.virtualMcps.findById(input.id)) ?? virtualMcp;
+    }
+    if (editorV8Patch) {
+      await ctx.storage.virtualMcps.patchMetadata({
+        id: input.id,
+        organizationId: organization.id,
+        ...editorV8Patch,
         by: userId,
       });
       virtualMcp =

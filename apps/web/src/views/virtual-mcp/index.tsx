@@ -83,6 +83,7 @@ import { useProjectSettingsSection } from "./settings/use-settings-section";
 import type { ProjectSettingsSectionKey } from "./settings/sections";
 import { SiteTokenSection } from "./settings/site-token-section";
 import { BlocksV8SiteSection } from "./settings/blocks-v8-site-section";
+import { EditorV8Section } from "./settings/editor-v8-section";
 import { cmsSiteOf } from "@/cms/cms-api";
 import { PreviewSettingsRows } from "./settings/preview-settings-rows";
 import { BackgroundCommitRow } from "@/components/sandbox/runtime-card/background-commit-row";
@@ -1195,6 +1196,11 @@ function VirtualMcpDetailViewWithData({
               {/* The "Blocks v8 site" switch: org owners and admins only. */}
               {section === "site" && (
                 <BlocksV8SiteSection virtualMcp={virtualMcp} />
+              )}
+
+              {/* The project's "Editor v8" setting: org:manage holders only. */}
+              {section === "site" && (
+                <EditorV8Section virtualMcp={virtualMcp} />
               )}
 
               {/* Hosted Deco CMS (Blocks v8): the site's telemetry tokens. */}

@@ -1,3 +1,4 @@
+import { isEditorV8Project } from "@decocms/shared/editor-v8";
 import { codexEnvFromCredential } from "./codex-env";
 /**
  * Dispatches harnesses that run inside the hosted sandbox instead of in the
@@ -464,7 +465,7 @@ export class SandboxDispatchClient {
     });
     const identity = who ? runIdentityParagraph(who) : null;
     const cli = studioCli
-      ? { studioCli: studioCliForRun(studioCli, settings?.flags) }
+      ? { studioCli: studioCliForRun(studioCli, ownAgent?.metadata) }
       : {};
     if (mounted.length === 0 || !organization.slug) {
       return { mcp, ...cli, identity };
@@ -1828,12 +1829,16 @@ export function runStudioSurface<
   return studioCli ? { mounted, studioCli } : { mounted };
 }
 
-/** The run's CLI surface; editor v8 (`editor_v8`) adds `connectionApps`, and only then. */
+/**
+ * The run's CLI surface; the run's project having "Editor v8" on
+ * (`metadata.editorV8`) adds `connectionApps`, and only then. A run with no
+ * project (an org-level chat) reads it as off.
+ */
 export function studioCliForRun(
   studioCli: { org: string },
-  flags: Record<string, unknown> | null | undefined,
+  projectMetadata: object | null | undefined,
 ): { org: string; connectionApps?: true } {
-  return orgFlagEnabled(flags, "editor_v8")
+  return isEditorV8Project(projectMetadata)
     ? { ...studioCli, connectionApps: true }
     : studioCli;
 }

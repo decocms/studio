@@ -89,7 +89,13 @@ describe("what a virtual connection shows", () => {
         last_message_at: null,
         visibility: "external",
         labels: [
-          { key_id: "chlk_1", key: "account", value_id: "chlv_1", value: "x" },
+          {
+            key_id: "chlk_1",
+            key: "account",
+            value_id: "chlv_1",
+            value: "x",
+            source: "manual",
+          },
         ],
       }),
     ).toMatchObject({ id: "c1", visibility: "internal", labels: [] });
