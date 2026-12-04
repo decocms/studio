@@ -264,6 +264,25 @@ func (d *daemon) devTaskRunning() bool {
 	return false
 }
 
+// previewStatus is what the daemon knows about its own dev server, read from
+// memory only: the run inside the sandbox asks this before every check.
+func (d *daemon) previewStatus() routes.PreviewStatus {
+	state := d.lifecycle.Current()
+	d.mu.Lock()
+	port := d.lastRunningPort
+	d.mu.Unlock()
+	if sniffed := d.sniffer.Current(); sniffed != 0 {
+		port = sniffed
+	}
+	if state.Phase == events.PhaseRunning && state.Port != 0 {
+		port = state.Port
+	}
+	serving := d.prober != nil && d.prober.Current().Status == probe.StatusOnline
+	cfg := d.store.Read()
+	cloneOnly := cfg != nil && cfg.IsCloneOnly()
+	return routes.NewPreviewStatus(state.Phase, state.Error, cloneOnly, port, serving)
+}
+
 func (d *daemon) getActiveTasks() []events.ActiveTaskSummary {
 	running := d.tasks.List([]string{proc.StatusRunning})
 	out := make([]events.ActiveTaskSummary, 0, len(running))
@@ -699,6 +718,7 @@ func (d *daemon) registerSandboxRoutes(mux *http.ServeMux, pre string, h sandbox
 	// Unauthenticated: liveness, the event stream, script discovery, the draft
 	// decofile pull, preflight.
 	mux.HandleFunc("GET "+pre+"/idle", routes.Idle())
+	mux.HandleFunc("GET "+pre+"/preview", routes.Preview(d.previewStatus))
 	mux.HandleFunc("GET "+pre+"/events", h.events)
 	mux.HandleFunc("GET "+pre+"/scripts", h.scripts)
 	mux.HandleFunc("GET "+pre+"/decofile", h.decofile)

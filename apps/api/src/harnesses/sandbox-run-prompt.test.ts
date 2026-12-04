@@ -120,7 +120,7 @@ describe("sandboxRunPrompt", () => {
       expect(prompt).toBe(
         [
           "The user turned on web search for this message: answer it by calling the Studio tool `web_search`.",
-          "The user watches your dev server in a live preview beside this chat. After you build or change a page, call the Studio tool `preview_navigate` with its path so they see it.",
+          "The user watches this sandbox's dev server in a live preview beside this chat. After you build or change a page, call the Studio tool `preview_navigate` with its path so they see it. That preview is the only thing they see: check your change on the same server and port it shows, never on a server you started yourself. The panel is often narrower than a desktop window, so a page with responsive breakpoints can look different there than in a desktop-width screenshot; check a tablet width too and say which widths you checked. When they say the preview did not change, look at what their preview serves before telling them to reload.",
         ].join("\n\n"),
       );
     }

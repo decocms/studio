@@ -199,6 +199,10 @@ RUN chmod +x /mnt/skills/public/_bin/* \
 # The QA reviewer's screenshot helper, driving the chromium installed above.
 COPY --chown=sandbox:sandbox image/bin/qa-screenshot /usr/local/bin/qa-screenshot
 RUN chmod +x /usr/local/bin/qa-screenshot
+# What the daemon's dev server is doing, for the run to check before it starts
+# one of its own (see the bin's header).
+COPY --chown=sandbox:sandbox image/bin/preview-status /usr/local/bin/preview-status
+RUN chmod +x /usr/local/bin/preview-status
 
 # `gh`, so an agent can open the pull request its task prompt asks for. Pushing
 # already works off the credentialed `origin` git clone stored; `gh` is the half

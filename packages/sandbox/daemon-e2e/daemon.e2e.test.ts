@@ -117,6 +117,16 @@ describe("daemon e2e: smoke and CORS", () => {
     expect(body.scripts).toEqual([]);
   });
 
+  // What `preview-status` reads inside the sandbox: no token, and no server
+  // reported before anything was configured.
+  it("GET /_sandbox/preview reports no dev server before setup", async () => {
+    const res = await fetch(url(d, "/_sandbox/preview"));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { server: string; port: number };
+    expect(body.server).toBe("none");
+    expect(body.port).toBe(0);
+  });
+
   it("serves no-auth GETs and sets CORS on the native branch", async () => {
     const res = await fetch(url(d, "/_sandbox/scripts"));
     expect(res.status).toBe(200);

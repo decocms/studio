@@ -117,6 +117,12 @@ describe("daemon e2e: dev-server liveness watchdog", () => {
       await waitForOrchestratorIdle(d, SETUP_TIMEOUT_MS);
       await waitForRunning();
 
+      // The address a run inside the sandbox is told to use.
+      const preview = (await (
+        await fetch(url(d, "/_sandbox/preview"))
+      ).json()) as { server: string; port: number };
+      expect(preview).toMatchObject({ server: "running", port: devPort });
+
       // Kill the dev server over the wire — nothing else respawns it, so a
       // return to `running` proves the watchdog restarted it.
       const killed = await fetch(url(d, "/_sandbox/exec/dev/kill"), {

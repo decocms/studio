@@ -32,9 +32,15 @@ export function modeInstruction(mode: ChatMode): string | null {
 }
 
 const PREVIEW_INSTRUCTION =
-  "The user watches your dev server in a live preview beside this chat. After you build or " +
+  "The user watches this sandbox's dev server in a live preview beside this chat. After you build or " +
   `change a page, call ${studioTool("preview_navigate")} with its path so they ` +
-  "see it.";
+  "see it. That preview is the only thing they see: check your change on the " +
+  "same server and port it shows, never on a server you started yourself. " +
+  "The panel is often narrower than a desktop window, so a page with " +
+  "responsive breakpoints can look different there than in a desktop-width " +
+  "screenshot; check a tablet width too and say which widths you checked. " +
+  "When they say the preview did not change, look at what their preview " +
+  "serves before telling them to reload.";
 
 export function sandboxRunPrompt(args: {
   mode: ChatMode;
