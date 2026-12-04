@@ -425,6 +425,47 @@ describe("consumeHarnessStream", () => {
     persistTitle: async () => {},
   };
 
+  test("a replayed run writes step parts one at a time, on the latest message", async () => {
+    const steps = 50;
+    const chunks: unknown[] = [{ type: "start", messageId: "msg_replay" }];
+    for (let i = 0; i < steps; i++) {
+      chunks.push(
+        { type: "start-step" },
+        { type: "text-start", id: `t${i}` },
+        { type: "text-delta", id: `t${i}`, delta: "x" },
+        { type: "text-end", id: `t${i}` },
+        { type: "finish-step" },
+      );
+    }
+    chunks.push({ type: "finish", finishReason: "stop" });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const written: number[] = [];
+    const { uiStream, whenComplete } = consumeHarnessStream({
+      chunkStream: chunkStream(chunks),
+      title: TITLE,
+      persistence: {
+        emitStepParts: async (m) => {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((r) => setTimeout(r, 5));
+          written.push((m as { parts: unknown[] }).parts.length);
+          inFlight--;
+        },
+        emitFinal: async () => {},
+        emitError: async () => {},
+      },
+    });
+    await drain(uiStream);
+    await whenComplete;
+
+    expect(maxInFlight).toBe(1);
+    expect(written.length).toBeLessThan(steps);
+    expect(written.at(-1)).toBe(written.reduce((a, b) => Math.max(a, b), 0));
+    expect(written.at(-1)).toBeGreaterThanOrEqual(steps);
+  });
+
   function harnessChunks(messageId: string): AsyncIterable<UIMessageChunk> {
     return (async function* () {
       yield { type: "start", messageId } as UIMessageChunk;

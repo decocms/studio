@@ -164,6 +164,8 @@ export function consumeHarnessStream(options: ConsumeHarnessStreamOptions): {
   isStreamFinished: () => boolean;
 } {
   const pending: Promise<void>[] = [];
+  let stepEmits: Promise<void> = Promise.resolve();
+  let latestStepMessage: UIMessage | null = null;
   let streamFinished = false;
   let errored = false;
   // Flipped true when the source AsyncIterable itself throws (as opposed to
@@ -279,12 +281,21 @@ export function consumeHarnessStream(options: ConsumeHarnessStreamOptions): {
     },
     onStepFinish: ({ responseMessage: rawMessage }) => {
       const responseMessage = withStableId(rawMessage);
-      pending.push(
-        options.persistence.emitStepParts(responseMessage).catch((e) => {
-          persistenceOk = false;
-          console.error("[consume-harness-stream] emitStepParts failed", e);
-        }),
-      );
+      // Concurrent emits each rewrite every unacknowledged part (quadratic on replay); parts are cumulative, so the latest message covers skipped steps.
+      const alreadyQueued = latestStepMessage !== null;
+      latestStepMessage = responseMessage;
+      if (!alreadyQueued) {
+        stepEmits = stepEmits.then(() => {
+          const message = latestStepMessage;
+          latestStepMessage = null;
+          if (!message) return;
+          return options.persistence.emitStepParts(message).catch((e) => {
+            persistenceOk = false;
+            console.error("[consume-harness-stream] emitStepParts failed", e);
+          });
+        });
+        pending.push(stepEmits);
+      }
       pending.push(
         Promise.resolve(options.hooks?.onStep?.(responseMessage)).catch((e) =>
           console.error("[consume-harness-stream] onStep hook failed", e),
