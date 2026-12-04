@@ -10,6 +10,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   AlertTriangle,
   DotsVertical,
+  Key01,
   MessageChatSquare,
   Plus,
   Tag01,
@@ -28,20 +29,22 @@ import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { EmptyState } from "@/components/empty-state.tsx";
 import { Page } from "@/components/page";
+import { useCapability } from "@/hooks/use-capability.ts";
 import { useOrgFlagState } from "@/hooks/use-organization-settings";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
-import { channelName } from "@/lib/channel-accounts";
 import { formatRelativeTime } from "@/lib/format-time";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
 import {
+  AddWithKeyDialog,
   ConnectDialog,
   type Connection,
   ConnectionConfirm,
   connectionLabel,
+  connectionMeta,
   type Secret,
   TokenOnceDialog,
 } from "./connection-dialogs.tsx";
@@ -98,10 +101,12 @@ function ChannelsBrowser() {
     view?: string;
   };
   const [connecting, setConnecting] = useState(false);
+  const [addingKey, setAddingKey] = useState(false);
   const [secret, setSecret] = useState<Secret | null>(null);
   // The connection stays while its dialog closes, so the title never empties.
   const [target, setTarget] = useState<Connection | null>(null);
   const [confirm, setConfirm] = useState<"rotate" | "delete" | null>(null);
+  const canManage = useCapability("channels:manage").granted;
 
   const go = (next: {
     connection?: string;
@@ -149,12 +154,20 @@ function ChannelsBrowser() {
     });
   }
 
-  const connectButton = (
-    <Button size="sm" variant="brand" onClick={() => setConnecting(true)}>
-      <Plus size={14} />
-      {t("channels.connect")}
-    </Button>
-  );
+  // Connecting, rotating and deleting need channels:manage; a member
+  // without it reads what is connected and is offered none of the three.
+  const connectButton = canManage ? (
+    <>
+      <Button size="sm" variant="outline" onClick={() => setAddingKey(true)}>
+        <Key01 size={14} />
+        {t("channels.addKey")}
+      </Button>
+      <Button size="sm" variant="brand" onClick={() => setConnecting(true)}>
+        <Plus size={14} />
+        {t("channels.connect")}
+      </Button>
+    </>
+  ) : undefined;
 
   const dialogs = (
     <>
@@ -166,6 +179,7 @@ function ChannelsBrowser() {
           setSecret(created);
         }}
       />
+      <AddWithKeyDialog open={addingKey} onOpenChange={setAddingKey} />
       <TokenOnceDialog secret={secret} onClose={() => setSecret(null)} />
       <ConnectionConfirm
         action={confirm}
@@ -192,10 +206,12 @@ function ChannelsBrowser() {
     return (
       <>
         {breadcrumbs}
-        {current && (
+        {current && canManage && (
           <Page.Actions>
             <ConnectionMenu
-              onRotate={() => ask(current, "rotate")}
+              onRotate={
+                current.virtual ? undefined : () => ask(current, "rotate")
+              }
               onDelete={() => ask(current, "delete")}
             />
           </Page.Actions>
@@ -283,14 +299,18 @@ function ChannelsBrowser() {
             <MessageChatSquare size={48} className="text-muted-foreground" />
           }
           title={t("channels.emptyTitle")}
-          description={t("channels.emptyDescription")}
+          description={t(
+            canManage
+              ? "channels.emptyDescription"
+              : "channels.emptyDescriptionNoManage",
+          )}
           actions={connectButton}
         />
       ) : (
         <ConnectionList
           connections={list}
           onOpen={(id) => go({ connection: id })}
-          onAsk={ask}
+          onAsk={canManage ? ask : undefined}
         />
       )}
       {dialogs}
@@ -302,7 +322,8 @@ function ConnectionMenu({
   onRotate,
   onDelete,
 }: {
-  onRotate: () => void;
+  /** Absent for a connection with no ingestion token. */
+  onRotate?: () => void;
   onDelete: () => void;
 }) {
   const t = useT();
@@ -318,9 +339,11 @@ function ConnectionMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onRotate}>
-          {t("channels.rotateToken")}
-        </DropdownMenuItem>
+        {onRotate && (
+          <DropdownMenuItem onSelect={onRotate}>
+            {t("channels.rotateToken")}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem variant="destructive" onSelect={onDelete}>
           {t("channels.delete")}
         </DropdownMenuItem>
@@ -353,7 +376,8 @@ function ConnectionList({
 }: {
   connections: Connection[];
   onOpen: (id: string) => void;
-  onAsk: (c: Connection, action: "rotate" | "delete") => void;
+  /** Absent for a member who can't rotate or delete: no row menu. */
+  onAsk?: (c: Connection, action: "rotate" | "delete") => void;
 }) {
   const t = useT();
   const [{ language }] = usePreferences();
@@ -372,11 +396,7 @@ function ConnectionList({
                 {connectionLabel(c)}
               </span>
             }
-            meta={
-              c.name
-                ? `${channelName(c.source)} · ${c.external_id}`
-                : channelName(c.source)
-            }
+            meta={connectionMeta(c)}
             trailing={
               <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
                 <span
@@ -400,10 +420,12 @@ function ConnectionList({
           >
             <button type="button" onClick={() => onOpen(c.id)} />
           </ListRow>
-          <ConnectionMenu
-            onRotate={() => onAsk(c, "rotate")}
-            onDelete={() => onAsk(c, "delete")}
-          />
+          {onAsk && (
+            <ConnectionMenu
+              onRotate={c.virtual ? undefined : () => onAsk(c, "rotate")}
+              onDelete={() => onAsk(c, "delete")}
+            />
+          )}
         </li>
       ))}
     </ul>

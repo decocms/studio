@@ -35,6 +35,7 @@ import {
 } from "ai";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { MAX_CHAT_MESSAGE_BODY_BYTES } from "@decocms/shared/chat";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { DEFAULT_WINDOW_SIZE } from "./constants";
@@ -105,13 +106,6 @@ import { buildHistoryPrefix } from "./history-prefix";
 /** Newest messages scanned for a re-pinned thread's history; the token budget
  *  in `buildHistoryPrefix` trims further. */
 const HISTORY_PREFIX_WINDOW = 50;
-
-/** A turn's message can carry inline `data:` URL attachments (uploadFileParts
- *  materializes them to storage before dispatch), so the body is not just a
- *  few KB of text like most other JSON routes — but it must still be bounded,
- *  matching the bodyLimit convention on every other upload-carrying route
- *  (dev-assets, org-fs, decofile). */
-const MAX_MESSAGE_BODY_BYTES = 25 * 1024 * 1024;
 
 /** /flip's body is one short id; bounded like every other small-JSON route
  *  (kv, trigger-callback) rather than left to parse an unbounded body. */
@@ -1109,7 +1103,7 @@ export function createDecopilotRoutes(deps: DecopilotDeps) {
   app.post(
     "/:org/decopilot/threads/:threadId/messages",
     bodyLimit({
-      maxSize: MAX_MESSAGE_BODY_BYTES,
+      maxSize: MAX_CHAT_MESSAGE_BODY_BYTES,
       onError: (c) => c.json({ error: "Payload too large" }, 413),
     }),
     postMessage,

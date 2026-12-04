@@ -454,6 +454,10 @@ export interface ChannelsConnectionTable {
   source_synced_at: ChannelsOptionalStamp;
   source_linked_at: ChannelsOptionalStamp;
   source_linked_by: ChannelsOptional<string>;
+  /** Migration 284: the share key (vault-encrypted) a virtual connection reads through. */
+  virtual_key: ChannelsOptional<string>;
+  /** Migration 284: the connection it reads, in the organization that issued the key. */
+  virtual_origin_id: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {
@@ -474,7 +478,7 @@ export interface ChannelsConversationTable {
     ChannelVisibility | undefined,
     ChannelVisibility
   >;
-  /** Migration 284: the last move (or put-off move) and where it came from. */
+  /** Migration 285: the last move (or put-off move) and where it came from. */
   moved_at: ChannelsOptionalStamp;
   moved_from: ChannelsOptional<string>;
 }

@@ -63,7 +63,7 @@ export const channelsSharing = {
   "channelsSharing.labelsEmpty":
     "Nenhum rótulo ainda. Crie uma chave e depois os valores dela.",
   "channelsSharing.labelsReadOnly":
-    'Você precisa da permissão "Manage connections" para criar ou excluir rótulos.',
+    'Você precisa da permissão "Manage channels" para criar ou excluir rótulos.',
   "channelsSharing.newKey": "Nova chave",
   "channelsSharing.keyPlaceholder": "Chave, como account",
   "channelsSharing.valuePlaceholder": "Primeiro valor (opcional)",

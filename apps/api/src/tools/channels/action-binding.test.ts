@@ -1,0 +1,637 @@
+import { describe, expect, test } from "bun:test";
+import {
+  actionOf,
+  bindAction,
+  boundResult,
+  inventory,
+  listedActions,
+  outboxLookup,
+  picksLookup,
+  shareSendResult,
+} from "./action-binding";
+
+const ACCOUNT = "account-1";
+
+describe("the inventory", () => {
+  test("every open tool names the account, or a queued message checked against it", () => {
+    for (const { source, tool, decision } of inventory()) {
+      if (typeof decision === "string") continue;
+      expect(
+        Boolean(decision.account) || Boolean(decision.outbox),
+        `${source}.${tool}`,
+      ).toBe(true);
+      // A caller can't set what Studio fills.
+      expect(decision.args, `${source}.${tool}`).not.toContain(
+        decision.account,
+      );
+    }
+  });
+
+  test("a tool that spans accounts or creates one is closed, with the reason", () => {
+    expect(() => actionOf("whatsapp", "start_pairing")).toThrow(
+      "creates or claims an account",
+    );
+    expect(() => actionOf("discord", "connect_bot")).toThrow("closed");
+    expect(() => actionOf("slack", "create_token")).toThrow("whole worker");
+    expect(() => actionOf("gchat", "list_accounts")).toThrow(
+      "every account's data",
+    );
+    expect(() => actionOf("slack", "cancel_message")).toThrow("closed");
+    expect(() => actionOf("grain", "get_transcript")).toThrow("closed");
+  });
+
+  test("a tool nobody listed doesn't run: views, new tools, unknown sources", () => {
+    const unlisted: [string, string][] = [
+      ["whatsapp", "open_whatsapp"],
+      ["whatsapp", "send_message_later"],
+      ["whatsapp", "constructor"],
+      ["telegram", "send_message"],
+      ["constructor", "send_message"],
+    ];
+    for (const [source, tool] of unlisted) {
+      expect(() => actionOf(source, tool)).toThrow("isn't an action");
+    }
+  });
+
+  test("sending needs channels:send, setup channels:manage", () => {
+    for (const tool of ["send_message", "list_outbox", "cancel_message"]) {
+      expect(actionOf("whatsapp", tool).scope).toBe("channels:send");
+    }
+    expect(actionOf("discord", "update_message").scope).toBe("channels:send");
+    expect(actionOf("whatsapp", "set_profile").scope).toBe("channels:manage");
+  });
+});
+
+describe("bindAction", () => {
+  test("fills the account from the connection, whatever the caller sent", () => {
+    const forged: [string, string, Record<string, unknown>, string][] = [
+      ["whatsapp", "set_profile", { account: "other", name: "n" }, "account"],
+      ["whatsapp", "list_outbox", { account: "other" }, "account"],
+      ["discord", "set_bot_settings", { id: "other", paused: true }, "id"],
+      ["discord", "retry_bot", { bot: "other" }, "bot"],
+      [
+        "slack",
+        "set_auto_tick",
+        { installation: "o", types: [] },
+        "installation",
+      ],
+      [
+        "gchat",
+        "set_products",
+        { account: "o", products: ["chat"] },
+        "account",
+      ],
+      [
+        "teams",
+        "disconnect_account",
+        { account: "o", confirm: "x" },
+        "account",
+      ],
+    ];
+    for (const [source, tool, args, field] of forged) {
+      const bound = bindAction(source, tool, args, ACCOUNT);
+      expect(bound.arguments[field], `${source}.${tool}`).toBe(ACCOUNT);
+    }
+    // Also when the caller left it out.
+    expect(
+      bindAction("whatsapp", "restart_number", {}, ACCOUNT).arguments,
+    ).toEqual({ account: ACCOUNT });
+  });
+
+  test("a send goes out as the connection's account, to the conversation named", () => {
+    expect(
+      bindAction(
+        "whatsapp",
+        "send_message",
+        { group_jid: "g1@g.us", text: "hi", reply_to: "m1", bot: "other" },
+        ACCOUNT,
+      ),
+    ).toMatchObject({
+      conversationId: "g1@g.us",
+      replyTo: "m1",
+      outboxId: null,
+      arguments: {
+        group_jid: "g1@g.us",
+        text: "hi",
+        reply_to: "m1",
+        bot: ACCOUNT,
+      },
+    });
+    expect(
+      bindAction(
+        "slack",
+        "send_message",
+        { conversation_id: "C1", text: "hi", thread: "C1/1.2" },
+        ACCOUNT,
+      ),
+    ).toMatchObject({
+      conversationId: "C1",
+      replyTo: "C1/1.2",
+      arguments: {
+        conversation_id: "C1",
+        text: "hi",
+        thread: "C1/1.2",
+        installation: ACCOUNT,
+      },
+    });
+  });
+
+  test("drops the fields only Studio or the worker's gate writes", () => {
+    expect(
+      bindAction(
+        "discord",
+        "send_message",
+        {
+          channel_id: "c1",
+          text: "hi",
+          _viewer: "someone@example.com",
+          _org: "o",
+          _member: {},
+          _sender: "admin token",
+          _scope: "admin",
+        },
+        ACCOUNT,
+      ).arguments,
+    ).toEqual({ channel_id: "c1", text: "hi", bot: ACCOUNT });
+  });
+
+  test("refuses an argument outside the tool's list", () => {
+    const outside: [string, string, Record<string, unknown>][] = [
+      // A DM names no conversation Studio holds.
+      [
+        "discord",
+        "send_message",
+        { channel_id: "c1", text: "x", user_id: "u" },
+      ],
+      // Rewrites every other bot's settings.
+      ["discord", "set_bot_settings", { default_for_dm: true }],
+      // Names a message no bot is asked for.
+      ["discord", "update_message", { message_id: "1", text: "x" }],
+      ["whatsapp", "set_profile", { name: "n", owner_email: "a@example.com" }],
+    ];
+    for (const [source, tool, args] of outside) {
+      expect(() => bindAction(source, tool, args, ACCOUNT)).toThrow(
+        "through Studio: only",
+      );
+    }
+  });
+
+  test("refuses a missing or non-text conversation and reply", () => {
+    expect(() =>
+      bindAction("whatsapp", "send_message", { text: "hi" }, ACCOUNT),
+    ).toThrow("'group_jid' must name the conversation");
+    expect(() =>
+      bindAction(
+        "discord",
+        "send_message",
+        { channel_id: ["c1"], text: "x" },
+        ACCOUNT,
+      ),
+    ).toThrow("'channel_id' must name the conversation");
+    expect(() =>
+      bindAction(
+        "slack",
+        "send_message",
+        { conversation_id: "C1", text: "x", thread: 12 },
+        ACCOUNT,
+      ),
+    ).toThrow("'thread' must be a message id");
+  });
+
+  test("refuses a WhatsApp chat the worker would send through another number", () => {
+    expect(() =>
+      bindAction(
+        "whatsapp",
+        "send_message",
+        { group_jid: "5500000000000@s.whatsapp.net", text: "hi" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't reach");
+  });
+
+  test("a queued message is named by a whole number, to be checked", () => {
+    expect(
+      bindAction("whatsapp", "cancel_message", { id: 7 }, ACCOUNT),
+    ).toMatchObject({ outboxId: 7, arguments: { id: 7 } });
+    expect(
+      bindAction(
+        "discord",
+        "update_message",
+        { outbox_id: 9, text: "new" },
+        ACCOUNT,
+      ),
+    ).toMatchObject({ outboxId: 9 });
+    for (const id of [undefined, "7", 1.5]) {
+      expect(() =>
+        bindAction("whatsapp", "cancel_message", { id }, ACCOUNT),
+      ).toThrow("must be a queued message's id");
+    }
+  });
+
+  describe("for a share key", () => {
+    const share = { share: true };
+
+    test("runs send_message only, where Studio knows the send", () => {
+      for (const tool of ["list_outbox", "cancel_message", "update_message"]) {
+        expect(() =>
+          bindAction("whatsapp", tool, { id: 1 }, ACCOUNT, share),
+        ).toThrow("can only run send_message");
+      }
+      expect(() =>
+        bindAction(
+          "gchat",
+          "send_message",
+          { space: "s", text: "hi" },
+          ACCOUNT,
+          share,
+        ),
+      ).toThrow("can't send through gchat");
+    });
+
+    test("keeps only the conversation and the message, and sends as the connection's account", () => {
+      expect(
+        bindAction(
+          "whatsapp",
+          "send_message",
+          {
+            group_jid: "g1@g.us",
+            text: "hello",
+            image: "aGk=",
+            mimetype: "image/png",
+            reply_to: "m1",
+          },
+          ACCOUNT,
+          share,
+        ),
+      ).toMatchObject({
+        conversationId: "g1@g.us",
+        replyTo: "m1",
+        arguments: {
+          group_jid: "g1@g.us",
+          text: "hello",
+          image: "aGk=",
+          mimetype: "image/png",
+          reply_to: "m1",
+          bot: ACCOUNT,
+        },
+      });
+      expect(
+        bindAction(
+          "discord",
+          "send_message",
+          { channel_id: "c1", text: "hi" },
+          ACCOUNT,
+          share,
+        ),
+      ).toMatchObject({
+        conversationId: "c1",
+        replyTo: null,
+        arguments: { channel_id: "c1", text: "hi", bot: ACCOUNT },
+      });
+    });
+
+    test("refuses the sending account, another target and fields only Studio writes", () => {
+      const forged: [string, Record<string, unknown>][] = [
+        ["whatsapp", { group_jid: "g1@g.us", text: "hi", bot: "other" }],
+        ["whatsapp", { group_jid: "g1@g.us", text: "hi", source: "someone" }],
+        ["whatsapp", { group_jid: "g1@g.us", text: "hi", _org: "o" }],
+        ["whatsapp", { group_jid: "g1@g.us", text: "hi", channel_id: "c2" }],
+        ["discord", { channel_id: "c1", text: "hi", user_id: "u1" }],
+        ["discord", { channel_id: "c1", text: "hi", components: [] }],
+        ["slack", { conversation_id: "C1", text: "hi", installation: "i2" }],
+      ];
+      for (const [source, args] of forged) {
+        expect(() =>
+          bindAction(source, "send_message", args, ACCOUNT, share),
+        ).toThrow("can't set");
+      }
+    });
+  });
+});
+
+describe("picks", () => {
+  test("a WhatsApp selection names its jids, to check against the account's pickers", () => {
+    const bound = bindAction(
+      "whatsapp",
+      "save_selection",
+      {
+        account: "other",
+        groups: [
+          { jid: "g1@g.us", selected: true },
+          { jid: "g1@g.us", selected: true },
+          { jid: "d1@s.whatsapp.net", selected: false },
+        ],
+        finish: true,
+      },
+      ACCOUNT,
+    );
+    expect(bound.picks).toEqual(["g1@g.us", "d1@s.whatsapp.net"]);
+    expect(bound.arguments.account).toBe(ACCOUNT);
+    const lookups = picksLookup("whatsapp", bound.spec, ACCOUNT);
+    expect(lookups.map((l) => [l.tool, l.arguments])).toEqual([
+      ["list_number_groups", { account: ACCOUNT }],
+      ["list_number_directs", { account: ACCOUNT }],
+    ]);
+    expect(
+      lookups[0]?.ids({ groups: [{ jid: "g1@g.us" }, { nope: 1 }] }),
+    ).toEqual(["g1@g.us"]);
+    // An answer it can't read lists nothing: every pick is refused.
+    expect(lookups[1]?.ids(null)).toEqual([]);
+  });
+
+  test("refuses a selection that isn't a list of jids", () => {
+    for (const groups of ["g1@g.us", [{ selected: true }], [{ jid: 1 }]]) {
+      expect(() =>
+        bindAction("whatsapp", "save_selection", { groups }, ACCOUNT),
+      ).toThrow("must list items with a 'jid'");
+    }
+  });
+
+  test("tools whose worker checks the ids itself carry no picks", () => {
+    for (const [source, tool, args] of [
+      ["gchat", "save_space_selection", { space_ids: ["spaces/1"] }],
+      ["teams", "save_space_selection", { space_ids: ["chats/1"] }],
+      ["slack", "save_conversation_selection", { conversation_ids: ["C1"] }],
+      ["discord", "save_channel_selection", { channels: ["1"] }],
+    ] as const) {
+      expect(bindAction(source, tool, args, ACCOUNT).picks).toBeNull();
+    }
+  });
+});
+
+describe("outboxLookup", () => {
+  test("asks the account's own queue for the one message", () => {
+    const lookup = outboxLookup("whatsapp", ACCOUNT, 7);
+    expect(lookup.arguments).toEqual({ account: ACCOUNT, id: 7, limit: 1 });
+    expect(lookup.holds({ items: [{ id: 7, bot: ACCOUNT }] })).toBe(true);
+    // A worker that ignored the account filter doesn't make it the account's.
+    expect(lookup.holds({ items: [{ id: 7, bot: "other" }] })).toBe(false);
+    expect(lookup.holds({ items: [{ id: 8, bot: ACCOUNT }] })).toBe(false);
+    expect(lookup.holds({ items: [] })).toBe(false);
+    expect(lookup.holds(null)).toBe(false);
+  });
+
+  test("refuses a source whose queue can't be asked for one message", () => {
+    expect(() => outboxLookup("slack", ACCOUNT, 7)).toThrow("can't be checked");
+    expect(() => outboxLookup("gchat", ACCOUNT, 7)).toThrow("can't be checked");
+  });
+});
+
+describe("boundResult", () => {
+  test("drops another account's rows from a list", () => {
+    expect(
+      boundResult(
+        actionOf("whatsapp", "list_outbox"),
+        {
+          items: [
+            { id: 1, bot: ACCOUNT, text: "mine" },
+            { id: 2, bot: "other", text: "theirs" },
+            { id: 3, text: "nobody's" },
+          ],
+          next_cursor: null,
+        },
+        ACCOUNT,
+      ),
+    ).toEqual({
+      items: [{ id: 1, bot: ACCOUNT, text: "mine" }],
+      next_cursor: null,
+    });
+    expect(
+      boundResult(
+        actionOf("slack", "list_outbox"),
+        { messages: [{ id: 1, installation_id: "other" }] },
+        ACCOUNT,
+      ),
+    ).toEqual({ messages: [] });
+  });
+
+  test("refuses a list it can't tell apart", () => {
+    const spec = actionOf("discord", "list_outbox");
+    for (const answer of [null, "done", [], { rows: [] }]) {
+      expect(() => boundResult(spec, answer, ACCOUNT)).toThrow(
+        "wasn't understood",
+      );
+    }
+  });
+
+  test("removes the fields that name other accounts, however deep", () => {
+    expect(
+      boundResult(
+        actionOf("whatsapp", "list_number_groups"),
+        {
+          groups: [
+            {
+              jid: "g1@g.us",
+              selected: true,
+              others: [{ account: "other", owner: "someone@example.com" }],
+            },
+          ],
+        },
+        ACCOUNT,
+      ),
+    ).toEqual({ groups: [{ jid: "g1@g.us", selected: true }] });
+    expect(
+      boundResult(
+        actionOf("discord", "list_bot_channels"),
+        {
+          guilds: [
+            {
+              id: "g",
+              channels: [
+                { id: "c", primary_bot: { id: "other" }, selected_by: "x" },
+              ],
+            },
+          ],
+        },
+        ACCOUNT,
+      ),
+    ).toEqual({ guilds: [{ id: "g", channels: [{ id: "c" }] }] });
+  });
+
+  test("passes any other answer on as it came", () => {
+    const answer = { ok: true };
+    expect(
+      boundResult(actionOf("whatsapp", "restart_number"), answer, ACCOUNT),
+    ).toBe(answer);
+  });
+});
+
+describe("listedActions", () => {
+  test("lists only the tools Studio runs, without what a caller can't set", () => {
+    expect(
+      listedActions("whatsapp", [
+        {
+          name: "send_message",
+          description: "Send a message",
+          inputSchema: {
+            type: "object",
+            properties: {
+              group_jid: { type: "string" },
+              text: { type: "string" },
+              bot: { type: "string" },
+              _viewer: { type: "string" },
+              _org: { type: "string" },
+            },
+            required: ["group_jid", "bot"],
+          },
+        },
+        { name: "restart_number" },
+        { name: "start_pairing", description: "closed: creates an account" },
+        { name: "list_numbers", description: "closed: every account" },
+        { name: "open_whatsapp", description: "a view" },
+        { name: "brand_new_tool", description: "not inventoried" },
+      ]),
+    ).toEqual([
+      {
+        name: "send_message",
+        description: "Send a message",
+        scope: "channels:send",
+        input_schema: {
+          type: "object",
+          properties: {
+            group_jid: { type: "string" },
+            text: { type: "string" },
+          },
+          required: ["group_jid"],
+        },
+      },
+      {
+        name: "restart_number",
+        description: null,
+        scope: "channels:manage",
+        input_schema: null,
+      },
+    ]);
+    expect(listedActions("grain", [{ name: "get_transcript" }])).toEqual([]);
+    expect(listedActions("telegram", [{ name: "send_message" }])).toEqual([]);
+  });
+});
+
+describe("a file named by path", () => {
+  test("whatsapp's send takes an image path, listed next to the image", () => {
+    const [send] = listedActions("whatsapp", [
+      {
+        name: "send_message",
+        inputSchema: {
+          type: "object",
+          properties: {
+            group_jid: { type: "string" },
+            image: { type: "string" },
+            mimetype: { type: "string" },
+          },
+        },
+      },
+    ]);
+    expect(send?.input_schema).toEqual({
+      type: "object",
+      properties: {
+        group_jid: { type: "string" },
+        image: { type: "string" },
+        mimetype: { type: "string" },
+        image_path: {
+          type: "string",
+          description: expect.stringContaining("/app/org/home/<path>"),
+        },
+      },
+    });
+  });
+
+  test("binds the path apart from what goes to the worker", () => {
+    const bound = bindAction(
+      "whatsapp",
+      "send_message",
+      { group_jid: "g1@g.us", text: "hi", image_path: "shots/a.png" },
+      ACCOUNT,
+    );
+    expect(bound.filePath).toBe("shots/a.png");
+    expect(bound.arguments).toEqual({
+      group_jid: "g1@g.us",
+      text: "hi",
+      bot: ACCOUNT,
+    });
+    // A share key may name one too; the send decides whose files it reads.
+    expect(
+      bindAction(
+        "whatsapp",
+        "send_message",
+        { group_jid: "g1@g.us", image_path: "a.png" },
+        ACCOUNT,
+        { share: true },
+      ).filePath,
+    ).toBe("a.png");
+    expect(
+      bindAction("whatsapp", "send_message", { group_jid: "g1@g.us" }, ACCOUNT)
+        .filePath,
+    ).toBeNull();
+  });
+
+  test("refuses the path together with the bytes or their type", () => {
+    for (const extra of [
+      { image: "aGk=" },
+      { mimetype: "image/png" },
+      { image: "aGk=", mimetype: "image/png" },
+    ]) {
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid: "g1@g.us", image_path: "a.png", ...extra },
+          ACCOUNT,
+        ),
+      ).toThrow("Send 'image' (with 'mimetype') or 'image_path', not both.");
+    }
+    for (const image_path of ["", 42, ["a.png"]]) {
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid: "g1@g.us", image_path },
+          ACCOUNT,
+        ),
+      ).toThrow("must be a file's path");
+    }
+  });
+
+  test("no other worker takes a file by path", () => {
+    expect(() =>
+      bindAction(
+        "discord",
+        "send_message",
+        { channel_id: "c1", text: "hi", image_path: "a.png" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't take 'image_path'");
+    expect(() =>
+      bindAction(
+        "slack",
+        "send_message",
+        { conversation_id: "C1", text: "hi", image_path: "a.png" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't take 'image_path'");
+    expect(() =>
+      bindAction(
+        "whatsapp",
+        "set_profile",
+        { name: "n", image_path: "a.png" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't take 'image_path'");
+  });
+});
+
+describe("shareSendResult", () => {
+  test("keeps the outcome and drops the sending account", () => {
+    expect(
+      shareSendResult({
+        id: 7,
+        status: "queued",
+        position: 3,
+        bot: "account-1",
+        eta_seconds: 12,
+      }),
+    ).toEqual({ id: 7, status: "queued", eta_seconds: 12 });
+    expect(shareSendResult("done")).toEqual({});
+    expect(shareSendResult(null)).toEqual({});
+  });
+});

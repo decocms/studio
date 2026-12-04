@@ -6,9 +6,22 @@ export const channels = {
   "channels.unavailableDescription":
     "Canais não estão ligados para esta organização.",
   "channels.connect": "Conectar um canal",
+  "channels.addKey": "Adicionar com uma chave",
+  "channels.addKey.title": "Adicionar um canal com uma chave",
+  "channels.addKey.description":
+    "Cole a chave de canal que você recebeu. As conversas dela aparecem aqui.",
+  "channels.addKey.key": "Chave do canal",
+  "channels.addKey.keyHint":
+    "Fica guardada criptografada e não é mostrada de novo. Exclua o canal para removê-la.",
+  "channels.addKey.submit": "Adicionar canal",
+  "channels.addKey.submitting": "Adicionando…",
+  "channels.addKey.addedOne": "Canal adicionado",
+  "channels.addKey.added": "{count} canais adicionados",
   "channels.emptyTitle": "Nenhum canal conectado",
   "channels.emptyDescription":
     "Conecte um número de WhatsApp, um bot do Discord ou outra conta para ver as conversas dela aqui.",
+  "channels.emptyDescriptionNoManage":
+    'Nada conectado ainda. Conectar um canal exige a permissão "Manage channels": peça a um owner ou admin.',
   "channels.errorTitle": "Não foi possível carregar os canais",
   "channels.notFoundTitle": "Este canal não está aqui",
   "channels.notFoundDescription":

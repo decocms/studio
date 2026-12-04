@@ -409,6 +409,7 @@ const ALL_TOOL_NAMES = [
   "CHANNEL_ACCOUNT_LIST",
   "CHANNEL_ACCOUNT_DISCONNECT",
   "CHANNELS_CONNECTION_CREATE",
+  "CHANNELS_CONNECTION_ADD",
   "CHANNELS_CONNECTION_ROTATE_TOKEN",
   "CHANNELS_CONNECTION_LIST",
   "CHANNELS_CONNECTION_GET",
@@ -1876,6 +1877,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Connections",
   },
   {
+    name: "CHANNELS_CONNECTION_ADD",
+    description: "Add a channel with a channel key you were given",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_CONNECTION_ROTATE_TOKEN",
     description: "Issue a new ingestion token for a channel connection",
     category: "Connections",
@@ -2525,13 +2531,28 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "REPORTS_CONNECTION_STATUS",
       "REPORTS_SET_REPOSITORY",
       "PLAN_DIAGNOSIS_SETUP",
+    ],
+    dangerous: true,
+  },
+  // Owners and admins only by default: a channel connection speaks for the
+  // organization outside Studio and its token writes into it, so setting one
+  // up is not the everyday `connections:manage` every member holds.
+  {
+    id: "channels:manage",
+    label: "Manage channels",
+    description:
+      "Connect and remove channel accounts, issue their tokens, change their setup, and edit the label vocabulary",
+    section: "Connections & Agents",
+    tools: [
       // A channel connection's token lets its worker write into the org.
       "CHANNELS_CONNECTION_CREATE",
+      "CHANNELS_CONNECTION_ADD",
       "CHANNELS_CONNECTION_ROTATE_TOKEN",
       "CHANNELS_CONNECTION_DELETE",
-      // Pairing, bots, groups: everything a channel's worker does but send.
+      // What the account indexes, its settings, disconnecting it.
       "CHANNELS_ACTION_CALL",
-      // The org's label vocabulary (who carries a label is channels:share).
+      // The label vocabulary: deleting a value takes it off every
+      // conversation and cuts the share keys that read through it.
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",
     ],

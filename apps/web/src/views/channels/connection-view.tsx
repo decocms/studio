@@ -96,7 +96,9 @@ export function ConnectionView({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const [{ language }] = usePreferences();
-  const { canShare } = useSharingAccess();
+  // A connection added with a key has nothing to share on: its conversations
+  // take no labels or visibility, so none of those controls are offered.
+  const canShare = useSharingAccess().canShare && !connection.virtual;
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim(), 300);
   const [filter, setFilter] = useState<ConversationFilter>(NO_FILTER);
@@ -217,7 +219,12 @@ export function ConnectionView({
                 }
                 className="min-w-0 flex-1"
               />
-              <ConversationFilterButton filter={filter} onChange={setFilter} />
+              {!connection.virtual && (
+                <ConversationFilterButton
+                  filter={filter}
+                  onChange={setFilter}
+                />
+              )}
               {canShare && (
                 <Button
                   variant="outline"
@@ -423,7 +430,9 @@ function Overview({ connection }: { connection: Connection }) {
             {connectionLabel(connection)}
           </h2>
           <p className="truncate text-sm text-muted-foreground">
-            {channelName(connection.source)} · {connection.external_id}
+            {connection.virtual
+              ? channelName(connection.source)
+              : `${channelName(connection.source)} · ${connection.external_id}`}
           </p>
         </div>
       </header>
@@ -487,11 +496,15 @@ function Overview({ connection }: { connection: Connection }) {
             t("channels.neverEvent")
           )}
         </Fact>
-        <Fact label={t("channels.fact.sync")}>
-          {data?.sync.source_cursor_at
-            ? t("channels.sync.upTo", { time: ago(data.sync.source_cursor_at) })
-            : t("channels.sync.none")}
-        </Fact>
+        {!connection.virtual && (
+          <Fact label={t("channels.fact.sync")}>
+            {data?.sync.source_cursor_at
+              ? t("channels.sync.upTo", {
+                  time: ago(data.sync.source_cursor_at),
+                })
+              : t("channels.sync.none")}
+          </Fact>
+        )}
         <Fact label={t("channels.fact.created")}>
           {new Date(connection.created_at).toLocaleDateString(language, {
             dateStyle: "medium",
@@ -502,20 +515,22 @@ function Overview({ connection }: { connection: Connection }) {
         )}
       </dl>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium text-foreground">
-          {t("channels.ingest.title")}
-        </h3>
-        <p className="text-sm text-muted-foreground">
-          {t("channels.ingest.description")}
-        </p>
-        <div className="rounded-lg border">
-          <CopySnippet
-            label={t("channels.token.studioAddress")}
-            code={studioAddress()}
-          />
-        </div>
-      </section>
+      {!connection.virtual && (
+        <section className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium text-foreground">
+            {t("channels.ingest.title")}
+          </h3>
+          <p className="text-sm text-muted-foreground">
+            {t("channels.ingest.description")}
+          </p>
+          <div className="rounded-lg border">
+            <CopySnippet
+              label={t("channels.token.studioAddress")}
+              code={studioAddress()}
+            />
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -611,7 +626,7 @@ function Reader({
               .join(" · ")}
           </div>
         </div>
-        {conversation && (
+        {conversation && !connection.virtual && (
           <SharingSummary
             conversation={conversation}
             onOpen={() => setPanel(panel === null ? true : !panel)}
@@ -678,7 +693,7 @@ function Reader({
             )}
           </div>
         </div>
-        {conversation && panel !== false && (
+        {conversation && !connection.virtual && panel !== false && (
           <ConversationSharing
             connectionId={connection.id}
             conversation={conversation}

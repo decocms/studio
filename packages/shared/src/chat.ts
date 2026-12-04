@@ -10,6 +10,11 @@ export type SimpleModeTier =
 
 export type ToolApprovalLevel = "auto" | "readonly";
 
+/** Byte cap on `POST /:org/decopilot/threads/:threadId/messages`. A turn can
+ *  carry inline base64 `data:` attachments, so the composer checks a draft
+ *  against this same number before sending instead of meeting a 413. */
+export const MAX_CHAT_MESSAGE_BODY_BYTES = 25 * 1024 * 1024;
+
 export type ChatMode =
   | "default"
   | "plan"
