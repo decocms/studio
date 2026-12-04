@@ -371,7 +371,7 @@ function ShellLayoutContent() {
 
   if (!activeOrg) {
     /** Not a member: figure out which screen to show (no-access / pending
-     *  invite / auto-domain-join / not-found). No boundary of its own — the
+     *  invite / join request / not-found). No boundary of its own — the
      *  brief access-status fetch suspends up to the app's single splash
      *  boundary, which is the same splash a local fallback used to draw and one
      *  element fewer to remount (`layouts/boot-gate.tsx`). */

@@ -85,7 +85,7 @@ test("creates a connection for the authed user", async ({ authedPage }) => {
 
 ### Exception: signup and onboarding specs
 
-Tests that *are* the signup/onboarding flow (e.g., `org-access-gate.spec.ts`, `auto-domain-join-multi-org.spec.ts`, future signup-flow specs) MUST drive the real UI via the `signUp()` helper in `fixtures/auth.ts`. Don't shortcut the very flow you're testing.
+Tests that *are* the signup/onboarding flow (e.g., `org-access-gate.spec.ts`, `domain-request-join-onboarding.spec.ts`, future signup-flow specs) MUST drive the real UI via the `signUp()` helper in `fixtures/auth.ts`. Don't shortcut the very flow you're testing.
 
 Everything else uses `authedPage`.
 

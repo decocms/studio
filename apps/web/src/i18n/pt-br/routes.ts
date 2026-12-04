@@ -81,8 +81,8 @@ export const routes = {
   "routes.reportsOnboarding.couldNotVerifyCommerceSetting":
     "Não foi possível verificar a configuração do Deco Score.",
   "routes.reportsOnboarding.createNewOrg": "Criar nova organização",
-  "routes.reportsOnboarding.emailAccessMultipleOrgs":
-    "Seu e-mail pode acessar mais de uma organização. Escolha onde a configuração de commerce deve continuar.",
+  "routes.reportsOnboarding.emailMatchesOrgApproval":
+    "Seu domínio de e-mail corresponde a uma organização que requer aprovação de administrador para entrar. Solicite acesso ou crie uma nova organização para continuar agora.",
   "routes.reportsOnboarding.onboardingNeedsSupport":
     "O onboarding de commerce precisa de suporte",
   "routes.reportsOnboarding.onboardingUnavailable":
@@ -181,8 +181,6 @@ export const routes = {
     "Processando autenticação...",
   "routes.oauthCallbackAiProvider.windowCloseAuto":
     "Esta janela será fechada automaticamente.",
-  "routes.onboarding.accessMultiple": "Você tem acesso a várias organizações",
-  "routes.onboarding.accessSingle": "Você tem acesso a uma organização",
   "routes.onboarding.allowSignups": "Permitir inscrições @{domain}",
   "routes.onboarding.allowSignupsDescription":
     "Qualquer pessoa com um e-mail verificado @{domain} pode solicitar entrada nesta organização",
@@ -192,8 +190,6 @@ export const routes = {
   "routes.onboarding.continue": "Continuar",
   "routes.onboarding.createNewOrg": "Criar uma nova organização",
   "routes.onboarding.creating": "Criando...",
-  "routes.onboarding.emailMatchesOrg":
-    "Seu domínio de e-mail corresponde a uma organização existente.",
   "routes.onboarding.emailMatchesOrgApproval":
     "Seu domínio de e-mail corresponde a uma organização que requer aprovação de administrador para aderir.",
   "routes.onboarding.failedCreateOrg": "Falha ao criar organização",

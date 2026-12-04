@@ -195,7 +195,7 @@ export const resolveOrgFromPath: MiddlewareHandler<{
       // only shared content and 403s the rest). All other routes stay gated.
       if (!isPublicSharePath(c)) {
         // Bounce browser navigations into the SPA so OrgAccessGate shows the
-        // styled "No access" screen (with invite/auto-join handling) instead of
+        // styled "No access" screen (with invite/join-request handling) instead of
         // raw JSON in the address bar.
         if (isBrowserNavigation(c)) {
           return c.redirect(`/${encodeURIComponent(org.slug)}`, 302);

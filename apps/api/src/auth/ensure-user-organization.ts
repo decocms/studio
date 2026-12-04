@@ -61,7 +61,7 @@ export interface EnsuredOrganization {
 }
 
 export interface DomainOrganizationCandidate extends EnsuredOrganization {
-  joinMode: "auto" | "request";
+  joinMode: "request";
 }
 
 export type EnsureOrganizationResult =
@@ -77,17 +77,10 @@ export type EnsureOrganizationResult =
       domain: string | null;
     }
   | {
-      status: "joined";
-      organization: EnsuredOrganization;
-      domain: string;
-      createdVia: string;
-    }
-  | {
       /**
        * The user had one or more pending invitations addressed to their email
-       * and was placed into those orgs at signup. Takes precedence over every
-       * domain rule below — an explicit invitation is a stronger signal of
-       * intent than an email domain ever is.
+       * and was placed into those orgs at signup. An invitation is the only
+       * thing that grants membership here; an email domain never does.
        */
       status: "joined_via_invitation";
       organization: EnsuredOrganization;
@@ -96,16 +89,17 @@ export type EnsureOrganizationResult =
       createdVia: string;
     }
   | {
+      /**
+       * Orgs claim the user's domain. They are offered, never joined: the
+       * user asks and an admin approves.
+       */
       status: "ambiguous";
       domain: string;
       organizations: DomainOrganizationCandidate[];
     }
   | {
       status: "skipped";
-      reason:
-        | "auto-create-disabled"
-        | "no-safe-domain-action"
-        | "pending-invitation";
+      reason: "auto-create-disabled" | "no-safe-domain-action";
       domain: string | null;
     };
 
@@ -188,17 +182,6 @@ async function ensureUserOrganizationInTransaction(options: {
       domainRecords,
     );
 
-    if (candidates.length === 1 && candidates[0]?.joinMode === "auto") {
-      const organization = candidates[0]!;
-      // Accepting it is the single membership path; joining here too duplicates.
-      if (await hasPendingInvitationToOrg(db, user.email, organization.id)) {
-        return { status: "skipped", reason: "pending-invitation", domain };
-      }
-      await addMemberIdempotent(authApi, user.id, organization.id);
-
-      return { status: "joined", organization, domain, createdVia };
-    }
-
     if (candidates.length > 0) {
       return { status: "ambiguous", domain, organizations: candidates };
     }
@@ -218,19 +201,6 @@ async function ensureUserOrganizationInTransaction(options: {
       db,
       lockedDomainRecords,
     );
-
-    if (
-      lockedCandidates.length === 1 &&
-      lockedCandidates[0]?.joinMode === "auto"
-    ) {
-      const organization = lockedCandidates[0]!;
-      if (await hasPendingInvitationToOrg(db, user.email, organization.id)) {
-        return { status: "skipped", reason: "pending-invitation", domain };
-      }
-      await addMemberIdempotent(authApi, user.id, organization.id);
-
-      return { status: "joined", organization, domain, createdVia };
-    }
 
     if (lockedCandidates.length > 0) {
       return {
@@ -391,7 +361,7 @@ async function getOrganizationsForDomainRecords(
   records: OrganizationDomain[],
 ): Promise<DomainOrganizationCandidate[]> {
   const visibleRecords = records.filter(
-    (record): record is OrganizationDomain & { joinMode: "auto" | "request" } =>
+    (record): record is OrganizationDomain & { joinMode: "request" } =>
       isDiscoverableDomainRecord(record),
   );
 
@@ -424,23 +394,6 @@ async function getOrganizationsForDomainRecords(
     const { metadata: _metadata, ...activeOrganization } = organization;
     return [{ ...activeOrganization, joinMode: record.joinMode }];
   });
-}
-
-async function hasPendingInvitationToOrg(
-  db: DatabaseExecutor,
-  email: string,
-  organizationId: string,
-): Promise<boolean> {
-  const result = await sql<{ exists: boolean }>`
-    select exists(
-      select 1 from invitation
-      where lower(email) = lower(${email})
-        and "organizationId" = ${organizationId}
-        and status = 'pending'
-        and "expiresAt" > now()
-    ) as exists
-  `.execute(db);
-  return result.rows[0]?.exists ?? false;
 }
 
 /**

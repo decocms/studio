@@ -292,9 +292,9 @@ app.get("/domain-lookup", async (c) => {
 
   try {
     const domainStorage = new OrganizationDomainStorage(getDb().db);
-    // Only verified domains in a discoverable join mode surface. Unverified
-    // claims aren't proven, and verified "off" domains are intentionally not
-    // discoverable (matches /org-access-status and /domain-join).
+    // Only verified domains in request mode surface. Unverified claims aren't
+    // proven, and verified "off" domains are intentionally not discoverable
+    // (matches /org-access-status).
     const records = (await domainStorage.getAllByDomain(domain)).filter(
       isDiscoverableDomainRecord,
     );
@@ -336,167 +336,6 @@ app.get("/domain-lookup", async (c) => {
   } catch (error) {
     console.error("[Auth] Domain lookup failed:", error);
     return c.json({ success: false, error: "Domain lookup failed" }, 500);
-  }
-});
-
-/**
- * Domain Auto-Join Endpoint (authenticated, verified email required)
- *
- * Adds the authenticated user to an organization that claimed their
- * email domain with a verified domain in "auto" join mode. With multiple
- * orgs allowed to claim a domain, callers SHOULD pass the target org's
- * slug in the body (e.g. picked from /domain-lookup). When omitted, the
- * endpoint joins the matching org only if exactly one auto-join-eligible
- * org exists for the domain — otherwise it returns 409 with the list.
- *
- * Route: POST /api/auth/custom/domain-join
- * Body (optional): { organizationSlug?: string }
- */
-app.post("/domain-join", async (c) => {
-  const session = (await auth.api.getSession({
-    headers: c.req.raw.headers,
-  })) as {
-    user?: { id: string; email: string; emailVerified: boolean };
-  } | null;
-  if (!session?.user) {
-    return c.json({ success: false, error: "Authentication required" }, 401);
-  }
-  if (!session.user.emailVerified) {
-    return c.json(
-      { success: false, error: "Email must be verified to join" },
-      403,
-    );
-  }
-  const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!emailDomain || GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
-    return c.json(
-      { success: false, error: "Generic email domains cannot auto-join" },
-      403,
-    );
-  }
-
-  const body = (await c.req.json().catch(() => ({}))) as {
-    organizationSlug?: unknown;
-  };
-  const targetSlug =
-    typeof body.organizationSlug === "string" && body.organizationSlug.trim()
-      ? body.organizationSlug.trim()
-      : null;
-
-  try {
-    const db = getDb().db;
-    const domainStorage = new OrganizationDomainStorage(db);
-    const domainRecords = await domainStorage.getAllByDomain(emailDomain);
-    const eligibleRecords = domainRecords.filter(
-      (r) => r.verificationStatus === "verified" && r.joinMode === "auto",
-    );
-    if (eligibleRecords.length === 0) {
-      return c.json(
-        {
-          success: false,
-          error: "Auto-join is not available for this domain",
-        },
-        403,
-      );
-    }
-
-    const eligibleOrgs = await db
-      .selectFrom("organization")
-      .select(["id", "slug", "metadata"])
-      .where(
-        "id",
-        "in",
-        eligibleRecords.map((r) => r.organizationId),
-      )
-      .execute();
-    const eligibleOrgById = new Map(
-      eligibleOrgs
-        .filter((org) => !isOrgArchived(org))
-        .map((org) => [org.id, { id: org.id, slug: org.slug }]),
-    );
-    const eligible = eligibleRecords.flatMap((record) => {
-      const org = eligibleOrgById.get(record.organizationId);
-      return org ? [org] : [];
-    });
-    if (eligible.length === 0) {
-      return c.json(
-        {
-          success: false,
-          error: "Auto-join is not available for this domain",
-        },
-        403,
-      );
-    }
-
-    // Resolve target org. With a slug, look it up directly and confirm it
-    // claims the domain with auto-join. Without a slug, only proceed when
-    // exactly one match exists so we never silently pick for the user.
-    let org: { id: string; slug: string } | undefined;
-    if (targetSlug) {
-      const candidate = eligible.find((org) => org.slug === targetSlug);
-      if (!candidate) {
-        return c.json(
-          {
-            success: false,
-            error:
-              "This organization is not available for auto-join with your email domain.",
-          },
-          403,
-        );
-      }
-      org = candidate;
-    } else if (eligible.length === 1) {
-      org = eligible[0]!;
-    } else {
-      return c.json(
-        {
-          success: false,
-          error: "Multiple organizations match this domain. Please pick one.",
-          requiresSelection: true,
-        },
-        409,
-      );
-    }
-
-    // Add the user as a member — if they're already a member
-    // (e.g. the signup hook already auto-joined them), treat as success.
-    try {
-      await auth.api.addMember({
-        body: {
-          userId: session.user.id,
-          role: "user",
-          organizationId: org.id,
-        },
-      } as unknown as Parameters<typeof auth.api.addMember>[0]);
-    } catch (addError) {
-      if (!isAlreadyMemberError(addError)) {
-        console.error("[Auth] Domain join addMember failed:", addError);
-        return c.json(
-          { success: false, error: "Failed to join organization" },
-          500,
-        );
-      }
-    }
-
-    posthog.capture({
-      distinctId: session.user.id,
-      event: "organization_domain_joined",
-      groups: { organization: org.id },
-      properties: {
-        organization_id: org.id,
-        organization_slug: org.slug,
-        email_domain: emailDomain,
-      },
-    });
-
-    return c.json({ success: true, slug: org.slug });
-  } catch (error) {
-    posthog.captureException(error, session.user.id);
-    console.error("[Auth] Domain join failed:", error);
-    return c.json(
-      { success: false, error: "Failed to join organization" },
-      500,
-    );
   }
 });
 
@@ -715,7 +554,6 @@ app.post("/domain-setup", async (c) => {
  *
  *   member            — user is already a member (shell should re-fetch)
  *   pending-invite    — there's a pending invitation for this email
- *   auto-domain-join  — org claims the user's verified domain in "auto" mode
  *   can-request       — org claims the verified domain in "request" mode
  *   request-pending   — a join request already exists for this user
  *   no-access         — none of the above
@@ -790,14 +628,13 @@ app.get("/org-access-status/:slug", async (c) => {
     }
   } catch (error) {
     // listUserInvitations can fail for unverified emails or transient DB
-    // issues — fall through to the auto-domain-join / no-access checks
+    // issues — fall through to the domain / no-access checks
     // rather than failing the whole status lookup.
     console.error("[Auth] listUserInvitations failed:", error);
   }
 
-  // Domain-based access: the org claims the user's verified domain.
-  //   auto    → auto-domain-join (one-click join)
-  //   request → can-request, or request-pending if one already exists
+  // Domain-based access: the org claims the user's verified domain in request
+  // mode → can-request, or request-pending if one already exists.
   if (session.user.emailVerified) {
     const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
     if (emailDomain && !GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
@@ -805,12 +642,6 @@ app.get("/org-access-status/:slug", async (c) => {
         db,
       ).getByOrgAndDomain(org.id, emailDomain);
       if (domainRecord?.verificationStatus === "verified") {
-        if (domainRecord.joinMode === "auto") {
-          return c.json({
-            status: "auto-domain-join" as const,
-            organization: { ...orgPayload, domain: emailDomain },
-          });
-        }
         if (domainRecord.joinMode === "request") {
           const pending = await new OrganizationJoinRequestStorage(
             db,
@@ -897,8 +728,7 @@ async function notifyAdminsOfJoinRequest(
  * Domain Request-to-Join Endpoint (authenticated, verified email required)
  *
  * For orgs that claim the user's verified domain in "request" join mode:
- * records a pending membership request that an admin must approve. Mirrors
- * /domain-join, but creates a request instead of adding a member directly.
+ * records a pending membership request that an admin must approve.
  *
  * Route: POST /api/auth/custom/domain-request-join
  * Body: { organizationSlug: string }

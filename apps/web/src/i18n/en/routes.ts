@@ -82,8 +82,8 @@ export const routes = {
   "routes.reportsOnboarding.couldNotVerifyCommerceSetting":
     "Unable to verify Deco Score configuration.",
   "routes.reportsOnboarding.createNewOrg": "Create new organization",
-  "routes.reportsOnboarding.emailAccessMultipleOrgs":
-    "Your email can access more than one organization. Choose where commerce setup should continue.",
+  "routes.reportsOnboarding.emailMatchesOrgApproval":
+    "Your email domain matches an organization that requires admin approval to join. Request access, or create a new organization to continue now.",
   "routes.reportsOnboarding.onboardingNeedsSupport":
     "Commerce onboarding needs support",
   "routes.reportsOnboarding.onboardingUnavailable":
@@ -179,9 +179,6 @@ export const routes = {
     "Processing authentication...",
   "routes.oauthCallbackAiProvider.windowCloseAuto":
     "This window will close automatically.",
-  "routes.onboarding.accessMultiple":
-    "You have access to multiple organizations",
-  "routes.onboarding.accessSingle": "You have access to an organization",
   "routes.onboarding.allowSignups": "Allow @{domain} sign-ups",
   "routes.onboarding.allowSignupsDescription":
     "Anyone with a verified @{domain} email can request to join this org",
@@ -191,8 +188,6 @@ export const routes = {
   "routes.onboarding.continue": "Continue",
   "routes.onboarding.createNewOrg": "Create a new organization instead",
   "routes.onboarding.creating": "Creating...",
-  "routes.onboarding.emailMatchesOrg":
-    "Your email domain matches an existing organization.",
   "routes.onboarding.emailMatchesOrgApproval":
     "Your email domain matches an organization that requires admin approval to join.",
   "routes.onboarding.failedCreateOrg": "Failed to create organization",
