@@ -215,6 +215,43 @@ describe("SandboxProviderRouter", () => {
     });
   });
 
+  test("a Freestyle owns() blip is retried before calling it an outage", async () => {
+    const state: { owns: boolean | Error } = { owns: true };
+    const freestyle = fake("fs", state);
+    let calls = 0;
+    const owns = freestyle.owns.bind(freestyle);
+    freestyle.owns = async (handle: string) => {
+      calls++;
+      if (calls === 1) throw new Error("freestyle 503");
+      return owns(handle);
+    };
+    const router = new SandboxProviderRouter({
+      kubernetes: fake("k8s"),
+      freestyle,
+    });
+    expect(await router.place(HANDLE, {})).toEqual({
+      kind: "freestyle",
+      reason: "existing",
+    });
+    expect(calls).toBe(2);
+  });
+
+  test("an owns() error keeps a sandbox this router placed on Freestyle", async () => {
+    const state: { owns: boolean | Error } = { owns: false };
+    const freestyle = fake("fs", state);
+    const kubernetes = fake("k8s");
+    const router = new SandboxProviderRouter({ kubernetes, freestyle });
+    // This router places the handle on Freestyle.
+    await router.ensure(ID, { provider: "freestyle" });
+    // A later owns() outage must not move it to a fresh Kubernetes clone.
+    state.owns = new Error("freestyle 503");
+    expect(await router.place(HANDLE, {})).toEqual({
+      kind: "freestyle",
+      reason: "existing",
+    });
+    expect(kubernetes.calls).not.toContain("ensure");
+  });
+
   test("stops waiting on an unreachable Kubernetes API, and asks again later", async () => {
     let now = 0;
     const kubernetes = fake("k8s", { aliveError: new Error("502 sandbox op") });
