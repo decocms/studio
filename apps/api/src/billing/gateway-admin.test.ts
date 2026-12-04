@@ -4,7 +4,9 @@ import {
   creditGatewayTopUp,
   forgetGatewayTopUpFee,
   GatewayAdminPermanentError,
+  getGatewayPendingInvoiceCredit,
   getGatewayTopUpFeePercent,
+  requestGatewayInvoiceCredits,
   requestGatewayInvoiceUpgrade,
   setGatewayOrgPlan,
 } from "./gateway-admin";
@@ -269,6 +271,116 @@ describe("getGatewayTopUpFeePercent", () => {
       fetchSpy.mockClear();
       expect(await getGatewayTopUpFeePercent()).toBe(null);
       expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+/**
+ * AI credits "on my invoice": the gateway credits now and records the charge
+ * finance bills on the next monthly invoice. One pending purchase per org.
+ */
+describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => {
+  const original = getSettings();
+  afterEach(() => setGlobalSettings(original));
+  const configure = () =>
+    setGlobalSettings({
+      ...original,
+      aiGatewayEnabled: true,
+      aiGatewayUrl: "https://gateway.test",
+      aiGatewayAdminToken: "test-token",
+    });
+
+  it("posts dollars and the fee, returns the charge", async () => {
+    configure();
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          credit: { id: "c_1", creditCents: 5000, priceCents: 5750, feePercent: 15 },
+        }),
+      ),
+    );
+    try {
+      expect(
+        await requestGatewayInvoiceCredits({
+          organizationId: "org_1",
+          creditCents: 5000,
+          feePercent: 15,
+          requestedBy: "owner@example.com",
+        }),
+      ).toEqual({ id: "c_1", priceCents: 5750 });
+      const [url, init] = fetchSpy.mock.calls[0] ?? [];
+      expect(String(url)).toBe("https://gateway.test/api/admin/credits/invoice");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        orgId: "org_1",
+        creditUsd: 50,
+        feePercent: 15,
+        requestedBy: "owner@example.com",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("surfaces the gateway's refusal as the reason", async () => {
+    configure();
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: "A credit purchase is already waiting for the next invoice." }),
+        { status: 409 },
+      ),
+    );
+    try {
+      const err = await requestGatewayInvoiceCredits({
+        organizationId: "org_1",
+        creditCents: 2000,
+        feePercent: 15,
+        requestedBy: "owner@example.com",
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GatewayAdminPermanentError);
+      expect((err as GatewayAdminPermanentError).reason).toBe(
+        "A credit purchase is already waiting for the next invoice.",
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("reads the org's pending credit, or null", async () => {
+    configure();
+    const fetchSpy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            charges: [
+              { id: "plan:org_1:2026-12", kind: "plan", orgId: "org_1", usdCents: 5000, planId: "starter" },
+              {
+                id: "c_1",
+                kind: "credits",
+                orgId: "org_1",
+                usdCents: 5750,
+                creditCents: 5000,
+                feePercent: 15,
+                createdAt: "2026-12-04T12:00:00.000Z",
+              },
+            ],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ charges: [] })));
+    try {
+      const now = new Date("2026-12-04T15:00:00Z");
+      expect(await getGatewayPendingInvoiceCredit("org_1", now)).toEqual({
+        priceCents: 5750,
+        createdAt: "2026-12-04T12:00:00.000Z",
+      });
+      const [url] = fetchSpy.mock.calls[0] ?? [];
+      expect(String(url)).toBe(
+        "https://gateway.test/api/admin/invoice-charges?month=2026-12&orgIds=org_1",
+      );
+      expect(await getGatewayPendingInvoiceCredit("org_1", now)).toBeNull();
     } finally {
       fetchSpy.mockRestore();
     }
