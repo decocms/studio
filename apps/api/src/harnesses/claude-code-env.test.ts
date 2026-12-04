@@ -160,6 +160,13 @@ describe("claudeCodeEnvFromCredential", () => {
     expect(copilotModelId("openai/gpt-5")).toBeNull();
   });
 
+  test("copilotModelId drops a dated id's release date", () => {
+    expect(copilotModelId("claude-haiku-4-5-20251001")).toBe(
+      "claude-haiku-4.5",
+    );
+    expect(copilotModelId("claude-sonnet-4-20250514")).toBe("claude-sonnet-4");
+  });
+
   test("a key credential clears a previous run's OAuth token", () => {
     for (const providerId of [
       "anthropic",
@@ -492,10 +499,39 @@ describe("claudeCodeEnvFromCredential", () => {
       expect(model(providerId, "anthropic/claude-haiku-4.5")).toBe(
         "claude-haiku-4-5",
       );
-      expect(model(providerId, "anthropic/claude-sonnet-5")).toBe(
-        "claude-sonnet-5",
-      );
     }
+  });
+
+  test("a catalog id with no sure Anthropic form keeps the builder's model, never a guess", () => {
+    const model = (configured: string) =>
+      claudeCodeEnvFromCredential(
+        { providerId: CLAUDE_SUBSCRIPTION_PROVIDER_ID, apiKey: "k" },
+        "automation",
+        configured,
+      ).CLAUDE_CODE_MODEL;
+    for (const configured of [
+      "anthropic/claude-sonnet-4",
+      "anthropic/claude-sonnet-5",
+      "anthropic/claude-3-haiku",
+      "anthropic/claude-3.5-sonnet",
+      "anthropic/claude-opus-4.8:extended",
+    ]) {
+      expect(model(configured)).toBe("claude-opus-5-5");
+    }
+  });
+
+  test("an automation on a Copilot plan runs its configured model in Copilot's id form", () => {
+    const model = (configured?: string) =>
+      claudeCodeEnvFromCredential(
+        { providerId: GITHUB_COPILOT_PROVIDER_ID, apiKey: "k" },
+        "automation",
+        configured,
+      ).CLAUDE_CODE_MODEL;
+    expect(model("anthropic/claude-haiku-4.5")).toBe("claude-haiku-4.5");
+    expect(model("claude-opus-5-5")).toBe("claude-opus-5.5");
+    expect(model("claude-haiku-4-5-20251001")).toBe("claude-haiku-4.5");
+    expect(model("qwen/qwen3.5-flash")).toBe("claude-sonnet-5.5");
+    expect(model()).toBe("claude-sonnet-5.5");
   });
 
   test("an automation model the credential cannot run keeps the builder's", () => {
@@ -514,19 +550,8 @@ describe("claudeCodeEnvFromCredential", () => {
     expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID, "openai/gpt-5")).toBe(
       "claude-opus-5-5",
     );
-    // An OpenRouter variant has no Anthropic id.
-    expect(
-      model(
-        CLAUDE_SUBSCRIPTION_PROVIDER_ID,
-        "anthropic/claude-opus-4.8:extended",
-      ),
-    ).toBe("claude-opus-5-5");
     expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID)).toBe("claude-opus-5-5");
     expect(model("openrouter")).toBe("anthropic/claude-opus-5.5");
-    // Copilot gates models per account, so an unattended run stays on Sonnet.
-    expect(model(GITHUB_COPILOT_PROVIDER_ID, "claude-opus-5-5")).toBe(
-      "claude-sonnet-5.5",
-    );
   });
 
   test("an automation is not turn-capped and takes its model's effort", () => {
@@ -633,6 +658,14 @@ describe("claudeCodeEnvForRun", () => {
     expect(model(undefined, "anthropic/claude-sonnet-5.5")).toBe(
       "claude-opus-5-5",
     );
+  });
+
+  test("an unclassed run stays a chat whatever other model class it names", () => {
+    for (const named of ["chat", "default", "reviewer", "conflict", "later"]) {
+      expect(model({ [MODEL_CLASS_METADATA_KEY]: named })).toBe(
+        "claude-haiku-4-5-20251001",
+      );
+    }
   });
 });
 

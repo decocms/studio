@@ -123,12 +123,17 @@ export function buildStreamRequest(
     }),
   );
 
-  // Spread first: a webhook's `run_metadata` must not set either class.
-  const resolvedRunMetadata = {
-    ...runMetadata,
+  const classes = {
     ...(triggerId ? { [RUN_CLASS_METADATA_KEY]: TRIGGERED_RUN_CLASS } : {}),
-    [MODEL_CLASS_METADATA_KEY]: AUTOMATION_MODEL_CLASS,
+    ...(harnessId === "claude-code"
+      ? { [MODEL_CLASS_METADATA_KEY]: AUTOMATION_MODEL_CLASS }
+      : {}),
   };
+  // Classes last: a webhook's `run_metadata` must not set either one.
+  const resolvedRunMetadata =
+    runMetadata || Object.keys(classes).length > 0
+      ? { ...runMetadata, ...classes }
+      : undefined;
 
   const request: DispatchRunInput = {
     messages,
@@ -156,7 +161,7 @@ export function buildStreamRequest(
     userId: automation.created_by,
     harnessId,
     triggerId: triggerId ?? undefined,
-    runMetadata: resolvedRunMetadata,
+    ...(resolvedRunMetadata ? { runMetadata: resolvedRunMetadata } : {}),
     taskId,
   };
 

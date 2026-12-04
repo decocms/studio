@@ -305,8 +305,27 @@ describe("buildStreamRequest", () => {
       "thrd_1",
       makeResolvedModel(),
     );
-    expect(result.runMetadata?.[RUN_CLASS_METADATA_KEY]).toBeUndefined();
+    expect(result.runMetadata).toBeUndefined();
     expect(runPriority(result.runMetadata)).toBe(RUN_PRIORITY.interactive);
+  });
+
+  it("names the model class only on a claude-code run", () => {
+    const run = (triggerId: string | null, harnessId?: "claude-code") =>
+      buildStreamRequest(
+        makeAutomation(),
+        triggerId,
+        "thrd_1",
+        makeResolvedModel(),
+        undefined,
+        harnessId,
+      ).runMetadata;
+    expect(run("trig_1")).toEqual({ [RUN_CLASS_METADATA_KEY]: "new_task" });
+    expect(run(null, "claude-code")).toEqual({
+      [MODEL_CLASS_METADATA_KEY]: "automation",
+    });
+    expect(runPriority(run(null, "claude-code"))).toBe(
+      RUN_PRIORITY.interactive,
+    );
   });
 
   it("runs the configured model on claude-code, fired by a trigger or by hand", () => {
@@ -341,6 +360,7 @@ describe("buildStreamRequest", () => {
       "thrd_1",
       makeResolvedModel(),
       { [MODEL_CLASS_METADATA_KEY]: "reviewer" },
+      "claude-code",
     );
     expect(result.runMetadata?.[MODEL_CLASS_METADATA_KEY]).toBe("automation");
   });

@@ -91,21 +91,22 @@ const COPILOT_INTEGRATION_HEADER = `Copilot-Integration-Id: ${COPILOT_INTEGRATIO
  * the id is not a Claude model.
  */
 export function copilotModelId(modelId: string): string | null {
-  const id = modelId.replace(/^anthropic\//, "");
+  // Copilot's ids carry no release date; left on, it reads as the version.
+  const id = modelId.replace(/^anthropic\//, "").replace(/-\d{8}$/, "");
   if (!id.startsWith("claude-")) return null;
   return id.replace(/-(\d+)-(\d+)$/, "-$1.$2");
 }
 
 /**
- * A catalog's Claude model in Anthropic's id form: `anthropic/claude-sonnet-5.5`
- * becomes `claude-sonnet-5-5`, and an id already in that form is kept. Null
- * when the id has no such form, like an OpenRouter variant (`:extended`).
+ * A catalog's Claude model in Anthropic's id form, by the lineup's own naming
+ * (`claude-lineup.ts`): `anthropic/claude-sonnet-5.5` becomes
+ * `claude-sonnet-5-5`. An id already in Anthropic's form is kept. Null for any
+ * other id: a guessed one fails the run, where falling back does not.
  */
 function anthropicModelId(modelId: string): string | null {
-  const id = modelId
-    .replace(/^anthropic\//, "")
-    .replace(/-(\d+)\.(\d+)$/, "-$1-$2");
-  return /^claude-[a-z0-9-]+$/.test(id) ? id : null;
+  if (/^claude-[a-z0-9-]+$/.test(modelId)) return modelId;
+  const catalog = /^anthropic\/claude-([a-z]+)-(\d+)\.(\d+)$/.exec(modelId);
+  return catalog ? `claude-${catalog[1]}-${catalog[2]}-${catalog[3]}` : null;
 }
 
 /**
@@ -297,16 +298,20 @@ export function claudeCodeEnvFromCredential(
   chosenModel?: string,
 ): Record<string, string | null> {
   const { providerId, apiKey, baseUrl } = credential;
+  const honoredModel =
+    modelClass === "chat" || modelClass === "automation" ? chosenModel : null;
   const modelFor = (shape: "anthropic" | "openrouter") => {
     const classModel = CLAUDE_CODE_MODEL[shape][modelClass];
-    if (!chosenModel) return classModel;
+    if (!honoredModel) return classModel;
     // The org catalog's id form is not the one a linked Claude plan takes.
     if (modelClass === "automation" && shape === "anthropic") {
-      return anthropicModelId(chosenModel) ?? classModel;
+      return anthropicModelId(honoredModel) ?? classModel;
     }
-    return (modelClass === "chat" || modelClass === "automation") &&
-      isClaudeCodeModel(shape === "anthropic" ? shape : providerId, chosenModel)
-      ? chosenModel
+    return isClaudeCodeModel(
+      shape === "anthropic" ? shape : providerId,
+      honoredModel,
+    )
+      ? honoredModel
       : classModel;
   };
   /** Properties of the run, not of the credential — so every shape carries them.
@@ -361,8 +366,7 @@ export function claudeCodeEnvFromCredential(
     };
   }
   if (providerId === GITHUB_COPILOT_PROVIDER_ID) {
-    const chosen =
-      modelClass === "chat" && chosenModel ? copilotModelId(chosenModel) : null;
+    const chosen = honoredModel ? copilotModelId(honoredModel) : null;
     return {
       ...budget,
       ...modelEnv(chosen ?? CLAUDE_CODE_MODEL.copilot[modelClass]),
@@ -380,20 +384,19 @@ export function claudeCodeEnvFromCredential(
 }
 
 /**
- * Environment for one run, from how it was started. A run that names its model
- * class keeps it; a classed run that names none is the board's builder, and an
- * unclassed one is a chat.
+ * Environment for one run, from how it was started. A classed run (the board's,
+ * a trigger's) runs the model class it names, the builder's when it names none.
+ * An unclassed run is a chat, unless it is an automation someone ran by hand.
  */
 export function claudeCodeEnvForRun(
   credential: ClaudeCodeCredential,
   runMetadata: Record<string, string> | undefined,
   chosenModel?: string,
 ): Record<string, string | null> {
-  const named = runMetadata?.[MODEL_CLASS_METADATA_KEY];
-  const modelClass = named
-    ? modelClassFromMetadata(named)
-    : runMetadata?.[RUN_CLASS_METADATA_KEY]
-      ? "default"
+  const named = modelClassFromMetadata(runMetadata?.[MODEL_CLASS_METADATA_KEY]);
+  const modelClass =
+    runMetadata?.[RUN_CLASS_METADATA_KEY] || named === "automation"
+      ? named
       : "chat";
   return claudeCodeEnvFromCredential(credential, modelClass, chosenModel);
 }
