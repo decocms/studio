@@ -90,6 +90,58 @@ const SERVICE_TOKEN_ROUTES: readonly (readonly string[])[] = [
 ];
 
 /**
+ * Routes that authenticate a caller without a Studio session, so an anonymous
+ * request must reach them: the MCP endpoints behind `mcpAuth` (its 401 carries
+ * the WWW-Authenticate header OAuth clients discover from) and their
+ * protected-resource metadata, the connection OAuth proxy, token-in-URL
+ * callbacks and webhooks, signed dev-asset URLs, and draft-token decofile
+ * reads. Same segment syntax as SERVICE_TOKEN_ROUTES, plus a trailing `"**"`
+ * for any remaining segments. Each route still verifies its own credential;
+ * every route not listed here rejects anonymous callers in the middleware.
+ */
+const ANONYMOUS_ROUTES: readonly (readonly string[])[] = [
+  ["mcp"],
+  ["mcp", "*"],
+  ["mcp", "gateway", "*"],
+  ["mcp", "virtual-mcp", "*"],
+  ["mcp", "thread", "*"],
+  ["mcp", "task-run", "*"],
+  ["mcp", ".well-known", "oauth-protected-resource"],
+  ["mcp", "*", ".well-known", "oauth-protected-resource", "**"],
+  ["mcp", "*", "*", ".well-known", "oauth-protected-resource", "**"],
+  ["oauth-proxy", "*", "**"],
+  // Vault batch lease: service-token only (reports), slug-resolved, so it is
+  // not in SERVICE_TOKEN_ROUTES.
+  ["vault", "connections", "batch"],
+  ["trigger-callback"],
+  ["webhooks", "*"],
+  ["webhooks", "*", "*"],
+  ["dev-assets", "**"],
+  ["decofile", "*", "*", "**"],
+];
+
+function matchesRoute(route: readonly string[], rest: string[]): boolean {
+  if (route.at(-1) === "**") {
+    const fixed = route.slice(0, -1);
+    return (
+      rest.length >= fixed.length &&
+      fixed.every((seg, i) => seg === "*" || seg === rest[i])
+    );
+  }
+  return (
+    route.length === rest.length &&
+    route.every((seg, i) => seg === "*" || seg === rest[i])
+  );
+}
+
+/** The path segments after `/api/:org`, or `null` for any other path. */
+function orgRouteSegments(path: string): string[] | null {
+  const segs = path.split("/").filter(Boolean);
+  if (segs[0] !== "api" || segs.length < 2) return null;
+  return segs.slice(2);
+}
+
+/**
  * Segment-exact matcher for SERVICE_TOKEN_ROUTES over a full request path
  * (`/api/:org/...`). Stricter than the suffix regex it replaced: the route
  * shape must sit DIRECTLY under `/api/:org`, so a longer path that merely
@@ -97,14 +149,21 @@ const SERVICE_TOKEN_ROUTES: readonly (readonly string[])[] = [
  * by id. Pure — exported for unit tests.
  */
 export function isServiceTokenPath(path: string): boolean {
-  const segs = path.split("/").filter(Boolean);
-  if (segs[0] !== "api") return false;
-  const rest = segs.slice(2); // drop "api" + the :org segment
-  return SERVICE_TOKEN_ROUTES.some(
-    (route) =>
-      route.length === rest.length &&
-      route.every((seg, i) => seg === "*" || seg === rest[i]),
+  const rest = orgRouteSegments(path);
+  return (
+    rest !== null && SERVICE_TOKEN_ROUTES.some((r) => matchesRoute(r, rest))
   );
+}
+
+/**
+ * Whether an unauthenticated caller may reach this org-scoped route: a
+ * public-share read, a service-token route, or an ANONYMOUS_ROUTES entry.
+ * Exported for unit tests.
+ */
+export function isAnonymousOrgRoute(c: Context): boolean {
+  if (isPublicSharePath(c) || isServiceTokenPath(c.req.path)) return true;
+  const rest = orgRouteSegments(c.req.path);
+  return rest !== null && ANONYMOUS_ROUTES.some((r) => matchesRoute(r, rest));
 }
 
 export const resolveOrgFromPath: MiddlewareHandler<{
@@ -120,6 +179,17 @@ export const resolveOrgFromPath: MiddlewareHandler<{
     return c.json({ error: "studioContext not initialized" }, 500);
   }
   const db = ctx.db;
+
+  // Fail closed: an anonymous caller reaches only the routes that carry their
+  // own credential. Checked before the lookup so it can't probe which slugs
+  // exist.
+  const userId = ctx.auth?.user?.id;
+  if (!userId && !ctx.auth?.apiKey?.id && !isAnonymousOrgRoute(c)) {
+    if (isBrowserNavigation(c)) {
+      return c.redirect(`/login?next=${encodeURIComponent(c.req.path)}`, 302);
+    }
+    return c.json({ error: "Unauthorized" }, 401);
+  }
 
   // Service-token routes (see SERVICE_TOKEN_ROUTES) may resolve the org by id;
   // everything else is slug-only.
@@ -173,19 +243,9 @@ export const resolveOrgFromPath: MiddlewareHandler<{
     return c.json({ error: `organization "${slug}" not found` }, 404);
   }
 
-  const userId = ctx.auth?.user?.id;
-  // For unauthenticated requests, set the org context but don't enforce
-  // membership here. The downstream auth middleware (mcpAuth) needs to be the
-  // one that returns 401 with WWW-Authenticate so OAuth-capable clients
-  // (Cursor, Claude) can discover the protected-resource metadata URL and
-  // start their OAuth flow. Blocking unauthenticated callers at THIS layer
-  // with 403 short-circuits OAuth discovery entirely.
-  //
-  // The .well-known/oauth-protected-resource discovery endpoint also has to
-  // be reachable without auth — same reason.
-  //
-  // Routes that need an authenticated principal still reject via their own
-  // ctx.access.check() (UnauthorizedError → 401).
+  // Anonymous callers that got this far are on an ANONYMOUS_ROUTES entry, which
+  // authenticates them itself (mcpAuth's 401 + WWW-Authenticate starts OAuth
+  // discovery for Cursor/Claude); bind the org for it without a membership.
   let pathRole: string | undefined;
   if (userId) {
     pathRole = await memberRole(c, db, userId, org.id);

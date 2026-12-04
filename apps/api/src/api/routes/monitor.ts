@@ -895,8 +895,8 @@ async function siteOdHosts(slug: string): Promise<string[]> {
 
 /**
  * Shared auth + tenancy + plan guard for every `/monitor/:site/*` route below:
- * a principal must be authenticated (`resolveOrgFromPath` lets anonymous
- * requests through), the org's plan must include `monitoring`, and the org must
+ * a principal must be authenticated (also enforced by `resolveOrgFromPath`),
+ * the org's plan must include `monitoring`, and the org must
  * own the site slug (404, not 403, so an unowned slug looks like a
  * non-existent one). Returns the resolved slug, or the error Response to
  * return as-is.
