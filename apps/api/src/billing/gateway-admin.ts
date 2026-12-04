@@ -259,7 +259,10 @@ export async function requestGatewayInvoiceCredits(input: {
       "Adding credits to your invoice is unavailable right now. Nothing was charged.",
     );
   }
-  return { id: parsed.data.credit.id, priceCents: parsed.data.credit.priceCents };
+  return {
+    id: parsed.data.credit.id,
+    priceCents: parsed.data.credit.priceCents,
+  };
 }
 
 const pendingChargesSchema = z.object({
@@ -300,7 +303,8 @@ export async function getGatewayPendingInvoiceCredit(
     body = JSON.parse(text);
   } catch {}
   const parsed = pendingChargesSchema.safeParse(body);
-  if (!parsed.success) throw new Error("gateway invoice charges: unexpected answer");
+  if (!parsed.success)
+    throw new Error("gateway invoice charges: unexpected answer");
   const credit = parsed.data.charges.find((c) => c.kind === "credits");
   return credit
     ? { priceCents: credit.usdCents, createdAt: credit.createdAt ?? "" }

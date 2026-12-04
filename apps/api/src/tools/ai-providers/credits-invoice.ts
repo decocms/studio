@@ -63,7 +63,10 @@ async function readOrgState(
   const adapter = getProviders().deco;
   let entitlements: { features: Record<string, boolean> } | null = null;
   if (plansEnabled && adapter?.getEntitlements) {
-    const read = await adapter.getEntitlements(await mintGatewayJwt(userId), org.id);
+    const read = await adapter.getEntitlements(
+      await mintGatewayJwt(userId),
+      org.id,
+    );
     if (read.features && typeof read.features === "object") {
       entitlements = { features: read.features };
     }
@@ -89,7 +92,9 @@ export const AI_CREDITS_INVOICE_STATUS = defineTool({
   outputSchema: z.object({
     available: z.boolean(),
     feePercent: z.number(),
-    pending: z.object({ priceCents: z.number(), createdAt: z.string() }).nullable(),
+    pending: z
+      .object({ priceCents: z.number(), createdAt: z.string() })
+      .nullable(),
   }),
   handler: async (_input, ctx) => {
     const state = await readOrgState(ctx);
@@ -152,7 +157,10 @@ export const AI_CREDITS_INVOICE_TOPUP = defineTool({
       event: "credits_invoice_topup",
       organizationId: state.org.id,
       userId: state.userId,
-      properties: { credit_cents: input.creditCents, price_cents: charged.priceCents },
+      properties: {
+        credit_cents: input.creditCents,
+        price_cents: charged.priceCents,
+      },
     });
     return {
       creditCents: input.creditCents,

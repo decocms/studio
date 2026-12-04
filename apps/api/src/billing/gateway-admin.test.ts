@@ -298,7 +298,12 @@ describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => 
       new Response(
         JSON.stringify({
           ok: true,
-          credit: { id: "c_1", creditCents: 5000, priceCents: 5750, feePercent: 15 },
+          credit: {
+            id: "c_1",
+            creditCents: 5000,
+            priceCents: 5750,
+            feePercent: 15,
+          },
         }),
       ),
     );
@@ -312,7 +317,9 @@ describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => 
         }),
       ).toEqual({ id: "c_1", priceCents: 5750 });
       const [url, init] = fetchSpy.mock.calls[0] ?? [];
-      expect(String(url)).toBe("https://gateway.test/api/admin/credits/invoice");
+      expect(String(url)).toBe(
+        "https://gateway.test/api/admin/credits/invoice",
+      );
       expect(JSON.parse(String(init?.body))).toEqual({
         orgId: "org_1",
         creditUsd: 50,
@@ -328,7 +335,9 @@ describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => 
     configure();
     const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(
-        JSON.stringify({ error: "A credit purchase is already waiting for the next invoice." }),
+        JSON.stringify({
+          error: "A credit purchase is already waiting for the next invoice.",
+        }),
         { status: 409 },
       ),
     );
@@ -355,7 +364,13 @@ describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => 
         new Response(
           JSON.stringify({
             charges: [
-              { id: "plan:org_1:2026-12", kind: "plan", orgId: "org_1", usdCents: 5000, planId: "starter" },
+              {
+                id: "plan:org_1:2026-12",
+                kind: "plan",
+                orgId: "org_1",
+                usdCents: 5000,
+                planId: "starter",
+              },
               {
                 id: "c_1",
                 kind: "credits",
