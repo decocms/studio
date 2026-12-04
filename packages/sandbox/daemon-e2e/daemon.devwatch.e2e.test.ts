@@ -279,3 +279,55 @@ describe("daemon e2e: reclaim clears a latched dev-crash error", () => {
     SETUP_TIMEOUT_MS,
   );
 });
+
+// A dev script that exits before it ever served never announces a port, so the
+// watchdog above has nothing to restart and the exit latches start-failed. With
+// a start-exit budget the daemon starts it again by itself. The case above
+// keeps the default (no budget) pinned: the first exit stays terminal.
+describe("daemon e2e: a dev script that exits on its first start", () => {
+  let d: Daemon;
+  let repo: BareRepo;
+  let devPort: number;
+  let marker: string;
+
+  beforeEach(async () => {
+    devPort = await freePort();
+    marker = join(tmpdir(), `devwatch-start-exit-${devPort}`);
+    rmSync(marker, { force: true });
+    // Exits 1 on its first run (creating the marker) and serves after that.
+    repo = setupBareRepo({
+      withPackageJson: true,
+      scripts: {
+        dev: `node -e "const fs=require('fs'),m='${marker.replace(/\\/g, "\\\\")}';if(!fs.existsSync(m)){fs.writeFileSync(m,'1');process.exit(1)}require('http').createServer((_q,s)=>{s.setHeader('content-type','text/html');s.end('<html>ok</html>')}).listen(process.env.PORT)"`,
+      },
+    });
+    d = await startDaemon({
+      SANDBOX_PROBE_FAST_MS: "300",
+      SANDBOX_PROBE_SLOW_MS: "1000",
+      SANDBOX_DEV_START_EXIT_RETRIES: "1",
+    });
+  }, HOOK_TIMEOUT_MS);
+
+  afterEach(async () => {
+    await stopDaemon(d);
+    repo.cleanup();
+    rmSync(marker, { force: true });
+  }, HOOK_TIMEOUT_MS);
+
+  it(
+    "is started again and reaches running without anyone restarting it",
+    async () => {
+      expect(
+        (
+          await bootstrapRepo(d, repo.url, {
+            application: { packageManager: { name: "npm" }, port: devPort },
+            env: { npm_config_offline: "true", PORT: String(devPort) },
+          })
+        ).status,
+      ).toBe(200);
+      await waitForPhaseOf(d, (p) => p === "running", "running", 40_000);
+      expect(d.stdout.value).toContain("starting it again (1 of 1)");
+    },
+    SETUP_TIMEOUT_MS,
+  );
+});

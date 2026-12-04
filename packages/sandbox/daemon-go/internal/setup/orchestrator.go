@@ -52,6 +52,10 @@ type OrchestratorDeps struct {
 	BranchStatus *gitx.BranchStatusMonitor
 	// CommitSigning is what the pod signs commits with; zero means unsigned.
 	CommitSigning gitx.CommitSigning
+	// StartExitRetries is how many times a dev script that exits non-zero
+	// before it ever served is started again. Zero keeps the first such exit
+	// terminal.
+	StartExitRetries int
 }
 
 type Orchestrator struct {
@@ -77,6 +81,8 @@ type Orchestrator struct {
 	// state instead would have it overwritten by whatever is already in flight.
 	forceInstall bool
 	forceStart   bool
+	// Spent by dev scripts that exited before serving; see startExitBudget.
+	startExits startExitBudget
 
 	// Held for the duration of a secondary-checkout sweep. Its own lock, not
 	// `mu`: the sweep runs OFF the step queue (see CloneSecondariesNow) and must
@@ -95,9 +101,10 @@ type Orchestrator struct {
 
 func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
 	o := &Orchestrator{
-		deps:     deps,
-		apps:     map[string]*extraApp{},
-		sniffers: map[string]*proc.PortSniffer{},
+		deps:       deps,
+		apps:       map[string]*extraApp{},
+		sniffers:   map[string]*proc.PortSniffer{},
+		startExits: startExitBudget{max: deps.StartExitRetries},
 	}
 	deps.TaskManager.OnTaskExit(func(s proc.TaskSummary) {
 		if s.LogName == "" || !proc.IsWellKnownStarter(s.LogName) {
@@ -114,6 +121,19 @@ func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
 			return
 		}
 		reason := fmt.Sprintf("dev script exited with code %d", *s.ExitCode)
+		// Some dev commands exit once on a first start and come up on the
+		// next. The watchdog never sees those: it restarts a server that had
+		// a port, and this one never announced any. Left alone, the exit
+		// latches start-failed and the pod stays dark until someone restarts
+		// it by hand.
+		if o.startExits.take(o.deps.Lifecycle.Current().Phase) {
+			o.chunk(fmt.Sprintf(
+				"\r\n[orchestrator] %s before it served; starting it again (%d of %d)\r\n",
+				reason, o.startExits.spent(), o.startExits.max,
+			))
+			go o.RestartDev()
+			return
+		}
 		o.chunk("\r\n[orchestrator] " + reason + "\r\n")
 		o.deps.SetStatus(events.DaemonStatus{State: "error", Reason: reason})
 		// A server that reached `running` started fine — it died. That is a
@@ -133,6 +153,37 @@ func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
 		}
 	})
 	return o
+}
+
+// startExitBudget bounds the restarts of a dev script that exits non-zero
+// while still `starting`. An exit in any other phase leaves it untouched, and
+// one from `running` or `crashed` refills it: that server did start, so its
+// next boot gets the full budget again.
+type startExitBudget struct {
+	mu   sync.Mutex
+	max  int
+	used int
+}
+
+// take spends one restart when `phase` is `starting` and any are left.
+func (b *startExitBudget) take(phase string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if phase == events.PhaseRunning || phase == events.PhaseCrashed {
+		b.used = 0
+		return false
+	}
+	if phase != events.PhaseStarting || b.used >= b.max {
+		return false
+	}
+	b.used++
+	return true
+}
+
+func (b *startExitBudget) spent() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.used
 }
 
 // DevExitPhase is the lifecycle phase a non-zero, unintentional dev-script exit
