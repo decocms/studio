@@ -27,6 +27,8 @@ import {
   CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
+  CHANNELS_SHARE_KEY_LIST,
+  CHANNELS_SHARE_KEY_REVOKE,
 } from "./index";
 
 /**
@@ -54,6 +56,7 @@ describe("channels share keys", () => {
   let acmeValueId: string;
   const created: Record<string, unknown>[] = [];
   const updated: Record<string, unknown>[] = [];
+  const deleted: string[] = [];
 
   function makeCtx(toolName: string, principal: Principal): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
@@ -81,7 +84,29 @@ describe("channels share keys", () => {
               },
             },
           },
+          {
+            id: "key_plain",
+            name: "not a share key",
+            userId: USER_ID,
+            metadata: { organization: { id: ORG_ID } },
+          },
+          {
+            id: "key_elsewhere",
+            name: "another org's share key",
+            userId: USER_ID,
+            metadata: {
+              organization: { id: "org_other" },
+              channelsScope: {
+                labelValueIds: ["chlv_y"],
+                visibility: "external",
+                canSend: true,
+              },
+            },
+          },
         ],
+        delete: async (keyId: string) => {
+          deleted.push(keyId);
+        },
         update: async (data: Record<string, unknown>) => {
           updated.push(data);
           return {
@@ -541,5 +566,95 @@ describe("channels share keys", () => {
     expect(updated.at(-1)?.metadata).toMatchObject({
       channelsScope: { labelValueIds: ["chlv_x"], visibility: "external" },
     });
+  });
+
+  it("lists a conversation's labels with who keeps them, and filters by visibility and id", async () => {
+    const external = await CHANNELS_CONVERSATION_LIST.handler(
+      { connection_id: connectionId, visibility: "external", limit: 50 },
+      makeCtx("CHANNELS_CONVERSATION_LIST", owner),
+    );
+    expect(external.conversations.map((c) => c.id)).toEqual(["client-group"]);
+    expect(external.conversations[0]?.labels).toMatchObject([
+      { key: "account", value: "acme", source: "ingest" },
+    ]);
+    const one = await CHANNELS_CONVERSATION_LIST.handler(
+      {
+        connection_id: connectionId,
+        conversation_id: "internal-about-client",
+        limit: 50,
+      },
+      makeCtx("CHANNELS_CONVERSATION_LIST", owner),
+    );
+    expect(one.conversations.map((c) => c.id)).toEqual([
+      "internal-about-client",
+    ]);
+    // A share key asking for a conversation outside its scope gets nothing.
+    const hidden = await CHANNELS_CONVERSATION_LIST.handler(
+      {
+        connection_id: connectionId,
+        conversation_id: "internal-about-client",
+        limit: 50,
+      },
+      makeCtx("CHANNELS_CONVERSATION_LIST", shareKey([acmeValueId])),
+    );
+    expect(hidden.conversations).toEqual([]);
+  });
+
+  it("lists only the caller's share keys of this organization", async () => {
+    const { keys } = await CHANNELS_SHARE_KEY_LIST.handler(
+      {},
+      makeCtx("CHANNELS_SHARE_KEY_LIST", owner),
+    );
+    expect(keys).toEqual([
+      {
+        id: "key_share",
+        name: "share",
+        label_value_ids: ["chlv_x"],
+        can_send: false,
+        expires_at: null,
+        created_at: null,
+      },
+    ]);
+  });
+
+  it("revokes a share key of this organization and no other API key", async () => {
+    for (const id of ["key_plain", "key_elsewhere", "key_unknown"]) {
+      expect(
+        await CHANNELS_SHARE_KEY_REVOKE.handler(
+          { id },
+          makeCtx("CHANNELS_SHARE_KEY_REVOKE", owner),
+        ),
+      ).toEqual({ revoked: false });
+    }
+    expect(deleted).toEqual([]);
+    expect(
+      await CHANNELS_SHARE_KEY_REVOKE.handler(
+        { id: "key_share" },
+        makeCtx("CHANNELS_SHARE_KEY_REVOKE", owner),
+      ),
+    ).toEqual({ revoked: true });
+    expect(deleted).toEqual(["key_share"]);
+  });
+
+  it("a share key can't list or revoke share keys, and a member without channels:share can't either", async () => {
+    const key = shareKey([acmeValueId]);
+    await expect(
+      CHANNELS_SHARE_KEY_LIST.handler(
+        {},
+        makeCtx("CHANNELS_SHARE_KEY_LIST", key),
+      ),
+    ).rejects.toThrow("can only read");
+    await expect(
+      CHANNELS_SHARE_KEY_REVOKE.handler(
+        { id: "key_share" },
+        makeCtx("CHANNELS_SHARE_KEY_REVOKE", key),
+      ),
+    ).rejects.toThrow("can only read");
+    await expect(
+      CHANNELS_SHARE_KEY_LIST.handler(
+        {},
+        makeCtx("CHANNELS_SHARE_KEY_LIST", { kind: "member", role: "user" }),
+      ),
+    ).rejects.toThrow();
   });
 });

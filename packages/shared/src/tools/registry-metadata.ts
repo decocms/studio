@@ -424,6 +424,8 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_LABEL_DELETE",
   "CHANNELS_CONVERSATION_LABEL",
   "CHANNELS_SHARE_KEY_CREATE",
+  "CHANNELS_SHARE_KEY_LIST",
+  "CHANNELS_SHARE_KEY_REVOKE",
 ] as const;
 
 /**
@@ -1957,6 +1959,17 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_SHARE_KEY_LIST",
+    description: "List the channel share keys you created",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_SHARE_KEY_REVOKE",
+    description: "Revoke a channel share key you created",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
     name: "ALERTS_LIST",
     description: "List the organization's alerts",
     category: "Monitoring",
@@ -2561,7 +2574,12 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     description:
       "Label conversations, set their visibility, and create keys another organization uses to read the external, labeled ones and, when you choose, post to them",
     section: "Connections & Agents",
-    tools: ["CHANNELS_CONVERSATION_LABEL", "CHANNELS_SHARE_KEY_CREATE"],
+    tools: [
+      "CHANNELS_CONVERSATION_LABEL",
+      "CHANNELS_SHARE_KEY_CREATE",
+      "CHANNELS_SHARE_KEY_LIST",
+      "CHANNELS_SHARE_KEY_REVOKE",
+    ],
     dangerous: true,
   },
   {

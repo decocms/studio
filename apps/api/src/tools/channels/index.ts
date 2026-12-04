@@ -45,6 +45,14 @@ const LabelSchema = z.object({
   value: z.string(),
 });
 
+/**
+ * A label on a conversation. `source` says who keeps it there: a person
+ * (`manual`) or the channel's source (`ingest`), which puts it back.
+ */
+const ConversationLabelSchema = LabelSchema.extend({
+  source: z.enum(["manual", "ingest"]),
+});
+
 const VisibilitySchema = z.enum(["internal", "external"]);
 
 const ConversationSchema = z.object({
@@ -58,7 +66,7 @@ const ConversationSchema = z.object({
   last_message_at: z.string().nullable(),
   /** internal: only this org; external: also share keys for one of its labels. */
   visibility: VisibilitySchema,
-  labels: z.array(LabelSchema),
+  labels: z.array(ConversationLabelSchema),
 });
 
 const MessageSchema = z.object({
@@ -404,7 +412,7 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LIST = defineTool({
   name: "CHANNELS_CONVERSATION_LIST",
   description:
-    "List channel conversations, newest activity first, with their visibility and labels. Filter by connection, by a piece of the title, or by label values (any of them, ids from CHANNELS_LABEL_LIST); page with the returned cursor.",
+    "List channel conversations, newest activity first, with their visibility and labels. Filter by connection, by a piece of the title, by visibility, or by label values (any of them, ids from CHANNELS_LABEL_LIST); `conversation_id` with `connection_id` returns that one conversation. Page with the returned cursor.",
   annotations: {
     title: "List Channel Conversations",
     readOnlyHint: true,
@@ -414,8 +422,10 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
   },
   inputSchema: z.object({
     connection_id: z.string().min(1).max(100).optional(),
+    conversation_id: z.string().min(1).max(512).optional(),
     query: z.string().trim().min(1).max(200).optional(),
     label_value_ids: LabelValueIds.optional(),
+    visibility: VisibilitySchema.optional(),
     limit: limit(200),
     cursor: z.string().max(2000).optional(),
   }),
@@ -429,8 +439,11 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
       org.id,
       {
         connectionId: input.connection_id,
+        // A conversation's id is only unique inside its connection.
+        conversationId: input.connection_id ? input.conversation_id : undefined,
         query: input.query,
         labelValueIds: input.label_value_ids,
+        visibility: input.visibility,
         limit: input.limit,
         cursor: input.cursor,
       },
@@ -811,7 +824,7 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
   }),
   outputSchema: z.object({
     visibility: VisibilitySchema,
-    labels: z.array(LabelSchema),
+    labels: z.array(ConversationLabelSchema),
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
@@ -903,5 +916,88 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       key: created.key,
       expires_at: expiresAt,
     };
+  },
+});
+
+const ShareKeySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The label value ids in its scope, including ones deleted since. */
+  label_value_ids: z.array(z.string()),
+  can_send: z.boolean(),
+  expires_at: z.string().nullable(),
+  created_at: z.string().nullable(),
+});
+
+const isoOf = (value: unknown): string | null => {
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === "string" ? value : null;
+};
+
+/**
+ * The caller's API keys that are share keys of this organization. Better
+ * Auth lists a person's own keys, so another member's are not here.
+ */
+async function ownShareKeys(ctx: StudioContext, orgId: string) {
+  const keys = (await ctx.boundAuth.apiKey.list()) ?? [];
+  return keys.flatMap((key) => {
+    const metadata: Record<string, unknown> = key.metadata ?? {};
+    const owner = z.object({ id: z.string() }).safeParse(metadata.organization);
+    if (!owner.success || owner.data.id !== orgId) return [];
+    if (metadata.channelsScope === undefined) return [];
+    const scope = ChannelsScopeSchema.safeParse(metadata.channelsScope);
+    return [
+      {
+        id: key.id,
+        name: key.name ?? "",
+        // A malformed scope reads nothing, and is listed as reading nothing.
+        label_value_ids: scope.success ? scope.data.labelValueIds : [],
+        can_send: scope.success && scope.data.canSend === true,
+        expires_at: isoOf(key.expiresAt),
+        created_at: isoOf(key.createdAt),
+      },
+    ];
+  });
+}
+
+export const CHANNELS_SHARE_KEY_LIST = defineTool({
+  name: "CHANNELS_SHARE_KEY_LIST",
+  description:
+    "List the channel share keys you created in this organization: the label values each reads through, whether it also sends, and when it expires. Key values are never shown again; other members' keys are not listed.",
+  annotations: {
+    title: "List Channel Share Keys",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({}),
+  outputSchema: z.object({ keys: z.array(ShareKeySchema) }),
+  handler: async (_, ctx) => {
+    const org = await channelsWrite(ctx);
+    return { keys: await ownShareKeys(ctx, org.id) };
+  },
+});
+
+export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
+  name: "CHANNELS_SHARE_KEY_REVOKE",
+  description:
+    "Revoke one of the channel share keys you created in this organization. It stops reading and sending at once and cannot be restored.",
+  annotations: {
+    title: "Revoke Channel Share Key",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ id: z.string().min(1).max(100) }),
+  outputSchema: z.object({ revoked: z.boolean() }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    const keys = await ownShareKeys(ctx, org.id);
+    // Only a share key of this organization: other API keys have their own tool.
+    if (!keys.some((key) => key.id === input.id)) return { revoked: false };
+    await ctx.boundAuth.apiKey.delete(input.id);
+    return { revoked: true };
   },
 });

@@ -28,7 +28,8 @@ export type CapabilityId =
   | "registry:manage"
   | "api-keys:manage"
   | "storage:delete"
-  | "channels:read";
+  | "channels:read"
+  | "channels:share";
 
 const BUILTIN_BYPASS_ROLES = new Set(["owner", "admin"]);
 
