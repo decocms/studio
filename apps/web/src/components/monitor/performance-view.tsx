@@ -2,7 +2,8 @@
  * The Monitor's Performance tab for a v7 site: how the CDN served it, from the
  * stats-lake warehouse (`/api/:org/monitor/:site/cdn/data`). Drawn with the
  * Monitor's own cards and charts; the standalone Monitor app keeps its fuller
- * screen with filters and bandwidth ratios.
+ * screen with filters and bandwidth ratios. A site deco doesn't host has no
+ * CDN here, so it gets only the Web Vitals its Deco Analytics tag measures.
  */
 
 import { type ReactNode, useState } from "react";
@@ -28,6 +29,7 @@ import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Page } from "@/components/page";
 import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
 import {
+  isValidSiteSlug,
   resolveAgentSiteSlug,
   resolveAnalyticsSiteSlug,
 } from "@decocms/shared/site-slug";
@@ -48,6 +50,7 @@ import {
   statusName,
   type TimelinePoint,
 } from "@/layouts/main-panel-tabs/cdn-tab";
+import { isNotConfigured } from "@/layouts/main-panel-tabs/analytics-tab";
 import { relativeChange } from "@/layouts/main-panel-tabs/monitor-v8";
 import {
   SiteTelemetryMonitor,
@@ -62,8 +65,9 @@ import {
 } from "@/sdk";
 import { weightedMean } from "./aggregate";
 import { RankedList } from "./analytics/panels";
-import type { SectionRange } from "./audience-view";
+import { type SectionRange, sectionRangeLabel } from "./audience-view";
 import { SegmentChips } from "./analytics/segment-bar";
+import { useAnalyticsStatus } from "./deco-analytics";
 import { DecoStack } from "./deco-stack";
 import { TopbarSelect } from "./topbar-select";
 import type { SiteProject } from "./org-insights";
@@ -634,7 +638,8 @@ const DECO_RANGE: Record<Range, SectionRange> = {
  * own telemetry for a Blocks v8 one (its own screen, as the Monitor app shows it).
  * A v8 project whose site sends no telemetry but reads Deco Analytics (one not
  * served by a Blocks v8 runtime) keeps the CDN view with its Deco Analytics
- * panels.
+ * panels. A site deco doesn't host (registered with Deco Analytics by domain)
+ * gets only its Web Vitals.
  */
 function SitePerformance({
   projectId,
@@ -647,16 +652,8 @@ function SitePerformance({
   const { org } = useProjectContext();
   const entity = useVirtualMCP(projectId);
   const v8 = useBlocksV8Project(projectId);
-  // A site deco doesn't host never reaches the CDN; its Deco Analytics is under Analytics.
   if (storedExternalRegistration(entity?.metadata)) {
-    return (
-      <Frame>
-        <EmptyState
-          icon={<Globe01 className="size-5" />}
-          title={t("monitor.performance.external")}
-        />
-      </Frame>
-    );
+    return <ExternalSitePerformance site={resolveAnalyticsSiteSlug(entity)} />;
   }
   if (v8) {
     // A v8 site reports under the site its token was issued for.
@@ -687,6 +684,90 @@ function SitePerformance({
     );
   }
   return <CdnSitePerformance projectId={projectId} project={project} />;
+}
+
+/** Deco Analytics windows, so the period names the data it reads. */
+const VITALS_RANGES = [
+  "24h",
+  "7d",
+  "30d",
+] as const satisfies readonly SectionRange[];
+
+function ExternalSitePerformance({ site }: { site: string | null }) {
+  const valid = site !== null && isValidSiteSlug(site);
+  return valid ? (
+    <ExternalVitals site={site} />
+  ) : (
+    <Frame>
+      <ExternalEmpty />
+    </Frame>
+  );
+}
+
+function ExternalEmpty() {
+  const t = useT();
+  return (
+    <EmptyState
+      icon={<Globe01 className="size-5" />}
+      title={t("monitor.performance.external")}
+    />
+  );
+}
+
+function ExternalVitals({ site }: { site: string }) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const [range, setRange] = useState<SectionRange>("7d");
+  const project = { analyticsSite: site };
+  const status = useAnalyticsStatus(org.slug, project);
+
+  let body: ReactNode;
+  if (status.isLoading) {
+    body = <Skeleton className="h-64" />;
+  } else if (status.error) {
+    body = isNotConfigured(status.error) ? (
+      <EmptyState
+        icon={<Globe01 className="size-5" />}
+        title={t("mainPanelTabs.analyticsTab.backendNotConfiguredTitle")}
+        description={t(
+          "mainPanelTabs.analyticsTab.backendNotConfiguredDescription",
+        )}
+      />
+    ) : (
+      <EmptyState
+        icon={<Globe01 className="size-5" />}
+        title={t("mainPanelTabs.analyticsTab.statusError")}
+      />
+    );
+  } else if (!status.data?.registered) {
+    body = <ExternalEmpty />;
+  } else {
+    body = (
+      <>
+        <SegmentChips />
+        <DecoStack project={project} section="vitals" range={range} />
+      </>
+    );
+  }
+
+  return (
+    <Frame>
+      <Page.Actions>
+        <TopbarSelect
+          label={t("monitor.audience.range")}
+          period
+          value={range}
+          options={VITALS_RANGES.map((r) => ({
+            value: r,
+            label: sectionRangeLabel(r, t),
+          }))}
+          onChange={setRange}
+        />
+      </Page.Actions>
+      <p className="text-meta">{t("monitor.performance.offCdn")}</p>
+      {body}
+    </Frame>
+  );
 }
 
 /** The v8 screen once the site has sent telemetry; the CDN view if it never did. */
@@ -1148,8 +1229,8 @@ function shareOf(part: number, whole: number): string {
 }
 
 /**
- * The Performance tab: one project in full (CDN on v7, telemetry on v8), or
- * every project at once.
+ * The Performance tab: one project in full (CDN on v7, telemetry on v8, Web
+ * Vitals for a site deco doesn't host), or every project at once.
  */
 export function PerformanceScreen({
   projects,
