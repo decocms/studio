@@ -474,6 +474,9 @@ export interface ChannelsConversationTable {
     ChannelVisibility | undefined,
     ChannelVisibility
   >;
+  /** Migration 284: the last move (or put-off move) and where it came from. */
+  moved_at: ChannelsOptionalStamp;
+  moved_from: ChannelsOptional<string>;
 }
 
 export type ChannelVisibility = "internal" | "external";
