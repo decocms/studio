@@ -43,8 +43,12 @@ never pass through you. `<call>` is the Channels call the context names
 (`call_channel_tool` or `org_channel_tool`), `<channels>` its connection's id
 (`CONNECTION_TOOLS_SEARCH` for it):
 
+The call's arguments are capped at 256 KB, so send a JPEG of at most
+~180 KB:
+
 ```bash
-base64 -w0 output/chart.png | jq -Rs '{connectionId: "<channels>",
+python3 -c "from PIL import Image; im = Image.open('output/chart.png').convert('RGB'); im.thumbnail((1024, 1024)); im.save('output/chart.jpg', quality=80)"
+base64 -w0 output/chart.jpg | jq -Rs '{connectionId: "<channels>",
   toolName: "<call>", arguments: {source: "whatsapp",
   tool: "send_message", arguments: {group_jid: "<group>", bot: "<bot>",
   text: "<caption>", image: .}}}' \
