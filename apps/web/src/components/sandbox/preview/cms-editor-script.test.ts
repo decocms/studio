@@ -321,3 +321,168 @@ describe("outgoing page transitions", () => {
     }
   });
 });
+
+describe("CMS editor scroll preservation", () => {
+  // Replays the script's save/restore block with a chosen clock.
+  const runScrollBlock = (env: {
+    now: number;
+    store: Map<string, string>;
+    scrollY: number;
+  }) => {
+    const start = CMS_EDITOR_SCRIPT.indexOf("var SCROLL_KEY");
+    const end = CMS_EDITOR_SCRIPT.indexOf("apply();\n  })();", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const listeners: Record<string, () => void> = {};
+    const scrolledTo: number[] = [];
+    const timers: Array<() => void> = [];
+    const window = {
+      scrollX: 0,
+      scrollY: env.scrollY,
+      addEventListener: (type: string, fn: () => void) => {
+        listeners[type] = fn;
+      },
+      scrollTo: (_x: number, y: number) => scrolledTo.push(y),
+    };
+    const sessionStorage = {
+      getItem: (k: string) => env.store.get(k) ?? null,
+      setItem: (k: string, v: string) => env.store.set(k, v),
+    };
+    new Function(
+      "window",
+      "location",
+      "sessionStorage",
+      "requestAnimationFrame",
+      "setTimeout",
+      "Date",
+      `${CMS_EDITOR_SCRIPT.slice(start, end)}apply();\n  })();`,
+    )(
+      window,
+      { pathname: "/" },
+      sessionStorage,
+      (fn: () => void) => fn(),
+      (fn: () => void) => timers.push(fn),
+      { now: () => env.now },
+    );
+    const leave = () => {
+      expect(listeners.pagehide).toBeDefined();
+      listeners.pagehide?.();
+    };
+    const finishRestore = () => {
+      while (timers.length) timers.shift()?.();
+    };
+    return { listeners, scrolledTo, leave, finishRestore };
+  };
+
+  it("keeps the offset when the save-reload comes long after the last scroll", () => {
+    const store = new Map<string, string>();
+    // The user scrolls to a section, then spends a while editing a field.
+    const scrolled = runScrollBlock({ now: 1_000, store, scrollY: 2400 });
+    expect(scrolled.listeners.scroll).toBeDefined();
+    scrolled.listeners.scroll?.();
+
+    // The reload fires a minute later: the page goes away and comes back.
+    runScrollBlock({ now: 61_000, store, scrollY: 2400 }).leave();
+    const reloaded = runScrollBlock({ now: 63_000, store, scrollY: 0 });
+    expect(reloaded.scrolledTo[0]).toBe(2400);
+  });
+
+  it("keeps the offset when the reloaded page takes a while to boot", () => {
+    const store = new Map<string, string>();
+    runScrollBlock({ now: 0, store, scrollY: 2400 }).leave();
+    // A cold sandbox can take ~20s before the script is injected again.
+    const reloaded = runScrollBlock({ now: 20_000, store, scrollY: 0 });
+    expect(reloaded.scrolledTo[0]).toBe(2400);
+  });
+
+  it("keeps the target when the page leaves before the restore lands", () => {
+    const store = new Map<string, string>();
+    runScrollBlock({ now: 0, store, scrollY: 2400 }).leave();
+    // The page is still short (lazy sections), so scrollY stays 0 when the next save reloads it.
+    runScrollBlock({ now: 2_000, store, scrollY: 0 }).leave();
+    const reloaded = runScrollBlock({ now: 4_000, store, scrollY: 0 });
+    expect(reloaded.scrolledTo[0]).toBe(2400);
+  });
+
+  it("saves the live offset again once the restore is done", () => {
+    const store = new Map<string, string>();
+    runScrollBlock({ now: 0, store, scrollY: 2400 }).leave();
+    const restored = runScrollBlock({ now: 2_000, store, scrollY: 900 });
+    restored.finishRestore();
+    restored.leave();
+    const reloaded = runScrollBlock({ now: 4_000, store, scrollY: 0 });
+    expect(reloaded.scrolledTo[0]).toBe(900);
+  });
+
+  it("does not restore an offset from an old visit", () => {
+    const store = new Map<string, string>();
+    runScrollBlock({ now: 0, store, scrollY: 2400 }).leave();
+    const fresh = runScrollBlock({ now: 120_000, store, scrollY: 0 });
+    expect(fresh.scrolledTo).toEqual([]);
+  });
+});
+
+describe("CMS editor scroll-to message", () => {
+  const runScrollTo = (data: unknown, sectionCount: number) => {
+    const start = CMS_EDITOR_SCRIPT.indexOf(
+      'if (e.data && e.data.type === "cms-editor::scroll-to"',
+    );
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = CMS_EDITOR_SCRIPT.indexOf("return;\n    }", start);
+    expect(end).toBeGreaterThan(start);
+    const scrolled: number[] = [];
+    const sections = Array.from({ length: sectionCount }, (_, i) => ({
+      scrollIntoView: () => scrolled.push(i),
+    }));
+    new Function(
+      "e",
+      "getAllSections",
+      `${CMS_EDITOR_SCRIPT.slice(start, end)}return;\n    }`,
+    )({ data }, () => sections);
+    return scrolled;
+  };
+
+  it("scrolls the picked section into view", () => {
+    expect(
+      runScrollTo({ type: "cms-editor::scroll-to", sectionIndex: 2 }, 4),
+    ).toEqual([2]);
+  });
+
+  it("ignores an index outside the page or not an integer", () => {
+    expect(
+      runScrollTo({ type: "cms-editor::scroll-to", sectionIndex: 9 }, 4),
+    ).toEqual([]);
+    expect(
+      runScrollTo({ type: "cms-editor::scroll-to", sectionIndex: 1.5 }, 4),
+    ).toEqual([]);
+    expect(
+      runScrollTo({ type: "cms-editor::scroll-to", sectionIndex: "1" }, 4),
+    ).toEqual([]);
+  });
+});
+
+describe("CMS editor reload message", () => {
+  it("acknowledges to the parent and reloads the page itself", () => {
+    const start = CMS_EDITOR_SCRIPT.indexOf(
+      'if (e.data && e.data.type === "cms-editor::reload")',
+    );
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = CMS_EDITOR_SCRIPT.indexOf("return;\n    }", start);
+    const calls: string[] = [];
+    new Function(
+      "e",
+      "window",
+      "location",
+      `${CMS_EDITOR_SCRIPT.slice(start, end)}return;\n    }`,
+    )(
+      { data: { type: "cms-editor::reload" } },
+      {
+        parent: {
+          postMessage: (m: { type: string }) => calls.push(m.type),
+        },
+      },
+      { reload: () => calls.push("reload") },
+    );
+    expect(calls).toEqual(["cms-editor::reloading", "reload"]);
+  });
+});

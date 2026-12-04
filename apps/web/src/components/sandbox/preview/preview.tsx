@@ -410,6 +410,9 @@ function pageMatchScore(name: string, path: string, q: string): number {
  * iframe's live location is cross-origin (sandbox preview domain) and
  * `.reload()` throws.
  */
+/** How long a v7 page has to acknowledge a self-reload before the frame is reloaded from outside. */
+const SELF_RELOAD_ACK_MS = 400;
+
 function reloadIframeOrFallback(
   iframe: HTMLIFrameElement,
   fallbackSrc: string | null,
@@ -1435,6 +1438,9 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     blocksEditingEnabled,
   });
 
+  /** Pending outside reload of a v7 frame asked to reload itself (`reloadFrame`). */
+  const selfReloadFallbackRef =
+    useRef<ReturnType<typeof setTimeout>>(undefined);
   // oxlint-disable-next-line ban-use-effect/ban-use-effect — DOM event subscription
   useEffect(() => {
     const allowedOrigin = editorBridgeOrigin;
@@ -1468,6 +1474,8 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
         );
       } else if (e.data?.type === "cms-editor::render-error") {
         endNavigation();
+      } else if (e.data?.type === "cms-editor::reloading") {
+        clearTimeout(selfReloadFallbackRef.current);
       }
     };
     window.addEventListener("message", handler);
@@ -1562,12 +1570,19 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     win.postMessage({ type: "cms-editor::deactivate" }, origin);
   };
 
-  /** v8: the wireframe scrolls a section picked in the list into view. */
+  /** Scroll a section picked in the list into view: v8 via the wireframe, v7 via the injected script. */
   const scrollToSection = (sectionIndex: number) => {
-    channelRef.current?.wireframe({
-      type: "wireframe:scroll-to",
-      sectionIndex,
-    });
+    if (v8) {
+      channelRef.current?.wireframe({
+        type: "wireframe:scroll-to",
+        sectionIndex,
+      });
+      return;
+    }
+    const win = previewIframeRef.current?.contentWindow;
+    const origin = editorBridgeOrigin;
+    if (!win || !origin) return;
+    win.postMessage({ type: "cms-editor::scroll-to", sectionIndex }, origin);
   };
 
   // Parent-driven clear: the cross-origin iframe can't self-detect a frame exit.
@@ -1612,6 +1627,26 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     );
   };
 
+  /**
+   * A v7 page with the Blocks script reloads itself: a same-document reload keeps the
+   * browser's own scroll restoration, which a cross-origin `src` reset loses. Without
+   * the script's ack the frame is reloaded from here as before.
+   */
+  const reloadFrame = (iframe: HTMLIFrameElement) => {
+    const win = iframe.contentWindow;
+    const origin = editorBridgeOrigin;
+    if (v8 || effectiveEditingMode !== "blocks" || !win || !origin) {
+      reloadIframeOrFallback(iframe, iframeSrcRef.current);
+      return;
+    }
+    clearTimeout(selfReloadFallbackRef.current);
+    selfReloadFallbackRef.current = setTimeout(
+      () => reloadIframeOrFallback(iframe, iframeSrcRef.current),
+      SELF_RELOAD_ACK_MS,
+    );
+    win.postMessage({ type: "cms-editor::reload" }, origin);
+  };
+
   /** Reload the preview without moving keyboard focus. */
   const reloadPreviewPreservingScroll = () => {
     const iframe = previewIframeRef.current;
@@ -1625,7 +1660,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     iframe.tabIndex = -1;
     iframe.style.pointerEvents = "none";
     iframe.blur();
-    reloadIframeOrFallback(iframe, iframeSrcRef.current);
+    reloadFrame(iframe);
     let fallbackTimer: ReturnType<typeof setTimeout>;
     const restore = () => {
       clearTimeout(fallbackTimer);
