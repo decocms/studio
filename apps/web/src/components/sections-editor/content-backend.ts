@@ -245,6 +245,27 @@ export function contentMode(input: {
 }
 
 /**
+ * Where a project's content is read and written, given the editor's mode.
+ * A Blocks v8 project that names a hosted site keeps its content on the
+ * hosted CMS (drafts in Studio, releases on the CDN), so a coding session
+ * edits that same draft: the sandbox's working tree has no copy of it (often
+ * not even a `.deco` folder), and reading it there left the editor on an
+ * error for as long as the session lived. Only a v8 project with no hosted
+ * site reads the sandbox's working tree.
+ */
+export function contentBackendMode(input: {
+  mode: ContentMode;
+  v8: boolean;
+  /** The project names a hosted CMS site (`cmsSiteOf`). */
+  hostedSite: boolean;
+}): ContentMode {
+  if (input.mode === "sandbox" && input.v8 && input.hostedSite) {
+    return "github";
+  }
+  return input.mode;
+}
+
+/**
  * Which backend a project's editor uses. The project's "Blocks v8 site"
  * switch (`useBlocksV8Project`) decides v7 or v8 in every mode; no schema
  * does. It is known as soon as the project is, so the editor never shows one
@@ -256,10 +277,11 @@ export function contentMode(input: {
  * - **Switch on** (v8), by mode:
  *   - **Localhost** (a connected `deco serve`): `protocol-local`
  *     (`localServeBackend` tells a stopped or foreign server apart).
- *   - **Sandbox** (the session has a sandbox): `protocol-sandbox` once
- *     Studio's protocol over the working tree answers; `pending` while the
- *     sandbox boots, `retrying-sandbox` while it fails before its first
- *     answer.
+ *   - **Sandbox** (the session has a sandbox): a project that names a
+ *     hosted site reads the hosted backend, exactly as GitHub mode does
+ *     (`contentBackendMode`). Otherwise `protocol-sandbox` once Studio's
+ *     protocol over the working tree answers; `pending` while the sandbox
+ *     boots, `retrying-sandbox` while it fails before its first answer.
  *   - **GitHub** (otherwise): `protocol-github` once Studio's hosted backend
  *     (main plus the CDN draft) answers; `unavailable-github` while it
  *     fails, `site-not-owned-github` for a site another project owns (guided,
@@ -277,6 +299,11 @@ export function selectContentBackend(input: {
   /** The project's "Blocks v8 site" switch (`useBlocksV8Project`). */
   v8: boolean;
   /**
+   * The project names a hosted CMS site: a v8 project's coding session then
+   * edits the hosted draft too (see `contentBackendMode`).
+   */
+  hostedSite?: boolean;
+  /**
    * Studio's hosted backend (main plus the CDN draft). `not-owned` when the
    * project doesn't own its site (Studio answers 409 `site_not_owned`).
    * Only asked on a v8 project in GitHub mode.
@@ -290,7 +317,11 @@ export function selectContentBackend(input: {
   sandboxSite?: ProbeAnswer | "unavailable";
 }): BackendDecision {
   if (!input.hasProject) return "legacy";
-  const mode = contentMode(input);
+  const mode = contentBackendMode({
+    mode: contentMode(input),
+    v8: input.v8,
+    hostedSite: input.hostedSite ?? false,
+  });
   // A connection exists only on a v8 project (or on `/site-editor`).
   if (mode === "local") return "protocol-local";
   if (!input.v8) return "legacy";
