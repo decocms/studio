@@ -7,13 +7,16 @@ import {
   type AiProviderKey,
   type AiProviderModel,
 } from "@decocms/shared/sdk";
+import { RUN_CLASS_METADATA_KEY } from "@/dispatch-queue/run-priority";
 import {
   CLAUDE_CODE_MAX_OUTPUT_TOKENS,
   CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+  claudeCodeEnvForRun,
   claudeCodeEnvFromCredential,
   claudeSubscriptionChatModel,
   copilotModelId,
   GITHUB_COPILOT_PROVIDER_ID,
+  MODEL_CLASS_METADATA_KEY,
   modelClassFromMetadata,
   UnsupportedClaudeCodeProviderError,
 } from "./claude-code-env";
@@ -456,15 +459,98 @@ describe("claudeCodeEnvFromCredential", () => {
     ).toBe("anthropic/claude-opus-5.5");
   });
 
+  test("an automation runs the model configured on it", () => {
+    const model = (providerId: string, configured: string) =>
+      claudeCodeEnvFromCredential(
+        { providerId, apiKey: "k" },
+        "automation",
+        configured,
+      ).CLAUDE_CODE_MODEL;
+    expect(model("anthropic", "claude-sonnet-5-5")).toBe("claude-sonnet-5-5");
+    expect(model("openrouter", "anthropic/claude-haiku-4.5")).toBe(
+      "anthropic/claude-haiku-4.5",
+    );
+    expect(model("deco", "anthropic/claude-sonnet-5.5")).toBe(
+      "anthropic/claude-sonnet-5.5",
+    );
+    expect(
+      model(CLAUDE_SUBSCRIPTION_PROVIDER_ID, "claude-haiku-4-5-20251001"),
+    ).toBe("claude-haiku-4-5-20251001");
+  });
+
+  test("an automation's catalog model runs on a linked Claude plan in Anthropic's id form", () => {
+    const model = (providerId: string, configured: string) =>
+      claudeCodeEnvFromCredential(
+        { providerId, apiKey: "k" },
+        "automation",
+        configured,
+      ).CLAUDE_CODE_MODEL;
+    for (const providerId of [CLAUDE_SUBSCRIPTION_PROVIDER_ID, "anthropic"]) {
+      expect(model(providerId, "anthropic/claude-sonnet-5.5")).toBe(
+        "claude-sonnet-5-5",
+      );
+      expect(model(providerId, "anthropic/claude-haiku-4.5")).toBe(
+        "claude-haiku-4-5",
+      );
+      expect(model(providerId, "anthropic/claude-sonnet-5")).toBe(
+        "claude-sonnet-5",
+      );
+    }
+  });
+
+  test("an automation model the credential cannot run keeps the builder's", () => {
+    const model = (providerId: string, configured?: string) =>
+      claudeCodeEnvFromCredential(
+        { providerId, apiKey: "k" },
+        "automation",
+        configured,
+      ).CLAUDE_CODE_MODEL;
+    expect(model("deco", "qwen/qwen3.5-flash")).toBe(
+      "anthropic/claude-opus-5.5",
+    );
+    expect(model("deco", "claude-haiku-4-5-20251001")).toBe(
+      "anthropic/claude-opus-5.5",
+    );
+    expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID, "openai/gpt-5")).toBe(
+      "claude-opus-5-5",
+    );
+    // An OpenRouter variant has no Anthropic id.
+    expect(
+      model(
+        CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+        "anthropic/claude-opus-4.8:extended",
+      ),
+    ).toBe("claude-opus-5-5");
+    expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID)).toBe("claude-opus-5-5");
+    expect(model("openrouter")).toBe("anthropic/claude-opus-5.5");
+    // Copilot gates models per account, so an unattended run stays on Sonnet.
+    expect(model(GITHUB_COPILOT_PROVIDER_ID, "claude-opus-5-5")).toBe(
+      "claude-sonnet-5.5",
+    );
+  });
+
+  test("an automation is not turn-capped and takes its model's effort", () => {
+    const env = claudeCodeEnvFromCredential(
+      { providerId: CLAUDE_SUBSCRIPTION_PROVIDER_ID, apiKey: "k" },
+      "automation",
+      "anthropic/claude-sonnet-5.5",
+    );
+    expect(env.CLAUDE_CODE_MAX_TURNS).toBeNull();
+    expect(env.CLAUDE_CODE_EFFORT).toBe("high");
+  });
+
   test("modelClassFromMetadata only trusts the exact class values", () => {
     expect(modelClassFromMetadata("reviewer")).toBe("reviewer");
     expect(modelClassFromMetadata("conflict")).toBe("conflict");
+    expect(modelClassFromMetadata("automation")).toBe("automation");
     for (const value of [
       undefined,
       "",
       "default",
+      "chat",
       "Reviewer",
       "Conflict",
+      "Automation",
       "qa",
       "cheap",
     ]) {
@@ -501,6 +587,52 @@ describe("claudeCodeEnvFromCredential", () => {
       message = err instanceof Error ? err.message : String(err);
     }
     expect(message).not.toContain("secret-k");
+  });
+});
+
+describe("claudeCodeEnvForRun", () => {
+  const plan = { providerId: CLAUDE_SUBSCRIPTION_PROVIDER_ID, apiKey: "k" };
+  const model = (
+    runMetadata: Record<string, string> | undefined,
+    chosen = "claude-haiku-4-5-20251001",
+  ) => claudeCodeEnvForRun(plan, runMetadata, chosen).CLAUDE_CODE_MODEL;
+
+  test("a trigger-fired automation runs its configured model, not the board builder's", () => {
+    expect(
+      model({
+        [RUN_CLASS_METADATA_KEY]: "new_task",
+        [MODEL_CLASS_METADATA_KEY]: "automation",
+      }),
+    ).toBe("claude-haiku-4-5-20251001");
+  });
+
+  test("an automation run by hand runs the same model as a triggered one", () => {
+    expect(model({ [MODEL_CLASS_METADATA_KEY]: "automation" })).toBe(
+      "claude-haiku-4-5-20251001",
+    );
+  });
+
+  test("a board run keeps its class's model whatever its thread's model is", () => {
+    expect(model({ [RUN_CLASS_METADATA_KEY]: "new_task" })).toBe(
+      "claude-opus-5-5",
+    );
+    for (const modelClass of ["reviewer", "conflict"]) {
+      expect(
+        model({
+          [RUN_CLASS_METADATA_KEY]: "reviewer",
+          [MODEL_CLASS_METADATA_KEY]: modelClass,
+        }),
+      ).toBe("claude-sonnet-5-5");
+    }
+  });
+
+  test("an unclassed run is a chat and runs the model it picked", () => {
+    expect(model(undefined)).toBe("claude-haiku-4-5-20251001");
+    expect(model({ tenant: "acme" })).toBe("claude-haiku-4-5-20251001");
+    // A chat's pick is not converted between id forms.
+    expect(model(undefined, "anthropic/claude-sonnet-5.5")).toBe(
+      "claude-opus-5-5",
+    );
   });
 });
 

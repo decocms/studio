@@ -29,6 +29,7 @@ import { CODEX_SUBSCRIPTION_PROVIDER_ID } from "@decocms/shared/harness/codex-mo
  */
 
 import { isClaudeCodeModel } from "@decocms/shared/harness/claude-code-models";
+import { RUN_CLASS_METADATA_KEY } from "@/dispatch-queue/run-priority";
 import {
   CLAUDE_OPUS,
   CLAUDE_SONNET,
@@ -96,12 +97,25 @@ export function copilotModelId(modelId: string): string | null {
 }
 
 /**
+ * A catalog's Claude model in Anthropic's id form: `anthropic/claude-sonnet-5.5`
+ * becomes `claude-sonnet-5-5`, and an id already in that form is kept. Null
+ * when the id has no such form, like an OpenRouter variant (`:extended`).
+ */
+function anthropicModelId(modelId: string): string | null {
+  const id = modelId
+    .replace(/^anthropic\//, "")
+    .replace(/-(\d+)\.(\d+)$/, "-$1-$2");
+  return /^claude-[a-z0-9-]+$/.test(id) ? id : null;
+}
+
+/**
  * Which model a run gets when the chat did not pick a Claude model itself (see
  * `chosenModel` below) — the SDK drives the `claude` CLI, which only works
  * against Claude models, so any other slot id is not usable here.
  *
  * `default` is a task-board run's builder. `chat` is an interactive chat, which
  * honors the model the chat picked and otherwise runs the builder's model.
+ * `automation` is an automation's run and honors its configured model too.
  *
  * `reviewer` is a cheaper tier for the Reviewer, whose job is
  * to read a diff and reach a verdict rather than write the change. Together
@@ -116,7 +130,12 @@ export function copilotModelId(modelId: string): string | null {
  * priced for, and it is a class of its own rather than `reviewer` so the run
  * metadata says what the run actually was.
  */
-export type ClaudeCodeModelClass = "default" | "chat" | "reviewer" | "conflict";
+export type ClaudeCodeModelClass =
+  | "default"
+  | "chat"
+  | "automation"
+  | "reviewer"
+  | "conflict";
 
 const CLAUDE_CODE_MODEL: Record<
   "anthropic" | "openrouter" | "copilot",
@@ -125,12 +144,14 @@ const CLAUDE_CODE_MODEL: Record<
   anthropic: {
     default: CLAUDE_OPUS.anthropic,
     chat: CLAUDE_OPUS.anthropic,
+    automation: CLAUDE_OPUS.anthropic,
     reviewer: CLAUDE_SONNET.anthropic,
     conflict: CLAUDE_SONNET.anthropic,
   },
   openrouter: {
     default: CLAUDE_OPUS.openrouter,
     chat: CLAUDE_OPUS.openrouter,
+    automation: CLAUDE_OPUS.openrouter,
     reviewer: CLAUDE_SONNET.openrouter,
     conflict: CLAUDE_SONNET.openrouter,
   },
@@ -139,6 +160,7 @@ const CLAUDE_CODE_MODEL: Record<
   copilot: {
     default: CLAUDE_SONNET.copilot,
     chat: CLAUDE_SONNET.copilot,
+    automation: CLAUDE_SONNET.copilot,
     reviewer: CLAUDE_SONNET.copilot,
     conflict: CLAUDE_SONNET.copilot,
   },
@@ -161,6 +183,7 @@ export function modelClassFromMetadata(
 ): ClaudeCodeModelClass {
   if (value === "reviewer") return "reviewer";
   if (value === "conflict") return "conflict";
+  if (value === "automation") return "automation";
   return "default";
 }
 
@@ -196,6 +219,7 @@ export const CLAUDE_CODE_MAX_OUTPUT_TOKENS = 32_000;
 const CLAUDE_CODE_MAX_TURNS: Record<ClaudeCodeModelClass, number | null> = {
   default: null,
   chat: null,
+  automation: null,
   reviewer: 60,
   conflict: 60,
 };
@@ -268,16 +292,23 @@ export class UnsupportedClaudeCodeProviderError extends Error {
 export function claudeCodeEnvFromCredential(
   credential: ClaudeCodeCredential,
   modelClass: ClaudeCodeModelClass = "default",
-  /** The model the chat picked; honored only for the chat class. */
+  /** The model a chat picked or an automation was configured with; the other
+   *  classes run their own. */
   chosenModel?: string,
 ): Record<string, string | null> {
   const { providerId, apiKey, baseUrl } = credential;
-  const modelFor = (shape: "anthropic" | "openrouter") =>
-    modelClass === "chat" &&
-    chosenModel &&
-    isClaudeCodeModel(shape === "anthropic" ? shape : providerId, chosenModel)
+  const modelFor = (shape: "anthropic" | "openrouter") => {
+    const classModel = CLAUDE_CODE_MODEL[shape][modelClass];
+    if (!chosenModel) return classModel;
+    // The org catalog's id form is not the one a linked Claude plan takes.
+    if (modelClass === "automation" && shape === "anthropic") {
+      return anthropicModelId(chosenModel) ?? classModel;
+    }
+    return (modelClass === "chat" || modelClass === "automation") &&
+      isClaudeCodeModel(shape === "anthropic" ? shape : providerId, chosenModel)
       ? chosenModel
-      : CLAUDE_CODE_MODEL[shape][modelClass];
+      : classModel;
+  };
   /** Properties of the run, not of the credential — so every shape carries them.
    *  `null` deletes the turn cap, so a sandbox that last ran a reviewer does not
    *  carry that cap into a Super Agent run. */
@@ -346,4 +377,23 @@ export function claudeCodeEnvFromCredential(
     };
   }
   throw new UnsupportedClaudeCodeProviderError(providerId);
+}
+
+/**
+ * Environment for one run, from how it was started. A run that names its model
+ * class keeps it; a classed run that names none is the board's builder, and an
+ * unclassed one is a chat.
+ */
+export function claudeCodeEnvForRun(
+  credential: ClaudeCodeCredential,
+  runMetadata: Record<string, string> | undefined,
+  chosenModel?: string,
+): Record<string, string | null> {
+  const named = runMetadata?.[MODEL_CLASS_METADATA_KEY];
+  const modelClass = named
+    ? modelClassFromMetadata(named)
+    : runMetadata?.[RUN_CLASS_METADATA_KEY]
+      ? "default"
+      : "chat";
+  return claudeCodeEnvFromCredential(credential, modelClass, chosenModel);
 }
