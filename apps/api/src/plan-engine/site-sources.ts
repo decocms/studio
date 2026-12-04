@@ -5,6 +5,7 @@
  */
 
 import {
+  type LinkedRepo,
   pickStudioProject,
   type StudioProject,
   type VirtualMcpItem,
@@ -14,9 +15,22 @@ import type { SiteSources } from "./types.ts";
 const errorOf = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
+/** Without the list, a project's repository still counts, just not as linked. */
+async function linkedReposOf(
+  read: (() => Promise<readonly LinkedRepo[]>) | undefined,
+): Promise<readonly LinkedRepo[]> {
+  try {
+    return (await read?.()) ?? [];
+  } catch {
+    return [];
+  }
+}
+
 export async function detectSiteSources(opts: {
   /** The org's Virtual MCPs. */
   projects: () => Promise<readonly VirtualMcpItem[]>;
+  /** The repositories linked to the org; a project with one of them wins a tie. */
+  linkedRepos?: () => Promise<readonly LinkedRepo[]>;
   orgSlug: string;
   /** Already-known domain (profile), to choose among several projects. */
   domain: string | null;
@@ -25,9 +39,14 @@ export async function detectSiteSources(opts: {
   const errors: string[] = [];
   let project: StudioProject | null = null;
   try {
-    project = pickStudioProject(await opts.projects(), {
+    const [items, linkedRepos] = await Promise.all([
+      opts.projects(),
+      linkedReposOf(opts.linkedRepos),
+    ]);
+    project = pickStudioProject(items, {
       orgSlug: opts.orgSlug,
       domain: opts.domain,
+      linkedRepos,
     });
     if (!project) errors.push("nenhum projeto de site nesta org do Studio");
   } catch (err) {

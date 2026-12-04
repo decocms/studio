@@ -452,8 +452,25 @@ export const plan = {
     "Conecte um provedor de IA para a análise rodar. Ela usa os modelos da organização.",
   "plan.opportunities.setup.aiProviderAction": "Abrir os provedores de IA",
   "plan.opportunities.setup.repository":
-    "A análise não conseguiu ler o código do site. Ligue o repositório do site ao Studio, ou reconecte a conta do GitHub.",
-  "plan.opportunities.setup.repositoryAction": "Abrir os repositórios",
+    "Opcional: escolha o repositório do site para a análise ler também o código por trás de cada achado. Sem ele, a análise roda com os dados e o site no ar.",
+  "plan.opportunities.repo.label": "Código do site",
+  "plan.opportunities.repo.placeholder": "Escolha um repositório",
+  "plan.opportunities.repo.save": "Salvar",
+  "plan.opportunities.repo.skip": "Pular",
+  "plan.opportunities.repo.cancel": "Cancelar",
+  "plan.opportunities.repo.clear": "Remover",
+  "plan.opportunities.repo.change": "Trocar",
+  "plan.opportunities.repo.link": "Ligar",
+  "plan.opportunities.repo.current": "Código do site: {repo}",
+  "plan.opportunities.repo.currentDetected":
+    "Código do site: {repo} (do projeto do site)",
+  "plan.opportunities.repo.none": "Código do site: não ligado",
+  "plan.opportunities.repo.noRepos":
+    "Nenhum repositório ligado a esta organização ainda.",
+  "plan.opportunities.repo.loadFailed":
+    "Não deu para listar os repositórios da organização.",
+  "plan.opportunities.repo.connect": "Ligar um repositório",
+  "plan.opportunities.repo.failed": "Não deu para salvar o repositório",
   "plan.opportunities.competitors.label": "Concorrentes para comparar",
   "plan.opportunities.competitors.add": "Adicionar",
   "plan.opportunities.competitors.placeholder": "loja.exemplo",
