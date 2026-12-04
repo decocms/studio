@@ -144,13 +144,6 @@ describe("hub forwarder", () => {
       .orderBy("external_id")
       .execute();
 
-  const setFlag = (org: string, on: boolean) =>
-    sql`
-      INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
-      VALUES (${org}, ${JSON.stringify({ channels_enabled: on })}::jsonb, now(), now())
-      ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
-    `.execute(database.db);
-
   beforeAll(async () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
@@ -159,7 +152,6 @@ describe("hub forwarder", () => {
       INSERT INTO "organization" (id, name, slug, "createdAt")
       VALUES (${orgId}, ${orgId}, ${orgId}, ${new Date().toISOString()})
     `.execute(database.db);
-    await setFlag(orgId, true);
 
     const sourceUrl = new URL(
       process.env.DATABASE_URL ??
@@ -385,7 +377,7 @@ describe("hub forwarder", () => {
     ).toBeNull();
   });
 
-  test("copies only connections an admin linked, and only while their org's flag is on", async () => {
+  test("copies only connections an admin linked, whatever their org's settings hold", async () => {
     const { id } = await connect();
     // Another org connects the same account id: nobody linked it, it gets nothing.
     const other = "org_channels_forwarder_other";
@@ -394,7 +386,6 @@ describe("hub forwarder", () => {
       VALUES (${other}, ${other}, ${other}, ${new Date().toISOString()})
       ON CONFLICT (id) DO NOTHING
     `.execute(database.db);
-    await setFlag(other, true);
     const mine = await syncOf(id);
     const copy = await channels.createConnection({
       organizationId: other,
@@ -412,11 +403,14 @@ describe("hub forwarder", () => {
     expect(listed.some((c) => c.id === id)).toBe(false);
     await channels.setSourceLink(orgId, id, "admin-1");
 
-    // Linked but with the flag off: nothing either.
-    await setFlag(orgId, false);
+    // A value left in the settings by the retired org flag changes nothing.
+    await sql`
+      INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
+      VALUES (${orgId}, '{"channels_enabled": false}'::jsonb, now(), now())
+      ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
+    `.execute(database.db);
     listed = await channels.listSourceSyncs();
-    expect(listed.some((c) => c.id === id)).toBe(false);
-    await setFlag(orgId, true);
+    expect(listed.some((c) => c.id === id)).toBe(true);
   });
 
   test("brings the hub's visibility and accounts along as visibility and labels", async () => {

@@ -28,7 +28,6 @@ import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { EmptyState } from "@/components/empty-state.tsx";
 import { Page } from "@/components/page";
-import { useOrgFlagState } from "@/hooks/use-organization-settings";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { channelName } from "@/lib/channel-accounts";
@@ -66,28 +65,7 @@ function DocumentPage({ children }: { children: ReactNode }) {
   );
 }
 
-/** The org flag gates the screen; the API refuses on its own when it's off. */
 export default function ChannelsView() {
-  const t = useT();
-  const enabled = useOrgFlagState("channels_enabled");
-  if (enabled === undefined) return <Loading />;
-  if (!enabled) {
-    return (
-      <DocumentPage>
-        <EmptyState
-          image={
-            <MessageChatSquare size={48} className="text-muted-foreground" />
-          }
-          title={t("channels.unavailableTitle")}
-          description={t("channels.unavailableDescription")}
-        />
-      </DocumentPage>
-    );
-  }
-  return <ChannelsBrowser />;
-}
-
-function ChannelsBrowser() {
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();

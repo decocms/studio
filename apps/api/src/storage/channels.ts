@@ -634,21 +634,12 @@ export class ChannelsStorage {
 
   /**
    * The connections the hub forwarder copies into: only those a deployment
-   * admin linked to the hub (never an org's own claim on an account id), and
-   * only while their org has `channels_enabled` on.
+   * admin linked to the hub (never an org's own claim on an account id).
    */
   async listSourceSyncs(): Promise<ChannelSourceSync[]> {
     const rows = await this.db
       .selectFrom("channels.connections")
-      .innerJoin(
-        "organization_settings",
-        "organization_settings.organizationId",
-        "channels.connections.organization_id",
-      )
       .where("channels.connections.source_linked_at", "is not", null)
-      .where(
-        sql<boolean>`organization_settings.flags ->> 'channels_enabled' = 'true'`,
-      )
       .select([
         "channels.connections.id",
         "channels.connections.organization_id",
