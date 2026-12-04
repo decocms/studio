@@ -61,7 +61,7 @@ export const channelsSharing = {
   "channelsSharing.labelsEmpty":
     "No labels yet. Create a key, then its values.",
   "channelsSharing.labelsReadOnly":
-    'You need the "Manage connections" permission to create or delete labels.',
+    'You need the "Manage channels" permission to create or delete labels.',
   "channelsSharing.newKey": "New key",
   "channelsSharing.keyPlaceholder": "Key, such as account",
   "channelsSharing.valuePlaceholder": "First value (optional)",

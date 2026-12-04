@@ -612,39 +612,53 @@ export class ChannelsStorage {
     return rows.map(connectionOf);
   }
 
-  /** The source of an org's connection (which worker acts for it), or null. */
-  async connectionSource(
+  /**
+   * What an action through an org's connection runs on: the worker (`source`),
+   * the account there (`externalId`), and whether a deployment admin linked
+   * the two (`linked`). Only the link says the account is this org's: the
+   * org's member wrote `external_id`, and holds the token that feeds
+   * `last_event_at`.
+   */
+  async actionTarget(
     organizationId: string,
     connectionId: string,
-  ): Promise<string | null> {
+  ): Promise<{ source: string; externalId: string; linked: boolean } | null> {
     const row = await this.db
       .selectFrom("channels.connections")
-      .select("source")
+      .select(["source", "external_id", "source_linked_at"])
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
       .executeTakeFirst();
-    return row?.source ?? null;
+    return row
+      ? {
+          source: row.source,
+          externalId: row.external_id,
+          linked: row.source_linked_at !== null,
+        }
+      : null;
   }
 
   /**
-   * Whether a share key reads this conversation of the org's connection and,
-   * when `messageId` is given, the conversation holds that message.
+   * Whether the org's connection holds this conversation and, when
+   * `messageId` is given, the conversation holds that message. Under a share
+   * key, only a conversation the key reads.
    */
-  async isInScope(
+  async holdsConversation(
     organizationId: string,
     target: {
       connectionId: string;
       conversationId: string;
       messageId?: string;
     },
-    scope: ChannelReadScope,
+    scope: ChannelReadScope | null,
   ): Promise<boolean> {
     let q = this.db
       .selectFrom("channels.conversations as c")
       .select("c.external_id")
       .where("c.organization_id", "=", organizationId)
       .where("c.connection_id", "=", target.connectionId)
-      .where("c.external_id", "=", target.conversationId);
+      .where("c.external_id", "=", target.conversationId)
+      .where("c.deleted_at", "is", null);
     for (const filter of conversationFilters("c", scope)) q = q.where(filter);
     if (target.messageId !== undefined) {
       q = q.where(
@@ -953,24 +967,41 @@ export class ChannelsStorage {
   /**
    * Link a connection to its account in the hub (`linkedBy` = who decided),
    * or unlink it (`null`). Unlinking stops the copy; what was copied stays.
+   * An account belongs to one organization: linking it while another
+   * organization's connection to the same account is linked answers `taken`.
    */
   async setSourceLink(
     organizationId: string,
     connectionId: string,
     linkedBy: string | null,
-  ): Promise<boolean> {
-    const res = await this.db
-      .updateTable("channels.connections")
+  ): Promise<"done" | "not_found" | "taken"> {
+    let q = this.db
+      .updateTable("channels.connections as k")
       .set({
         source_linked_at: linkedBy ? new Date() : null,
         source_linked_by: linkedBy,
         updated_at: new Date(),
       })
+      .where("k.organization_id", "=", organizationId)
+      .where("k.id", "=", connectionId);
+    if (linkedBy) {
+      q = q.where(
+        sql<boolean>`not exists (select 1 from channels.connections o
+          where o.source = k.source and o.external_id = k.external_id
+            and o.organization_id <> k.organization_id
+            and o.source_linked_at is not null)`,
+      );
+    }
+    const res = await q.executeTakeFirst();
+    if (Number(res.numUpdatedRows) > 0) return "done";
+    const exists = await this.db
+      .selectFrom("channels.connections")
+      .select("id")
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
       .where("virtual_origin_id", "is", null)
       .executeTakeFirst();
-    return Number(res.numUpdatedRows) > 0;
+    return exists ? "taken" : "not_found";
   }
 
   /** Deletes the connection and, by cascade, everything it brought in. */

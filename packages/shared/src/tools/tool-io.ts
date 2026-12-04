@@ -913,7 +913,7 @@ export interface StudioToolIO {
       actions: {
         name: string;
         description: string | null;
-        scope: "channels:send" | "connections:manage";
+        scope: "channels:send" | "channels:manage";
         input_schema: unknown;
       }[];
     };
@@ -1716,7 +1716,10 @@ export interface StudioToolIO {
     input: { title: string; summary: string };
     output: { shown: true };
   };
-  preview_navigate: { input: { path: string }; output: { shown: true } };
+  preview_navigate: {
+    input: { path: string };
+    output: { shown: boolean; reason?: string | undefined };
+  };
   update_interests: {
     input: { interests: { title: string; summary: string }[] };
     output: { ok: true; count: number };
@@ -3981,6 +3984,41 @@ export interface StudioToolIO {
         updated_at?: string | undefined;
         created_by?: string | undefined;
         created_at?: string | undefined;
+        organization_id?: string | undefined;
+        app_name?: string | null | undefined;
+        app_id?: string | null | undefined;
+        connection_type?:
+          | "HTTP"
+          | "SSE"
+          | "Websocket"
+          | "STDIO"
+          | "VIRTUAL"
+          | undefined;
+        connection_url?: string | null | undefined;
+        connection_headers?:
+          | {
+              command: string;
+              args?: string[] | undefined;
+              cwd?: string | undefined;
+              envVars?: Record<string, string> | undefined;
+            }
+          | { headers?: Record<string, string> | undefined }
+          | null
+          | undefined;
+        oauth_config?:
+          | {
+              authorizationEndpoint: string;
+              tokenEndpoint: string;
+              clientId: string;
+              scopes: string[];
+              grantType: "authorization_code" | "client_credentials";
+              introspectionEndpoint?: string | undefined;
+              clientSecret?: string | undefined;
+            }
+          | null
+          | undefined;
+        configuration_state?: Record<string, unknown> | null | undefined;
+        configuration_scopes?: string[] | null | undefined;
         tools?:
           | {
               name: string;
@@ -4030,41 +4068,6 @@ export interface StudioToolIO {
             }[]
           | null
           | undefined;
-        organization_id?: string | undefined;
-        app_name?: string | null | undefined;
-        app_id?: string | null | undefined;
-        connection_type?:
-          | "HTTP"
-          | "SSE"
-          | "Websocket"
-          | "STDIO"
-          | "VIRTUAL"
-          | undefined;
-        connection_url?: string | null | undefined;
-        connection_headers?:
-          | {
-              command: string;
-              args?: string[] | undefined;
-              cwd?: string | undefined;
-              envVars?: Record<string, string> | undefined;
-            }
-          | { headers?: Record<string, string> | undefined }
-          | null
-          | undefined;
-        oauth_config?:
-          | {
-              authorizationEndpoint: string;
-              tokenEndpoint: string;
-              clientId: string;
-              scopes: string[];
-              grantType: "authorization_code" | "client_credentials";
-              introspectionEndpoint?: string | undefined;
-              clientSecret?: string | undefined;
-            }
-          | null
-          | undefined;
-        configuration_state?: Record<string, unknown> | null | undefined;
-        configuration_scopes?: string[] | null | undefined;
         bindings?: string[] | null | undefined;
         url_slug?: string | null | undefined;
         connection_token?: string | null | undefined;

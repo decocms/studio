@@ -33,6 +33,7 @@ import {
 } from "./stripe-api";
 import {
   creditGatewayTopUp,
+  type TopUpPayment,
   GatewayAdminPermanentError,
   setGatewayOrgPlan,
 } from "./gateway-admin";
@@ -327,7 +328,11 @@ export type HandledStripeEvent =
       /** A paid AI-credit top-up to forward to the gateway (route wrapper
        *  credits it; a failure THROWS so Stripe redelivers — Stripe is the
        *  retry queue, the gateway referenceId dedupe makes replays no-ops). */
-      topUp?: { creditCents: number; referenceId: string };
+      topUp?: {
+        creditCents: number;
+        referenceId: string;
+        payment: TopUpPayment | null;
+      };
       /** The gateway plan this event grants or revokes. Applied by the route
        *  wrapper, and THROWS on failure like the top-up does, for the same
        *  reason: an entitlement that silently fails to land is a customer
@@ -335,6 +340,39 @@ export type HandledStripeEvent =
        *  paying for. Absent = leave the plan alone. */
       planChange?: { planId: string; note: string };
     };
+
+/**
+ * What the buyer paid for a top-up, read off the completed session: the price
+ * before tax (`amount_subtotal`, the credit plus Studio's fee), its currency,
+ * and the fee inside it. Null when the session cannot say — a BRL session
+ * from before `metadata.amountCents` existed was converted, so its pre-fee
+ * price is gone; in USD the credit IS that price.
+ */
+export function topUpPaymentFromSession(
+  obj: Record<string, unknown>,
+  creditCents: number,
+): TopUpPayment | null {
+  const paidCents = Number(obj.amount_subtotal ?? obj.amount_total);
+  const currency = s(obj.currency)?.toLowerCase();
+  if (!Number.isInteger(paidCents) || paidCents <= 0 || !currency) return null;
+  const meta = rec(obj.metadata);
+  const amountCents = Number(meta?.amountCents);
+  const base =
+    Number.isInteger(amountCents) && amountCents > 0
+      ? amountCents
+      : currency === "usd"
+        ? creditCents
+        : null;
+  if (base === null || base > paidCents) return null;
+  const feePercent =
+    meta?.feePercent === undefined ? Number.NaN : Number(meta.feePercent);
+  return {
+    paidCents,
+    currency,
+    feeCents: paidCents - base,
+    feePercent: Number.isFinite(feePercent) ? feePercent : null,
+  };
+}
 
 /**
  * Apply one Stripe event to billing state. Pure-ish over the storage.
@@ -395,6 +433,7 @@ export async function applyStripeEvent(
           topUp: {
             creditCents,
             referenceId: `stripe-topup:${sessionId}`,
+            payment: topUpPaymentFromSession(obj, creditCents),
           },
         };
       }
@@ -713,6 +752,7 @@ export async function processStripeEvent(
       organizationId: result.organizationId,
       amountCents: result.topUp.creditCents,
       referenceId: result.topUp.referenceId,
+      payment: result.topUp.payment,
     });
     // Only now did the top-up actually succeed.
     captureSubscriptionEvent(event, result);

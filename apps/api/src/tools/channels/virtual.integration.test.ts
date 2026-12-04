@@ -339,7 +339,7 @@ describe("a channel added with a share key", () => {
       {
         type: "conversation.upsert",
         conversation: {
-          id: "client-group",
+          id: "client@g.us",
           title: "Client group",
           visibility: "external",
           labels: acme,
@@ -348,7 +348,7 @@ describe("a channel added with a share key", () => {
       {
         type: "conversation.upsert",
         conversation: {
-          id: "internal-about-client",
+          id: "internal@g.us",
           visibility: "internal",
           labels: acme,
         },
@@ -356,7 +356,7 @@ describe("a channel added with a share key", () => {
       {
         type: "conversation.upsert",
         conversation: {
-          id: "other-client",
+          id: "other@g.us",
           visibility: "external",
           labels: [{ key: "account", value: "globex" }],
         },
@@ -366,7 +366,7 @@ describe("a channel added with a share key", () => {
         type: "message.upsert",
         message: {
           id: "m-hello",
-          conversation_id: "client-group",
+          conversation_id: "client@g.us",
           author_id: "p-1",
           ts: new Date("2026-11-02T10:00:00Z"),
           text: "proposta enviada",
@@ -376,7 +376,7 @@ describe("a channel added with a share key", () => {
         type: "message.upsert",
         message: {
           id: "m-file",
-          conversation_id: "client-group",
+          conversation_id: "client@g.us",
           ts: new Date("2026-11-02T11:00:00Z"),
           text: "comprovante anexado",
           attachments: [
@@ -384,14 +384,14 @@ describe("a channel added with a share key", () => {
               type: "image/jpeg",
               size: 4,
               path: PHOTO,
-              media: copied("client-group", "m-file"),
+              media: copied("client@g.us", "m-file"),
             },
             { name: "elsewhere.pdf", url: "https://files.example/e.pdf" },
             {
               type: "image/jpeg",
               url: "https://files.example/gone.jpg",
               path: "channels/media/whatsapp/client-group/m-file/1.jpg",
-              media: copied("client-group", "m-file"),
+              media: copied("client@g.us", "m-file"),
             },
           ],
         },
@@ -400,7 +400,7 @@ describe("a channel added with a share key", () => {
         type: "message.upsert",
         message: {
           id: "m-internal",
-          conversation_id: "internal-about-client",
+          conversation_id: "internal@g.us",
           author_id: "p-1",
           ts: new Date("2026-11-02T12:00:00Z"),
           text: "proposta interna",
@@ -410,7 +410,7 @@ describe("a channel added with a share key", () => {
         type: "message.upsert",
         message: {
           id: "m-other",
-          conversation_id: "other-client",
+          conversation_id: "other@g.us",
           ts: new Date("2026-11-02T13:00:00Z"),
           text: "proposta de outro cliente",
           attachments: [
@@ -418,12 +418,16 @@ describe("a channel added with a share key", () => {
               type: "image/jpeg",
               size: 4,
               path: OTHER_PHOTO,
-              media: copied("other-client", "m-other"),
+              media: copied("other@g.us", "m-other"),
             },
           ],
         },
       },
     ]);
+    // Actions run only on a connection a deployment admin linked to the hub.
+    expect(await channels.setSourceLink(OWNER, whatsappOrigin, "admin")).toBe(
+      "done",
+    );
     await channels.recordAvatar(whatsappOrigin, "p-1", {
       path: AVATAR,
       next_check_at: "2026-11-03T10:00:00.000Z",
@@ -450,13 +454,13 @@ describe("a channel added with a share key", () => {
     await channels.ingest(RECEIVER, ownConnection, [
       {
         type: "conversation.upsert",
-        conversation: { id: "own-group", title: "Own group" },
+        conversation: { id: "own@g.us", title: "Own group" },
       },
       {
         type: "message.upsert",
         message: {
           id: "o-1",
-          conversation_id: "own-group",
+          conversation_id: "own@g.us",
           ts: new Date("2026-11-02T10:30:00Z"),
           text: "proposta nossa",
         },
@@ -644,7 +648,7 @@ describe("a channel added with a share key", () => {
       expect(conversations).toEqual([
         expect.objectContaining({
           connection_id: whatsapp,
-          id: "client-group",
+          id: "client@g.us",
           title: "Client group",
           visibility: "internal",
           labels: [],
@@ -664,7 +668,7 @@ describe("a channel added with a share key", () => {
     });
 
     it("merges them with the org's own, newest first, a page at a time", async () => {
-      const order = ["client-group", "own-group", "C0CLIENT"];
+      const order = ["client@g.us", "own@g.us", "C0CLIENT"];
       expect(await conversationIds()).toEqual(order);
       const walked: string[] = [];
       let cursor: string | undefined;
@@ -683,7 +687,7 @@ describe("a channel added with a share key", () => {
     it("reads messages with their author, and files as addresses of its own", async () => {
       const { messages } = await receive(CHANNELS_MESSAGE_LIST, {
         connection_id: whatsapp,
-        conversation_id: "client-group",
+        conversation_id: "client@g.us",
         limit: 50,
       });
       expect(messages.map((m) => [m.id, m.connection_id])).toEqual([
@@ -694,16 +698,16 @@ describe("a channel added with a share key", () => {
       expect(hello).toMatchObject({
         author_name: "Ana Example",
         author_avatar_path: null,
-        author_avatar_url: fileUrl(whatsapp, "client-group", "m-hello", AVATAR),
+        author_avatar_url: fileUrl(whatsapp, "client@g.us", "m-hello", AVATAR),
       });
       expect(file?.attachments).toEqual([
         {
           type: "image/jpeg",
           size: 4,
-          url: fileUrl(whatsapp, "client-group", "m-file", PHOTO),
+          url: fileUrl(whatsapp, "client@g.us", "m-file", PHOTO),
           media: {
             status: "copied",
-            conversation_id: "client-group",
+            conversation_id: "client@g.us",
             message_id: "m-file",
           },
         },
@@ -714,7 +718,7 @@ describe("a channel added with a share key", () => {
           type: "image/jpeg",
           media: {
             status: "pending",
-            conversation_id: "client-group",
+            conversation_id: "client@g.us",
             message_id: "m-file",
           },
         },
@@ -733,11 +737,11 @@ describe("a channel added with a share key", () => {
             ...input,
           })
         ).conversations.map((c) => c.id);
-      expect(await list({ conversation_id: "client-group" })).toEqual([
-        "client-group",
+      expect(await list({ conversation_id: "client@g.us" })).toEqual([
+        "client@g.us",
       ]);
-      expect(await list({ conversation_id: "other-client" })).toEqual([]);
-      expect(await list({ visibility: "internal" })).toEqual(["client-group"]);
+      expect(await list({ conversation_id: "other@g.us" })).toEqual([]);
+      expect(await list({ visibility: "internal" })).toEqual(["client@g.us"]);
       expect(await list({ visibility: "external" })).toEqual([]);
       // Unfiltered by connection, the same holds for the merged list.
       expect(
@@ -751,10 +755,10 @@ describe("a channel added with a share key", () => {
     });
 
     it("reads nothing outside the key's scope", async () => {
-      expect(await messageIds(whatsapp, "internal-about-client")).toEqual([]);
-      expect(await messageIds(whatsapp, "other-client")).toEqual([]);
+      expect(await messageIds(whatsapp, "internal@g.us")).toEqual([]);
+      expect(await messageIds(whatsapp, "other@g.us")).toEqual([]);
       // Neither by naming the other side's connection.
-      expect(await messageIds(whatsappOrigin, "client-group")).toEqual([]);
+      expect(await messageIds(whatsappOrigin, "client@g.us")).toEqual([]);
       expect(await conversationIds(whatsappOrigin)).toEqual([]);
       await expect(
         receive(CHANNELS_CONNECTION_GET, { id: whatsappOrigin }),
@@ -805,9 +809,9 @@ describe("a channel added with a share key", () => {
       );
       expect(listed.conversations.map((c) => c.id).sort()).toEqual([
         "C0CLIENT",
-        "client-group",
-        "internal-about-client",
-        "other-client",
+        "client@g.us",
+        "internal@g.us",
+        "other@g.us",
       ]);
       // The receiving org's connection ids open nothing over there.
       expect(
@@ -815,7 +819,7 @@ describe("a channel added with a share key", () => {
           await CHANNELS_MESSAGE_LIST.handler(
             {
               connection_id: ownConnection,
-              conversation_id: "own-group",
+              conversation_id: "own@g.us",
               limit: 50,
             },
             owner("CHANNELS_MESSAGE_LIST"),
@@ -828,8 +832,8 @@ describe("a channel added with a share key", () => {
   describe("its files", () => {
     it("serves an attachment and an author's picture of a message the key reads", async () => {
       for (const url of [
-        fileUrl(whatsapp, "client-group", "m-file", PHOTO),
-        fileUrl(whatsapp, "client-group", "m-hello", AVATAR),
+        fileUrl(whatsapp, "client@g.us", "m-file", PHOTO),
+        fileUrl(whatsapp, "client@g.us", "m-hello", AVATAR),
       ]) {
         const res = await fetchFile(url);
         expect(res.status).toBe(200);
@@ -840,7 +844,7 @@ describe("a channel added with a share key", () => {
     });
 
     it("serves one byte range of a file", async () => {
-      const url = fileUrl(whatsapp, "client-group", "m-file", PHOTO);
+      const url = fileUrl(whatsapp, "client@g.us", "m-file", PHOTO);
       const part = await fetchFile(url, undefined, { range: "bytes=1-2" });
       expect(part.status).toBe(206);
       expect(part.headers.get("content-range")).toBe("bytes 1-2/4");
@@ -854,19 +858,19 @@ describe("a channel added with a share key", () => {
     it("answers 404 for anything else", async () => {
       const refused = [
         // A file of a conversation the key doesn't read, named as it is.
-        fileUrl(whatsapp, "other-client", "m-other", OTHER_PHOTO),
+        fileUrl(whatsapp, "other@g.us", "m-other", OTHER_PHOTO),
         // That file, behind a message the key does read.
-        fileUrl(whatsapp, "client-group", "m-file", OTHER_PHOTO),
+        fileUrl(whatsapp, "client@g.us", "m-file", OTHER_PHOTO),
         // A message that doesn't hold the file.
-        fileUrl(whatsapp, "client-group", "m-file", AVATAR),
-        fileUrl(whatsapp, "internal-about-client", "m-internal", AVATAR),
+        fileUrl(whatsapp, "client@g.us", "m-file", AVATAR),
+        fileUrl(whatsapp, "internal@g.us", "m-internal", AVATAR),
         // Another connection of the key, the org's own, the other side's.
-        fileUrl(slack, "client-group", "m-file", PHOTO),
-        fileUrl(ownConnection, "client-group", "m-file", PHOTO),
-        fileUrl(whatsappOrigin, "client-group", "m-file", PHOTO),
+        fileUrl(slack, "client@g.us", "m-file", PHOTO),
+        fileUrl(ownConnection, "client@g.us", "m-file", PHOTO),
+        fileUrl(whatsappOrigin, "client@g.us", "m-file", PHOTO),
         // Not a path channels store files at.
-        fileUrl(whatsapp, "client-group", "m-file", "reports/q1.pdf"),
-        fileUrl(whatsapp, "client-group", "m-file", `${PHOTO}/../../x`),
+        fileUrl(whatsapp, "client@g.us", "m-file", "reports/q1.pdf"),
+        fileUrl(whatsapp, "client@g.us", "m-file", `${PHOTO}/../../x`),
       ];
       for (const url of refused) {
         const res = await fetchFile(url);
@@ -876,7 +880,7 @@ describe("a channel added with a share key", () => {
     });
 
     it("needs a caller who reads the org's channels", async () => {
-      const url = fileUrl(whatsapp, "client-group", "m-file", PHOTO);
+      const url = fileUrl(whatsapp, "client@g.us", "m-file", PHOTO);
       expect((await fetchFile(url, { kind: "anonymous" })).status).toBe(401);
       const noChannels: Principal = {
         kind: "apiKey",
@@ -900,7 +904,7 @@ describe("a channel added with a share key", () => {
     const reads = async () => ({
       conversations: await conversationIds(whatsapp),
       merged: await conversationIds(),
-      messages: await messageIds(whatsapp, "client-group"),
+      messages: await messageIds(whatsapp, "client@g.us"),
       search: (
         await receive(CHANNELS_MESSAGE_SEARCH, { query: "proposta", limit: 50 })
       ).messages.map((m) => m.id),
@@ -908,13 +912,12 @@ describe("a channel added with a share key", () => {
       activity: (await receive(CHANNELS_CONNECTION_LIST, {})).connections.find(
         (c) => c.id === whatsapp,
       )?.last_event_at,
-      file: (
-        await fetchFile(fileUrl(whatsapp, "client-group", "m-file", PHOTO))
-      ).status,
+      file: (await fetchFile(fileUrl(whatsapp, "client@g.us", "m-file", PHOTO)))
+        .status,
     });
     const empty = {
       conversations: [],
-      merged: ["own-group"],
+      merged: ["own@g.us"],
       messages: [],
       search: ["o-1"],
       counts: { conversations: 0, messages: 0, people: 0 },
@@ -971,13 +974,13 @@ describe("a channel added with a share key", () => {
           "CHANNELS_CONVERSATION_LIST",
         ]),
       );
-      expect(await conversationIds(whatsapp)).toEqual(["client-group"]);
-      expect(await messageIds(whatsapp, "client-group")).toEqual([]);
+      expect(await conversationIds(whatsapp)).toEqual(["client@g.us"]);
+      expect(await messageIds(whatsapp, "client@g.us")).toEqual([]);
     });
 
     it("follows the conversation's visibility and the key's labels", async () => {
       keys.set(KEY, shareKey(KEY_ID, { labelValueIds: [globexValueId] }));
-      expect(await conversationIds(whatsapp)).toEqual(["other-client"]);
+      expect(await conversationIds(whatsapp)).toEqual(["other@g.us"]);
       keys.set(KEY, shareKey(KEY_ID, { labelValueIds: [acmeValueId] }));
 
       const owner = makeCtx(OWNER, "CHANNELS_CONVERSATION_LABEL");
@@ -985,7 +988,7 @@ describe("a channel added with a share key", () => {
         CHANNELS_CONVERSATION_LABEL.handler(
           {
             connection_id: whatsappOrigin,
-            conversation_id: "client-group",
+            conversation_id: "client@g.us",
             add: [],
             remove: [],
             visibility,
@@ -994,13 +997,13 @@ describe("a channel added with a share key", () => {
         );
       await setVisibility("internal");
       expect(await conversationIds(whatsapp)).toEqual([]);
-      expect(await messageIds(whatsapp, "client-group")).toEqual([]);
+      expect(await messageIds(whatsapp, "client@g.us")).toEqual([]);
       expect(
-        (await fetchFile(fileUrl(whatsapp, "client-group", "m-file", PHOTO)))
+        (await fetchFile(fileUrl(whatsapp, "client@g.us", "m-file", PHOTO)))
           .status,
       ).toBe(404);
       await setVisibility("external");
-      expect(await conversationIds(whatsapp)).toEqual(["client-group"]);
+      expect(await conversationIds(whatsapp)).toEqual(["client@g.us"]);
     });
 
     it("reads nothing in an org that has channels off", async () => {
@@ -1009,7 +1012,7 @@ describe("a channel added with a share key", () => {
       });
       await expect(conversationIds(whatsapp)).rejects.toThrow("not enabled");
       expect(
-        (await fetchFile(fileUrl(whatsapp, "client-group", "m-file", PHOTO)))
+        (await fetchFile(fileUrl(whatsapp, "client@g.us", "m-file", PHOTO)))
           .status,
       ).toBe(404);
       await organizationSettings.upsert(RECEIVER, {
@@ -1032,7 +1035,7 @@ describe("a channel added with a share key", () => {
       ).rejects.toThrow("no setup actions");
       expect(await channels.rotateToken(RECEIVER, whatsapp)).toBeNull();
       expect(await channels.setSourceLink(RECEIVER, whatsapp, "admin")).toBe(
-        false,
+        "not_found",
       );
       expect(
         (await channels.listAdminConnections(RECEIVER)).map((c) => c.id),
@@ -1044,7 +1047,7 @@ describe("a channel added with a share key", () => {
       await expect(
         receive(CHANNELS_CONVERSATION_LABEL, {
           connection_id: whatsapp,
-          conversation_id: "client-group",
+          conversation_id: "client@g.us",
           add: [],
           remove: [],
           visibility: "external",
@@ -1086,7 +1089,7 @@ describe("a channel added with a share key", () => {
             CHANNELS_MESSAGE_LIST,
             {
               connection_id: whatsapp,
-              conversation_id: "client-group",
+              conversation_id: "client@g.us",
               limit: 50,
             },
             localShare,
@@ -1126,8 +1129,15 @@ describe("a channel added with a share key", () => {
       expect(await actions(whatsapp)).toEqual([]);
       await expect(
         send(whatsapp, "send_message", {
-          group_jid: "client-group",
+          group_jid: "client@g.us",
           text: "hi",
+        }),
+      ).rejects.toThrow("This channel can't send messages.");
+      await expect(
+        send(whatsapp, "send_message", {
+          group_jid: "client@g.us",
+          image: Buffer.from(JPEG).toString("base64"),
+          mimetype: "image/jpeg",
         }),
       ).rejects.toThrow("This channel can't send messages.");
       expect(calls).toEqual([]);
@@ -1157,7 +1167,7 @@ describe("a channel added with a share key", () => {
 
       it("sends to a conversation the key reads, as the key's creator", async () => {
         const result = await send(sending, "send_message", {
-          group_jid: "client-group",
+          group_jid: "client@g.us",
           text: "hello",
           reply_to: "m-hello",
         });
@@ -1167,9 +1177,11 @@ describe("a channel added with a share key", () => {
           {
             name: "send_message",
             arguments: {
-              group_jid: "client-group",
+              group_jid: "client@g.us",
               text: "hello",
               reply_to: "m-hello",
+              // The origin connection's own account, never one named here.
+              bot: "+5500000009001",
               source: `share:${SEND_KEY_ID}`,
               _viewer: `${OWNER_USER}@test.com`,
             },
@@ -1177,22 +1189,74 @@ describe("a channel added with a share key", () => {
         ]);
       });
 
+      it("sends an image to a WhatsApp group the key reads", async () => {
+        const image = Buffer.from(JPEG).toString("base64");
+        expect(
+          await send(sending, "send_message", {
+            group_jid: "client@g.us",
+            image,
+            mimetype: "image/jpeg",
+            text: "the plan",
+          }),
+        ).toEqual({ result: { id: 7, status: "queued" } });
+        expect(calls).toEqual([
+          {
+            name: "send_message",
+            arguments: {
+              group_jid: "client@g.us",
+              image,
+              mimetype: "image/jpeg",
+              text: "the plan",
+              bot: "+5500000009001",
+              source: `share:${SEND_KEY_ID}`,
+              _viewer: `${OWNER_USER}@test.com`,
+            },
+          },
+        ]);
+      });
+
+      it("refuses an image to a conversation the key doesn't read", async () => {
+        await expect(
+          send(sending, "send_message", {
+            group_jid: "internal@g.us",
+            image: Buffer.from(JPEG).toString("base64"),
+            mimetype: "image/jpeg",
+          }),
+        ).rejects.toThrow("That conversation isn't in this channel.");
+        expect(calls).toEqual([]);
+      });
+
+      it("sends nothing while the connection it sends through is unlinked", async () => {
+        await channels.setSourceLink(OWNER, whatsappOrigin, null);
+        await expect(
+          send(sending, "send_message", {
+            group_jid: "client@g.us",
+            text: "hi",
+          }),
+        ).rejects.toThrow("This channel can't send messages.");
+        expect(await actions(sending)).toEqual([]);
+        expect(
+          await channels.setSourceLink(OWNER, whatsappOrigin, "admin"),
+        ).toBe("done");
+        expect(calls).toEqual([]);
+      });
+
       it("says nothing of why the worker refused", async () => {
         await expect(
           send(sending, "send_message", {
-            group_jid: "client-group",
+            group_jid: "client@g.us",
             text: "break",
           }),
-        ).rejects.toThrow("The message couldn't be sent. Try again later.");
+        ).rejects.toThrow("The channel didn't take this message.");
       });
 
       it("refuses a conversation or a message the key doesn't read", async () => {
         const outside = "That conversation isn't in this channel.";
         for (const group_jid of [
-          "internal-about-client",
-          "other-client",
-          "own-group",
-          "unknown",
+          "internal@g.us",
+          "other@g.us",
+          "own@g.us",
+          "unknown@g.us",
         ]) {
           await expect(
             send(sending, "send_message", { group_jid, text: "hi" }),
@@ -1200,7 +1264,7 @@ describe("a channel added with a share key", () => {
         }
         await expect(
           send(sending, "send_message", {
-            group_jid: "client-group",
+            group_jid: "client@g.us",
             text: "hi",
             reply_to: "m-internal",
           }),
@@ -1214,7 +1278,7 @@ describe("a channel added with a share key", () => {
         );
         await expect(
           send(sending, "send_message", {
-            group_jid: "client-group",
+            group_jid: "client@g.us",
             text: "hi",
             account: "+5500000009001",
           }),
@@ -1227,7 +1291,7 @@ describe("a channel added with a share key", () => {
           send(
             sending,
             "send_message",
-            { group_jid: "client-group", text: "hi" },
+            { group_jid: "client@g.us", text: "hi" },
             { kind: "member", role: "user" },
           ),
         ).rejects.toThrow("Access denied");
@@ -1235,7 +1299,7 @@ describe("a channel added with a share key", () => {
       });
 
       it("stops sending when the key loses the right or is revoked", async () => {
-        const args = { group_jid: "client-group", text: "hi" };
+        const args = { group_jid: "client@g.us", text: "hi" };
         const readOnly = "This channel can't send messages.";
         keys.set(
           SEND_KEY,
@@ -1348,7 +1412,7 @@ describe("a channel added with a share key", () => {
       (
         await channels.listMessages(OWNER, {
           connectionId: whatsappOrigin,
-          conversationId: "client-group",
+          conversationId: "client@g.us",
           limit: 50,
         })
       ).messages,

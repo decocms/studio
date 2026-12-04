@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { forwardedArguments, payloadOf, rpcMessageOf, scopeOf } from "./worker";
+import {
+  forwardedArguments,
+  payloadOf,
+  redacted,
+  rpcMessageOf,
+  WorkerRefusal,
+} from "./worker";
 
 describe("rpcMessageOf", () => {
   test("reads a plain JSON answer", () => {
@@ -67,24 +73,6 @@ describe("payloadOf", () => {
   });
 });
 
-describe("scopeOf", () => {
-  test("sending and changing what was sent needs channels:send", () => {
-    for (const tool of [
-      "send_message",
-      "update_message",
-      "cancel_message",
-      "list_outbox",
-    ]) {
-      expect(scopeOf(tool)).toBe("channels:send");
-    }
-  });
-
-  test("every other worker tool needs connections:manage", () => {
-    expect(scopeOf("pair_number")).toBe("connections:manage");
-    expect(scopeOf("send_message_later")).toBe("connections:manage");
-  });
-});
-
 describe("forwardedArguments", () => {
   test("drops every field only Studio writes and stamps the viewer", () => {
     const args = {
@@ -100,5 +88,43 @@ describe("forwardedArguments", () => {
       _viewer: "me@example.com",
     });
     expect(args._viewer).toBe("someone-else@example.com");
+  });
+});
+
+describe("redacted", () => {
+  test("takes emails, chat ids, snowflakes, account ids and phones out", () => {
+    expect(
+      redacted(
+        "Bot 123456789012345678 can't send there. Bots that can: 223456789012345678, n_ab12cd34. Owner owner@example.com, chat 5500000000009@g.us, phone +55 11 99999-0000.",
+      ),
+    ).toBe(
+      "Bot [id] can't send there. Bots that can: [id], [id]. Owner [email], chat [chat], phone [id].",
+    );
+  });
+
+  test("keeps plain refusals and caps long ones", () => {
+    expect(redacted("This number isn't paired.")).toBe(
+      "This number isn't paired.",
+    );
+    expect(redacted("message longer than 4096 characters")).toBe(
+      "message longer than 4096 characters",
+    );
+    expect(redacted("x ".repeat(300)).length).toBeLessThanOrEqual(201);
+  });
+
+  test("a worker's refusal shows the redacted words and keeps the original aside", () => {
+    try {
+      payloadOf({
+        isError: true,
+        content: [{ type: "text", text: "Owner is owner@example.com" }],
+      });
+      throw new Error("not refused");
+    } catch (error) {
+      expect(error).toBeInstanceOf(WorkerRefusal);
+      expect((error as WorkerRefusal).message).toBe("Owner is [email]");
+      expect((error as WorkerRefusal).detail).toBe(
+        "Owner is owner@example.com",
+      );
+    }
   });
 });

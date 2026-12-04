@@ -18,6 +18,8 @@ export const channels = {
   "channels.emptyTitle": "No channels connected",
   "channels.emptyDescription":
     "Connect a WhatsApp number, a Discord bot or another account so its conversations show up here.",
+  "channels.emptyDescriptionNoManage":
+    'Nothing is connected yet. Connecting a channel needs the "Manage channels" permission: ask an owner or admin.',
   "channels.errorTitle": "Couldn't load channels",
   "channels.notFoundTitle": "This channel isn't here",
   "channels.notFoundDescription":

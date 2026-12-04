@@ -2,30 +2,48 @@
  * Studio's way to each channel worker's own actions (pairing a number,
  * connecting a bot, sending a message), which stay on the workers where the
  * sessions live. Each worker's MCP (`<origin>/api/mcp`) accepts
- * CHANNELS_HUB_TOKEN as admin, so who may run what is decided by the tools
- * before this is called, and the worker is told who acts (`_viewer`).
+ * CHANNELS_HUB_TOKEN as admin for every account it holds, so who may run
+ * what, and on which account, is decided before this is called
+ * (`action-binding.ts`); the worker is only told who acts (`_viewer`).
  * Arguments and results carry message content: never log them.
  */
+import { z } from "zod";
 import { getSettings } from "@/settings";
 
-/** Worker tools that send or change what was sent. */
-const SEND_TOOLS: ReadonlySet<string> = new Set([
-  "send_message",
-  "update_message",
-  "cancel_message",
-  "list_outbox",
-]);
-
-export type ActionScope = "channels:send" | "connections:manage";
-
-export const scopeOf = (tool: string): ActionScope =>
-  SEND_TOOLS.has(tool) ? "channels:send" : "connections:manage";
-
-/** The workers' MCP App views: screens for the hub, not actions. */
-const isView = (tool: string) => tool.startsWith("open_");
+const WorkerTool = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  inputSchema: z.unknown().optional(),
+});
 
 /** Fields only Studio writes; whatever a caller sent in them is dropped. */
 const STAMPED = ["_viewer", "_org", "_member", "_owner", "_access"];
+
+/**
+ * A worker's own refusal. Its words can name other accounts (another bot's
+ * id, a number's owner email, conversation ids), so `message` is redacted
+ * and `detail` keeps the original for the server log only.
+ */
+export class WorkerRefusal extends Error {
+  constructor(readonly detail: string) {
+    super(redacted(detail));
+    this.name = "WorkerRefusal";
+  }
+}
+
+const MAX_REFUSAL = 200;
+
+/** A worker's words with emails, ids and phone numbers taken out. */
+export function redacted(text: string): string {
+  const out = text
+    .replace(/\b[\w.-]+@(g\.us|s\.whatsapp\.net|lid)\b/g, "[chat]")
+    .replace(/[^\s@<>"'(),;:]+@[^\s@<>"'(),;:]+\.[^\s@<>"'(),;:]+/g, "[email]")
+    .replace(/\+?\d[\d\s-]{6,}\d/g, "[id]")
+    .replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}\b/g, "[id]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return out.length > MAX_REFUSAL ? `${out.slice(0, MAX_REFUSAL)}…` : out;
+}
 
 const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -81,7 +99,9 @@ export function payloadOf(result: Record<string, unknown>): unknown {
     ? (result.content as { type?: string; text?: string }[])
     : [];
   const text = content.find((c) => c.type === "text")?.text;
-  if (result.isError) throw new Error(text ?? "The channel refused the call.");
+  if (result.isError) {
+    throw new WorkerRefusal(text ?? "The channel refused the call.");
+  }
   if (result.structuredContent !== undefined) return result.structuredContent;
   try {
     return text ? JSON.parse(text) : null;
@@ -142,33 +162,27 @@ async function rpc(
     throw error;
   }
   if (!res.ok)
-    throw new Error(`${source}: ${res.status} ${text.slice(0, 200)}`);
+    throw new WorkerRefusal(`${source}: ${res.status} ${text.slice(0, 500)}`);
   const msg = rpcMessageOf(text);
-  if (msg.error) throw new Error(`${source}: ${msg.error.message}`);
+  if (msg.error) throw new WorkerRefusal(`${source}: ${msg.error.message}`);
   return msg.result ?? {};
 }
 
-/** A worker's actions (views left out), with the capability each needs. */
+/** Every tool a worker says it has; `action-binding.ts` picks the ones Studio runs. */
 export async function listWorkerTools(source: string, timeoutMs?: number) {
   const result = await rpc(source, "tools/list", {}, timeoutMs);
-  const tools = Array.isArray(result.tools)
-    ? (result.tools as {
-        name: string;
-        description?: string;
-        inputSchema?: unknown;
-      }[])
-    : [];
-  return tools
-    .filter((t) => typeof t.name === "string" && !isView(t.name))
-    .map((t) => ({
-      name: t.name,
-      description: t.description ?? null,
-      scope: scopeOf(t.name),
-      input_schema: t.inputSchema ?? null,
-    }));
+  const tools: unknown[] = Array.isArray(result.tools) ? result.tools : [];
+  return tools.flatMap((tool) => {
+    const parsed = WorkerTool.safeParse(tool);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
-/** Run `tool` on `source`'s worker as `viewer` (an email). */
+/**
+ * Run `tool` on `source`'s worker as `viewer` (an email). The worker runs
+ * whatever it is asked for any account: `tool` and `args` must come from
+ * `bindAction`, never straight from a caller.
+ */
 export async function callWorkerTool(
   source: string,
   tool: string,
@@ -176,7 +190,6 @@ export async function callWorkerTool(
   viewer: string,
   timeoutMs?: number,
 ): Promise<unknown> {
-  if (isView(tool)) throw new Error(`'${tool}' is a view, not an action.`);
   return payloadOf(
     await rpc(
       source,

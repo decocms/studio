@@ -16,7 +16,17 @@ import {
   LabelValueSchema,
 } from "@/storage/channels";
 import { MEDIA_VOLUME } from "./hub-media";
-import { shareSendOf, shareSendResult } from "./share-send";
+import {
+  type ActionSpec,
+  actionOf,
+  type BoundAction,
+  bindAction,
+  boundResult,
+  listedActions,
+  outboxLookup,
+  picksLookup,
+  shareSendResult,
+} from "./action-binding";
 import {
   ChannelsScopeSchema,
   fileOf,
@@ -31,7 +41,7 @@ import {
   virtualExternalId,
   virtualMessages,
 } from "./virtual";
-import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
+import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
 
 const SOURCES = [
   "whatsapp",
@@ -845,18 +855,31 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
   },
 });
 
-/** The worker behind an org's connection. */
-async function workerSource(
+const UNVERIFIED =
+  "This connection's account isn't verified as this organization's, so nothing runs on it: a deployment admin has to link the connection to the channels hub first.";
+
+interface ActionTarget {
+  source: string;
+  /** The account at the worker: the only one an action reaches. */
+  account: string;
+}
+
+/**
+ * The worker and the account behind an org's connection. Anyone who manages
+ * connections can create one naming any account id, so a connection only
+ * acts once a deployment admin linked it to that account in the hub.
+ */
+async function actionTarget(
   ctx: StudioContext,
   orgId: string,
   connectionId: string,
-) {
-  const source = await ctx.storage.channels.connectionSource(
-    orgId,
-    connectionId,
-  );
-  if (!source) throw new Error(NOT_FOUND);
-  return source;
+  notFound = NOT_FOUND,
+  unverified = UNVERIFIED,
+): Promise<ActionTarget> {
+  const target = await ctx.storage.channels.actionTarget(orgId, connectionId);
+  if (!target) throw new Error(notFound);
+  if (!target.linked) throw new Error(unverified);
+  return { source: target.source, account: target.externalId };
 }
 
 /** The worker acts as the calling person; an API key acts as its creator. */
@@ -881,16 +904,111 @@ const ActionInput = z.object({
 
 const ActionOutput = z.object({ result: z.unknown() });
 
+const NOT_ITS_CONVERSATION =
+  "That conversation isn't one of this connection's.";
+
+const NOT_ITS_MESSAGE = "The message to answer isn't in that conversation.";
+
+/**
+ * Run a bound action: the worker only checks that the account can act where
+ * it is told, so the conversation and the queued message it names are
+ * checked here first, and the answer is narrowed to the account after.
+ */
+async function runBound(
+  ctx: StudioContext,
+  target: ActionTarget,
+  tool: string,
+  bound: BoundAction,
+  /** Who the worker is told acts; the caller, unless said otherwise. */
+  actor: () => Promise<string> = () => viewerEmail(ctx),
+) {
+  const viewer = await actor();
+  const call = async (name: string, args: Record<string, unknown>) => {
+    try {
+      return await callWorkerTool(target.source, name, args, viewer);
+    } catch (error) {
+      // The worker's own words, unredacted, stay in the server log; never
+      // the arguments, which carry message content.
+      if (error instanceof WorkerRefusal) {
+        console.warn(
+          JSON.stringify({
+            event: "channels_action_refused",
+            source: target.source,
+            tool: name,
+            detail: error.detail.slice(0, 500),
+          }),
+        );
+      }
+      throw error;
+    }
+  };
+  if (bound.outboxId !== null) {
+    const lookup = outboxLookup(target.source, target.account, bound.outboxId);
+    if (!lookup.holds(await call("list_outbox", lookup.arguments))) {
+      throw new Error(
+        "That message isn't one this connection's account queued.",
+      );
+    }
+  }
+  if (bound.picks !== null && bound.picks.length > 0) {
+    const known = new Set<string>();
+    for (const lookup of picksLookup(
+      target.source,
+      bound.spec,
+      target.account,
+    )) {
+      for (const id of lookup.ids(await call(lookup.tool, lookup.arguments))) {
+        known.add(id);
+      }
+    }
+    const stray = bound.picks.filter((id) => !known.has(id));
+    if (stray.length > 0) {
+      throw new Error(
+        `${stray.length} of the picked conversations aren't this connection's account's: refresh the list and pick again.`,
+      );
+    }
+  }
+  return call(tool, bound.arguments);
+}
+
+/** A member's action on the connection's account, for `scope`'s tool. */
 async function runAction(
   input: z.infer<typeof ActionInput>,
   ctx: StudioContext,
   orgId: string,
+  runs: (spec: ActionSpec) => void,
 ) {
-  const source = await workerSource(ctx, orgId, input.connection_id);
-  const viewer = await viewerEmail(ctx);
-  return {
-    result: await callWorkerTool(source, input.tool, input.arguments, viewer),
-  };
+  const target = await actionTarget(ctx, orgId, input.connection_id);
+  runs(actionOf(target.source, input.tool));
+  const bound = bindAction(
+    target.source,
+    input.tool,
+    input.arguments,
+    target.account,
+  );
+  if (bound.conversationId !== null) {
+    const conversation = {
+      connectionId: input.connection_id,
+      conversationId: bound.conversationId,
+    };
+    if (
+      !(await ctx.storage.channels.holdsConversation(orgId, conversation, null))
+    ) {
+      throw new Error(NOT_ITS_CONVERSATION);
+    }
+    if (
+      bound.replyTo !== null &&
+      !(await ctx.storage.channels.holdsConversation(
+        orgId,
+        { ...conversation, messageId: bound.replyTo },
+        null,
+      ))
+    ) {
+      throw new Error(NOT_ITS_MESSAGE);
+    }
+  }
+  const result = await runBound(ctx, target, input.tool, bound);
+  return { result: boundResult(bound.spec, result, target.account) };
 }
 
 const OUT_OF_SCOPE =
@@ -904,90 +1022,108 @@ interface ShareSendTarget {
   scope: ChannelReadScope;
   keyId: string;
   /** The person the worker acts as: whoever created the key. */
-  viewer: () => Promise<string>;
-  /** Who is refused, and how a conversation out of reach is named. */
+  actor: () => Promise<string>;
+  /** Who is refused, how a conversation out of reach and an unlinked connection read. */
   who: string;
   outOfScope: string;
+  unverified: string;
 }
 
 /**
- * A share key's send: only `send_message`, and only to a conversation of this
- * connection the key reads, checked here because the worker would send
- * anywhere. The worker gets arguments Studio wrote, acts as the person who
- * created the key (it takes no other viewer) and records the key as the
- * message's `source`. The caller has already checked the key may send.
+ * A share key's send, made with the key or from a virtual connection that
+ * stores one: only `send_message`, only on a connection a deployment admin
+ * linked, and only to a conversation of it the key reads (and a message of
+ * that conversation, when it answers one). The worker gets arguments Studio
+ * wrote, sends as the connection's account, acts as the person who created
+ * the key (it takes no other viewer) and records the key as the message's
+ * `source`. The caller has already checked the key may send.
  */
 async function sendThroughShareKey(
   input: z.infer<typeof ActionInput>,
   ctx: StudioContext,
-  target: ShareSendTarget,
+  key: ShareSendTarget,
 ) {
-  const source = await ctx.storage.channels.connectionSource(
-    target.organizationId,
-    target.connectionId,
-  );
   // An unknown connection answers as a conversation out of scope does.
-  if (!source) throw new Error(target.outOfScope);
-  const send = shareSendOf(source, input.tool, input.arguments, target.who);
-  const conversation = {
-    connectionId: target.connectionId,
-    conversationId: send.conversationId,
-  };
-  const reads = await ctx.storage.channels.isInScope(
-    target.organizationId,
-    conversation,
-    target.scope,
+  const target = await actionTarget(
+    ctx,
+    key.organizationId,
+    key.connectionId,
+    key.outOfScope,
+    key.unverified,
   );
-  if (!reads) throw new Error(target.outOfScope);
+  const bound = bindAction(
+    target.source,
+    input.tool,
+    input.arguments,
+    target.account,
+    { share: true, who: key.who },
+  );
+  const conversation = {
+    connectionId: key.connectionId,
+    conversationId: bound.conversationId ?? "",
+  };
   if (
-    send.replyTo !== null &&
-    !(await ctx.storage.channels.isInScope(
-      target.organizationId,
-      { ...conversation, messageId: send.replyTo },
-      target.scope,
+    bound.conversationId === null ||
+    !(await ctx.storage.channels.holdsConversation(
+      key.organizationId,
+      conversation,
+      key.scope,
     ))
   ) {
-    throw new Error("The message to answer isn't in that conversation.");
+    throw new Error(key.outOfScope);
   }
-  const viewer = await target.viewer();
+  if (
+    bound.replyTo !== null &&
+    !(await ctx.storage.channels.holdsConversation(
+      key.organizationId,
+      { ...conversation, messageId: bound.replyTo },
+      key.scope,
+    ))
+  ) {
+    throw new Error(NOT_ITS_MESSAGE);
+  }
   let result: unknown;
   try {
-    result = await callWorkerTool(
-      source,
+    result = await runBound(
+      ctx,
+      target,
       input.tool,
-      { ...send.arguments, source: `share:${target.keyId}`.slice(0, 40) },
-      viewer,
+      {
+        ...bound,
+        arguments: {
+          ...bound.arguments,
+          source: `share:${key.keyId}`.slice(0, 40),
+        },
+      },
+      key.actor,
     );
   } catch (error) {
-    // The worker's own words can name the sending account or quote what it
-    // was sent, so the caller on the other side of the key gets none of
-    // them. Only the kind of failure is kept here, never its text.
-    console.error("[channels] a send through a share key failed", {
-      source,
-      keyId: target.keyId,
-      reason: workerFailureKind(error),
-    });
-    throw new Error("The message couldn't be sent. Try again later.");
+    // Another organization holds the key: it learns that the send failed,
+    // not how the owner's channel is set up.
+    if (error instanceof WorkerRefusal) {
+      throw new Error("The channel didn't take this message.");
+    }
+    throw error;
   }
   return { result: shareSendResult(result) };
 }
 
-/** What went wrong at a worker, without anything the worker said. */
-function workerFailureKind(error: unknown): string {
-  if (!(error instanceof Error)) return "unknown";
-  const status = /^[a-z0-9_-]+: (\d{3})\b/.exec(error.message)?.[1];
-  if (status) return `http_${status}`;
-  if (error.message.endsWith("didn't answer in time.")) return "timeout";
-  if (error.message.includes("configured")) return "not_configured";
-  return "refused";
-}
-
 const VIRTUAL_READ_ONLY = "This channel can't send messages.";
+
+/** Who created the key behind a virtual connection: the worker acts as them. */
+const keyCreator = (ctx: StudioContext, origin: VirtualOrigin) => async () => {
+  const creator = await ctx.storage.users.findById(
+    origin.keyUserId,
+    origin.keyUserId,
+  );
+  if (!creator?.email) throw new Error(VIRTUAL_READ_ONLY);
+  return creator.email;
+};
 
 /**
  * A send from a virtual connection: the same check as a request made with
  * its key, against the organization that issued it. The message goes out
- * under the name of whoever created the key there.
+ * as that connection's account, under the name of whoever created the key.
  */
 async function sendThroughVirtual(
   input: z.infer<typeof ActionInput>,
@@ -997,34 +1133,31 @@ async function sendThroughVirtual(
   if (!origin?.scope.canSend) throw new Error(VIRTUAL_READ_ONLY);
   // The worker records the key, which names neither who used it nor from
   // where; this line is the record of which member of which org sent.
-  console.info("[channels] send through a virtual connection", {
-    organizationId: ctx.organization?.id,
-    userId: getUserId(ctx),
-    connectionId: input.connection_id,
-    keyId: origin.keyId,
-  });
+  console.info(
+    JSON.stringify({
+      event: "channels_virtual_send",
+      organizationId: ctx.organization?.id,
+      userId: getUserId(ctx),
+      keyId: origin.keyId,
+    }),
+  );
   return sendThroughShareKey(input, ctx, {
     organizationId: origin.organizationId,
     connectionId: origin.connectionId,
     scope: origin.scope,
     keyId: origin.keyId,
-    viewer: async () => {
-      const creator = await ctx.storage.users.findById(
-        origin.keyUserId,
-        origin.keyUserId,
-      );
-      if (!creator?.email) throw new Error(VIRTUAL_READ_ONLY);
-      return creator.email;
-    },
+    actor: keyCreator(ctx, origin),
     who: "This channel",
     outOfScope: "That conversation isn't in this channel.",
+    // The other side's setup is not this organization's to read about.
+    unverified: VIRTUAL_READ_ONLY,
   });
 }
 
 export const CHANNELS_ACTION_LIST = defineTool({
   name: "CHANNELS_ACTION_LIST",
   description:
-    "List what a channel connection's worker can do (pair a number, connect a bot, send a message…), with each action's input schema and the capability it needs. Run `channels:send` actions with CHANNELS_ACTION_SEND and the others with CHANNELS_ACTION_CALL.",
+    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions with CHANNELS_ACTION_SEND and the others with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions.",
   annotations: {
     title: "List Channel Actions",
     readOnlyHint: true,
@@ -1038,7 +1171,7 @@ export const CHANNELS_ACTION_LIST = defineTool({
       z.object({
         name: z.string(),
         description: z.string().nullable(),
-        scope: z.enum(["channels:send", "connections:manage"]),
+        scope: z.enum(["channels:send", "channels:manage"]),
         input_schema: z.unknown(),
       }),
     ),
@@ -1054,23 +1187,30 @@ export const CHANNELS_ACTION_LIST = defineTool({
     );
     const [virtual] = rows;
     if (virtual) {
-      // All a virtual connection can do is send, when its key allows it.
-      if (!origins.get(virtual.id)?.scope.canSend) return { actions: [] };
-      const actions = await listWorkerTools(virtual.source);
+      // All a virtual connection can do is send, when its key allows it and
+      // the connection it sends through is linked.
+      const origin = origins.get(virtual.id);
+      if (!origin?.scope.canSend) return { actions: [] };
+      const target = await ctx.storage.channels.actionTarget(
+        origin.organizationId,
+        origin.connectionId,
+      );
+      if (!target?.linked) return { actions: [] };
+      const actions = listedActions(
+        target.source,
+        await listWorkerTools(target.source),
+      );
       return { actions: actions.filter((a) => a.name === "send_message") };
     }
-    return {
-      actions: await listWorkerTools(
-        await workerSource(ctx, org.id, input.connection_id),
-      ),
-    };
+    const { source } = await actionTarget(ctx, org.id, input.connection_id);
+    return { actions: listedActions(source, await listWorkerTools(source)) };
   },
 });
 
 export const CHANNELS_ACTION_CALL = defineTool({
   name: "CHANNELS_ACTION_CALL",
   description:
-    "Run one of a channel connection's worker actions that set the channel up (pairing, bots, groups…), as you. Sending goes through CHANNELS_ACTION_SEND.",
+    "Run one of the setup actions CHANNELS_ACTION_LIST shows for a channel connection (what it indexes, its settings, reconnecting…), as you, on the connection's own account: `arguments` can't name another. Sending goes through CHANNELS_ACTION_SEND.",
   annotations: {
     title: "Run Channel Action",
     readOnlyHint: false,
@@ -1081,11 +1221,6 @@ export const CHANNELS_ACTION_CALL = defineTool({
   inputSchema: ActionInput,
   outputSchema: ActionOutput,
   handler: async (input, ctx) => {
-    if (scopeOf(input.tool) === "channels:send") {
-      throw new Error(
-        `'${input.tool}' sends or changes what was sent: run it with CHANNELS_ACTION_SEND.`,
-      );
-    }
     const org = await channelsWrite(ctx);
     await refuseVirtual(
       ctx,
@@ -1093,14 +1228,20 @@ export const CHANNELS_ACTION_CALL = defineTool({
       input.connection_id,
       "This channel has no setup actions.",
     );
-    return runAction(input, ctx, org.id);
+    return runAction(input, ctx, org.id, (spec) => {
+      if (spec.scope === "channels:send") {
+        throw new Error(
+          `'${input.tool}' sends or changes what was sent: run it with CHANNELS_ACTION_SEND.`,
+        );
+      }
+    });
   },
 });
 
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection's worker, as you (send_message, update_message, cancel_message, list_outbox). See CHANNELS_ACTION_LIST for their inputs. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack).",
+    "Send, edit or cancel a message through a channel connection, as you (send_message, update_message, cancel_message, list_outbox, where CHANNELS_ACTION_LIST shows them, with their inputs). It goes out as the connection's own account, to a conversation that connection holds; the queue shows only that account's messages. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack).",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -1111,11 +1252,6 @@ export const CHANNELS_ACTION_SEND = defineTool({
   inputSchema: ActionInput,
   outputSchema: ActionOutput,
   handler: async (input, ctx) => {
-    if (scopeOf(input.tool) !== "channels:send") {
-      throw new Error(
-        `'${input.tool}' isn't a send action: run it with CHANNELS_ACTION_CALL.`,
-      );
-    }
     const { org, scope } = await channelsRead(ctx);
     if (scope) {
       if (!scope.canSend) {
@@ -1126,9 +1262,10 @@ export const CHANNELS_ACTION_SEND = defineTool({
         connectionId: input.connection_id,
         scope,
         keyId: ctx.auth.apiKey?.id ?? "",
-        viewer: () => viewerEmail(ctx),
+        actor: () => viewerEmail(ctx),
         who: "A shared channels key",
         outOfScope: OUT_OF_SCOPE,
+        unverified: UNVERIFIED,
       });
     }
     const { rows, origins } = await virtualConnections(
@@ -1142,7 +1279,13 @@ export const CHANNELS_ACTION_SEND = defineTool({
     if (virtual) {
       return sendThroughVirtual(input, ctx, origins.get(virtual.id));
     }
-    return runAction(input, ctx, org.id);
+    return runAction(input, ctx, org.id, (spec) => {
+      if (spec.scope !== "channels:send") {
+        throw new Error(
+          `'${input.tool}' isn't a send action: run it with CHANNELS_ACTION_CALL.`,
+        );
+      }
+    });
   },
 });
 

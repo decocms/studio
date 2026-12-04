@@ -86,12 +86,10 @@ async function proxyControlplane(
 ) {
   const { method = "GET", forwardQuery = [], body } = opts;
   const ctx = c.get("studioContext");
-  // Require an authenticated principal. `resolveOrgFromPath` 403s an authenticated
-  // NON-member but deliberately lets ANONYMOUS requests fall through to the route
-  // (so OAuth discovery / public-share reads work), so this BFF must reject the
-  // anonymous case itself — otherwise anyone could read a site's hosting / e2e /
-  // analytics data by naming a known org+site slug. Membership is already proven
-  // upstream for any authenticated principal; ownership is proven just below.
+  // Require an authenticated principal. `resolveOrgFromPath` already rejects
+  // anonymous callers and 403s non-members; this repeats the principal check so
+  // the BFF never serves a site's hosting / e2e / analytics data on its own say.
+  // Ownership is proven just below.
   if (!isAuthenticated(ctx)) {
     return c.json({ error: "Unauthorized" }, 401);
   }

@@ -705,8 +705,17 @@ export function createAdminRoutes(): Hono<Env> {
         connectionId,
         linked ? (actorId ?? "deployment-admin") : null,
       );
-      if (!updated) {
+      if (updated === "not_found") {
         return c.json({ error: "Channel connection not found" }, 404);
+      }
+      if (updated === "taken") {
+        return c.json(
+          {
+            error:
+              "Another organization's connection to this account is linked: unlink it there first.",
+          },
+          409,
+        );
       }
       auditAdminAction("channels_hub_link", {
         actor_user_id: actorId,
