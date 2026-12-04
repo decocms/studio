@@ -1098,6 +1098,12 @@ export const VirtualMCPUpdateDataSchema = z.object({
     .describe(
       'Org owners and admins only: turn the project\'s "Blocks v8 site" switch on or off (`metadata.blocksV8`). On, Studio edits the site with the Blocks v8 editor and the hosted CMS, and `deco schema push` is accepted; off, it is a v7 site. Never set through `metadata`.',
     ),
+  editorV8: z
+    .boolean()
+    .optional()
+    .describe(
+      "Members who may manage the organization only: turn the project's \"Editor v8\" setting on or off (`metadata.editorV8`). On, agent runs in the project render connection MCP Apps (e.g. the site editor) in chat and project app views get the project's org/site. Off by default. Never set through `metadata`.",
+    ),
   metadata: z
     .object(VirtualMcpMetadataFields)
     .loose()

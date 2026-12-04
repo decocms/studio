@@ -416,7 +416,7 @@ export const settings = {
     "Adicione outros apps do repositório de um projeto e veja lado a lado no preview. Cada um roda o próprio servidor de desenvolvimento na sandbox.",
   "settings.editorV8.title": "Editor v8",
   "settings.editorV8.description":
-    "Mostre no chat os apps das conexões, como o editor de sites, quando um agente os chama, e abra os apps do projeto com a organização e o site do projeto.",
+    "Neste projeto: mostre no chat os apps das conexões, como o editor de sites, quando um agente os chama, e abra os apps do projeto com a organização e o site dele.",
   "settings.cmsAutoCommit.title": "Commitar cada salvamento na branch",
   "settings.cmsAutoCommit.description":
     "No Fast Preview, cada salvamento vira um commit na branch em edição. Desligado, os salvamentos ficam no Studio: o editor e o preview mostram as mudanças, mas elas só chegam na branch quando alguém publica ou envia para revisão, em um único commit. Até lá elas não estão no repositório, então um pull request, um deploy preview ou quem trabalha na branch fora do Studio não as vê.",
@@ -834,9 +834,6 @@ export const settings = {
   "settings.domainSettings.failedUpdate": "Falha ao atualizar",
   "settings.domainSettings.failedVerify": "Falha ao verificar",
   "settings.domainSettings.joinMode": "Modo de entrada",
-  "settings.domainSettings.joinModeAuto": "Entrada autom\u00e1tica",
-  "settings.domainSettings.joinModeHelpAuto":
-    "Qualquer pessoa com um e-mail @{domain} verificado entra automaticamente.",
   "settings.domainSettings.joinModeHelpOff":
     "N\u00e3o detect\u00e1vel \u2014 ningu\u00e9m pode encontrar ou se juntar atrav\u00e9s deste dom\u00ednio.",
   "settings.domainSettings.joinModeHelpRequest":

@@ -113,6 +113,10 @@ import {
   createAdminRoutes,
   fenceRawAdminSurface,
 } from "./routes/admin";
+import {
+  fenceListInvitations,
+  serveFullOrganization,
+} from "./routes/org-invitation-fence";
 import { createSsoRoutes } from "./routes/org-sso";
 import { createDecopilotRoutes } from "./routes/decopilot/routes";
 import { createDownstreamTokenRoutes } from "./routes/downstream-token";
@@ -1582,6 +1586,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // external callers — see fenceRawAdminSurface's doc in routes/admin.ts for
   // why this must exist whenever deploymentAdminUserIds does.
   app.all("/api/auth/admin/*", fenceRawAdminSurface);
+  app.get("/api/auth/organization/list-invitations", fenceListInvitations);
+  app.get(
+    "/api/auth/organization/get-full-organization",
+    serveFullOrganization,
+  );
 
   // All Better Auth routes (OAuth, session management, etc.)
   app.all("/api/auth/*", async (c) => {

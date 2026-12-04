@@ -12,9 +12,8 @@ import {
  * belong to. Covers the three concrete branches the gate must show:
  *   - org slug doesn't exist  → "Organization not found"
  *   - pending invitation       → "You've been invited" + accept flow
- *   - (auto-domain-join needs domain seeding that's awkward via the UI,
- *      so the integration test in apps/api/src/api/routes/auth.test.ts
- *      covers it end-to-end against the real DB.)
+ *   - (request-to-join needs domain seeding that's awkward via the UI,
+ *      so org-access-status.spec.ts covers it against the real DB.)
  */
 test.describe("Org access gate", () => {
   test("shows the not-found screen when the org slug doesn't exist", async ({
@@ -54,7 +53,7 @@ test.describe("Org access gate", () => {
     await signUp(page);
     await waitForPostSignupRedirect(page);
 
-    // Navigate to org A — user B has no invite, no auto-join, so should see
+    // Navigate to org A — user B has no invite, no claimed domain, so should see
     // the no-access screen rather than hang on the splash.
     await page.goto(`/${orgASlug}/`);
     await expect(page.getByRole("heading", { name: "No access" })).toBeVisible({

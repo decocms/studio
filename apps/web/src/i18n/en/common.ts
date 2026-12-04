@@ -40,12 +40,6 @@ export const common = {
   "common.authEntry.autoLoginFailedWithError": "Auto-login failed: {error}",
   "common.authEntry.noLoginOptions": "No login options available",
   "common.authEntry.tryRestartingServer": "Try restarting the server.",
-  "common.autoDomainJoinScreen.enterOrg": "Enter {orgName}",
-  "common.autoDomainJoinScreen.joinDescription":
-    "Anyone with an @{domain} email can join this organization.",
-  "common.autoDomainJoinScreen.joinError": "Failed to join organization",
-  "common.autoDomainJoinScreen.joinPrompt": "Join {orgName}?",
-  "common.autoDomainJoinScreen.joining": "Joining…",
   "common.capabilityLoadError.description":
     "Something went wrong checking your access. This is usually temporary.",
   "common.capabilityLoadError.title": "Couldn't load your permissions",

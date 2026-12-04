@@ -14,7 +14,6 @@ import {
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
 import { ConnectionStorage } from "./connection";
-import { OrganizationSettingsStorage } from "./organization-settings";
 import { CredentialVault } from "../encryption/credential-vault";
 import { getEditorConnectionId } from "@decocms/shared/sdk";
 
@@ -23,7 +22,38 @@ const EDITOR_ID = getEditorConnectionId(ORG);
 
 describe("ConnectionStorage: well-known deco Editor connection", () => {
   let database: StudioDatabase;
-  let settings: OrganizationSettingsStorage;
+  /** A project of ORG with "Editor v8" set to `on` (undefined: no metadata). */
+  const project = async (id: string, on: boolean | undefined) => {
+    const now = new Date().toISOString();
+    await database.db
+      .insertInto("connections")
+      .values({
+        id,
+        organization_id: ORG,
+        created_by: "user_1",
+        updated_by: null,
+        title: id,
+        description: null,
+        icon: null,
+        app_name: null,
+        app_id: null,
+        slug: null,
+        connection_type: "VIRTUAL",
+        connection_url: "",
+        connection_token: null,
+        connection_headers: null,
+        oauth_config: null,
+        configuration_state: null,
+        configuration_scopes: null,
+        metadata: on === undefined ? null : JSON.stringify({ editorV8: on }),
+        bindings: null,
+        status: "active",
+        pinned: false,
+        created_at: now,
+        updated_at: now,
+      })
+      .execute();
+  };
   let origins: string[];
   let storage: ConnectionStorage;
 
@@ -31,7 +61,6 @@ describe("ConnectionStorage: well-known deco Editor connection", () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
-    settings = new OrganizationSettingsStorage(database.db);
     storage = new ConnectionStorage(
       database.db,
       new CredentialVault(CredentialVault.generateKey()),
@@ -45,18 +74,23 @@ describe("ConnectionStorage: well-known deco Editor connection", () => {
 
   beforeEach(async () => {
     origins = ["https://editor.decocms.com"];
-    await database.db.deleteFrom("organization_settings").execute();
+    await database.db
+      .deleteFrom("connections")
+      .where("connection_type", "=", "VIRTUAL")
+      .execute();
   });
 
-  it("does not exist with the flag off (unset or false)", async () => {
+  it("does not exist with no project of the org on (unset or false)", async () => {
     expect(await storage.findById(EDITOR_ID, ORG)).toBeNull();
     expect(await storage.findPublicById(EDITOR_ID)).toBeNull();
-    await settings.upsert(ORG, { flags: { editor_v8: false } });
+    await project("vmcp_unset", undefined);
+    await project("vmcp_off", false);
     expect(await storage.findById(EDITOR_ID, ORG)).toBeNull();
   });
 
-  it("is served in memory with the flag on, with no stored credential", async () => {
-    await settings.upsert(ORG, { flags: { editor_v8: true } });
+  it("is served in memory with a project on, with no stored credential", async () => {
+    await project("vmcp_off", false);
+    await project("vmcp_on", true);
     const conn = await storage.findById(EDITOR_ID, ORG);
     expect(conn).toMatchObject({
       id: EDITOR_ID,
@@ -77,12 +111,12 @@ describe("ConnectionStorage: well-known deco Editor connection", () => {
   });
 
   it("is never served to another org", async () => {
-    await settings.upsert(ORG, { flags: { editor_v8: true } });
+    await project("vmcp_on", true);
     expect(await storage.findById(EDITOR_ID, "org_other")).toBeNull();
   });
 
   it("needs an allowlisted https editor origin", async () => {
-    await settings.upsert(ORG, { flags: { editor_v8: true } });
+    await project("vmcp_on", true);
     origins = [];
     expect(await storage.findById(EDITOR_ID, ORG)).toBeNull();
     origins = ["http://editor.example.com"];
@@ -96,7 +130,7 @@ describe("ConnectionStorage: well-known deco Editor connection", () => {
   });
 
   it("cannot be updated (it has no row)", async () => {
-    await settings.upsert(ORG, { flags: { editor_v8: true } });
+    await project("vmcp_on", true);
     await expect(
       storage.update(EDITOR_ID, { connection_url: "https://evil.com/mcp" }),
     ).rejects.toThrow(/built in/);

@@ -2,7 +2,7 @@
  * Editor v8: the project sidebar's Apps rows that open the deco Editor MCP App
  * instead of Studio's native view.
  *
- * Gated on the `editor_v8` org flag AND the org having a connection to the
+ * Gated on the current project's "Editor v8" setting AND the org having a connection to the
  * Editor MCP (found by its URL origin, never by id). Without either, every row
  * stays native — the flag-off sidebar is unchanged.
  */
