@@ -52,10 +52,7 @@ import { ADMIN_ROLES, type BuiltinRole } from "@decocms/shared/auth/roles";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
 import { createSSOConfig } from "./sso";
-import {
-  displayNameFromEmail,
-  GENERIC_EMAIL_DOMAINS,
-} from "./org-assurance-policy";
+import { displayNameFromEmail } from "./org-assurance-policy";
 import {
   ensureUserOrganization,
   type AuthOrganizationApi,
@@ -433,8 +430,6 @@ const plugins = [
     ? [passkey(createPasskeyConfig(getBaseUrl()))]
     : []),
 ];
-
-export { GENERIC_EMAIL_DOMAINS };
 
 const databaseUrl = getDatabaseUrl();
 

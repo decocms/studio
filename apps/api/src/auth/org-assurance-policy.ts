@@ -1,7 +1,7 @@
-import { disposableEmailBlocklist } from "disposable-email-domains-js";
+import { isDisposableEmailDomain } from "disposable-email-domains-js";
 
 /**
- * Public and disposable email providers that never count as a company domain.
+ * Public email providers that never count as a company domain.
  */
 const GENERIC_EMAIL_DOMAINS = new Set([
   "gmail.com",
@@ -68,7 +68,6 @@ const GENERIC_EMAIL_DOMAINS = new Set([
   "zohomail.com",
   "126.com",
   "163.com",
-  ...disposableEmailBlocklist(),
 ]);
 
 export interface EmailUserLike {
@@ -96,7 +95,9 @@ export function isCorporateEmailDomain(domain: string): boolean {
   const normalizedDomain = domain.trim().toLowerCase();
 
   return (
-    normalizedDomain.length > 0 && !GENERIC_EMAIL_DOMAINS.has(normalizedDomain)
+    normalizedDomain.length > 0 &&
+    !GENERIC_EMAIL_DOMAINS.has(normalizedDomain) &&
+    !isDisposableEmailDomain(normalizedDomain)
   );
 }
 
@@ -161,5 +162,3 @@ export function defaultOrgNameForUser(user: EmailUserLike): string {
 export function isDiscoverableDomainRecord(record: DomainRecordLike): boolean {
   return record.verificationStatus === "verified" && record.joinMode !== "off";
 }
-
-export { GENERIC_EMAIL_DOMAINS };

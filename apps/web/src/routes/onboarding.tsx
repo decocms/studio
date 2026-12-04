@@ -25,29 +25,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
-const GENERIC_EMAIL_DOMAINS = new Set([
-  "gmail.com",
-  "googlemail.com",
-  "outlook.com",
-  "hotmail.com",
-  "live.com",
-  "yahoo.com",
-  "yahoo.co.uk",
-  "icloud.com",
-  "me.com",
-  "mac.com",
-  "aol.com",
-  "protonmail.com",
-  "proton.me",
-  "zoho.com",
-  "yandex.com",
-  "mail.com",
-  "gmx.com",
-  "gmx.net",
-  "tutanota.com",
-  "fastmail.com",
-]);
-
 function slugify(input: string): string {
   return input
     .toLowerCase()
@@ -68,6 +45,7 @@ interface DomainLookupOrganization {
 interface DomainLookupResult {
   found: boolean;
   organizations: DomainLookupOrganization[];
+  corporate: boolean;
 }
 
 interface DomainSetupResult {
@@ -160,13 +138,8 @@ function OnboardingContent({
 }) {
   const t = useT();
   const emailDomain = email.split("@")[1]?.toLowerCase() ?? "";
-  const isCorporateEmail =
-    !!emailDomain && !GENERIC_EMAIL_DOMAINS.has(emailDomain);
   const domainName = emailDomain.split(".")[0] ?? "";
   const domainLabel = domainName.charAt(0).toUpperCase() + domainName.slice(1);
-  const defaultName = isCorporateEmail
-    ? domainLabel
-    : (userName?.split(" ")[0] ?? "");
 
   const {
     data: domainLookup,
@@ -184,8 +157,13 @@ function OnboardingContent({
       }
       return res.json();
     },
-    enabled: isCorporateEmail,
+    enabled: !!emailDomain,
   });
+  // The server owns the public/disposable domain list.
+  const isCorporateEmail = domainLookup?.corporate === true;
+  const defaultName = isCorporateEmail
+    ? domainLabel
+    : (userName?.split(" ")[0] ?? "");
 
   // Track which orgs the user has already requested, per-slug, to prevent
   // duplicate access requests across the shared organization picker.

@@ -70,7 +70,7 @@ describe("public and disposable domains", () => {
 
     await expect(
       ORGANIZATION_DOMAIN_ADD.handler(
-        { domain: "yopmail.com", joinMode: "auto" },
+        { domain: "yopmail.com", joinMode: "request" },
         ctx,
       ),
     ).rejects.toThrow(/generic email domain/i);
@@ -108,26 +108,26 @@ describe("public and disposable domains", () => {
     } as unknown as Parameters<typeof ORGANIZATION_DOMAIN_UPDATE.handler>[1];
   }
 
-  it("refuses turning on auto-join for an existing regional public domain claim", async () => {
+  it("refuses turning on join requests for an existing regional public domain claim", async () => {
     await expect(
       ORGANIZATION_DOMAIN_UPDATE.handler(
-        { id: "d-1", joinMode: "auto" },
+        { id: "d-1", joinMode: "request" },
         makeUpdateCtx("uol.com.br"),
       ),
     ).rejects.toThrow(/public or disposable/i);
   });
 
-  it("still allows turning join off for such a claim, and auto-join for a corporate one", async () => {
+  it("still allows turning join off for such a claim, and requests for a corporate one", async () => {
     const off = await ORGANIZATION_DOMAIN_UPDATE.handler(
       { id: "d-1", joinMode: "off" },
       makeUpdateCtx("uol.com.br"),
     );
     expect(off.joinMode).toBe("off");
 
-    const auto = await ORGANIZATION_DOMAIN_UPDATE.handler(
-      { id: "d-1", joinMode: "auto" },
+    const request = await ORGANIZATION_DOMAIN_UPDATE.handler(
+      { id: "d-1", joinMode: "request" },
       makeUpdateCtx("acme.com"),
     );
-    expect(auto.joinMode).toBe("auto");
+    expect(request.joinMode).toBe("request");
   });
 });
