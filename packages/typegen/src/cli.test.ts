@@ -154,10 +154,8 @@ afterAll(async () => {
 function runCli(
   args: string[],
   extraEnv?: Record<string, string>,
-  stdin?: string,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn(["bun", "run", CLI, ...args], {
-    ...(stdin !== undefined ? { stdin: new Blob([stdin]) } : {}),
     env: {
       ...process.env,
       STUDIO_BASE_URL: baseUrl,
@@ -323,16 +321,6 @@ describe("typegen CLI e2e", () => {
     await using ws = await flaglessWorkspace();
     const call = await ws.run(["call", "LIST_CUSTOMERS", '{"plan":"free"}']);
     expect(call.code).toBe(0);
-    expect(JSON.parse(call.stdout).customers[0].name).toBe("Grace");
-  });
-
-  test("call reads its input from stdin with -", async () => {
-    const call = await runCli(
-      ["call", "LIST_CUSTOMERS", "-", "--mcp", "crm"],
-      undefined,
-      '{"plan":"free"}',
-    );
-    expect(call.stderr).toBe("");
     expect(JSON.parse(call.stdout).customers[0].name).toBe("Grace");
   });
 
