@@ -6,6 +6,7 @@ import {
   expect,
   it,
 } from "bun:test";
+import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { checkApiKeyPermission } from "../../auth/api-key-permissions";
 import {
@@ -21,9 +22,12 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
+import { OrgFs } from "../../file-storage/org-fs";
+import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
+import { OrgFsEntryStorage } from "../../storage/org-fs";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
 import {
@@ -98,6 +102,14 @@ describe("CHANNELS_ACTION tools", () => {
   const calls: Call[] = [];
   const originalSettings = getSettings();
 
+  /** An organization's files, as a request in it gets them. */
+  const orgFsOf = (orgId: string) =>
+    new OrgFs(
+      new DevObjectStorage(orgId, "http://test"),
+      new OrgFsEntryStorage(database.db),
+      orgId,
+    );
+
   const configure = (urls: Record<string, string> | undefined) =>
     setGlobalSettings({
       ...originalSettings,
@@ -143,6 +155,7 @@ describe("CHANNELS_ACTION tools", () => {
         ORG_ID,
       ),
       storage: { channels, users, organizationSettings },
+      orgFs: orgFsOf(ORG_ID),
     } as unknown as StudioContext;
   }
 
@@ -911,6 +924,165 @@ describe("CHANNELS_ACTION tools", () => {
       await expect(list(key)).rejects.toThrow(
         "can only read and send messages",
       );
+      expect(calls).toEqual([]);
+    });
+  });
+
+  describe("an image named by its path", () => {
+    const MB = 1024 * 1024;
+    const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const png = (size = 16) => {
+      const bytes = new Uint8Array(size);
+      bytes.set(PNG);
+      return bytes;
+    };
+    const picture = png();
+    const base = { group_jid: "client@g.us", text: "look" };
+
+    beforeAll(async () => {
+      const actor = "system:test";
+      const home = orgFsOf(ORG_ID);
+      await home.write("home", "shots/pic.png", picture, { actor });
+      await home.write("home", "notes.png", "just text", { actor });
+      await home.write("home", "big.png", png(5 * MB + 1), { actor });
+      await home.write("home", "users/user_2/pic.png", picture, { actor });
+      await orgFsOf(OTHER_ORG_ID).write("home", "theirs.png", picture, {
+        actor,
+      });
+    });
+
+    afterAll(async () => {
+      for (const orgId of [ORG_ID, OTHER_ORG_ID]) {
+        await rm(`./data/assets/${orgId}`, { recursive: true, force: true });
+      }
+    });
+
+    it("a member sends the file's bytes, never its path", async () => {
+      for (const image_path of [
+        "/app/org/home/shots/pic.png",
+        "shots/pic.png",
+      ]) {
+        calls.length = 0;
+        await send("send_message", { ...base, image_path });
+        expect(calls.map((c) => c.arguments)).toEqual([
+          {
+            ...base,
+            image: Buffer.from(picture).toString("base64"),
+            mimetype: "image/png",
+            bot: ACCOUNT,
+            _viewer: "member@example.com",
+          },
+        ]);
+      }
+    });
+
+    it("a share key's send reads no organization's files, not even the issuer's", async () => {
+      // The issuing organization holds the file; the key's holder is another one.
+      await expect(
+        send(
+          "send_message",
+          { ...base, image_path: "/app/org/home/shots/pic.png" },
+          shareKey(),
+        ),
+      ).rejects.toThrow("sends a file only in base64");
+      expect(calls).toEqual([]);
+      await send(
+        "send_message",
+        { ...base, image: Buffer.from(picture).toString("base64") },
+        shareKey(),
+      );
+      expect(calls.map((c) => c.arguments)).toEqual([
+        {
+          ...base,
+          image: Buffer.from(picture).toString("base64"),
+          mimetype: "image/png",
+          bot: ACCOUNT,
+          source: "share:key_share",
+          _viewer: `${USER_ID}@test.com`,
+        },
+      ]);
+    });
+
+    it("refuses a path out of the home folder", async () => {
+      for (const image_path of [
+        "/app/org/home/../../etc/passwd",
+        "../shots/pic.png",
+        "shots/../../pic.png",
+        "%2e%2e/shots/pic.png",
+        "/app/org/output/pic.png",
+        "/etc/passwd",
+      ]) {
+        await expect(
+          send("send_message", { ...base, image_path }),
+        ).rejects.toThrow("must be a file in the organization's home folder");
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("finds only the caller's organization's files", async () => {
+      for (const image_path of ["missing.png", "theirs.png", "shots"]) {
+        await expect(
+          send("send_message", { ...base, image_path }),
+        ).rejects.toThrow("File not found");
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("refuses a file that isn't a JPEG, PNG or WebP, or is past 5 MB", async () => {
+      await expect(
+        send("send_message", { ...base, image_path: "notes.png" }),
+      ).rejects.toThrow("'image_path' is not a JPEG, PNG or WebP image.");
+      await expect(
+        send("send_message", { ...base, image_path: "big.png" }),
+      ).rejects.toThrow("'image_path' is larger than 5 MB.");
+      expect(calls).toEqual([]);
+    });
+
+    it("refuses the path together with the bytes", async () => {
+      await expect(
+        send("send_message", {
+          ...base,
+          image_path: "shots/pic.png",
+          image: Buffer.from(picture).toString("base64"),
+        }),
+      ).rejects.toThrow("not both");
+      expect(calls).toEqual([]);
+    });
+
+    it("reads with the caller's own access", async () => {
+      await expect(
+        send("send_message", { ...base, image_path: "users/user_2/pic.png" }),
+      ).rejects.toThrow("another member's folder");
+      const sendOnly: Principal = {
+        kind: "apiKey",
+        allowlist: { self: ["CHANNELS_ACTION_SEND"] },
+      };
+      await expect(
+        send(
+          "send_message",
+          { ...base, image_path: "shots/pic.png" },
+          sendOnly,
+        ),
+      ).rejects.toThrow("ORG_FS_READ");
+      expect(calls).toEqual([]);
+      await send(
+        "send_message",
+        { ...base, image_path: "shots/pic.png" },
+        {
+          kind: "apiKey",
+          allowlist: { self: ["CHANNELS_ACTION_SEND", "ORG_FS_READ"] },
+        },
+      );
+      expect(calls).toHaveLength(1);
+    });
+
+    it("checks base64 a member sends as it checks a file", async () => {
+      await expect(
+        send("send_message", { ...base, image: "aGVsbG8=" }),
+      ).rejects.toThrow("'image' is not a JPEG, PNG or WebP image.");
+      await expect(
+        send("send_message", { ...base, image: "data:image/png;base64,AAAA" }),
+      ).rejects.toThrow("'image' must be base64.");
       expect(calls).toEqual([]);
     });
   });

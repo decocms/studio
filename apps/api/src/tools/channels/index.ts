@@ -25,6 +25,7 @@ import {
   picksLookup,
   shareSendResult,
 } from "./action-binding";
+import { withSentFile } from "./send-file";
 import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
 
 const SOURCES = [
@@ -689,7 +690,12 @@ async function runAction(
       throw new Error(NOT_ITS_MESSAGE);
     }
   }
-  const result = await runBound(ctx, target, input.tool, bound);
+  const result = await runBound(
+    ctx,
+    target,
+    input.tool,
+    await withSentFile(bound, ctx),
+  );
   return { result: boundResult(bound.spec, result, target.account) };
 }
 
@@ -744,12 +750,15 @@ async function sendThroughShareKey(
   ) {
     throw new Error(NOT_ITS_MESSAGE);
   }
+  // The key's own organization is the one that issued it, never the one
+  // whose agent holds it: no file is read by path.
+  const sent = await withSentFile(bound, null);
   let result: unknown;
   try {
     result = await runBound(ctx, target, input.tool, {
-      ...bound,
+      ...sent,
       arguments: {
-        ...bound.arguments,
+        ...sent.arguments,
         source: `share:${ctx.auth.apiKey?.id ?? ""}`.slice(0, 40),
       },
     });
@@ -821,7 +830,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection, as you (send_message, update_message, cancel_message, list_outbox, where CHANNELS_ACTION_LIST shows them, with their inputs). It goes out as the connection's own account, to a conversation that connection holds; the queue shows only that account's messages. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack).",
+    "Send, edit or cancel a message through a channel connection, as you (send_message, update_message, cancel_message, list_outbox, where CHANNELS_ACTION_LIST shows them, with their inputs). It goes out as the connection's own account, to a conversation that connection holds; the queue shows only that account's messages. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack). To send an image on whatsapp, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key. Discord and slack take no file.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,

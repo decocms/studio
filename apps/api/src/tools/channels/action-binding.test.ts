@@ -507,6 +507,119 @@ describe("listedActions", () => {
   });
 });
 
+describe("a file named by path", () => {
+  test("whatsapp's send takes an image path, listed next to the image", () => {
+    const [send] = listedActions("whatsapp", [
+      {
+        name: "send_message",
+        inputSchema: {
+          type: "object",
+          properties: {
+            group_jid: { type: "string" },
+            image: { type: "string" },
+            mimetype: { type: "string" },
+          },
+        },
+      },
+    ]);
+    expect(send?.input_schema).toEqual({
+      type: "object",
+      properties: {
+        group_jid: { type: "string" },
+        image: { type: "string" },
+        mimetype: { type: "string" },
+        image_path: {
+          type: "string",
+          description: expect.stringContaining("/app/org/home/<path>"),
+        },
+      },
+    });
+  });
+
+  test("binds the path apart from what goes to the worker", () => {
+    const bound = bindAction(
+      "whatsapp",
+      "send_message",
+      { group_jid: "g1@g.us", text: "hi", image_path: "shots/a.png" },
+      ACCOUNT,
+    );
+    expect(bound.filePath).toBe("shots/a.png");
+    expect(bound.arguments).toEqual({
+      group_jid: "g1@g.us",
+      text: "hi",
+      bot: ACCOUNT,
+    });
+    // A share key may name one too; the send decides whose files it reads.
+    expect(
+      bindAction(
+        "whatsapp",
+        "send_message",
+        { group_jid: "g1@g.us", image_path: "a.png" },
+        ACCOUNT,
+        { share: true },
+      ).filePath,
+    ).toBe("a.png");
+    expect(
+      bindAction("whatsapp", "send_message", { group_jid: "g1@g.us" }, ACCOUNT)
+        .filePath,
+    ).toBeNull();
+  });
+
+  test("refuses the path together with the bytes or their type", () => {
+    for (const extra of [
+      { image: "aGk=" },
+      { mimetype: "image/png" },
+      { image: "aGk=", mimetype: "image/png" },
+    ]) {
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid: "g1@g.us", image_path: "a.png", ...extra },
+          ACCOUNT,
+        ),
+      ).toThrow("Send 'image' (with 'mimetype') or 'image_path', not both.");
+    }
+    for (const image_path of ["", 42, ["a.png"]]) {
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid: "g1@g.us", image_path },
+          ACCOUNT,
+        ),
+      ).toThrow("must be a file's path");
+    }
+  });
+
+  test("no other worker takes a file by path", () => {
+    expect(() =>
+      bindAction(
+        "discord",
+        "send_message",
+        { channel_id: "c1", text: "hi", image_path: "a.png" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't take 'image_path'");
+    expect(() =>
+      bindAction(
+        "slack",
+        "send_message",
+        { conversation_id: "C1", text: "hi", image_path: "a.png" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't take 'image_path'");
+    expect(() =>
+      bindAction(
+        "whatsapp",
+        "set_profile",
+        { name: "n", image_path: "a.png" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't take 'image_path'");
+  });
+});
+
 describe("shareSendResult", () => {
   test("keeps the outcome and drops the sending account", () => {
     expect(

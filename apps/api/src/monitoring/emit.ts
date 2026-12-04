@@ -16,7 +16,7 @@
 import type { Context } from "@opentelemetry/api";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import { getMonitoringLogger } from "./logger";
-import { RegexRedactor } from "./redactor";
+import { base64Replacer, RegexRedactor } from "./redactor";
 import { MONITORING_LOG_ATTR, MONITORING_LOG_TYPE_VALUE } from "./schema";
 import { truncateString } from "./truncate-string";
 
@@ -60,10 +60,12 @@ export function emitMonitoringLog(
     // the entire (potentially multi-MB) result through 5 regexes synchronously,
     // stalling the event loop before truncation threw most of it away.
     const redactedInput = redactor.redactString(
-      truncateString(JSON.stringify(params.toolArguments ?? {})),
+      truncateString(
+        JSON.stringify(params.toolArguments ?? {}, base64Replacer),
+      ),
     );
     const redactedOutput = redactor.redactString(
-      truncateString(JSON.stringify(params.result ?? {})),
+      truncateString(JSON.stringify(params.result ?? {}, base64Replacer)),
     );
     const redactedErrorMessage = params.errorMessage
       ? redactor.redactString(truncateString(params.errorMessage))
