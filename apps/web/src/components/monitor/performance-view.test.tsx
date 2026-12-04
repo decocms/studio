@@ -19,6 +19,9 @@ const state = {
   v8: true,
   /** `useSiteSendsTelemetry`: `undefined` while read. */
   sends: undefined as boolean | undefined,
+  metadata: { siteSlug: "store" } as Record<string, unknown>,
+  /** What the site's Deco Analytics status answers. */
+  status: { code: 200, body: { registered: true } as unknown },
 };
 
 const restore = {
@@ -54,18 +57,25 @@ mock.module("@/layouts/main-panel-tabs/monitor-v8-tab", () => ({
 mock.module("@/sdk", () => ({
   ...restore.sdk,
   useProjectContext: () => ({ org: { slug: "acme" }, locator: "acme/x" }),
-  useVirtualMCP: () => ({ id: "vm-1", metadata: { siteSlug: "store" } }),
+  useVirtualMCP: () => ({ id: "vm-1", metadata: state.metadata }),
   useVirtualMCPsNonBlocking: () => [],
 }));
 mock.module("./deco-stack", () => ({
   ...restore.decoStack,
-  DecoStack: () => <div data-testid="deco-analytics" />,
+  DecoStack: ({ section }: { section: string }) => (
+    <div data-testid="deco-analytics">{section}</div>
+  ),
 }));
 // The CDN serves nothing for a site off deco's CDN.
-globalThis.fetch = (async () =>
-  new Response(JSON.stringify({ data: null }), {
+globalThis.fetch = (async (input: RequestInfo | URL) => {
+  const status = String(input).includes("/analytics/status")
+    ? state.status
+    : { code: 200, body: { data: null } };
+  return new Response(JSON.stringify(status.body), {
+    status: status.code,
     headers: { "content-type": "application/json" },
-  })) as unknown as typeof fetch;
+  });
+}) as unknown as typeof fetch;
 
 const { PerformanceScreen } = await import("./performance-view");
 
@@ -81,6 +91,8 @@ const PROJECT: SiteProject = {
 beforeEach(() => {
   state.v8 = true;
   state.sends = undefined;
+  state.metadata = { siteSlug: "store" };
+  state.status = { code: 200, body: { registered: true } };
 });
 
 const body = () => within(document.body);
@@ -142,5 +154,51 @@ describe("Monitor › Performance of a v7 project", () => {
     await renderScreen();
     expect(await body().findByTestId("deco-analytics")).toBeTruthy();
     expect(body().queryByTestId("telemetry")).toBeNull();
+  });
+});
+
+describe("Monitor › Performance of a site deco doesn't host", () => {
+  const external = {
+    siteSlug: "store",
+    decoAnalytics: { id: "d-example-com", key: "dq_example" },
+  };
+
+  test("shows the Web Vitals its Deco Analytics tag measures", async () => {
+    state.metadata = external;
+    await renderScreen();
+    expect((await body().findByTestId("deco-analytics")).textContent).toBe(
+      "vitals",
+    );
+    expect(
+      body().getByText(/requests and bandwidth aren't measured/),
+    ).toBeTruthy();
+    expect(body().queryByTestId("telemetry")).toBeNull();
+  });
+
+  test("doesn't wait for the Monitor's project list", async () => {
+    state.metadata = external;
+    await renderScreen([]);
+    expect(await body().findByTestId("deco-analytics")).toBeTruthy();
+  });
+
+  test("says so when its analytics status can't be read", async () => {
+    state.metadata = external;
+    state.status = { code: 500, body: { error: "lookup failed" } };
+    await renderScreen();
+    expect(
+      await body().findByText("Failed to load analytics status"),
+    ).toBeTruthy();
+    expect(body().queryByTestId("deco-analytics")).toBeNull();
+  });
+
+  test("without a site slug, says it isn't on deco's CDN", async () => {
+    state.metadata = { decoAnalytics: external.decoAnalytics };
+    await renderScreen();
+    expect(
+      await body().findByText(
+        "This site isn't on deco's CDN, so it has no CDN performance",
+      ),
+    ).toBeTruthy();
+    expect(body().queryByTestId("deco-analytics")).toBeNull();
   });
 });
