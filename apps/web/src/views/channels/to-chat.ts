@@ -134,10 +134,13 @@ export function toChat(
         ? {
             id: who,
             name: nameOf(m),
-            // Only when stored: without one the skin draws the initials.
+            // Only when stored: without one the skin draws the initials. A
+            // connection added with a key sends the address itself.
             ...(fileUrl && m.author_avatar_path
               ? { photo: fileUrl(m.author_avatar_path) }
-              : {}),
+              : m.author_avatar_url
+                ? { photo: m.author_avatar_url }
+                : {}),
             // Beside a name, the number it came from (WhatsApp shows it).
             handle: m.author_name && phone ? phone : null,
           }

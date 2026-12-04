@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { ChannelVisibility, Database } from "./types";
 
 /**
- * Channels (migrations 276, 279): connections to outside sources and what
+ * Channels (migrations 276, 279, 284): connections to outside sources and what
  * their workers push through the ingestion route. Every read and write is
  * scoped by organization; ingestion is scoped by the connection its token
  * belongs to. A share key narrows reads further (`ChannelReadScope`).
@@ -70,6 +70,9 @@ const AttachmentSchema = z.object({
   path: mediaPath.optional(),
   media: AttachmentMediaSchema.optional(),
 });
+
+/** A path channels store a file at: a message's file or a person's picture. */
+export const ChannelFilePathSchema = z.union([mediaPath, avatarPath]);
 
 export type ChannelAttachment = z.infer<typeof AttachmentSchema>;
 
@@ -159,6 +162,23 @@ export interface ChannelConnection {
   created_at: string;
   updated_at: string;
   last_event_at: string | null;
+  /**
+   * Added with a key instead of a worker: it has no ingestion token, no hub
+   * link and no setup actions, and its conversations can't be labeled.
+   */
+  virtual: boolean;
+}
+
+/**
+ * A virtual connection's own secrets, never returned by a tool: the share key
+ * as the vault encrypted it, and the connection it reads in the organization
+ * that issued the key.
+ */
+export interface ChannelVirtualConnection {
+  id: string;
+  source: string;
+  encryptedKey: string;
+  originId: string;
 }
 
 /** What a connection's token resolves to: the connection and its organization. */
@@ -273,6 +293,14 @@ const ConversationCursor = z.object({
   c: z.string(),
   e: z.string(),
 });
+
+/** The cursor that continues a conversation list after `last`. */
+export const conversationCursorAfter = (last: {
+  connection_id: string;
+  id: string;
+  last_message_at: string | null;
+}): string =>
+  encodeCursor({ at: last.last_message_at, c: last.connection_id, e: last.id });
 const MessageCursor = z.object({ ts: z.string(), e: z.string() });
 
 /** The text a search matches; must stay identical to the `messages_fts` index. */
@@ -475,7 +503,73 @@ export class ChannelsStorage {
     return row ? { connection: connectionOf(row), token } : null;
   }
 
-  /** A new token for a connection; the old one stops working at once. */
+  /**
+   * A connection that reads another organization's connection through a share
+   * key (`encryptedKey`, already encrypted). It gets a token hash nobody holds
+   * the token of, so nothing can be ingested into it. Null when this key is
+   * already connected to that origin here.
+   */
+  async createVirtualConnection(input: {
+    organizationId: string;
+    source: string;
+    externalId: string;
+    name?: string;
+    createdBy?: string | null;
+    encryptedKey: string;
+    originId: string;
+  }): Promise<ChannelConnection | null> {
+    const row = await this.db
+      .insertInto("channels.connections")
+      .values({
+        id: generatePrefixedId("chan"),
+        organization_id: input.organizationId,
+        source: input.source,
+        external_id: input.externalId,
+        name: input.name ?? null,
+        kind: null,
+        token_hash: newToken().hash,
+        created_by: input.createdBy ?? null,
+        virtual_key: input.encryptedKey,
+        virtual_origin_id: input.originId,
+      })
+      .onConflict((oc) =>
+        oc.columns(["organization_id", "source", "external_id"]).doNothing(),
+      )
+      .returningAll()
+      .executeTakeFirst();
+    return row ? connectionOf(row) : null;
+  }
+
+  /** An org's virtual connections (one, when `connectionId` is given). */
+  async listVirtualConnections(
+    organizationId: string,
+    connectionId?: string,
+  ): Promise<ChannelVirtualConnection[]> {
+    let q = this.db
+      .selectFrom("channels.connections")
+      .select(["id", "source", "virtual_key", "virtual_origin_id"])
+      .where("organization_id", "=", organizationId)
+      .where("virtual_origin_id", "is not", null);
+    if (connectionId) q = q.where("id", "=", connectionId);
+    const rows = await q.orderBy("id").execute();
+    return rows.flatMap((r) =>
+      r.virtual_key && r.virtual_origin_id
+        ? [
+            {
+              id: r.id,
+              source: r.source,
+              encryptedKey: r.virtual_key,
+              originId: r.virtual_origin_id,
+            },
+          ]
+        : [],
+    );
+  }
+
+  /**
+   * A new token for a connection; the old one stops working at once. A
+   * virtual connection has none to rotate.
+   */
   async rotateToken(
     organizationId: string,
     connectionId: string,
@@ -486,6 +580,7 @@ export class ChannelsStorage {
       .set({ token_hash: hash, updated_at: new Date() })
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
+      .where("virtual_origin_id", "is", null)
       .executeTakeFirst();
     return Number(res.numUpdatedRows) > 0 ? token : null;
   }
@@ -553,6 +648,58 @@ export class ChannelsStorage {
       );
     }
     return (await q.executeTakeFirst()) !== undefined;
+  }
+
+  /**
+   * Whether a message a share key reads holds this stored file: one of its
+   * attachments, or its author's picture. The message is named by its key, so
+   * the check never scans a connection.
+   */
+  async holdsFile(
+    organizationId: string,
+    target: {
+      connectionId: string;
+      conversationId: string;
+      messageId: string;
+      path: string;
+    },
+    scope: ChannelReadScope,
+  ): Promise<boolean> {
+    const attached = JSON.stringify([{ path: target.path }]);
+    const row = await this.db
+      .selectFrom("channels.messages as m")
+      .select("m.external_id")
+      .where("m.organization_id", "=", organizationId)
+      .where("m.connection_id", "=", target.connectionId)
+      .where("m.conversation_id", "=", target.conversationId)
+      .where("m.external_id", "=", target.messageId)
+      .where(messageFilter("m", conversationFilters("c", scope)))
+      .where(
+        sql<boolean>`((jsonb_typeof(m.attachments) = 'array'
+            and m.attachments @> ${attached}::jsonb)
+          or exists (select 1 from channels.people p
+            where p.connection_id = m.connection_id
+              and p.organization_id = m.organization_id
+              and p.external_id = m.author_id
+              and p.raw #>> '{avatar,path}' = ${target.path}))`,
+      )
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  /** When a share key's conversations of a connection last had a message. */
+  async lastActivity(
+    organizationId: string,
+    connectionId: string,
+    scope: ChannelReadScope,
+  ): Promise<string | null> {
+    let q = this.db
+      .selectFrom("channels.conversations as c")
+      .select(sql<Date | null>`max(c.last_message_at)`.as("at"))
+      .where("c.organization_id", "=", organizationId)
+      .where("c.connection_id", "=", connectionId);
+    for (const filter of conversationFilters("c", scope)) q = q.where(filter);
+    return isoOrNull((await q.executeTakeFirst())?.at ?? null);
   }
 
   /**
@@ -638,6 +785,7 @@ export class ChannelsStorage {
         "channels.connections.organization_id",
       )
       .where("channels.connections.source_linked_at", "is not", null)
+      .where("channels.connections.virtual_origin_id", "is", null)
       .where(
         sql<boolean>`organization_settings.flags ->> 'channels_enabled' = 'true'`,
       )
@@ -777,6 +925,8 @@ export class ChannelsStorage {
         "source_error",
       ])
       .where("organization_id", "=", organizationId)
+      // A virtual connection has nothing in the hub to link.
+      .where("virtual_origin_id", "is", null)
       .orderBy("created_at", "desc")
       .execute();
     return rows.map((r) => ({
@@ -810,6 +960,7 @@ export class ChannelsStorage {
       })
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
+      .where("virtual_origin_id", "is", null)
       .executeTakeFirst();
     return Number(res.numUpdatedRows) > 0;
   }
@@ -1083,6 +1234,11 @@ export class ChannelsStorage {
       labelValueIds?: string[];
       limit: number;
       cursor?: string;
+      /**
+       * With `connectionId`: the id that one connection is listed under, in
+       * the rows and in the cursor's order (a virtual connection's own id).
+       */
+      as?: string;
     },
     scope: ChannelReadScope | null = null,
   ): Promise<{
@@ -1107,7 +1263,10 @@ export class ChannelsStorage {
       q = q.where("c.title", "ilike", `%${escapeLike(opts.query)}%`);
     }
     if (after) {
-      const tail = sql<boolean>`(c.connection_id, c.external_id) < (${after.c}, ${after.e})`;
+      const listed = opts.as
+        ? sql<string>`${opts.as}::text`
+        : sql<string>`c.connection_id`;
+      const tail = sql<boolean>`(${listed}, c.external_id) < (${after.c}, ${after.e})`;
       q = q.where(
         after.at === null
           ? sql<boolean>`c.last_message_at is null and ${tail}`
@@ -1127,7 +1286,7 @@ export class ChannelsStorage {
     const last = page.at(-1);
     return {
       conversations: page.map((r) => ({
-        connection_id: r.connection_id,
+        connection_id: opts.as ?? r.connection_id,
         id: r.external_id,
         kind: r.kind,
         title: r.title,
@@ -1142,7 +1301,7 @@ export class ChannelsStorage {
         rows.length > opts.limit && last
           ? encodeCursor({
               at: isoOrNull(last.last_message_at),
-              c: last.connection_id,
+              c: opts.as ?? last.connection_id,
               e: last.external_id,
             })
           : null,
@@ -1716,6 +1875,7 @@ function connectionOf(row: {
   created_at: Date;
   updated_at: Date;
   last_event_at: Date | null;
+  virtual_origin_id: string | null;
 }): ChannelConnection {
   return {
     id: row.id,
@@ -1727,6 +1887,7 @@ function connectionOf(row: {
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
     last_event_at: isoOrNull(row.last_event_at),
+    virtual: row.virtual_origin_id !== null,
   };
 }
 

@@ -32,6 +32,7 @@ const row = (over: Partial<MessageRow>): MessageRow => ({
   deleted_at: null,
   withheld: false,
   author_avatar_path: null,
+  author_avatar_url: null,
   ...over,
 });
 
@@ -56,6 +57,12 @@ describe("toChat", () => {
     ]);
     // No way to address the file: initials for everyone.
     expect(photos(toChat(rows))).toEqual([undefined, undefined]);
+  });
+
+  test("gives an author the picture address a connection added with a key sends", () => {
+    const url = "/api/org-one/channels/connections/chan_1/files?path=p";
+    const [m] = toChat([row({ author_id: "p-1", author_avatar_url: url })]);
+    expect(m?.author?.photo).toBe(url);
   });
 
   test("turns the tool's newest-first rows into a conversation read oldest first", () => {

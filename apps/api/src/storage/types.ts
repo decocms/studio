@@ -454,6 +454,10 @@ export interface ChannelsConnectionTable {
   source_synced_at: ChannelsOptionalStamp;
   source_linked_at: ChannelsOptionalStamp;
   source_linked_by: ChannelsOptional<string>;
+  /** Migration 284: the share key (vault-encrypted) a virtual connection reads through. */
+  virtual_key: ChannelsOptional<string>;
+  /** Migration 284: the connection it reads, in the organization that issued the key. */
+  virtual_origin_id: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {

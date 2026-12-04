@@ -741,8 +741,26 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        virtual: boolean;
       };
       token: string;
+    };
+  };
+  CHANNELS_CONNECTION_ADD: {
+    input: { key: string; name?: string | undefined };
+    output: {
+      connections: {
+        id: string;
+        source: string;
+        external_id: string;
+        name: string | null;
+        kind: string | null;
+        created_by: string | null;
+        created_at: string;
+        updated_at: string;
+        last_event_at: string | null;
+        virtual: boolean;
+      }[];
     };
   };
   CHANNELS_CONNECTION_ROTATE_TOKEN: {
@@ -762,6 +780,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        virtual: boolean;
       }[];
     };
   };
@@ -778,6 +797,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        virtual: boolean;
       };
       counts: { conversations: number; messages: number; people: number };
       last_event_at: string | null;
@@ -848,6 +868,7 @@ export interface StudioToolIO {
         deleted_at: string | null;
         withheld: boolean;
         author_avatar_path: string | null;
+        author_avatar_url: string | null;
       }[];
       next_before: string | null;
     };
@@ -879,6 +900,7 @@ export interface StudioToolIO {
         deleted_at: string | null;
         withheld: boolean;
         author_avatar_path: string | null;
+        author_avatar_url: string | null;
       }[];
     };
   };

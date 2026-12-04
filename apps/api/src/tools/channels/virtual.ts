@@ -1,0 +1,295 @@
+/**
+ * A virtual connection: a channel an organization added with a share key
+ * another organization issued (`CHANNELS_SHARE_KEY_CREATE`). It holds no
+ * conversations of its own. Every read opens the stored key again and runs,
+ * in this process, the same narrowed queries a request made with the key
+ * would, against the issuing organization's rows. A key that stopped being
+ * valid opens nothing, so the channel reads empty.
+ *
+ * Nothing here may reach a tool's output except through the functions that
+ * present rows under the virtual connection's own id: the issuing
+ * organization, its connection and the key stay inside this module's types.
+ */
+import { createHash } from "node:crypto";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { z } from "zod";
+import { checkApiKeyPermission } from "@/auth/api-key-permissions";
+import type { StudioContext } from "@/core/studio-context";
+import type {
+  ChannelConversation,
+  ChannelReadScope,
+  ChannelVirtualConnection,
+} from "@/storage/channels";
+import { channelOrgFs } from "./channel-org-fs";
+import { MEDIA_VOLUME } from "./hub-media";
+
+/** What `CHANNELS_SHARE_KEY_CREATE` writes in a key's metadata. */
+export const ChannelsScopeSchema = z.object({
+  labelValueIds: z.array(z.string().min(1).max(100)).max(50),
+  visibility: z.literal("external"),
+  /** Also post to the conversations it reads; keys without it only read. */
+  canSend: z.boolean().optional(),
+});
+
+/** A share key's narrowing: what it reads and whether it may post there. */
+export type ShareScope = ChannelReadScope & { canSend: boolean };
+
+/** A share key that verified just now, and the organization that issued it. */
+export interface OpenedShareKey {
+  organizationId: string;
+  scope: ShareScope;
+  keyId: string;
+  /** Who created the key: a send goes out under their name. */
+  keyUserId: string;
+  /** Whether the key's own permission list lets it run this tool. */
+  permits(tool: string): boolean;
+}
+
+/** Where a virtual connection reads right now. */
+export interface VirtualOrigin extends OpenedShareKey {
+  connectionId: string;
+}
+
+/**
+ * The share key behind `key`, or null: not a valid key, not a share key (a
+ * key without a well-formed narrowing would read a whole organization), or
+ * one whose organization has channels turned off, as its own requests would
+ * be refused.
+ */
+export async function openShareKey(
+  ctx: StudioContext,
+  key: string,
+): Promise<OpenedShareKey | null> {
+  const verified = await ctx.boundAuth.apiKey.verify(key);
+  if (!verified) return null;
+  const scope = ChannelsScopeSchema.safeParse(verified.metadata.channelsScope);
+  if (!scope.success) return null;
+  const organization = z
+    .object({ id: z.string().min(1) })
+    .safeParse(verified.metadata.organization);
+  if (!organization.success) return null;
+  const settings = await ctx.storage.organizationSettings.get(
+    organization.data.id,
+  );
+  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
+  return {
+    organizationId: organization.data.id,
+    scope: {
+      labelValueIds: scope.data.labelValueIds,
+      canSend: scope.data.canSend === true,
+    },
+    keyId: verified.id,
+    keyUserId: verified.userId,
+    permits: (tool) =>
+      checkApiKeyPermission(verified.permissions, { self: [tool] }),
+  };
+}
+
+/**
+ * Where each of an organization's virtual connections reads, for a caller
+ * running `tool`. One left out reads empty: its key no longer opens, no
+ * longer permits that tool, or was issued by this same organization.
+ */
+export async function resolveVirtual(
+  ctx: StudioContext,
+  organizationId: string,
+  connections: ChannelVirtualConnection[],
+  tool: string,
+): Promise<Map<string, VirtualOrigin>> {
+  const opened = new Map<string, Promise<OpenedShareKey | null>>();
+  const open = (encryptedKey: string) => {
+    const known = opened.get(encryptedKey);
+    if (known) return known;
+    const pending = ctx.vault
+      .decrypt(encryptedKey)
+      .then((key) => openShareKey(ctx, key))
+      // A key that can't be decrypted or checked opens nothing.
+      .catch(() => null);
+    opened.set(encryptedKey, pending);
+    return pending;
+  };
+  const origins = new Map<string, VirtualOrigin>();
+  for (const connection of connections) {
+    const key = await open(connection.encryptedKey);
+    if (!key || key.organizationId === organizationId || !key.permits(tool)) {
+      continue;
+    }
+    origins.set(connection.id, { ...key, connectionId: connection.originId });
+  }
+  return origins;
+}
+
+/**
+ * The account id a virtual connection is stored under: the same key added
+ * again for the same origin collides with it, and it names neither.
+ */
+export const virtualExternalId = (keyId: string, originId: string) =>
+  `key_${createHash("sha256").update(`${keyId}\u0000${originId}`).digest("hex").slice(0, 24)}`;
+
+/**
+ * A conversation of a virtual connection as its organization sees it. Labels
+ * and visibility are the issuing organization's own sharing rules, so none
+ * are shown: here it is a conversation nobody else reads.
+ */
+export const virtualConversation = (
+  conversation: ChannelConversation,
+): ChannelConversation => ({
+  ...conversation,
+  visibility: "internal",
+  labels: [],
+});
+
+/**
+ * An attachment whose `path` is a stored file, apart from the rest of it; a
+ * `path` from elsewhere is not one.
+ */
+export function fileOf(
+  attachment: unknown,
+): { path: string; rest: Record<string, unknown> } | null {
+  if (typeof attachment !== "object" || attachment === null) return null;
+  const { path, ...rest }: Record<string, unknown> = { ...attachment };
+  return typeof path === "string" && path.startsWith("channels/media/")
+    ? { path, rest }
+    : null;
+}
+
+/** Where a file of a virtual connection's message is read from. */
+export const virtualFileUrl = (
+  organizationSlug: string,
+  connectionId: string,
+  file: { conversationId: string; messageId: string; path: string },
+) =>
+  `/api/${encodeURIComponent(organizationSlug)}/channels/connections/${encodeURIComponent(connectionId)}/files?${new URLSearchParams(
+    {
+      conversation: file.conversationId,
+      message: file.messageId,
+      path: file.path,
+    },
+  )}`;
+
+/** The issuing organization's files, read only after a scope check. */
+export const originFiles = (ctx: StudioContext, origin: VirtualOrigin) =>
+  channelOrgFs(ctx.db, origin.organizationId);
+
+/**
+ * Messages read through a virtual connection, as its organization sees them:
+ * under the connection's own id, and with each stored file as an address of
+ * this organization's (`virtualFileUrl`) instead of a path, since the file
+ * isn't in its `home` volume. A file that isn't there now gets no address,
+ * and neither does any when the organization has no slug to address it by.
+ */
+export async function virtualMessages<
+  T extends {
+    connection_id: string;
+    conversation_id: string;
+    id: string;
+    author_avatar_path: string | null;
+    attachments: unknown;
+  },
+>(
+  ctx: StudioContext,
+  organizationSlug: string | undefined,
+  connectionId: string,
+  origin: VirtualOrigin,
+  messages: T[],
+): Promise<(T & { author_avatar_url: string | null })[]> {
+  const attachmentsOf = (m: T): unknown[] =>
+    Array.isArray(m.attachments) ? m.attachments : [];
+  const paths = [
+    ...new Set(
+      messages.flatMap((m) => [
+        ...(m.author_avatar_path ? [m.author_avatar_path] : []),
+        ...attachmentsOf(m).flatMap((a) => fileOf(a)?.path ?? []),
+      ]),
+    ),
+  ];
+  const live =
+    paths.length > 0 && organizationSlug
+      ? await originFiles(ctx, origin).filesExist(MEDIA_VOLUME, paths)
+      : new Set<string>();
+  return messages.map((m) => {
+    const urlOf = (path: string) =>
+      virtualFileUrl(organizationSlug ?? "", connectionId, {
+        conversationId: m.conversation_id,
+        messageId: m.id,
+        path,
+      });
+    return {
+      ...m,
+      connection_id: connectionId,
+      author_avatar_path: null,
+      author_avatar_url:
+        m.author_avatar_path && live.has(m.author_avatar_path)
+          ? urlOf(m.author_avatar_path)
+          : null,
+      attachments: Array.isArray(m.attachments)
+        ? attachmentsOf(m).map((a) => {
+            const file = fileOf(a);
+            if (!file) return a;
+            const there = live.has(file.path);
+            const { media } = file.rest;
+            return {
+              ...file.rest,
+              ...(there ? { url: urlOf(file.path) } : {}),
+              ...(typeof media === "object" && media !== null
+                ? { media: { ...media, status: there ? "copied" : "pending" } }
+                : {}),
+            };
+          })
+        : m.attachments,
+    };
+  });
+}
+
+/**
+ * Lists that are each already in order, as one list in that order, cut at
+ * `limit`. A tie between two lists keeps the earlier list first.
+ */
+function mergeOrdered<T>(
+  lists: T[][],
+  limit: number,
+  before: (a: T, b: T) => boolean,
+): T[] {
+  const at = lists.map(() => 0);
+  const merged: T[] = [];
+  while (merged.length < limit) {
+    let pick = -1;
+    for (let i = 0; i < lists.length; i++) {
+      const head = lists[i]?.[at[i] ?? 0];
+      if (head === undefined) continue;
+      const best = pick === -1 ? undefined : lists[pick]?.[at[pick] ?? 0];
+      if (best === undefined || before(head, best)) pick = i;
+    }
+    const next = pick === -1 ? undefined : lists[pick]?.[at[pick] ?? 0];
+    if (next === undefined) break;
+    merged.push(next);
+    at[pick] = (at[pick] ?? 0) + 1;
+  }
+  return merged;
+}
+
+/**
+ * Pages of conversations (the organization's own, then one per virtual
+ * connection), newest activity first as `listConversations` orders them:
+ * never-active ones last, and the connection id deciding a tie.
+ */
+export function mergeConversations<
+  T extends { connection_id: string; last_message_at: string | null },
+>(pages: T[][], limit: number): T[] {
+  return mergeOrdered(pages, limit, (a, b) => {
+    if (a.last_message_at !== b.last_message_at) {
+      if (a.last_message_at === null) return false;
+      if (b.last_message_at === null) return true;
+      return a.last_message_at > b.last_message_at;
+    }
+    return a.connection_id > b.connection_id;
+  });
+}
+
+/** Search results from several places, newest first. */
+export function mergeMessages<T extends { ts: string }>(
+  lists: T[][],
+  limit: number,
+): T[] {
+  return mergeOrdered(lists, limit, (a, b) => a.ts > b.ts);
+}

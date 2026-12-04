@@ -277,7 +277,9 @@ function Overview({ connection }: { connection: Connection }) {
             {connectionLabel(connection)}
           </h2>
           <p className="truncate text-sm text-muted-foreground">
-            {channelName(connection.source)} · {connection.external_id}
+            {connection.virtual
+              ? channelName(connection.source)
+              : `${channelName(connection.source)} · ${connection.external_id}`}
           </p>
         </div>
       </header>
@@ -341,11 +343,15 @@ function Overview({ connection }: { connection: Connection }) {
             t("channels.neverEvent")
           )}
         </Fact>
-        <Fact label={t("channels.fact.sync")}>
-          {data?.sync.source_cursor_at
-            ? t("channels.sync.upTo", { time: ago(data.sync.source_cursor_at) })
-            : t("channels.sync.none")}
-        </Fact>
+        {!connection.virtual && (
+          <Fact label={t("channels.fact.sync")}>
+            {data?.sync.source_cursor_at
+              ? t("channels.sync.upTo", {
+                  time: ago(data.sync.source_cursor_at),
+                })
+              : t("channels.sync.none")}
+          </Fact>
+        )}
         <Fact label={t("channels.fact.created")}>
           {new Date(connection.created_at).toLocaleDateString(language, {
             dateStyle: "medium",
@@ -356,20 +362,22 @@ function Overview({ connection }: { connection: Connection }) {
         )}
       </dl>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium text-foreground">
-          {t("channels.ingest.title")}
-        </h3>
-        <p className="text-sm text-muted-foreground">
-          {t("channels.ingest.description")}
-        </p>
-        <div className="rounded-lg border">
-          <CopySnippet
-            label={t("channels.token.studioAddress")}
-            code={studioAddress()}
-          />
-        </div>
-      </section>
+      {!connection.virtual && (
+        <section className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium text-foreground">
+            {t("channels.ingest.title")}
+          </h3>
+          <p className="text-sm text-muted-foreground">
+            {t("channels.ingest.description")}
+          </p>
+          <div className="rounded-lg border">
+            <CopySnippet
+              label={t("channels.token.studioAddress")}
+              code={studioAddress()}
+            />
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -409,6 +409,7 @@ const ALL_TOOL_NAMES = [
   "CHANNEL_ACCOUNT_LIST",
   "CHANNEL_ACCOUNT_DISCONNECT",
   "CHANNELS_CONNECTION_CREATE",
+  "CHANNELS_CONNECTION_ADD",
   "CHANNELS_CONNECTION_ROTATE_TOKEN",
   "CHANNELS_CONNECTION_LIST",
   "CHANNELS_CONNECTION_GET",
@@ -1874,6 +1875,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Connections",
   },
   {
+    name: "CHANNELS_CONNECTION_ADD",
+    description: "Add a channel with a channel key you were given",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_CONNECTION_ROTATE_TOKEN",
     description: "Issue a new ingestion token for a channel connection",
     category: "Connections",
@@ -2514,6 +2520,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "PLAN_DIAGNOSIS_SETUP",
       // A channel connection's token lets its worker write into the org.
       "CHANNELS_CONNECTION_CREATE",
+      "CHANNELS_CONNECTION_ADD",
       "CHANNELS_CONNECTION_ROTATE_TOKEN",
       "CHANNELS_CONNECTION_DELETE",
       // Pairing, bots, groups: everything a channel's worker does but send.

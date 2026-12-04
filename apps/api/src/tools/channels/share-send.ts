@@ -48,21 +48,21 @@ export function shareSendOf(
   source: string,
   tool: string,
   args: Record<string, unknown>,
+  /** Who is refused, in the caller's terms. */
+  who = "A shared channels key",
 ): ShareSend {
   if (tool !== "send_message") {
-    throw new Error(
-      `A shared channels key can only run send_message, not '${tool}'.`,
-    );
+    throw new Error(`${who} can only run send_message, not '${tool}'.`);
   }
   const spec = SEND_MESSAGE[source];
   if (!spec) {
-    throw new Error(`A shared channels key can't send through ${source}.`);
+    throw new Error(`${who} can't send through ${source}.`);
   }
   const allowed = [spec.conversation, spec.replyTo, ...spec.content];
   const extra = Object.keys(args).filter((key) => !allowed.includes(key));
   if (extra.length > 0) {
     throw new Error(
-      `A shared channels key can't set ${extra.map((k) => `'${k}'`).join(", ")}: only ${allowed.join(", ")}.`,
+      `${who} can't set ${extra.map((k) => `'${k}'`).join(", ")}: only ${allowed.join(", ")}.`,
     );
   }
   const conversationId = args[spec.conversation];
