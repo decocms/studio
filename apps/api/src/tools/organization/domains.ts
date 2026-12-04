@@ -10,6 +10,7 @@
 
 import { z } from "zod";
 import { GENERIC_EMAIL_DOMAINS } from "../../auth";
+import { isCorporateEmailDomain } from "../../auth/org-assurance-policy";
 import {
   checkDomainTxt,
   generateVerificationToken,
@@ -201,6 +202,11 @@ export const ORGANIZATION_DOMAIN_UPDATE = defineTool({
     if (input.joinMode !== "off" && domain.verificationStatus !== "verified") {
       throw new Error(
         "Verify the domain before enabling auto-join or requests.",
+      );
+    }
+    if (input.joinMode !== "off" && !isCorporateEmailDomain(domain.domain)) {
+      throw new Error(
+        `Cannot enable auto-join or requests for public or disposable email domain "${domain.domain}".`,
       );
     }
 

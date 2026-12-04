@@ -1,5 +1,7 @@
+import { disposableEmailBlocklist } from "disposable-email-domains-js";
+
 /**
- * Generic email providers that should be skipped for domain-based auto-join.
+ * Public and disposable email providers that should be skipped for domain-based auto-join.
  */
 const GENERIC_EMAIL_DOMAINS = new Set([
   "gmail.com",
@@ -22,6 +24,51 @@ const GENERIC_EMAIL_DOMAINS = new Set([
   "gmx.net",
   "tutanota.com",
   "fastmail.com",
+  "aim.com",
+  "aol.co.uk",
+  "aol.com.br",
+  "aol.de",
+  "aol.fr",
+  "bol.com.br",
+  "gmx.at",
+  "gmx.ch",
+  "gmx.de",
+  "hotmail.co.uk",
+  "hotmail.com.br",
+  "hotmail.es",
+  "hotmail.fr",
+  "hotmail.it",
+  "ig.com.br",
+  "inbox.ru",
+  "libero.it",
+  "live.co.uk",
+  "live.com.br",
+  "mail.ru",
+  "msn.com",
+  "naver.com",
+  "outlook.com.br",
+  "outlook.es",
+  "outlook.fr",
+  "pm.me",
+  "protonmail.ch",
+  "qq.com",
+  "rambler.ru",
+  "terra.com.br",
+  "uol.com.br",
+  "web.de",
+  "yahoo.com.ar",
+  "yahoo.com.br",
+  "yahoo.com.mx",
+  "yahoo.de",
+  "yahoo.es",
+  "yahoo.fr",
+  "yahoo.it",
+  "yandex.ru",
+  "ymail.com",
+  "zohomail.com",
+  "126.com",
+  "163.com",
+  ...disposableEmailBlocklist(),
 ]);
 
 export interface EmailUserLike {
