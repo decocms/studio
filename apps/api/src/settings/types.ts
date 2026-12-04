@@ -187,6 +187,9 @@ export interface Settings {
    *  VTEX MCP) stay internal instead of egressing through the public ingress.
    *  Empty = off. See mcp-clients/outbound/internalize-url.ts. */
   mcpInternalHostMap: Record<string, string>;
+  /** Let connections reach private-network MCP servers (MCP_ALLOW_PRIVATE_URLS)
+   *  — for local development, e2e and self-hosted networks. Off = blocked. */
+  mcpAllowPrivateUrls: boolean;
   /** JSON array of public skill-set sources overlaid on the built-in
    *  defaults (see file-storage/public-sets.ts). */
   orgFsPublicSetsJson: string | undefined;

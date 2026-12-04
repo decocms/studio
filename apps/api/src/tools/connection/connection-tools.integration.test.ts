@@ -247,6 +247,24 @@ describe("Connection Tools", () => {
       expect(result.item.status).toBe("active");
     });
 
+    it("rejects a cloud-metadata URL instead of saving it", async () => {
+      await expect(
+        COLLECTION_CONNECTIONS_CREATE.execute(
+          {
+            data: {
+              title: "Metadata",
+              connection_type: "HTTP",
+              connection_url: "http://169.254.169.254/latest/meta-data/",
+            },
+          },
+          ctx,
+        ),
+      ).rejects.toThrow("URLs targeting private networks are not allowed");
+
+      const { items } = await ctx.storage.connections.list("org_123");
+      expect(items.some((c) => c.title === "Metadata")).toBe(false);
+    });
+
     it("derives credential grants and delivers vault bootstrap for initial configuration scopes", async () => {
       const target = await ctx.storage.connections.create({
         id: "conn_create_vault_target",
