@@ -36,17 +36,19 @@ When the answer is data — numbers to compare, a series over time, a table —
 draw it: a PNG chart, or a table rendered as an image. Post it in the chat
 (the context says how), then answer in text with only the takeaway.
 
-Generate an image with your own `generate_image` tool (search your tools for
-it), not an image tool of one of the org's connections. It is a file in the
-sandbox: `generate_image` puts it in `output/`.
-Never paste its base64 into a tool call: pipe it from the shell, where the
-bytes never pass through you. Find the Channels call's name with
-`typegen tools | grep channel_tool`, then:
+Generate an image with your own `generate_image` tool, not an image tool of
+one of the org's connections. It saves the image in `output/`. Never paste
+an image's base64 into a tool call: pipe it from the shell, so the bytes
+never pass through you. `<call>` is the Channels call the context names
+(`call_channel_tool` or `org_channel_tool`), `<channels>` its connection's id
+(`CONNECTION_TOOLS_SEARCH` for it):
 
 ```bash
-base64 -w0 output/chart.png | jq -Rs '{source: "whatsapp", tool: "send_message",
-  arguments: {group_jid: "<group>", bot: "<bot>", text: "<caption>", image: .}}' \
-  | typegen call <its name> -
+base64 -w0 output/chart.png | jq -Rs '{connectionId: "<channels>",
+  toolName: "<call>", arguments: {source: "whatsapp",
+  tool: "send_message", arguments: {group_jid: "<group>", bot: "<bot>",
+  text: "<caption>", image: .}}}' \
+  | decocms tools call CONNECTION_TOOL_CALL --org <org> -d @-
 ```
 
 A group takes images; a DM takes text only.
