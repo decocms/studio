@@ -359,6 +359,7 @@ export function resolveConfig(
       nodeEnv !== "development",
     ),
     mcpInternalHostMap: parseHostOriginMap(envVars.MCP_INTERNAL_HOST_MAP),
+    mcpAllowPrivateUrls: toBool(envVars.MCP_ALLOW_PRIVATE_URLS),
     orgFsPublicSetsJson: envVars.ORGFS_PUBLIC_SETS,
     orgFsMountsDisabled: toBool(envVars.DISABLE_ORGFS_MOUNTS),
     decopilotMaxConcurrentSubagents: toPositiveIntegerOrDefault(

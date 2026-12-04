@@ -1,5 +1,6 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import {
+  createGuardedRedirectFetch,
   createNoRedirectFetch,
   guardAgainstPrivateUrl,
   isPrivateUrl,
@@ -201,5 +202,85 @@ describe("createNoRedirectFetch", () => {
     const res = await wrapped("http://example.com/mcp", { method: "POST" });
     expect(res.status).toBe(200);
     expect(seenInit?.redirect).toBe("manual");
+  });
+});
+
+describe("createGuardedRedirectFetch", () => {
+  const seen: { path: string; method: string; body: string; auth: string }[] =
+    [];
+  const record = async (req: Request) => {
+    const { pathname } = new URL(req.url);
+    seen.push({
+      path: pathname,
+      method: req.method,
+      body: await req.text(),
+      auth: req.headers.get("authorization") ?? "",
+    });
+    return pathname;
+  };
+  const other = Bun.serve({
+    port: 0,
+    fetch: async (req) => new Response(await record(req)),
+  });
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const path = await record(req);
+      if (path === "/mcp") return Response.redirect("/mcp/", 307);
+      if (path === "/metadata-307")
+        return Response.redirect("http://169.254.169.254/latest/", 307);
+      if (path === "/metadata-302")
+        return Response.redirect("http://169.254.169.254/latest/", 302);
+      if (path === "/elsewhere")
+        return Response.redirect(`${other.url.origin}/landed`, 307);
+      return new Response(`ok ${path}`);
+    },
+  });
+  afterAll(() => {
+    server.stop(true);
+    other.stop(true);
+  });
+  const post = { method: "POST", body: '{"id":1}' };
+  const auth = { authorization: "Bearer secret" };
+
+  it("follows a 307 the guard allows and resends the method, body and credentials", async () => {
+    seen.length = 0;
+    const allowSameOrigin = async (url: string) =>
+      new URL(url).origin === server.url.origin
+        ? null
+        : guardAgainstPrivateUrl(url);
+    const res = await createGuardedRedirectFetch(allowSameOrigin)(
+      `${server.url.origin}/mcp`,
+      { ...post, headers: auth },
+    );
+    expect(await res.text()).toBe("ok /mcp/");
+    expect(seen[1]).toEqual({
+      path: "/mcp/",
+      method: "POST",
+      body: '{"id":1}',
+      auth: "Bearer secret",
+    });
+  });
+
+  it("refuses a 307 or 302 that hops to a cloud-metadata address", async () => {
+    const wrapped = createGuardedRedirectFetch(guardAgainstPrivateUrl);
+    for (const path of ["/metadata-307", "/metadata-302"]) {
+      await expect(
+        wrapped(`${server.url.origin}${path}`, post),
+      ).rejects.toThrow(
+        "Refusing to follow a redirect: URLs targeting private networks are not allowed",
+      );
+    }
+  });
+
+  it("drops Authorization on a hop to another origin the guard allows", async () => {
+    seen.length = 0;
+    const res = await createGuardedRedirectFetch(async () => null)(
+      `${server.url.origin}/elsewhere`,
+      { ...post, headers: auth },
+    );
+    expect(await res.text()).toBe("/landed");
+    expect(seen[1]?.auth).toBe("");
+    expect(seen[1]?.body).toBe('{"id":1}');
   });
 });
