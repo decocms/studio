@@ -36,7 +36,9 @@ When the answer is data — numbers to compare, a series over time, a table —
 draw it: a PNG chart, or a table rendered as an image. Post it in the chat
 (the context says how), then answer in text with only the takeaway.
 
-An image is a file in the sandbox (`generate_image` puts it in `output/`).
+Generate an image with your own `generate_image` tool (search your tools for
+it), not an image tool of one of the org's connections. It is a file in the
+sandbox: `generate_image` puts it in `output/`.
 Never paste its base64 into a tool call: pipe it from the shell, where the
 bytes never pass through you. Find the Channels call's name with
 `typegen tools | grep channel_tool`, then:
