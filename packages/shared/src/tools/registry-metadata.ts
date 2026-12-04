@@ -224,6 +224,8 @@ const ALL_TOOL_NAMES = [
   "AI_PLAN_LIST",
   "AI_PLAN_SET",
   "AI_PLAN_INVOICE_UPGRADE",
+  "AI_CREDITS_INVOICE_STATUS",
+  "AI_CREDITS_INVOICE_TOPUP",
 
   // Claude subscription (per-user OAuth credential for the claude-code harness)
   "CODEX_SUBSCRIPTION_CONNECT",
@@ -1336,6 +1338,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "AI_PLAN_INVOICE_UPGRADE",
     description: "Move the organization to a paid plan billed on its invoice",
+    category: "AI Providers",
+  },
+  {
+    name: "AI_CREDITS_INVOICE_STATUS",
+    description: "Whether AI credits can go on the organization's invoice",
+    category: "AI Providers",
+  },
+  {
+    name: "AI_CREDITS_INVOICE_TOPUP",
+    description: "Add AI credits billed on the organization's invoice",
     category: "AI Providers",
   },
   // Secrets tools
@@ -2739,6 +2751,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AI_PLAN_LIST",
       "AI_PLAN_SET",
       "AI_PLAN_INVOICE_UPGRADE",
+      "AI_CREDITS_INVOICE_STATUS",
+      "AI_CREDITS_INVOICE_TOPUP",
       "CLAUDE_SUBSCRIPTION_CONNECT",
       "CLAUDE_SUBSCRIPTION_STATUS",
       "CLAUDE_SUBSCRIPTION_DISCONNECT",

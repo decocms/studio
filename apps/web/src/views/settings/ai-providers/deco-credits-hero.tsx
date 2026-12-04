@@ -31,6 +31,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import { useFeature, usePlansEnabled } from "@/hooks/use-entitlements";
 import { useT } from "@/i18n/use-t.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
+import { InvoiceTopUp } from "@/components/credits/invoice-top-up";
 
 // ── Quick Top-Up presets ──────────────────────────────────────────────
 
@@ -158,6 +159,7 @@ export function QuickTopUp() {
           </>
         )}
       </div>
+      <InvoiceTopUp />
     </div>
   );
 }

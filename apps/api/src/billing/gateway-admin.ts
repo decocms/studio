@@ -220,6 +220,97 @@ export async function requestGatewayInvoiceUpgrade(input: {
   return parsed.data;
 }
 
+const invoiceCreditsResponseSchema = z.object({
+  credit: z.object({ id: z.string(), priceCents: z.number().int() }),
+});
+
+/**
+ * AI credits "on my invoice": the gateway credits the org now and records the
+ * price (credit + fee) for finance to bill on the next monthly invoice. It
+ * re-checks the flag, the cap and the one-pending rule itself; a refusal comes
+ * back as a GatewayAdminPermanentError whose `reason` is its sentence.
+ */
+export async function requestGatewayInvoiceCredits(input: {
+  organizationId: string;
+  creditCents: number;
+  feePercent: number;
+  requestedBy: string;
+}): Promise<{ id: string; priceCents: number }> {
+  if (!gatewayAdminConfigured()) {
+    throw new Error("gateway admin not configured — cannot add credits");
+  }
+  const text = await postGatewayAdmin(
+    "/api/admin/credits/invoice",
+    {
+      orgId: input.organizationId,
+      creditUsd: input.creditCents / 100,
+      feePercent: input.feePercent,
+      requestedBy: input.requestedBy,
+    },
+    "gateway invoice credits",
+  );
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  const parsed = invoiceCreditsResponseSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new Error(
+      "Adding credits to your invoice is unavailable right now. Nothing was charged.",
+    );
+  }
+  return {
+    id: parsed.data.credit.id,
+    priceCents: parsed.data.credit.priceCents,
+  };
+}
+
+const pendingChargesSchema = z.object({
+  charges: z.array(
+    z.object({
+      kind: z.string(),
+      usdCents: z.number(),
+      createdAt: z.string().optional(),
+    }),
+  ),
+});
+
+/**
+ * The org's credit purchase still waiting for its invoice, or null. Throws
+ * when the gateway cannot answer: the caller must not offer the option on a
+ * guess.
+ */
+export async function getGatewayPendingInvoiceCredit(
+  organizationId: string,
+  now = new Date(),
+): Promise<{ priceCents: number; createdAt: string } | null> {
+  if (!gatewayAdminConfigured()) {
+    throw new Error("gateway admin not configured");
+  }
+  const settings = getSettings();
+  const month = now.toISOString().slice(0, 7);
+  const res = await fetch(
+    `${settings.aiGatewayUrl}/api/admin/invoice-charges?month=${month}&orgIds=${encodeURIComponent(organizationId)}`,
+    {
+      headers: { Authorization: `Bearer ${settings.aiGatewayAdminToken}` },
+      signal: AbortSignal.timeout(5_000),
+    },
+  );
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new Error(`gateway invoice charges → ${res.status}`);
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  const parsed = pendingChargesSchema.safeParse(body);
+  if (!parsed.success)
+    throw new Error("gateway invoice charges: unexpected answer");
+  const credit = parsed.data.charges.find((c) => c.kind === "credits");
+  return credit
+    ? { priceCents: credit.usdCents, createdAt: credit.createdAt ?? "" }
+    : null;
+}
+
 const TOPUP_FEE_TTL_MS = 60_000;
 let topUpFeeCache: { value: number | null; at: number } | null = null;
 

@@ -1,0 +1,93 @@
+/**
+ * AI credits on invoice: shown only to orgs deco enabled, with the fee and the
+ * total before confirming, and locked while a purchase waits for its invoice.
+ */
+import { expect, test } from "@playwright/experimental-ct-react";
+import type { Page } from "@playwright/test";
+import { InvoiceTopUpHarness } from "../harness/invoice-top-up-harness";
+
+test.use({ locale: "en-US" });
+
+interface World {
+  available: boolean;
+  pending: { priceCents: number; createdAt: string } | null;
+  calls: { tool: string; input: Record<string, unknown> }[];
+}
+
+async function serve(page: Page, w: World) {
+  await page.route(
+    (url) => url.hostname !== "localhost" && url.hostname !== "127.0.0.1",
+    (route) => route.abort(),
+  );
+  await page.route("**/api/**", (route) =>
+    route.fulfill({ status: 404, json: { error: "not stubbed" } }),
+  );
+  await page.route("**/api/auth/**", (route) => route.fulfill({ json: null }));
+  await page.route("**/api/acme/tools/AI_CREDITS_INVOICE_STATUS", (route) =>
+    route.fulfill({
+      json: { available: w.available, feePercent: 15, pending: w.pending },
+    }),
+  );
+  await page.route("**/api/acme/tools/AI_CREDITS_INVOICE_TOPUP", (route) => {
+    const input = (route.request().postDataJSON() ?? {}) as Record<
+      string,
+      unknown
+    >;
+    w.calls.push({ tool: "AI_CREDITS_INVOICE_TOPUP", input });
+    w.pending = { priceCents: 5750, createdAt: "2026-12-04T12:00:00.000Z" };
+    return route.fulfill({
+      json: { creditCents: 5000, priceCents: 5750, feePercent: 15 },
+    });
+  });
+}
+
+test("an enabled org sees the fee and the total before it confirms", async ({
+  mount,
+  page,
+}) => {
+  const w: World = { available: true, pending: null, calls: [] };
+  await serve(page, w);
+  const c = await mount(<InvoiceTopUpHarness />);
+  await expect(c.getByText("Add to my invoice")).toBeVisible();
+  await c.getByRole("button", { name: "US$ 50" }).click();
+  await expect(c.getByText("US$ 50.00 + 15% fee = US$ 57.50")).toBeVisible();
+  await expect(
+    c.getByText(
+      "US$ 50.00 of AI credits now. US$ 57.50 goes on your next deco invoice. No card needed.",
+    ),
+  ).toBeVisible();
+  await expect(c.getByTestId("card")).toHaveScreenshot(
+    "invoice-top-up-confirm.png",
+  );
+  await c.getByRole("button", { name: "Add to invoice" }).click();
+  await expect.poll(() => w.calls.length).toBe(1);
+  expect(w.calls[0]?.input).toEqual({ creditCents: 5000 });
+});
+
+test("a purchase waiting for its invoice locks the option", async ({
+  mount,
+  page,
+}) => {
+  await serve(page, {
+    available: true,
+    pending: { priceCents: 5750, createdAt: "2026-12-04T12:00:00.000Z" },
+    calls: [],
+  });
+  const c = await mount(<InvoiceTopUpHarness />);
+  await expect(
+    c.getByText(
+      "US$ 57.50 is already waiting for your next invoice. You can add more after it is billed.",
+    ),
+  ).toBeVisible();
+  await expect(c.getByRole("button", { name: "US$ 50" })).toHaveCount(0);
+  await expect(c.getByTestId("card")).toHaveScreenshot(
+    "invoice-top-up-pending.png",
+  );
+});
+
+test("an org deco did not enable sees nothing", async ({ mount, page }) => {
+  await serve(page, { available: false, pending: null, calls: [] });
+  const c = await mount(<InvoiceTopUpHarness />);
+  await page.waitForTimeout(300);
+  await expect(c.getByText("Add to my invoice")).toHaveCount(0);
+});
