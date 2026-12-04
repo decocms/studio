@@ -256,6 +256,16 @@ export class AccessControl {
    * Better Auth grant.
    */
   private async checkMemberAccess(resource: string): Promise<boolean> {
+    // Before the role grants; matching `resource` covers HTTP routes (no tool) and renamed tools' legacy scopes.
+    const toolScopes = this.boundAuth?.oauthToolScopes;
+    if (
+      toolScopes &&
+      this.connectionId === "self" &&
+      !toolScopes.has(resource) &&
+      !(this.toolName && toolScopes.has(this.toolName))
+    ) {
+      return false;
+    }
     if (this.userId && this.role && BASIC_USAGE_TOOLS.has(resource)) {
       return true;
     }
