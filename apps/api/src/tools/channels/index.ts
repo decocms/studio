@@ -42,6 +42,7 @@ import {
   virtualMessages,
 } from "./virtual";
 import { withSentFile } from "./send-file";
+import { hubHasMessage } from "./hub-messages";
 import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
 
 const SOURCES = [
@@ -908,7 +909,35 @@ const ActionOutput = z.object({ result: z.unknown() });
 const NOT_ITS_CONVERSATION =
   "That conversation isn't one of this connection's.";
 
-const NOT_ITS_MESSAGE = "The message to answer isn't in that conversation.";
+const NOT_ITS_MESSAGE = "That message isn't in that conversation.";
+
+/**
+ * Whether the message an action names is one of the conversation's, which
+ * was already checked as the caller's: in Studio's copy, or, for one that
+ * just arrived and isn't copied yet, at the hub for the connection's account.
+ */
+async function holdsMessage(
+  ctx: StudioContext,
+  organizationId: string,
+  target: ActionTarget,
+  conversation: { connectionId: string; conversationId: string },
+  messageId: string,
+  scope: ChannelReadScope | null,
+): Promise<boolean> {
+  return (
+    (await ctx.storage.channels.holdsConversation(
+      organizationId,
+      { ...conversation, messageId },
+      scope,
+    )) ||
+    hubHasMessage({
+      source: target.source,
+      account: target.account,
+      conversationId: conversation.conversationId,
+      messageId,
+    })
+  );
+}
 
 /**
  * Run a bound action: the worker only checks that the account can act where
@@ -998,10 +1027,13 @@ async function runAction(
       throw new Error(NOT_ITS_CONVERSATION);
     }
     if (
-      bound.replyTo !== null &&
-      !(await ctx.storage.channels.holdsConversation(
+      bound.messageId !== null &&
+      !(await holdsMessage(
+        ctx,
         orgId,
-        { ...conversation, messageId: bound.replyTo },
+        target,
+        conversation,
+        bound.messageId,
         null,
       ))
     ) {
@@ -1043,12 +1075,14 @@ interface ShareSendTarget {
 
 /**
  * A share key's send, made with the key or from a virtual connection that
- * stores one: only `send_message`, only on a connection a deployment admin
- * linked, and only to a conversation of it the key reads (and a message of
- * that conversation, when it answers one). The worker gets arguments Studio
- * wrote, sends as the connection's account, acts as the person who created
- * the key (it takes no other viewer) and records the key as the message's
- * `source`. The caller has already checked the key may send.
+ * stores one: only what goes into one conversation (send_message, and on
+ * WhatsApp bot_say and react_message), only on a connection a deployment
+ * admin linked, and only to a conversation of it the key reads (and a
+ * message of that conversation, when the action names one). The worker gets
+ * arguments Studio wrote, sends as the connection's account, acts as the
+ * person who created the key (it takes no other viewer) and, for a queued
+ * message, records the key as its `source`. The caller has already checked
+ * the key may send.
  */
 async function sendThroughShareKey(
   input: z.infer<typeof ActionInput>,
@@ -1085,10 +1119,13 @@ async function sendThroughShareKey(
     throw new Error(key.outOfScope);
   }
   if (
-    bound.replyTo !== null &&
-    !(await ctx.storage.channels.holdsConversation(
+    bound.messageId !== null &&
+    !(await holdsMessage(
+      ctx,
       key.organizationId,
-      { ...conversation, messageId: bound.replyTo },
+      target,
+      conversation,
+      bound.messageId,
       key.scope,
     ))
   ) {
@@ -1105,7 +1142,10 @@ async function sendThroughShareKey(
         ...sent,
         arguments: {
           ...sent.arguments,
-          source: `share:${key.keyId}`.slice(0, 40),
+          // Where the worker keeps a sent message's origin (its queue).
+          ...(bound.spec.args.includes("source")
+            ? { source: `share:${key.keyId}`.slice(0, 40) }
+            : {}),
         },
       },
       key.actor,
@@ -1201,8 +1241,8 @@ export const CHANNELS_ACTION_LIST = defineTool({
     );
     const [virtual] = rows;
     if (virtual) {
-      // All a virtual connection can do is send, when its key allows it and
-      // the connection it sends through is linked.
+      // All a virtual connection can do is send into a conversation, when
+      // its key allows it and the connection it sends through is linked.
       const origin = origins.get(virtual.id);
       if (!origin?.scope.canSend) return { actions: [] };
       const target = await ctx.storage.channels.actionTarget(
@@ -1210,11 +1250,13 @@ export const CHANNELS_ACTION_LIST = defineTool({
         origin.connectionId,
       );
       if (!target?.linked) return { actions: [] };
-      const actions = listedActions(
-        target.source,
-        await listWorkerTools(target.source),
-      );
-      return { actions: actions.filter((a) => a.name === "send_message") };
+      return {
+        actions: listedActions(
+          target.source,
+          await listWorkerTools(target.source),
+          { share: true },
+        ),
+      };
     }
     const { source } = await actionTarget(ctx, org.id, input.connection_id);
     return { actions: listedActions(source, await listWorkerTools(source)) };
@@ -1255,7 +1297,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection, as you (send_message, update_message, cancel_message, list_outbox, where CHANNELS_ACTION_LIST shows them, with their inputs). It goes out as the connection's own account, to a conversation that connection holds; the queue shows only that account's messages. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack). To send an image on whatsapp, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). Discord and slack take no file.",
+    "Send, edit or cancel a message through a channel connection of this organization, as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key; `tool` is one of what CHANNELS_ACTION_LIST shows for it, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us): send_message {group_jid, text, reply_to?, and an image as image_path or image}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
