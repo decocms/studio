@@ -3,6 +3,7 @@ export type PermanentRunErrorCode =
   | "agent_not_found"
   | "model_not_allowed"
   | "model_credential_not_found"
+  | "model_credential_blocked"
   | "not_thread_owner";
 
 export class PermanentRunError extends Error {

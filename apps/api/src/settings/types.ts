@@ -48,6 +48,10 @@ export interface Settings {
   /** Admit `http://localhost:<port>` as a Jira site — a stand-in Jira for
    *  local development and e2e. See `normalizeSiteUrl`. */
   jiraAllowLocalSiteUrl: boolean;
+  /** Admit `http://localhost:<port>` / `http://127.0.0.1:<port>` as an
+   *  openai-compatible provider base URL outside local mode — a stand-in model
+   *  server for e2e. See `guardProviderBaseUrl`. */
+  aiProviderAllowLocalBaseUrl: boolean;
   /** Trusted deployment overrides for subscription usage upstreams. */
   codexUsageUrl: string;
   claudeUsageUrl: string;

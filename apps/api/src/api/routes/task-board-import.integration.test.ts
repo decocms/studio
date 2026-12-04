@@ -147,12 +147,16 @@ describe("Task Board Import Route", () => {
       .executeTakeFirstOrThrow();
 
   /** Run `fn` with org_board's fast tier on a fake model that gives every call
-   *  `answer`. The key is not a Jev key, so the batch check asks this tier. */
+   *  `answer`. The key is not a Jev key, so the batch check asks this tier.
+   *  The fake model listens on loopback, which the provider base-URL guard only
+   *  allows in local mode, so local mode is on while `fn` runs. */
   const withFastModel = async <T>(
     answer: string,
     fn: () => T | Promise<T>,
   ): Promise<T> => {
     const model = serveFakeModel(answer);
+    const settings = getSettings();
+    setGlobalSettings({ ...settings, localMode: true });
     try {
       const key = await new AIProviderKeyStorage(
         database.db,
@@ -178,6 +182,7 @@ describe("Task Board Import Route", () => {
       });
       return await fn();
     } finally {
+      setGlobalSettings(settings);
       await model.stop(true);
     }
   };

@@ -36,6 +36,7 @@ import {
 import { withVoiceResponseStyle } from "@/voice/prompt";
 import type { StudioContext } from "@/core/studio-context";
 import { PermanentRunError } from "@/core/dispatch-errors";
+import { guardProviderBaseUrl } from "@/ai-providers/base-url-guard";
 import { NoResultError } from "kysely";
 import { posthog } from "@/posthog";
 import type { UIMessage, UIMessageChunk } from "ai";
@@ -301,6 +302,15 @@ export async function resolveSecretModelSource(
     apiKey,
     modelId,
   });
+
+  // The baseUrl is fetched by the harness (here or in a sandbox); keys stored
+  // before create-time validation existed must not reach private addresses.
+  if (source.providerId === "openai-compatible" && source.baseUrl) {
+    const blocked = await guardProviderBaseUrl(source.baseUrl);
+    if (blocked) {
+      throw new PermanentRunError("model_credential_blocked", blocked);
+    }
+  }
 
   // OpenRouter identifies the app by `HTTP-Referer` (that's what promotes a
   // request out of the "Unknown" bucket in its dashboard/rankings); `X-Title`
