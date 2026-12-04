@@ -22,10 +22,6 @@ export const channelsSharing = {
   "channelsSharing.manageLabels": "Gerenciar rótulos",
   "channelsSharing.keptBySource":
     "Mantido pela origem do canal. Remova lá: removido aqui, ele volta.",
-  "channelsSharing.hubTitle": "Sincronizado do hub de canais",
-  "channelsSharing.hubDescription":
-    "O hub define a visibilidade e os rótulos de conta deste canal, e os repõe a cada 10 minutos, mais ou menos. Altere no hub. Rótulos que você adiciona aqui ficam.",
-  "channelsSharing.hubVisibility": "Definida no hub de canais",
   "channelsSharing.needShare":
     'Você precisa da permissão "Share channels" para alterar isto.',
   "channelsSharing.readBy": "Suas chaves que leem",
@@ -48,8 +44,6 @@ export const channelsSharing = {
   "channelsSharing.makeInternal": "Tornar internas",
   "channelsSharing.bulkLabels": "Rótulos",
   "channelsSharing.bulkApply": "Aplicar a {count}",
-  "channelsSharing.bulkHubVisibility":
-    "O hub de canais define a visibilidade deste canal; uma alteração aqui seria desfeita.",
   "channelsSharing.bulkDone": "{count} conversas atualizadas",
   "channelsSharing.bulkDoneOne": "1 conversa atualizada",
   "channelsSharing.bulkFailed":

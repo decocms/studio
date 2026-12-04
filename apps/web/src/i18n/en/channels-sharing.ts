@@ -20,10 +20,6 @@ export const channelsSharing = {
   "channelsSharing.manageLabels": "Manage labels",
   "channelsSharing.keptBySource":
     "Kept by the channel's source. Remove it there: removed here, it comes back.",
-  "channelsSharing.hubTitle": "Synced from the channels hub",
-  "channelsSharing.hubDescription":
-    "The hub sets this channel's visibility and its account labels, and puts them back about every 10 minutes. Change them in the hub. Labels you add here stay.",
-  "channelsSharing.hubVisibility": "Set in the channels hub",
   "channelsSharing.needShare":
     'You need the "Share channels" permission to change this.',
   "channelsSharing.readBy": "Your keys that read it",
@@ -46,8 +42,6 @@ export const channelsSharing = {
   "channelsSharing.makeInternal": "Make internal",
   "channelsSharing.bulkLabels": "Labels",
   "channelsSharing.bulkApply": "Apply to {count}",
-  "channelsSharing.bulkHubVisibility":
-    "The channels hub sets this channel's visibility; a change here would be undone.",
   "channelsSharing.bulkDone": "{count} conversations updated",
   "channelsSharing.bulkDoneOne": "1 conversation updated",
   "channelsSharing.bulkFailed":

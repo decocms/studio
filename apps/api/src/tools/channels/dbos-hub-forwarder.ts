@@ -8,7 +8,7 @@
  * A no-op without CHANNELS_SOURCE_DATABASE_URL, and it only copies into
  * connections a deployment admin linked to the hub, in orgs with
  * `channels_enabled` on. Every tenth minute it also brings each linked
- * conversation's visibility and account labels back in step, one window per
+ * conversation's account labels back in step (never its visibility), one window per
  * pass, since the hub changes those without moving its cursor. The copy also
  * finds the files workers stored for its messages and removes those of
  * messages deleted or withheld (see `hub-forwarder.ts`). After each

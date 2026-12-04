@@ -3,18 +3,13 @@
  * or external, the labels it carries, and which of the viewer's share keys
  * read it as a result. Each change is saved as it is made.
  *
- * A connection the channels hub keeps is drawn as it behaves: the hub writes
- * visibility and its `account` labels on every pass, so those are shown and
- * not offered for change; labels a person adds are theirs and stay.
+ * Visibility is Studio's on every connection, so it is always offered. A
+ * label the channel's source keeps (the hub's `account` links) comes back on
+ * its next pass, so it is shown locked; labels a person adds are theirs.
  */
 import { useQuery } from "@tanstack/react-query";
-import { InfoCircle, Key01, Plus, XClose } from "@untitledui/icons";
+import { Key01, Plus, XClose } from "@untitledui/icons";
 import { useState } from "react";
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-} from "@decocms/ui/components/alert.tsx";
 import { Badge } from "@decocms/ui/components/badge.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import {
@@ -38,7 +33,6 @@ import {
   LabelChip,
   labelText,
   useChannelLabels,
-  useHubLinked,
   useLabelConversation,
   useShareKeys,
   useSharingAccess,
@@ -85,7 +79,6 @@ export function ConversationSharing({
 }) {
   const t = useT();
   const { canShare } = useSharingAccess();
-  const hubLinked = useHubLinked(connectionId);
   const labels = useChannelLabels();
   const shareKeys = useShareKeys(canShare);
   const change = useLabelConversation(connectionId);
@@ -108,7 +101,6 @@ export function ConversationSharing({
       .map((l) => l.value_id),
   );
   const external = conversation.visibility === "external";
-  const visibilityLocked = hubLinked || !canShare;
   const readers = external
     ? (shareKeys.data?.keys ?? []).filter((k) =>
         k.label_value_ids.some((id) => carried.has(id)),
@@ -138,35 +130,16 @@ export function ConversationSharing({
         </Button>
       </div>
 
-      {hubLinked && (
-        <Alert variant="info">
-          <InfoCircle />
-          <div className="min-w-0">
-            <AlertTitle>{t("channelsSharing.hubTitle")}</AlertTitle>
-            <AlertDescription>
-              {t("channelsSharing.hubDescription")}
-            </AlertDescription>
-          </div>
-        </Alert>
-      )}
-
       <section className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="text-xs font-medium text-muted-foreground">
-            {t("channelsSharing.visibility")}
-          </h4>
-          {hubLinked && (
-            <span className="text-xs text-muted-foreground">
-              {t("channelsSharing.hubVisibility")}
-            </span>
-          )}
-        </div>
+        <h4 className="text-xs font-medium text-muted-foreground">
+          {t("channelsSharing.visibility")}
+        </h4>
         <ToggleGroup
           type="single"
           variant="segmented"
           size="sm"
           value={conversation.visibility}
-          disabled={visibilityLocked || change.isPending}
+          disabled={!canShare || change.isPending}
           onValueChange={(value) => {
             if (value === "internal" || value === "external") {
               save({ visibility: value });
