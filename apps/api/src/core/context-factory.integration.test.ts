@@ -615,6 +615,21 @@ describe("createStudioContextFactory", () => {
       expect(await canCall(token, "COLLECTION_CONNECTIONS_CREATE")).toBe(false);
     });
 
+    it("limits HTTP-route checks (no tool name) to the token's self: scopes", async () => {
+      const token = {
+        scopes: "openid self:COLLECTION_CONNECTIONS_LIST",
+        accessTokenExpiresAt: hourFromNow(),
+      };
+      const routeCheck = async (resource: string) =>
+        (await contextForToken(token)).access.check(resource).then(
+          () => true,
+          () => false,
+        );
+
+      expect(await routeCheck("COLLECTION_CONNECTIONS_LIST")).toBe(true);
+      expect(await routeCheck("GIT_ACCOUNT_CONNECT_TOKEN")).toBe(false);
+    });
+
     it("keeps role-based access for full-set tokens, including tools missing from the set, and for OIDC-only tokens", async () => {
       const toolScopes = Object.values(getToolsByCategory())
         .flat()
