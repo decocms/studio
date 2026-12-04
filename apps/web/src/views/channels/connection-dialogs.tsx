@@ -60,7 +60,15 @@ const SOURCES = [
 ] as const;
 type Source = (typeof SOURCES)[number];
 
-export const connectionLabel = (c: Connection) => c.name ?? c.external_id;
+/** A connection added with a key has no account id of its own to show. */
+export const connectionLabel = (c: Connection) =>
+  c.name ?? (c.virtual ? channelName(c.source) : c.external_id);
+
+/** Where the connection is at its source, beside its name. */
+export const connectionMeta = (c: Connection) =>
+  c.virtual || !c.name
+    ? channelName(c.source)
+    : `${channelName(c.source)} · ${c.external_id}`;
 
 /**
  * All a worker is configured with besides its token: the token names the org
@@ -195,6 +203,116 @@ export function ConnectDialog({
               {create.isPending
                 ? t("channels.form.submitting")
                 : t("channels.form.submit")}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Adding a channel with a key someone gave: the key is all it takes, so
+ * there is no source to pick and no token to hand to a worker afterwards.
+ */
+export function AddWithKeyDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const studio = useStudioTools();
+  const queryClient = useQueryClient();
+  const [key, setKey] = useState("");
+  const [name, setName] = useState("");
+
+  const add = useMutation({
+    mutationFn: () =>
+      studio.call("CHANNELS_CONNECTION_ADD", {
+        key: key.trim(),
+        name: name.trim() || undefined,
+      }),
+    onSuccess: async ({ connections }) => {
+      setKey("");
+      setName("");
+      onOpenChange(false);
+      toast.success(
+        connections.length === 1
+          ? t("channels.addKey.addedOne")
+          : t("channels.addKey.added", { count: connections.length }),
+      );
+      await queryClient.invalidateQueries({
+        queryKey: KEYS.channelsConnections(org.id),
+      });
+    },
+  });
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (!o) {
+          add.reset();
+          setKey("");
+        }
+        onOpenChange(o);
+      }}
+    >
+      <DialogContent className="sm:max-w-lg">
+        <form
+          className="flex flex-col gap-5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (key.trim()) add.mutate();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{t("channels.addKey.title")}</DialogTitle>
+            <DialogDescription>
+              {t("channels.addKey.description")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="channel-key">{t("channels.addKey.key")}</Label>
+            <Input
+              id="channel-key"
+              type="password"
+              autoComplete="off"
+              required
+              maxLength={512}
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              {t("channels.addKey.keyHint")}
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="channel-key-name">{t("channels.form.name")}</Label>
+            <Input
+              id="channel-key-name"
+              maxLength={200}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+          {add.isError && (
+            <p role="alert" className="text-sm text-destructive">
+              {add.error.message}
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              type="submit"
+              variant="brand"
+              disabled={!key.trim() || add.isPending}
+            >
+              {add.isPending
+                ? t("channels.addKey.submitting")
+                : t("channels.addKey.submit")}
             </Button>
           </DialogFooter>
         </form>

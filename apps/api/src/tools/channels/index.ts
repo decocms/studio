@@ -10,6 +10,8 @@ import {
 } from "@/core/studio-context";
 import {
   type ChannelReadScope,
+  type ChannelVirtualConnection,
+  conversationCursorAfter,
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
@@ -25,6 +27,20 @@ import {
   picksLookup,
   shareSendResult,
 } from "./action-binding";
+import {
+  ChannelsScopeSchema,
+  fileOf,
+  mergeConversations,
+  mergeMessages,
+  openShareKey,
+  resolveVirtual,
+  type ShareScope,
+  type VirtualOrigin,
+  VIRTUAL_FAN_OUT,
+  virtualConversation,
+  virtualExternalId,
+  virtualMessages,
+} from "./virtual";
 import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
 
 const SOURCES = [
@@ -46,6 +62,12 @@ const ConnectionSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   last_event_at: z.string().nullable(),
+  /**
+   * Added with a key (CHANNELS_CONNECTION_ADD) instead of a worker: no
+   * ingestion token and no setup actions, and its conversations take no
+   * labels. Its `last_event_at` is its newest message.
+   */
+  virtual: z.boolean(),
 });
 
 const LabelSchema = z.object({
@@ -96,7 +118,9 @@ const MessageSchema = z.object({
    * also has `path`, in the `home` volume (`/app/org/home/<path>` in a
    * sandbox); a share key never gets it, since it can't read the org's files.
    * `media.status` says where the file is: `copied`, `pending` (not there
-   * yet) or `at_source` (only the source has it).
+   * yet) or `at_source` (only the source has it). In a connection added with
+   * a key, a copied file has no `path`: its `url` is a Studio address (it
+   * starts with `/api/`) read with the caller's own Studio credentials.
    */
   attachments: z.unknown(),
   offset_ms: z.number().nullable(),
@@ -111,22 +135,17 @@ const MessageSchema = z.object({
    * null for a share key, which can't read the org's files.
    */
   author_avatar_path: z.string().nullable(),
+  /**
+   * The author's picture in a connection added with a key, where it is not a
+   * file of the org: a Studio address (it starts with `/api/`) read with the
+   * caller's own Studio credentials. Null everywhere else.
+   */
+  author_avatar_url: z.string().nullable(),
 });
 
 const limit = (max: number) => z.number().int().min(1).max(max).default(50);
 
 const LabelValueIds = z.array(z.string().min(1).max(100)).min(1).max(50);
-
-/** What `CHANNELS_SHARE_KEY_CREATE` writes in a key's metadata. */
-const ChannelsScopeSchema = z.object({
-  labelValueIds: z.array(z.string().min(1).max(100)).max(50),
-  visibility: z.literal("external"),
-  /** Also post to the conversations it reads; keys without it only read. */
-  canSend: z.boolean().optional(),
-});
-
-/** A share key's narrowing: what it reads and whether it may post there. */
-type ShareScope = ChannelReadScope & { canSend: boolean };
 
 /** The read-only tools every share key gets. */
 const SHARE_KEY_TOOLS = [
@@ -177,17 +196,47 @@ async function channelsRead(ctx: StudioContext) {
 }
 
 /**
- * An attachment whose `path` is a stored file, apart from the rest of it; a
- * `path` from elsewhere is not one.
+ * The org's virtual connections (the one named, when `connectionId` is) and
+ * where each reads for a caller running `tool`; one missing from `origins`
+ * reads empty. A share key gets none: what a key opened here is not this
+ * org's to pass on.
  */
-function fileOf(
-  attachment: unknown,
-): { path: string; rest: Record<string, unknown> } | null {
-  if (typeof attachment !== "object" || attachment === null) return null;
-  const { path, ...rest }: Record<string, unknown> = { ...attachment };
-  return typeof path === "string" && path.startsWith("channels/media/")
-    ? { path, rest }
-    : null;
+async function virtualConnections(
+  ctx: StudioContext,
+  orgId: string,
+  scope: ChannelReadScope | null,
+  tool: string,
+  connectionId?: string,
+): Promise<{
+  rows: ChannelVirtualConnection[];
+  origins: Map<string, VirtualOrigin>;
+}> {
+  if (scope) return { rows: [], origins: new Map() };
+  const rows = await ctx.storage.channels.listVirtualConnections(
+    orgId,
+    connectionId,
+  );
+  return {
+    rows,
+    origins:
+      rows.length > 0
+        ? await resolveVirtual(ctx, orgId, rows, tool)
+        : new Map(),
+  };
+}
+
+/** Refuses what a virtual connection has none of, in the caller's own terms. */
+async function refuseVirtual(
+  ctx: StudioContext,
+  orgId: string,
+  connectionId: string,
+  refusal: string,
+) {
+  const rows = await ctx.storage.channels.listVirtualConnections(
+    orgId,
+    connectionId,
+  );
+  if (rows.length > 0) throw new Error(refusal);
 }
 
 /**
@@ -202,7 +251,7 @@ async function withFiles<
   ctx: StudioContext,
   scope: ChannelReadScope | null,
   messages: T[],
-): Promise<T[]> {
+): Promise<(T & { author_avatar_url: string | null })[]> {
   const attachmentsOf = (m: T): unknown[] =>
     Array.isArray(m.attachments) ? m.attachments : [];
   const paths = [
@@ -213,13 +262,13 @@ async function withFiles<
       ]),
     ),
   ];
-  if (paths.length === 0) return messages;
   const live =
-    scope || !ctx.orgFs
+    paths.length === 0 || scope || !ctx.orgFs
       ? new Set<string>()
       : await ctx.orgFs.filesExist(MEDIA_VOLUME, paths);
   return messages.map((m) => ({
     ...m,
+    author_avatar_url: null,
     author_avatar_path:
       m.author_avatar_path && live.has(m.author_avatar_path)
         ? m.author_avatar_path
@@ -317,6 +366,72 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
   },
 });
 
+const KEY_REFUSED = "This key doesn't open a channel here.";
+
+export const CHANNELS_CONNECTION_ADD = defineTool({
+  name: "CHANNELS_CONNECTION_ADD",
+  description:
+    "Add a channel with a channel key you were given. The channel shows the conversations the key opens, one channel per account they are in, and sends to them when the key allows it. The key is stored encrypted and never shown again; a key that stops working leaves the channel empty.",
+  annotations: {
+    title: "Add Channel With a Key",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    key: z.string().trim().min(1).max(512),
+    name: z.string().trim().min(1).max(200).optional(),
+  }),
+  outputSchema: z.object({ connections: z.array(ConnectionSchema) }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    const key = await openShareKey(ctx, input.key);
+    if (
+      !key ||
+      key.organizationId === org.id ||
+      !key.permits("CHANNELS_CONNECTION_LIST")
+    ) {
+      throw new Error(KEY_REFUSED);
+    }
+    const origins = await ctx.storage.channels.listConnections(
+      key.organizationId,
+      key.scope,
+    );
+    if (origins.length === 0) {
+      throw new Error("This key has no conversations to show yet.");
+    }
+    const encryptedKey = await ctx.vault.encrypt(input.key);
+    const connections = [];
+    for (const origin of origins) {
+      const created = await ctx.storage.channels.createVirtualConnection({
+        organizationId: org.id,
+        source: origin.source,
+        externalId: virtualExternalId(key.keyId, origin.id),
+        name: input.name,
+        createdBy: getUserId(ctx) ?? null,
+        encryptedKey,
+        originId: origin.id,
+      });
+      if (!created) continue;
+      connections.push({
+        ...created,
+        last_event_at: await ctx.storage.channels.lastActivity(
+          key.organizationId,
+          origin.id,
+          key.scope,
+        ),
+      });
+    }
+    if (connections.length === 0) {
+      throw new ConflictError(
+        "This key is already added in this organization.",
+      );
+    }
+    return { connections };
+  },
+});
+
 export const CHANNELS_CONNECTION_ROTATE_TOKEN = defineTool({
   name: "CHANNELS_CONNECTION_ROTATE_TOKEN",
   description:
@@ -332,11 +447,31 @@ export const CHANNELS_CONNECTION_ROTATE_TOKEN = defineTool({
   outputSchema: z.object({ token: z.string() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    await refuseVirtual(
+      ctx,
+      org.id,
+      input.id,
+      "This channel has no ingestion token.",
+    );
     const token = await ctx.storage.channels.rotateToken(org.id, input.id);
     if (!token) throw new Error(NOT_FOUND);
     return { token };
   },
 });
+
+/** A virtual connection's newest message; null while it reads nothing. */
+async function virtualActivity(
+  ctx: StudioContext,
+  origin: VirtualOrigin | undefined,
+): Promise<string | null> {
+  return origin
+    ? ctx.storage.channels.lastActivity(
+        origin.organizationId,
+        origin.connectionId,
+        origin.scope,
+      )
+    : null;
+}
 
 export const CHANNELS_CONNECTION_LIST = defineTool({
   name: "CHANNELS_CONNECTION_LIST",
@@ -356,7 +491,27 @@ export const CHANNELS_CONNECTION_LIST = defineTool({
       org.id,
       scope,
     );
-    return { connections: connections.map((c) => forScope(c, scope)) };
+    if (scope || !connections.some((c) => c.virtual)) {
+      return { connections: connections.map((c) => forScope(c, scope)) };
+    }
+    const { origins } = await virtualConnections(
+      ctx,
+      org.id,
+      scope,
+      "CHANNELS_CONNECTION_LIST",
+    );
+    return {
+      connections: await Promise.all(
+        connections.map(async (c) =>
+          c.virtual
+            ? {
+                ...c,
+                last_event_at: await virtualActivity(ctx, origins.get(c.id)),
+              }
+            : c,
+        ),
+      ),
+    };
   },
 });
 
@@ -394,7 +549,31 @@ export const CHANNELS_CONNECTION_GET = defineTool({
       scope,
     );
     if (!detail) throw new Error(NOT_FOUND);
-    return { ...detail, connection: forScope(detail.connection, scope) };
+    if (!detail.connection.virtual) {
+      return { ...detail, connection: forScope(detail.connection, scope) };
+    }
+    const { origins } = await virtualConnections(
+      ctx,
+      org.id,
+      scope,
+      "CHANNELS_CONNECTION_GET",
+      input.id,
+    );
+    const origin = origins.get(input.id);
+    const seen = origin
+      ? await ctx.storage.channels.getConnection(
+          origin.organizationId,
+          origin.connectionId,
+          origin.scope,
+        )
+      : null;
+    const lastEventAt = await virtualActivity(ctx, origin);
+    return {
+      connection: { ...detail.connection, last_event_at: lastEventAt },
+      counts: seen?.counts ?? { conversations: 0, messages: 0, people: 0 },
+      last_event_at: lastEventAt,
+      sync: detail.sync,
+    };
   },
 });
 
@@ -445,7 +624,55 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
   }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
-    const page = await ctx.storage.channels.listConversations(
+    const { rows, origins } = await virtualConnections(
+      ctx,
+      org.id,
+      scope,
+      "CHANNELS_CONVERSATION_LIST",
+      input.connection_id,
+    );
+    const emptyPage = { conversations: [], nextCursor: null };
+    const listVirtual = async (row: ChannelVirtualConnection) => {
+      const origin = origins.get(row.id);
+      // The label filter names this org's labels, which these never carry,
+      // and here every one of them is internal: nobody else reads it.
+      if (
+        !origin ||
+        input.label_value_ids?.length ||
+        input.visibility === "external"
+      ) {
+        return emptyPage;
+      }
+      const page = await ctx.storage.channels.listConversations(
+        origin.organizationId,
+        {
+          connectionId: origin.connectionId,
+          as: row.id,
+          byteOrder: true,
+          // A conversation's id is only unique inside its connection.
+          conversationId: input.connection_id
+            ? input.conversation_id
+            : undefined,
+          query: input.query,
+          limit: input.limit,
+          cursor: input.cursor,
+        },
+        origin.scope,
+      );
+      return {
+        conversations: page.conversations.map(virtualConversation),
+        nextCursor: page.nextCursor,
+      };
+    };
+    const [named] = input.connection_id ? rows : [];
+    if (named) {
+      const page = await listVirtual(named);
+      return {
+        conversations: page.conversations,
+        next_cursor: page.nextCursor,
+      };
+    }
+    const own = await ctx.storage.channels.listConversations(
       org.id,
       {
         connectionId: input.connection_id,
@@ -456,12 +683,29 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
         visibility: input.visibility,
         limit: input.limit,
         cursor: input.cursor,
+        // Merged below with the virtual connections' pages, in one order.
+        byteOrder: rows.length > 0,
       },
       scope,
     );
+    if (rows.length === 0) {
+      return { conversations: own.conversations, next_cursor: own.nextCursor };
+    }
+    const pages = [
+      own,
+      ...(await Promise.all(rows.slice(0, VIRTUAL_FAN_OUT).map(listVirtual))),
+    ];
+    const conversations = mergeConversations(
+      pages.map((p) => p.conversations),
+      input.limit,
+    );
+    const last = conversations.at(-1);
+    const more =
+      pages.some((p) => p.nextCursor !== null) ||
+      pages.reduce((n, p) => n + p.conversations.length, 0) > input.limit;
     return {
-      conversations: page.conversations,
-      next_cursor: page.nextCursor,
+      conversations,
+      next_cursor: more && last ? conversationCursorAfter(last) : null,
     };
   },
 });
@@ -489,6 +733,38 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
   }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
+    const { rows, origins } = await virtualConnections(
+      ctx,
+      org.id,
+      scope,
+      "CHANNELS_MESSAGE_LIST",
+      input.connection_id,
+    );
+    const [virtual] = rows;
+    if (virtual) {
+      const origin = origins.get(virtual.id);
+      if (!origin) return { messages: [], next_before: null };
+      const page = await ctx.storage.channels.listMessages(
+        origin.organizationId,
+        {
+          connectionId: origin.connectionId,
+          conversationId: input.conversation_id,
+          limit: input.limit,
+          before: input.before,
+        },
+        origin.scope,
+      );
+      return {
+        messages: await virtualMessages(
+          ctx,
+          org.slug,
+          virtual.id,
+          origin,
+          page.messages,
+        ),
+        next_before: page.nextBefore,
+      };
+    }
     const page = await ctx.storage.channels.listMessages(
       org.id,
       {
@@ -526,17 +802,56 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
   outputSchema: z.object({ messages: z.array(MessageSchema) }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
-    const messages = await ctx.storage.channels.searchMessages(
+    const { rows, origins } = await virtualConnections(
+      ctx,
       org.id,
-      {
-        query: input.query,
-        connectionId: input.connection_id,
-        labelValueIds: input.label_value_ids,
-        limit: input.limit,
-      },
       scope,
+      "CHANNELS_MESSAGE_SEARCH",
+      input.connection_id,
     );
-    return { messages: await withFiles(ctx, scope, messages) };
+    const searchVirtual = async (row: ChannelVirtualConnection) => {
+      const origin = origins.get(row.id);
+      // The label filter names this org's labels, which these never carry.
+      if (!origin || input.label_value_ids?.length) return [];
+      const found = await ctx.storage.channels.searchMessages(
+        origin.organizationId,
+        {
+          query: input.query,
+          connectionId: origin.connectionId,
+          limit: input.limit,
+        },
+        origin.scope,
+      );
+      return virtualMessages(ctx, org.slug, row.id, origin, found);
+    };
+    const [named] = input.connection_id ? rows : [];
+    if (named) return { messages: await searchVirtual(named) };
+    const own = await withFiles(
+      ctx,
+      scope,
+      await ctx.storage.channels.searchMessages(
+        org.id,
+        {
+          query: input.query,
+          connectionId: input.connection_id,
+          labelValueIds: input.label_value_ids,
+          limit: input.limit,
+        },
+        scope,
+      ),
+    );
+    if (rows.length === 0) return { messages: own };
+    return {
+      messages: mergeMessages(
+        [
+          own,
+          ...(await Promise.all(
+            rows.slice(0, VIRTUAL_FAN_OUT).map(searchVirtual),
+          )),
+        ],
+        input.limit,
+      ),
+    };
   },
 });
 
@@ -559,10 +874,11 @@ async function actionTarget(
   orgId: string,
   connectionId: string,
   notFound = NOT_FOUND,
+  unverified = UNVERIFIED,
 ): Promise<ActionTarget> {
   const target = await ctx.storage.channels.actionTarget(orgId, connectionId);
   if (!target) throw new Error(notFound);
-  if (!target.linked) throw new Error(UNVERIFIED);
+  if (!target.linked) throw new Error(unverified);
   return { source: target.source, account: target.externalId };
 }
 
@@ -603,8 +919,10 @@ async function runBound(
   target: ActionTarget,
   tool: string,
   bound: BoundAction,
+  /** Who the worker is told acts; the caller, unless said otherwise. */
+  actor: () => Promise<string> = () => viewerEmail(ctx),
 ) {
-  const viewer = await viewerEmail(ctx);
+  const viewer = await actor();
   const call = async (name: string, args: Record<string, unknown>) => {
     try {
       return await callWorkerTool(target.source, name, args, viewer);
@@ -696,63 +1014,89 @@ async function runAction(
 const OUT_OF_SCOPE =
   "This key can't send there: the conversation isn't one it reads.";
 
+/** A send through a share key: whose rows it reads, and how refusals read. */
+interface ShareSendTarget {
+  /** The organization that issued the key, and its connection. */
+  organizationId: string;
+  connectionId: string;
+  scope: ChannelReadScope;
+  keyId: string;
+  /** The person the worker acts as: whoever created the key. */
+  actor: () => Promise<string>;
+  /** Who is refused, how a conversation out of reach and an unlinked connection read. */
+  who: string;
+  outOfScope: string;
+  unverified: string;
+}
+
 /**
- * A share key's send: only with `canSend`, only `send_message`, and only to a
- * conversation of this connection the key reads. The worker gets arguments
- * Studio wrote, sends as the connection's account, acts as the person who
- * created the key (it takes no other viewer) and records the key as the
- * message's `source`.
+ * A share key's send, made with the key or from a virtual connection that
+ * stores one: only `send_message`, only on a connection a deployment admin
+ * linked, and only to a conversation of it the key reads (and a message of
+ * that conversation, when it answers one). The worker gets arguments Studio
+ * wrote, sends as the connection's account, acts as the person who created
+ * the key (it takes no other viewer) and records the key as the message's
+ * `source`. The caller has already checked the key may send.
  */
 async function sendThroughShareKey(
   input: z.infer<typeof ActionInput>,
   ctx: StudioContext,
-  orgId: string,
-  scope: ShareScope,
+  key: ShareSendTarget,
 ) {
-  if (!scope.canSend) throw new Error("A shared channels key can only read.");
   // An unknown connection answers as a conversation out of scope does.
   const target = await actionTarget(
     ctx,
-    orgId,
-    input.connection_id,
-    OUT_OF_SCOPE,
+    key.organizationId,
+    key.connectionId,
+    key.outOfScope,
+    key.unverified,
   );
   const bound = bindAction(
     target.source,
     input.tool,
     input.arguments,
     target.account,
-    { share: true },
+    { share: true, who: key.who },
   );
   const conversation = {
-    connectionId: input.connection_id,
+    connectionId: key.connectionId,
     conversationId: bound.conversationId ?? "",
   };
   if (
     bound.conversationId === null ||
-    !(await ctx.storage.channels.holdsConversation(orgId, conversation, scope))
+    !(await ctx.storage.channels.holdsConversation(
+      key.organizationId,
+      conversation,
+      key.scope,
+    ))
   ) {
-    throw new Error(OUT_OF_SCOPE);
+    throw new Error(key.outOfScope);
   }
   if (
     bound.replyTo !== null &&
     !(await ctx.storage.channels.holdsConversation(
-      orgId,
+      key.organizationId,
       { ...conversation, messageId: bound.replyTo },
-      scope,
+      key.scope,
     ))
   ) {
     throw new Error(NOT_ITS_MESSAGE);
   }
   let result: unknown;
   try {
-    result = await runBound(ctx, target, input.tool, {
-      ...bound,
-      arguments: {
-        ...bound.arguments,
-        source: `share:${ctx.auth.apiKey?.id ?? ""}`.slice(0, 40),
+    result = await runBound(
+      ctx,
+      target,
+      input.tool,
+      {
+        ...bound,
+        arguments: {
+          ...bound.arguments,
+          source: `share:${key.keyId}`.slice(0, 40),
+        },
       },
-    });
+      key.actor,
+    );
   } catch (error) {
     // Another organization holds the key: it learns that the send failed,
     // not how the owner's channel is set up.
@@ -762,6 +1106,52 @@ async function sendThroughShareKey(
     throw error;
   }
   return { result: shareSendResult(result) };
+}
+
+const VIRTUAL_READ_ONLY = "This channel can't send messages.";
+
+/** Who created the key behind a virtual connection: the worker acts as them. */
+const keyCreator = (ctx: StudioContext, origin: VirtualOrigin) => async () => {
+  const creator = await ctx.storage.users.findById(
+    origin.keyUserId,
+    origin.keyUserId,
+  );
+  if (!creator?.email) throw new Error(VIRTUAL_READ_ONLY);
+  return creator.email;
+};
+
+/**
+ * A send from a virtual connection: the same check as a request made with
+ * its key, against the organization that issued it. The message goes out
+ * as that connection's account, under the name of whoever created the key.
+ */
+async function sendThroughVirtual(
+  input: z.infer<typeof ActionInput>,
+  ctx: StudioContext,
+  origin: VirtualOrigin | undefined,
+) {
+  if (!origin?.scope.canSend) throw new Error(VIRTUAL_READ_ONLY);
+  // The worker records the key, which names neither who used it nor from
+  // where; this line is the record of which member of which org sent.
+  console.info(
+    JSON.stringify({
+      event: "channels_virtual_send",
+      organizationId: ctx.organization?.id,
+      userId: getUserId(ctx),
+      keyId: origin.keyId,
+    }),
+  );
+  return sendThroughShareKey(input, ctx, {
+    organizationId: origin.organizationId,
+    connectionId: origin.connectionId,
+    scope: origin.scope,
+    keyId: origin.keyId,
+    actor: keyCreator(ctx, origin),
+    who: "This channel",
+    outOfScope: "That conversation isn't in this channel.",
+    // The other side's setup is not this organization's to read about.
+    unverified: VIRTUAL_READ_ONLY,
+  });
 }
 
 export const CHANNELS_ACTION_LIST = defineTool({
@@ -788,6 +1178,30 @@ export const CHANNELS_ACTION_LIST = defineTool({
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    const { rows, origins } = await virtualConnections(
+      ctx,
+      org.id,
+      null,
+      SHARE_KEY_SEND_TOOL,
+      input.connection_id,
+    );
+    const [virtual] = rows;
+    if (virtual) {
+      // All a virtual connection can do is send, when its key allows it and
+      // the connection it sends through is linked.
+      const origin = origins.get(virtual.id);
+      if (!origin?.scope.canSend) return { actions: [] };
+      const target = await ctx.storage.channels.actionTarget(
+        origin.organizationId,
+        origin.connectionId,
+      );
+      if (!target?.linked) return { actions: [] };
+      const actions = listedActions(
+        target.source,
+        await listWorkerTools(target.source),
+      );
+      return { actions: actions.filter((a) => a.name === "send_message") };
+    }
     const { source } = await actionTarget(ctx, org.id, input.connection_id);
     return { actions: listedActions(source, await listWorkerTools(source)) };
   },
@@ -808,6 +1222,12 @@ export const CHANNELS_ACTION_CALL = defineTool({
   outputSchema: ActionOutput,
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    await refuseVirtual(
+      ctx,
+      org.id,
+      input.connection_id,
+      "This channel has no setup actions.",
+    );
     return runAction(input, ctx, org.id, (spec) => {
       if (spec.scope === "channels:send") {
         throw new Error(
@@ -833,7 +1253,32 @@ export const CHANNELS_ACTION_SEND = defineTool({
   outputSchema: ActionOutput,
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
-    if (scope) return sendThroughShareKey(input, ctx, org.id, scope);
+    if (scope) {
+      if (!scope.canSend) {
+        throw new Error("A shared channels key can only read.");
+      }
+      return sendThroughShareKey(input, ctx, {
+        organizationId: org.id,
+        connectionId: input.connection_id,
+        scope,
+        keyId: ctx.auth.apiKey?.id ?? "",
+        actor: () => viewerEmail(ctx),
+        who: "A shared channels key",
+        outOfScope: OUT_OF_SCOPE,
+        unverified: UNVERIFIED,
+      });
+    }
+    const { rows, origins } = await virtualConnections(
+      ctx,
+      org.id,
+      scope,
+      SHARE_KEY_SEND_TOOL,
+      input.connection_id,
+    );
+    const [virtual] = rows;
+    if (virtual) {
+      return sendThroughVirtual(input, ctx, origins.get(virtual.id));
+    }
     return runAction(input, ctx, org.id, (spec) => {
       if (spec.scope !== "channels:send") {
         throw new Error(
@@ -953,6 +1398,12 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    await refuseVirtual(
+      ctx,
+      org.id,
+      input.connection_id,
+      "This channel's conversations can't be labeled or shared.",
+    );
     const result = await ctx.storage.channels.labelConversation(org.id, {
       connectionId: input.connection_id,
       conversationId: input.conversation_id,
