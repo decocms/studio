@@ -14,6 +14,7 @@ import {
   LabelValueSchema,
 } from "@/storage/channels";
 import { MEDIA_VOLUME } from "./hub-media";
+import { withImageUrl } from "./send-image";
 import { shareSendOf, shareSendResult } from "./share-send";
 import { callWorkerTool, listWorkerTools, scopeOf } from "./worker";
 
@@ -697,7 +698,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection's worker, as you (send_message, update_message, cancel_message, list_outbox). See CHANNELS_ACTION_LIST for their inputs. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack).",
+    "Send, edit or cancel a message through a channel connection's worker, as you (send_message, update_message, cancel_message, list_outbox). See CHANNELS_ACTION_LIST for their inputs. A share key created with `can_send` runs only send_message, to a conversation it reads: `arguments` takes the conversation's id (`group_jid` on whatsapp, `channel_id` on discord, `conversation_id` on slack), `text`, and optionally a message id of that conversation to answer (`reply_to`; `thread` on slack). To send a picture on whatsapp, add `image_url` (an https link to a JPEG, PNG or WebP of at most 5 MB, which Studio downloads) to send_message's arguments, with `text` as its caption.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -714,8 +715,13 @@ export const CHANNELS_ACTION_SEND = defineTool({
       );
     }
     const { org, scope } = await channelsRead(ctx);
-    if (scope) return sendThroughShareKey(input, ctx, org.id, scope);
-    return runAction(input, ctx, org.id);
+    // After the access checks, so only a caller allowed to send makes Studio fetch.
+    const sent = {
+      ...input,
+      arguments: await withImageUrl(input.tool, input.arguments),
+    };
+    if (scope) return sendThroughShareKey(sent, ctx, org.id, scope);
+    return runAction(sent, ctx, org.id);
   },
 });
 

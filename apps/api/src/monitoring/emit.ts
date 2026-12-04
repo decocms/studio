@@ -41,6 +41,19 @@ export interface EmitMonitoringLogParams {
 }
 
 /**
+ * JSON.stringify replacer: the `image` argument (base64, as a channel worker's
+ * send_message takes it) is logged as its length, never its content.
+ */
+export function blobReplacer(key: string, value: unknown): unknown {
+  return key === "image" &&
+    typeof value === "string" &&
+    value.length > 2048 &&
+    /^[A-Za-z0-9+/_-]+={0,2}$/.test(value)
+    ? `[base64 ${value.length} chars]`
+    : value;
+}
+
+/**
  * Emit an OTel log record with monitoring attributes.
  *
  * Fail-safe: errors are silently swallowed so monitoring never
@@ -60,7 +73,7 @@ export function emitMonitoringLog(
     // the entire (potentially multi-MB) result through 5 regexes synchronously,
     // stalling the event loop before truncation threw most of it away.
     const redactedInput = redactor.redactString(
-      truncateString(JSON.stringify(params.toolArguments ?? {})),
+      truncateString(JSON.stringify(params.toolArguments ?? {}, blobReplacer)),
     );
     const redactedOutput = redactor.redactString(
       truncateString(JSON.stringify(params.result ?? {})),
