@@ -21,7 +21,7 @@ import { createClientPool } from "./client-pool";
 import { internalizeMcpUrl } from "./internalize-url";
 import { createStdioTransport } from "./transport-stdio";
 import {
-  createNoRedirectFetch,
+  createGuardedRedirectFetch,
   guardAgainstPrivateUrl,
   isPrivateUrl,
 } from "../url-security";
@@ -36,19 +36,35 @@ import {
 const stdioPool = createClientPool();
 
 /**
- * Targets the private-network check skips: Studio's own origin (the self
- * connection), and every URL in single-tenant local mode or when the
- * deployment allows private MCP servers (MCP_ALLOW_PRIVATE_URLS).
+ * Targets the private-network check skips: operator-configured origins
+ * (Studio itself for the self connection, and the reports, plan-diagnosis
+ * and order-ingest MCP services Studio creates connections to), and every
+ * URL in single-tenant local mode or when the deployment allows private MCP
+ * servers (MCP_ALLOW_PRIVATE_URLS).
  */
 function isTrustedMcpTarget(url: string): boolean {
   const settings = getSettings();
   if (settings.localMode || settings.mcpAllowPrivateUrls) return true;
   if (!URL.canParse(url)) return false;
   const { origin } = new URL(url);
-  return [getBaseUrl(), getPublicUrl()].some(
-    (studioUrl) =>
-      URL.canParse(studioUrl) && new URL(studioUrl).origin === origin,
+  return [
+    getBaseUrl(),
+    getPublicUrl(),
+    settings.reportsInternalApiUrl,
+    settings.planDiagnosisMcpUrl,
+    settings.orderMonitorIngestUrl,
+  ].some(
+    (configured) =>
+      configured !== undefined &&
+      URL.canParse(configured) &&
+      new URL(configured).origin === origin,
   );
+}
+
+function guardRedirectTarget(url: string): Promise<string | null> {
+  return isTrustedMcpTarget(url)
+    ? Promise.resolve(null)
+    : guardAgainstPrivateUrl(url);
 }
 
 /** Rejects saving a remote connection whose URL names a private-network host. */
@@ -170,12 +186,12 @@ export async function createOutboundClient(
           ? (url: URL, headers: Record<string, string>) =>
               new SSEClientTransport(url, {
                 requestInit: { headers },
-                fetch: createNoRedirectFetch(),
+                fetch: createGuardedRedirectFetch(guardRedirectTarget),
               })
           : (url: URL, headers: Record<string, string>) =>
               new StreamableHTTPClientTransport(url, {
                 requestInit: { headers },
-                fetch: createNoRedirectFetch(),
+                fetch: createGuardedRedirectFetch(guardRedirectTarget),
               });
 
       // Deferred: only builds headers (DB lookup + JWT issuance) on a cache miss.

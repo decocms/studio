@@ -265,6 +265,26 @@ describe("Connection Tools", () => {
       expect(items.some((c) => c.title === "Metadata")).toBe(false);
     });
 
+    it("saves a private-network URL when the deployment allows private MCP servers", async () => {
+      const original = getSettings();
+      setGlobalSettings({ ...original, mcpAllowPrivateUrls: true });
+      try {
+        const result = await COLLECTION_CONNECTIONS_CREATE.execute(
+          {
+            data: {
+              title: "Private MCP",
+              connection_type: "HTTP",
+              connection_url: "http://10.0.0.5/mcp",
+            },
+          },
+          ctx,
+        );
+        expect(result.item.connection_url).toBe("http://10.0.0.5/mcp");
+      } finally {
+        setGlobalSettings(original);
+      }
+    });
+
     it("derives credential grants and delivers vault bootstrap for initial configuration scopes", async () => {
       const target = await ctx.storage.connections.create({
         id: "conn_create_vault_target",
@@ -551,6 +571,36 @@ describe("Connection Tools", () => {
       expect(result.item.configuration_state?.appToken).toBe(
         SECRET_CONFIGURATION_PLACEHOLDER,
       );
+    });
+  });
+
+  describe("COLLECTION_CONNECTIONS_UPDATE (private-network URL)", () => {
+    it("rejects pointing a connection at a cloud-metadata URL and keeps the stored one", async () => {
+      const connection = await ctx.storage.connections.create({
+        id: "conn_update_metadata",
+        organization_id: "org_123",
+        created_by: "user_1",
+        title: "Public MCP",
+        connection_type: "HTTP",
+        connection_url: "https://public-mcp.invalid/mcp",
+        connection_token: null,
+        tools: null,
+      });
+
+      await expect(
+        COLLECTION_CONNECTIONS_UPDATE.execute(
+          {
+            id: connection.id,
+            data: {
+              connection_url: "http://169.254.169.254/latest/meta-data/",
+            },
+          },
+          ctx,
+        ),
+      ).rejects.toThrow("URLs targeting private networks are not allowed");
+
+      const stored = await ctx.storage.connections.findById(connection.id);
+      expect(stored?.connection_url).toBe("https://public-mcp.invalid/mcp");
     });
   });
 
