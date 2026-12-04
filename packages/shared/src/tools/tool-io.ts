@@ -1694,7 +1694,10 @@ export interface StudioToolIO {
     input: { title: string; summary: string };
     output: { shown: true };
   };
-  preview_navigate: { input: { path: string }; output: { shown: true } };
+  preview_navigate: {
+    input: { path: string };
+    output: { shown: boolean; reason?: string | undefined };
+  };
   update_interests: {
     input: { interests: { title: string; summary: string }[] };
     output: { ok: true; count: number };
