@@ -15,7 +15,7 @@
 
 import { tool, zodSchema, type ToolSet } from "ai";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
-import { orgHasAiService } from "@/core/ai-service";
+import { orgCanUseBoardAi } from "@/core/board-ai";
 import type { StudioContext } from "@/core/studio-context";
 import { ORGANIZATION_PLAN_OBJECTIVE_SET } from "@/tools/organization/plan-objective-set";
 import {
@@ -30,7 +30,7 @@ export async function createPlanTools(
 ): Promise<ToolSet> {
   let goals: boolean;
   try {
-    if (!(await orgHasAiService(ctx, organizationId))) return {};
+    if (!(await orgCanUseBoardAi(ctx, organizationId))) return {};
     const settings = await ctx.storage.organizationSettings.get(organizationId);
     goals = orgFlagEnabled(settings?.flags, "plan_goals_enabled");
   } catch {

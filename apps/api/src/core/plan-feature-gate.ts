@@ -390,6 +390,20 @@ export async function assertAiBudget(
 }
 
 /**
+ * The boolean behind `assertAiBudget`: whether the org may spend AI right now
+ * (its monthly envelope is not exhausted, or it has wallet credit behind it).
+ * Same reasoning and same fail-open as `assertAiBudget` — for a gate that needs
+ * a yes/no rather than a throw (see `orgCanUseBoardAi`).
+ */
+export async function orgAiBudgetAvailable(
+  ctx: StudioContext,
+  organizationId: string,
+): Promise<boolean> {
+  const state = await getOrgPlanState(requestUserId(ctx), organizationId);
+  return !isUsageBlocked(state?.usageState ?? null, state?.creditsUsd ?? null);
+}
+
+/**
  * The model a deco admin pinned for this org's `tier`, or null.
  *
  * §6 of the pricing doc: model choice is an Ultra feature, so BELOW Ultra deco

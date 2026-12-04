@@ -1,40 +1,33 @@
-import { describe, expect, test } from "bun:test";
-import { createPlanTools } from "./plan-tools";
+import { describe, expect, mock, test } from "bun:test";
 
-/** A hosted provider key — the signal the AI service is on for the org. */
-const AI_ON = [{ providerId: "deco" }];
+// The Plan tools are offered only when the org can use the board AI
+// (`orgCanUseBoardAi`: kanban feature + AI budget), tested on its own in
+// plan-feature-gate.test.ts. Here we mock it and drive the yes/no.
+let canUseBoardAi = true;
+mock.module("@/core/board-ai", () => ({
+  orgCanUseBoardAi: () => Promise.resolve(canUseBoardAi),
+}));
 
-function ctxWith(opts: {
-  keys?: Array<{ providerId: string }> | (() => Promise<unknown>);
-  settings?: () => Promise<unknown>;
-}) {
-  const listKeys =
-    typeof opts.keys === "function"
-      ? opts.keys
-      : async () => opts.keys ?? AI_ON;
-  const getSettings = opts.settings ?? (async () => ({ flags: {} }));
-  return {
-    storage: {
-      aiProviderKeys: { list: listKeys },
-      organizationSettings: { get: getSettings },
-    },
-  } as never;
+const { createPlanTools } = await import("./plan-tools");
+
+function ctxWith(settings: () => Promise<unknown>) {
+  return { storage: { organizationSettings: { get: settings } } } as never;
 }
 
 describe("createPlanTools", () => {
   test("registers the store-goal writer under the name the Plan prompt calls", async () => {
+    canUseBoardAi = true;
     const tools = await createPlanTools(
-      ctxWith({ settings: async () => ({ flags: {} }) }),
+      ctxWith(async () => ({ flags: {} })),
       "org_1",
     );
     expect(Object.keys(tools)).toEqual(["ORGANIZATION_PLAN_OBJECTIVE_SET"]);
   });
 
   test("registers the goal tools instead while Plan goals are on", async () => {
+    canUseBoardAi = true;
     const tools = await createPlanTools(
-      ctxWith({
-        settings: async () => ({ flags: { plan_goals_enabled: true } }),
-      }),
+      ctxWith(async () => ({ flags: { plan_goals_enabled: true } })),
       "org_1",
     );
     expect(Object.keys(tools)).toEqual([
@@ -44,29 +37,31 @@ describe("createPlanTools", () => {
     ]);
   });
 
-  test("leaves Plan goals out while the AI service is off", async () => {
-    // Plan goals on, but no AI service: the whole set is withheld.
+  test("leaves Plan goals out while the board AI is unavailable", async () => {
+    // Plan goals on, but the org cannot use the board AI: the whole set is withheld.
+    canUseBoardAi = false;
     expect(
       await createPlanTools(
-        ctxWith({
-          keys: [],
-          settings: async () => ({ flags: { plan_goals_enabled: true } }),
-        }),
+        ctxWith(async () => ({ flags: { plan_goals_enabled: true } })),
         "org_1",
       ),
     ).toEqual({});
   });
 
-  test("leaves it out while the AI service is off", async () => {
-    // No keys, and a non-hosted (coding-agent) key: neither is the AI service.
-    for (const keys of [[], [{ providerId: "claude-code" }]]) {
-      expect(await createPlanTools(ctxWith({ keys }), "org_1")).toEqual({});
-    }
+  test("leaves it out while the board AI is unavailable", async () => {
+    canUseBoardAi = false;
+    expect(
+      await createPlanTools(
+        ctxWith(async () => ({})),
+        "org_1",
+      ),
+    ).toEqual({});
   });
 
   test("leaves it out when the settings read fails, instead of failing the turn", async () => {
+    canUseBoardAi = true;
     const tools = await createPlanTools(
-      ctxWith({ keys: () => Promise.reject(new Error("db down")) }),
+      ctxWith(() => Promise.reject(new Error("db down"))),
       "org_1",
     );
     expect(tools).toEqual({});

@@ -1,16 +1,19 @@
 import { describe, expect, it, mock } from "bun:test";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
-import { PLAN_CASE_NEXT_QUESTION } from "./plan-case-question";
+
+// The Plan page gate is `orgCanUseBoardAi` (kanban feature + AI budget), tested
+// on its own in plan-feature-gate.test.ts. Here we mock it and drive the yes/no.
+let canUseBoardAi = true;
+mock.module("../../core/board-ai", () => ({
+  orgCanUseBoardAi: () => Promise.resolve(canUseBoardAi),
+}));
+
+const { PLAN_CASE_NEXT_QUESTION } = await import("./plan-case-question");
 
 type Ctx = Parameters<typeof PLAN_CASE_NEXT_QUESTION.handler>[1];
 
-function makeCtx(
-  modelOutput: unknown,
-  keys: Array<{ id: string; providerId: string }> = [
-    { id: "key_1", providerId: "openrouter" },
-  ],
-) {
+function makeCtx(modelOutput: unknown) {
   const requests: LanguageModelV4CallOptions[] = [];
   const models: string[] = [];
   const ctx = {
@@ -28,8 +31,9 @@ function makeCtx(
           },
         }),
       },
+      // Not the gate (that is mocked); resolveTier reads it to resolve the model.
       aiProviderKeys: {
-        list: async () => keys,
+        list: async () => [{ id: "key_1", providerId: "openrouter" }],
       },
     },
     aiProviders: {
@@ -82,18 +86,18 @@ const ASKING = {
 };
 
 describe("PLAN_CASE_NEXT_QUESTION", () => {
-  it("refuses unless the AI service is on", async () => {
-    // No keys, and a non-hosted (coding-agent) key: neither is the AI service.
-    for (const keys of [[], [{ id: "cc", providerId: "claude-code" }]]) {
-      const { ctx, models } = makeCtx(ASKING, keys);
-      await expect(
-        PLAN_CASE_NEXT_QUESTION.handler({ idea: "busca", answers: [] }, ctx),
-      ).rejects.toThrow(/not enabled/);
-      expect(models).toEqual([]);
-    }
+  it("refuses unless the org can use the board AI", async () => {
+    canUseBoardAi = false;
+    const { ctx, models } = makeCtx(ASKING);
+    await expect(
+      PLAN_CASE_NEXT_QUESTION.handler({ idea: "busca", answers: [] }, ctx),
+    ).rejects.toThrow(/cannot use/);
+    expect(models).toEqual([]);
+    canUseBoardAi = true;
   });
 
   it("asks on the fast tier, without a reaction on the first step", async () => {
+    canUseBoardAi = true;
     const { ctx, models, requests } = makeCtx(ASKING);
     const result = await PLAN_CASE_NEXT_QUESTION.handler(
       { idea: "Quero mexer na busca", objective: null, answers: [] },

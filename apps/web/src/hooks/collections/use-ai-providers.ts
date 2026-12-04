@@ -82,29 +82,6 @@ export function useHostedAiProviderKeys() {
   );
 }
 
-/**
- * Whether the organization has the AI service enabled: at least one hosted
- * AI-provider key (the auto-provisioned deco gateway key, or one an admin
- * added). This is the gate the Plan page uses — it replaced the
- * `plan_page_enabled` org flag and its manual per-site switch, so every org
- * that can run (and pay for) AI work sees the Plan page.
- *
- * Non-suspending on purpose, like `useOrgFlag`: it gates the sidebar row and
- * the page shell, which must render without waiting on the keys query. Reads
- * `false` until the keys load (the same default the flag gate showed), then
- * flips to the real answer.
- */
-export function useAiServiceEnabled(): boolean {
-  const { org } = useProjectContext();
-  const { data } = useQuery({
-    ...aiProviderKeysQueryOptions(org.slug, org.id),
-    enabled: !!org.id,
-    select: (result: { keys: AiProviderKey[] }) =>
-      result.keys.some((key) => isHostedProviderId(key.providerId)),
-  });
-  return data ?? false;
-}
-
 export function useAiProviderModels(keyId: string | undefined) {
   const { org } = useProjectContext();
   const studio = useStudioTools();
