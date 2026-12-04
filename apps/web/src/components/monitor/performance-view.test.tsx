@@ -19,6 +19,7 @@ const state = {
   v8: true,
   /** `useSiteSendsTelemetry`: `undefined` while read. */
   sends: undefined as boolean | undefined,
+  metadata: { siteSlug: "store" } as Record<string, unknown>,
 };
 
 const restore = {
@@ -54,12 +55,14 @@ mock.module("@/layouts/main-panel-tabs/monitor-v8-tab", () => ({
 mock.module("@/sdk", () => ({
   ...restore.sdk,
   useProjectContext: () => ({ org: { slug: "acme" }, locator: "acme/x" }),
-  useVirtualMCP: () => ({ id: "vm-1", metadata: { siteSlug: "store" } }),
+  useVirtualMCP: () => ({ id: "vm-1", metadata: state.metadata }),
   useVirtualMCPsNonBlocking: () => [],
 }));
 mock.module("./deco-stack", () => ({
   ...restore.decoStack,
-  DecoStack: () => <div data-testid="deco-analytics" />,
+  DecoStack: ({ section }: { section: string }) => (
+    <div data-testid="deco-analytics">{section}</div>
+  ),
 }));
 // The CDN serves nothing for a site off deco's CDN.
 globalThis.fetch = (async () =>
@@ -81,6 +84,7 @@ const PROJECT: SiteProject = {
 beforeEach(() => {
   state.v8 = true;
   state.sends = undefined;
+  state.metadata = { siteSlug: "store" };
 });
 
 const body = () => within(document.body);
@@ -141,6 +145,29 @@ describe("Monitor › Performance of a v7 project", () => {
     state.sends = true;
     await renderScreen();
     expect(await body().findByTestId("deco-analytics")).toBeTruthy();
+    expect(body().queryByTestId("telemetry")).toBeNull();
+  });
+});
+
+describe("Monitor › Performance of a site deco doesn't host", () => {
+  const external = {
+    siteSlug: "store",
+    decoAnalytics: { id: "d-example-com", key: "dq_example" },
+  };
+
+  test("shows the Web Vitals its Deco Analytics tag measures", async () => {
+    state.metadata = external;
+    await renderScreen();
+    expect((await body().findByTestId("deco-analytics")).textContent).toBe(
+      "vitals",
+    );
+    expect(body().queryByTestId("telemetry")).toBeNull();
+  });
+
+  test("without its project listed, only says it isn't on the CDN", async () => {
+    state.metadata = external;
+    await renderScreen([]);
+    expect(body().queryByTestId("deco-analytics")).toBeNull();
     expect(body().queryByTestId("telemetry")).toBeNull();
   });
 });

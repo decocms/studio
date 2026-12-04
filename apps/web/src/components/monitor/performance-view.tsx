@@ -647,16 +647,8 @@ function SitePerformance({
   const { org } = useProjectContext();
   const entity = useVirtualMCP(projectId);
   const v8 = useBlocksV8Project(projectId);
-  // A site deco doesn't host never reaches the CDN; its Deco Analytics is under Analytics.
   if (storedExternalRegistration(entity?.metadata)) {
-    return (
-      <Frame>
-        <EmptyState
-          icon={<Globe01 className="size-5" />}
-          title={t("monitor.performance.external")}
-        />
-      </Frame>
-    );
+    return <ExternalSitePerformance project={project} />;
   }
   if (v8) {
     // A v8 site reports under the site its token was issued for.
@@ -687,6 +679,34 @@ function SitePerformance({
     );
   }
   return <CdnSitePerformance projectId={projectId} project={project} />;
+}
+
+/** A site deco doesn't host has no CDN to count, but its Deco Analytics tag still measures Web Vitals. */
+function ExternalSitePerformance({
+  project,
+}: {
+  project: SiteProject | undefined;
+}) {
+  const t = useT();
+  const [range, setRange] = useState<Range>("7d");
+  if (!project) {
+    return (
+      <Frame>
+        <EmptyState
+          icon={<Globe01 className="size-5" />}
+          title={t("monitor.performance.external")}
+        />
+      </Frame>
+    );
+  }
+  return (
+    <Frame>
+      <RangeAction value={range} onChange={setRange} />
+      <p className="text-meta">{t("monitor.performance.offCdn")}</p>
+      <SegmentChips />
+      <DecoStack project={project} section="vitals" range={DECO_RANGE[range]} />
+    </Frame>
+  );
 }
 
 /** The v8 screen once the site has sent telemetry; the CDN view if it never did. */
