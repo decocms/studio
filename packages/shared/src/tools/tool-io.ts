@@ -795,8 +795,10 @@ export interface StudioToolIO {
   CHANNELS_CONVERSATION_LIST: {
     input: {
       connection_id?: string | undefined;
+      conversation_id?: string | undefined;
       query?: string | undefined;
       label_value_ids?: string[] | undefined;
+      visibility?: "external" | "internal" | undefined;
       limit?: number | undefined;
       cursor?: string | undefined;
     };
@@ -816,6 +818,7 @@ export interface StudioToolIO {
           key: string;
           value_id: string;
           value: string;
+          source: "manual" | "ingest";
         }[];
       }[];
       next_cursor: string | null;
@@ -945,6 +948,7 @@ export interface StudioToolIO {
         key: string;
         value_id: string;
         value: string;
+        source: "manual" | "ingest";
       }[];
     };
   };
@@ -961,6 +965,23 @@ export interface StudioToolIO {
       key: string;
       expires_at: string | null;
     };
+  };
+  CHANNELS_SHARE_KEY_LIST: {
+    input: { [x: string]: never };
+    output: {
+      keys: {
+        id: string;
+        name: string;
+        label_value_ids: string[];
+        can_send: boolean;
+        expires_at: string | null;
+        created_at: string | null;
+      }[];
+    };
+  };
+  CHANNELS_SHARE_KEY_REVOKE: {
+    input: { id: string };
+    output: { revoked: boolean };
   };
   TASK_BOARD_ITEM_CREATE: {
     input: {
@@ -4398,7 +4419,7 @@ export interface StudioToolIO {
                         | undefined;
                       chatDefaultOpen?: boolean | null | undefined;
                       cmsDefaultOpen?: boolean | null | undefined;
-                      cms?: "off" | "on" | "manual" | "auto" | null | undefined;
+                      cms?: "manual" | "off" | "on" | "auto" | null | undefined;
                       sidebarViews?:
                         | (
                             | "context"
@@ -4983,9 +5004,9 @@ export interface StudioToolIO {
                           chatDefaultOpen?: boolean | null | undefined;
                           cmsDefaultOpen?: boolean | null | undefined;
                           cms?:
+                            | "manual"
                             | "off"
                             | "on"
-                            | "manual"
                             | "auto"
                             | null
                             | undefined;
@@ -5218,7 +5239,7 @@ export interface StudioToolIO {
                         | undefined;
                       chatDefaultOpen?: boolean | null | undefined;
                       cmsDefaultOpen?: boolean | null | undefined;
-                      cms?: "off" | "on" | "manual" | "auto" | null | undefined;
+                      cms?: "manual" | "off" | "on" | "auto" | null | undefined;
                       sidebarViews?:
                         | (
                             | "context"
@@ -5487,7 +5508,7 @@ export interface StudioToolIO {
                         | undefined;
                       chatDefaultOpen?: boolean | null | undefined;
                       cmsDefaultOpen?: boolean | null | undefined;
-                      cms?: "off" | "on" | "manual" | "auto" | null | undefined;
+                      cms?: "manual" | "off" | "on" | "auto" | null | undefined;
                       sidebarViews?:
                         | (
                             | "context"
@@ -5747,7 +5768,7 @@ export interface StudioToolIO {
                         | undefined;
                       chatDefaultOpen?: boolean | null | undefined;
                       cmsDefaultOpen?: boolean | null | undefined;
-                      cms?: "off" | "on" | "manual" | "auto" | null | undefined;
+                      cms?: "manual" | "off" | "on" | "auto" | null | undefined;
                       sidebarViews?:
                         | (
                             | "context"
@@ -6005,9 +6026,9 @@ export interface StudioToolIO {
                           chatDefaultOpen?: boolean | null | undefined;
                           cmsDefaultOpen?: boolean | null | undefined;
                           cms?:
+                            | "manual"
                             | "off"
                             | "on"
-                            | "manual"
                             | "auto"
                             | null
                             | undefined;
@@ -6248,7 +6269,7 @@ export interface StudioToolIO {
                         | undefined;
                       chatDefaultOpen?: boolean | null | undefined;
                       cmsDefaultOpen?: boolean | null | undefined;
-                      cms?: "off" | "on" | "manual" | "auto" | null | undefined;
+                      cms?: "manual" | "off" | "on" | "auto" | null | undefined;
                       sidebarViews?:
                         | (
                             | "context"
@@ -6506,7 +6527,7 @@ export interface StudioToolIO {
                         | undefined;
                       chatDefaultOpen?: boolean | null | undefined;
                       cmsDefaultOpen?: boolean | null | undefined;
-                      cms?: "off" | "on" | "manual" | "auto" | null | undefined;
+                      cms?: "manual" | "off" | "on" | "auto" | null | undefined;
                       sidebarViews?:
                         | (
                             | "context"
@@ -8214,7 +8235,7 @@ export interface StudioToolIO {
                         | undefined;
                       chatDefaultOpen?: boolean | null | undefined;
                       cmsDefaultOpen?: boolean | null | undefined;
-                      cms?: "off" | "on" | "manual" | "auto" | null | undefined;
+                      cms?: "manual" | "off" | "on" | "auto" | null | undefined;
                       sidebarViews?:
                         | (
                             | "context"
@@ -10065,7 +10086,7 @@ export interface StudioToolIO {
         login: string;
         avatarUrl: string | null;
         installationId: number | null;
-        status: "active" | "revoked";
+        status: "revoked" | "active";
         createdAt: string;
         updatedAt: string;
         servable: boolean;
@@ -10098,7 +10119,7 @@ export interface StudioToolIO {
         login: string;
         avatarUrl: string | null;
         installationId: number | null;
-        status: "active" | "revoked";
+        status: "revoked" | "active";
         createdAt: string;
         updatedAt: string;
         servable: boolean;

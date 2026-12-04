@@ -52,6 +52,7 @@ import { announcements } from "./announcements.ts";
 import { assets } from "./assets.ts";
 import { plan } from "./plan.ts";
 import { channels } from "./channels.ts";
+import { channelsSharing } from "./channels-sharing.ts";
 import type { TranslationKey } from "../en/index.ts";
 
 export const ptBR = {
@@ -107,6 +108,7 @@ export const ptBR = {
   ...assets,
   ...plan,
   ...channels,
+  ...channelsSharing,
   ...projects,
   ...page,
 } satisfies Record<TranslationKey, string>;

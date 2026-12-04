@@ -121,6 +121,8 @@ describe("channels permissions", () => {
     expect(USER_ROLE_TOOLS.has("CHANNELS_CONVERSATION_LABEL")).toBe(false);
     expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
     expect(BASIC_USAGE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
+    expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_LIST")).toBe(false);
+    expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_REVOKE")).toBe(false);
     expect(
       resolveCapabilities({ self: [...USER_ROLE_TOOLS] })["channels:share"],
     ).toBe(false);
