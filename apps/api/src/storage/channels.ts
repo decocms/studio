@@ -517,39 +517,53 @@ export class ChannelsStorage {
     return rows.map(connectionOf);
   }
 
-  /** The source of an org's connection (which worker acts for it), or null. */
-  async connectionSource(
+  /**
+   * What an action through an org's connection runs on: the worker (`source`),
+   * the account there (`externalId`), and whether a deployment admin linked
+   * the two (`linked`). Only the link says the account is this org's: the
+   * org's member wrote `external_id`, and holds the token that feeds
+   * `last_event_at`.
+   */
+  async actionTarget(
     organizationId: string,
     connectionId: string,
-  ): Promise<string | null> {
+  ): Promise<{ source: string; externalId: string; linked: boolean } | null> {
     const row = await this.db
       .selectFrom("channels.connections")
-      .select("source")
+      .select(["source", "external_id", "source_linked_at"])
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
       .executeTakeFirst();
-    return row?.source ?? null;
+    return row
+      ? {
+          source: row.source,
+          externalId: row.external_id,
+          linked: row.source_linked_at !== null,
+        }
+      : null;
   }
 
   /**
-   * Whether a share key reads this conversation of the org's connection and,
-   * when `messageId` is given, the conversation holds that message.
+   * Whether the org's connection holds this conversation and, when
+   * `messageId` is given, the conversation holds that message. Under a share
+   * key, only a conversation the key reads.
    */
-  async isInScope(
+  async holdsConversation(
     organizationId: string,
     target: {
       connectionId: string;
       conversationId: string;
       messageId?: string;
     },
-    scope: ChannelReadScope,
+    scope: ChannelReadScope | null,
   ): Promise<boolean> {
     let q = this.db
       .selectFrom("channels.conversations as c")
       .select("c.external_id")
       .where("c.organization_id", "=", organizationId)
       .where("c.connection_id", "=", target.connectionId)
-      .where("c.external_id", "=", target.conversationId);
+      .where("c.external_id", "=", target.conversationId)
+      .where("c.deleted_at", "is", null);
     for (const filter of conversationFilters("c", scope)) q = q.where(filter);
     if (target.messageId !== undefined) {
       q = q.where(

@@ -37,12 +37,22 @@ import { callWorkerTool } from "./worker";
  * The action tools against a fake channel worker: a real HTTP server on a
  * random port answering the JSON-RPC subset a worker's /api/mcp speaks
  * (tools/list as SSE, tools/call as JSON), recording what Studio sent it.
+ * Like the real ones it knows no organization: it runs what it is asked on
+ * whichever account the arguments name.
  */
 
 const ORG_ID = "org_123";
 const OTHER_ORG_ID = "org_456";
 const USER_ID = "user_1";
 const HUB_TOKEN = "hub-token-test";
+const ACCOUNT = "account-1";
+const OTHER_ORG_ACCOUNT = "account-2";
+
+/** The worker's whole queue: one message of each account. */
+const OUTBOX = [
+  { id: 7, bot: ACCOUNT, text: "ours" },
+  { id: 8, bot: OTHER_ORG_ACCOUNT, text: "theirs" },
+];
 
 type Principal =
   | { kind: "member"; role: string; email?: string }
@@ -79,6 +89,7 @@ describe("CHANNELS_ACTION tools", () => {
   let connectionId: string;
   let foreignConnectionId: string;
   let secondConnectionId: string;
+  let unlinkedConnectionId: string;
   let acmeValueId: string;
   const calls: Call[] = [];
   const originalSettings = getSettings();
@@ -141,9 +152,10 @@ describe("CHANNELS_ACTION tools", () => {
     tool: string,
     args: Record<string, unknown> = {},
     principal?: Principal,
+    id = connectionId,
   ) =>
     CHANNELS_ACTION_CALL.handler(
-      { connection_id: connectionId, tool, arguments: args },
+      { connection_id: id, tool, arguments: args },
       makeCtx("CHANNELS_ACTION_CALL", principal),
     );
 
@@ -194,8 +206,21 @@ describe("CHANNELS_ACTION tools", () => {
             id: body.id,
             result: {
               tools: [
-                { name: "pair_number", inputSchema: { type: "object" } },
+                {
+                  name: "restart_number",
+                  inputSchema: {
+                    type: "object",
+                    properties: {
+                      account: { type: "string" },
+                      _viewer: { type: "string" },
+                    },
+                    required: ["account"],
+                  },
+                },
                 { name: "send_message", description: "Send a message" },
+                { name: "start_pairing", description: "Pair a new number" },
+                { name: "list_numbers", description: "Every number" },
+                { name: "brand_new_tool", description: "Added yesterday" },
                 { name: "open_inbox", description: "The inbox view" },
               ],
             },
@@ -205,16 +230,28 @@ describe("CHANNELS_ACTION tools", () => {
           });
         }
         const name = body.params.name ?? "";
+        const args = body.params.arguments ?? {};
         calls.push({
           auth: req.headers.get("authorization"),
           name,
-          arguments: body.params.arguments,
+          arguments: args,
         });
         if (name === "slow") await Bun.sleep(1000);
-        if (name === "pair_number" && body.params.arguments?.fail) {
+        if (name === "set_profile" && args.name === "refused") {
           return answer({
             isError: true,
             content: [{ type: "text", text: "This number isn't paired." }],
+          });
+        }
+        if (name === "list_outbox") {
+          // Asked for one message, it answers with it whoever queued it.
+          return answer({
+            structuredContent: {
+              items: OUTBOX.filter(
+                (row) => args.id === undefined || row.id === args.id,
+              ),
+              next_cursor: null,
+            },
           });
         }
         return answer({ structuredContent: { ok: true, tool: name } });
@@ -237,12 +274,12 @@ describe("CHANNELS_ACTION tools", () => {
     const own = await channels.createConnection({
       organizationId: ORG_ID,
       source: "whatsapp",
-      externalId: "+5500000000001",
+      externalId: ACCOUNT,
     });
     const foreign = await channels.createConnection({
       organizationId: OTHER_ORG_ID,
       source: "whatsapp",
-      externalId: "+5500000000002",
+      externalId: OTHER_ORG_ACCOUNT,
     });
     if (!own || !foreign) throw new Error("connections not created");
     connectionId = own.connection.id;
@@ -250,10 +287,22 @@ describe("CHANNELS_ACTION tools", () => {
     const second = await channels.createConnection({
       organizationId: ORG_ID,
       source: "whatsapp",
-      externalId: "+5500000000003",
+      externalId: "account-3",
     });
     if (!second) throw new Error("connection not created");
     secondConnectionId = second.connection.id;
+    // What any member can do: a connection naming another org's account.
+    const unlinked = await channels.createConnection({
+      organizationId: ORG_ID,
+      source: "whatsapp",
+      externalId: OTHER_ORG_ACCOUNT,
+    });
+    if (!unlinked) throw new Error("connection not created");
+    unlinkedConnectionId = unlinked.connection.id;
+    // A deployment admin linked the others to their accounts in the hub.
+    await channels.setSourceLink(ORG_ID, connectionId, "admin");
+    await channels.setSourceLink(ORG_ID, secondConnectionId, "admin");
+    await channels.setSourceLink(OTHER_ORG_ID, foreignConnectionId, "admin");
     const acme = [{ key: "account", value: "acme" }];
     await channels.ingest(ORG_ID, connectionId, [
       {
@@ -327,14 +376,14 @@ describe("CHANNELS_ACTION tools", () => {
     await closeTestPgDatabase(database);
   });
 
-  it("lists the worker's actions with their capability, views left out", async () => {
+  it("lists only the actions Studio runs, without the account in their inputs", async () => {
     expect(await list({ kind: "member", role: "user" })).toEqual({
       actions: [
         {
-          name: "pair_number",
+          name: "restart_number",
           description: null,
           scope: "connections:manage",
-          input_schema: { type: "object" },
+          input_schema: { type: "object", properties: {}, required: [] },
         },
         {
           name: "send_message",
@@ -346,37 +395,175 @@ describe("CHANNELS_ACTION tools", () => {
     });
   });
 
-  it("never runs a view", async () => {
-    await expect(call("open_inbox")).rejects.toThrow("is a view");
+  it("runs no tool outside the inventory: a view, a new tool, one that creates or lists accounts", async () => {
+    await expect(call("open_inbox")).rejects.toThrow("isn't an action");
+    await expect(call("brand_new_tool")).rejects.toThrow("isn't an action");
+    await expect(call("start_pairing")).rejects.toThrow("is closed");
+    await expect(call("list_numbers")).rejects.toThrow("is closed");
+    await expect(send("search_messages", { q: "x" })).rejects.toThrow(
+      "is closed",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("acts on the connection's account whatever account the caller names", async () => {
+    await call("set_profile", { account: OTHER_ORG_ACCOUNT, name: "Mine" });
+    await call("restart_number");
+    await send("send_message", {
+      group_jid: "client@g.us",
+      text: "hello",
+      bot: OTHER_ORG_ACCOUNT,
+    });
+    await send("list_outbox", { account: OTHER_ORG_ACCOUNT });
+    expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+      [
+        "set_profile",
+        { account: ACCOUNT, name: "Mine", _viewer: "member@example.com" },
+      ],
+      ["restart_number", { account: ACCOUNT, _viewer: "member@example.com" }],
+      [
+        "send_message",
+        {
+          group_jid: "client@g.us",
+          text: "hello",
+          bot: ACCOUNT,
+          _viewer: "member@example.com",
+        },
+      ],
+      ["list_outbox", { account: ACCOUNT, _viewer: "member@example.com" }],
+    ]);
+    expect(calls.every((c) => c.auth === `Bearer ${HUB_TOKEN}`)).toBe(true);
+  });
+
+  it("refuses an argument that reaches past the account", async () => {
+    await expect(
+      call("set_profile", { name: "x", owner_email: "me@example.com" }),
+    ).rejects.toThrow("doesn't take 'owner_email'");
     expect(calls).toEqual([]);
   });
 
   it("stamps the caller as the viewer and drops any viewer the caller sent", async () => {
     const result = await send("send_message", {
-      chat: "c1",
+      group_jid: "client@g.us",
       text: "hello",
       _viewer: "someone-else@example.com",
       _org: "another-org",
+      _sender: "admin token",
     });
     expect(result).toEqual({ result: { ok: true, tool: "send_message" } });
-    expect(calls).toEqual([
+    expect(calls[0]?.arguments).toEqual({
+      group_jid: "client@g.us",
+      text: "hello",
+      bot: ACCOUNT,
+      _viewer: "member@example.com",
+    });
+  });
+
+  it("runs nothing on a connection nobody verified, even one a member made for another org's account", async () => {
+    const unverified = "isn't verified as this organization's";
+    await expect(list(undefined, unlinkedConnectionId)).rejects.toThrow(
+      unverified,
+    );
+    await expect(
+      call("restart_number", {}, undefined, unlinkedConnectionId),
+    ).rejects.toThrow(unverified);
+    await expect(
+      send("list_outbox", {}, undefined, unlinkedConnectionId),
+    ).rejects.toThrow(unverified);
+    // Events pushed with the connection's own token prove nothing.
+    await channels.ingest(ORG_ID, unlinkedConnectionId, [
+      { type: "conversation.upsert", conversation: { id: "theirs@g.us" } },
+    ]);
+    await expect(
+      send(
+        "send_message",
+        { group_jid: "theirs@g.us", text: "hello" },
+        undefined,
+        unlinkedConnectionId,
+      ),
+    ).rejects.toThrow(unverified);
+    expect(calls).toEqual([]);
+  });
+
+  it("reaches only the org's own connections", async () => {
+    const notFound = "Channel connection not found";
+    await expect(list(undefined, foreignConnectionId)).rejects.toThrow(
+      notFound,
+    );
+    await expect(
+      call("restart_number", {}, undefined, foreignConnectionId),
+    ).rejects.toThrow(notFound);
+    await expect(
+      send("list_outbox", {}, undefined, foreignConnectionId),
+    ).rejects.toThrow(notFound);
+    expect(calls).toEqual([]);
+  });
+
+  it("sends only to a conversation the connection holds", async () => {
+    const notIts = "isn't one of this connection's";
+    for (const group_jid of ["second-client@g.us", "unknown@g.us"]) {
+      await expect(
+        send("send_message", { group_jid, text: "hello" }),
+      ).rejects.toThrow(notIts);
+    }
+    await expect(
+      send(
+        "send_message",
+        { group_jid: "client@g.us", text: "hello" },
+        undefined,
+        secondConnectionId,
+      ),
+    ).rejects.toThrow(notIts);
+    expect(calls).toEqual([]);
+    await send(
+      "send_message",
+      { group_jid: "second-client@g.us", text: "hello" },
+      undefined,
+      secondConnectionId,
+    );
+    expect(calls.map((c) => c.arguments)).toEqual([
       {
-        auth: `Bearer ${HUB_TOKEN}`,
-        name: "send_message",
-        arguments: { chat: "c1", text: "hello", _viewer: "member@example.com" },
+        group_jid: "second-client@g.us",
+        text: "hello",
+        bot: "account-3",
+        _viewer: "member@example.com",
       },
     ]);
   });
 
+  it("shows only the account's own messages of the worker's queue", async () => {
+    expect(await send("list_outbox")).toEqual({
+      result: { items: [OUTBOX[0]], next_cursor: null },
+    });
+  });
+
+  it("cancels only a message the account queued", async () => {
+    expect(await send("cancel_message", { id: 7 })).toEqual({
+      result: { ok: true, tool: "cancel_message" },
+    });
+    expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+      [
+        "list_outbox",
+        { account: ACCOUNT, id: 7, limit: 1, _viewer: "member@example.com" },
+      ],
+      ["cancel_message", { id: 7, _viewer: "member@example.com" }],
+    ]);
+    calls.length = 0;
+    await expect(send("cancel_message", { id: 8 })).rejects.toThrow(
+      "isn't one this connection's account queued",
+    );
+    expect(calls.map((c) => c.name)).toEqual(["list_outbox"]);
+  });
+
   it("refuses to send without channels:send, which the built-in user lacks", async () => {
     const user: Principal = { kind: "member", role: "user" };
-    await expect(send("send_message", {}, user)).rejects.toThrow(
+    await expect(send("list_outbox", {}, user)).rejects.toThrow(
       "Access denied",
     );
-    expect(await call("pair_number", {}, user)).toEqual({
-      result: { ok: true, tool: "pair_number" },
+    expect(await call("restart_number", {}, user)).toEqual({
+      result: { ok: true, tool: "restart_number" },
     });
-    expect(calls.map((c) => c.name)).toEqual(["pair_number"]);
+    expect(calls.map((c) => c.name)).toEqual(["restart_number"]);
   });
 
   it("refuses a setup action without connections:manage, and acts as the key's creator", async () => {
@@ -384,44 +571,45 @@ describe("CHANNELS_ACTION tools", () => {
       kind: "apiKey",
       allowlist: { self: ["CHANNELS_ACTION_SEND", "CHANNELS_ACTION_LIST"] },
     };
-    await expect(call("pair_number", {}, sendOnly)).rejects.toThrow(
+    await expect(call("restart_number", {}, sendOnly)).rejects.toThrow(
       "Access denied",
     );
-    await send("send_message", { chat: "c1" }, sendOnly);
-    expect(calls).toEqual([
+    await send(
+      "send_message",
+      { group_jid: "client@g.us", text: "hi" },
+      sendOnly,
+    );
+    expect(calls.map((c) => c.arguments)).toEqual([
       {
-        auth: `Bearer ${HUB_TOKEN}`,
-        name: "send_message",
-        arguments: { chat: "c1", _viewer: `${USER_ID}@test.com` },
+        group_jid: "client@g.us",
+        text: "hi",
+        bot: ACCOUNT,
+        _viewer: `${USER_ID}@test.com`,
       },
     ]);
   });
 
   it("keeps each tool to its own scope", async () => {
     await expect(call("send_message")).rejects.toThrow("CHANNELS_ACTION_SEND");
-    await expect(send("pair_number")).rejects.toThrow("CHANNELS_ACTION_CALL");
+    await expect(send("restart_number")).rejects.toThrow(
+      "CHANNELS_ACTION_CALL",
+    );
     expect(calls).toEqual([]);
   });
 
   it("surfaces the worker's error as the tool's error", async () => {
-    await expect(call("pair_number", { fail: true })).rejects.toThrow(
+    await expect(call("set_profile", { name: "refused" })).rejects.toThrow(
       "This number isn't paired.",
-    );
-  });
-
-  it("reaches only the org's own connections", async () => {
-    await expect(list(undefined, foreignConnectionId)).rejects.toThrow(
-      "Channel connection not found",
     );
   });
 
   it("refuses when the source has no worker configured", async () => {
     configure({ discord: `http://127.0.0.1:${worker.port}` });
-    await expect(call("pair_number")).rejects.toThrow(
+    await expect(call("restart_number")).rejects.toThrow(
       "whatsapp has no worker configured",
     );
     configure(undefined);
-    await expect(call("pair_number")).rejects.toThrow("aren't configured");
+    await expect(call("restart_number")).rejects.toThrow("aren't configured");
     expect(calls).toEqual([]);
   });
 
@@ -442,6 +630,7 @@ describe("CHANNELS_ACTION tools", () => {
             group_jid: "client@g.us",
             text: "hello",
             reply_to: "m-client",
+            bot: ACCOUNT,
             source: "share:key_share",
             _viewer: `${USER_ID}@test.com`,
           },
@@ -504,6 +693,18 @@ describe("CHANNELS_ACTION tools", () => {
       expect(calls).toEqual([]);
     });
 
+    it("sends nothing through a connection nobody verified", async () => {
+      await expect(
+        send(
+          "send_message",
+          { group_jid: "theirs@g.us", text: "hello" },
+          shareKey(),
+          unlinkedConnectionId,
+        ),
+      ).rejects.toThrow("isn't verified as this organization's");
+      expect(calls).toEqual([]);
+    });
+
     it("refuses to answer a message of another conversation", async () => {
       await expect(
         send(
@@ -542,7 +743,7 @@ describe("CHANNELS_ACTION tools", () => {
 
     it("runs no setup action and lists none, even with a wildcard allowlist", async () => {
       const key = shareKey({}, { "*": ["*"] });
-      await expect(call("pair_number", {}, key)).rejects.toThrow(
+      await expect(call("restart_number", {}, key)).rejects.toThrow(
         "can only read and send messages",
       );
       await expect(list(key)).rejects.toThrow(

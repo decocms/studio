@@ -2,27 +2,19 @@
  * Studio's way to each channel worker's own actions (pairing a number,
  * connecting a bot, sending a message), which stay on the workers where the
  * sessions live. Each worker's MCP (`<origin>/api/mcp`) accepts
- * CHANNELS_HUB_TOKEN as admin, so who may run what is decided by the tools
- * before this is called, and the worker is told who acts (`_viewer`).
+ * CHANNELS_HUB_TOKEN as admin for every account it holds, so who may run
+ * what, and on which account, is decided before this is called
+ * (`action-binding.ts`); the worker is only told who acts (`_viewer`).
  * Arguments and results carry message content: never log them.
  */
+import { z } from "zod";
 import { getSettings } from "@/settings";
 
-/** Worker tools that send or change what was sent. */
-const SEND_TOOLS: ReadonlySet<string> = new Set([
-  "send_message",
-  "update_message",
-  "cancel_message",
-  "list_outbox",
-]);
-
-export type ActionScope = "channels:send" | "connections:manage";
-
-export const scopeOf = (tool: string): ActionScope =>
-  SEND_TOOLS.has(tool) ? "channels:send" : "connections:manage";
-
-/** The workers' MCP App views: screens for the hub, not actions. */
-const isView = (tool: string) => tool.startsWith("open_");
+const WorkerTool = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+  inputSchema: z.unknown().optional(),
+});
 
 /** Fields only Studio writes; whatever a caller sent in them is dropped. */
 const STAMPED = ["_viewer", "_org", "_member", "_owner", "_access"];
@@ -148,27 +140,21 @@ async function rpc(
   return msg.result ?? {};
 }
 
-/** A worker's actions (views left out), with the capability each needs. */
+/** Every tool a worker says it has; `action-binding.ts` picks the ones Studio runs. */
 export async function listWorkerTools(source: string, timeoutMs?: number) {
   const result = await rpc(source, "tools/list", {}, timeoutMs);
-  const tools = Array.isArray(result.tools)
-    ? (result.tools as {
-        name: string;
-        description?: string;
-        inputSchema?: unknown;
-      }[])
-    : [];
-  return tools
-    .filter((t) => typeof t.name === "string" && !isView(t.name))
-    .map((t) => ({
-      name: t.name,
-      description: t.description ?? null,
-      scope: scopeOf(t.name),
-      input_schema: t.inputSchema ?? null,
-    }));
+  const tools: unknown[] = Array.isArray(result.tools) ? result.tools : [];
+  return tools.flatMap((tool) => {
+    const parsed = WorkerTool.safeParse(tool);
+    return parsed.success ? [parsed.data] : [];
+  });
 }
 
-/** Run `tool` on `source`'s worker as `viewer` (an email). */
+/**
+ * Run `tool` on `source`'s worker as `viewer` (an email). The worker runs
+ * whatever it is asked for any account: `tool` and `args` must come from
+ * `bindAction`, never straight from a caller.
+ */
 export async function callWorkerTool(
   source: string,
   tool: string,
@@ -176,7 +162,6 @@ export async function callWorkerTool(
   viewer: string,
   timeoutMs?: number,
 ): Promise<unknown> {
-  if (isView(tool)) throw new Error(`'${tool}' is a view, not an action.`);
   return payloadOf(
     await rpc(
       source,

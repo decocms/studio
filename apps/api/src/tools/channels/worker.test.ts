@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { forwardedArguments, payloadOf, rpcMessageOf, scopeOf } from "./worker";
+import { forwardedArguments, payloadOf, rpcMessageOf } from "./worker";
 
 describe("rpcMessageOf", () => {
   test("reads a plain JSON answer", () => {
@@ -64,24 +64,6 @@ describe("payloadOf", () => {
       }),
     ).toThrow("number not paired");
     expect(() => payloadOf({ isError: true })).toThrow("refused");
-  });
-});
-
-describe("scopeOf", () => {
-  test("sending and changing what was sent needs channels:send", () => {
-    for (const tool of [
-      "send_message",
-      "update_message",
-      "cancel_message",
-      "list_outbox",
-    ]) {
-      expect(scopeOf(tool)).toBe("channels:send");
-    }
-  });
-
-  test("every other worker tool needs connections:manage", () => {
-    expect(scopeOf("pair_number")).toBe("connections:manage");
-    expect(scopeOf("send_message_later")).toBe("connections:manage");
   });
 });
 
