@@ -83,6 +83,8 @@ export const chat = {
   "chat.chatContext.failedToQueueMessage": "Falha ao enfileirar mensagem",
   "chat.chatContext.failedToSendEditedMessage":
     "Falha ao enviar mensagem editada",
+  "chat.chatContext.messageTooLarge":
+    "Esta mensagem é grande demais para enviar. Os anexos de uma mensagem podem somar cerca de {limit} MB — remova um arquivo e tente de novo.",
   "chat.chatContext.stillSendingPreviousMessage":
     "Ainda enviando sua mensagem anterior — tente novamente em alguns momentos",
   "chat.chatContext.useChatPrefsMissingContext":
