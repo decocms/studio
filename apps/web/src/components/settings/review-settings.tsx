@@ -1,4 +1,3 @@
-import { useCapability } from "@/hooks/use-capability";
 import { toast } from "sonner";
 import { QueryErrorResetBoundary } from "@tanstack/react-query";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -517,28 +516,6 @@ export function BlocksEditorSettings({
             />
           </>
         )}
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
-
-/**
- * The org's "Editor v8" flag, shown in a project's site settings (below the
- * "Blocks v8 site" switch). Still the org-level `editor_v8` flag, and, like
- * the other org-flag switches, shown only to a member who holds `org:manage`.
- */
-export function EditorV8Section() {
-  const { granted } = useCapability("org:manage");
-  if (!granted) return null;
-  return (
-    <SettingsSection>
-      <SettingsCard>
-        <FlagToggle
-          flag="editor_v8"
-          icon={<LayoutAlt01 size={16} />}
-          titleKey="settings.editorV8.title"
-          descriptionKey="settings.editorV8.description"
-        />
       </SettingsCard>
     </SettingsSection>
   );

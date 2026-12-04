@@ -23,6 +23,7 @@ import {
 } from "./project-folder-ensure";
 import { stripServerManagedMetadata } from "../strip-server-managed-metadata";
 import { refuseBlocksV8MetadataWrite } from "./blocks-v8-switch";
+import { refuseEditorV8MetadataWrite } from "./editor-v8-switch";
 import { ensureManagedSiteFileConfig } from "../../file-storage/managed-site-config";
 import {
   claimProjectSite,
@@ -132,6 +133,8 @@ export const COLLECTION_VIRTUAL_MCP_CREATE = defineTool({
     const { prompts, metadata: rawMetadata, ...createData } = input.data;
     // A new project starts v7: only an org admin turns "Blocks v8 site" on.
     refuseBlocksV8MetadataWrite(null, rawMetadata);
+    // ...and with "Editor v8" off, set only from project settings.
+    refuseEditorV8MetadataWrite(null, rawMetadata);
     if (rawMetadata?.assetStorageConfigId) {
       // Assert the selected storage belongs to this organization; findById throws
       // for missing or foreign configurations. Its metadata is not needed here.

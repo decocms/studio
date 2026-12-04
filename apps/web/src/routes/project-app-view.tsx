@@ -1,3 +1,4 @@
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 import {
   getGatewayClientId,
   stripToolNamespace,
@@ -31,7 +32,6 @@ import { ConnectSourceDialog } from "@/routes/reports-onboarding/connect-source-
 import { useNavigate } from "@tanstack/react-router";
 import type { McpHostProject } from "@/mcp-apps/use-app-bridge.ts";
 import { useProjectScope } from "@/hooks/use-project-scope";
-import { useOrgFlag } from "@/hooks/use-organization-settings";
 import {
   projectAppContext,
   projectToolArgs,
@@ -189,7 +189,7 @@ export function AppViewContent({
 }) {
   const { org } = useProjectContext();
   const project = projectAppContext(
-    useOrgFlag("editor_v8"),
+    useCurrentProjectEditorV8(),
     org.slug,
     useProjectScope().project?.metadata?.siteSlug,
     view,

@@ -5973,6 +5973,7 @@ export interface StudioToolIO {
         status?: "active" | "inactive" | undefined;
         pinned?: boolean | undefined;
         blocksV8?: boolean | undefined;
+        editorV8?: boolean | undefined;
         metadata?:
           | {
               [x: string]: unknown;

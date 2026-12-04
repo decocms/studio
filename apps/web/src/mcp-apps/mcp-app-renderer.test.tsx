@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, mock } from "bun:test";
 import { render } from "@testing-library/react";
 
 // The frame's data + gating hooks, stubbed: the resource read (client path),
-// the org flag and the deployment allowlist from /api/config.
+// the current project's "Editor v8" and the deployment allowlist from /api/config.
 const state = {
   editorV8: false,
   origins: ["https://editor.decocms.com"] as string[] | undefined,
@@ -29,8 +29,8 @@ mock.module("@/sdk", () => ({
     },
   }),
 }));
-mock.module("../hooks/use-organization-settings.ts", () => ({
-  useOrgFlag: () => state.editorV8,
+mock.module("../hooks/use-editor-v8-project.ts", () => ({
+  useCurrentProjectEditorV8: () => state.editorV8,
 }));
 mock.module("../hooks/use-public-config.ts", () => ({
   usePublicConfigOptional: () => ({ mcpAppUrlOrigins: state.origins }),

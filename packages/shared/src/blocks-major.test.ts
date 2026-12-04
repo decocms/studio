@@ -269,8 +269,22 @@ describe("one v8 detector", () => {
         "the switch's writer: isBlocksV8Project on the stored metadata",
       "apps/web/src/views/virtual-mcp/settings/blocks-v8-site-section.tsx#BlocksV8SiteSection":
         "UI component: the admin's switch",
-      "apps/web/src/components/settings/review-settings.tsx#EditorV8Section":
-        "UI component: the org's editor_v8 flag switch, not a decision",
+      "apps/web/src/views/virtual-mcp/settings/editor-v8-section.tsx#EditorV8Section":
+        "UI component: the project's Editor v8 switch, not a Blocks v8 decision",
+      // "Editor v8" (`metadata.editorV8`) is its own per-project setting, not
+      // a Blocks v8 decision: these read or write it, never the v8 schema.
+      "packages/shared/src/editor-v8.ts#isEditorV8Project":
+        "Editor v8 setting, not Blocks v8: reads metadata.editorV8",
+      "apps/web/src/hooks/use-editor-v8-project.ts#useCurrentProjectEditorV8":
+        "Editor v8 setting of the scoped project",
+      "apps/api/src/tools/connection/gateway.ts#callerProjectHasEditorV8":
+        "Editor v8 setting of the calling thread's project",
+      "apps/api/src/tools/virtual/editor-v8-switch.ts#requireOrgManageForEditorV8Switch":
+        "Editor v8 setting's writer: an org:manage check",
+      "apps/api/src/tools/virtual/editor-v8-switch.ts#refuseEditorV8MetadataWrite":
+        "Editor v8 setting's writer: refuses a client metadata write of it",
+      "apps/api/src/tools/virtual/editor-v8-switch.ts#editorV8SwitchPatch":
+        "Editor v8 setting's writer: the metadata patch",
     };
     const definition =
       /(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*[vV]8[\w$]*)\s*(?:[=(<]|:\s*\(|:\s*[A-Z][\w$<>, |]*\s*=\s*(?:async\s*)?\()/g;
