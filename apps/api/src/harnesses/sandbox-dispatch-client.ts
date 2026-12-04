@@ -1024,10 +1024,13 @@ export function sandboxStateInstruction(
       "one the person sees beside this chat. It may still be installing or " +
       "starting when your turn begins. Do not start a server of your own: " +
       "the person never sees a second one, so a change you confirm there " +
-      "proves nothing about their preview. Find the running one's port " +
-      "(`ss -ltnp`) and use it for every check and screenshot. If nothing " +
-      "is listening yet, wait and look again; if it still is not after a " +
-      "few minutes, tell the person the preview did not start and why."
+      "proves nothing about their preview. See it for yourself: run " +
+      "`preview-status`, which asks the sandbox what its dev server is " +
+      "doing and prints the address the preview shows (if the command is " +
+      "missing, `ss -ltnp` lists what is listening). Use that address for " +
+      "every check and screenshot. While it says STARTING, wait and run it " +
+      "again; if it says FAILED, tell the person the preview did not start " +
+      "and why."
     );
   }
   if (workspace.cwd !== null && workspace.repo) {
@@ -1036,7 +1039,8 @@ export function sandboxStateInstruction(
       "is running. Usually you don't need one — read the code path end to " +
       "end, run the repo's tests, `curl` the LIVE site. If you must see your " +
       "change rendered, install and start the server ONCE in the background " +
-      "and poll until it answers; it is a cold start, so expect minutes."
+      "and poll until it answers; it is a cold start, so expect minutes. " +
+      "Run `preview-status` first: it says whether Studio already runs one."
     );
   }
   const inCheckoutDir = workspace.cwd !== null;

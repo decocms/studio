@@ -1299,7 +1299,8 @@ describe("sandboxStateInstruction", () => {
         "is running. Usually you don't need one — read the code path end to " +
         "end, run the repo's tests, `curl` the LIVE site. If you must see your " +
         "change rendered, install and start the server ONCE in the background " +
-        "and poll until it answers; it is a cold start, so expect minutes.",
+        "and poll until it answers; it is a cold start, so expect minutes. " +
+        "Run `preview-status` first: it says whether Studio already runs one.",
     );
   });
 
@@ -1309,6 +1310,7 @@ describe("sandboxStateInstruction", () => {
     const text = sandboxStateInstruction(false, withRepo, true);
     expect(text).toStartWith("Your sandbox serves the PREVIEW:");
     expect(text).toContain("Do not start a server of your own");
+    expect(text).toContain("run `preview-status`");
     expect(text).toContain("`ss -ltnp`");
     expect(text).not.toContain("CHECKOUT");
     expect(text).not.toContain("install and start the server");

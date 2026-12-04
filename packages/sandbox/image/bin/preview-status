@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+/**
+ * preview-status — is Studio running a dev server in this sandbox, and where.
+ *
+ * Asks the sandbox daemon, which starts and watches that server, so the answer
+ * is the one the preview panel beside the chat is built on. Run it before
+ * starting a server or taking a screenshot of localhost.
+ *
+ * Usage:
+ *   preview-status          one line a person can read
+ *   preview-status --json   the daemon's answer as JSON
+ */
+const http = require("node:http");
+
+/** The line printed for a daemon answer; pure, so it is unit-tested. */
+function describe(status) {
+  const phase = status.phase ? ` (phase: ${status.phase})` : "";
+  switch (status.server) {
+    case "running":
+      return (
+        `dev server: RUNNING at http://localhost:${status.port}${phase}. ` +
+        "Studio runs it and the preview panel shows it. Use this address; do not start another server."
+      );
+    case "starting":
+      return (
+        `dev server: STARTING${phase}. Studio is installing or booting it. ` +
+        "Do not start another server; run preview-status again in a moment."
+      );
+    case "failed":
+      return (
+        `dev server: FAILED${phase}${status.error ? `: ${status.error}` : ""}. ` +
+        "Studio could not start it, so the preview panel shows nothing. Tell the person."
+      );
+    case "none":
+      return (
+        `dev server: NONE${phase}. Studio runs no dev server in this sandbox, ` +
+        "so this chat has no live preview. A server you start is visible only to you."
+      );
+    default:
+      return `dev server: UNKNOWN (${JSON.stringify(status)})`;
+  }
+}
+
+function fetchStatus(port) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(
+      { host: "127.0.0.1", port, path: "/_sandbox/preview", timeout: 3000 },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
+        res.on("end", () => {
+          if (res.statusCode !== 200) {
+            reject(new Error(`the sandbox daemon answered ${res.statusCode}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch {
+            reject(new Error("the sandbox daemon sent an unreadable answer"));
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("the sandbox daemon did not answer")));
+    req.on("error", reject);
+  });
+}
+
+if (require.main === module) {
+  const port = Number(process.env.DAEMON_PORT) || 9000;
+  fetchStatus(port).then(
+    (status) => {
+      console.log(process.argv.includes("--json") ? JSON.stringify(status) : describe(status));
+    },
+    (err) => {
+      console.error(
+        `preview-status: ${err.message}. Fall back to \`ss -ltnp\` to see what is listening.`,
+      );
+      process.exit(1);
+    },
+  );
+}
+
+module.exports = { describe };
