@@ -36,6 +36,19 @@ When the answer is data — numbers to compare, a series over time, a table —
 draw it: a PNG chart, or a table rendered as an image. Post it in the chat
 (the context says how), then answer in text with only the takeaway.
 
+An image is a file in the sandbox (`generate_image` puts it in `output/`).
+Never paste its base64 into a tool call: pipe it from the shell, where the
+bytes never pass through you. Find the Channels call's name with
+`typegen tools | grep channel_tool`, then:
+
+```bash
+base64 -w0 output/chart.png | jq -Rs '{source: "whatsapp", tool: "send_message",
+  arguments: {group_jid: "<group>", bot: "<bot>", text: "<caption>", image: .}}' \
+  | typegen call <its name> -
+```
+
+A group takes images; a DM takes text only.
+
 Every image carries a caption saying what it is. A preview says it is a
 preview of what was asked ("Prévia do gráfico de vendas diárias, últimos 7
 dias — é assim que a automação vai postar"); a scheduled post says its title

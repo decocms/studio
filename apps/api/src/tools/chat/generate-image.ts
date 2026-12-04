@@ -24,6 +24,8 @@ import {
   generateImageCore,
 } from "@/harnesses/lib/decopilot/built-in-tools/portable-media-tools";
 import { getSettings } from "@/settings";
+import { fsObjectKey } from "@/file-storage/org-fs-path";
+import { SANDBOX_ORG_ROOT } from "@decocms/shared/organization/home-mount";
 
 const GenerateImageToolInputSchema = GenerateImageInputSchema.extend({
   provider: z
@@ -100,7 +102,16 @@ function imageProviderOptions(
 
 const GenerateImageOutputSchema = z.object({
   success: z.literal(true),
-  images: z.array(z.object({ uri: z.string(), mediaType: z.string() })),
+  images: z.array(
+    z.object({
+      uri: z.string(),
+      mediaType: z.string(),
+      path: z
+        .string()
+        .optional()
+        .describe("The image file in this run's sandbox"),
+    }),
+  ),
   prompt: z.string(),
   model: z.string(),
   usage: z.object({ inputTokens: z.number(), outputTokens: z.number() }),
@@ -162,7 +173,27 @@ export const GENERATE_IMAGE = defineTool({
       modelId,
       input,
     );
+    // A sandbox run's call: the image lands in the run's output folder, a
+    // file the agent can send on or edit, linked like any output.
+    const threadId = ctx.auth.boundThreadId;
+    const orgFs = ctx.orgFs;
+    const saveImage =
+      threadId && orgFs
+        ? async (name: string, bytes: Uint8Array, contentType: string) => {
+            const path = `${threadId}/${name}`;
+            await orgFs.write("outputs", path, bytes, {
+              actor: ctx.auth.user?.id ?? "unknown",
+              contentType,
+              threadId,
+            });
+            return {
+              key: fsObjectKey("outputs", path),
+              path: `${SANDBOX_ORG_ROOT}/output/${name}`,
+            };
+          }
+        : undefined;
     return generateImageCore(input, {
+      ...(saveImage ? { saveImage } : {}),
       provider,
       imageModelInfo: { id: modelId },
       objectStorage: ctx.objectStorage,

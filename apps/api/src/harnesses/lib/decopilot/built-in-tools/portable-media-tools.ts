@@ -267,11 +267,18 @@ export interface GenerateImageCoreParams {
   /** Exact output size; replaces `input.aspectRatio`. */
   size?: `${number}x${number}`;
   providerOptions?: Parameters<typeof generateImage>[0]["providerOptions"];
+  /** Stores an image instead of `generated-images/`: its storage key, and
+   *  where the run's sandbox sees it. */
+  saveImage?: (
+    name: string,
+    bytes: Uint8Array,
+    mediaType: string,
+  ) => Promise<{ key: string; path: string }>;
 }
 
 export interface GenerateImageResult {
   success: true;
-  images: Array<{ uri: string; mediaType: string }>;
+  images: Array<{ uri: string; mediaType: string; path?: string }>;
   prompt: string;
   model: string;
   usage: { inputTokens: number; outputTokens: number };
@@ -352,8 +359,13 @@ export async function generateImageCore(
     finalImages.map(async (img) => {
       const mediaType = img.mediaType ?? "image/png";
       const ext = mediaType.split("/")[1] ?? "png";
-      const key = `generated-images/${crypto.randomUUID()}.${ext}`;
+      const name = `${crypto.randomUUID()}.${ext}`;
       const bytes = Uint8Array.from(atob(img.base64), (c) => c.charCodeAt(0));
+      if (params.saveImage) {
+        const { key, path } = await params.saveImage(name, bytes, mediaType);
+        return { uri: toStudioStorageUri(key), mediaType, path };
+      }
+      const key = `generated-images/${name}`;
       await objectStorage.put(key, bytes, { contentType: mediaType });
       return { uri: toStudioStorageUri(key), mediaType };
     }),
