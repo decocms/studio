@@ -1303,6 +1303,31 @@ describe("sandboxStateInstruction", () => {
     );
   });
 
+  // Told it was a bare checkout, a watched run started a second server and
+  // checked its change where the person could not see it.
+  test("a sandbox serving the preview is told to use that server", () => {
+    const text = sandboxStateInstruction(false, withRepo, true);
+    expect(text).toStartWith("Your sandbox serves the PREVIEW:");
+    expect(text).toContain("Do not start a server of your own");
+    expect(text).toContain("`ss -ltnp`");
+    expect(text).not.toContain("CHECKOUT");
+    expect(text).not.toContain("install and start the server");
+  });
+
+  test("a warm pod keeps the warm text when it also serves the preview", () => {
+    expect(sandboxStateInstruction(true, withRepo, true)).toBe(
+      sandboxStateInstruction(true, withRepo),
+    );
+  });
+
+  test("a preview flag does not invent a checkout for a run without a repository", () => {
+    for (const workspace of noRepository) {
+      expect(sandboxStateInstruction(false, workspace, true)).toBe(
+        sandboxStateInstruction(false, workspace),
+      );
+    }
+  });
+
   // Told it had a checkout, a chat with no repository went looking for one.
   test("a run with no repository is not told it has a checkout", () => {
     for (const workspace of noRepository) {

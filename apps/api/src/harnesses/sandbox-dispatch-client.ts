@@ -778,7 +778,11 @@ export class SandboxDispatchClient {
               // First: it is who the agent's own instructions are addressed to.
               identity,
               wireInput.agent.instructions,
-              sandboxStateInstruction(warmPoolAdopted, wireInput.workspace),
+              sandboxStateInstruction(
+                warmPoolAdopted,
+                wireInput.workspace,
+                interactive,
+              ),
               orgOutputFallbackInstruction(input.threadId),
             ]
               .filter(Boolean)
@@ -991,11 +995,19 @@ export async function* dispatchWithContinuation(args: {
  * then cloned from the shell with a token in the command. A warm pod is always
  * a repository's pod, so it keeps the warm text whatever the workspace says.
  *
+ * A sandbox provisioned for a watched preview is a third case: the daemon
+ * installs and serves the repository, and that server is the one the person
+ * sees. Told it was a bare checkout, such runs started a server of their own
+ * on another port, checked their change there, and reported it done while the
+ * person's preview showed something else.
+ *
  * Exported for the unit test — it is the whole contract.
  */
 export function sandboxStateInstruction(
   warmPoolAdopted: boolean,
   workspace: HarnessStreamInput["workspace"],
+  /** The sandbox was provisioned with the install and dev server a preview needs. */
+  previewServed = false,
 ): string {
   if (warmPoolAdopted) {
     return (
@@ -1003,6 +1015,19 @@ export function sandboxStateInstruction(
       "already installed, and the dev server is already running and " +
       "hot-reloading your edits. Do not install anything and do not start a " +
       "second server — find the running one's port (`ss -ltnp`) and use it."
+    );
+  }
+  if (previewServed && workspace.cwd !== null && workspace.repo) {
+    return (
+      "Your sandbox serves the PREVIEW: Studio installs the repository's " +
+      "dependencies and runs its dev server for you, and that server is the " +
+      "one the person sees beside this chat. It may still be installing or " +
+      "starting when your turn begins. Do not start a server of your own: " +
+      "the person never sees a second one, so a change you confirm there " +
+      "proves nothing about their preview. Find the running one's port " +
+      "(`ss -ltnp`) and use it for every check and screenshot. If nothing " +
+      "is listening yet, wait and look again; if it still is not after a " +
+      "few minutes, tell the person the preview did not start and why."
     );
   }
   if (workspace.cwd !== null && workspace.repo) {

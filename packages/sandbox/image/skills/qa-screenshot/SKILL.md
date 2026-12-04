@@ -19,7 +19,9 @@ qa-screenshot <url> /app/org/output/qa/<name>.png [--mobile] [--full] [--selecto
 - `--mobile` is a real phone viewport AND a mobile user-agent, not a narrowed desktop. Capture both desktop and mobile for a responsive change.
 - `--console` also reports the page's runtime errors, which a screenshot alone shows as a pass.
 - Deep-link to the page the change affects, not the site root.
-- No dev server runs by default. Start one yourself to capture localhost.
+- Your instructions say whether this sandbox already runs a dev server. If it does, capture that one: find its port with `ss -ltnp`. It is the server the person's preview shows, and a second one you start is not.
+- Start a server yourself only when your instructions say none is running.
+- A preview panel is often narrower than a desktop window. For a page with responsive breakpoints, the desktop capture alone can differ from what the person sees: capture the narrower layout too and say which widths you checked.
 - `--engine=webkit` renders in WebKit (Safari's engine) — use it when a mobile scroll, snap or animation quirk could be engine-specific, or when asked to check Safari. It is not a real iPhone or Mac: report it as "checked in WebKit", not as tested on iOS or Safari.
 
 ## Look at it
