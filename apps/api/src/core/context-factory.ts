@@ -750,6 +750,44 @@ export async function fetchRolePermissions(
 }
 
 /**
+ * `fetchRolePermissions` for many (organization, role) pairs in one query,
+ * keyed by `rolePermissionKey`. Built-in roles and unparseable rows are absent.
+ */
+export async function fetchRolePermissionsForOrgs(
+  db: Kysely<Database>,
+  pairs: readonly { organizationId: string; role: string }[],
+): Promise<Map<string, Permission>> {
+  const custom = pairs.filter(
+    ({ role }) => !BUILTIN_ROLES.includes(role as BuiltinRole),
+  );
+  if (custom.length === 0) return new Map();
+  const rows = await db
+    .selectFrom("organizationRole")
+    .select(["organizationId", "role", "permission"])
+    .where("organizationId", "in", [
+      ...new Set(custom.map((p) => p.organizationId)),
+    ])
+    .where("role", "in", [...new Set(custom.map((p) => p.role))])
+    .execute();
+  const out = new Map<string, Permission>();
+  for (const row of rows) {
+    if (!row.permission) continue;
+    try {
+      out.set(
+        rolePermissionKey(row.organizationId, row.role),
+        JSON.parse(row.permission) as Permission,
+      );
+    } catch {
+      console.error(`[Auth] Failed to parse permissions for role: ${row.role}`);
+    }
+  }
+  return out;
+}
+
+export const rolePermissionKey = (organizationId: string, role: string) =>
+  `${organizationId}\u0000${role}`;
+
+/**
  * The statements behind a member's role — each entry of Better Auth's
  * comma-joined multi-role string, OR-ed by the caller. Built-in roles come
  * from code; a custom role with no stored row contributes an empty statement,

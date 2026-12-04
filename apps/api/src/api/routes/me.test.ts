@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { StudioContext } from "@/core/studio-context";
-import { credentialOrganizationFence, DENY } from "./me";
+import { cmsAccessSubject, credentialOrganizationFence, DENY } from "./me";
 
 /** Build just the auth slice the fence reads. */
 function ctx(auth: unknown): StudioContext {
@@ -80,5 +80,58 @@ describe("credentialOrganizationFence", () => {
    *  their memberships — so no binding here means no fence, as before. */
   it("leaves a session caller unfenced", () => {
     expect(credentialOrganizationFence(ctx({ user: { id: "u1" } }))).toBeNull();
+  });
+});
+
+describe("cmsAccessSubject", () => {
+  it("answers a person's MCP OAuth token", () => {
+    expect(
+      cmsAccessSubject(ctx({ user: { id: "u1" }, method: "mcpOAuth" }), null),
+    ).toEqual({
+      subject: {
+        userId: "u1",
+        authMethod: "mcpOAuth",
+        credentialId: null,
+        orgFence: null,
+      },
+    });
+  });
+
+  it("answers an organization-bound API key acting as itself", () => {
+    expect(
+      cmsAccessSubject(
+        ctx({
+          user: { id: "u1" },
+          method: "apiKey",
+          apiKey: { id: "k1", metadata: { organization: { id: "org_a" } } },
+        }),
+        "org_a",
+      ),
+    ).toMatchObject({ subject: { credentialId: "k1", orgFence: "org_a" } });
+  });
+
+  /** A Studio JWT (x-studio-token, a channel or gateway token), a browser
+   *  session (possibly an impersonation), an unbound or on-behalf-of key. */
+  it("refuses every other credential", () => {
+    const refused = (auth: unknown, fence: string | null = null) =>
+      "refused" in cmsAccessSubject(ctx(auth), fence);
+    expect(refused({ user: { id: "u1" }, method: "studioJwt" })).toBe(true);
+    expect(refused({ user: { id: "u1" }, method: "session" })).toBe(true);
+    expect(refused({ user: { id: "u1" } })).toBe(true);
+    expect(
+      refused({ user: { id: "u1" }, method: "apiKey", apiKey: { id: "k1" } }),
+    ).toBe(true);
+    expect(
+      refused(
+        {
+          user: { id: "u2" },
+          method: "apiKey",
+          onBehalfOf: true,
+          apiKey: { id: "k1" },
+        },
+        "org_a",
+      ),
+    ).toBe(true);
+    expect(refused({ method: "mcpOAuth" })).toBe(true);
   });
 });
