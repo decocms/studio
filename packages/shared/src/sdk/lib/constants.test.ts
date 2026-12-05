@@ -105,6 +105,13 @@ describe("reserved connection ids and the editor brand", () => {
     }
   });
 
+  test("an org may store its own <org>_self (seedOrgDb), not another org's", () => {
+    expect(isReservedConnectionId("org_1_self", "org_1")).toBe(false);
+    expect(isReservedConnectionId("org_2_self", "org_1")).toBe(true);
+    expect(isReservedConnectionId("org_1_self", null)).toBe(true);
+    expect(isReservedConnectionId("editor_org_1", "org_1")).toBe(true);
+  });
+
   test("only the built entity is branded; spread keeps it, JSON drops it", () => {
     const e = getWellKnownEditorConnection(
       "org_1",

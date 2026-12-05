@@ -304,7 +304,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
   async create(data: Partial<ConnectionEntity>): Promise<ConnectionEntity> {
     const id = data.id ?? generatePrefixedId("conn");
-    if (isReservedConnectionId(id)) throw new Error(RESERVED_ID_ERROR);
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     const now = new Date().toISOString();
 
     // Skip findById() here — it decrypts secrets we don't need just for the org check.
@@ -328,7 +329,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
   async createNew(data: Partial<ConnectionEntity>): Promise<ConnectionEntity> {
     const id = data.id ?? generatePrefixedId("conn");
-    if (isReservedConnectionId(id)) throw new Error(RESERVED_ID_ERROR);
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     return this.insertNew(id, data, new Date().toISOString());
   }
 
@@ -337,9 +339,10 @@ export class ConnectionStorage implements ConnectionStoragePort {
     data: Partial<ConnectionEntity>,
     now: string,
   ): Promise<ConnectionEntity> {
-    // Ids Studio mints in memory (editor_, decopilot_, dev_, *_self) are never
-    // stored: a row with one could pose as a built-in connection.
-    if (isReservedConnectionId(id)) throw new Error(RESERVED_ID_ERROR);
+    // Ids Studio mints in memory (editor_, decopilot_, dev_, another org's
+    // *_self) are never stored: a row with one could pose as a built-in.
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     const { url_slug: _urlSlug, ...rest } = data;
     const slug = getConnectionSlug(data);
     const row = await withAllocatedUrlSlug(

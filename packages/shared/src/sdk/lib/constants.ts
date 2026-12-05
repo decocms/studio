@@ -275,16 +275,22 @@ export function isWellKnownEditorConnection(entity: object): boolean {
 }
 
 /**
- * Connection ids that only Studio mints in memory (`editor_<org>`,
- * `decopilot_<org>`, `dev_<agent>`, `<org>_self`): a stored connection may
- * never take one, so nothing can pose as them.
+ * Connection ids a stored connection of `organizationId` may not take, so
+ * nothing can pose as a built-in: the ids Studio mints in memory
+ * (`editor_<org>`, `decopilot_<org>`, `dev_<agent>`) and any `*_self` except
+ * the org's own `<org>_self`, the management connection `seedOrgDb` stores
+ * for every org (the proxy serves it in memory and checks its org).
  */
-export function isReservedConnectionId(id: string): boolean {
+export function isReservedConnectionId(
+  id: string,
+  organizationId?: string | null,
+): boolean {
   return (
     id.startsWith("editor_") ||
     id.startsWith("decopilot_") ||
     id.startsWith("dev_") ||
-    id.endsWith("_self")
+    (id.endsWith("_self") &&
+      (!organizationId || id !== WellKnownOrgMCPId.SELF(organizationId)))
   );
 }
 

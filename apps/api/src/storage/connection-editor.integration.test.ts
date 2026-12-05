@@ -138,13 +138,13 @@ describe("ConnectionStorage: well-known deco Editor connection", () => {
     expect(found && isWellKnownEditorConnection(found)).toBe(true);
   });
 
-  it("no stored connection may take a reserved id (editor_, decopilot_, dev_, *_self)", async () => {
+  it("no stored connection may take a reserved id (editor_, decopilot_, dev_, another org's *_self)", async () => {
     for (const id of [
       EDITOR_ID,
       "editor_org_999",
       "decopilot_org_1",
       "dev_vmcp_1",
-      `${ORG}_self`,
+      "org_other_self",
     ]) {
       const data = {
         id,
