@@ -271,6 +271,9 @@ export interface StudioAuth {
    */
   credentialExpiresAt?: Date;
 
+  /** The OAuth client of an MCP OAuth access token (`oauthAccessToken.clientId`). */
+  oauthClientId?: string;
+
   /**
    * The thread the caller's API key was minted for (a sandbox run's key), from
    * the key's stored metadata — never from the request. Such a caller gets

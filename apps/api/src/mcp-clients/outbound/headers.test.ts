@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { getWellKnownEditorConnection } from "@decocms/shared/sdk";
 import type { StudioContext } from "@/core/studio-context";
 import {
   APP_TOKEN_HEADER,
   buildAuthorizationHeaderValue,
   editorAppToken,
+  editorTokenCacheKey,
+  isEditorConnectionFor,
   sanitizeCustomHeaders,
   serializeRunMetadataHeader,
   stripBindingMetadata,
@@ -214,17 +217,123 @@ describe("editor app token", () => {
     ).toEqual({});
   });
 
-  test("only the editor connection gets one", async () => {
+  const ORIGINS = ["https://editor.decocms.com"];
+  const builtIn = getWellKnownEditorConnection(
+    "org_1",
+    "https://editor.decocms.com",
+  );
+
+  test("only the built-in editor connection of the request's org, at the allowlisted origin", () => {
+    expect(isEditorConnectionFor(builtIn, "org_1", ORIGINS)).toBe(true);
+    // Another org's editor connection, or the request acting in another org.
+    expect(isEditorConnectionFor(builtIn, "org_2", ORIGINS)).toBe(false);
+    expect(isEditorConnectionFor(builtIn, undefined, ORIGINS)).toBe(false);
+    // A copy keeps the brand (spread), a stored row or JSON never has it.
+    expect(isEditorConnectionFor({ ...builtIn }, "org_1", ORIGINS)).toBe(true);
+    expect(
+      isEditorConnectionFor(
+        JSON.parse(JSON.stringify(builtIn)),
+        "org_1",
+        ORIGINS,
+      ),
+    ).toBe(false);
+    expect(
+      isEditorConnectionFor(
+        {
+          id: "editor_org_1",
+          organization_id: "org_1",
+          connection_url: "https://editor.decocms.com/mcp",
+        },
+        "org_1",
+        ORIGINS,
+      ),
+    ).toBe(false);
+    // id and organization disagree.
+    expect(
+      isEditorConnectionFor(
+        { ...builtIn, organization_id: "org_2" },
+        "org_2",
+        ORIGINS,
+      ),
+    ).toBe(false);
+    // Pointed elsewhere, or the allowlist changed.
+    expect(
+      isEditorConnectionFor(
+        { ...builtIn, connection_url: "https://evil.test/mcp" },
+        "org_1",
+        ORIGINS,
+      ),
+    ).toBe(false);
+    expect(
+      isEditorConnectionFor(builtIn, "org_1", ["https://other.decocms.com"]),
+    ).toBe(false);
+    expect(isEditorConnectionFor(builtIn, "org_1", [])).toBe(false);
+    // Not an editor id at all.
+    expect(
+      isEditorConnectionFor({ ...builtIn, id: "conn_123" }, "org_1", ORIGINS),
+    ).toBe(false);
+  });
+
+  test("a stored connection with the editor's id gets none", async () => {
     const ctx = {
       auth: { user: { id: "u1" }, method: "session" },
+      organization: { id: "org_1" },
     } as unknown as StudioContext;
-    expect(await editorAppToken("conn_123", ctx)).toBeNull();
+    expect(
+      await editorAppToken(
+        {
+          id: "editor_org_1",
+          organization_id: "org_1",
+          connection_url: "https://editor.decocms.com/mcp",
+        },
+        ctx,
+      ),
+    ).toBeNull();
   });
 
   test("a Studio JWT caller gets none (the editor then refuses its CMS)", async () => {
     const ctx = {
       auth: { user: { id: "u1" }, method: "studioJwt" },
+      organization: { id: "org_1" },
     } as unknown as StudioContext;
-    expect(await editorAppToken("editor_org_1", ctx)).toBeNull();
+    expect(await editorAppToken(builtIn, ctx)).toBeNull();
+  });
+
+  test("the proxy's token cache never shares a token between credentials or orgs", () => {
+    const c = (auth: Record<string, unknown>, scopes?: string[]) =>
+      ({
+        auth: { user: { id: "u1" }, ...auth },
+        boundAuth: { oauthToolScopes: scopes ? new Set(scopes) : undefined },
+      }) as unknown as StudioContext;
+    const keys = [
+      editorTokenCacheKey(c({ method: "session" }), "org_1"),
+      editorTokenCacheKey(c({ method: "session" }), "org_2"),
+      editorTokenCacheKey(
+        c({ method: "mcpOAuth", oauthClientId: "a" }),
+        "org_1",
+      ),
+      editorTokenCacheKey(
+        c({ method: "mcpOAuth", oauthClientId: "b" }),
+        "org_1",
+      ),
+      editorTokenCacheKey(
+        c({ method: "mcpOAuth", oauthClientId: "a" }, ["CMS_READ"]),
+        "org_1",
+      ),
+      editorTokenCacheKey(
+        c({ method: "apiKey", apiKey: { id: "k1" } }),
+        "org_1",
+      ),
+      editorTokenCacheKey(
+        c({ method: "apiKey", apiKey: { id: "k2" } }),
+        "org_1",
+      ),
+      editorTokenCacheKey(
+        c({ method: "session", user: { id: "u2" } }),
+        "org_1",
+      ),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(editorTokenCacheKey(c({}), "org_1")).toBeNull();
   });
 });

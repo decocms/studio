@@ -4,12 +4,7 @@
 
 import { Hono } from "hono";
 import { isDecopilot, isStudioPackAgent } from "@decocms/shared/sdk";
-import {
-  activeOrganizations,
-  isOrgArchived,
-} from "@decocms/shared/organization/org-archived";
-import { resolveCmsAccess } from "@/hosted/cms-access";
-import { isValidSiteSlug } from "@decocms/shared/site-slug";
+import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { getApiKeyOrganizationBinding } from "../middleware/resolve-org-from-path";
 import { getUserId, type StudioContext } from "@/core/studio-context";
 import type { CrossOrgProjectMatch } from "@/storage/virtual";
@@ -103,86 +98,6 @@ const FILTER_HEADROOM = 10;
  *  full — bounded, so a term matching mostly hidden rows costs a fixed number
  *  of queries rather than a scan. */
 const MAX_PAGES = 5;
-
-/** The most organizations `?include=access` answers for in one call. */
-const MAX_ACCESS_ORGANIZATIONS = 100;
-
-/** How long a client may keep an access answer (Gimenes, 2026-12-04: 5 minutes). */
-const CMS_ACCESS_TTL_MS = 5 * 60_000;
-
-interface CmsAccessSubject {
-  userId: string;
-  authMethod: "mcpOAuth" | "apiKey";
-  /** The API key's id; null for an OAuth access token. */
-  credentialId: string | null;
-  /** The one organization the credential is bound to, or null. */
-  orgFence: string | null;
-}
-
-/**
- * Who an access answer is about, or the refusal for a credential that may not
- * hold one: only a person's MCP OAuth token or an organization-bound API key
- * acting as itself. A Studio JWT (`x-studio-token`, a channel token, a
- * gateway token) is minted for one connection or service, a browser session
- * may be an admin's impersonation, and an on-behalf-of key acts for someone
- * else; all of them keep asking the CMS routes on each request.
- */
-export function cmsAccessSubject(
-  ctx: StudioContext,
-  fence: string | null,
-):
-  | { subject: CmsAccessSubject }
-  | { refused: { error: string; code: string } } {
-  const userId = ctx.auth.user?.id;
-  const method = ctx.auth.method;
-  const refused = {
-    refused: {
-      error: "forbidden: this credential cannot read CMS access",
-      code: "credential_not_supported",
-    },
-  };
-  if (!userId) return refused;
-  if (method === "mcpOAuth" && !ctx.auth.apiKey) {
-    return {
-      subject: {
-        userId,
-        authMethod: method,
-        credentialId: null,
-        orgFence: fence,
-      },
-    };
-  }
-  if (
-    method === "apiKey" &&
-    ctx.auth.apiKey &&
-    fence !== null &&
-    !ctx.auth.onBehalfOf
-  ) {
-    return {
-      subject: {
-        userId,
-        authMethod: method,
-        credentialId: ctx.auth.apiKey.id,
-        orgFence: fence,
-      },
-    };
-  }
-  return refused;
-}
-
-/** The answer's subject and validity: five minutes, or less when the key expires sooner. */
-function cmsAccessEnvelope(ctx: StudioContext, subject: CmsAccessSubject) {
-  const issuedAt = Date.now();
-  const keyExpiry = ctx.auth.apiKey?.expiresAt
-    ? new Date(ctx.auth.apiKey.expiresAt).getTime()
-    : Number.POSITIVE_INFINITY;
-  const expiresAt = Math.min(issuedAt + CMS_ACCESS_TTL_MS, keyExpiry);
-  return {
-    subject,
-    issuedAt: new Date(issuedAt).toISOString(),
-    expiresAt: new Date(expiresAt).toISOString(),
-  };
-}
 
 export const createMeRoutes = () => {
   const app = new Hono<MeEnv>();
@@ -335,12 +250,6 @@ export const createMeRoutes = () => {
   /**
    * `GET /api/_me/organizations` The organizations the caller belongs to, so
    * a client can find a slug before its first org-scoped call.
-   *
-   * `?include=access` adds, to each organization the caller is admitted to,
-   * what the CMS gates read (`resolveCmsAccess`): `role`, `permissions`,
-   * `projectScope`, `features`, `blocked` and `sites`, plus the caller's
-   * `userId`. Archived organizations are left out of that answer, as the
-   * gates refuse them.
    */
   app.get("/organizations", async (c) => {
     const ctx = c.get("studioContext");
@@ -371,111 +280,11 @@ export const createMeRoutes = () => {
       }));
     const visible = await createSsoGate(ctx, userId)(organizations);
 
-    if (c.req.query("include") === "access") {
-      const subject = cmsAccessSubject(ctx, fence);
-      if ("refused" in subject) return c.json(subject.refused, 403);
-      const shown = new Set(visible.map((row) => row.orgId));
-      const active = activeOrganizations(
-        memberships.filter((org: Membership) => shown.has(org.id)),
-      );
-      if (active.length > MAX_ACCESS_ORGANIZATIONS) {
-        return c.json(
-          {
-            error: `access is listed for up to ${MAX_ACCESS_ORGANIZATIONS} organizations; use /api/_me/cms-access?site=`,
-            code: "too_many_organizations",
-          },
-          422,
-        );
-      }
-      const access = await resolveCmsAccess(
-        ctx,
-        active.map((org: Membership) => org.id),
-      );
-      return c.json({
-        ...cmsAccessEnvelope(ctx, subject.subject),
-        organizations: active.flatMap((org: Membership) => {
-          const found = access.get(org.id);
-          return found
-            ? [
-                {
-                  id: org.id,
-                  slug: org.slug,
-                  name: org.name,
-                  logo: org.logo ?? null,
-                  ...found,
-                },
-              ]
-            : [];
-        }),
-      });
-    }
-
     return c.json({
       organizations: visible.map(({ orgId, ...org }) => ({
         id: orgId,
         ...org,
       })),
-    });
-  });
-
-  /**
-   * `GET /api/_me/cms-access?site=<slug>` The caller's CMS access to one
-   * site (`resolveCmsAccess`): the organization that owns it and the gates'
-   * verdicts, or `access: null` where the gates answer `site_not_found`.
-   */
-  app.get("/cms-access", async (c) => {
-    const ctx = c.get("studioContext");
-    c.header("Cache-Control", "private, no-store");
-    if (!getUserId(ctx)) return c.json({ error: "Unauthorized" }, 401);
-    const fence = credentialOrganizationFence(ctx);
-    if (fence === DENY) {
-      return c.json(
-        { error: "forbidden: credential is scoped to another organization" },
-        403,
-      );
-    }
-    const subject = cmsAccessSubject(ctx, fence);
-    if ("refused" in subject) return c.json(subject.refused, 403);
-    const site = c.req.query("site") ?? "";
-    const notFound = () =>
-      c.json({
-        ...cmsAccessEnvelope(ctx, subject.subject),
-        site,
-        organization: null,
-        access: null,
-      });
-    if (!isValidSiteSlug(site) || !ctx.db) return notFound();
-    const row = await ctx.storage.orgSites.getBySlug(site);
-    const organizationId = row?.organizationId ?? null;
-    if (!organizationId || (fence !== null && fence !== organizationId)) {
-      return notFound();
-    }
-    const org = await ctx.db
-      .selectFrom("organization")
-      .select(["id", "slug", "name", "metadata"])
-      .where("id", "=", organizationId)
-      .executeTakeFirst();
-    if (!org || isOrgArchived(org)) return notFound();
-    const [ssoAllowed] = await createSsoGate(
-      ctx,
-      subject.subject.userId,
-    )([{ orgId: org.id }]);
-    if (!ssoAllowed) return notFound();
-    const found = (await resolveCmsAccess(ctx, [org.id], { site })).get(org.id);
-    const access = found?.sites[site];
-    if (!found || !access) return notFound();
-    return c.json({
-      ...cmsAccessEnvelope(ctx, subject.subject),
-      site,
-      organization: {
-        id: org.id,
-        slug: org.slug,
-        name: org.name,
-        role: found.role,
-        cmsPlan: found.cmsPlan,
-        blocked: found.blocked,
-      },
-      access,
     });
   });
 

@@ -19,6 +19,13 @@ export interface AppPermission {
   id: string;
   description: string;
   cms: "read" | "write";
+  /**
+   * Every organization member holds it (basic usage, like `CMS_READ` /
+   * `CMS_WRITE`), and a custom role cannot take it away. Otherwise only roles
+   * grant it: owners and admins always (the admin bypass), custom roles when
+   * they list it.
+   */
+  memberDefault: boolean;
 }
 
 export interface AppManifest {
@@ -47,26 +54,31 @@ export const EDITOR_APP: AppManifest = {
   permissions: [
     {
       id: EDITOR_PERMISSIONS.siteRead,
+      memberDefault: true,
       description: "Open a site: drafts list, releases, settings.",
       cms: "read",
     },
     {
       id: EDITOR_PERMISSIONS.draftWrite,
+      memberDefault: true,
       description: "Create, edit, rename and discard drafts.",
       cms: "write",
     },
     {
       id: EDITOR_PERMISSIONS.sitePublish,
+      memberDefault: false,
       description: "Publish a draft to the live site.",
       cms: "write",
     },
     {
       id: EDITOR_PERMISSIONS.releaseRollback,
+      memberDefault: false,
       description: "Roll the live site back to an earlier release.",
       cms: "write",
     },
     {
       id: EDITOR_PERMISSIONS.settingsWrite,
+      memberDefault: false,
       description: "Change the site's editor settings (preview address).",
       cms: "write",
     },
@@ -83,10 +95,14 @@ export function appManifest(id: string): AppManifest | null {
 }
 
 /**
- * Permissions every organization member holds by default, as today's
- * `CMS_READ` / `CMS_WRITE` (basic usage). An API key holds only what its own
+ * Permissions every organization member holds (basic usage), as today's
+ * `CMS_READ` / `CMS_WRITE`: reading a site and writing drafts. Publishing,
+ * rolling back and changing settings come from the role (owners and admins
+ * by default; Gimenes, 2026-12-05). An API key holds only what its own
  * allowlist lists.
  */
 export const APP_DEFAULT_MEMBER_PERMISSIONS: readonly string[] = [
   ...CATALOG.values(),
-].flatMap((app) => app.permissions.map((p) => p.id));
+].flatMap((app) =>
+  app.permissions.filter((p) => p.memberDefault).map((p) => p.id),
+);

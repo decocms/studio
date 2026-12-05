@@ -348,6 +348,7 @@ export class OrgSiteStorage implements OrgSiteStoragePort {
   async listWithProjects(
     organizationIds: string[],
     slug?: string,
+    limit?: number,
   ): Promise<OrgSiteWithProject[]> {
     if (organizationIds.length === 0) return [];
     let query = this.db
@@ -373,7 +374,9 @@ export class OrgSiteStorage implements OrgSiteStoragePort {
       ])
       .where("org_sites.organization_id", "in", organizationIds);
     if (slug !== undefined) query = query.where("org_sites.slug", "=", slug);
-    const rows = await query.orderBy("org_sites.slug", "asc").execute();
+    let ordered = query.orderBy("org_sites.slug", "asc");
+    if (limit !== undefined) ordered = ordered.limit(limit);
+    const rows = await ordered.execute();
     return rows.flatMap((row) =>
       row.organization_id === null
         ? []

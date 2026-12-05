@@ -45,6 +45,9 @@ const ALL = [
   "editor:settings.write",
 ];
 
+/** What every member holds (basic usage): read and drafts. */
+const MEMBER = ["editor:site.read", "editor:draft.write"];
+
 const signingKey = generateKeyPairSync("ed25519")
   .privateKey.export({ type: "pkcs8", format: "der" })
   .toString("base64");
@@ -127,6 +130,8 @@ describe("issueAppToken", () => {
       apiKeyOrg?: string;
       oauthToolScopes?: string[];
       expiresAt?: Date;
+      oauthClientId?: string;
+      boundThreadId?: string;
     } = {},
   ): StudioContext {
     const apiKey = !!caller.apiKeyPermissions;
@@ -136,6 +141,12 @@ describe("issueAppToken", () => {
         user: { id: USER },
         method: caller.method ?? (apiKey ? "apiKey" : "mcpOAuth"),
         ...(caller.expiresAt ? { credentialExpiresAt: caller.expiresAt } : {}),
+        ...(caller.oauthClientId
+          ? { oauthClientId: caller.oauthClientId }
+          : {}),
+        ...(caller.boundThreadId
+          ? { boundThreadId: caller.boundThreadId }
+          : {}),
         ...(apiKey
           ? {
               apiKey: { id: "key_1", name: "key", userId: USER },
@@ -155,6 +166,8 @@ describe("issueAppToken", () => {
           ? new Set(caller.oauthToolScopes)
           : undefined,
         organizationId: ORG,
+        // Custom roles' statements are read from the database, as for a session.
+        db: database.db,
       }),
       access: new AccessControl(USER),
       storage: {
@@ -174,7 +187,14 @@ describe("issueAppToken", () => {
   async function issue(
     c: StudioContext,
     org: string,
-    extra: { site?: string; allowSession?: boolean; now?: number } = {},
+    extra: {
+      site?: string;
+      allowSession?: boolean;
+      now?: number;
+      truncate?: boolean;
+      settings?: "always" | "single-site";
+      issuer?: string | null;
+    } = {},
   ) {
     return issueAppToken(c, EDITOR_APP, {
       org: await orgSlug(org),
@@ -184,7 +204,7 @@ describe("issueAppToken", () => {
     });
   }
 
-  it("gives a member every editor permission, signed for deco:editor", async () => {
+  it("gives a member read and draft permissions, signed for deco:editor", async () => {
     await member(ORG, "user");
     const p1 = await site("acme", ORG, {
       previewServerUrl: "https://user:pw@preview.acme.example/p?q=1",
@@ -211,7 +231,7 @@ describe("issueAppToken", () => {
     expect(payload.sites).toEqual({
       acme: {
         projectId: p1,
-        perms: ALL,
+        perms: MEMBER,
         settings: {
           previewServerUrl: "https://preview.acme.example",
           productionUrl: "https://acme.example",
@@ -221,6 +241,118 @@ describe("issueAppToken", () => {
     });
     expect(payload.exp! - payload.iat!).toBe(300);
     expect(typeof payload.jti).toBe("string");
+  });
+
+  it("gives owners and admins every permission (publish, rollback, settings)", async () => {
+    for (const role of ["owner", "admin"]) {
+      await resetTestPgDatabase(database);
+      await seedCommonTestPgFixtures(database);
+      await member(ORG, role);
+      await site("acme", ORG, null);
+      const result = await issue(ctx(), ORG);
+      if (!("token" in result)) throw new Error(JSON.stringify(result));
+      expect(result.claims.sites.acme?.perms).toEqual(ALL);
+    }
+  });
+
+  it("gives a custom role what it lists beyond basic usage (publish), and no more", async () => {
+    await member(ORG, "publisher");
+    await customRole(ORG, "publisher", {
+      self: ["CMS_READ", "CMS_WRITE", "editor:site.publish"],
+    });
+    await site("acme", ORG, null);
+    const result = await issue(ctx(), ORG);
+    if (!("token" in result)) throw new Error(JSON.stringify(result));
+    expect(result.claims.sites.acme?.perms).toEqual([
+      ...MEMBER,
+      "editor:site.publish",
+    ]);
+  });
+
+  it("gives an agent-run API key exactly its allowlist (no clamp; Gimenes, 2026-12-05)", async () => {
+    await member(ORG, "user");
+    await site("acme", ORG, null);
+    const result = await issue(
+      ctx({
+        apiKeyPermissions: { self: ["CMS_READ", "CMS_WRITE", ...ALL] },
+        boundThreadId: "thread_1",
+      }),
+      ORG,
+    );
+    if (!("token" in result)) throw new Error(JSON.stringify(result));
+    expect(result.claims.sites.acme?.perms).toEqual(ALL);
+  });
+
+  it("names the OAuth client (azp, client_id) of an MCP OAuth token", async () => {
+    await member(ORG, "user");
+    await site("acme", ORG, null);
+    const result = await issue(ctx({ oauthClientId: "client_cli" }), ORG);
+    if (!("token" in result)) throw new Error(JSON.stringify(result));
+    expect(result.claims).toMatchObject({
+      azp: "client_cli",
+      client_id: "client_cli",
+    });
+    const key = await issue(
+      ctx({ apiKeyPermissions: { self: ["CMS_READ", ...ALL] } }),
+      ORG,
+    );
+    if (!("token" in key)) throw new Error(JSON.stringify(key));
+    expect(key.claims.azp).toBeUndefined();
+  });
+
+  it("takes iss from the configured public URL, never the request, and issues nothing without one", async () => {
+    await member(ORG, "user");
+    await site("acme", ORG, null);
+    const result = await issue(ctx(), ORG, {
+      issuer: "https://studio.decocms.com",
+    });
+    if (!("token" in result)) throw new Error(JSON.stringify(result));
+    expect(result.claims.iss).toBe("https://studio.decocms.com");
+    expect(await issue(ctx(), ORG, { issuer: null })).toMatchObject({
+      status: 503,
+      code: "app_tokens_unconfigured",
+    });
+  });
+
+  it("the proxy's tokens carry settings only when they name one site", async () => {
+    await member(ORG, "user");
+    await site("acme", ORG, {
+      previewServerUrl: "https://preview.acme.example",
+    });
+    const one = await issue(ctx(), ORG, { settings: "single-site" });
+    if (!("token" in one)) throw new Error(JSON.stringify(one));
+    expect(one.claims.sites.acme?.settings?.previewServerUrl).toBe(
+      "https://preview.acme.example",
+    );
+    await site("beta", ORG, {
+      previewServerUrl: "https://preview.beta.example",
+    });
+    const two = await issue(ctx(), ORG, { settings: "single-site" });
+    if (!("token" in two)) throw new Error(JSON.stringify(two));
+    expect(two.claims.sites.acme?.settings).toBeUndefined();
+    expect(two.claims.sites.beta?.settings).toBeUndefined();
+  });
+
+  it("over 100 sites: 422 too_many_sites, or with truncate the first 100 and sitesTruncated", async () => {
+    await member(ORG, "user");
+    await customRole(ORG, "user", { self: [] });
+    for (let i = 0; i < 101; i++) {
+      const slug = `s${String(i).padStart(3, "0")}`;
+      await sites.claimSite({ slug, organizationId: ORG, by: USER });
+    }
+    expect(await issue(ctx(), ORG)).toMatchObject({
+      status: 422,
+      code: "too_many_sites",
+    });
+    const cut = await issue(ctx(), ORG, { truncate: true });
+    if (!("token" in cut)) throw new Error(JSON.stringify(cut));
+    expect(Object.keys(cut.claims.sites)).toHaveLength(100);
+    expect(cut.claims.sitesTruncated).toBe(true);
+    // One site is always answerable.
+    const single = await issue(ctx(), ORG, { site: "s100" });
+    expect("token" in single && Object.keys(single.claims.sites)).toEqual([
+      "s100",
+    ]);
   });
 
   it("never outlives the credential", async () => {

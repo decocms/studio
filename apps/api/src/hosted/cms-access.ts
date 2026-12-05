@@ -103,6 +103,8 @@ export interface CmsAccessOptions {
   cmsPlan?: (ctx: StudioContext, organizationId: string) => Promise<CmsPlan>;
   /** More resource keys to decide per organization, as the CMS keys are. */
   permissions?: readonly string[];
+  /** Read at most this many sites (slug order) over all the organizations. */
+  siteLimit?: number;
 }
 
 async function readCmsPlan(
@@ -226,7 +228,11 @@ export async function resolveCmsAccess(
       .where("userId", "=", userId)
       .where("organizationId", "in", organizationIds)
       .execute(),
-    ctx.storage.orgSites.listWithProjects(organizationIds, options.site),
+    ctx.storage.orgSites.listWithProjects(
+      organizationIds,
+      options.site,
+      options.siteLimit,
+    ),
     new OrganizationNoticeStorage(db).getActiveForOrgs(organizationIds),
   ]);
   const roles = new Map(members.map((m) => [m.organizationId, m.role]));

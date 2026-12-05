@@ -519,9 +519,21 @@ export function resolveConfig(
     deliveryKeyPrefix: envVars.DELIVERY_KEY_PREFIX,
     siteTokenSigningKey: envVars.DECO_SITE_TOKEN_SIGNING_KEY,
     appTokenSigningKey: envVars.DECO_APP_TOKEN_SIGNING_KEY,
+    appTokenPreviousPublicKey: envVars.DECO_APP_TOKEN_PREVIOUS_PUBLIC_KEY,
     cfDeliveryZoneId: envVars.CF_DELIVERY_ZONE_ID,
     cfPurgeApiToken: envVars.CF_PURGE_API_TOKEN,
   };
+
+  // App tokens and site tokens must never share a key: a site token would
+  // then verify as an editor token's signature (they differ in claims only).
+  if (
+    settings.appTokenSigningKey &&
+    settings.appTokenSigningKey.trim() === settings.siteTokenSigningKey?.trim()
+  ) {
+    throw new Error(
+      "DECO_APP_TOKEN_SIGNING_KEY must differ from DECO_SITE_TOKEN_SIGNING_KEY",
+    );
+  }
 
   if (Boolean(settings.natsUser) !== Boolean(settings.natsPassword)) {
     throw new Error("NATS_USER and NATS_PASSWORD must be set together");

@@ -22,7 +22,11 @@ import {
   STUDIO_HEADERS,
   writeStudioHeader,
 } from "@/core/studio-headers";
-import { parseEditorConnectionId } from "@decocms/shared/sdk";
+import {
+  editorConnectionOrigin,
+  isWellKnownEditorConnection,
+  parseEditorConnectionId,
+} from "@decocms/shared/sdk";
 import { EDITOR_APP } from "@decocms/shared/app-catalog";
 import { issueAppToken } from "@/hosted/app-token";
 import { getSettings } from "@/settings";
@@ -377,33 +381,123 @@ async function _buildRequestHeaders(
     writeStudioHeader(headers, "token", configurationToken);
   }
 
-  const appToken = await editorAppToken(connectionId, ctx);
+  const appToken = await editorAppToken(connection, ctx);
   if (appToken) headers[APP_TOKEN_HEADER] = appToken;
 
   return headers;
 }
 
 /**
- * The viewing person's editor app token, when `connectionId` is the org's
- * deco Editor connection; null otherwise, and when the credential may not
- * hold one (a Studio JWT, an impersonated session, a background run): the
- * editor then refuses its CMS routes. Never throws.
+ * The proxy mints one editor token per (person, credential, organization) a
+ * minute at most, instead of a few database reads on every tool call. The
+ * key names the credential (an API key's id, an OAuth client and its tool
+ * scopes, a session) and its expiry, so a token is never reused by another
+ * credential.
+ */
+const EDITOR_TOKEN_REUSE_MS = 60_000;
+const EDITOR_TOKEN_CACHE_MAX = 5_000;
+const editorTokens = new Map<string, { token: string; until: number }>();
+
+export function editorTokenCacheKey(
+  ctx: StudioContext,
+  organizationId: string,
+): string | null {
+  const a = ctx.auth;
+  if (!a.user?.id || !a.method) return null;
+  const scopes = ctx.boundAuth?.oauthToolScopes
+    ? [...ctx.boundAuth.oauthToolScopes].sort().join(",")
+    : "";
+  return JSON.stringify([
+    a.user.id,
+    a.method,
+    a.apiKey?.id ?? null,
+    a.oauthClientId ?? null,
+    scopes,
+    a.credentialExpiresAt?.getTime() ?? null,
+    a.impersonatedBy ?? null,
+    a.onBehalfOf ?? false,
+    organizationId,
+  ]);
+}
+
+/**
+ * Is `connection` the org's built-in deco Editor connection, for the org this
+ * request acts in, pointing at the allowlisted editor origin? Only then does
+ * it get the viewer's app token: the in-memory entity (branded, never a
+ * stored row; reserved ids cannot be stored), whose id, organization and the
+ * request's organization agree, and whose URL is `<editor origin>/mcp`.
+ */
+export function isEditorConnectionFor(
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
+  organizationId: string | undefined,
+  allowedOrigins: readonly string[] | undefined,
+): boolean {
+  const idOrg = parseEditorConnectionId(connection.id);
+  if (!idOrg || !organizationId) return false;
+  if (connection.organization_id !== idOrg || idOrg !== organizationId) {
+    return false;
+  }
+  if (!isWellKnownEditorConnection(connection)) return false;
+  const origin = editorConnectionOrigin(allowedOrigins);
+  return !!origin && connection.connection_url === `${origin}/mcp`;
+}
+
+/**
+ * The viewing person's editor app token, when `connection` is the org's
+ * deco Editor connection (`isEditorConnectionFor`); null otherwise, and when
+ * the credential may not hold one (a Studio JWT, an impersonated session, a
+ * background run): the editor then refuses its CMS routes. The token names
+ * no site settings (the editor imports them with a one-site token). Never
+ * throws.
  */
 export async function editorAppToken(
-  connectionId: string,
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
   ctx: StudioContext,
 ): Promise<string | null> {
-  const organizationId = parseEditorConnectionId(connectionId);
-  if (!organizationId) return null;
+  const connectionId = connection.id;
+  if (
+    !isEditorConnectionFor(
+      connection,
+      ctx.organization?.id,
+      getSettings().mcpAppUrlOrigins,
+    )
+  ) {
+    return null;
+  }
+  const organizationId = connection.organization_id;
+  const key = editorTokenCacheKey(ctx, organizationId);
+  const now = Date.now();
+  const cached = key ? editorTokens.get(key) : undefined;
+  if (cached && cached.until > now) return cached.token;
   try {
     const result = await issueAppToken(ctx, EDITOR_APP, {
       org: organizationId,
       by: "id",
       allowSession: true,
       truncate: true,
+      settings: "single-site",
       signingKey: getSettings().appTokenSigningKey,
     });
-    if ("token" in result) return result.token;
+    if ("token" in result) {
+      if (key) {
+        if (editorTokens.size >= EDITOR_TOKEN_CACHE_MAX) editorTokens.clear();
+        // Reused for a minute: it still has four or more minutes left then.
+        editorTokens.set(key, {
+          token: result.token,
+          until: Math.min(
+            now + EDITOR_TOKEN_REUSE_MS,
+            (result.claims.exp - 240) * 1000,
+          ),
+        });
+      }
+      return result.token;
+    }
     if (result.status !== 403 && result.status !== 401) {
       console.warn("[Proxy] no editor app token", {
         connectionId,

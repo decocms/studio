@@ -992,6 +992,7 @@ async function authenticateRequest(
   onBehalfOf?: boolean;
   impersonatedBy?: string;
   credentialExpiresAt?: Date;
+  oauthClientId?: string;
 }> {
   const authHeader = req.headers.get("Authorization");
 
@@ -1004,6 +1005,7 @@ async function authenticateRequest(
           headers: req.headers,
         }) as Promise<{
           userId: string;
+          clientId?: string | null;
           scopes: string | null;
           accessTokenExpiresAt: Date | string | null;
         } | null>,
@@ -1112,6 +1114,7 @@ async function authenticateRequest(
         : undefined;
       return {
         method: "mcpOAuth",
+        ...(session.clientId ? { oauthClientId: session.clientId } : {}),
         ...(credentialExpiresAt && !Number.isNaN(credentialExpiresAt.getTime())
           ? { credentialExpiresAt }
           : {}),
@@ -1855,6 +1858,9 @@ export async function createStudioContextFactory(
         : {}),
       ...(authResult.credentialExpiresAt
         ? { credentialExpiresAt: authResult.credentialExpiresAt }
+        : {}),
+      ...(authResult.oauthClientId
+        ? { oauthClientId: authResult.oauthClientId }
         : {}),
     };
 

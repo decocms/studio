@@ -6,10 +6,15 @@
  * credential holds there:
  *
  *   header  {"alg":"EdDSA","typ":"at+jwt","kid":"<thumbprint>"}
- *   payload {"iss":"<Studio origin>","aud":"deco:editor","sub":"<user id>",
+ *   payload {"iss":"<Studio public URL>","aud":"deco:editor","sub":"<user id>",
  *            "org":{"id","slug"},"sites":{"<slug>":{"projectId","perms":[],
- *            "settings"?}},"cred":"mcpOAuth|apiKey|session",
+ *            "settings"?}},"sitesTruncated"?:true,
+ *            "cred":"mcpOAuth|apiKey|session","azp"?,"client_id"?,
  *            "iat","nbf","exp","jti"}
+ *
+ * `iss` is the configured public URL (`BASE_URL`), never the request's
+ * origin; production without it issues nothing (503). `azp`/`client_id`
+ * name the OAuth client of an MCP OAuth token.
  *
  * It lives five minutes at most, and never past the credential it came from.
  * The permissions are the CMS gates' verdicts (`resolveCmsAccess`: org
@@ -25,6 +30,14 @@
  *
  * `settings` (per site, origins only) is there for the app's one-time import
  * of the site settings it now owns; the app ignores it once it has its own.
+ * Tokens Studio's proxy mints (every editor tool call) carry it only when they
+ * name one site, to keep the header small.
+ *
+ * Not issued (pending product decisions, see the PR): Studio-signed JWTs
+ * (`x-studio-token`, the gateway), on-behalf-of API keys, impersonated
+ * sessions, and so hosted Decopilot runs. Every other credential gets exactly
+ * what it holds (its role, an API key's allowlist, an OAuth token's tool
+ * scopes): there is no per-caller clamp.
  */
 
 import { calculateJwkThumbprint, SignJWT } from "jose";
@@ -37,6 +50,7 @@ import {
   DENY,
 } from "@/api/routes/me";
 import type { StudioContext } from "@/core/studio-context";
+import { getSettings } from "@/settings";
 import { type CmsAccessOptions, resolveCmsAccess } from "./cms-access";
 
 const APP_TOKEN_TYPE = "at+jwt";
@@ -60,6 +74,52 @@ export interface AppSigningKey {
 const keys = new Map<string, Promise<AppSigningKey>>();
 
 /** The key behind `base64Pkcs8` (`openssl genpkey -algorithm ed25519`), once per value. */
+/**
+ * The public JWK of the previous app-token key (rotation: the editor keeps
+ * accepting tokens of the old key until they expire), from
+ * `DECO_APP_TOKEN_PREVIOUS_PUBLIC_KEY`: a public JWK as JSON, or the bare
+ * base64url `x` of the Ed25519 key. Null when unset or unreadable.
+ */
+export async function previousAppPublicJwk(
+  value: string | undefined,
+): Promise<AppSigningKey["publicJwk"] | null> {
+  const raw = value?.trim();
+  if (!raw) return null;
+  let x: unknown = raw;
+  if (raw.startsWith("{")) {
+    try {
+      const jwk = JSON.parse(raw) as Record<string, unknown>;
+      if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519") return null;
+      x = jwk.x;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(x)) return null;
+  const kid = await calculateJwkThumbprint({ kty: "OKP", crv: "Ed25519", x });
+  return { kty: "OKP", crv: "Ed25519", x, kid, alg: "EdDSA", use: "sig" };
+}
+
+/**
+ * The `iss` of app tokens: the configured public URL's origin; in
+ * development and tests the request's base URL when none is configured;
+ * null (issue nothing) in production without one.
+ */
+export function appTokenIssuer(
+  settings: { baseUrl?: string; nodeEnv: string },
+  requestBaseUrl: string | undefined,
+): string | null {
+  const configured =
+    settings.baseUrl ??
+    (settings.nodeEnv === "production" ? undefined : requestBaseUrl);
+  if (!configured) return null;
+  try {
+    return new URL(configured).origin;
+  } catch {
+    return null;
+  }
+}
+
 export function loadAppSigningKey(base64Pkcs8: string): Promise<AppSigningKey> {
   let found = keys.get(base64Pkcs8);
   if (!found) {
@@ -116,6 +176,8 @@ export type AppTokenSubject =
       fence: string | null;
       /** Unix seconds after which the credential no longer works, or null. */
       notAfter: number | null;
+      /** The OAuth client of an MCP OAuth token, or null. */
+      clientId: string | null;
     }
   | { refused: { error: string; code: string } };
 
@@ -158,10 +220,16 @@ export function appTokenSubject(
       : null;
   const method = ctx.auth.method;
   if (method === "mcpOAuth" && !ctx.auth.apiKey) {
-    return { userId, credential: "mcpOAuth", fence, notAfter };
+    return {
+      userId,
+      credential: "mcpOAuth",
+      fence,
+      notAfter,
+      clientId: ctx.auth.oauthClientId ?? null,
+    };
   }
   if (method === "apiKey" && ctx.auth.apiKey && fence !== null) {
-    return { userId, credential: "apiKey", fence, notAfter };
+    return { userId, credential: "apiKey", fence, notAfter, clientId: null };
   }
   if (
     options.allowSession &&
@@ -169,7 +237,7 @@ export function appTokenSubject(
     !ctx.auth.apiKey &&
     fence === null
   ) {
-    return { userId, credential: "session", fence, notAfter };
+    return { userId, credential: "session", fence, notAfter, clientId: null };
   }
   return refused("forbidden: this credential cannot hold an app token");
 }
@@ -191,7 +259,12 @@ export interface AppTokenClaims {
   sub: string;
   org: { id: string; slug: string };
   sites: Record<string, AppTokenSite>;
+  /** Present when the organization has more sites than a token names. */
+  sitesTruncated?: true;
   cred: "mcpOAuth" | "apiKey" | "session";
+  /** The OAuth client (RFC 9068 `client_id`, OIDC `azp`) of an MCP OAuth token. */
+  azp?: string;
+  client_id?: string;
   iat: number;
   nbf: number;
   exp: number;
@@ -215,15 +288,29 @@ export async function issueAppToken(
     by?: "slug" | "id";
     site?: string;
     allowSession?: boolean;
-    /** Past `MAX_TOKEN_SITES`: keep the first sites (slug order) instead of refusing. */
+    /**
+     * Past `MAX_TOKEN_SITES`: keep the first sites (slug order) and say so
+     * (`sitesTruncated`) instead of refusing.
+     */
     truncate?: boolean;
+    /**
+     * `always` (default): each site carries its Studio settings.
+     * `single-site`: only when the token names exactly one site.
+     */
+    settings?: "always" | "single-site";
     signingKey: string | undefined;
+    /** `iss`; by default `appTokenIssuer(getSettings(), ctx.baseUrl)`. */
+    issuer?: string | null;
     now?: number;
     /** The plan's answer (tests pass one). */
     cmsPlan?: CmsAccessOptions["cmsPlan"];
   },
 ): Promise<AppTokenResult> {
-  if (!input.signingKey) {
+  const issuer =
+    input.issuer !== undefined
+      ? input.issuer
+      : appTokenIssuer(getSettings(), ctx.baseUrl);
+  if (!input.signingKey || !issuer) {
     return {
       status: 503,
       error: "app tokens are not configured on this Studio",
@@ -268,6 +355,8 @@ export async function issueAppToken(
       site: input.site,
       permissions: permissionIds,
       cmsPlan: input.cmsPlan,
+      // One row past the cap tells "too many" without reading them all.
+      siteLimit: input.site === undefined ? MAX_TOKEN_SITES + 1 : undefined,
     })
   ).get(org.id);
   if (!access) return notFound;
@@ -275,6 +364,7 @@ export async function issueAppToken(
 
   const sites: Record<string, AppTokenSite> = {};
   let count = 0;
+  let truncated = false;
   for (const [slug, verdict] of Object.entries(access.sites).sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0,
   )) {
@@ -287,6 +377,7 @@ export async function issueAppToken(
         console.warn(
           `[app-token] ${app.id} token for org ${org.id} names the first ${MAX_TOKEN_SITES} sites only`,
         );
+        truncated = true;
         break;
       }
       return {
@@ -300,7 +391,7 @@ export async function issueAppToken(
     sites[slug] = {
       projectId: project?.id ?? null,
       perms,
-      ...(project
+      ...(project && input.settings !== "single-site"
         ? {
             settings: {
               previewServerUrl: project.previewServerOrigin,
@@ -313,6 +404,19 @@ export async function issueAppToken(
   }
   if (input.site !== undefined && !Object.hasOwn(sites, input.site)) {
     return { status: 404, error: "site not found", code: "site_not_found" };
+  }
+  // A one-site token from the proxy still carries that site's settings (the
+  // editor's one-time import).
+  const only = Object.keys(sites);
+  if (input.settings === "single-site" && only.length === 1) {
+    const project = access.sites[only[0]!]?.project;
+    if (project) {
+      sites[only[0]!]!.settings = {
+        previewServerUrl: project.previewServerOrigin,
+        productionUrl: project.productionOrigin,
+        fastPreviewInPlace: project.fastPreviewInPlace,
+      };
+    }
   }
 
   const now = Math.floor((input.now ?? Date.now()) / 1000);
@@ -329,12 +433,16 @@ export async function issueAppToken(
   }
   const key = await loadAppSigningKey(input.signingKey);
   const claims: AppTokenClaims = {
-    iss: new URL(ctx.baseUrl).origin,
+    iss: issuer,
     aud: app.audience,
     sub: subject.userId,
     org: { id: org.id, slug: org.slug },
     sites,
+    ...(truncated ? { sitesTruncated: true as const } : {}),
     cred: subject.credential,
+    ...(subject.clientId
+      ? { azp: subject.clientId, client_id: subject.clientId }
+      : {}),
     iat: now,
     nbf: now,
     exp,

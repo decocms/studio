@@ -7,7 +7,14 @@ import {
   jwtVerify,
 } from "jose";
 import type { StudioContext } from "@/core/studio-context";
-import { appTokenSubject, loadAppSigningKey } from "./app-token";
+import {
+  appTokenIssuer,
+  appTokenSubject,
+  loadAppSigningKey,
+  previousAppPublicJwk,
+} from "./app-token";
+import { allowTokenRequest, resetTokenRate } from "@/api/routes/apps";
+import { resolveConfig } from "@/settings/resolve-config";
 
 const pkcs8 = () =>
   generateKeyPairSync("ed25519")
@@ -75,6 +82,7 @@ describe("appTokenSubject", () => {
       ctx({
         method: "mcpOAuth",
         credentialExpiresAt: new Date("2030-01-01T00:00:00Z"),
+        oauthClientId: "client_claude",
       }),
       strict,
     );
@@ -83,6 +91,7 @@ describe("appTokenSubject", () => {
       credential: "mcpOAuth",
       fence: null,
       notAfter: Date.parse("2030-01-01T00:00:00Z") / 1000,
+      clientId: "client_claude",
     });
   });
 
@@ -167,5 +176,71 @@ describe("appTokenSubject", () => {
         ),
       ),
     ).toBe("unauthenticated");
+  });
+});
+
+describe("appTokenIssuer", () => {
+  it("is the configured public URL's origin, never the request's", () => {
+    expect(
+      appTokenIssuer(
+        { baseUrl: "https://studio.decocms.com/x", nodeEnv: "production" },
+        "https://evil.test",
+      ),
+    ).toBe("https://studio.decocms.com");
+  });
+  it("fails closed in production without one; dev and tests use the request", () => {
+    expect(
+      appTokenIssuer({ nodeEnv: "production" }, "https://evil.test"),
+    ).toBeNull();
+    expect(
+      appTokenIssuer({ nodeEnv: "development" }, "http://localhost:3000/"),
+    ).toBe("http://localhost:3000");
+  });
+});
+
+describe("previousAppPublicJwk (rotation)", () => {
+  it("reads a public JWK or its bare x, named by thumbprint", async () => {
+    const key = await loadAppSigningKey(pkcs8());
+    const fromX = await previousAppPublicJwk(key.publicJwk.x);
+    expect(fromX).toEqual(key.publicJwk);
+    expect(
+      await previousAppPublicJwk(
+        JSON.stringify({ kty: "OKP", crv: "Ed25519", x: key.publicJwk.x }),
+      ),
+    ).toEqual(key.publicJwk);
+  });
+  it("ignores anything else", async () => {
+    for (const v of [undefined, "", "nope", '{"kty":"RSA","n":"x"}', "{bad"]) {
+      expect(await previousAppPublicJwk(v)).toBeNull();
+    }
+  });
+});
+
+describe("token route rate", () => {
+  it("allows 60 requests per user per minute", () => {
+    resetTokenRate();
+    const t = 1_000_000;
+    for (let i = 0; i < 60; i++) expect(allowTokenRequest("u1", t)).toBe(true);
+    expect(allowTokenRequest("u1", t)).toBe(false);
+    expect(allowTokenRequest("u2", t)).toBe(true);
+    expect(allowTokenRequest("u1", t + 60_000)).toBe(true);
+  });
+});
+
+describe("signing keys at boot", () => {
+  it("refuses the same key for app tokens and site tokens", () => {
+    const k = pkcs8();
+    expect(() =>
+      resolveConfig({
+        DECO_APP_TOKEN_SIGNING_KEY: k,
+        DECO_SITE_TOKEN_SIGNING_KEY: k,
+      }),
+    ).toThrow("must differ");
+    expect(() =>
+      resolveConfig({
+        DECO_APP_TOKEN_SIGNING_KEY: k,
+        DECO_SITE_TOKEN_SIGNING_KEY: pkcs8(),
+      }),
+    ).not.toThrow();
   });
 });

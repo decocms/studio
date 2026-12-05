@@ -863,6 +863,8 @@ export interface OrgSiteStoragePort {
   listWithProjects(
     organizationIds: string[],
     slug?: string,
+    /** At most this many rows (the first in slug order). */
+    limit?: number,
   ): Promise<OrgSiteWithProject[]>;
   /** Authorization primitive: does this org own this slug? */
   isOwnedBy(slug: string, organizationId: string): Promise<boolean>;

@@ -414,6 +414,11 @@ export interface Settings {
    */
   appTokenSigningKey: string | undefined;
   /**
+   * The previous app-token key's public half (a public JWK as JSON, or its
+   * base64url `x`), still published at /api/_apps/jwks during a rotation.
+   */
+  appTokenPreviousPublicKey: string | undefined;
+  /**
    * The Cloudflare zone serving the delivery bucket and a token with Zone →
    * Cache Purge on it: latest.json is purged after every write. Unset = the
    * purge is skipped with a warning (local/dev/tests).
