@@ -594,8 +594,9 @@ export interface StudioToolIO {
   PERMISSION_REQUEST_CREATE: {
     input: {
       kind: "temporary_grant" | "role_grant";
-      permissions: Record<string, string[]>;
       reason: string;
+      permissions?: Record<string, string[]> | undefined;
+      whole_connections?: string[] | undefined;
       duration_minutes?: number | undefined;
     };
     output: { id: string; url: string; expires_at: string };

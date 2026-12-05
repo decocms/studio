@@ -30,27 +30,96 @@ import type { PermissionRequestView } from "@/storage/permission-requests";
 const REQUEST_TTL_MS = 7 * 24 * 60 * 60_000;
 const DURATION_MINUTES_MAX = 7 * 24 * 60;
 
+const RESOURCES_MAX = 10;
+const CONNECTION_ID = /^conn_[\w-]{1,100}$/;
+
 /**
  * What can be asked for: named tools on Studio (`self`) or on one connection
- * (`conn_…`). No wildcards or denials: an approver should see exactly what
- * they grant.
+ * (`conn_…`), or every tool of a connection through `whole_connections`. No
+ * `*` or `!` entries: an approver should see exactly what they grant, and a
+ * wildcard over `self` or over every connection is never on offer.
  */
-const PermissionsSchema = z
-  .record(
-    z.string().regex(/^(self|conn_[\w-]{1,100})$/, "self or conn_<id>"),
+const PermissionsSchema = z.record(
+  z
+    .string()
+    .regex(
+      /^(self|conn_[\w-]{1,100})$/,
+      'Use "self" for Studio tools, or a connection id like "conn_abc123".',
+    ),
+  z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(200)
+        .regex(
+          /^[^*!]+$/,
+          'List tool names, like ["VTEX_LIST_ORDERS"]: "*" and "!" are not accepted. Find names with CONNECTION_TOOLS_SEARCH, or put the connection id in `whole_connections` to ask for every tool of that connection.',
+        ),
+    )
+    .min(1)
+    .max(50),
+);
+
+const WholeConnectionsSchema = z
+  .array(
     z
-      .array(
-        z
-          .string()
-          .min(1)
-          .max(200)
-          .regex(/^[^*!]+$/, "Name each tool: no * or ! entries."),
-      )
-      .min(1)
-      .max(50),
+      .string()
+      .regex(
+        CONNECTION_ID,
+        'A connection id like "conn_abc123". Studio tools ("self") are named one by one in `permissions`.',
+      ),
   )
-  .refine((p) => Object.keys(p).length >= 1 && Object.keys(p).length <= 10, {
-    message: "Ask for 1 to 10 resources.",
+  .min(1)
+  .max(RESOURCES_MAX)
+  .describe(
+    'Connection ids to ask for every tool of, including tools added later, e.g. ["conn_abc123"]. The approver sees "all tools of this connection". Use it when you need most of a connection\'s tools or can\'t see their names.',
+  );
+
+/** The map to store and grant: a whole connection is `{ conn_…: ["*"] }`. */
+export function requestedPermissions(input: {
+  permissions?: Record<string, string[]>;
+  whole_connections?: string[];
+}): Record<string, string[]> {
+  const permissions = { ...input.permissions };
+  for (const connection of input.whole_connections ?? []) {
+    permissions[connection] = ["*"];
+  }
+  return permissions;
+}
+
+const CreateInputSchema = z
+  .object({
+    kind: z.enum(["temporary_grant", "role_grant"]),
+    permissions: PermissionsSchema.optional().describe(
+      'Tool names by resource: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}.',
+    ),
+    whole_connections: WholeConnectionsSchema.optional(),
+    reason: z.string().trim().min(1).max(1000),
+    duration_minutes: z
+      .number()
+      .int()
+      .min(5)
+      .max(DURATION_MINUTES_MAX)
+      .optional()
+      .describe("temporary_grant only: how long the key lasts. Default 60."),
+  })
+  .superRefine((input, issue) => {
+    const resources = Object.keys(requestedPermissions(input)).length;
+    if (resources === 0) {
+      issue.addIssue({
+        code: "custom",
+        path: ["permissions"],
+        message:
+          'Ask for something: tool names in `permissions`, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS"]}, or connection ids in `whole_connections`, e.g. ["conn_abc123"].',
+      });
+    } else if (resources > RESOURCES_MAX) {
+      issue.addIssue({
+        code: "custom",
+        path: ["permissions"],
+        message: `Ask for at most ${RESOURCES_MAX} resources ("self" and connections together); this asks for ${resources}. Split it into several requests.`,
+      });
+    }
   });
 
 const RequestSchema = z.object({
@@ -115,7 +184,7 @@ function audit(event: string, props: Record<string, unknown>) {
 export const PERMISSION_REQUEST_CREATE = defineTool({
   name: "PERMISSION_REQUEST_CREATE",
   description:
-    "Ask for permissions you don't have and get a link to send to someone who has them (in any channel). `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they're added to your own custom role for good. Say why in `reason`; the approver reads it.",
+    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel). Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added to your own custom role for good. Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve.',
   annotations: {
     title: "Request Permissions",
     readOnlyHint: false,
@@ -123,18 +192,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
     idempotentHint: false,
     openWorldHint: false,
   },
-  inputSchema: z.object({
-    kind: z.enum(["temporary_grant", "role_grant"]),
-    permissions: PermissionsSchema,
-    reason: z.string().trim().min(1).max(1000),
-    duration_minutes: z
-      .number()
-      .int()
-      .min(5)
-      .max(DURATION_MINUTES_MAX)
-      .optional()
-      .describe("temporary_grant only: how long the key lasts. Default 60."),
-  }),
+  inputSchema: CreateInputSchema,
   outputSchema: z.object({
     id: z.string(),
     url: z.string(),
@@ -142,6 +200,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
   }),
   handler: async (input, ctx) => {
     const { userId, org } = await caller(ctx);
+    const permissions = requestedPermissions(input);
     let targetRole: string | null = null;
     if (input.kind === "role_grant") {
       // The caller's role in this org (the URL's), not the session's active one.
@@ -164,7 +223,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
       organizationId: org.id,
       requesterUserId: userId,
       kind: input.kind,
-      permissions: input.permissions,
+      permissions,
       reason: input.reason,
       durationSeconds:
         input.kind === "temporary_grant"
@@ -178,7 +237,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
       actor_user_id: userId,
       request_id: id,
       kind: input.kind,
-      permissions: input.permissions,
+      permissions,
     });
     return {
       id,
