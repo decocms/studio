@@ -27,6 +27,7 @@ import {
 } from "./blocks-v8-switch";
 import {
   editorV8SwitchPatch,
+  refuseEditorOwnedMetadataWrite,
   refuseEditorV8MetadataWrite,
   requireOrgManageForEditorV8Switch,
 } from "./editor-v8-switch";
@@ -119,6 +120,8 @@ export const COLLECTION_VIRTUAL_MCP_UPDATE = defineTool({
         ? null
         : editorV8SwitchPatch(existing.metadata, editorV8);
     if (editorV8Patch) await requireOrgManageForEditorV8Switch(ctx);
+    // With "Editor v8" on, deco Editor owns the preview/production settings.
+    refuseEditorOwnedMetadataWrite(existing.metadata, rawMetadata, editorV8);
     if (
       rawMetadata?.assetStorageConfigId &&
       rawMetadata.assetStorageConfigId !==

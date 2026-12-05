@@ -21,3 +21,31 @@ export function isEditorV8Project(
     ] === true
   );
 }
+
+/**
+ * The site settings deco Editor keeps for an "Editor v8" project (its
+ * `site_settings` tools): Studio shows them read-only and the update tool
+ * refuses to change them, so Studio and the Editor never drift.
+ */
+export const EDITOR_V8_OWNED_METADATA_KEYS = [
+  "previewServerUrl",
+  "productionUrl",
+  "fastPreviewInPlace",
+] as const;
+
+/**
+ * Where a project's site settings are edited in deco Editor:
+ * `<editor origin>/<org>/<site>/settings`, or the org's page when the project
+ * has no site slug. Null without an Editor origin.
+ */
+export function editorSiteSettingsUrl(
+  editorOrigin: string | null | undefined,
+  orgSlug: string,
+  siteSlug: string | null | undefined,
+): string | null {
+  if (!editorOrigin) return null;
+  const org = encodeURIComponent(orgSlug);
+  return siteSlug
+    ? `${editorOrigin}/${org}/${encodeURIComponent(siteSlug)}/settings`
+    : `${editorOrigin}/${org}`;
+}

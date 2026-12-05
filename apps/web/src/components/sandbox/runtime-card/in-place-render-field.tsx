@@ -20,11 +20,14 @@ export interface InPlaceRenderFieldProps<T extends FieldValues> {
   control: Control<T>;
   /** Current `metadata.fastPreview` value (watched by the parent). */
   fastPreview: boolean | null | undefined;
+  /** Shown but not editable (Editor v8: deco Editor owns it). */
+  readOnly?: boolean;
 }
 
 export function InPlaceRenderField<T extends FieldValues>({
   control,
   fastPreview,
+  readOnly = false,
 }: InPlaceRenderFieldProps<T>) {
   const t = useT();
   if (!fastPreview) return null;
@@ -49,6 +52,7 @@ export function InPlaceRenderField<T extends FieldValues>({
             id="fast-preview-in-place"
             className="shrink-0"
             checked={!!field.value}
+            disabled={readOnly}
             onCheckedChange={(checked) => field.onChange(checked)}
           />
         </div>

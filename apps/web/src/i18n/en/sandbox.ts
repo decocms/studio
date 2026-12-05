@@ -1240,6 +1240,9 @@ export const sandbox = {
   "sandbox.redirectEditor.typeTemporary": "Temporary ({status})",
   "sandbox.cmsSettings.title": "CMS",
   "sandbox.cmsSettings.preview.title": "Preview",
+  "sandbox.cmsSettings.preview.editorOwned":
+    "This project uses deco Editor, which keeps its preview server and in-place render. Change them there.",
+  "sandbox.cmsSettings.preview.editInEditor": "Edit in deco Editor",
   "sandbox.cmsSettings.preview.description":
     "See your changes before they go live.",
   "sandbox.cmsSettings.fastPreview.label": "Fast Preview",

@@ -24,11 +24,14 @@ export interface PreviewServerUrlFieldProps<T extends FieldValues> {
   control: Control<T>;
   /** A Blocks v8 site has no Fast Preview switch, so its hint doesn't name it. */
   isBlocksV8?: boolean;
+  /** Shown but not editable (Editor v8: deco Editor owns it). */
+  readOnly?: boolean;
 }
 
 export function PreviewServerUrlField<T extends FieldValues>({
   control,
   isBlocksV8 = false,
+  readOnly = false,
 }: PreviewServerUrlFieldProps<T>) {
   const t = useT();
   return (
@@ -48,6 +51,8 @@ export function PreviewServerUrlField<T extends FieldValues>({
               inputMode="url"
               placeholder={t("sandbox.previewServerUrlField.placeholder")}
               value={value}
+              readOnly={readOnly}
+              disabled={readOnly}
               // Keep raw while typing (empty → null); the preview sanitizes on
               // read, so an in-progress value can't break anything.
               onChange={(e) =>
@@ -55,6 +60,7 @@ export function PreviewServerUrlField<T extends FieldValues>({
               }
               // Normalize on blur: bare host → https URL, invalid/empty → null.
               onBlur={() => {
+                if (readOnly) return field.onBlur();
                 field.onChange(productionUrlFromDomain(value));
                 field.onBlur();
               }}

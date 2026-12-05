@@ -56,8 +56,12 @@ function Harness({
   mobileApp = null,
   onMobileApp,
   backgroundCommit,
+  editorOwned,
+  editorSettingsUrl,
 }: {
   backgroundCommit?: ReactNode;
+  editorOwned?: boolean;
+  editorSettingsUrl?: string | null;
   isBlocksV8: boolean;
   fastPreview: boolean;
   previewServerUrl?: string;
@@ -83,11 +87,41 @@ function Harness({
       previewServerUrl={form.watch("metadata.previewServerUrl")}
       fastPreview={form.watch("metadata.fastPreview")}
       backgroundCommit={backgroundCommit}
+      editorOwned={editorOwned}
+      editorSettingsUrl={editorSettingsUrl}
     />
   );
 }
 
 describe("PreviewSettingsRows", () => {
+  it("Editor v8: the preview URL and in-place render are read-only, with a link to deco Editor", () => {
+    const url = "https://editor.decocms.com/acme/shop/settings";
+    const { getByRole, getByLabelText } = renderBare(
+      <Harness isBlocksV8 fastPreview editorOwned editorSettingsUrl={url} />,
+      { wrapper },
+    );
+    expect(getByLabelText("Preview server")).toBeDisabled();
+    expect(
+      getByRole("switch", { name: "Instant preview (experimental)" }),
+    ).toBeDisabled();
+    // Everything else stays editable.
+    expect(getByRole("switch", { name: "Mobile app (Eitri)" })).toBeEnabled();
+    const link = getByRole("link", { name: "Edit in deco Editor" });
+    expect(link).toHaveAttribute("href", url);
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it("without Editor v8: editable and no Editor link", () => {
+    const { queryByRole, getByLabelText } = renderBare(
+      <Harness isBlocksV8 fastPreview />,
+      { wrapper },
+    );
+    expect(getByLabelText("Preview server")).toBeEnabled();
+    expect(
+      queryByRole("link", { name: "Edit in deco Editor" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("offers the organization's background-commit row only on v7 with Fast Preview on", () => {
     const row = <p>background commit row</p>;
     const cases = [
