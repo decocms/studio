@@ -8741,6 +8741,18 @@ export interface StudioToolIO {
     input: { planId: "starter" | "business" };
     output: { planId: string };
   };
+  AI_CREDITS_INVOICE_STATUS: {
+    input: { [x: string]: never };
+    output: {
+      available: boolean;
+      feePercent: number;
+      pending: { priceCents: number; createdAt: string } | null;
+    };
+  };
+  AI_CREDITS_INVOICE_TOPUP: {
+    input: { creditCents: 10000 | 2000 | 5000 | 25000 };
+    output: { creditCents: number; priceCents: number; feePercent: number };
+  };
   CODEX_SUBSCRIPTION_CONNECT: {
     input: { authJson: string };
     output: {

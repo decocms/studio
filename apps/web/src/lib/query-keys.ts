@@ -698,6 +698,8 @@ export const KEYS = {
   aiPlanEntitlements: (orgId: string) =>
     ["ai-plan-entitlements", orgId] as const,
   aiPlanCatalog: (orgId: string) => ["ai-plan-catalog", orgId] as const,
+  /** Whether AI credits can go on the org's invoice, and what is waiting there. */
+  aiCreditsInvoice: (orgId: string) => ["ai-credits-invoice", orgId] as const,
   /** The bounded poll that runs after Stripe redirects back, until the webhook
    *  has landed the new tier — see `use-checkout-return.ts`. Holds a tick
    *  counter, never a value anything renders. */
