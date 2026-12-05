@@ -307,8 +307,6 @@ describe("a channel added with a share key", () => {
       ...originalSettings,
       channelsHubToken: HUB_TOKEN,
       channelsWorkerUrls: { whatsapp: `http://127.0.0.1:${worker.port}` },
-      // No hub here: a message is checked against Studio's copy only.
-      channelsSourceDatabaseUrl: undefined,
     });
 
     database = await connectTestPgDatabase();

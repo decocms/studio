@@ -115,8 +115,6 @@ describe("CHANNELS_ACTION tools", () => {
       ...originalSettings,
       channelsHubToken: HUB_TOKEN,
       channelsWorkerUrls: urls,
-      // No hub here: a message is checked against Studio's copy only.
-      channelsSourceDatabaseUrl: undefined,
     });
 
   function makeCtx(

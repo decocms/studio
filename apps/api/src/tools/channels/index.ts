@@ -42,7 +42,6 @@ import {
   virtualMessages,
 } from "./virtual";
 import { withSentFile } from "./send-file";
-import { hubHasMessage } from "./hub-messages";
 import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
 
 const SOURCES = [
@@ -909,35 +908,12 @@ const ActionOutput = z.object({ result: z.unknown() });
 const NOT_ITS_CONVERSATION =
   "That conversation isn't one of this connection's.";
 
-const NOT_ITS_MESSAGE = "That message isn't in that conversation.";
-
 /**
- * Whether the message an action names is one of the conversation's, which
- * was already checked as the caller's: in Studio's copy, or, for one that
- * just arrived and isn't copied yet, at the hub for the connection's account.
+ * A message an action names must be in Studio's copy of the conversation,
+ * which the hub forwarder fills about a minute behind the channel.
  */
-async function holdsMessage(
-  ctx: StudioContext,
-  organizationId: string,
-  target: ActionTarget,
-  conversation: { connectionId: string; conversationId: string },
-  messageId: string,
-  scope: ChannelReadScope | null,
-): Promise<boolean> {
-  return (
-    (await ctx.storage.channels.holdsConversation(
-      organizationId,
-      { ...conversation, messageId },
-      scope,
-    )) ||
-    hubHasMessage({
-      source: target.source,
-      account: target.account,
-      conversationId: conversation.conversationId,
-      messageId,
-    })
-  );
-}
+const NOT_ITS_MESSAGE =
+  "That message isn't in that conversation, or hasn't reached Studio yet: try again in a minute.";
 
 /**
  * Run a bound action: the worker only checks that the account can act where
@@ -1028,12 +1004,9 @@ async function runAction(
     }
     if (
       bound.messageId !== null &&
-      !(await holdsMessage(
-        ctx,
+      !(await ctx.storage.channels.holdsConversation(
         orgId,
-        target,
-        conversation,
-        bound.messageId,
+        { ...conversation, messageId: bound.messageId },
         null,
       ))
     ) {
@@ -1120,12 +1093,9 @@ async function sendThroughShareKey(
   }
   if (
     bound.messageId !== null &&
-    !(await holdsMessage(
-      ctx,
+    !(await ctx.storage.channels.holdsConversation(
       key.organizationId,
-      target,
-      conversation,
-      bound.messageId,
+      { ...conversation, messageId: bound.messageId },
       key.scope,
     ))
   ) {
