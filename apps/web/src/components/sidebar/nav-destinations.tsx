@@ -233,7 +233,7 @@ function useNavDestinations(
     (key) => rows[key],
   );
   if (!editorConnectionId || !scopeId) return destinations;
-  /** Editor v8: a project's Monitor and Settings open the Editor app. */
+  /** Editor v8: a project's Monitor opens the Editor app; Settings stays native. */
   return destinations.map((row) => {
     const editor = editorDestinationRoute(row.key, editorConnectionId);
     return editor ? { ...row, editor } : row;
