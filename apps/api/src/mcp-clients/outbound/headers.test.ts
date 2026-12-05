@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { StudioContext } from "@/core/studio-context";
 import {
+  APP_TOKEN_HEADER,
   buildAuthorizationHeaderValue,
+  editorAppToken,
   sanitizeCustomHeaders,
   serializeRunMetadataHeader,
   stripBindingMetadata,
@@ -198,5 +201,30 @@ describe("sanitizeCustomHeaders", () => {
         "X-Oversized": "x".repeat(9 * 1024),
       }),
     ).toEqual({ "X-Api-Key": "abc123" });
+  });
+});
+
+describe("editor app token", () => {
+  test("a custom header cannot set it", () => {
+    expect(
+      sanitizeCustomHeaders({
+        [APP_TOKEN_HEADER]: "forged",
+        "X-Deco-App-Token": "x",
+      }),
+    ).toEqual({});
+  });
+
+  test("only the editor connection gets one", async () => {
+    const ctx = {
+      auth: { user: { id: "u1" }, method: "session" },
+    } as unknown as StudioContext;
+    expect(await editorAppToken("conn_123", ctx)).toBeNull();
+  });
+
+  test("a Studio JWT caller gets none (the editor then refuses its CMS)", async () => {
+    const ctx = {
+      auth: { user: { id: "u1" }, method: "studioJwt" },
+    } as unknown as StudioContext;
+    expect(await editorAppToken("editor_org_1", ctx)).toBeNull();
   });
 });

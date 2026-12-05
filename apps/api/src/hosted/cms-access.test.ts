@@ -92,10 +92,34 @@ describe("siteVerdict", () => {
       id: "p1",
       title: "Acme",
       previewOrigin: "https://www.acme.example",
+      previewServerOrigin: null,
+      productionOrigin: "https://www.acme.example",
       blocksV8: false,
       fastPreviewInPlace: false,
       assetStorageConfigId: null,
     });
+  });
+
+  it("keeps only http(s) origins", () => {
+    const project = siteVerdict({
+      row: {
+        ...row,
+        project: {
+          ...row.project,
+          metadata: {
+            previewServerUrl: "javascript:alert(1)",
+            productionUrl: "data:text/html,x",
+          },
+        },
+      },
+      scope: null,
+      granted: all,
+      cmsPlan: "yes",
+      blocked: false,
+    }).project;
+    expect(project?.previewOrigin).toBeNull();
+    expect(project?.previewServerOrigin).toBeNull();
+    expect(project?.productionOrigin).toBeNull();
   });
 
   it("answers the gates in their order", () => {

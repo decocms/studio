@@ -62,6 +62,10 @@ export interface CmsSiteAccess {
     title: string;
     /** The origin drafts preview on (`resolvePreviewServerUrl`), or null. */
     previewOrigin: string | null;
+    /** The origin of `metadata.previewServerUrl` alone, or null. */
+    previewServerOrigin: string | null;
+    /** The origin of `metadata.productionUrl` alone, or null. */
+    productionOrigin: string | null;
     blocksV8: boolean;
     fastPreviewInPlace: boolean;
     assetStorageConfigId: string | null;
@@ -76,6 +80,11 @@ export interface CmsOrganizationAccess {
   blocked: boolean;
   /** The organization's sites, by slug. */
   sites: Record<string, CmsSiteAccess>;
+  /**
+   * Of `CmsAccessOptions.permissions`, the ones this credential holds in the
+   * organization (`ctx.access.can`, the CMS keys' rule); only when asked.
+   */
+  permissions?: string[];
 }
 
 const PERMISSION_OF: Record<CmsOperation, CmsPermission> = {
@@ -92,6 +101,8 @@ export interface CmsAccessOptions {
   site?: string;
   /** The plan's answer (tests pass one). */
   cmsPlan?: (ctx: StudioContext, organizationId: string) => Promise<CmsPlan>;
+  /** More resource keys to decide per organization, as the CMS keys are. */
+  permissions?: readonly string[];
 }
 
 async function readCmsPlan(
@@ -131,7 +142,10 @@ function text(value: unknown): string | null {
 function originOf(url: string | null): string | null {
   if (!url) return null;
   try {
-    return new URL(url).origin;
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.origin
+      : null;
   } catch {
     return null;
   }
@@ -179,6 +193,8 @@ export function siteVerdict(input: {
                 productionUrl: text(metadata.productionUrl),
               }),
             ),
+            previewServerOrigin: originOf(text(metadata.previewServerUrl)),
+            productionOrigin: originOf(text(metadata.productionUrl)),
             blocksV8: metadata.blocksV8 === true,
             fastPreviewInPlace: metadata.fastPreviewInPlace === true,
             assetStorageConfigId: text(metadata.assetStorageConfigId),
@@ -265,6 +281,13 @@ export async function resolveCmsAccess(
     for (const permission of Object.values(CMS_PERMISSIONS)) {
       if (await access.can(permission)) granted.add(permission);
     }
+    let held: string[] | undefined;
+    if (options.permissions) {
+      held = [];
+      for (const permission of options.permissions) {
+        if (await access.can(permission)) held.push(permission);
+      }
+    }
     const scope = memberProjectScope({
       apiKey,
       role,
@@ -288,6 +311,7 @@ export async function resolveCmsAccess(
           siteVerdict({ row, scope, granted, cmsPlan: plan, blocked }),
         ]),
       ),
+      ...(held ? { permissions: held } : {}),
     });
   }
   return out;

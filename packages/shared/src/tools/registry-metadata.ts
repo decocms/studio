@@ -14,6 +14,8 @@
  * The API registry metadata test verifies they match.
  */
 
+import { APP_DEFAULT_MEMBER_PERMISSIONS } from "../app-catalog";
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -2871,6 +2873,10 @@ export const BASIC_USAGE_TOOLS: ReadonlySet<string> = new Set([
   // Hosted CMS HTTP-API resource keys: every member may edit, publish and
   // issue site tokens. An API key needs them in its own allowlist.
   ...Object.values(CMS_PERMISSIONS),
+  // First-party app permissions (app-catalog.ts), e.g. `editor:site.publish`:
+  // every member holds them, as the CMS keys above. An API key needs them in
+  // its own allowlist.
+  ...APP_DEFAULT_MEMBER_PERMISSIONS,
 ]);
 
 /**

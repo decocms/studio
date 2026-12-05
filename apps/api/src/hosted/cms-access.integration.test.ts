@@ -165,6 +165,8 @@ describe("resolveCmsAccess", () => {
             id: p1,
             title: "Project acme",
             previewOrigin: "https://preview.acme.example",
+            previewServerOrigin: "https://preview.acme.example",
+            productionOrigin: "https://acme.example",
             blocksV8: true,
             fastPreviewInPlace: true,
             assetStorageConfigId: "fs_1",

@@ -990,6 +990,8 @@ async function authenticateRequest(
   tokenOrganizationId?: string;
   organization?: OrganizationContext;
   onBehalfOf?: boolean;
+  impersonatedBy?: string;
+  credentialExpiresAt?: Date;
 }> {
   const authHeader = req.headers.get("Authorization");
 
@@ -1105,8 +1107,14 @@ async function authenticateRequest(
         .filter((scope) => scope.startsWith("self:"))
         .map((scope) => scope.slice("self:".length));
 
+      const credentialExpiresAt = session.accessTokenExpiresAt
+        ? new Date(session.accessTokenExpiresAt)
+        : undefined;
       return {
         method: "mcpOAuth",
+        ...(credentialExpiresAt && !Number.isNaN(credentialExpiresAt.getTime())
+          ? { credentialExpiresAt }
+          : {}),
         user: {
           id: userId,
           role,
@@ -1230,6 +1238,7 @@ async function authenticateRequest(
           userId: string;
           metadata?: { organization?: OrganizationContext };
           permissions?: Permission;
+          expiresAt?: Date | string | null;
         };
       } | null;
 
@@ -1281,8 +1290,14 @@ async function authenticateRequest(
           memberRoleCache,
         );
 
+        const keyExpiresAt = result.key.expiresAt
+          ? new Date(result.key.expiresAt)
+          : undefined;
         return {
           method: "apiKey",
+          ...(keyExpiresAt && !Number.isNaN(keyExpiresAt.getTime())
+            ? { credentialExpiresAt: keyExpiresAt }
+            : {}),
           onBehalfOf: !!onBehalfOf,
           apiKeyId: result.key.id,
           // On-behalf-of fully replaces the principal (id + role) so user/role
@@ -1353,7 +1368,10 @@ async function authenticateRequest(
         name?: string;
         image?: string | null;
       };
-      session: { activeOrganizationId?: string };
+      session: {
+        activeOrganizationId?: string;
+        impersonatedBy?: string | null;
+      };
     } | null;
 
     if (session) {
@@ -1477,8 +1495,10 @@ async function authenticateRequest(
         }
       }
 
+      const impersonatedBy = session.session.impersonatedBy ?? undefined;
       return {
         method: "session",
+        ...(impersonatedBy ? { impersonatedBy } : {}),
         user: {
           id: session.user.id,
           email: session.user.email,
@@ -1830,6 +1850,12 @@ export async function createStudioContextFactory(
         : undefined,
       ...(authResult.method ? { method: authResult.method } : {}),
       ...(authResult.onBehalfOf ? { onBehalfOf: true } : {}),
+      ...(authResult.impersonatedBy
+        ? { impersonatedBy: authResult.impersonatedBy }
+        : {}),
+      ...(authResult.credentialExpiresAt
+        ? { credentialExpiresAt: authResult.credentialExpiresAt }
+        : {}),
     };
 
     if (authResult.apiKey) {

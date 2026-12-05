@@ -408,6 +408,12 @@ export interface Settings {
   /** Ed25519 private key (base64 PKCS8) that signs site tokens. */
   siteTokenSigningKey: string | undefined;
   /**
+   * Ed25519 private key (base64 PKCS8) that signs app tokens for first-party
+   * apps (hosted/app-token.ts); its public half is at /api/_apps/jwks. Unset =
+   * app tokens answer "not configured". Never Better Auth's JWKS key.
+   */
+  appTokenSigningKey: string | undefined;
+  /**
    * The Cloudflare zone serving the delivery bucket and a token with Zone →
    * Cache Purge on it: latest.json is purged after every write. Unset = the
    * purge is skipped with a warning (local/dev/tests).

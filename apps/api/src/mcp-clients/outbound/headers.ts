@@ -22,6 +22,17 @@ import {
   STUDIO_HEADERS,
   writeStudioHeader,
 } from "@/core/studio-headers";
+import { parseEditorConnectionId } from "@decocms/shared/sdk";
+import { EDITOR_APP } from "@decocms/shared/app-catalog";
+import { issueAppToken } from "@/hosted/app-token";
+import { getSettings } from "@/settings";
+
+/**
+ * The deco Editor's app token (hosted/app-token.ts) on Studio's call to the
+ * editor's own connection (`editor_<orgId>`): the editor decides CMS access
+ * from it alone. Every other connection never gets it.
+ */
+export const APP_TOKEN_HEADER = "x-deco-app-token";
 
 /**
  * Strip `__binding` from configuration state values before embedding in JWTs.
@@ -101,6 +112,7 @@ const RESERVED_HEADER_NAMES = new Set(
     "authorization",
     "x-caller-id",
     "x-request-id",
+    APP_TOKEN_HEADER,
     ...Object.values(STUDIO_HEADERS),
     ...Object.values(LEGACY_HEADERS),
   ].map((name) => name.toLowerCase()),
@@ -365,5 +377,45 @@ async function _buildRequestHeaders(
     writeStudioHeader(headers, "token", configurationToken);
   }
 
+  const appToken = await editorAppToken(connectionId, ctx);
+  if (appToken) headers[APP_TOKEN_HEADER] = appToken;
+
   return headers;
+}
+
+/**
+ * The viewing person's editor app token, when `connectionId` is the org's
+ * deco Editor connection; null otherwise, and when the credential may not
+ * hold one (a Studio JWT, an impersonated session, a background run): the
+ * editor then refuses its CMS routes. Never throws.
+ */
+export async function editorAppToken(
+  connectionId: string,
+  ctx: StudioContext,
+): Promise<string | null> {
+  const organizationId = parseEditorConnectionId(connectionId);
+  if (!organizationId) return null;
+  try {
+    const result = await issueAppToken(ctx, EDITOR_APP, {
+      org: organizationId,
+      by: "id",
+      allowSession: true,
+      truncate: true,
+      signingKey: getSettings().appTokenSigningKey,
+    });
+    if ("token" in result) return result.token;
+    if (result.status !== 403 && result.status !== 401) {
+      console.warn("[Proxy] no editor app token", {
+        connectionId,
+        code: result.code,
+      });
+    }
+    return null;
+  } catch (error) {
+    console.error("[Proxy] editor app token failed", {
+      connectionId,
+      error: (error as Error).message,
+    });
+    return null;
+  }
 }
