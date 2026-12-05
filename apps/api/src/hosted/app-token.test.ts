@@ -1,75 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
-import {
-  calculateJwkThumbprint,
-  createLocalJWKSet,
-  decodeProtectedHeader,
-  jwtVerify,
-} from "jose";
 import type { StudioContext } from "@/core/studio-context";
-import {
-  appTokenIssuer,
-  appTokenSubject,
-  loadAppSigningKey,
-  previousAppPublicJwk,
-} from "./app-token";
+import { appTokenIssuer, appTokenSubject } from "./app-token";
 import { allowTokenRequest, resetTokenRate } from "@/api/routes/apps";
-import { resolveConfig } from "@/settings/resolve-config";
-
-const pkcs8 = () =>
-  generateKeyPairSync("ed25519")
-    .privateKey.export({ type: "pkcs8", format: "der" })
-    .toString("base64");
 
 function ctx(auth: Partial<StudioContext["auth"]>): StudioContext {
   return { auth: { user: { id: "u1" }, ...auth } } as unknown as StudioContext;
 }
-
-describe("loadAppSigningKey", () => {
-  it("names the key by its RFC 7638 thumbprint and publishes no private part", async () => {
-    const key = await loadAppSigningKey(pkcs8());
-    expect(key.kid).toBe(
-      await calculateJwkThumbprint({
-        kty: "OKP",
-        crv: "Ed25519",
-        x: key.publicJwk.x,
-      }),
-    );
-    expect(Object.keys(key.publicJwk).sort()).toEqual(
-      ["alg", "crv", "kid", "kty", "use", "x"].sort(),
-    );
-    expect(key.privateKey.extractable).toBe(false);
-  });
-
-  it("refuses a key that is not Ed25519", async () => {
-    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 })
-      .privateKey.export({ type: "pkcs8", format: "der" })
-      .toString("base64");
-    await expect(loadAppSigningKey(rsa)).rejects.toThrow();
-  });
-
-  it("signs a token the published key verifies, with typ at+jwt", async () => {
-    const { SignJWT } = await import("jose");
-    const key = await loadAppSigningKey(pkcs8());
-    const token = await new SignJWT({ sub: "u1" })
-      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: key.kid })
-      .setAudience("deco:editor")
-      .setExpirationTime("5m")
-      .sign(key.privateKey);
-    expect(decodeProtectedHeader(token)).toEqual({
-      alg: "EdDSA",
-      typ: "at+jwt",
-      kid: key.kid,
-    });
-    const jwks = createLocalJWKSet({ keys: [key.publicJwk] });
-    const { payload } = await jwtVerify(token, jwks, {
-      audience: "deco:editor",
-      typ: "at+jwt",
-      algorithms: ["EdDSA"],
-    });
-    expect(payload.sub).toBe("u1");
-  });
-});
 
 describe("appTokenSubject", () => {
   const strict = { allowSession: false };
@@ -198,24 +134,6 @@ describe("appTokenIssuer", () => {
   });
 });
 
-describe("previousAppPublicJwk (rotation)", () => {
-  it("reads a public JWK or its bare x, named by thumbprint", async () => {
-    const key = await loadAppSigningKey(pkcs8());
-    const fromX = await previousAppPublicJwk(key.publicJwk.x);
-    expect(fromX).toEqual(key.publicJwk);
-    expect(
-      await previousAppPublicJwk(
-        JSON.stringify({ kty: "OKP", crv: "Ed25519", x: key.publicJwk.x }),
-      ),
-    ).toEqual(key.publicJwk);
-  });
-  it("ignores anything else", async () => {
-    for (const v of [undefined, "", "nope", '{"kty":"RSA","n":"x"}', "{bad"]) {
-      expect(await previousAppPublicJwk(v)).toBeNull();
-    }
-  });
-});
-
 describe("token route rate", () => {
   it("allows 60 requests per user per minute", () => {
     resetTokenRate();
@@ -224,23 +142,5 @@ describe("token route rate", () => {
     expect(allowTokenRequest("u1", t)).toBe(false);
     expect(allowTokenRequest("u2", t)).toBe(true);
     expect(allowTokenRequest("u1", t + 60_000)).toBe(true);
-  });
-});
-
-describe("signing keys at boot", () => {
-  it("refuses the same key for app tokens and site tokens", () => {
-    const k = pkcs8();
-    expect(() =>
-      resolveConfig({
-        DECO_APP_TOKEN_SIGNING_KEY: k,
-        DECO_SITE_TOKEN_SIGNING_KEY: k,
-      }),
-    ).toThrow("must differ");
-    expect(() =>
-      resolveConfig({
-        DECO_APP_TOKEN_SIGNING_KEY: k,
-        DECO_SITE_TOKEN_SIGNING_KEY: pkcs8(),
-      }),
-    ).not.toThrow();
   });
 });

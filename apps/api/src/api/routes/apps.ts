@@ -1,9 +1,8 @@
 /**
  * First-party app tokens (hosted/app-token.ts), instance-level:
  *
- *   GET  /api/_apps/jwks          the public keys of app tokens: the current
- *                                 one and, during a rotation, the previous
- *                                 one (no auth)
+ * The public keys are Better Auth's JWKS, `GET /api/auth/jwks` (the `jwt`
+ * plugin's key pair signs app tokens; hosted/app-token-key.ts).
  *   POST /api/_apps/:app/token    { org, site? } → { token, expiresAt, … }
  *
  * The token route takes a person's MCP OAuth access token or an
@@ -13,12 +12,8 @@
 import { Hono } from "hono";
 import { appManifest } from "@decocms/shared/app-catalog";
 import type { StudioContext } from "@/core/studio-context";
-import { getSettings } from "@/settings";
-import {
-  issueAppToken,
-  loadAppSigningKey,
-  previousAppPublicJwk,
-} from "@/hosted/app-token";
+import { issueAppToken } from "@/hosted/app-token";
+import { betterAuthSigner } from "@/hosted/app-token-key";
 
 /** Token requests per user per minute, per instance (a client caches tokens for minutes). */
 const TOKEN_RATE_PER_MINUTE = 60;
@@ -48,24 +43,6 @@ type AppsEnv = { Variables: { studioContext: StudioContext } };
 
 export const createAppRoutes = () => {
   const app = new Hono<AppsEnv>();
-
-  app.get("/jwks", async (c) => {
-    const settings = getSettings();
-    const keys = [];
-    if (settings.appTokenSigningKey) {
-      keys.push(
-        (await loadAppSigningKey(settings.appTokenSigningKey)).publicJwk,
-      );
-    }
-    const previous = await previousAppPublicJwk(
-      settings.appTokenPreviousPublicKey,
-    );
-    if (previous && !keys.some((k) => k.kid === previous.kid)) {
-      keys.push(previous);
-    }
-    c.header("Cache-Control", "public, max-age=300");
-    return c.json({ keys });
-  });
 
   app.post("/:app/token", async (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -100,7 +77,7 @@ export const createAppRoutes = () => {
     const result = await issueAppToken(c.get("studioContext"), manifest, {
       org: body.org,
       site: body.site as string | undefined,
-      signingKey: getSettings().appTokenSigningKey,
+      signer: betterAuthSigner(c.get("studioContext").authInstance),
     });
     if ("status" in result) {
       return c.json({ error: result.error, code: result.code }, result.status);

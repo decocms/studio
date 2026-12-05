@@ -28,7 +28,8 @@ import type { StudioDatabase } from "../database";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
 import { OrgSiteStorage } from "../storage/org-sites";
 import { VirtualMCPStorage } from "../storage/virtual";
-import { issueAppToken, loadAppSigningKey } from "./app-token";
+import { issueAppToken } from "./app-token";
+import type { AppSigner } from "./app-token-key";
 
 const USER = "user_1";
 const ORG = "org_1";
@@ -48,9 +49,18 @@ const ALL = [
 /** What every member holds (basic usage): read and drafts. */
 const MEMBER = ["editor:site.read", "editor:draft.write"];
 
-const signingKey = generateKeyPairSync("ed25519")
-  .privateKey.export({ type: "pkcs8", format: "der" })
-  .toString("base64");
+const pair = generateKeyPairSync("ed25519");
+const KID = "kid_1";
+/** Stands in for Better Auth's jwt plugin key (app-token-key.test.ts covers the real one). */
+const signer: AppSigner = async () => ({
+  kid: KID,
+  privateKey: pair.privateKey as unknown as CryptoKey,
+});
+const publicJwk = {
+  ...pair.publicKey.export({ format: "jwk" }),
+  kid: KID,
+  alg: "EdDSA",
+};
 
 describe("issueAppToken", () => {
   let database: StudioDatabase;
@@ -198,7 +208,7 @@ describe("issueAppToken", () => {
   ) {
     return issueAppToken(c, EDITOR_APP, {
       org: await orgSlug(org),
-      signingKey,
+      signer,
       cmsPlan,
       ...extra,
     });
@@ -213,7 +223,7 @@ describe("issueAppToken", () => {
     });
     const result = await issue(ctx(), ORG);
     if (!("token" in result)) throw new Error(JSON.stringify(result));
-    const key = await loadAppSigningKey(signingKey);
+    const key = { kid: KID, publicJwk };
     const { payload, protectedHeader } = await jwtVerify(
       result.token,
       createLocalJWKSet({ keys: [key.publicJwk] }),
@@ -503,11 +513,19 @@ describe("issueAppToken", () => {
     expect("token" in proxied && proxied.claims.cred).toBe("session");
   });
 
-  it("answers 503 when no signing key is configured", async () => {
-    const result = await issueAppToken(ctx(), EDITOR_APP, {
-      org: "x",
-      signingKey: undefined,
-    });
-    expect(result).toMatchObject({ status: 503 });
+  it("answers 503 when Better Auth's key cannot be read", async () => {
+    await member(ORG, "user");
+    await site("acme", ORG, null);
+    for (const broken of [
+      async () => null,
+      async () => Promise.reject(new Error("decrypt failed")),
+    ]) {
+      const result = await issueAppToken(ctx(), EDITOR_APP, {
+        org: await orgSlug(ORG),
+        signer: broken,
+        cmsPlan,
+      });
+      expect(result).toMatchObject({ status: 503 });
+    }
   });
 });

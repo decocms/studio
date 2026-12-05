@@ -23,10 +23,10 @@
  * usage, an API key's allowlist, an OAuth token's tool scopes), computed with
  * a fresh access control for the organization.
  *
- * The signing key is its own Ed25519 key (`DECO_APP_TOKEN_SIGNING_KEY`), not
- * Better Auth's JWKS key: a session JWT (`set-auth-jwt`) has another `kid`,
- * no `typ` and Studio's base URL as `aud`, so an app that checks `kid`,
- * `typ` and `aud` never accepts one. The public key is at `/api/_apps/jwks`.
+ * The signing key is Better Auth's `jwt` plugin key (./app-token-key.ts), the
+ * one behind `set-auth-jwt`; its public half is at `/api/auth/jwks`. A session
+ * JWT has no `typ` and Studio's base URL as `aud`, so an app that checks `typ`
+ * and `aud` never accepts one.
  *
  * `settings` (per site, origins only) is there for the app's one-time import
  * of the site settings it now owns; the app ignores it once it has its own.
@@ -40,7 +40,7 @@
  * scopes): there is no per-caller clamp.
  */
 
-import { calculateJwkThumbprint, SignJWT } from "jose";
+import { SignJWT } from "jose";
 import type { AppManifest } from "@decocms/shared/app-catalog";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { isValidSiteSlug } from "@decocms/shared/site-slug";
@@ -51,54 +51,13 @@ import {
 } from "@/api/routes/me";
 import type { StudioContext } from "@/core/studio-context";
 import { getSettings } from "@/settings";
+import type { AppSigner } from "./app-token-key";
 import { type CmsAccessOptions, resolveCmsAccess } from "./cms-access";
 
 const APP_TOKEN_TYPE = "at+jwt";
 const APP_TOKEN_TTL_SECONDS = 5 * 60;
 /** The most sites one token names; ask for one site past this. */
 const MAX_TOKEN_SITES = 100;
-
-export interface AppSigningKey {
-  kid: string;
-  privateKey: CryptoKey;
-  publicJwk: {
-    kty: "OKP";
-    crv: "Ed25519";
-    x: string;
-    kid: string;
-    alg: "EdDSA";
-    use: "sig";
-  };
-}
-
-const keys = new Map<string, Promise<AppSigningKey>>();
-
-/** The key behind `base64Pkcs8` (`openssl genpkey -algorithm ed25519`), once per value. */
-/**
- * The public JWK of the previous app-token key (rotation: the editor keeps
- * accepting tokens of the old key until they expire), from
- * `DECO_APP_TOKEN_PREVIOUS_PUBLIC_KEY`: a public JWK as JSON, or the bare
- * base64url `x` of the Ed25519 key. Null when unset or unreadable.
- */
-export async function previousAppPublicJwk(
-  value: string | undefined,
-): Promise<AppSigningKey["publicJwk"] | null> {
-  const raw = value?.trim();
-  if (!raw) return null;
-  let x: unknown = raw;
-  if (raw.startsWith("{")) {
-    try {
-      const jwk = JSON.parse(raw) as Record<string, unknown>;
-      if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519") return null;
-      x = jwk.x;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof x !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(x)) return null;
-  const kid = await calculateJwkThumbprint({ kty: "OKP", crv: "Ed25519", x });
-  return { kty: "OKP", crv: "Ed25519", x, kid, alg: "EdDSA", use: "sig" };
-}
 
 /**
  * The `iss` of app tokens: the configured public URL's origin; in
@@ -118,53 +77,6 @@ export function appTokenIssuer(
   } catch {
     return null;
   }
-}
-
-export function loadAppSigningKey(base64Pkcs8: string): Promise<AppSigningKey> {
-  let found = keys.get(base64Pkcs8);
-  if (!found) {
-    found = (async () => {
-      const der = Buffer.from(base64Pkcs8, "base64");
-      const extractable = await crypto.subtle.importKey(
-        "pkcs8",
-        der,
-        { name: "Ed25519" },
-        true,
-        ["sign"],
-      );
-      const jwk = await crypto.subtle.exportKey("jwk", extractable);
-      if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519" || !jwk.x) {
-        throw new Error("DECO_APP_TOKEN_SIGNING_KEY is not an Ed25519 key");
-      }
-      const kid = await calculateJwkThumbprint({
-        kty: "OKP",
-        crv: "Ed25519",
-        x: jwk.x,
-      });
-      const privateKey = await crypto.subtle.importKey(
-        "pkcs8",
-        der,
-        { name: "Ed25519" },
-        false,
-        ["sign"],
-      );
-      return {
-        kid,
-        privateKey,
-        publicJwk: {
-          kty: "OKP",
-          crv: "Ed25519",
-          x: jwk.x,
-          kid,
-          alg: "EdDSA",
-          use: "sig",
-        },
-      };
-    })();
-    found.catch(() => keys.delete(base64Pkcs8));
-    keys.set(base64Pkcs8, found);
-  }
-  return found;
 }
 
 /** Who a token is for, or why this credential may not hold one. */
@@ -298,7 +210,8 @@ export async function issueAppToken(
      * `single-site`: only when the token names exactly one site.
      */
     settings?: "always" | "single-site";
-    signingKey: string | undefined;
+    /** Better Auth's key (`betterAuthSigner`); tests pass their own. */
+    signer: AppSigner;
     /** `iss`; by default `appTokenIssuer(getSettings(), ctx.baseUrl)`. */
     issuer?: string | null;
     now?: number;
@@ -310,7 +223,7 @@ export async function issueAppToken(
     input.issuer !== undefined
       ? input.issuer
       : appTokenIssuer(getSettings(), ctx.baseUrl);
-  if (!input.signingKey || !issuer) {
+  if (!issuer) {
     return {
       status: 503,
       error: "app tokens are not configured on this Studio",
@@ -431,7 +344,17 @@ export async function issueAppToken(
       code: "unauthenticated",
     };
   }
-  const key = await loadAppSigningKey(input.signingKey);
+  const key = await input.signer().catch((error: unknown) => {
+    console.error("[app-token] no signing key", (error as Error).message);
+    return null;
+  });
+  if (!key) {
+    return {
+      status: 503,
+      error: "app tokens cannot be signed right now",
+      code: "app_tokens_unconfigured",
+    };
+  }
   const claims: AppTokenClaims = {
     iss: issuer,
     aud: app.audience,

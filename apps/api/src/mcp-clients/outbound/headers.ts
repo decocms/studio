@@ -29,6 +29,7 @@ import {
 } from "@decocms/shared/sdk";
 import { EDITOR_APP } from "@decocms/shared/app-catalog";
 import { issueAppToken } from "@/hosted/app-token";
+import { betterAuthSigner } from "@/hosted/app-token-key";
 import { getSettings } from "@/settings";
 
 /**
@@ -482,7 +483,7 @@ export async function editorAppToken(
       allowSession: true,
       truncate: true,
       settings: "single-site",
-      signingKey: getSettings().appTokenSigningKey,
+      signer: betterAuthSigner(ctx.authInstance),
     });
     if ("token" in result) {
       if (key) {
