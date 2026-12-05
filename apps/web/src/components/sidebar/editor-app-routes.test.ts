@@ -88,13 +88,13 @@ describe("editorAppRoute", () => {
       "assets",
       "releases",
       "hosting",
-      "settings",
     ]) {
       expect(editorAppRoute(row, true, "conn_editor")).toEqual({
         panel,
         view: row,
       });
     }
+    expect(editorAppRoute("settings", true, "conn_editor")).toBeNull();
     expect(editorAppRoute("monitor", true, "conn_editor")).toEqual({
       panel,
       view: "monitoring",
@@ -154,15 +154,16 @@ describe("wellKnownEditorConnection", () => {
 
 describe("editorDestinationRoute", () => {
   const panel = "app:conn_editor:open_site_editor";
-  it("flag on: Monitor and Settings open the Editor", () => {
+  it("flag on: Monitor opens the Editor", () => {
     expect(editorDestinationRoute("monitor", "conn_editor")).toEqual({
       panel,
       view: "monitoring",
     });
-    expect(editorDestinationRoute("settings", "conn_editor")).toEqual({
-      panel,
-      view: "settings",
-    });
+  });
+
+  it("Settings always stays Studio's own settings page", () => {
+    expect(editorDestinationRoute("settings", "conn_editor")).toBeNull();
+    expect(editorDestinationRoute("settings", null)).toBeNull();
   });
 
   it("flag off (no Editor connection resolved): native pages", () => {
@@ -176,13 +177,11 @@ describe("editorDestinationRoute", () => {
     }
   });
 
-  it("lights the Settings row only on the Editor's settings view", () => {
-    const settings = editorDestinationRoute("settings", "c")!;
-    expect(isEditorAppRowActive(settings, settings.panel, "settings")).toBe(
+  it("lights the Monitor row only on the Editor's monitoring view", () => {
+    const monitor = editorDestinationRoute("monitor", "c")!;
+    expect(isEditorAppRowActive(monitor, monitor.panel, "monitoring")).toBe(
       true,
     );
-    expect(isEditorAppRowActive(settings, settings.panel, "monitoring")).toBe(
-      false,
-    );
+    expect(isEditorAppRowActive(monitor, monitor.panel, "editor")).toBe(false);
   });
 });
