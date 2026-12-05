@@ -41,10 +41,16 @@ export interface ActionSpec {
   account?: string;
   /**
    * The argument naming a conversation, which must be one the connection
-   * holds; `replyTo` names a message of it. `shape` leaves out ids the worker
-   * would send through some other account.
+   * holds. `replyTo` optionally names a message of it to answer; `message`
+   * names the message of it the action is about, and must be given. `shape`
+   * leaves out ids the worker would send through some other account.
    */
-  conversation?: { arg: string; replyTo?: string; shape?: RegExp };
+  conversation?: {
+    arg: string;
+    replyTo?: string;
+    message?: string;
+    shape?: RegExp;
+  };
   /**
    * The argument naming a queued message, which must be one the account
    * queued: Studio asks the source's `list_outbox` first.
@@ -66,7 +72,10 @@ export interface ActionSpec {
   file?: FileArg;
   /** What else a caller may set. */
   args: readonly string[];
-  /** What a share key may set besides the conversation; absent: not for keys. */
+  /**
+   * What a share key (or a virtual connection that stores one) may set
+   * besides the conversation and its message; absent: not for keys.
+   */
   share?: readonly string[];
   /** The result's list and the field naming each row's account: others are dropped. */
   rows?: { list: string; account: string };
@@ -147,6 +156,25 @@ const INVENTORY: Record<string, Inventory> = {
       args: ["text", "image", "mimetype", "source"],
       share: ["text", "image", "mimetype"],
     },
+    // The bot's agent: a short line right away, mid-task. The worker also
+    // refuses a chat where nobody wrote to the account in the last day.
+    bot_say: {
+      scope: "channels:send",
+      account: "bot",
+      conversation: { arg: "chat", shape: /@g\.us$/ },
+      args: ["text"],
+      share: ["text"],
+    },
+    // An emoji on a message of the conversation (an empty one removes it).
+    // `participant`, who wrote it, only completes the message's key inside
+    // that same group.
+    react_message: {
+      scope: "channels:send",
+      account: "bot",
+      conversation: { arg: "chat", message: "message_id", shape: /@g\.us$/ },
+      args: ["participant", "emoji"],
+      share: ["participant", "emoji"],
+    },
     list_outbox: {
       scope: "channels:send",
       account: "account",
@@ -219,9 +247,11 @@ const INVENTORY: Record<string, Inventory> = {
     ]),
     ...closed("unbound", [
       "add_bot_to_group",
-      "react_message",
+      // The worker reads the permission request (`ref`) in, and resumes the
+      // chat as, the organization it resolves for the group itself, not the
+      // caller's: Studio can't make that the organization whose request it
+      // checked, and every chat of a number shares one list of 50 watches.
       "wait_for",
-      "bot_say",
       "bot_studio_link",
       "set_studio_destination",
       "remove_studio_destination",
@@ -493,6 +523,7 @@ function settable(spec: ActionSpec, share: boolean): string[] {
   return [
     ...(spec.conversation ? [spec.conversation.arg] : []),
     ...(spec.conversation?.replyTo ? [spec.conversation.replyTo] : []),
+    ...(spec.conversation?.message ? [spec.conversation.message] : []),
     ...(spec.outbox ? [spec.outbox] : []),
     ...(spec.picks ? [spec.picks.arg] : []),
     ...args,
@@ -506,8 +537,8 @@ export interface BoundAction {
   arguments: Record<string, unknown>;
   /** The conversation to verify, as `channels.conversations` names it. */
   conversationId: string | null;
-  /** A message of that conversation, when the action answers one. */
-  replyTo: string | null;
+  /** A message of that conversation, when the action answers or names one. */
+  messageId: string | null;
   /** The queued message to verify as the account's. */
   outboxId: number | null;
   /** The conversations picked, to verify as the account's. */
@@ -516,11 +547,18 @@ export interface BoundAction {
   filePath: string | null;
 }
 
+/** Whether a share key, or a virtual connection that stores one, runs `tool`. */
+function shareable(source: string, tool: string): boolean {
+  const entry = entryOf(source, tool);
+  return typeof entry === "object" && entry.share !== undefined;
+}
+
 /**
  * `tool`'s arguments for the worker, bound to the connection's `account`.
  * Whatever the caller sent for the account is overwritten, and an argument
- * outside the tool's list is refused. A share key (`share`) runs only
- * `send_message` and may not even name the account.
+ * outside the tool's list is refused. A share key (`share`) runs only the
+ * tools with a `share` list (sending into one conversation it reads) and may
+ * not even name the account.
  */
 export function bindAction(
   source: string,
@@ -536,12 +574,12 @@ export function bindAction(
     who?: string;
   } = {},
 ): BoundAction {
-  if (share && tool !== "send_message") {
-    throw new Error(`${who} can only run send_message, not '${tool}'.`);
-  }
-  const entry = entryOf(source, tool);
-  if (share && (typeof entry !== "object" || !entry.share)) {
-    throw new Error(`${who} can't send through ${source}.`);
+  if (share && !shareable(source, tool)) {
+    throw new Error(
+      tool === "send_message"
+        ? `${who} can't send through ${source}.`
+        : `${who} can only send into a conversation it reads, not run '${tool}'.`,
+    );
   }
   const spec = actionOf(source, tool);
   const allowed = settable(spec, share);
@@ -581,9 +619,14 @@ export function bindAction(
   }
 
   let conversationId: string | null = null;
-  let replyTo: string | null = null;
+  let messageId: string | null = null;
   if (spec.conversation) {
-    const { arg, replyTo: replyArg, shape } = spec.conversation;
+    const {
+      arg,
+      replyTo: replyArg,
+      message: messageArg,
+      shape,
+    } = spec.conversation;
     const named = forward[arg];
     if (typeof named !== "string" || named.length === 0) {
       throw new Error(`'${arg}' must name the conversation.`);
@@ -594,12 +637,13 @@ export function bindAction(
       );
     }
     conversationId = named;
-    const reply = replyArg ? forward[replyArg] : undefined;
-    if (reply !== undefined) {
-      if (typeof reply !== "string" || !reply) {
-        throw new Error(`'${replyArg}' must be a message id.`);
+    const idArg = messageArg ?? replyArg;
+    const id = idArg ? forward[idArg] : undefined;
+    if (id !== undefined || messageArg) {
+      if (typeof id !== "string" || !id) {
+        throw new Error(`'${idArg}' must be a message id.`);
       }
-      replyTo = reply;
+      messageId = id;
     }
   }
   let outboxId: number | null = null;
@@ -628,7 +672,7 @@ export function bindAction(
     spec,
     arguments: forward,
     conversationId,
-    replyTo,
+    messageId,
     outboxId,
     picks,
     filePath,
@@ -778,14 +822,19 @@ function listedSchema(
   };
 }
 
-/** Of a worker's tools, the actions Studio runs, as a caller sets them. */
+/**
+ * Of a worker's tools, the actions Studio runs, as a caller sets them. For a
+ * share key (`share`), only what it runs, with only what it may set.
+ */
 export function listedActions(
   source: string,
   tools: { name: string; description?: string; inputSchema?: unknown }[],
+  { share = false }: { share?: boolean } = {},
 ) {
   return tools.flatMap((tool) => {
     const spec = entryOf(source, tool.name);
     if (typeof spec !== "object") return [];
+    if (share && !spec.share) return [];
     return [
       {
         name: tool.name,
@@ -793,7 +842,7 @@ export function listedActions(
         scope: spec.scope,
         input_schema: listedSchema(
           tool.inputSchema,
-          settable(spec, false),
+          settable(spec, share),
           spec.file,
         ),
       },
@@ -804,11 +853,14 @@ export function listedActions(
 /** What a share key learns of a send: its outcome, never the sending account. */
 export function shareSendResult(result: unknown): Record<string, unknown> {
   if (typeof result !== "object" || result === null) return {};
-  const { id, status, eta_seconds }: Record<string, unknown> = { ...result };
+  const { id, status, eta_seconds, ok }: Record<string, unknown> = {
+    ...result,
+  };
   return {
     ...(typeof id === "number" || typeof id === "string" ? { id } : {}),
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
+    ...(typeof ok === "boolean" ? { ok } : {}),
   };
 }
 
