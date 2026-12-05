@@ -115,6 +115,8 @@ describe("CHANNELS_ACTION tools", () => {
       ...originalSettings,
       channelsHubToken: HUB_TOKEN,
       channelsWorkerUrls: urls,
+      // No hub here: a message is checked against Studio's copy only.
+      channelsSourceDatabaseUrl: undefined,
     });
 
   function makeCtx(
@@ -656,6 +658,89 @@ describe("CHANNELS_ACTION tools", () => {
     expect(calls).toEqual([]);
   });
 
+  it("says and reacts in a group the connection holds, as its account", async () => {
+    await send("bot_say", {
+      chat: "client@g.us",
+      text: "on it",
+      bot: OTHER_ORG_ACCOUNT,
+    });
+    await send("react_message", {
+      chat: "client@g.us",
+      message_id: "m-client",
+      participant: "5500000000001@s.whatsapp.net",
+      emoji: "😂",
+      bot: OTHER_ORG_ACCOUNT,
+    });
+    expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+      [
+        "bot_say",
+        {
+          chat: "client@g.us",
+          text: "on it",
+          bot: ACCOUNT,
+          _viewer: "member@example.com",
+        },
+      ],
+      [
+        "react_message",
+        {
+          chat: "client@g.us",
+          message_id: "m-client",
+          participant: "5500000000001@s.whatsapp.net",
+          emoji: "😂",
+          bot: ACCOUNT,
+          _viewer: "member@example.com",
+        },
+      ],
+    ]);
+  });
+
+  it("says and reacts only in the connection's groups, on their own messages", async () => {
+    const notIts = "isn't one of this connection's";
+    for (const chat of ["second-client@g.us", "unknown@g.us"]) {
+      await expect(send("bot_say", { chat, text: "hi" })).rejects.toThrow(
+        notIts,
+      );
+      await expect(
+        send("react_message", { chat, message_id: "m-client", emoji: "👍" }),
+      ).rejects.toThrow(notIts);
+    }
+    for (const message_id of ["m-internal", "unknown"]) {
+      await expect(
+        send("react_message", { chat: "client@g.us", message_id, emoji: "👍" }),
+      ).rejects.toThrow("isn't in that conversation");
+    }
+    await expect(
+      send("react_message", { chat: "client@g.us", emoji: "👍" }),
+    ).rejects.toThrow("'message_id' must be a message id");
+    // A direct chat goes out through whichever number talks to it.
+    await expect(
+      send("bot_say", { chat: "5500000000001@s.whatsapp.net", text: "hi" }),
+    ).rejects.toThrow("doesn't reach");
+    await expect(
+      send("bot_say", { chat: "client@g.us", text: "hi", group_jid: "x@g.us" }),
+    ).rejects.toThrow("doesn't take 'group_jid'");
+    // Not with a setup tool, nor by a role without channels:send.
+    await expect(
+      call("bot_say", { chat: "client@g.us", text: "hi" }),
+    ).rejects.toThrow("run it with CHANNELS_ACTION_SEND");
+    await expect(
+      send(
+        "bot_say",
+        { chat: "client@g.us", text: "hi" },
+        { kind: "member", role: "user" },
+      ),
+    ).rejects.toThrow("Access denied");
+    await expect(
+      send("wait_for", {
+        chat: "client@g.us",
+        kind: "permission_request",
+        ref: "prq_abcd",
+      }),
+    ).rejects.toThrow("is closed");
+    expect(calls).toEqual([]);
+  });
+
   it("tells a member the worker's refusal without the ids and emails in it", async () => {
     const refusal = await call("set_profile", { name: "leaky" }).catch(
       (e: Error) => e.message,
@@ -787,7 +872,7 @@ describe("CHANNELS_ACTION tools", () => {
         shareKey(),
       );
       // The worker's answer named the sending account; the key isn't told.
-      expect(result).toEqual({ result: {} });
+      expect(result).toEqual({ result: { ok: true } });
       expect(calls).toEqual([
         {
           auth: `Bearer ${HUB_TOKEN}`,
@@ -907,10 +992,71 @@ describe("CHANNELS_ACTION tools", () => {
       expect(calls).toEqual([]);
     });
 
-    it("runs no send action but send_message", async () => {
+    it("says and reacts in a conversation the key reads, not in another", async () => {
+      await send("bot_say", { chat: "client@g.us", text: "on it" }, shareKey());
+      await send(
+        "react_message",
+        { chat: "client@g.us", message_id: "m-client", emoji: "👍" },
+        shareKey(),
+      );
+      expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+        [
+          "bot_say",
+          {
+            chat: "client@g.us",
+            text: "on it",
+            bot: ACCOUNT,
+            _viewer: `${USER_ID}@test.com`,
+          },
+        ],
+        [
+          "react_message",
+          {
+            chat: "client@g.us",
+            message_id: "m-client",
+            emoji: "👍",
+            bot: ACCOUNT,
+            _viewer: `${USER_ID}@test.com`,
+          },
+        ],
+      ]);
+      calls.length = 0;
+      await expect(
+        send("bot_say", { chat: "internal@g.us", text: "hi" }, shareKey()),
+      ).rejects.toThrow("isn't one it reads");
+      await expect(
+        send(
+          "react_message",
+          { chat: "client@g.us", message_id: "m-internal", emoji: "👍" },
+          shareKey(),
+        ),
+      ).rejects.toThrow("isn't in that conversation");
+      await expect(
+        send(
+          "bot_say",
+          { chat: "client@g.us", text: "hi" },
+          shareKey({ canSend: false }),
+        ),
+      ).rejects.toThrow("can only read");
+      await expect(
+        send(
+          "react_message",
+          {
+            chat: "client@g.us",
+            message_id: "m-client",
+            emoji: "👍",
+            bot: "x",
+          },
+          shareKey(),
+        ),
+      ).rejects.toThrow("can't set 'bot'");
+      expect(calls).toEqual([]);
+    });
+
+    it("runs no send action but what goes into one conversation", async () => {
       for (const tool of ["list_outbox", "cancel_message", "update_message"]) {
         await expect(send(tool, { id: 1 }, shareKey())).rejects.toThrow(
-          "can only run send_message",
+          "can only send into a conversation it reads",
         );
       }
       expect(calls).toEqual([]);

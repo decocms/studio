@@ -283,6 +283,9 @@ describe("a channel added with a share key", () => {
               { name: "pair_number" },
               { name: "send_message", description: "Send a message" },
               { name: "list_outbox" },
+              { name: "bot_say" },
+              { name: "react_message" },
+              { name: "wait_for" },
             ],
           });
         }
@@ -304,6 +307,8 @@ describe("a channel added with a share key", () => {
       ...originalSettings,
       channelsHubToken: HUB_TOKEN,
       channelsWorkerUrls: { whatsapp: `http://127.0.0.1:${worker.port}` },
+      // No hub here: a message is checked against Studio's copy only.
+      channelsSourceDatabaseUrl: undefined,
     });
 
     database = await connectTestPgDatabase();
@@ -1151,6 +1156,16 @@ describe("a channel added with a share key", () => {
           mimetype: "image/jpeg",
         }),
       ).rejects.toThrow("This channel can't send messages.");
+      await expect(
+        send(whatsapp, "bot_say", { chat: "client@g.us", text: "hi" }),
+      ).rejects.toThrow("This channel can't send messages.");
+      await expect(
+        send(whatsapp, "react_message", {
+          chat: "client@g.us",
+          message_id: "m-hello",
+          emoji: "👍",
+        }),
+      ).rejects.toThrow("This channel can't send messages.");
       expect(calls).toEqual([]);
     });
 
@@ -1172,8 +1187,108 @@ describe("a channel added with a share key", () => {
         sending = connections.find((c) => c.source === "whatsapp")?.id ?? "";
       });
 
-      it("offers send_message and nothing else", async () => {
-        expect(await actions(sending)).toEqual(["send_message"]);
+      it("offers only what goes into one conversation", async () => {
+        expect(await actions(sending)).toEqual([
+          "send_message",
+          "bot_say",
+          "react_message",
+        ]);
+      });
+
+      it("says and reacts in a conversation the key reads, as the channel's account", async () => {
+        expect(
+          await send(sending, "bot_say", {
+            chat: "client@g.us",
+            text: "on it",
+          }),
+        ).toEqual({ result: { id: 7, status: "queued" } });
+        await send(sending, "react_message", {
+          chat: "client@g.us",
+          message_id: "m-hello",
+          participant: "5500000000001@s.whatsapp.net",
+          emoji: "👍",
+        });
+        expect(calls).toEqual([
+          {
+            name: "bot_say",
+            arguments: {
+              chat: "client@g.us",
+              text: "on it",
+              bot: "+5500000009001",
+              _viewer: `${OWNER_USER}@test.com`,
+            },
+          },
+          {
+            name: "react_message",
+            arguments: {
+              chat: "client@g.us",
+              message_id: "m-hello",
+              participant: "5500000000001@s.whatsapp.net",
+              emoji: "👍",
+              bot: "+5500000009001",
+              _viewer: `${OWNER_USER}@test.com`,
+            },
+          },
+        ]);
+      });
+
+      it("says and reacts nowhere the key doesn't read, and on no other message", async () => {
+        const outside = "That conversation isn't in this channel.";
+        for (const chat of ["internal@g.us", "unknown@g.us"]) {
+          await expect(
+            send(sending, "bot_say", { chat, text: "hi" }),
+          ).rejects.toThrow(outside);
+          await expect(
+            send(sending, "react_message", {
+              chat,
+              message_id: "m-internal",
+              emoji: "👍",
+            }),
+          ).rejects.toThrow(outside);
+        }
+        // A message of another conversation, or none at all.
+        for (const message_id of ["m-internal", "unknown"]) {
+          await expect(
+            send(sending, "react_message", {
+              chat: "client@g.us",
+              message_id,
+              emoji: "👍",
+            }),
+          ).rejects.toThrow("isn't in that conversation");
+        }
+        await expect(
+          send(sending, "react_message", { chat: "client@g.us", emoji: "👍" }),
+        ).rejects.toThrow("'message_id' must be a message id");
+        // The sending account, a direct chat, a watch.
+        await expect(
+          send(sending, "bot_say", {
+            chat: "client@g.us",
+            text: "hi",
+            bot: "+5500000000002",
+          }),
+        ).rejects.toThrow("This channel can't set 'bot'");
+        // A file goes only with send_message.
+        await expect(
+          send(sending, "bot_say", {
+            chat: "client@g.us",
+            text: "hi",
+            image_path: "/app/org/home/shots/plan.png",
+          }),
+        ).rejects.toThrow("This channel can't set 'image_path'");
+        await expect(
+          send(sending, "bot_say", {
+            chat: "5500000000001@s.whatsapp.net",
+            text: "hi",
+          }),
+        ).rejects.toThrow("doesn't reach");
+        await expect(
+          send(sending, "wait_for", {
+            chat: "client@g.us",
+            kind: "permission_request",
+            ref: "prq_abcd",
+          }),
+        ).rejects.toThrow("can only send into a conversation it reads");
+        expect(calls).toEqual([]);
       });
 
       it("sends to a conversation the key reads, as the key's creator", async () => {
@@ -1330,7 +1445,7 @@ describe("a channel added with a share key", () => {
 
       it("refuses everything but send_message, and any other target", async () => {
         await expect(send(sending, "list_outbox", {})).rejects.toThrow(
-          "This channel can only run send_message",
+          "This channel can only send into a conversation it reads",
         );
         await expect(
           send(sending, "send_message", {

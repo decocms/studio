@@ -1933,7 +1933,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   },
   {
     name: "CHANNELS_ACTION_SEND",
-    description: "Send, edit or cancel a message through a channel",
+    description: "Send, react to, edit or cancel a message through a channel",
     category: "Connections",
     dangerous: true,
   },
@@ -2583,7 +2583,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:send",
     label: "Send through channels",
     description:
-      "Send, edit and cancel messages in outside channels as yourself",
+      "Send, react to, edit and cancel messages in outside channels as yourself",
     section: "Connections & Agents",
     tools: ["CHANNELS_ACTION_SEND"],
     dangerous: true,

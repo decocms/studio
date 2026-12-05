@@ -108,7 +108,7 @@ describe("bindAction", () => {
       ),
     ).toMatchObject({
       conversationId: "g1@g.us",
-      replyTo: "m1",
+      messageId: "m1",
       outboxId: null,
       arguments: {
         group_jid: "g1@g.us",
@@ -126,7 +126,7 @@ describe("bindAction", () => {
       ),
     ).toMatchObject({
       conversationId: "C1",
-      replyTo: "C1/1.2",
+      messageId: "C1/1.2",
       arguments: {
         conversation_id: "C1",
         text: "hi",
@@ -209,6 +209,72 @@ describe("bindAction", () => {
     ).toThrow("doesn't reach");
   });
 
+  test("the bot says and reacts as the connection's account, in a group, on a message of it", () => {
+    expect(
+      bindAction(
+        "whatsapp",
+        "bot_say",
+        { chat: "g1@g.us", text: "on it", bot: "other" },
+        ACCOUNT,
+      ),
+    ).toMatchObject({
+      spec: { scope: "channels:send" },
+      conversationId: "g1@g.us",
+      messageId: null,
+      arguments: { chat: "g1@g.us", text: "on it", bot: ACCOUNT },
+    });
+    expect(
+      bindAction(
+        "whatsapp",
+        "react_message",
+        {
+          chat: "g1@g.us",
+          message_id: "m1",
+          participant: "p@lid",
+          emoji: "👍",
+          bot: "other",
+        },
+        ACCOUNT,
+      ),
+    ).toMatchObject({
+      spec: { scope: "channels:send" },
+      conversationId: "g1@g.us",
+      messageId: "m1",
+      arguments: {
+        chat: "g1@g.us",
+        message_id: "m1",
+        participant: "p@lid",
+        emoji: "👍",
+        bot: ACCOUNT,
+      },
+    });
+    expect(() =>
+      bindAction(
+        "whatsapp",
+        "react_message",
+        { chat: "g1@g.us", emoji: "👍" },
+        ACCOUNT,
+      ),
+    ).toThrow("'message_id' must be a message id");
+    expect(() =>
+      bindAction(
+        "whatsapp",
+        "bot_say",
+        { chat: "5500000000000@s.whatsapp.net", text: "hi" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't reach");
+    expect(() =>
+      bindAction(
+        "whatsapp",
+        "bot_say",
+        { chat: "g1@g.us", text: "hi", _org: "o", source: "x" },
+        ACCOUNT,
+      ),
+    ).toThrow("doesn't take 'source'");
+    expect(() => actionOf("whatsapp", "wait_for")).toThrow("is closed");
+  });
+
   test("a queued message is named by a whole number, to be checked", () => {
     expect(
       bindAction("whatsapp", "cancel_message", { id: 7 }, ACCOUNT),
@@ -231,12 +297,21 @@ describe("bindAction", () => {
   describe("for a share key", () => {
     const share = { share: true };
 
-    test("runs send_message only, where Studio knows the send", () => {
+    test("runs only what goes into one conversation, where Studio knows the send", () => {
       for (const tool of ["list_outbox", "cancel_message", "update_message"]) {
         expect(() =>
           bindAction("whatsapp", tool, { id: 1 }, ACCOUNT, share),
-        ).toThrow("can only run send_message");
+        ).toThrow("can only send into a conversation it reads");
       }
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          "wait_for",
+          { chat: "g1@g.us", kind: "permission_request", ref: "prq_1234" },
+          ACCOUNT,
+          share,
+        ),
+      ).toThrow("can only send into a conversation it reads");
       expect(() =>
         bindAction(
           "gchat",
@@ -265,7 +340,7 @@ describe("bindAction", () => {
         ),
       ).toMatchObject({
         conversationId: "g1@g.us",
-        replyTo: "m1",
+        messageId: "m1",
         arguments: {
           group_jid: "g1@g.us",
           text: "hello",
@@ -285,9 +360,38 @@ describe("bindAction", () => {
         ),
       ).toMatchObject({
         conversationId: "c1",
-        replyTo: null,
+        messageId: null,
         arguments: { channel_id: "c1", text: "hi", bot: ACCOUNT },
       });
+    });
+
+    test("says and reacts with only the conversation, the message and what to say", () => {
+      expect(
+        bindAction(
+          "whatsapp",
+          "react_message",
+          { chat: "g1@g.us", message_id: "m1", emoji: "👍" },
+          ACCOUNT,
+          share,
+        ),
+      ).toMatchObject({
+        messageId: "m1",
+        arguments: {
+          chat: "g1@g.us",
+          message_id: "m1",
+          emoji: "👍",
+          bot: ACCOUNT,
+        },
+      });
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          "bot_say",
+          { chat: "g1@g.us", text: "hi", bot: "other" },
+          ACCOUNT,
+          share,
+        ),
+      ).toThrow("can't set 'bot'");
     });
 
     test("refuses the sending account, another target and fields only Studio writes", () => {
@@ -505,6 +609,38 @@ describe("listedActions", () => {
     expect(listedActions("grain", [{ name: "get_transcript" }])).toEqual([]);
     expect(listedActions("telegram", [{ name: "send_message" }])).toEqual([]);
   });
+
+  test("for a share key, only what goes into one conversation, with what it may set", () => {
+    const schema = (...keys: string[]) => ({
+      type: "object",
+      properties: Object.fromEntries(keys.map((k) => [k, { type: "string" }])),
+      required: keys,
+    });
+    expect(
+      listedActions(
+        "whatsapp",
+        [
+          {
+            name: "send_message",
+            inputSchema: schema("group_jid", "text", "bot", "source"),
+          },
+          {
+            name: "react_message",
+            inputSchema: schema("chat", "bot", "message_id", "emoji"),
+          },
+          { name: "bot_say" },
+          { name: "list_outbox" },
+          { name: "wait_for" },
+          { name: "restart_number" },
+        ],
+        { share: true },
+      ).map((a) => [a.name, a.input_schema]),
+    ).toEqual([
+      ["send_message", schema("group_jid", "text")],
+      ["react_message", schema("chat", "message_id", "emoji")],
+      ["bot_say", null],
+    ]);
+  });
 });
 
 describe("a file named by path", () => {
@@ -631,6 +767,9 @@ describe("shareSendResult", () => {
         eta_seconds: 12,
       }),
     ).toEqual({ id: 7, status: "queued", eta_seconds: 12 });
+    expect(shareSendResult({ ok: true, bot: "account-1" })).toEqual({
+      ok: true,
+    });
     expect(shareSendResult("done")).toEqual({});
     expect(shareSendResult(null)).toEqual({});
   });
