@@ -21,7 +21,7 @@ function isPlumbing(match: CrossOrgProjectMatch): boolean {
 /**
  * Drops rows from organizations whose SSO the caller has not completed.
  */
-function createSsoGate(ctx: StudioContext, userId: string) {
+export function createSsoGate(ctx: StudioContext, userId: string) {
   const verdicts = new Map<string, Promise<boolean>>();
 
   const isAllowed = (orgId: string): Promise<boolean> => {

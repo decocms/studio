@@ -260,6 +260,21 @@ export interface StudioAuth {
   onBehalfOf?: boolean;
 
   /**
+   * A browser session an admin opened as this user (Better Auth's admin
+   * plugin): the admin's user id. Absent for every other credential.
+   */
+  impersonatedBy?: string;
+
+  /**
+   * When the bearer credential stops working: an MCP OAuth access token's
+   * expiry, or an API key's. Absent when unknown or never.
+   */
+  credentialExpiresAt?: Date;
+
+  /** The OAuth client of an MCP OAuth access token (`oauthAccessToken.clientId`). */
+  oauthClientId?: string;
+
+  /**
    * The thread the caller's API key was minted for (a sandbox run's key), from
    * the key's stored metadata — never from the request. Such a caller gets
    * that thread's tool surface on `/api/:org/tools`.

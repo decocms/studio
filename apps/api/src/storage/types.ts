@@ -2172,6 +2172,20 @@ export interface OrgSite {
   updatedAt: string;
 }
 
+/** A site and the project it is linked to, when that project is its org's. */
+export interface OrgSiteWithProject {
+  slug: string;
+  organizationId: string;
+  /** The linked project id, as `org_sites` stores it. */
+  projectId: string | null;
+  /** That project, or null when none is linked or it is not the org's. */
+  project: {
+    id: string;
+    title: string;
+    metadata: Record<string, unknown> | null;
+  } | null;
+}
+
 // ============================================================================
 // Hosted CMS named drafts (migration 263)
 // ============================================================================

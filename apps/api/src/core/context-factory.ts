@@ -750,6 +750,44 @@ export async function fetchRolePermissions(
 }
 
 /**
+ * `fetchRolePermissions` for many (organization, role) pairs in one query,
+ * keyed by `rolePermissionKey`. Built-in roles and unparseable rows are absent.
+ */
+export async function fetchRolePermissionsForOrgs(
+  db: Kysely<Database>,
+  pairs: readonly { organizationId: string; role: string }[],
+): Promise<Map<string, Permission>> {
+  const custom = pairs.filter(
+    ({ role }) => !BUILTIN_ROLES.includes(role as BuiltinRole),
+  );
+  if (custom.length === 0) return new Map();
+  const rows = await db
+    .selectFrom("organizationRole")
+    .select(["organizationId", "role", "permission"])
+    .where("organizationId", "in", [
+      ...new Set(custom.map((p) => p.organizationId)),
+    ])
+    .where("role", "in", [...new Set(custom.map((p) => p.role))])
+    .execute();
+  const out = new Map<string, Permission>();
+  for (const row of rows) {
+    if (!row.permission) continue;
+    try {
+      out.set(
+        rolePermissionKey(row.organizationId, row.role),
+        JSON.parse(row.permission) as Permission,
+      );
+    } catch {
+      console.error(`[Auth] Failed to parse permissions for role: ${row.role}`);
+    }
+  }
+  return out;
+}
+
+export const rolePermissionKey = (organizationId: string, role: string) =>
+  `${organizationId}\u0000${role}`;
+
+/**
  * The statements behind a member's role — each entry of Better Auth's
  * comma-joined multi-role string, OR-ed by the caller. Built-in roles come
  * from code; a custom role with no stored row contributes an empty statement,
@@ -952,6 +990,9 @@ async function authenticateRequest(
   tokenOrganizationId?: string;
   organization?: OrganizationContext;
   onBehalfOf?: boolean;
+  impersonatedBy?: string;
+  credentialExpiresAt?: Date;
+  oauthClientId?: string;
 }> {
   const authHeader = req.headers.get("Authorization");
 
@@ -964,6 +1005,7 @@ async function authenticateRequest(
           headers: req.headers,
         }) as Promise<{
           userId: string;
+          clientId?: string | null;
           scopes: string | null;
           accessTokenExpiresAt: Date | string | null;
         } | null>,
@@ -1067,8 +1109,15 @@ async function authenticateRequest(
         .filter((scope) => scope.startsWith("self:"))
         .map((scope) => scope.slice("self:".length));
 
+      const credentialExpiresAt = session.accessTokenExpiresAt
+        ? new Date(session.accessTokenExpiresAt)
+        : undefined;
       return {
         method: "mcpOAuth",
+        ...(session.clientId ? { oauthClientId: session.clientId } : {}),
+        ...(credentialExpiresAt && !Number.isNaN(credentialExpiresAt.getTime())
+          ? { credentialExpiresAt }
+          : {}),
         user: {
           id: userId,
           role,
@@ -1192,6 +1241,7 @@ async function authenticateRequest(
           userId: string;
           metadata?: { organization?: OrganizationContext };
           permissions?: Permission;
+          expiresAt?: Date | string | null;
         };
       } | null;
 
@@ -1243,8 +1293,14 @@ async function authenticateRequest(
           memberRoleCache,
         );
 
+        const keyExpiresAt = result.key.expiresAt
+          ? new Date(result.key.expiresAt)
+          : undefined;
         return {
           method: "apiKey",
+          ...(keyExpiresAt && !Number.isNaN(keyExpiresAt.getTime())
+            ? { credentialExpiresAt: keyExpiresAt }
+            : {}),
           onBehalfOf: !!onBehalfOf,
           apiKeyId: result.key.id,
           // On-behalf-of fully replaces the principal (id + role) so user/role
@@ -1315,7 +1371,10 @@ async function authenticateRequest(
         name?: string;
         image?: string | null;
       };
-      session: { activeOrganizationId?: string };
+      session: {
+        activeOrganizationId?: string;
+        impersonatedBy?: string | null;
+      };
     } | null;
 
     if (session) {
@@ -1439,8 +1498,10 @@ async function authenticateRequest(
         }
       }
 
+      const impersonatedBy = session.session.impersonatedBy ?? undefined;
       return {
         method: "session",
+        ...(impersonatedBy ? { impersonatedBy } : {}),
         user: {
           id: session.user.id,
           email: session.user.email,
@@ -1792,6 +1853,15 @@ export async function createStudioContextFactory(
         : undefined,
       ...(authResult.method ? { method: authResult.method } : {}),
       ...(authResult.onBehalfOf ? { onBehalfOf: true } : {}),
+      ...(authResult.impersonatedBy
+        ? { impersonatedBy: authResult.impersonatedBy }
+        : {}),
+      ...(authResult.credentialExpiresAt
+        ? { credentialExpiresAt: authResult.credentialExpiresAt }
+        : {}),
+      ...(authResult.oauthClientId
+        ? { oauthClientId: authResult.oauthClientId }
+        : {}),
     };
 
     if (authResult.apiKey) {
