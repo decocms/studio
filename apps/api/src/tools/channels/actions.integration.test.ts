@@ -872,7 +872,7 @@ describe("CHANNELS_ACTION tools", () => {
         shareKey(),
       );
       // The worker's answer named the sending account; the key isn't told.
-      expect(result).toEqual({ result: {} });
+      expect(result).toEqual({ result: { ok: true } });
       expect(calls).toEqual([
         {
           auth: `Bearer ${HUB_TOKEN}`,
@@ -1006,7 +1006,7 @@ describe("CHANNELS_ACTION tools", () => {
             chat: "client@g.us",
             text: "on it",
             bot: ACCOUNT,
-            _viewer: "member@example.com",
+            _viewer: `${USER_ID}@test.com`,
           },
         ],
         [
@@ -1016,7 +1016,7 @@ describe("CHANNELS_ACTION tools", () => {
             message_id: "m-client",
             emoji: "👍",
             bot: ACCOUNT,
-            _viewer: "member@example.com",
+            _viewer: `${USER_ID}@test.com`,
           },
         ],
       ]);
