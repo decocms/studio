@@ -1267,6 +1267,14 @@ describe("a channel added with a share key", () => {
             bot: "+5500000000002",
           }),
         ).rejects.toThrow("This channel can't set 'bot'");
+        // A file goes only with send_message.
+        await expect(
+          send(sending, "bot_say", {
+            chat: "client@g.us",
+            text: "hi",
+            image_path: "/app/org/home/shots/plan.png",
+          }),
+        ).rejects.toThrow("This channel can't set 'image_path'");
         await expect(
           send(sending, "bot_say", {
             chat: "5500000000001@s.whatsapp.net",
