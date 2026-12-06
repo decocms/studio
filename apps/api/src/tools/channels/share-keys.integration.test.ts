@@ -1,12 +1,24 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { organization } from "@decocms/better-auth/plugins";
+import { betterAuth } from "better-auth";
+import { memoryAdapter } from "better-auth/adapters/memory";
+import { apiKey } from "better-auth/plugins";
 import { sql } from "kysely";
-import { checkApiKeyPermission } from "../../auth/api-key-permissions";
+import {
+  apiKeyForSessionCall,
+  checkApiKeyPermission,
+} from "../../auth/api-key-permissions";
 import {
   getCachedBuiltinRoleStatements,
   resolveBuiltinRolePermission,
 } from "../../auth/builtin-role-permission";
 import { AccessControl } from "../../core/access-control";
-import type { BoundAuthClient, StudioContext } from "../../core/studio-context";
+import { createBoundAuthClient } from "../../core/context-factory";
+import type {
+  BetterAuthInstance,
+  BoundAuthClient,
+  StudioContext,
+} from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
 import {
   closeTestPgDatabase,
@@ -656,5 +668,203 @@ describe("channels share keys", () => {
         makeCtx("CHANNELS_SHARE_KEY_LIST", { kind: "member", role: "user" }),
       ),
     ).rejects.toThrow();
+  });
+
+  /**
+   * The same tools with the real bound auth client and a real Better Auth, for
+   * the callers it holds no session for: the Studio CLI's MCP OAuth token, and
+   * an API key with the tools in its allowlist.
+   */
+  describe("without a browser session", () => {
+    const table = (): Record<string, unknown>[] => [];
+    const betterAuthInstance = betterAuth({
+      baseURL: "http://localhost:3000",
+      secret: "test-secret-test-secret-test-secret",
+      database: memoryAdapter({
+        user: table(),
+        session: table(),
+        account: table(),
+        verification: table(),
+        apikey: table(),
+        organization: table(),
+        member: table(),
+        invitation: table(),
+      }),
+      emailAndPassword: { enabled: true },
+      plugins: [
+        organization(),
+        apiKey({
+          enableMetadata: true,
+          enableSessionForAPIKeys: true,
+          customAPIKeyGetter: apiKeyForSessionCall,
+        }),
+      ],
+    });
+    const realAuth = betterAuthInstance as unknown as BetterAuthInstance;
+    let me = "";
+    let colleague = "";
+
+    type Caller =
+      | { method: "mcpOAuth" }
+      | { method: "apiKey"; id: string; key: string; allowlist: Permission };
+
+    function realCtx(toolName: string, caller: Caller): StudioContext {
+      const boundAuth = createBoundAuthClient({
+        auth: realAuth,
+        authMethod: caller.method,
+        headers: new Headers({
+          Authorization: `Bearer ${caller.method === "apiKey" ? caller.key : "cli-access-token"}`,
+        }),
+        role: "owner",
+        userId: me,
+        permissions: caller.method === "apiKey" ? caller.allowlist : undefined,
+        apiKeyId: caller.method === "apiKey" ? caller.id : undefined,
+        organizationId: ORG_ID,
+      });
+      return {
+        auth: {
+          user: { id: me, role: "owner" },
+          method: caller.method,
+          ...(caller.method === "apiKey"
+            ? {
+                apiKey: {
+                  id: caller.id,
+                  name: "admin",
+                  userId: me,
+                  metadata: { organization: { id: ORG_ID } },
+                },
+              }
+            : {}),
+        },
+        organization: { id: ORG_ID, slug: ORG_ID, name: ORG_ID },
+        access: new AccessControl(
+          me,
+          toolName,
+          boundAuth,
+          "owner",
+          "self",
+          undefined,
+          ORG_ID,
+        ),
+        boundAuth,
+        storage: { channels, organizationSettings },
+      } as unknown as StudioContext;
+    }
+
+    const cli: Caller = { method: "mcpOAuth" };
+    const mintKey = (
+      userId: string,
+      permissions: Permission,
+      metadata: Record<string, unknown>,
+    ) =>
+      betterAuthInstance.api.createApiKey({
+        body: { userId, name: "seeded", permissions, metadata },
+      });
+    const exists = async (id: string) =>
+      !!(await (
+        await realAuth.$context
+      ).adapter.findOne({
+        model: "apikey",
+        where: [{ field: "id", value: id }],
+      }));
+    const shareScope = {
+      labelValueIds: ["chlv_x"],
+      visibility: "external",
+    };
+    const listIds = async (caller: Caller) =>
+      (
+        await CHANNELS_SHARE_KEY_LIST.handler(
+          {},
+          realCtx("CHANNELS_SHARE_KEY_LIST", caller),
+        )
+      ).keys.map((key) => key.id);
+    const revoke = (id: string, caller: Caller) =>
+      CHANNELS_SHARE_KEY_REVOKE.handler(
+        { id },
+        realCtx("CHANNELS_SHARE_KEY_REVOKE", caller),
+      );
+    const createShareKey = async (caller: Caller) =>
+      (
+        await CHANNELS_SHARE_KEY_CREATE.handler(
+          { name: "acme reads", label_value_ids: [acmeValueId] },
+          realCtx("CHANNELS_SHARE_KEY_CREATE", caller),
+        )
+      ).id;
+
+    beforeAll(async () => {
+      const signUp = async (email: string) =>
+        (
+          await betterAuthInstance.api.signUpEmail({
+            body: { email, password: "password-123", name: email },
+          })
+        ).user.id;
+      me = await signUp("owner@example.com");
+      colleague = await signUp("colleague@example.com");
+    });
+
+    it("the CLI lists and revokes its own share key, and no one else's", async () => {
+      const mine = await createShareKey(cli);
+      const colleagues = await mintKey(
+        colleague,
+        { self: ["X"] },
+        {
+          organization: { id: ORG_ID },
+          channelsScope: shareScope,
+        },
+      );
+      const elsewhere = await mintKey(
+        me,
+        { self: ["X"] },
+        {
+          organization: { id: "org_other" },
+          channelsScope: shareScope,
+        },
+      );
+
+      expect(await listIds(cli)).toEqual([mine]);
+      for (const id of [colleagues.id, elsewhere.id]) {
+        expect(await revoke(id, cli)).toEqual({ revoked: false });
+        expect(await exists(id)).toBe(true);
+      }
+      expect(await revoke(mine, cli)).toEqual({ revoked: true });
+      expect(await exists(mine)).toBe(false);
+      expect(await listIds(cli)).toEqual([]);
+    });
+
+    it("an API key with the tools in its allowlist lists and revokes its owner's share key", async () => {
+      const shared = await createShareKey(cli);
+      const allowlist = {
+        self: ["CHANNELS_SHARE_KEY_LIST", "CHANNELS_SHARE_KEY_REVOKE"],
+      };
+      const admin = await mintKey(me, allowlist, {
+        organization: { id: ORG_ID },
+      });
+      const caller: Caller = {
+        method: "apiKey",
+        id: admin.id,
+        key: admin.key,
+        allowlist,
+      };
+      expect(await listIds(caller)).toEqual([shared]);
+      expect(await revoke(shared, caller)).toEqual({ revoked: true });
+      expect(await exists(shared)).toBe(false);
+    });
+
+    it("an API key without the revoke tool can't revoke", async () => {
+      const shared = await createShareKey(cli);
+      const allowlist = { self: ["CHANNELS_SHARE_KEY_LIST"] };
+      const reader = await mintKey(me, allowlist, {
+        organization: { id: ORG_ID },
+      });
+      await expect(
+        revoke(shared, {
+          method: "apiKey",
+          id: reader.id,
+          key: reader.key,
+          allowlist,
+        }),
+      ).rejects.toThrow("Access denied");
+      expect(await exists(shared)).toBe(true);
+    });
   });
 });
