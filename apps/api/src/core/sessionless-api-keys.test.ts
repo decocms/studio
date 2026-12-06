@@ -8,8 +8,8 @@ import { createBoundAuthClient } from "./context-factory";
 import type { BetterAuthInstance } from "./studio-context";
 
 /**
- * API key list and delete for callers Better Auth holds no session for (the
- * Studio CLI's MCP OAuth token, a Studio JWT), against a real Better Auth.
+ * API key list and delete for callers Better Auth holds no session for, against
+ * a real Better Auth: the Studio CLI's MCP OAuth token can; a Studio JWT can't.
  */
 
 async function setup() {
@@ -72,17 +72,34 @@ const remaining = async (auth: BetterAuthInstance, userId: string) =>
     })
   ).map((row) => row.id);
 
-describe.each(["mcpOAuth", "studioJwt"] as const)(
+const bindAs =
+  (authMethod: "mcpOAuth" | "studioJwt") =>
+  (auth: BetterAuthInstance, userId: string) =>
+    createBoundAuthClient({
+      auth,
+      authMethod,
+      headers: new Headers({ Authorization: "Bearer not-a-session" }),
+      userId,
+      role: "owner",
+    });
+
+describe("API keys for a Studio JWT caller (a downstream MCP server)", () => {
+  const bind = bindAs("studioJwt");
+
+  it("can't list or delete the user's keys", async () => {
+    const { auth, me, mine } = await setup();
+    const studioAuth = auth as unknown as BetterAuthInstance;
+    const client = bind(studioAuth, me.id);
+    await expect(client.apiKey.list()).rejects.toThrow();
+    await expect(client.apiKey.delete(mine.id)).rejects.toThrow();
+    expect(await remaining(studioAuth, me.id)).toEqual([mine.id]);
+  });
+});
+
+describe.each(["mcpOAuth"] as const)(
   "API keys for a %s caller",
   (authMethod) => {
-    const bind = (auth: BetterAuthInstance, userId: string) =>
-      createBoundAuthClient({
-        auth,
-        authMethod,
-        headers: new Headers({ Authorization: "Bearer not-a-session" }),
-        userId,
-        role: "owner",
-      });
+    const bind = bindAs(authMethod);
 
     it("lists the caller's own keys, parsed, without the key hash", async () => {
       const { auth, me, mine } = await setup();
