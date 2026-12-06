@@ -42,7 +42,12 @@ import {
   virtualMessages,
 } from "./virtual";
 import { withSentFile } from "./send-file";
-import { callWorkerTool, listWorkerTools, WorkerRefusal } from "./worker";
+import {
+  callWorkerTool,
+  listWorkerTools,
+  WorkerRefusal,
+  workerOf,
+} from "./worker";
 
 const SOURCES = [
   "whatsapp",
@@ -868,7 +873,9 @@ interface ActionTarget {
 /**
  * The worker and the account behind an org's connection. Anyone who manages
  * connections can create one naming any account id, so a connection only
- * acts once a deployment admin linked it to that account in the hub.
+ * acts once a deployment admin linked it to that account in the hub. A
+ * Studio without that worker configured says so here, before any argument
+ * is checked.
  */
 async function actionTarget(
   ctx: StudioContext,
@@ -880,6 +887,7 @@ async function actionTarget(
   const target = await ctx.storage.channels.actionTarget(orgId, connectionId);
   if (!target) throw new Error(notFound);
   if (!target.linked) throw new Error(unverified);
+  workerOf(target.source);
   return { source: target.source, account: target.externalId };
 }
 

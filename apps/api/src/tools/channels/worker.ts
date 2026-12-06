@@ -127,6 +127,21 @@ async function readCapped(res: Response): Promise<string> {
   return text + decoder.decode();
 }
 
+/**
+ * Where `source`'s worker answers and the token it takes. Throws when this
+ * Studio has no token or no worker for `source`, so an action can say so
+ * before it checks the caller's arguments.
+ */
+export function workerOf(source: string): { origin: string; token: string } {
+  const { channelsHubToken, channelsWorkerUrls } = getSettings();
+  if (!channelsHubToken || !channelsWorkerUrls) {
+    throw new Error("Channel actions aren't configured on this Studio.");
+  }
+  const origin = channelsWorkerUrls[source];
+  if (!origin) throw new Error(`${source} has no worker configured.`);
+  return { origin, token: channelsHubToken };
+}
+
 /** One JSON-RPC call to `source`'s worker; the result, or throws. */
 async function rpc(
   source: string,
@@ -134,19 +149,14 @@ async function rpc(
   params: Record<string, unknown>,
   timeoutMs = TIMEOUT_MS,
 ): Promise<Record<string, unknown>> {
-  const { channelsHubToken, channelsWorkerUrls } = getSettings();
-  if (!channelsHubToken || !channelsWorkerUrls) {
-    throw new Error("Channel actions aren't configured on this Studio.");
-  }
-  const origin = channelsWorkerUrls[source];
-  if (!origin) throw new Error(`${source} has no worker configured.`);
+  const { origin, token } = workerOf(source);
   let text: string;
   let res: Response;
   try {
     res = await fetch(new URL("/api/mcp", origin), {
       method: "POST",
       headers: {
-        authorization: `Bearer ${channelsHubToken}`,
+        authorization: `Bearer ${token}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
       },
