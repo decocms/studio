@@ -1665,7 +1665,7 @@ export interface StudioToolIO {
     };
     output: {
       success: true;
-      images: { uri: string; mediaType: string }[];
+      images: { uri: string; mediaType: string; path?: string | undefined }[];
       prompt: string;
       model: string;
       usage: { inputTokens: number; outputTokens: number };

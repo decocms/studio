@@ -1404,7 +1404,7 @@ export const CHANNELS_LABEL_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LABEL = defineTool({
   name: "CHANNELS_CONVERSATION_LABEL",
   description:
-    "Add or remove label values on a channel conversation and set its visibility (external = readable by share keys for one of its labels). Labels and visibility a connected hub keeps come back on its next pass.",
+    "Add or remove label values on a channel conversation and set its visibility (external = readable by share keys for one of its labels). Visibility is Studio's: no channel source changes it once the conversation is stored. A label the channel's source keeps (`source: ingest`) comes back on its next pass.",
   annotations: {
     title: "Label Channel Conversation",
     readOnlyHint: false,

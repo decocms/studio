@@ -393,20 +393,17 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
     });
     expect(conversations[0]?.title).toBe("Renamed");
 
-    // The source's rules reach it where it lives, too.
+    // The source's labels reach it where it lives, too; its visibility
+    // stays Studio's.
     expect(
       await channels.applyConversationRules(orgId, a, [
-        {
-          id,
-          visibility: "external",
-          labels: [{ key: "account", value: "acme" }],
-        },
+        { id, labels: [{ key: "account", value: "acme" }] },
       ]),
     ).toBe(1);
     expect(await copiesOf(id)).toEqual([
       {
         connection_id: b,
-        visibility: "external",
+        visibility: "internal",
         labels: ["account=acme (ingest)"],
       },
     ]);
@@ -417,7 +414,7 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
     expect(await copiesOf(id)).toEqual([
       {
         connection_id: a,
-        visibility: "external",
+        visibility: "internal",
         labels: ["account=acme (ingest)"],
       },
     ]);

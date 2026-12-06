@@ -96,7 +96,10 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       last_message_at: stamp.optional(),
       deleted_at: stamp.optional(),
       raw: raw.optional(),
-      /** Omitted keeps what is stored; new conversations are internal. */
+      /**
+       * Only for a conversation Studio doesn't have yet (omitted: internal).
+       * Once stored, its visibility is Studio's: an event never changes it.
+       */
       visibility: visibility.optional(),
       /**
        * The labels the source keeps on it (`account` = `acme`). When given,
@@ -454,10 +457,12 @@ export interface ChannelAdminConnection {
   last_error: string | null;
 }
 
-/** One conversation's visibility and labels as the source has them now. */
+/**
+ * One conversation's labels as the source has them now. Its visibility is
+ * not here: Studio owns that.
+ */
 export interface ChannelConversationRules {
   id: string;
-  visibility: ChannelVisibility;
   labels: ChannelLabelInput[];
 }
 
@@ -1204,14 +1209,10 @@ export class ChannelsStorage {
           )
           .execute();
 
-        // An omitted visibility keeps what is stored, so it can't ride the
-        // upsert above (the insert needs the column's default).
+        // `visibility` is left out of the update above on purpose: a
+        // source names it for a new conversation, and from then on only a
+        // person in Studio changes it (CHANNELS_CONVERSATION_LABEL).
         for (const [home, held] of byHome(conversations, (c) => c.id)) {
-          const visible = held.flatMap((c) =>
-            c.visibility ? [{ id: c.id, visibility: c.visibility }] : [],
-          );
-          await setVisibility(trx, home, visible);
-
           const labelled = new Map(
             held.flatMap((c) => (c.labels ? [[c.id, c.labels] as const] : [])),
           );
@@ -1832,9 +1833,10 @@ export class ChannelsStorage {
   }
 
   /**
-   * Bring stored conversations' visibility and ingestion labels in step with
-   * the source, touching only the ones that differ. Conversations not stored
-   * yet are skipped: they arrive with their rules. Returns how many changed.
+   * Bring stored conversations' ingestion labels in step with the source,
+   * touching only the ones that differ. Visibility is never touched: it is
+   * Studio's. Conversations not stored yet are skipped: they arrive with
+   * their labels. Returns how many changed.
    *
    * A conversation that another connection of the organization still holds
    * for the same source (its move was put off) gets its rules there.
@@ -1872,14 +1874,12 @@ export class ChannelsStorage {
     const ids = rules.map((r) => r.id);
     const stored = await this.db
       .selectFrom("channels.conversations")
-      .select(["external_id", "visibility"])
+      .select("external_id")
       .where("organization_id", "=", organizationId)
       .where("connection_id", "=", connectionId)
       .where("external_id", "in", ids)
       .execute();
-    const visibilityOf = new Map(
-      stored.map((c) => [c.external_id, c.visibility]),
-    );
+    const storedIds = new Set(stored.map((c) => c.external_id));
     const current = await this.db
       .selectFrom("channels.conversation_labels as l")
       .innerJoin("channels.label_values as v", "v.id", "l.label_value_id")
@@ -1902,14 +1902,9 @@ export class ChannelsStorage {
       if (r.source === "ingest") add(ingestOf);
     }
 
-    const visible: { id: string; visibility: ChannelVisibility }[] = [];
     const relabel = new Map<string, ChannelLabelInput[]>();
     for (const rule of rules) {
-      const was = visibilityOf.get(rule.id);
-      if (!was) continue;
-      if (was !== rule.visibility) {
-        visible.push({ id: rule.id, visibility: rule.visibility });
-      }
+      if (!storedIds.has(rule.id)) continue;
       const want = new Set(rule.labels.map(pairKey));
       const all = allOf.get(rule.id) ?? new Set<string>();
       const ingested = ingestOf.get(rule.id) ?? new Set<string>();
@@ -1920,18 +1915,12 @@ export class ChannelsStorage {
         relabel.set(rule.id, rule.labels);
       }
     }
-    if (visible.length === 0 && relabel.size === 0) return 0;
-    const changed = [
-      ...new Set([...visible.map((v) => v.id), ...relabel.keys()]),
-    ];
+    if (relabel.size === 0) return 0;
     return this.db.transaction().execute(async (trx) => {
       // Only the ones still here: one may have moved since it was read.
-      const held = await lockConversations(trx, connectionId, changed);
-      await setVisibility(
-        trx,
-        connectionId,
-        visible.filter((v) => held.has(v.id)),
-      );
+      const held = await lockConversations(trx, connectionId, [
+        ...relabel.keys(),
+      ]);
       await replaceIngestLabels(
         trx,
         organizationId,

@@ -85,21 +85,6 @@ export function useShareKeys(enabled: boolean) {
   });
 }
 
-/**
- * Whether the channels hub keeps this connection: a deployment admin linked
- * it, and the forwarder then writes every conversation's visibility and
- * `account` labels on each pass, over whatever a person set here.
- */
-export function useHubLinked(connectionId: string): boolean {
-  const { org } = useProjectContext();
-  const studio = useStudioTools();
-  const detail = useQuery({
-    queryKey: KEYS.channelsConnection(org.id, connectionId),
-    queryFn: () => studio.call("CHANNELS_CONNECTION_GET", { id: connectionId }),
-  });
-  return !!detail.data?.sync.linked_at;
-}
-
 export interface LabelChange {
   conversationId: string;
   add?: string[];
