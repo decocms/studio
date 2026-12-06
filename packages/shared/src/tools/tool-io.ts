@@ -3535,6 +3535,34 @@ export interface StudioToolIO {
       user: { email: string; name: string; image?: string | undefined };
     };
   };
+  ORGANIZATION_ROLE_GET: {
+    input: { role: string };
+    output: {
+      role: {
+        id: string;
+        role: string;
+        permission: Record<string, string[]>;
+        capabilities: string[];
+      };
+    };
+  };
+  ORGANIZATION_ROLE_UPDATE: {
+    input: {
+      role: string;
+      add_capabilities?: string[] | undefined;
+      remove_capabilities?: string[] | undefined;
+      add_tools?: Record<string, string[]> | undefined;
+      remove_tools?: Record<string, string[]> | undefined;
+    };
+    output: {
+      role: {
+        id: string;
+        role: string;
+        permission: Record<string, string[]>;
+        capabilities: string[];
+      };
+    };
+  };
   ORGANIZATION_BILLING_CHECKOUT_START: {
     input: { planId?: string | undefined };
     output: { url: string };

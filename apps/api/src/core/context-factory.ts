@@ -69,6 +69,10 @@ import {
   getFullOrganizationForUser,
   listOrganizationsForUser,
 } from "./sessionless-organization";
+import {
+  deleteApiKeyForUser,
+  listApiKeysForUser,
+} from "./sessionless-api-keys";
 import { buildWildcardPermission } from "./permission-wildcard";
 import {
   activeOrganizations,
@@ -341,9 +345,8 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
     : { headers };
 
   // Better Auth holds no session for these credentials, so its session-gated
-  // organization endpoints reject them; read through its adapter instead.
-  const readsOrgsViaAdapter =
-    authMethod === "mcpOAuth" || authMethod === "studioJwt";
+  // organization and API key endpoints reject them; use its adapter instead.
+  const sessionless = authMethod === "mcpOAuth" || authMethod === "studioJwt";
 
   // Get hasPermission from Better Auth's organization plugin (for browser sessions)
   const hasPermissionApi = (auth.api as { hasPermission?: HasPermissionAPI })
@@ -516,7 +519,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       get: async (organizationId) => {
-        if (readsOrgsViaAdapter) {
+        if (sessionless) {
           const id = organizationId ?? authOrganizationId;
           return id && userId
             ? getFullOrganizationForUser(auth, userId, id)
@@ -533,7 +536,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
         // API/UI surface, so filter them here — no caller of this method ever
         // sees them. A future restore flow would read archived orgs from
         // storage directly, not via this method.
-        const orgs = readsOrgsViaAdapter
+        const orgs = sessionless
           ? userId
             ? await listOrganizationsForUser(auth, userId)
             : []
@@ -581,6 +584,9 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       list: async () => {
+        if (sessionless) {
+          return userId ? listApiKeysForUser(auth, userId) : [];
+        }
         return auth.api.listApiKeys(sessionArgs);
       },
 
@@ -596,6 +602,11 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       delete: async (keyId) => {
+        if (sessionless) {
+          if (!userId) throw new Error("User ID required to delete API key");
+          await deleteApiKeyForUser(auth, userId, keyId);
+          return;
+        }
         await auth.api.deleteApiKey({
           ...sessionArgs,
           body: { keyId },
@@ -699,6 +710,7 @@ import { AlertStorage } from "@/storage/alerts";
 import { ChannelAccountStorage } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
 import { PermissionRequestStorage } from "@/storage/permission-requests";
+import { OrganizationRoleStorage } from "@/storage/organization-roles";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
 import { OrgFs } from "@/file-storage/org-fs";
 import { OAuthPkceStateStorage } from "@/storage/oauth-pkce-states";
@@ -1760,6 +1772,7 @@ export async function createStudioContextFactory(
     channelAccounts: new ChannelAccountStorage(config.db),
     channels: new ChannelsStorage(config.db),
     permissionRequests: new PermissionRequestStorage(config.db),
+    organizationRoles: new OrganizationRoleStorage(config.db),
     orgFsEntries: new OrgFsEntryStorage(config.db),
     oauthPkceStates: new OAuthPkceStateStorage(config.db),
     codexSubscriptions: new CodexSubscriptionStorage(config.db, vault),

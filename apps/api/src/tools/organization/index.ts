@@ -46,6 +46,9 @@ export { ORGANIZATION_MEMBER_REMOVE } from "./member-remove";
 export { ORGANIZATION_MEMBER_LIST } from "./member-list";
 export { ORGANIZATION_MEMBER_UPDATE_ROLE } from "./member-update-role";
 
+// Custom roles
+export { ORGANIZATION_ROLE_GET, ORGANIZATION_ROLE_UPDATE } from "./roles";
+
 // Billing (per-org subscription)
 export { ORGANIZATION_BILLING_CHECKOUT_START } from "./billing-checkout";
 export { ORGANIZATION_BILLING_GET } from "./billing-get";
