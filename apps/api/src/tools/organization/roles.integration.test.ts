@@ -219,6 +219,15 @@ describe("custom roles through the tools", () => {
     expect((await stored()).self).toEqual(["MONITORING_STATS"]);
   });
 
+  it("takes off a tool name Studio no longer has", async () => {
+    await setRole(ORG_ID, "bot", { self: ["MONITORING_STATS", "OLD_TOOL"] });
+    await update(
+      { role: "bot", remove_tools: { self: ["OLD_TOOL"] } },
+      cliAdmin,
+    );
+    expect(await stored()).toEqual({ self: ["MONITORING_STATS"] });
+  });
+
   it("an API key can't grant more than its own allowlist", async () => {
     const key = ownerKey({
       self: ["ORGANIZATION_ROLE_UPDATE", ...CHANNELS_READ],

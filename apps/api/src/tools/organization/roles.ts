@@ -123,13 +123,17 @@ function toolsOf(
   for (const [resource, names] of Object.entries(tools ?? {})) {
     add(resource, names);
   }
-  const unknown = (out.self ?? []).filter(
+  return out;
+}
+
+/** Only Studio's own tools can be granted under `self`, as in Better Auth's statement. */
+function refuseUnknownStudioTools(add: Permission): void {
+  const unknown = (add.self ?? []).filter(
     (name) => !studioToolNames().has(name),
   );
   if (unknown.length > 0) {
     throw new Error(`Unknown Studio tool: ${unknown.join(", ")}.`);
   }
-  return out;
 }
 
 /**
@@ -246,6 +250,8 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
     refuseBuiltin(input.role);
 
     const add = toolsOf(input.add_capabilities, input.add_tools);
+    refuseUnknownStudioTools(add);
+    // A name no longer in Studio can still be taken off a role.
     const remove = toolsOf(input.remove_capabilities, input.remove_tools);
     for (const [resource, tools] of Object.entries(add)) {
       const both = tools.filter((tool) => remove[resource]?.includes(tool));
