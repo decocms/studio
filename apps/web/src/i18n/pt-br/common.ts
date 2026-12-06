@@ -213,6 +213,8 @@ export const common = {
   "common.permissionRequestScreen.reason": "Motivo",
   "common.permissionRequestScreen.permissions": "Permissões",
   "common.permissionRequestScreen.onConnection": "Na conexão {id}",
+  "common.permissionRequestScreen.allTools":
+    "Todas as ferramentas desta conexão, inclusive as que forem adicionadas depois",
   "common.permissionRequestScreen.deny": "Recusar",
   "common.permissionRequestScreen.deciding": "Salvando…",
   "common.permissionRequestScreen.cannotDecide":

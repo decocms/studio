@@ -19,7 +19,7 @@
     },
     "apps/api": {
       "name": "decocms",
-      "version": "4.672.2",
+      "version": "4.679.1",
       "bin": {
         "deco": "./dist/server/cli.js",
       },
@@ -206,7 +206,7 @@
     },
     "packages/e2e": {
       "name": "@decocms/e2e",
-      "version": "1.152.0",
+      "version": "1.153.2",
       "dependencies": {
         "@decocms/blocks": "8.8.0",
         "@decocms/shared": "workspace:*",
@@ -276,7 +276,7 @@
     },
     "packages/sandbox": {
       "name": "@decocms/sandbox",
-      "version": "1.112.1",
+      "version": "1.113.1",
       "dependencies": {
         "@decocms/shared": "workspace:*",
         "@kubernetes/client-node": "^1.4.0",
@@ -293,7 +293,7 @@
     },
     "packages/sandbox-controller": {
       "name": "@decocms/sandbox-controller",
-      "version": "0.32.1",
+      "version": "0.33.1",
       "dependencies": {
         "@kubernetes/client-node": "^1.4.0",
       },
@@ -310,7 +310,7 @@
     },
     "packages/shared": {
       "name": "@decocms/shared",
-      "version": "0.260.0",
+      "version": "0.263.0",
       "dependencies": {
         "@modelcontextprotocol/ext-apps": "^1.7.1",
         "@modelcontextprotocol/sdk": "1.29.0",
@@ -321,7 +321,7 @@
     },
     "packages/typegen": {
       "name": "@decocms/typegen",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "bin": {
         "typegen": "./dist/cli.js",
       },

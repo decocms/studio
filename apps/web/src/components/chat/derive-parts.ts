@@ -13,6 +13,11 @@ import { agentMentionContext } from "@decocms/shared/agent-mention";
 import type { FileAttrs } from "./tiptap/file/node.tsx";
 import type { ChatMessage, Metadata } from "./types.ts";
 
+/** The marker a file chip's part carries as its filename (or text prefix). */
+export function fileMarker(name: string): string {
+  return `[file:://${encodeURIComponent(name)}]`;
+}
+
 /**
  * Converts file attributes to UI message parts
  * Text files are decoded and returned as text parts, others as file parts
@@ -416,7 +421,7 @@ export function derivePartsFromTiptapDoc(
       }
     } else if (node.type === "file" && node.attrs) {
       const fileAttrs = node.attrs as unknown as FileAttrs;
-      const mentionName = `[file:://${encodeURIComponent(fileAttrs.name)}]`;
+      const mentionName = fileMarker(fileAttrs.name);
 
       inlineText += mentionName;
 

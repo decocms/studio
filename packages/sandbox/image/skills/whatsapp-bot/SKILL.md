@@ -36,6 +36,27 @@ When the answer is data — numbers to compare, a series over time, a table —
 draw it: a PNG chart, or a table rendered as an image. Post it in the chat
 (the context says how), then answer in text with only the takeaway.
 
+Generate an image with your own `generate_image` tool, not an image tool of
+one of the org's connections. It saves the image in `output/`. Never paste
+an image's base64 into a tool call: pipe it from the shell, so the bytes
+never pass through you. `<call>` is the Channels call the context names
+(`call_channel_tool` or `org_channel_tool`), `<channels>` its connection's id
+(`CONNECTION_TOOLS_SEARCH` for it):
+
+The call's arguments are capped at 256 KB, so send a JPEG of at most
+~180 KB:
+
+```bash
+python3 -c "from PIL import Image; im = Image.open('output/chart.png').convert('RGB'); im.thumbnail((1024, 1024)); im.save('output/chart.jpg', quality=80)"
+base64 -w0 output/chart.jpg | jq -Rs '{connectionId: "<channels>",
+  toolName: "<call>", arguments: {source: "whatsapp",
+  tool: "send_message", arguments: {group_jid: "<group>", bot: "<bot>",
+  text: "<caption>", image: .}}}' \
+  | decocms tools call CONNECTION_TOOL_CALL --org <org> -d @-
+```
+
+A group takes images; a DM takes text only.
+
 Every image carries a caption saying what it is. A preview says it is a
 preview of what was asked ("Prévia do gráfico de vendas diárias, últimos 7
 dias — é assim que a automação vai postar"); a scheduled post says its title

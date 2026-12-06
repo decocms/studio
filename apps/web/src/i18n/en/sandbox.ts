@@ -1247,6 +1247,9 @@ export const sandbox = {
     "New chats start as CMS sessions, previewed on your preview server instead of a sandbox. Existing chats keep the mode they were created with.",
   "sandbox.cmsSettings.fastPreview.needsPreviewServerUrl":
     "Set a preview server above to enable Fast Preview.",
+  "sandbox.cmsSettings.editorV8.previewInEditor":
+    "The preview server and instant preview are set in the deco Editor.",
+  "sandbox.cmsSettings.editorV8.editInEditor": "Edit in deco Editor",
   "sandbox.cmsSettings.blocksV8.needsPreviewServerUrl":
     "Add your site's address above to preview drafts. Until then, new chats start a coding session.",
   "sandbox.cmsSettings.fastPreviewInPlace.label":

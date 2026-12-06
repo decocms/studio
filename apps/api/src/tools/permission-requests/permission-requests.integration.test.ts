@@ -242,6 +242,36 @@ describe("permission requests", () => {
     ).toBe(false);
   });
 
+  it("a whole connection is asked for, shown and granted as every tool of it", async () => {
+    const { id } = await create({
+      kind: "temporary_grant",
+      permissions: { self: ["CONNECTION_TOOL_CALL"] },
+      whole_connections: ["conn_sales"],
+      reason: "Read yesterday's orders",
+    });
+    expect((await get(id, owner)).request.permissions).toEqual({
+      self: ["CONNECTION_TOOL_CALL"],
+      conn_sales: ["*"],
+    });
+    // Holding some tools of the connection is not enough to grant all of them.
+    const partial: Caller = {
+      ...member,
+      grants: {
+        self: ["PERMISSION_REQUEST_DECIDE", "CONNECTION_TOOL_CALL"],
+        conn_sales: ["LIST_ORDERS"],
+      },
+    };
+    expect((await get(id, partial)).can_decide).toBe(false);
+    await expect(decide(id, "approve", partial)).rejects.toThrow(
+      "permissions you hold",
+    );
+    await decide(id, "approve", owner);
+    expect(minted.at(-1)).toMatchObject({
+      userId: BOT,
+      permissions: { self: ["CONNECTION_TOOL_CALL"], conn_sales: ["*"] },
+    });
+  });
+
   it("approving a temporary grant mints the requester's key, claimable once", async () => {
     const { id } = await create({
       kind: "temporary_grant",

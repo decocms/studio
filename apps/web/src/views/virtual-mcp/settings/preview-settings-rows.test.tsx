@@ -7,7 +7,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it } from "bun:test";
 import type { ReactNode } from "react";
 import { useForm } from "react-hook-form";
-import { PreviewSettingsRows } from "./preview-settings-rows";
+import {
+  PreviewSettingsRows,
+  editorSettingsUrlOf,
+} from "./preview-settings-rows";
 
 // useT() reads the language preference through TanStack Query.
 function wrapper({ children }: { children: ReactNode }) {
@@ -56,8 +59,12 @@ function Harness({
   mobileApp = null,
   onMobileApp,
   backgroundCommit,
+  editorV8,
+  editorSettingsUrl,
 }: {
   backgroundCommit?: ReactNode;
+  editorV8?: boolean;
+  editorSettingsUrl?: string | null;
   isBlocksV8: boolean;
   fastPreview: boolean;
   previewServerUrl?: string;
@@ -83,11 +90,53 @@ function Harness({
       previewServerUrl={form.watch("metadata.previewServerUrl")}
       fastPreview={form.watch("metadata.fastPreview")}
       backgroundCommit={backgroundCommit}
+      editorV8={editorV8}
+      editorSettingsUrl={editorSettingsUrl}
     />
   );
 }
 
 describe("PreviewSettingsRows", () => {
+  it("Editor v8: hides the preview server URL and in-place render, links to the deco Editor", () => {
+    const url = "https://editor.decocms.com/acme/storefront/settings";
+    for (const isBlocksV8 of [true, false]) {
+      const { queryByText, queryByRole, getByRole, unmount } = renderBare(
+        <Harness
+          isBlocksV8={isBlocksV8}
+          fastPreview
+          editorV8
+          editorSettingsUrl={url}
+        />,
+        { wrapper },
+      );
+      expect(queryByRole("textbox", { name: /preview/i })).toBeNull();
+      expect(queryByText("Instant preview (experimental)")).toBeNull();
+      const link = getByRole("link", { name: /Edit in deco Editor/ });
+      expect(link).toHaveAttribute("href", url);
+      expect(link).toHaveAttribute("target", "_blank");
+      unmount();
+    }
+  });
+
+  it("Editor v8 off: no Editor link", () => {
+    const { queryByRole, queryByText } = renderBare(
+      <Harness isBlocksV8 fastPreview editorSettingsUrl="https://x" />,
+      { wrapper },
+    );
+    expect(queryByRole("link", { name: /deco Editor/ })).toBeNull();
+    expect(queryByText("Instant preview (experimental)")).toBeInTheDocument();
+  });
+
+  it("editorSettingsUrlOf: the Editor's /:org/:site/settings route", () => {
+    expect(editorSettingsUrlOf(undefined, "acme", "storefront")).toBe(
+      "https://editor.decocms.com/acme/storefront/settings",
+    );
+    expect(editorSettingsUrlOf(undefined, "acme", null)).toBe(
+      "https://editor.decocms.com/acme",
+    );
+    expect(editorSettingsUrlOf([], "acme", "storefront")).toBeNull();
+  });
+
   it("offers the organization's background-commit row only on v7 with Fast Preview on", () => {
     const row = <p>background commit row</p>;
     const cases = [

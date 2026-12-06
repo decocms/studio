@@ -1277,6 +1277,9 @@ export const sandbox = {
     "Novos chats começam como sessões de CMS, pré-visualizadas no seu servidor de preview em vez de um sandbox. Chats existentes mantêm o modo com que foram criados.",
   "sandbox.cmsSettings.fastPreview.needsPreviewServerUrl":
     "Defina um servidor de preview acima para ativar o Preview Rápido.",
+  "sandbox.cmsSettings.editorV8.previewInEditor":
+    "O servidor de preview e o preview instantâneo são definidos no deco Editor.",
+  "sandbox.cmsSettings.editorV8.editInEditor": "Editar no deco Editor",
   "sandbox.cmsSettings.blocksV8.needsPreviewServerUrl":
     "Adicione o endereço do seu site acima para visualizar rascunhos. Até lá, novos chats começam uma sessão de código.",
   "sandbox.cmsSettings.fastPreviewInPlace.label":

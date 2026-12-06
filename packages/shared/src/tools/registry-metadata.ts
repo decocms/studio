@@ -14,6 +14,8 @@
  * The API registry metadata test verifies they match.
  */
 
+import { APP_DEFAULT_MEMBER_PERMISSIONS } from "../app-catalog";
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -409,6 +411,7 @@ const ALL_TOOL_NAMES = [
   "CHANNEL_ACCOUNT_LIST",
   "CHANNEL_ACCOUNT_DISCONNECT",
   "CHANNELS_CONNECTION_CREATE",
+  "CHANNELS_CONNECTION_ADD",
   "CHANNELS_CONNECTION_ROTATE_TOKEN",
   "CHANNELS_CONNECTION_LIST",
   "CHANNELS_CONNECTION_GET",
@@ -1876,6 +1879,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Connections",
   },
   {
+    name: "CHANNELS_CONNECTION_ADD",
+    description: "Add a channel with a channel key you were given",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_CONNECTION_ROTATE_TOKEN",
     description: "Issue a new ingestion token for a channel connection",
     category: "Connections",
@@ -1925,7 +1933,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   },
   {
     name: "CHANNELS_ACTION_SEND",
-    description: "Send, edit or cancel a message through a channel",
+    description: "Send, react to, edit or cancel a message through a channel",
     category: "Connections",
     dangerous: true,
   },
@@ -2525,13 +2533,28 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "REPORTS_CONNECTION_STATUS",
       "REPORTS_SET_REPOSITORY",
       "PLAN_DIAGNOSIS_SETUP",
+    ],
+    dangerous: true,
+  },
+  // Owners and admins only by default: a channel connection speaks for the
+  // organization outside Studio and its token writes into it, so setting one
+  // up is not the everyday `connections:manage` every member holds.
+  {
+    id: "channels:manage",
+    label: "Manage channels",
+    description:
+      "Connect and remove channel accounts, issue their tokens, change their setup, and edit the label vocabulary",
+    section: "Connections & Agents",
+    tools: [
       // A channel connection's token lets its worker write into the org.
       "CHANNELS_CONNECTION_CREATE",
+      "CHANNELS_CONNECTION_ADD",
       "CHANNELS_CONNECTION_ROTATE_TOKEN",
       "CHANNELS_CONNECTION_DELETE",
-      // Pairing, bots, groups: everything a channel's worker does but send.
+      // What the account indexes, its settings, disconnecting it.
       "CHANNELS_ACTION_CALL",
-      // The org's label vocabulary (who carries a label is channels:share).
+      // The label vocabulary: deleting a value takes it off every
+      // conversation and cuts the share keys that read through it.
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",
     ],
@@ -2560,7 +2583,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:send",
     label: "Send through channels",
     description:
-      "Send, edit and cancel messages in outside channels as yourself",
+      "Send, react to, edit and cancel messages in outside channels as yourself",
     section: "Connections & Agents",
     tools: ["CHANNELS_ACTION_SEND"],
     dangerous: true,
@@ -2850,6 +2873,10 @@ export const BASIC_USAGE_TOOLS: ReadonlySet<string> = new Set([
   // Hosted CMS HTTP-API resource keys: every member may edit, publish and
   // issue site tokens. An API key needs them in its own allowlist.
   ...Object.values(CMS_PERMISSIONS),
+  // First-party app permissions (app-catalog.ts), e.g. `editor:site.publish`:
+  // every member holds them, as the CMS keys above. An API key needs them in
+  // its own allowlist.
+  ...APP_DEFAULT_MEMBER_PERMISSIONS,
 ]);
 
 /**

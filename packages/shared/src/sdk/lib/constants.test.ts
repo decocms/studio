@@ -4,6 +4,8 @@ import {
   editorConnectionOrigin,
   getEditorConnectionId,
   getWellKnownEditorConnection,
+  isReservedConnectionId,
+  isWellKnownEditorConnection,
   parseEditorConnectionId,
   getWellKnownReportVirtualMCP,
   isStudioPackAgent,
@@ -80,5 +82,46 @@ describe("deco Editor well-known connection", () => {
     expect(c.connection_headers).toBeNull();
     expect(c.oauth_config).toBeNull();
     expect((c.metadata as Record<string, unknown>).isFixed).toBe(true);
+  });
+});
+
+describe("reserved connection ids and the editor brand", () => {
+  test("ids Studio mints in memory are reserved", () => {
+    for (const id of [
+      "editor_org_1",
+      "decopilot_org_1",
+      "dev_vmcp_1",
+      "org_1_self",
+    ]) {
+      expect(isReservedConnectionId(id)).toBe(true);
+    }
+    for (const id of [
+      "conn_abc",
+      "org_1_dev-assets",
+      "org_1_registry",
+      "my-editor",
+    ]) {
+      expect(isReservedConnectionId(id)).toBe(false);
+    }
+  });
+
+  test("an org may store its own <org>_self (seedOrgDb), not another org's", () => {
+    expect(isReservedConnectionId("org_1_self", "org_1")).toBe(false);
+    expect(isReservedConnectionId("org_2_self", "org_1")).toBe(true);
+    expect(isReservedConnectionId("org_1_self", null)).toBe(true);
+    expect(isReservedConnectionId("editor_org_1", "org_1")).toBe(true);
+  });
+
+  test("only the built entity is branded; spread keeps it, JSON drops it", () => {
+    const e = getWellKnownEditorConnection(
+      "org_1",
+      "https://editor.decocms.com",
+    );
+    expect(isWellKnownEditorConnection(e)).toBe(true);
+    expect(isWellKnownEditorConnection({ ...e })).toBe(true);
+    expect(isWellKnownEditorConnection(JSON.parse(JSON.stringify(e)))).toBe(
+      false,
+    );
+    expect(isWellKnownEditorConnection({ id: "editor_org_1" })).toBe(false);
   });
 });

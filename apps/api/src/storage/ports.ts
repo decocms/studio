@@ -29,6 +29,7 @@ import type {
   OrganizationJoinRequest,
   OrganizationInviteLink,
   OrgSite,
+  OrgSiteWithProject,
   OrganizationSettings,
   Thread,
   ThreadMessage,
@@ -854,6 +855,17 @@ export interface OrgSiteStoragePort {
   }): Promise<OrgSite>;
   /** Every slug this org owns, slug-ascending. */
   listByOrg(organizationId: string): Promise<OrgSite[]>;
+  /**
+   * Every site the given orgs own, slug-ascending, each with its linked
+   * project when that project belongs to the same org; only `slug` when
+   * given. One query.
+   */
+  listWithProjects(
+    organizationIds: string[],
+    slug?: string,
+    /** At most this many rows (the first in slug order). */
+    limit?: number,
+  ): Promise<OrgSiteWithProject[]>;
   /** Authorization primitive: does this org own this slug? */
   isOwnedBy(slug: string, organizationId: string): Promise<boolean>;
 }

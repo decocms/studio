@@ -4,9 +4,22 @@ export const channels = {
   "channels.unavailableDescription":
     "Channels aren't turned on for this organization.",
   "channels.connect": "Connect a channel",
+  "channels.addKey": "Add with a key",
+  "channels.addKey.title": "Add a channel with a key",
+  "channels.addKey.description":
+    "Paste the channel key you were given. Its conversations show up here.",
+  "channels.addKey.key": "Channel key",
+  "channels.addKey.keyHint":
+    "Stored encrypted and never shown again. Delete the channel to remove it.",
+  "channels.addKey.submit": "Add channel",
+  "channels.addKey.submitting": "Adding…",
+  "channels.addKey.addedOne": "Channel added",
+  "channels.addKey.added": "{count} channels added",
   "channels.emptyTitle": "No channels connected",
   "channels.emptyDescription":
     "Connect a WhatsApp number, a Discord bot or another account so its conversations show up here.",
+  "channels.emptyDescriptionNoManage":
+    'Nothing is connected yet. Connecting a channel needs the "Manage channels" permission: ask an owner or admin.',
   "channels.errorTitle": "Couldn't load channels",
   "channels.notFoundTitle": "This channel isn't here",
   "channels.notFoundDescription":

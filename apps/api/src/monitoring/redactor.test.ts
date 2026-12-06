@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { RegexRedactor } from "./redactor";
+import { base64Replacer, RegexRedactor } from "./redactor";
 
 const r = new RegexRedactor();
 
@@ -75,5 +75,32 @@ describe("RegexRedactor.redactString (single-pass)", () => {
     const out = r.redact({ "owner@x.io": { note: "ping me@y.io" } });
     expect(JSON.stringify(out)).not.toContain("@");
     expect(JSON.stringify(out)).toContain("[REDACTED:email]");
+  });
+});
+
+describe("base64Replacer", () => {
+  const blob = Buffer.alloc(3000, 7).toString("base64");
+
+  it("logs a file's base64 as its length, wherever it is nested", () => {
+    expect(
+      JSON.stringify(
+        { tool: "send_message", arguments: { image: blob, text: "hi" } },
+        base64Replacer,
+      ),
+    ).toBe(
+      `{"tool":"send_message","arguments":{"image":"[base64 ${blob.length} chars]","text":"hi"}}`,
+    );
+  });
+
+  it("leaves short values, URLs and other keys as they are", () => {
+    const url = `https://example.com/${"a".repeat(300)}.png`;
+    expect(
+      JSON.parse(
+        JSON.stringify(
+          { image: "aGk=", embed: { image: url }, text: blob },
+          base64Replacer,
+        ),
+      ),
+    ).toEqual({ image: "aGk=", embed: { image: url }, text: blob });
   });
 });

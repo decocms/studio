@@ -105,6 +105,7 @@ import authRoutes from "./routes/auth";
 import mcpConsentRoutes from "./routes/mcp-consent";
 import mcpUserinfoRoutes from "./routes/mcp-userinfo";
 import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
+import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
 import { createChannelIngestRoutes } from "./routes/channels-events";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
@@ -2422,6 +2423,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // the same reason as the two above: `/api/:org` would bind the request to one
   // tenant, which is exactly what these routes must not do.
   app.route(ME_API_PREFIX, createMeRoutes());
+
+  // First-party app tokens and their public key (Studio as the identity
+  // provider of the deco Editor). Instance-level, as `/_me` above: the org is
+  // in the body, and `_apps` never collides with an org slug.
+  app.route(APPS_API_PREFIX, createAppRoutes());
 
   // Per-user filesystems (avatars today). Instance-level for the same reason
   // as the routes above, plus one of its own: published files here serve

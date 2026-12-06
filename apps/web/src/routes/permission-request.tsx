@@ -193,6 +193,15 @@ export default function PermissionRequestRoute() {
     hour: "2-digit",
     minute: "2-digit",
   });
+  // A whole connection is stored as `*`: say what it grants, as a sentence.
+  const wholeConnection = (resource: string, tool: string) =>
+    tool === "*" && resource.startsWith("conn_");
+  const toolLabel = (resource: string, tool: string) =>
+    wholeConnection(resource, tool)
+      ? t("common.permissionRequestScreen.allTools")
+      : tool;
+  const chipFont = (resource: string, tool: string) =>
+    wholeConnection(resource, tool) ? "font-sans" : "font-mono break-all";
   const already = new Set(
     Object.entries(target_role_permissions ?? {}).flatMap(([res, tools]) =>
       tools.map((tool) => `${res}\u0000${tool}`),
@@ -275,13 +284,14 @@ export default function PermissionRequestRoute() {
                     <code
                       key={tool}
                       className={cn(
-                        "rounded px-1.5 py-0.5 font-mono text-xs break-all",
+                        "rounded px-1.5 py-0.5 text-xs",
+                        chipFont(resource, tool),
                         temporary ? "bg-muted" : "bg-warning/15",
                       )}
                     >
                       {temporary || !already.has(`${resource}\u0000${tool}`)
-                        ? `${temporary ? "" : "+ "}${tool}`
-                        : tool}
+                        ? `${temporary ? "" : "+ "}${toolLabel(resource, tool)}`
+                        : toolLabel(resource, tool)}
                     </code>
                   ))}
                 </div>
@@ -305,9 +315,12 @@ export default function PermissionRequestRoute() {
                     tools.map((tool) => (
                       <code
                         key={`${resource}:${tool}`}
-                        className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-muted-foreground"
+                        className={cn(
+                          "rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground",
+                          chipFont(resource, tool),
+                        )}
                       >
-                        {tool}
+                        {toolLabel(resource, tool)}
                       </code>
                     )),
                 )

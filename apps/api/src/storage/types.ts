@@ -454,6 +454,10 @@ export interface ChannelsConnectionTable {
   source_synced_at: ChannelsOptionalStamp;
   source_linked_at: ChannelsOptionalStamp;
   source_linked_by: ChannelsOptional<string>;
+  /** Migration 284: the share key (vault-encrypted) a virtual connection reads through. */
+  virtual_key: ChannelsOptional<string>;
+  /** Migration 284: the connection it reads, in the organization that issued the key. */
+  virtual_origin_id: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {
@@ -474,6 +478,9 @@ export interface ChannelsConversationTable {
     ChannelVisibility | undefined,
     ChannelVisibility
   >;
+  /** Migration 285: the last move (or put-off move) and where it came from. */
+  moved_at: ChannelsOptionalStamp;
+  moved_from: ChannelsOptional<string>;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -2163,6 +2170,20 @@ export interface OrgSite {
   createdAt: string;
   updatedBy: string;
   updatedAt: string;
+}
+
+/** A site and the project it is linked to, when that project is its org's. */
+export interface OrgSiteWithProject {
+  slug: string;
+  organizationId: string;
+  /** The linked project id, as `org_sites` stores it. */
+  projectId: string | null;
+  /** That project, or null when none is linked or it is not the org's. */
+  project: {
+    id: string;
+    title: string;
+    metadata: Record<string, unknown> | null;
+  } | null;
 }
 
 // ============================================================================

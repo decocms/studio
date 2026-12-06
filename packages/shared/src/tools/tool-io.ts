@@ -594,8 +594,9 @@ export interface StudioToolIO {
   PERMISSION_REQUEST_CREATE: {
     input: {
       kind: "temporary_grant" | "role_grant";
-      permissions: Record<string, string[]>;
       reason: string;
+      permissions?: Record<string, string[]> | undefined;
+      whole_connections?: string[] | undefined;
       duration_minutes?: number | undefined;
     };
     output: { id: string; url: string; expires_at: string };
@@ -741,8 +742,26 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        virtual: boolean;
       };
       token: string;
+    };
+  };
+  CHANNELS_CONNECTION_ADD: {
+    input: { key: string; name?: string | undefined };
+    output: {
+      connections: {
+        id: string;
+        source: string;
+        external_id: string;
+        name: string | null;
+        kind: string | null;
+        created_by: string | null;
+        created_at: string;
+        updated_at: string;
+        last_event_at: string | null;
+        virtual: boolean;
+      }[];
     };
   };
   CHANNELS_CONNECTION_ROTATE_TOKEN: {
@@ -762,6 +781,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        virtual: boolean;
       }[];
     };
   };
@@ -778,6 +798,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        virtual: boolean;
       };
       counts: { conversations: number; messages: number; people: number };
       last_event_at: string | null;
@@ -851,6 +872,7 @@ export interface StudioToolIO {
         deleted_at: string | null;
         withheld: boolean;
         author_avatar_path: string | null;
+        author_avatar_url: string | null;
       }[];
       next_before: string | null;
     };
@@ -882,6 +904,7 @@ export interface StudioToolIO {
         deleted_at: string | null;
         withheld: boolean;
         author_avatar_path: string | null;
+        author_avatar_url: string | null;
       }[];
     };
   };
@@ -891,7 +914,7 @@ export interface StudioToolIO {
       actions: {
         name: string;
         description: string | null;
-        scope: "channels:send" | "connections:manage";
+        scope: "channels:send" | "channels:manage";
         input_schema: unknown;
       }[];
     };
@@ -1642,7 +1665,7 @@ export interface StudioToolIO {
     };
     output: {
       success: true;
-      images: { uri: string; mediaType: string }[];
+      images: { uri: string; mediaType: string; path?: string | undefined }[];
       prompt: string;
       model: string;
       usage: { inputTokens: number; outputTokens: number };
@@ -1694,7 +1717,10 @@ export interface StudioToolIO {
     input: { title: string; summary: string };
     output: { shown: true };
   };
-  preview_navigate: { input: { path: string }; output: { shown: true } };
+  preview_navigate: {
+    input: { path: string };
+    output: { shown: boolean; reason?: string | undefined };
+  };
   update_interests: {
     input: { interests: { title: string; summary: string }[] };
     output: { ok: true; count: number };
@@ -3959,6 +3985,41 @@ export interface StudioToolIO {
         updated_at?: string | undefined;
         created_by?: string | undefined;
         created_at?: string | undefined;
+        organization_id?: string | undefined;
+        app_name?: string | null | undefined;
+        app_id?: string | null | undefined;
+        connection_type?:
+          | "HTTP"
+          | "SSE"
+          | "Websocket"
+          | "STDIO"
+          | "VIRTUAL"
+          | undefined;
+        connection_url?: string | null | undefined;
+        connection_headers?:
+          | {
+              command: string;
+              args?: string[] | undefined;
+              cwd?: string | undefined;
+              envVars?: Record<string, string> | undefined;
+            }
+          | { headers?: Record<string, string> | undefined }
+          | null
+          | undefined;
+        oauth_config?:
+          | {
+              authorizationEndpoint: string;
+              tokenEndpoint: string;
+              clientId: string;
+              scopes: string[];
+              grantType: "authorization_code" | "client_credentials";
+              introspectionEndpoint?: string | undefined;
+              clientSecret?: string | undefined;
+            }
+          | null
+          | undefined;
+        configuration_state?: Record<string, unknown> | null | undefined;
+        configuration_scopes?: string[] | null | undefined;
         tools?:
           | {
               name: string;
@@ -4008,41 +4069,6 @@ export interface StudioToolIO {
             }[]
           | null
           | undefined;
-        organization_id?: string | undefined;
-        app_name?: string | null | undefined;
-        app_id?: string | null | undefined;
-        connection_type?:
-          | "HTTP"
-          | "SSE"
-          | "Websocket"
-          | "STDIO"
-          | "VIRTUAL"
-          | undefined;
-        connection_url?: string | null | undefined;
-        connection_headers?:
-          | {
-              command: string;
-              args?: string[] | undefined;
-              cwd?: string | undefined;
-              envVars?: Record<string, string> | undefined;
-            }
-          | { headers?: Record<string, string> | undefined }
-          | null
-          | undefined;
-        oauth_config?:
-          | {
-              authorizationEndpoint: string;
-              tokenEndpoint: string;
-              clientId: string;
-              scopes: string[];
-              grantType: "authorization_code" | "client_credentials";
-              introspectionEndpoint?: string | undefined;
-              clientSecret?: string | undefined;
-            }
-          | null
-          | undefined;
-        configuration_state?: Record<string, unknown> | null | undefined;
-        configuration_scopes?: string[] | null | undefined;
         bindings?: string[] | null | undefined;
         url_slug?: string | null | undefined;
         connection_token?: string | null | undefined;

@@ -85,7 +85,12 @@ import { SiteTokenSection } from "./settings/site-token-section";
 import { BlocksV8SiteSection } from "./settings/blocks-v8-site-section";
 import { EditorV8Section } from "./settings/editor-v8-section";
 import { cmsSiteOf } from "@/cms/cms-api";
-import { PreviewSettingsRows } from "./settings/preview-settings-rows";
+import { isEditorV8Project } from "@decocms/shared/editor-v8";
+import { usePublicConfigOptional } from "@/hooks/use-public-config";
+import {
+  PreviewSettingsRows,
+  editorSettingsUrlOf,
+} from "./settings/preview-settings-rows";
 import { BackgroundCommitRow } from "@/components/sandbox/runtime-card/background-commit-row";
 import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 import { ALL_ITEMS_SELECTED } from "./selection-utils";
@@ -918,6 +923,8 @@ function VirtualMcpDetailViewWithData({
   // never shows them.
   const hostedCms = useBlocksV8Project(virtualMcp.id);
   const cmsSite = cmsSiteOf(virtualMcp.metadata);
+  const editorV8 = isEditorV8Project(virtualMcp.metadata);
+  const mcpAppUrlOrigins = usePublicConfigOptional()?.mcpAppUrlOrigins;
   const views = useProjectViews({
     virtualMcpId: virtualMcp.id,
     form,
@@ -1188,6 +1195,16 @@ function VirtualMcpDetailViewWithData({
                       previewServerUrl={form.watch("metadata.previewServerUrl")}
                       fastPreview={form.watch("metadata.fastPreview")}
                       backgroundCommit={<BackgroundCommitRow />}
+                      editorV8={editorV8}
+                      editorSettingsUrl={
+                        editorV8
+                          ? editorSettingsUrlOf(
+                              mcpAppUrlOrigins,
+                              org.slug,
+                              cmsSite,
+                            )
+                          : null
+                      }
                     />
                   </SettingsCard>
                 </SettingsSection>

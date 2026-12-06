@@ -133,7 +133,7 @@ function rangeLabel(range: AudienceRange, t: TFunction): string {
 
 export type SectionRange = (typeof RANGE_PILLS)[number];
 
-function sectionRangeLabel(range: SectionRange, t: TFunction): string {
+export function sectionRangeLabel(range: SectionRange, t: TFunction): string {
   switch (range) {
     case "5m":
       return t("monitor.audience.rightNow");

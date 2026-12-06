@@ -9,6 +9,7 @@
  * Configuration comes from AUTH_* environment variables (see auth-env.ts).
  */
 
+import { JWT_PLUGIN_OPTIONS } from "./jwt-plugin-options";
 import { randomBytes } from "crypto";
 import { getSettings } from "../settings";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
@@ -375,24 +376,7 @@ const plugins = [
   // JWT plugin for issuing tokens with custom payloads
   // https://www.better-auth.com/docs/plugins/jwt
   // Used by proxy routes to issue short-lived tokens with connection metadata
-  jwt({
-    jwt: {
-      // Short expiration for proxy tokens (5 minutes)
-      expirationTime: "5m",
-      // Only emit identity fields. The default payload is the entire user
-      // row, and this plugin attaches the signed JWT to every /get-session
-      // response via the `set-auth-jwt` header. A base64 `image` data URL
-      // (avatars can be megabytes) blows the header past the edge's limit, so
-      // the response is rejected and login breaks. Same class of bug as the
-      // Header-token fix (#3716) — never put `image` in a header-bound JWT.
-      definePayload: ({ user }) => ({
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: (user as { role?: string }).role,
-      }),
-    },
-  }),
+  jwt(JWT_PLUGIN_OPTIONS),
 
   sso({
     ...(authConfig.ssoConfig ? createSSOConfig(authConfig.ssoConfig) : {}),

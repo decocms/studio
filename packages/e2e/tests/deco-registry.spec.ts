@@ -68,7 +68,8 @@ test("catalog reads require authentication", async ({ playwright }) => {
       `/api/${owner.orgSlug}/tools/COLLECTION_REGISTRY_APP_LIST`,
       { data: {} },
     );
-    expect(response.status()).toBe(403);
+    // Anonymous: rejected by resolveOrgFromPath before the tool runs.
+    expect(response.status()).toBe(401);
   } finally {
     await ownerApi.dispose();
     await api.dispose();
