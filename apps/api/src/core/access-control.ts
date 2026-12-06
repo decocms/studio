@@ -121,7 +121,8 @@ export class AccessControl {
    * exercise, so a key can never be minted broader than its creator's own
    * authority. Mirrors `checkResource`'s principal dispatch: an API-key
    * principal is bounded by its own allowlist, admin/owner may grant anything,
-   * and any other member is bounded by their role's grants.
+   * and any other member is bounded by their role's grants. A token narrowed
+   * by OAuth tool scopes is bounded by those scopes first, admin or not.
    */
   async canGrant(requested: Permission): Promise<boolean> {
     if (!this.boundAuth) {
@@ -130,6 +131,9 @@ export class AccessControl {
     if (this.boundAuth.isApiKeyPrincipal) {
       return this.boundAuth.hasPermission(requested);
     }
+    if (!this.withinOAuthToolScopes(requested)) {
+      return false;
+    }
     if (hasAdminRole(this.role)) {
       return true;
     }
@@ -137,6 +141,23 @@ export class AccessControl {
       organizationId: this.organizationId,
       role: this.role,
     });
+  }
+
+  /**
+   * Whether `requested` fits the token's OAuth tool scopes (`self:<tool>`),
+   * when it has any. Each `self` tool must be a scope by name: unlike
+   * `check()`, the scope of the tool being called doesn't count, or a token
+   * scoped to API_KEY_CREATE could mint a key for any tool. Scopes name only
+   * Studio tools, so they cover no other resource (a connection, `*`, or a
+   * reserved key) and a scoped token can grant none.
+   */
+  private withinOAuthToolScopes(requested: Permission): boolean {
+    const toolScopes = this.boundAuth?.oauthToolScopes;
+    if (!toolScopes) return true;
+    return Object.entries(requested).every(
+      ([resource, tools]) =>
+        resource === "self" && tools.every((tool) => toolScopes.has(tool)),
+    );
   }
 
   /**

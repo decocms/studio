@@ -8,6 +8,9 @@
  * the caller holds.
  */
 
+import { CONNECTION_SCOPE_KEY } from "@decocms/shared/auth/connection-scope";
+import { listsAllow } from "@decocms/shared/auth/permission-list";
+import { PROJECT_SCOPE_KEY } from "@decocms/shared/auth/project-scope";
 import { BUILTIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
 import {
   getCapabilitySections,
@@ -137,9 +140,22 @@ function refuseUnknownStudioTools(add: Permission): void {
 }
 
 /**
+ * Keys of a role's permission map that are scopes, not tool lists. An empty
+ * list there means "none" while a missing key means "all" (see
+ * `getProjectScope`, `extractModelPermissions`), so they are never pruned.
+ */
+const RESERVED_KEYS: ReadonlySet<string> = new Set([
+  PROJECT_SCOPE_KEY,
+  "models",
+  CONNECTION_SCOPE_KEY,
+]);
+
+/**
  * The role's permission with `add` granted and `remove` taken away. Adding a
- * tool lifts its `!tool` denial; a tool can't be removed from a list that
- * grants everything (`*`), since the result would still grant it.
+ * tool lifts its `!tool` denial. A tool can't be removed while the role
+ * still grants it some other way: from a list that grants everything (`*`),
+ * or from a connection the reserved `connections` list grants whole. Only
+ * lists this call emptied are dropped; the rest of the role is kept as is.
  */
 export function applyRoleChange(
   current: Permission,
@@ -150,7 +166,17 @@ export function applyRoleChange(
   for (const [resource, tools] of Object.entries(current)) {
     next[resource] = [...tools];
   }
+  const touched = new Set<string>();
+  const emptied = new Set<string>();
   for (const [resource, tools] of Object.entries(remove)) {
+    if (
+      resource !== "self" &&
+      listsAllow([current[CONNECTION_SCOPE_KEY]], resource)
+    ) {
+      throw new Error(
+        `The role grants every tool of "${resource}" through its "${CONNECTION_SCOPE_KEY}" list; edit it in Settings → Roles to take tools away.`,
+      );
+    }
     const list = next[resource];
     if (!list) continue;
     if (list.includes("*")) {
@@ -158,17 +184,25 @@ export function applyRoleChange(
         `The role grants every tool of "${resource}"; edit it in Settings → Roles to take tools away.`,
       );
     }
-    next[resource] = list.filter((tool) => !tools.includes(tool));
+    const kept = list.filter((tool) => !tools.includes(tool));
+    next[resource] = kept;
+    touched.add(resource);
+    if (kept.length === 0 && list.length > 0) emptied.add(resource);
   }
   for (const [resource, tools] of Object.entries(add)) {
     const list = (next[resource] ?? []).filter(
       (entry) => !tools.some((tool) => entry === `!${tool}`),
     );
     next[resource] = [...new Set([...list, ...tools])];
+    touched.add(resource);
+    emptied.delete(resource);
   }
-  for (const [resource, tools] of Object.entries(next)) {
-    if (tools.length === 0) delete next[resource];
-    else next[resource] = tools.sort();
+  for (const resource of touched) {
+    if (emptied.has(resource) && !RESERVED_KEYS.has(resource)) {
+      delete next[resource];
+    } else {
+      next[resource]?.sort();
+    }
   }
   return next;
 }
@@ -243,6 +277,13 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
   outputSchema: z.object({ role: RoleSchema }),
   handler: async (input, ctx) => {
     const org = await caller(ctx);
+    // A Studio JWT is a token Studio hands a downstream MCP server to call
+    // back on a user's behalf; that server must not rewrite the org's roles.
+    if (ctx.auth.method === "studioJwt") {
+      throw new ForbiddenError(
+        "Roles can't be edited with a Studio-issued connection token. Use the Studio CLI, an API key, or Settings → Roles.",
+      );
+    }
     // Better Auth lets only roles with `ac: update` edit roles: owner and admin.
     if (!hasAdminRole(ctx.access.getRole())) {
       throw new ForbiddenError("Only an owner or admin can edit roles.");
@@ -283,6 +324,8 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
       role: input.role,
       added: add,
       removed: remove,
+      permission_before: result.before.permission,
+      permission_after: result.after,
     };
     console.info(
       JSON.stringify({ audit: "organization_role_updated", ...audit }),

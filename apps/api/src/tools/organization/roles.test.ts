@@ -37,4 +37,73 @@ describe("applyRoleChange", () => {
       applyRoleChange({ conn_a: ["*"] }, {}, { conn_a: ["X"] }),
     ).toThrow("grants every tool");
   });
+
+  it("keeps empty reserved scopes, which mean none rather than all", () => {
+    const scoped = {
+      self: ["A"],
+      projects: [],
+      models: [],
+      connections: [],
+    };
+    expect(applyRoleChange(scoped, { self: ["B"] }, {})).toEqual({
+      ...scoped,
+      self: ["A", "B"],
+    });
+    expect(applyRoleChange(scoped, {}, { self: ["A"] })).toEqual({
+      projects: [],
+      models: [],
+      connections: [],
+    });
+    expect(
+      applyRoleChange({ self: ["A"], projects: [] }, { self: ["B"] }, {}),
+    ).toEqual({ self: ["A", "B"], projects: [] });
+  });
+
+  it("drops only the lists this call emptied", () => {
+    expect(
+      applyRoleChange(
+        { self: ["A"], conn_a: ["X"], conn_empty: [] },
+        {},
+        { conn_a: ["X"], conn_empty: ["Y"] },
+      ),
+    ).toEqual({ self: ["A"], conn_empty: [] });
+  });
+
+  it("refuses to take a tool off a connection the connections list grants whole", () => {
+    for (const connections of [["*"], ["conn_a"]]) {
+      expect(() =>
+        applyRoleChange(
+          { conn_a: ["X", "Y"], connections },
+          {},
+          { conn_a: ["X"] },
+        ),
+      ).toThrow("grants every tool");
+      expect(() =>
+        applyRoleChange({ connections }, {}, { conn_a: ["X"] }),
+      ).toThrow("grants every tool");
+    }
+    // Another connection, or one the list denies, can still be edited.
+    expect(
+      applyRoleChange(
+        { conn_a: ["X", "Y"], connections: ["conn_b"] },
+        {},
+        { conn_a: ["X"] },
+      ),
+    ).toEqual({ conn_a: ["Y"], connections: ["conn_b"] });
+    expect(
+      applyRoleChange(
+        { conn_a: ["X", "Y"], connections: ["*", "!conn_a"] },
+        {},
+        { conn_a: ["X"] },
+      ),
+    ).toEqual({ conn_a: ["Y"], connections: ["*", "!conn_a"] });
+    // `self` is never covered by the connections list.
+    expect(
+      applyRoleChange(
+        { self: ["A", "B"], connections: ["*"] },
+        {},
+        { self: ["A"] },
+      ),
+    ).toEqual({ self: ["B"], connections: ["*"] });
+  });
 });

@@ -5,8 +5,10 @@ import {
   describe,
   expect,
   it,
+  spyOn,
 } from "bun:test";
 import { sql } from "kysely";
+import { API_KEY_CREATE } from "../apiKeys/create";
 import { AccessControl } from "../../core/access-control";
 import { createBoundAuthClient } from "../../core/context-factory";
 import type {
@@ -48,9 +50,11 @@ const MEMBERS_MANAGE_ROLE = "people-ops";
 type Caller = {
   userId: string;
   role: string;
-  method: "session" | "mcpOAuth" | "apiKey";
+  method: "session" | "mcpOAuth" | "apiKey" | "studioJwt";
   /** An API key's allowlist. */
   allowlist?: Permission;
+  /** Tool names from an MCP OAuth token's `self:` scopes. */
+  scopes?: string[];
 };
 
 const cliOwner: Caller = {
@@ -90,6 +94,7 @@ describe("custom roles through the tools", () => {
       permissions: caller.allowlist,
       userId: caller.userId,
       apiKeyId: caller.method === "apiKey" ? "key_1" : undefined,
+      oauthToolScopes: caller.scopes ? new Set(caller.scopes) : undefined,
       organizationId: ORG_ID,
     });
     return {
@@ -302,6 +307,96 @@ describe("custom roles through the tools", () => {
       ),
     ).rejects.toThrow("Both added and removed");
     expect(await stored()).toEqual(BOT_START);
+  });
+
+  it("an owner's scoped OAuth token grants only tools within its scopes", async () => {
+    const scopedOwner: Caller = {
+      ...cliOwner,
+      scopes: ["ORGANIZATION_ROLE_UPDATE", "CHANNELS_ACTION_SEND"],
+    };
+    await expect(
+      update({ role: "bot", add_capabilities: ["channels:read"] }, scopedOwner),
+    ).rejects.toThrow("Insufficient privileges");
+    await expect(
+      update({ role: "bot", add_tools: { conn_b: ["Y"] } }, scopedOwner),
+    ).rejects.toThrow("Insufficient privileges");
+    expect(await stored()).toEqual(BOT_START);
+
+    await update(
+      { role: "bot", add_tools: { self: ["CHANNELS_ACTION_SEND"] } },
+      scopedOwner,
+    );
+    expect((await stored()).self).toEqual([
+      "CHANNELS_ACTION_SEND",
+      "MONITORING_STATS",
+    ]);
+  });
+
+  it("an owner's scoped OAuth token can't mint an API key beyond its scopes", async () => {
+    await expect(
+      API_KEY_CREATE.handler(
+        { name: "k", permissions: { self: ["MONITORING_LOGS_LIST"] } },
+        makeCtx("API_KEY_CREATE", {
+          ...cliOwner,
+          scopes: ["API_KEY_CREATE", "MONITORING_STATS"],
+        }),
+      ),
+    ).rejects.toThrow("Insufficient privileges");
+  });
+
+  it("refuses a Studio JWT", async () => {
+    await expect(
+      update(
+        { role: "bot", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
+        { ...cliOwner, method: "studioJwt" },
+      ),
+    ).rejects.toThrow("Studio-issued connection token");
+    expect(await stored()).toEqual(BOT_START);
+  });
+
+  it("refuses to take a tool off a connection the role grants whole", async () => {
+    await setRole(ORG_ID, "bot", { conn_a: ["X"], connections: ["conn_a"] });
+    await expect(
+      update({ role: "bot", remove_tools: { conn_a: ["X"] } }, cliOwner),
+    ).rejects.toThrow("grants every tool");
+    expect(await stored()).toEqual({ conn_a: ["X"], connections: ["conn_a"] });
+  });
+
+  it("keeps empty project and model scopes", async () => {
+    await setRole(ORG_ID, "bot", {
+      self: ["MONITORING_STATS"],
+      projects: [],
+      models: [],
+    });
+    await update(
+      { role: "bot", remove_tools: { self: ["MONITORING_STATS"] } },
+      cliOwner,
+    );
+    expect(await stored()).toEqual({ projects: [], models: [] });
+  });
+
+  it("writes the permission before and after to the audit log", async () => {
+    const info = spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await update(
+        { role: "bot", add_tools: { self: ["CHANNELS_ACTION_SEND"] } },
+        cliOwner,
+      );
+      const entry = info.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.includes('"organization_role_updated"'))
+        .map((line) => JSON.parse(line))[0];
+      expect(entry).toMatchObject({
+        role: "bot",
+        permission_before: BOT_START,
+        permission_after: {
+          self: ["CHANNELS_ACTION_SEND", "MONITORING_STATS"],
+          conn_a: ["X"],
+        },
+      });
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it("rejects wildcards, denials and an empty change in the input", () => {
