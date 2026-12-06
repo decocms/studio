@@ -347,6 +347,9 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
   // Better Auth holds no session for these credentials, so its session-gated
   // organization and API key endpoints reject them; use its adapter instead.
   const sessionless = authMethod === "mcpOAuth" || authMethod === "studioJwt";
+  // Key listing and deletion stay off for Studio JWTs: those are minted for
+  // downstream MCP servers, which must not read or revoke the user's keys.
+  const sessionlessApiKeys = authMethod === "mcpOAuth";
 
   // Get hasPermission from Better Auth's organization plugin (for browser sessions)
   const hasPermissionApi = (auth.api as { hasPermission?: HasPermissionAPI })
@@ -584,7 +587,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       list: async () => {
-        if (sessionless) {
+        if (sessionlessApiKeys) {
           return userId ? listApiKeysForUser(auth, userId) : [];
         }
         return auth.api.listApiKeys(sessionArgs);
@@ -602,7 +605,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       delete: async (keyId) => {
-        if (sessionless) {
+        if (sessionlessApiKeys) {
           if (!userId) throw new Error("User ID required to delete API key");
           await deleteApiKeyForUser(auth, userId, keyId);
           return;
