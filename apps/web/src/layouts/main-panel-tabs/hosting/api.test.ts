@@ -1,11 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import {
   ApiError,
+  isPendingDeploy,
   isUnauthorized,
+  list,
   secretSaveOutcome,
+  secretsAwaitingWorker,
   secretsMissingOnWorker,
+  secretsPendingDeploy,
   secretStillOnWorker,
   validateHostname,
+  type Secret,
 } from "./api";
 
 describe("validateHostname", () => {
@@ -193,5 +198,91 @@ describe("secretsMissingOnWorker", () => {
       ]),
     ).toEqual(["OUT_A", "OUT_B"]);
     expect(secretsMissingOnWorker([])).toEqual([]);
+  });
+});
+
+/** Rows as they arrive: the list answer's JSON, read the way the tab reads it. */
+const rows = (json: string) => list<Secret>(JSON.parse(json), "secrets");
+
+describe("secretsPendingDeploy", () => {
+  it("names the secrets the list flags, whatever their workerSync", () => {
+    const secrets: Secret[] = [
+      { name: "NEW_WAITING", workerSync: "missing", pendingDeploy: true },
+      { name: "CHANGED_WAITING", workerSync: "synced", pendingDeploy: true },
+      { name: "WORKER_UNREADABLE", pendingDeploy: true },
+      { name: "OUT_OF_WORKER", workerSync: "missing" },
+      { name: "ON_WORKER", workerSync: "synced" },
+    ];
+    expect(secretsPendingDeploy(secrets)).toEqual([
+      "NEW_WAITING",
+      "CHANGED_WAITING",
+      "WORKER_UNREADABLE",
+    ]);
+    expect(secretsPendingDeploy([])).toEqual([]);
+  });
+
+  it("is empty for an older control-plane, which never sends the field", () => {
+    expect(
+      secretsPendingDeploy([
+        { name: "ON_WORKER", workerSync: "synced" },
+        { name: "OUT_OF_WORKER", workerSync: "missing" },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("counts only the literal true", () => {
+    const secrets = rows(
+      JSON.stringify({
+        secrets: [
+          { name: "FALSE", pendingDeploy: false },
+          { name: "STRING", pendingDeploy: "true" },
+          { name: "ONE", pendingDeploy: 1 },
+          { name: "NULL", pendingDeploy: null },
+          { name: "OBJECT", pendingDeploy: {} },
+          { name: "TRUE", pendingDeploy: true },
+        ],
+      }),
+    );
+    expect(secrets.map(isPendingDeploy)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(secretsPendingDeploy(secrets)).toEqual(["TRUE"]);
+  });
+});
+
+describe("secretsAwaitingWorker", () => {
+  it("holds while a secret is out of the worker or waiting for a deploy", () => {
+    expect(
+      secretsAwaitingWorker([{ name: "OUT", workerSync: "missing" }]),
+    ).toBe(true);
+    expect(
+      secretsAwaitingWorker([
+        { name: "CHANGED", workerSync: "synced", pendingDeploy: true },
+      ]),
+    ).toBe(true);
+    expect(secretsAwaitingWorker([{ name: "A", pendingDeploy: true }])).toBe(
+      true,
+    );
+  });
+
+  it("is over once neither remains", () => {
+    expect(
+      secretsAwaitingWorker([
+        { name: "ON_WORKER", workerSync: "synced" },
+        { name: "BUILD_ONLY", scope: "build" },
+        { name: "BOUND_OUT_OF_BAND", origin: "worker" },
+      ]),
+    ).toBe(false);
+    expect(secretsAwaitingWorker([])).toBe(false);
+    expect(
+      secretsAwaitingWorker(
+        rows('{"secrets":[{"name":"A","pendingDeploy":"true"}]}'),
+      ),
+    ).toBe(false);
   });
 });

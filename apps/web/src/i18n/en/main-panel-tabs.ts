@@ -113,6 +113,9 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.secretNotOnWorker": "Not on worker",
   "mainPanelTabs.hostingTab.secretNotOnWorkerHint":
     "Saved, but the Cloudflare worker doesn't have it yet, so the site can't read it. Redeploy production; if it's still out after the deploy finishes, save it again.",
+  "mainPanelTabs.hostingTab.secretPendingDeploy": "Waiting for deploy",
+  "mainPanelTabs.hostingTab.secretPendingDeployHint":
+    "Saved, but the Cloudflare worker doesn't have this value yet. It receives it on the next production code deploy. Publishing content does not count as a code deploy.",
   "mainPanelTabs.hostingTab.secretsPendingDeployTitle":
     "Secrets waiting for a code deploy",
   "mainPanelTabs.hostingTab.secretsPendingDeployDescription":

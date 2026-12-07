@@ -42,10 +42,13 @@ import { useT } from "@/i18n/use-t.ts";
 import {
   errorText,
   fetchJson,
+  isPendingDeploy,
   list,
   mutateJson,
   secretSaveOutcome,
+  secretsAwaitingWorker,
   secretsMissingOnWorker,
+  secretsPendingDeploy,
   secretStillOnWorker,
   type EnvScope,
   type Secret,
@@ -90,16 +93,8 @@ export function SecretsSection({
   const [addValue, setAddValue] = useState("");
   const [addScope, setAddScope] = useState<EnvScope>("runtime");
   const [deleteTarget, setDeleteTarget] = useState<SecretKey | null>(null);
-  // Runtime secrets saved in this visit that the worker gets at the next
-  // production code deploy. The list cannot say this for a changed value: the
-  // worker already binds the name, so the row reads as synced. Both states
-  // carry the site (`base`) they belong to: the tab stays mounted while the
-  // route moves to another site.
-  const [pending, setPending] = useState<{ base: string; names: string[] }>({
-    base,
-    names: [],
-  });
-  const pendingDeploy = pending.base === base ? pending.names : [];
+  // Set by a redeploy queued from the notice. It carries the site (`base`) it
+  // belongs to: the tab stays mounted while the route moves to another site.
   const [watch, setWatch] = useState<{ base: string; until: number } | null>(
     null,
   );
@@ -111,8 +106,8 @@ export function SecretsSection({
     });
 
   // A second observer on the list the parent reads: it only fetches after a
-  // redeploy queued from the notice, until the worker has every secret or the
-  // build had time to finish.
+  // redeploy queued from the notice, until the worker has caught up on every
+  // secret or the build had time to finish.
   useQuery({
     queryKey: KEYS.hostingSecrets(orgSlug, site),
     queryFn: () => fetchJson(`${base}/secrets`),
@@ -122,44 +117,33 @@ export function SecretsSection({
     refetchInterval: (q) =>
       watchUntil != null &&
       Date.now() < watchUntil &&
-      secretsMissingOnWorker(list<Secret>(q.state.data, "secrets")).length > 0
+      secretsAwaitingWorker(list<Secret>(q.state.data, "secrets"))
         ? WATCH_EVERY_MS
         : false,
   });
 
+  // Both come from the list, so the notice survives leaving the tab and a
+  // reload. A row waiting for a deploy counts as that only, never as both.
+  const pendingDeploy = secretsPendingDeploy(secrets);
   const missingOnWorker = secretsMissingOnWorker(secrets);
-
-  const setPendingDeploy = (update: (names: string[]) => string[]) =>
-    setPending((prev) => ({
-      base,
-      names: update(prev.base === base ? prev.names : []),
-    }));
-  const forgetPending = (name: string) =>
-    setPendingDeploy((names) => names.filter((n) => n !== name));
 
   const putMutation = useMutation({
     mutationFn: (input: { name: string; value: string; scope: EnvScope }) =>
       mutateJson(`${base}/secrets`, "PUT", input),
-    onSuccess: (res, input) => {
+    onSuccess: (res) => {
       invalidate();
       const outcome = secretSaveOutcome(res);
       if (outcome === "pending-deploy") {
-        // Stored, and the worker gets it at the next production code deploy:
-        // the notice above the list offers that deploy.
-        setPendingDeploy((names) =>
-          names.includes(input.name) ? names : [...names, input.name],
-        );
+        // Stored, and the worker gets it at the next production code deploy.
+        // The list re-read above flags the row, and the notice offers the
+        // deploy.
         toast.info(t("mainPanelTabs.hostingTab.toastSecretPendingDeploy"));
+      } else if (outcome === "not-on-worker") {
+        // Stored, but the push failed and nothing retries it: the site
+        // doesn't see the value yet — say so instead of a plain "saved".
+        toast.warning(t("mainPanelTabs.hostingTab.toastSecretNotOnWorker"));
       } else {
-        // This save supersedes an earlier one that was waiting for a deploy.
-        if (input.scope === "runtime") forgetPending(input.name);
-        if (outcome === "not-on-worker") {
-          // Stored, but the push failed and nothing retries it: the site
-          // doesn't see the value yet — say so instead of a plain "saved".
-          toast.warning(t("mainPanelTabs.hostingTab.toastSecretNotOnWorker"));
-        } else {
-          toast.success(t("mainPanelTabs.hostingTab.toastSecretSaved"));
-        }
+        toast.success(t("mainPanelTabs.hostingTab.toastSecretSaved"));
       }
       setAddOpen(false);
       setAddName("");
@@ -176,9 +160,8 @@ export function SecretsSection({
         `${base}/secrets/${encodeURIComponent(target.name)}?scope=${target.scope}`,
         "DELETE",
       ),
-    onSuccess: (res, target) => {
+    onSuccess: (res) => {
       invalidate();
-      if (target.scope === "runtime") forgetPending(target.name);
       if (secretStillOnWorker(res)) {
         toast.warning(
           t("mainPanelTabs.hostingTab.toastSecretDeletedStillOnWorker"),
@@ -223,9 +206,9 @@ export function SecretsSection({
           site={site}
           pendingDeploy={pendingDeploy}
           onRedeployQueued={() => {
-            // The deploy applies what was waiting; rows still out keep their
-            // badge, and the list is re-read while the build runs.
-            setPendingDeploy(() => []);
+            // Queued is not applied: the notice and the badges stay until a
+            // re-read of the list stops reporting them, so the list is re-read
+            // while the build runs.
             setWatch({ base, until: Date.now() + WATCH_FOR_MS });
             invalidate();
           }}
@@ -266,7 +249,20 @@ export function SecretsSection({
                       {t("mainPanelTabs.hostingTab.secretOnWorker")}
                     </Badge>
                   )}
-                  {s.workerSync === "missing" && (
+                  {/* One badge per row: waiting for a deploy says more than
+                      "not on the worker", and is true of a new secret too. */}
+                  {isPendingDeploy(s) ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Badge variant="info">
+                          {t("mainPanelTabs.hostingTab.secretPendingDeploy")}
+                        </Badge>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-xs">
+                        {t("mainPanelTabs.hostingTab.secretPendingDeployHint")}
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : s.workerSync === "missing" ? (
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <Badge variant="warning">
@@ -277,7 +273,7 @@ export function SecretsSection({
                         {t("mainPanelTabs.hostingTab.secretNotOnWorkerHint")}
                       </TooltipContent>
                     </Tooltip>
-                  )}
+                  ) : null}
                 </div>
                 <span className="font-mono text-xs text-muted-foreground/60">
                   {t("mainPanelTabs.hostingTab.secretValueHidden")}
@@ -413,10 +409,10 @@ export function SecretsSection({
 }
 
 /**
- * Why some secrets are not on the Cloudflare worker, with the one action that
- * gets them there: a production code deploy. `pendingDeploy` names were saved
- * in this visit and are applied by that deploy; with none, the list reported
- * secrets as out without saying why, so the advice is the general one.
+ * Why the Cloudflare worker is behind on some secrets, with the one action
+ * that catches it up: a production code deploy. `pendingDeploy` names are the
+ * ones the list says that deploy applies; with none, the list reported secrets
+ * as out without saying why, so the advice is the general one.
  */
 function WorkerDeployNotice({
   base,

@@ -84,9 +84,15 @@ export interface Secret {
   boundOnWorker?: boolean;
   /** Control-plane runtime secret on a Cloudflare worker site, when the worker
    *  could be read: `missing` = stored but NOT on the worker yet, so the site
-   *  does not see it. The row does not say why (a push that failed, or one
-   *  waiting for a deploy). Absent = n/a or unknown. */
+   *  does not see it. Absent = n/a or unknown. Says nothing about the VALUE: a
+   *  changed secret the worker still holds the old value of reads `synced`. */
   workerSync?: "synced" | "missing";
+  /** The current value is not confirmed on the Cloudflare worker, and the
+   *  control-plane pushes it right after the next production code deploy.
+   *  Independent of `workerSync` (a new secret is also `missing`, a changed
+   *  one is still `synced`). Only ever `true`: an older control-plane never
+   *  sends it, and anything else reads as absent ({@link isPendingDeploy}). */
+  pendingDeploy?: true;
 }
 
 /**
@@ -130,6 +136,24 @@ function workerSyncOf(
 /** The runtime secrets the list reports as stored but not on the worker. */
 export function secretsMissingOnWorker(secrets: Secret[]): string[] {
   return secrets.filter((s) => s.workerSync === "missing").map((s) => s.name);
+}
+
+/** True when the list says the next production code deploy applies this
+ *  secret's current value. The rows arrive as unchecked JSON, so only the
+ *  literal `true` counts. */
+export function isPendingDeploy(secret: Secret): boolean {
+  return secret.pendingDeploy === true;
+}
+
+/** The secrets the list reports as waiting for a production code deploy. */
+export function secretsPendingDeploy(secrets: Secret[]): string[] {
+  return secrets.filter(isPendingDeploy).map((s) => s.name);
+}
+
+/** True while the list still reports a secret the worker is behind on: out of
+ *  it, or waiting for a deploy. What a re-read after a redeploy waits out. */
+export function secretsAwaitingWorker(secrets: Secret[]): boolean {
+  return secrets.some((s) => s.workerSync === "missing" || isPendingDeploy(s));
 }
 
 export interface Redirect {

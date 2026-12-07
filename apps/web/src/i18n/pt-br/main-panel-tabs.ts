@@ -122,6 +122,9 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.secretNotOnWorker": "Fora do worker",
   "mainPanelTabs.hostingTab.secretNotOnWorkerHint":
     "Salvo, mas o worker do Cloudflare ainda não tem esse segredo, então o site não consegue ler. Reimplante a produção; se continuar fora depois que a implantação terminar, salve de novo.",
+  "mainPanelTabs.hostingTab.secretPendingDeploy": "Aguardando implantação",
+  "mainPanelTabs.hostingTab.secretPendingDeployHint":
+    "Salvo, mas o worker do Cloudflare ainda não tem esse valor. Ele recebe na próxima implantação de código em produção. Publicar conteúdo não conta como implantação de código.",
   "mainPanelTabs.hostingTab.secretsPendingDeployTitle":
     "Segredos aguardando uma implantação de código",
   "mainPanelTabs.hostingTab.secretsPendingDeployDescription":
