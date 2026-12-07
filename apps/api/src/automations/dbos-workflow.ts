@@ -72,6 +72,7 @@ import {
   contextMessageId,
   type ResolvedAutomationModel,
 } from "./build-stream-request";
+import { DEX_ALERTS_SYSTEM_KEY } from "./builtin";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
 import { agentSandboxEnabled } from "@/settings";
 
@@ -162,12 +163,16 @@ export function automationSystemDatabaseUrl(): string | undefined {
   return runtime?.systemDatabaseUrl;
 }
 
-/** The context a fire runs with: the creator's, or the org's for a built-in. */
+/** The context a fire runs with: the creator's, or the org's for a built-in
+ *  (Dex: alerts runs as Dex, its creator). */
 async function fireContext(
   rt: AutomationRuntime,
   automation: Automation,
 ): Promise<StudioContext | null> {
-  if (automation.system_key) {
+  if (
+    automation.system_key &&
+    automation.system_key !== DEX_ALERTS_SYSTEM_KEY
+  ) {
     return (await rt.orgContextFactory?.(automation.organization_id)) ?? null;
   }
   return await rt.studioContextFactory(

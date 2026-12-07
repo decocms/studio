@@ -253,7 +253,10 @@ import {
   registerBoardTransitionWorkflows,
   setBoardTransitionRuntime,
 } from "../automations/board-column-transition-workflows";
-import { ensureBuiltinAutomations } from "../automations/builtin";
+import {
+  ensureBuiltinAutomations,
+  ensureDexAlerts,
+} from "../automations/builtin";
 import { buildOrgContext } from "../tools/task-board/org-context";
 import { registerMonitoringRetentionWorkflow } from "../monitoring/dbos-retention-workflow";
 import "../auth/install-studio-pack-workflow";
@@ -2641,9 +2644,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     // Seeds the built-in automations an org lacks. One set-based statement
     // per built-in, a no-op once every org has them; replicas booting
     // together collapse on the unique key.
-    ensureBuiltinAutomations(database.db).catch((err) => {
-      console.error("[automations] built-in seed failed:", err);
-    });
+    ensureBuiltinAutomations(database.db)
+      .then(() => ensureDexAlerts(database.db))
+      .catch((err) => {
+        console.error("[automations] built-in seed failed:", err);
+      });
 
     // Fire-and-forget immediate public-sets sync (hour-bucketed workflow ID,
     // so parallel-booting replicas collapse via OAOO).

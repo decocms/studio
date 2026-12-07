@@ -34,6 +34,10 @@
  * - Move cards from linked chats runs no agent: its starter is the board's run reactions, gated in `TaskBoardStorage.runMovesLinkedCards`.
  * - Ship merged pull requests and Track chat pull requests run no agent: their starter is code gated on `builtinActive`.
  * - Super Agent mentions: its starter is a comment (`tools/task-board/mention-runs.ts`), and its card step starts the run without claiming the card and ties it to the comment (`card-run.ts`).
+ * - Dex: alerts is seeded only in the orgs Dex is a member of, with Dex as
+ *   its creator, and runs as Dex, not with the org's context; Dex leaving
+ *   the org turns it off like any creator's automation (`ensureDexAlerts`,
+ *   `fireContext`). Its starter, `alert_opened`, stays open to people.
  *
  * A new built-in adds its special case to this list. Its board run takes its
  * instructions from the board's column prompts, which is where an org
@@ -43,6 +47,7 @@
  * off stays off.
  */
 
+import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import { LANES, reviewerEnabled } from "@decocms/shared/task-board";
 import { sql, type Kysely } from "kysely";
@@ -71,6 +76,15 @@ export const CHAT_PR_SYSTEM_KEY = "chat_pr";
 /** Runs the Super Agent on a card when a comment mentions it, and carries
  *  replies in a run's comment thread to that run. */
 export const MENTIONS_SYSTEM_KEY = "agent_mentions";
+
+/** Dex looks into each Monitor alert, acks it and tells the people it
+ *  concerns; what it does lives in the `dex` skill's Alerts section. */
+export const DEX_ALERTS_SYSTEM_KEY = "dex_alerts";
+
+const DEX_ALERTS_PROMPT =
+  "A Monitor alert just opened in this organization: it is in the event below. " +
+  "Follow the Alerts section of the `dex` skill: find what caused it, " +
+  "acknowledge it with ALERT_ACK, and tell the people it concerns.";
 
 const BUILTINS = [
   {
@@ -164,6 +178,41 @@ export function builtinOwningStarter(type: string): string | undefined {
   return BUILTINS.find(
     (b) => b.triggerType === type && b.key !== IMPLEMENTER_SYSTEM_KEY,
   )?.name;
+}
+
+/**
+ * Seed Dex: alerts in `orgId`, or in every org, where Dex is a member, with
+ * Dex as its creator so its runs act as Dex. Idempotent like the other
+ * built-ins: an org gets it once, and one it switched off stays off.
+ */
+export async function ensureDexAlerts(
+  db: Kysely<Database>,
+  orgId?: string,
+): Promise<void> {
+  const messages = JSON.stringify([
+    { role: "user", parts: [{ type: "text", text: DEX_ALERTS_PROMPT }] },
+  ]);
+  await sql`
+    with dex as (
+      select m."organizationId" as org_id, m."userId" as user_id
+        from member m join "user" u on u.id = m."userId"
+       where u.email = ${DEX_EMAIL}
+         and (${orgId ?? null}::text is null or m."organizationId" = ${orgId ?? null})
+    ), seeded as (
+      insert into automations
+        (id, organization_id, name, active, created_by, messages, models,
+         virtual_mcp_id, system_key)
+      select 'auto_' || ${DEX_ALERTS_SYSTEM_KEY} || '_' || org_id, org_id,
+             'Dex: alerts', true, user_id, ${messages}, '{"tier":"smart"}',
+             ${SUPER_AGENT_PREFIX} || org_id, ${DEX_ALERTS_SYSTEM_KEY}
+        from dex
+      on conflict (organization_id, system_key)
+        where system_key is not null do nothing
+      returning id
+    )
+    insert into automation_triggers (id, automation_id, type)
+    select 'trg_' || id, id, 'alert_opened' from seeded
+  `.execute(db);
 }
 
 /** Whether a built-in that runs in code is on. An org not seeded with it

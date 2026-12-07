@@ -21,7 +21,11 @@ import {
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
 import { createAutomationsStorage } from "../storage/automations";
-import { builtinOwningStarter, ensureBuiltinAutomations } from "./builtin";
+import {
+  builtinOwningStarter,
+  ensureBuiltinAutomations,
+  ensureDexAlerts,
+} from "./builtin";
 
 describe("built-in automations (real Postgres)", () => {
   let database: StudioDatabase;
@@ -256,5 +260,54 @@ describe("built-in automations (real Postgres)", () => {
     );
     expect(builtinOwningStarter("card_mention")).toBe("Super Agent mentions");
     expect(builtinOwningStarter("board_column_transition")).toBeUndefined();
+  });
+
+  it("seeds Dex: alerts only where Dex is a member, as Dex, once, and leaves one turned off alone", async () => {
+    await sql`
+      insert into "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      values ('user_dex', 'dex@deco.bot', true, 'Dex', now(), now())
+    `.execute(database.db);
+    await member("org_1", "user_1", "2026-01-01T00:00:00Z");
+    await member("org_1", "user_dex", "2026-01-02T00:00:00Z");
+    await member("org_test", "user_test", "2026-01-01T00:00:00Z");
+
+    await ensureDexAlerts(database.db);
+    await ensureDexAlerts(database.db, "org_1");
+
+    const seeded = async () =>
+      (
+        await sql<{
+          organization_id: string;
+          created_by: string;
+          active: boolean;
+          type: string;
+          messages: string;
+        }>`
+          select a.organization_id, a.created_by, a.active, t.type, a.messages
+            from automations a
+            join automation_triggers t on t.automation_id = a.id
+           where a.system_key = 'dex_alerts'
+        `.execute(database.db)
+      ).rows;
+    const rows = await seeded();
+    expect(rows.map(({ messages: _, ...r }) => r)).toEqual([
+      {
+        organization_id: "org_1",
+        created_by: "user_dex",
+        active: true,
+        type: "alert_opened",
+      },
+    ]);
+    expect(rows[0]!.messages).toContain("Alerts section of the `dex` skill");
+
+    await sql`update automations set active = false where system_key = 'dex_alerts'`.execute(
+      database.db,
+    );
+    await ensureDexAlerts(database.db);
+    expect((await seeded()).map((r) => r.active)).toEqual([false]);
+  });
+
+  it("leaves the alert_opened starter open to people", () => {
+    expect(builtinOwningStarter("alert_opened")).toBeUndefined();
   });
 });
