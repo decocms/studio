@@ -118,6 +118,16 @@ const WATCH_TIMEOUT_MS = 5 * 60_000;
 const LOOKUP_TIMEOUT_MS = 3_000;
 const IDLE_SWEEP_MS = 60_000;
 const IDLE_SWEEP_PAGE = 100;
+/**
+ * Pause a sandbox VM once one run has lasted this long, however busy: a
+ * backstop for whatever the daemon's idle clock misses. A turn still going at
+ * the cap is cut off; `wake` or `ensure` starts the VM again with a fresh
+ * budget.
+ *
+ * ponytail: a constant, not an option; VMs created before it need a one-off
+ * `vm.update({ maxRunSeconds })`.
+ */
+const MAX_RUN_SECONDS = 3 * 60 * 60;
 const RETIRE_SWEEP_MS = 30 * 60_000;
 /** How long before Freestyle's auto-delete the retire sweep looks at a VM. */
 const RETIRE_MARGIN_MS = 2 * 60 * 60_000;
@@ -1095,6 +1105,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         snapshotId: from ?? base,
         slug: handle,
         idleTimeoutSeconds: this.idleTimeoutSeconds,
+        maxRunSeconds: MAX_RUN_SECONDS,
         metadata: {
           [TOKEN_KEY]: token,
           ...(from ? { [BASE_KEY]: base } : {}),
