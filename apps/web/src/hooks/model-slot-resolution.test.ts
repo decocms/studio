@@ -3,6 +3,7 @@ import type { SimpleModeDefaults } from "@decocms/shared/sdk";
 import type { SimpleModeConfig } from "./use-organization-settings";
 import {
   firstAvailableModelSlot,
+  resolveCodexTierModelName,
   resolveEffectiveSimpleMode,
   type ModelTierPreferences,
 } from "./model-slot-resolution";
@@ -89,5 +90,74 @@ describe("hosted model-slot resolution", () => {
         deep_research: null,
       },
     });
+  });
+});
+
+describe("Codex tier model name", () => {
+  const keys = [{ id: "gateway", providerId: "deco" }];
+  const claudeOrg: SimpleModeConfig = {
+    tiers: {
+      fast: null,
+      smart: null,
+      thinking: {
+        keyId: "gateway",
+        modelId: "anthropic/claude-opus-5.5",
+        title: "Anthropic: Claude Opus 5.5",
+      },
+      image: null,
+      web_search: null,
+      deep_research: null,
+    },
+  };
+
+  test("skips a Claude slot for the default pick among Codex models", () => {
+    const codexDefaults: SimpleModeDefaults = {
+      ...noDefaults,
+      chat: {
+        ...noDefaults.chat,
+        thinking: {
+          keyId: "gateway",
+          modelId: "openai/gpt-6.1-sol",
+          title: "OpenAI: GPT-6.1 Sol",
+        },
+      },
+    };
+    expect(
+      resolveCodexTierModelName(
+        "thinking",
+        claudeOrg,
+        { tiers: {} },
+        keys,
+        codexDefaults,
+      ),
+    ).toBe("OpenAI: GPT-6.1 Sol");
+  });
+
+  test("names the user's Codex model over the org slot", () => {
+    expect(
+      resolveCodexTierModelName(
+        "thinking",
+        claudeOrg,
+        {
+          tiers: {
+            thinking: { keyId: "gateway", modelId: "openai/gpt-6.2-astra" },
+          },
+        },
+        keys,
+        noDefaults,
+      ),
+    ).toBe("openai/gpt-6.2-astra");
+  });
+
+  test("falls back to Codex's own default on a linked subscription", () => {
+    expect(
+      resolveCodexTierModelName(
+        "thinking",
+        claudeOrg,
+        { tiers: {} },
+        [],
+        noDefaults,
+      ),
+    ).toBe("gpt-6.1-sol");
   });
 });
