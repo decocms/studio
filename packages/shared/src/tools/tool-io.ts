@@ -918,8 +918,10 @@ export interface StudioToolIO {
         name: string;
         description: string | null;
         scope: "channels:send" | "channels:manage";
+        owner_only: boolean;
         input_schema: unknown;
       }[];
+      owner: { email: string; name: string | null; you: boolean } | null;
     };
   };
   CHANNELS_ACTION_CALL: {
@@ -4607,6 +4609,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5201,6 +5204,7 @@ export interface StudioToolIO {
                     apps?: { path: string }[] | null | undefined;
                     installCommand?: string | null | undefined;
                     devCommand?: string | null | undefined;
+                    vmSize?: "small" | "medium" | null | undefined;
                     env?:
                       | (
                           | { key: string; kind: "literal"; value: string }
@@ -5433,6 +5437,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5706,6 +5711,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5970,6 +5976,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -6237,6 +6244,7 @@ export interface StudioToolIO {
                     apps?: { path: string }[] | null | undefined;
                     installCommand?: string | null | undefined;
                     devCommand?: string | null | undefined;
+                    vmSize?: "small" | "medium" | null | undefined;
                     env?:
                       | (
                           | { key: string; kind: "literal"; value: string }
@@ -6477,6 +6485,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -6739,6 +6748,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -8455,6 +8465,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }

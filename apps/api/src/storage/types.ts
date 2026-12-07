@@ -458,6 +458,10 @@ export interface ChannelsConnectionTable {
   virtual_key: ChannelsOptional<string>;
   /** Migration 284: the connection it reads, in the organization that issued the key. */
   virtual_origin_id: ChannelsOptional<string>;
+  /** Migration 288: the account's kind at its worker, as the hub has it. */
+  source_kind: ChannelsOptional<string>;
+  /** Migration 288: who connected the account at its worker, as the hub has it. */
+  source_owner_email: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {

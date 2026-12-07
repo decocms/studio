@@ -27,6 +27,7 @@ import {
 } from "freestyle";
 import { appHostLabel } from "@decocms/shared/app-preview-host";
 import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
+import type { VmSize } from "@decocms/shared/runtime-defaults";
 import { retry, sleep } from "@decocms/shared/std";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -99,6 +100,39 @@ const ORG_KEY = "studio-org-id";
 /** The base snapshot a VM's daemon took its sentinel from, when it forked a repo snapshot. */
 const BASE_KEY = "studio-base-snapshot";
 const USER_KEY = "studio-user-id";
+/**
+ * The Freestyle base a size's base snapshot boots from, and the disk (MiB) it
+ * is grown to first. A fork keeps its snapshot's size and a resize only grows,
+ * so each size has its own base snapshot and, through it, its own repo
+ * snapshots. `medium` boots the platform default, `freestyle/ubuntu`. `small`
+ * keeps ubuntu-sm's 2 vCPU and 4 GiB but not its 16 GB disk: the sandbox
+ * images take 8 GB of it, and a monorepo install fills the rest.
+ */
+const FREESTYLE_BASES: Partial<
+  Record<VmSize, { snapshotId: string; storageMib: number }>
+> = {
+  small: { snapshotId: "freestyle/ubuntu-sm", storageMib: 32_768 },
+};
+/**
+ * Grows the root filesystem, and its partition when it has one, to its
+ * resized disk, then exits non-zero unless `df` shows at least `minMib`.
+ * The resize can take a moment to reach the guest, hence the retries.
+ */
+const growRootFs = (minMib: number) =>
+  [
+    'n=$(basename "$(readlink -f /sys/dev/block/$(mountpoint -d /))")',
+    "dev=/dev/$n",
+    `[ -b "$dev" ] || mknod "$dev" b $(mountpoint -d / | tr : ' ')`,
+    "for i in $(seq 1 30); do",
+    '  if [ -e /sys/class/block/$n/partition ]; then growpart /dev/$(basename "$(readlink -f /sys/class/block/$n/..)") $(cat /sys/class/block/$n/partition) >/dev/null 2>&1 || true; fi',
+    '  case $(findmnt -no FSTYPE /) in ext*) resize2fs "$dev" >/dev/null 2>&1 ;; xfs) xfs_growfs / >/dev/null 2>&1 ;; btrfs) btrfs filesystem resize max / >/dev/null 2>&1 ;; esac',
+    "  s=$(df -m --output=size / | tail -1 | tr -d ' ')",
+    `  [ "$s" -ge ${minMib} ] && exit 0`,
+    "  sleep 2",
+    "done",
+    `echo "root filesystem is $s MiB, wanted ${minMib}" >&2`,
+    "exit 1",
+  ].join("\n");
 
 /** The daemon answers within seconds of boot; this bounds a VM that never serves. */
 const DAEMON_BOOT_TIMEOUT_MS = 120_000;
@@ -122,21 +156,24 @@ const RETIRE_SWEEP_MS = 30 * 60_000;
 /** How long before Freestyle's auto-delete the retire sweep looks at a VM. */
 const RETIRE_MARGIN_MS = 2 * 60 * 60_000;
 /** A VM older than this is no longer kept for its unsaved work. */
-const KEEP_UNSAVED_MAX_MS = 30 * 24 * 60 * 60_000;
+const KEEP_UNSAVED_MAX_MS = 3 * 24 * 60 * 60_000;
 /**
  * Exits 0 when the sandbox's repo has nothing git's remote lacks: no changed
- * or untracked file, no commit outside a remote-tracking ref. A sandbox with
- * no repository still has the directory, without `.git`, and has nothing to
- * lose. Local only, so
- * an expired push token can't make a clean VM look unsaved. Any git failure
- * exits non-zero, which keeps the VM.
+ * or untracked file, no commit outside a remote-tracking ref or a branch head
+ * `ls-remote` lists. A `--depth 1` clone tracks only the branch it cloned, so
+ * a branch pushed later has no remote-tracking ref; `ls-remote` covers it.
+ * When `ls-remote` fails (an expired push token), the local refs still decide,
+ * so a token can't make a clean VM look unsaved. A sandbox with no repository
+ * still has the directory, without `.git`, and has nothing to lose. Any other
+ * git failure exits non-zero, which keeps the VM.
  */
 const NOTHING_UNSAVED = `docker exec ${CONTAINER} sh -c ${shellQuote(
   [
     `cd ${WORKDIR}/repo 2>/dev/null || exit 0`,
     `[ -e .git ] || exit 0`,
     `s=$(git -c safe.directory='*' status --porcelain) || exit 1`,
-    `c=$(git -c safe.directory='*' log --branches --not --remotes -1 --format=%H) || exit 1`,
+    `r=$({ git -c safe.directory='*' for-each-ref --format='%(objectname)' refs/remotes; GIT_TERMINAL_PROMPT=0 git -c safe.directory='*' -c credential.helper= -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 ls-remote --heads origin 2>/dev/null | cut -f1; } | git -c safe.directory='*' cat-file --batch-check='%(objectname) %(objecttype)' | sed -n 's/^\\([0-9a-f]*\\) commit$/^\\1/p')`,
+    `c=$(printf '%s\\n' "$r" | git -c safe.directory='*' rev-list --branches --stdin -1) || exit 1`,
     `[ -z "$s" ] && [ -z "$c" ]`,
   ].join("; "),
 )}`;
@@ -424,14 +461,17 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
   }
 
-  private baseSnapshot(): Promise<string> {
+  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
     const { image, sidecarImage } = this;
     const namespaceMode = this.allowUserNamespaces ? "\nuser-namespaces" : "";
     // In the slug so that setting or rotating the key builds a new snapshot.
     const signing = this.commitSigning
       ? `\nsigning\n${this.commitSigning.email}\n${this.commitSigning.privateKey}`
       : "";
-    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}`).digest("hex").slice(0, 16)}`;
+    // Only `small` is in the slug, so `medium` keeps the slug the base had before sizes.
+    const from = FREESTYLE_BASES[size];
+    const sized = from ? `\nsize:${size}\nstorage:${from.storageMib}` : "";
+    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
     if (this.knownSnapshots.has(slug)) return Promise.resolve(slug);
     return this.snapshotInflight.run(slug, async () => {
       if (await this.snapshotExists(slug)) {
@@ -440,6 +480,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       }
       console.log(`[${LOG_LABEL}] building base snapshot ${slug} for ${image}`);
       const { vm } = await this.freestyle.vms.create({
+        ...(from ? { snapshotId: from.snapshotId } : {}),
         ttlSeconds: 1800,
         firewall: {
           rules: [
@@ -448,6 +489,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         },
       });
       try {
+        if (from) {
+          await vm.resize({ storage: from.storageMib });
+          await this.run(
+            vm,
+            `sudo sh -c ${shellQuote(growRootFs(Math.floor(from.storageMib * 0.9)))}`,
+            { timeoutMs: 120_000 },
+          );
+        }
         await this.run(
           vm,
           `docker pull -q ${shellQuote(image)} && docker pull -q ${shellQuote(sidecarImage)}`,
@@ -1086,7 +1135,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       opts.repoSnapshot && opts.repo
         ? lookUpHead(opts.repo.cloneUrl)
         : undefined;
-    const base = await this.baseSnapshot();
+    const base = await this.baseSnapshot(opts.vmSize);
     let choice = await this.repoSnapshotFor(opts, base, head);
     step("snapshot");
     const token = randomBytes(24).toString("hex");
@@ -1579,9 +1628,11 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   /**
    * Look at every paused VM of ours that Freestyle is about to delete. One with
    * nothing unsaved is deleted now. One whose repo holds work git's remote
-   * lacks is started and paused again, which resets Freestyle's clock, so it
-   * stays until a returning user's next run pushes the work (or for
-   * `KEEP_UNSAVED_MAX_MS`). Returns the handles deleted; never throws.
+   * lacks is stopped, which pushes the work, and deleted once that push is
+   * confirmed. When it isn't, the VM is paused again, which resets Freestyle's
+   * clock, so it stays until a returning user's next run pushes the work; past
+   * `KEEP_UNSAVED_MAX_MS` it is deleted anyway. Returns the handles deleted;
+   * never throws.
    *
    * ponytail: a kept VM costs one start a day; a per-VM "kept" mark would
    * save that if many pile up.
@@ -1631,26 +1682,38 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
     const deletesAt = lastUp + data.autoDeleteSeconds * 1000;
     if (Date.now() < deletesAt - RETIRE_MARGIN_MS) return null;
-    if (Date.now() - Date.parse(data.createdAt) > KEEP_UNSAVED_MAX_MS) {
-      return null;
-    }
+    const keepable =
+      Date.now() - Date.parse(data.createdAt) <= KEEP_UNSAVED_MAX_MS;
     const vm = this.freestyle.vms.ref(data.id);
+    const retire = async (why: string) => {
+      await vm.delete();
+      this.lookups.delete(handle);
+      this.appIngress.delete(handle);
+      console.log(`[${LOG_LABEL}] retired ${handle}: ${why}`);
+      return handle;
+    };
     try {
       await vm.start();
       const { statusCode } = await vm.exec({
         command: NOTHING_UNSAVED,
         timeoutMs: 60_000,
       });
-      if (statusCode === 0) {
-        await vm.delete();
-        this.lookups.delete(handle);
-        this.appIngress.delete(handle);
-        console.log(`[${LOG_LABEL}] retired ${handle}: nothing unsaved`);
-        return handle;
-      }
+      if (statusCode === 0) return await retire("nothing unsaved");
       // A user who came back while this ran keeps their VM running.
       const idleMs = await daemonIdleMs(this.daemonUrl(handle));
-      if (idleMs === null || idleMs >= RETIRE_MARGIN_MS) await pauseVm(vm);
+      if (idleMs !== null && idleMs < RETIRE_MARGIN_MS) return null;
+      // The daemon's shutdown sync pushes the work, to a rescue branch when
+      // the remote branch moved on.
+      if (await this.syncedOnShutdown(vm)) {
+        return await retire("pushed its unsaved work on shutdown");
+      }
+      if (!keepable) {
+        return await retire("unsaved work could not be pushed, past keeping");
+      }
+      await vm
+        .exec({ command: `docker start ${SIDECAR} ${CONTAINER}` })
+        .catch(() => {});
+      await pauseVm(vm);
       console.warn(
         `[${LOG_LABEL}] kept ${handle} (VM ${data.id}): its repo has work that is not on the remote`,
       );

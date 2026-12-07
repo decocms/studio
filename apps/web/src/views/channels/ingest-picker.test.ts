@@ -4,6 +4,7 @@ import {
   changeSummary,
   PICKER_SOURCES,
   type PickerRow,
+  pickerAccess,
   pickerOf,
   tickedIds,
 } from "./ingest-picker.ts";
@@ -386,5 +387,49 @@ describe("autoTickOf", () => {
     expect(autoTickOf({ auto_tick: ["SPACE"] })).toEqual(["SPACE"]);
     expect(autoTickOf({ auto_tick: [] })).toEqual([]);
     expect(autoTickOf({})).toBeNull();
+  });
+});
+
+describe("pickerAccess", () => {
+  const save = { save: "save_space_selection" };
+  const listed = (ownerOnly: boolean) => [
+    { name: "list_account_spaces", owner_only: false },
+    { name: "save_space_selection", owner_only: ownerOnly },
+  ];
+  const owner = (you: boolean, name: string | null = "Account Owner") => ({
+    email: "owner@example.com",
+    name,
+    you,
+  });
+
+  it("is anyone's with channels:manage when the save isn't owner-only", () => {
+    expect(pickerAccess(save, listed(false), null)).toEqual({ kind: "shared" });
+    expect(pickerAccess(save, listed(false), owner(false))).toEqual({
+      kind: "shared",
+    });
+  });
+
+  it("is the owner's when they are the caller", () => {
+    expect(pickerAccess(save, listed(true), owner(true))).toEqual({
+      kind: "owner",
+    });
+  });
+
+  it("is locked for anyone else, naming the owner by name or email", () => {
+    expect(pickerAccess(save, listed(true), owner(false))).toEqual({
+      kind: "locked",
+      owner: "Account Owner",
+    });
+    expect(pickerAccess(save, listed(true), owner(false, null))).toEqual({
+      kind: "locked",
+      owner: "owner@example.com",
+    });
+  });
+
+  it("is locked for everyone while the owner isn't known", () => {
+    expect(pickerAccess(save, listed(true), null)).toEqual({
+      kind: "locked",
+      owner: null,
+    });
   });
 });

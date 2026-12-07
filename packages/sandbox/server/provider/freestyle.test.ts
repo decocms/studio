@@ -893,6 +893,73 @@ describe("repo snapshots", () => {
     provider.close();
   });
 
+  test("a small VM boots its own grown base and forks only small repo snapshots", async () => {
+    const { fake, snapshots, creates, commands } = client();
+    // Bases are built here too, so the Freestyle base each size boots shows.
+    (fake.vms.snapshots as { get: (slug: string) => Promise<unknown> }).get =
+      async (slug) => {
+        if (snapshots.includes(slug)) return {};
+        throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+      };
+    const resizes: { at: number; storage?: number }[] = [];
+    const create = fake.vms.create.bind(fake.vms);
+    (fake.vms as { create: unknown }).create = async (
+      o: Parameters<typeof create>[0],
+    ) => {
+      const r = await create(o);
+      Object.assign(r.vm, {
+        resize: async (opts: { storage?: number }) => {
+          resizes.push({ at: commands.length, ...opts });
+        },
+      });
+      return r;
+    };
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client: fake,
+    });
+    const built = (prefix: string) =>
+      snapshots.filter((s) => s.startsWith(prefix));
+    const opts = { tenant: TENANT, repo: REPO, repoSnapshot: true };
+
+    await provider.ensure(ref("a"), opts);
+    await settled(() => built("studio-repo-").length > 0);
+    await provider.ensure(ref("b"), { ...opts, vmSize: "small" });
+    await settled(() => built("studio-repo-").length > 1);
+
+    const [base, small] = built("studio-sandbox-");
+    expect(small).toBeDefined();
+    expect(small).not.toBe(base);
+    // Only base builds boot a Freestyle base; the default size names none.
+    expect(
+      creates
+        .map((c) => c.snapshotId)
+        .filter((id) => !String(id).startsWith("studio-")),
+    ).toEqual([undefined, "freestyle/ubuntu-sm"]);
+    // Its disk is grown to 32 GB, filesystem included, before anything lands on it.
+    expect(resizes).toHaveLength(1);
+    expect(resizes[0]?.storage).toBe(32_768);
+    const grow = commands[resizes[0]!.at];
+    expect(grow).toContain("resize2fs");
+    expect(
+      commands
+        .slice(resizes[0]!.at + 1)
+        .some((c) => c.startsWith("docker pull")),
+    ).toBe(true);
+    const [repoBase, repoSmall] = built("studio-repo-");
+    expect(repoSmall).not.toBe(repoBase);
+
+    await provider.ensure(ref("c"), { ...opts, vmSize: "small" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoSmall);
+    await provider.ensure(ref("d"), opts);
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    // `medium` is the default by name: same base, same repo snapshot.
+    await provider.ensure(ref("e"), { ...opts, vmSize: "medium" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    expect(built("studio-sandbox-")).toHaveLength(2);
+    provider.close();
+  });
+
   test("a push to the default branch rebuilds; meanwhile sandboxes fork the previous head's", async () => {
     const { fake, snapshots, creates } = client();
     const provider = new FreestyleSandboxProvider({
@@ -1423,22 +1490,37 @@ describe("retireIdle", () => {
     state: "paused",
     metadata: { "studio-daemon-token": "t" },
     autoDeleteSeconds: DAY,
-    createdAt: ago(3 * DAY * 1000),
+    createdAt: ago(2 * DAY * 1000),
     updatedAt: ago(23 * 60 * 60_000),
     lastNetworkActivity: ago(23 * 60 * 60_000),
     ...extra,
   });
 
-  function fleet(vms: ReturnType<typeof vm>[], unsaved: Set<string>) {
+  function fleet(
+    vms: ReturnType<typeof vm>[],
+    unsaved: Set<string>,
+    synced = new Set<string>(),
+  ) {
     const log: string[] = [];
     const client = {
       vms: {
         list: async () => ({ vms }),
         ref: (id: string) => ({
+          data: async () => ({ state: "running" }),
           start: async () => void log.push(`start ${id}`),
           pause: async () => void log.push(`pause ${id}`),
           delete: async () => void log.push(`delete ${id}`),
-          exec: async () => ({ statusCode: unsaved.has(id) ? 1 : 0 }),
+          exec: async ({ command }: { command: string }) => {
+            if (command.includes("docker stop")) {
+              log.push(`sync ${id}`);
+              return { statusCode: synced.has(id) ? 0 : 1 };
+            }
+            if (command.startsWith("docker start")) {
+              log.push(`restart ${id}`);
+              return { statusCode: 0 };
+            }
+            return { statusCode: unsaved.has(id) ? 1 : 0 };
+          },
         }),
       },
     } as unknown as Freestyle;
@@ -1465,19 +1547,64 @@ describe("retireIdle", () => {
       "start id-clean",
       "delete id-clean",
       "start id-unsaved",
+      "sync id-unsaved",
+      "restart id-unsaved",
       "pause id-unsaved",
     ]);
     provider.close();
   });
 
-  test("leaves VMs that aren't due, aren't ours, never auto-delete, or are past keeping", async () => {
+  test("deletes a VM with unsaved work once its shutdown sync pushed it", async () => {
+    globalThis.fetch = Object.assign(
+      async () => Response.json({ idleMs: DAY * 1000 }),
+      { preconnect: realFetch.preconnect },
+    );
+    const { provider, log } = fleet(
+      [vm("pushed")],
+      new Set(["id-pushed"]),
+      new Set(["id-pushed"]),
+    );
+    expect(await provider.retireIdle()).toEqual(["pushed"]);
+    expect(log).toEqual([
+      "start id-pushed",
+      "sync id-pushed",
+      "delete id-pushed",
+    ]);
+    provider.close();
+  });
+
+  test("keeps unsaved work for 3 days at most", async () => {
+    globalThis.fetch = Object.assign(
+      async () => Response.json({ idleMs: DAY * 1000 }),
+      { preconnect: realFetch.preconnect },
+    );
+    const { provider, log } = fleet(
+      [
+        vm("young", { createdAt: ago(3 * DAY * 1000 - 60_000) }),
+        vm("old", { createdAt: ago(3 * DAY * 1000 + 60_000) }),
+      ],
+      new Set(["id-young", "id-old"]),
+    );
+    expect(await provider.retireIdle()).toEqual(["old"]);
+    expect(log).toEqual([
+      "start id-young",
+      "sync id-young",
+      "restart id-young",
+      "pause id-young",
+      "start id-old",
+      "sync id-old",
+      "delete id-old",
+    ]);
+    provider.close();
+  });
+
+  test("leaves VMs that aren't due, aren't ours, or never auto-delete", async () => {
     const { provider, log } = fleet(
       [
         vm("recent", { lastNetworkActivity: ago(60 * 60_000) }),
         vm("foreign", { metadata: {} }),
         vm("detached", { slug: "" }),
         vm("forever", { autoDeleteSeconds: null }),
-        vm("ancient", { createdAt: ago(40 * DAY * 1000) }),
       ],
       new Set(),
     );
@@ -1496,7 +1623,7 @@ describe("retireIdle", () => {
     provider.close();
   });
 
-  test("the check reads the repo locally: unsaved means a changed file or an unpushed commit", async () => {
+  test("unsaved means a changed file or a commit the remote lacks", async () => {
     let command = "";
     const client = {
       vms: {
@@ -1562,6 +1689,24 @@ describe("retireIdle", () => {
       git(repo, "push", "-q", "origin", "HEAD:feature");
       git(repo, "fetch", "-q", "origin");
       expect(check(repo)).toBe(0);
+
+      // A `--depth 1` clone tracks only its branch, so a branch pushed later
+      // has no remote-tracking ref: the remote's own heads say it is pushed.
+      const shallow = join(root, "shallow");
+      git(root, "clone", "-q", "--depth", "1", `file://${remote}`, shallow);
+      git(shallow, "config", "user.email", "t@example.com");
+      git(shallow, "config", "user.name", "t");
+      git(shallow, "checkout", "-q", "-b", "later");
+      git(shallow, "commit", "-q", "--allow-empty", "-m", "c");
+      expect(check(shallow)).not.toBe(0);
+      git(shallow, "push", "-q", "-u", "origin", "later");
+      expect(check(shallow)).toBe(0);
+
+      // An unreachable remote leaves the decision to the local refs.
+      git(repo, "remote", "set-url", "origin", join(root, "gone.git"));
+      expect(check(repo)).toBe(0);
+      git(repo, "commit", "-q", "--allow-empty", "-m", "d");
+      expect(check(repo)).not.toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

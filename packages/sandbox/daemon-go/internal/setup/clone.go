@@ -484,6 +484,10 @@ func SpawnClone(deps CloneDeps) CloneResult {
 	if code := runNetworkStep(cloneCmd, deps); code != 0 {
 		return CloneResult{Code: code}
 	}
+	// --depth implies --single-branch, whose fetch refspec maps only the cloned
+	// branch. A `push -u` of any other branch then never creates its
+	// origin/<branch>, so the pushed work looks unpushed to `--not --remotes`.
+	runStep(gitArgv("-C", dir, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"), deps)
 	if branchToForkLocally != "" {
 		return finalize(CloneResult{Code: runStep(gitArgv("-C", dir, "checkout", "-B", branchToForkLocally), deps)})
 	}

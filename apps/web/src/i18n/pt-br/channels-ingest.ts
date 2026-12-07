@@ -52,6 +52,12 @@ export const channelsIngest = {
   "channelsIngest.saved": "Salvo: {count} marcadas",
   "channelsIngest.privateNote":
     "DMs e conversas em grupo marcadas ficam guardadas nesta organização, onde todos que podem ler canais conseguem lê-las.",
+  "channelsIngest.owner.locked":
+    "Só {name}, que conectou esta conta, pode mudar o que ela ingere. Você pode ver o que ela ingere agora.",
+  "channelsIngest.owner.unknown":
+    "Só quem conectou esta conta pode mudar o que ela ingere. O Studio ainda não sabe quem foi: confira de novo em um minuto.",
+  "channelsIngest.owner.you":
+    "Você conectou esta conta, então só você escolhe o que ela ingere.",
   "channelsIngest.autoTick.title": "Marcar conversas novas automaticamente",
   "channelsIngest.autoTick.description":
     "Os tipos que esta conta marca sozinha na primeira vez que os vê. O Studio não consegue ler a configuração atual: aplicar a substitui exatamente pelo que estiver marcado aqui.",

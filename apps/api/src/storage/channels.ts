@@ -629,15 +629,28 @@ export class ChannelsStorage {
    * the account there (`externalId`), and whether a deployment admin linked
    * the two (`linked`). Only the link says the account is this org's: the
    * org's member wrote `external_id`, and holds the token that feeds
-   * `last_event_at`.
+   * `last_event_at`. `kind` and `ownerEmail` are the account's as the hub
+   * has them (null until the forwarder first copies them).
    */
   async actionTarget(
     organizationId: string,
     connectionId: string,
-  ): Promise<{ source: string; externalId: string; linked: boolean } | null> {
+  ): Promise<{
+    source: string;
+    externalId: string;
+    linked: boolean;
+    kind: string | null;
+    ownerEmail: string | null;
+  } | null> {
     const row = await this.db
       .selectFrom("channels.connections")
-      .select(["source", "external_id", "source_linked_at"])
+      .select([
+        "source",
+        "external_id",
+        "source_linked_at",
+        "source_kind",
+        "source_owner_email",
+      ])
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
       .executeTakeFirst();
@@ -646,7 +659,34 @@ export class ChannelsStorage {
           source: row.source,
           externalId: row.external_id,
           linked: row.source_linked_at !== null,
+          kind: row.source_kind,
+          ownerEmail: row.source_owner_email,
         }
+      : null;
+  }
+
+  /**
+   * The org's member whose verified email is `email`: who a connection's
+   * account belongs to, in Studio's terms. An unverified email names nobody,
+   * so no one can claim an account by signing up with its owner's address.
+   */
+  async memberByEmail(
+    organizationId: string,
+    email: string,
+  ): Promise<{ id: string; name: string | null; email: string } | null> {
+    const row = await this.db
+      .selectFrom("member")
+      .innerJoin("user", "user.id", "member.userId")
+      .select(["user.id", "user.name", "user.email"])
+      .where("member.organizationId", "=", organizationId)
+      .where(
+        sql<boolean>`lower("user"."email") = ${email.trim().toLowerCase()}`,
+      )
+      // Postgres keeps it as a boolean, whatever the table type says.
+      .where(sql<boolean>`"user"."emailVerified" is true`)
+      .executeTakeFirst();
+    return row
+      ? { id: row.id, name: row.name || null, email: row.email }
       : null;
   }
 
@@ -904,6 +944,27 @@ export class ChannelsStorage {
         source_synced_at: new Date(),
       })
       .where("id", "=", connectionId)
+      .execute();
+  }
+
+  /**
+   * The account's kind and who connected it, as the hub has them. Written
+   * only when they changed, so a tick that finds them the same writes nothing.
+   */
+  async recordSourceAccount(
+    connectionId: string,
+    account: { kind: string | null; ownerEmail: string | null },
+  ): Promise<void> {
+    await this.db
+      .updateTable("channels.connections")
+      .set({
+        source_kind: account.kind,
+        source_owner_email: account.ownerEmail,
+      })
+      .where("id", "=", connectionId)
+      .where(
+        sql<boolean>`(source_kind, source_owner_email) is distinct from (${account.kind}::text, ${account.ownerEmail}::text)`,
+      )
       .execute();
   }
 
