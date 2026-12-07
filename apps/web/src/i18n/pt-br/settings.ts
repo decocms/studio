@@ -652,7 +652,7 @@ export const settings = {
   "settings.agentTools.chatHarnessCodexTitle":
     "Usar Codex em novos chats no sandbox",
   "settings.agentTools.chatHarnessCodexDescription":
-    "Novos chats rodam com Codex para membros que vinculam a assinatura do ChatGPT em Provedores de IA, ou para todos quando um provedor da API Responses está conectado. Os outros chats usam o Claude Code. Os chats existentes mantêm seu runtime.",
+    "Novos chats rodam com Codex para membros que vinculam a assinatura do ChatGPT em Provedores de IA, ou para todos quando um provedor da API Responses está conectado. Com isto desligado, quem vincula o ChatGPT e nenhum plano Claude ou Copilot também usa Codex. Os outros chats usam o Claude Code. Os chats existentes mantêm seu runtime.",
   "settings.codexSubscription.connect": "Vincular",
   "settings.codexSubscription.connected": "Assinatura do ChatGPT vinculada",
   "settings.codexSubscription.disconnect": "Desconectar",
