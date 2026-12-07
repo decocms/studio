@@ -52,9 +52,7 @@ import { isTransientStreamError } from "@/harnesses/decopilot/built-in-tools/sub
 import type { HarnessId, HarnessStreamInput } from "@/harnesses/lib/types";
 import { sanitizeStreamError } from "@/harnesses/lib/stream-error";
 import {
-  claudeCodeEnvFromCredential,
-  modelClassFromMetadata,
-  MODEL_CLASS_METADATA_KEY,
+  claudeCodeEnvForRun,
   type ClaudeCodeCredential,
 } from "@/harnesses/claude-code-env";
 import { orgFsSandboxPath } from "@/file-storage/mount/provisioning";
@@ -610,21 +608,14 @@ export class SandboxDispatchClient {
     }
     // Fail on an unusable provider BEFORE provisioning a pod: the alternative
     // is a booted sandbox that dies on an opaque model error minutes later.
-    const runMetadata = this.ctx.metadata?.runMetadata;
-    // Task-board runs carry a run class and keep their per-class model.
     const modelEnv =
       this.harnessId === "codex"
         ? codexEnvFromCredential(this.credential, input.models.thinking.id)
-        : runMetadata?.[RUN_CLASS_METADATA_KEY]
-          ? claudeCodeEnvFromCredential(
-              this.credential,
-              modelClassFromMetadata(runMetadata[MODEL_CLASS_METADATA_KEY]),
-            )
-          : claudeCodeEnvFromCredential(
-              this.credential,
-              "chat",
-              input.models.thinking.id,
-            );
+        : claudeCodeEnvForRun(
+            this.credential,
+            this.ctx.metadata?.runMetadata,
+            input.models.thinking.id,
+          );
     if (this.harnessId !== "codex") {
       Object.assign(modelEnv, {
         STUDIO_CODEX_AUTH_JSON: null,

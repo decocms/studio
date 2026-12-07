@@ -16,6 +16,10 @@ import {
   RUN_CLASS_METADATA_KEY,
   type RunClass,
 } from "@/dispatch-queue/run-priority";
+import {
+  MODEL_CLASS_METADATA_KEY,
+  type ClaudeCodeModelClass,
+} from "@/harnesses/claude-code-env";
 import type { Automation } from "@/storage/types";
 
 /**
@@ -32,6 +36,14 @@ import type { Automation } from "@/storage/types";
  * trusted as tool context, never as a way to outrank a person at the keyboard.
  */
 const TRIGGERED_RUN_CLASS: RunClass = "new_task";
+
+/**
+ * Makes a claude-code run use the model configured on the automation. Without
+ * it a trigger-fired run, classed above, is taken for a board run and gets the
+ * board builder's model. Set on a manual run too, so pressing Run tests the
+ * model a trigger will use.
+ */
+const AUTOMATION_MODEL_CLASS: ClaudeCodeModelClass = "automation";
 
 type ModelShape = {
   id: string;
@@ -111,9 +123,17 @@ export function buildStreamRequest(
     }),
   );
 
-  const resolvedRunMetadata = triggerId
-    ? { ...runMetadata, [RUN_CLASS_METADATA_KEY]: TRIGGERED_RUN_CLASS }
-    : runMetadata;
+  const classes = {
+    ...(triggerId ? { [RUN_CLASS_METADATA_KEY]: TRIGGERED_RUN_CLASS } : {}),
+    ...(harnessId === "claude-code"
+      ? { [MODEL_CLASS_METADATA_KEY]: AUTOMATION_MODEL_CLASS }
+      : {}),
+  };
+  // Classes last: a webhook's `run_metadata` must not set either one.
+  const resolvedRunMetadata =
+    runMetadata || Object.keys(classes).length > 0
+      ? { ...runMetadata, ...classes }
+      : undefined;
 
   const request: DispatchRunInput = {
     messages,
