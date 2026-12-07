@@ -3,6 +3,17 @@ import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, type RawBuilder, sql, type Transaction } from "kysely";
 import { z } from "zod";
 import {
+  FEED_CONTEXT_LIMIT,
+  type FeedFilter,
+  type FeedOrder,
+  type FeedPosition,
+  cut,
+  feedAfter,
+  feedFilters,
+  feedOrderBy,
+  searchable,
+} from "./channels-feed";
+import {
   ConversationCopiesChanged,
   conversationHolders,
   copyPeople,
@@ -281,6 +292,25 @@ export interface ChannelMessage {
   author_avatar_path: string | null;
 }
 
+/** A message in the feed, with the conversation and source it was said in. */
+export interface ChannelFeedMessage extends ChannelMessage {
+  conversation_title: string | null;
+  conversation_kind: string;
+  source: string;
+}
+
+/** What a reply hangs from: its thread's first message, or the one replied to. */
+export interface ChannelThreadContext {
+  relation: "thread" | "reply";
+  id: string;
+  ts: string;
+  author_name: string | null;
+  /** Null when withheld at the source or deleted. */
+  text: string | null;
+  truncated: boolean;
+  withheld: boolean;
+}
+
 export const CHANNEL_TOKEN_PREFIX = "chit_";
 
 const hashToken = (token: string) =>
@@ -320,9 +350,6 @@ export const conversationCursorAfter = (last: {
 }): string =>
   encodeCursor({ at: last.last_message_at, c: last.connection_id, e: last.id });
 const MessageCursor = z.object({ ts: z.string(), e: z.string() });
-
-/** The text a search matches; must stay identical to the `messages_fts` index. */
-const searchable = sql`to_tsvector('portuguese', coalesce(text, '') || ' ' || coalesce(derived_text, ''))`;
 
 const json = (value: unknown) =>
   value === undefined ? null : JSON.stringify(value);
@@ -1712,6 +1739,197 @@ export class ChannelsStorage {
       .limit(opts.limit)
       .execute();
     return rows.map(messageOf);
+  }
+
+  /**
+   * Messages across the conversations the caller reads, in time order, one
+   * page past `after`. The same conversation filters as every other read
+   * (a share key's scope, the label filter), and only conversations the
+   * list shows (not deleted). `as` lists one connection (named in
+   * `connectionIds`) under another id: a virtual connection's.
+   */
+  async feedMessages(
+    organizationId: string,
+    opts: FeedFilter & {
+      labelValueIds?: string[];
+      order: FeedOrder;
+      after?: FeedPosition | null;
+      limit: number;
+      as?: string;
+    },
+    scope: ChannelReadScope | null = null,
+  ): Promise<{ messages: ChannelFeedMessage[]; more: boolean }> {
+    let q = this.db
+      .selectFrom("channels.messages as m")
+      .innerJoin("channels.conversations as c", (join) =>
+        join
+          .onRef("c.connection_id", "=", "m.connection_id")
+          .onRef("c.external_id", "=", "m.conversation_id"),
+      )
+      .innerJoin("channels.connections as cn", "cn.id", "m.connection_id")
+      .leftJoin("channels.people as p", (join) =>
+        join
+          .onRef("p.connection_id", "=", "m.connection_id")
+          .onRef("p.external_id", "=", "m.author_id")
+          .onRef("p.organization_id", "=", "m.organization_id"),
+      )
+      // Not `raw`: a source's whole payload, of which the feed needs one flag.
+      .select([
+        "m.connection_id",
+        "m.conversation_id",
+        "m.external_id",
+        "m.author_id",
+        "m.author_name",
+        "m.ts",
+        "m.text",
+        "m.derived_text",
+        "m.kind",
+        "m.reply_to",
+        "m.thread_id",
+        "m.attachments",
+        "m.offset_ms",
+        "m.duration_ms",
+        "m.edited_at",
+        "m.deleted_at",
+        "p.name as person_name",
+        sql<string | null>`p.raw #>> '{avatar,path}'`.as("person_avatar_path"),
+        sql<boolean>`coalesce(m.raw @> '{"withheld": true}'::jsonb, false)`.as(
+          "withheld",
+        ),
+        "c.title as conversation_title",
+        "c.kind as conversation_kind",
+        "cn.source as connection_source",
+      ])
+      .where("m.organization_id", "=", organizationId)
+      .where("c.organization_id", "=", organizationId)
+      .where("c.deleted_at", "is", null);
+    for (const filter of conversationFilters("c", scope, opts.labelValueIds)) {
+      q = q.where(filter);
+    }
+    for (const filter of feedFilters(opts)) q = q.where(filter);
+    if (opts.after) q = q.where(feedAfter(opts.after, opts.order, opts.as));
+    const rows = await q
+      .orderBy(feedOrderBy(opts.order, opts.as))
+      .limit(opts.limit + 1)
+      .execute();
+    return {
+      messages: rows.slice(0, opts.limit).map((r) => ({
+        ...messageOf({ ...r, raw: { withheld: r.withheld } }),
+        connection_id: opts.as ?? r.connection_id,
+        conversation_title: r.conversation_title,
+        conversation_kind: r.conversation_kind,
+        source: r.connection_source,
+      })),
+      more: rows.length > opts.limit,
+    };
+  }
+
+  /**
+   * For each reply among `messages`, the message it hangs from, in its own
+   * conversation: the thread's first message when it is in a thread (a
+   * thread named after a message is that message's), else the message it
+   * replies to. Keyed by connection, conversation and message id.
+   */
+  async threadContext(
+    organizationId: string,
+    messages: {
+      connection_id: string;
+      conversation_id: string;
+      id: string;
+      ts: string;
+      thread_id: string | null;
+      reply_to: string | null;
+    }[],
+  ): Promise<Map<string, ChannelThreadContext>> {
+    const found = new Map<string, ChannelThreadContext>();
+    const replies = messages.filter(
+      (m) => m.thread_id !== null || m.reply_to !== null,
+    );
+    if (replies.length === 0) return found;
+    const { rows } = await sql<{
+      connection_id: string;
+      conversation_id: string;
+      id: string;
+      root_id: string;
+      root_ts: Date;
+      root_author: string | null;
+      root_text: string | null;
+      root_withheld: boolean;
+      in_thread: boolean;
+    }>`
+      select
+        x.connection_id,
+        x.conversation_id,
+        x.id,
+        r.external_id as root_id,
+        r.ts as root_ts,
+        coalesce(r.author_name, rp.name) as root_author,
+        case when r.deleted_at is null
+          and not coalesce(r.raw @> '{"withheld": true}'::jsonb, false)
+          then left(coalesce(r.text, r.derived_text), ${FEED_CONTEXT_LIMIT + 1}::int)
+        end as root_text,
+        coalesce(r.raw @> '{"withheld": true}'::jsonb, false) as root_withheld,
+        k.in_thread
+      from (values ${sql.join(
+        replies.map(
+          (m) =>
+            sql`(${m.connection_id}::text, ${m.conversation_id}::text, ${m.id}::text, ${m.ts}::timestamptz, ${m.thread_id}::text, ${m.reply_to}::text)`,
+        ),
+      )}) as x(connection_id, conversation_id, id, ts, thread_id, reply_to)
+      -- Each candidate is one index lookup: the thread's first message
+      -- before this one, the message the thread is named after, the
+      -- message replied to. A thread wins over a reply.
+      cross join lateral (
+        select c.external_id, c.in_thread from (
+          (select t.external_id, t.ts, true as in_thread
+            from channels.messages t
+            where t.connection_id = x.connection_id
+              and t.conversation_id = x.conversation_id
+              and t.thread_id = x.thread_id
+              and (t.ts, t.external_id) < (x.ts, x.id)
+            order by t.ts, t.external_id
+            limit 1)
+          union all
+          (select t.external_id, t.ts, true
+            from channels.messages t
+            where t.connection_id = x.connection_id
+              and t.conversation_id = x.conversation_id
+              and t.external_id = x.thread_id
+              and t.external_id <> x.id)
+          union all
+          (select t.external_id, t.ts, false
+            from channels.messages t
+            where t.connection_id = x.connection_id
+              and t.conversation_id = x.conversation_id
+              and t.external_id = x.reply_to
+              and t.external_id <> x.id)
+        ) c
+        order by c.in_thread desc, c.ts, c.external_id
+        limit 1
+      ) k
+      join channels.messages r
+        on r.connection_id = x.connection_id
+        and r.conversation_id = x.conversation_id
+        and r.external_id = k.external_id
+      left join channels.people rp
+        on rp.connection_id = r.connection_id
+        and rp.external_id = r.author_id
+        and rp.organization_id = r.organization_id
+      where r.organization_id = ${organizationId}
+    `.execute(this.db);
+    for (const r of rows) {
+      const text = cut(r.root_text, FEED_CONTEXT_LIMIT);
+      found.set(`${r.connection_id}\u0000${r.conversation_id}\u0000${r.id}`, {
+        relation: r.in_thread ? "thread" : "reply",
+        id: r.root_id,
+        ts: iso(r.root_ts),
+        author_name: r.root_author,
+        text: text.text,
+        truncated: text.cut,
+        withheld: r.root_withheld,
+      });
+    }
+    return found;
   }
 
   // -------------------------------------------------------------------------

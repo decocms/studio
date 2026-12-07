@@ -911,6 +911,84 @@ export interface StudioToolIO {
       }[];
     };
   };
+  CHANNELS_MESSAGE_FEED: {
+    input: {
+      since?: string | undefined;
+      until?: string | undefined;
+      label_value_ids?: string[] | undefined;
+      connection_ids?: string[] | undefined;
+      conversation_ids?: string[] | undefined;
+      source?:
+        | "discord"
+        | "slack"
+        | "teams"
+        | "whatsapp"
+        | "grain"
+        | "gchat"
+        | undefined;
+      author?: string | undefined;
+      query?: string | undefined;
+      kinds?: string[] | undefined;
+      replies_only?: boolean | undefined;
+      include_thread_context?: boolean | undefined;
+      order?: "asc" | "desc" | undefined;
+      limit?: number | undefined;
+      cursor?: string | undefined;
+    };
+    output: {
+      messages: {
+        id: string;
+        ts: string;
+        conversation: {
+          connection_id: string;
+          id: string;
+          title: string | null;
+          source: string;
+        };
+        author_id: string | null;
+        author_name: string | null;
+        text: string | null;
+        derived_text: string | null;
+        truncated: boolean;
+        kind: string | null;
+        reply_to: string | null;
+        thread_id: string | null;
+        edited_at: string | null;
+        withheld: boolean;
+        attachments: {
+          name: string | null;
+          type: string | null;
+          size: number | null;
+          path?: string | undefined;
+          url?: string | undefined;
+          status?: string | undefined;
+        }[];
+        thread_context?:
+          | {
+              relation: "thread" | "reply";
+              id: string;
+              ts: string;
+              author_name: string | null;
+              text: string | null;
+              truncated: boolean;
+              withheld: boolean;
+            }
+          | null
+          | undefined;
+      }[];
+      conversations: {
+        connection_id: string;
+        id: string;
+        title: string | null;
+        source: string;
+        messages: number;
+        first_ts: string;
+        last_ts: string;
+        url: string | null;
+      }[];
+      next_cursor: string | null;
+    };
+  };
   CHANNELS_ACTION_LIST: {
     input: { connection_id: string };
     output: {

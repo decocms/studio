@@ -450,6 +450,7 @@ describe("channels share keys", () => {
         "CHANNELS_CONVERSATION_LIST",
         "CHANNELS_MESSAGE_LIST",
         "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_MESSAGE_FEED",
         "CHANNELS_LABEL_LIST",
       ],
     });
@@ -472,6 +473,7 @@ describe("channels share keys", () => {
         "CHANNELS_CONVERSATION_LIST",
         "CHANNELS_MESSAGE_LIST",
         "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_MESSAGE_FEED",
         "CHANNELS_LABEL_LIST",
         "CHANNELS_ACTION_SEND",
       ],
