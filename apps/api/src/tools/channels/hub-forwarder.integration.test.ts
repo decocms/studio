@@ -177,7 +177,8 @@ describe("hub forwarder", () => {
     await admin.query(`
       CREATE SCHEMA channels;
       CREATE TABLE channels.connections (
-        id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL);
+        id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL,
+        kind text, owner_email text);
       CREATE TABLE channels.conversations (
         id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL,
         kind text, title text, parent_id text, space text,
@@ -227,6 +228,29 @@ describe("hub forwarder", () => {
     await admin?.end();
     await closeTestPgDatabase(database);
     await rm(`./data/assets/${orgId}`, { recursive: true, force: true });
+  });
+
+  test("copies the account's kind and who connected it, and keeps up with the hub", async () => {
+    const { id, hubId } = await connect();
+    const target = () => channels.actionTarget(orgId, id);
+    expect(await target()).toMatchObject({ kind: null, ownerEmail: null });
+
+    await admin.query(
+      `UPDATE channels.connections SET kind = 'indexer', owner_email = ' owner@example.com ' WHERE id = $1`,
+      [hubId],
+    );
+    expect(await forward(id)).toEqual({ forwarded: 0 });
+    expect(await target()).toMatchObject({
+      kind: "indexer",
+      ownerEmail: "owner@example.com",
+    });
+
+    await admin.query(
+      `UPDATE channels.connections SET kind = 'bot', owner_email = NULL WHERE id = $1`,
+      [hubId],
+    );
+    await forward(id);
+    expect(await target()).toMatchObject({ kind: "bot", ownerEmail: null });
   });
 
   test("the first sync copies conversations, messages and their authors, ids at the source", async () => {

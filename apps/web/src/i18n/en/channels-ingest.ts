@@ -50,6 +50,12 @@ export const channelsIngest = {
   "channelsIngest.saved": "Saved: {count} ticked",
   "channelsIngest.privateNote":
     "Ticked DMs and group chats are stored in this organization, where everyone who can read channels can read them.",
+  "channelsIngest.owner.locked":
+    "Only {name}, who connected this account, can change what it ingests. You can see what it ingests now.",
+  "channelsIngest.owner.unknown":
+    "Only the person who connected this account can change what it ingests. Studio doesn't know yet who that is: check again in a minute.",
+  "channelsIngest.owner.you":
+    "You connected this account, so only you choose what it ingests.",
   "channelsIngest.autoTick.title": "Tick new conversations automatically",
   "channelsIngest.autoTick.description":
     "The kinds this account ticks by itself the first time it sees them. Studio can't read the current setting: applying replaces it with exactly what is checked here.",

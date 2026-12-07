@@ -63,7 +63,13 @@ const OUTBOX = [
 ];
 
 type Principal =
-  | { kind: "member"; role: string; email?: string }
+  | {
+      kind: "member";
+      role: string;
+      email?: string;
+      /** Another member than the default one. */
+      userId?: string;
+    }
   | {
       kind: "apiKey";
       allowlist: Permission;
@@ -126,13 +132,14 @@ describe("CHANNELS_ACTION tools", () => {
     principal: Principal = { kind: "member", role: "owner" },
   ): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
+    const userId = (principal.kind === "member" && principal.userId) || USER_ID;
     return {
       auth: {
         // An API key's user carries no email; the tool looks it up.
         user:
           principal.kind === "member"
             ? {
-                id: USER_ID,
+                id: userId,
                 email: principal.email ?? "member@example.com",
                 role,
               }
@@ -150,7 +157,7 @@ describe("CHANNELS_ACTION tools", () => {
       },
       organization: { id: ORG_ID, slug: ORG_ID, name: ORG_ID },
       access: new AccessControl(
-        USER_ID,
+        userId,
         toolName,
         boundAuthFor(principal),
         role,
@@ -239,6 +246,8 @@ describe("CHANNELS_ACTION tools", () => {
                   },
                 },
                 { name: "send_message", description: "Send a message" },
+                { name: "list_number_groups" },
+                { name: "save_selection" },
                 { name: "start_pairing", description: "Pair a new number" },
                 { name: "list_numbers", description: "Every number" },
                 { name: "brand_new_tool", description: "Added yesterday" },
@@ -352,6 +361,19 @@ describe("CHANNELS_ACTION tools", () => {
     await channels.setSourceLink(ORG_ID, connectionId, "admin");
     await channels.setSourceLink(ORG_ID, secondConnectionId, "admin");
     await channels.setSourceLink(OTHER_ORG_ID, foreignConnectionId, "admin");
+    // The hub forwarder's copy: a person's own number, connected by USER_ID
+    // (whose email is verified), and a bot's.
+    await sql`UPDATE "user" SET "emailVerified" = true WHERE id = ${USER_ID}`.execute(
+      database.db,
+    );
+    await channels.recordSourceAccount(connectionId, {
+      kind: "indexer",
+      ownerEmail: `${USER_ID}@test.com`,
+    });
+    await channels.recordSourceAccount(secondConnectionId, {
+      kind: "bot",
+      ownerEmail: `${USER_ID}@test.com`,
+    });
     const acme = [{ key: "account", value: "acme" }];
     await channels.ingest(ORG_ID, connectionId, [
       {
@@ -432,15 +454,36 @@ describe("CHANNELS_ACTION tools", () => {
           name: "restart_number",
           description: null,
           scope: "channels:manage",
+          owner_only: false,
           input_schema: { type: "object", properties: {}, required: [] },
         },
         {
           name: "send_message",
           description: "Send a message",
           scope: "channels:send",
+          owner_only: false,
+          input_schema: null,
+        },
+        {
+          name: "list_number_groups",
+          description: null,
+          scope: "channels:manage",
+          owner_only: false,
+          input_schema: null,
+        },
+        {
+          name: "save_selection",
+          description: null,
+          scope: "channels:manage",
+          owner_only: true,
           input_schema: null,
         },
       ],
+      owner: {
+        email: `${USER_ID}@test.com`,
+        name: `Test ${USER_ID}`,
+        you: true,
+      },
     });
   });
 
@@ -642,6 +685,164 @@ describe("CHANNELS_ACTION tools", () => {
       call("save_selection", { groups: [{ selected: true }] }),
     ).rejects.toThrow("must list items with a 'jid'");
     expect(calls.map((c) => c.name)).not.toContain("save_selection");
+  });
+
+  describe("on a person's own account, what it ingests is its owner's to choose", () => {
+    const ADMIN_ID = "user_owner_gate_admin";
+    const admin: Principal = {
+      kind: "member",
+      role: "admin",
+      userId: ADMIN_ID,
+    };
+
+    beforeAll(async () => {
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES (${ADMIN_ID}, 'gate-admin@example.com', true, 'Gate Admin', ${now}, ${now}),
+          ('user_owner_gate_unverified', 'unverified-owner@example.com', false, 'Not Verified', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem-gate-admin', ${ADMIN_ID}, ${ORG_ID}, 'admin', ${now}),
+          ('mem-gate-unverified', 'user_owner_gate_unverified', ${ORG_ID}, 'admin', ${now})
+      `.execute(database.db);
+    });
+
+    /** A fresh linked whatsapp connection, as the forwarder left it. */
+    const linked = async (account: {
+      kind: string | null;
+      ownerEmail: string | null;
+    }) => {
+      const created = await channels.createConnection({
+        organizationId: ORG_ID,
+        source: "whatsapp",
+        externalId: `gate-${crypto.randomUUID()}`,
+      });
+      if (!created) throw new Error("connection not created");
+      await channels.setSourceLink(ORG_ID, created.connection.id, "admin");
+      await channels.recordSourceAccount(created.connection.id, account);
+      return created.connection.id;
+    };
+
+    it("the owner saves the selection", async () => {
+      expect(
+        await call(
+          "save_selection",
+          { finish: true },
+          {
+            kind: "member",
+            role: "owner",
+          },
+        ),
+      ).toEqual({ result: { ok: true, tool: "save_selection" } });
+      expect(calls.map((c) => c.name)).toEqual(["save_selection"]);
+    });
+
+    it("an admin lists what it holds but is refused the save, before the worker hears of it", async () => {
+      expect(await call("list_number_groups", {}, admin)).toEqual({
+        result: { groups: [{ jid: "client@g.us", selected: true }] },
+      });
+      calls.length = 0;
+      await expect(
+        call("save_selection", { finish: true }, admin),
+      ).rejects.toThrow(
+        `Only Test ${USER_ID}, who connected this account, can choose what it ingests.`,
+      );
+      await expect(
+        call("save_selection_draft", { groups: [] }, admin),
+      ).rejects.toThrow("who connected this account");
+      expect(calls).toEqual([]);
+    });
+
+    it("the list says who the owner is and what is theirs only", async () => {
+      const { actions, owner } = await list(admin);
+      expect(owner).toEqual({
+        email: `${USER_ID}@test.com`,
+        name: `Test ${USER_ID}`,
+        you: false,
+      });
+      expect(actions.filter((a) => a.owner_only).map((a) => a.name)).toEqual([
+        "save_selection",
+      ]);
+    });
+
+    it("a bot's number keeps the channels:manage rule", async () => {
+      expect(
+        await call(
+          "save_selection",
+          { finish: true },
+          admin,
+          secondConnectionId,
+        ),
+      ).toEqual({ result: { ok: true, tool: "save_selection" } });
+      const { actions, owner } = await list(admin, secondConnectionId);
+      expect(owner).toBeNull();
+      expect(actions.some((a) => a.owner_only)).toBe(false);
+    });
+
+    it("a business (cloud) number keeps it too", async () => {
+      const id = await linked({ kind: "cloud", ownerEmail: null });
+      expect(await call("save_selection", { finish: true }, admin, id)).toEqual(
+        { result: { ok: true, tool: "save_selection" } },
+      );
+    });
+
+    it("refuses everyone while Studio doesn't know who connected it", async () => {
+      const id = await linked({ kind: null, ownerEmail: null });
+      await expect(
+        call("save_selection", { finish: true }, undefined, id),
+      ).rejects.toThrow("Studio doesn't know yet who that is");
+      const { actions, owner } = await list(admin, id);
+      expect(owner).toBeNull();
+      expect(actions.find((a) => a.name === "save_selection")?.owner_only).toBe(
+        true,
+      );
+      expect(calls.map((c) => c.name)).not.toContain("save_selection");
+    });
+
+    it("names an owner who isn't a member here, and refuses", async () => {
+      const id = await linked({
+        kind: "indexer",
+        ownerEmail: "Someone@Elsewhere.example",
+      });
+      await expect(
+        call("save_selection", { finish: true }, admin, id),
+      ).rejects.toThrow(
+        "Only Someone@Elsewhere.example, who connected this account, can choose what it ingests, and they aren't a member of this organization.",
+      );
+      expect((await list(admin, id)).owner).toEqual({
+        email: "Someone@Elsewhere.example",
+        name: null,
+        you: false,
+      });
+    });
+
+    it("matches the owner's email whatever its case, but only when verified", async () => {
+      const mixed = await linked({
+        kind: "indexer",
+        ownerEmail: "GATE-ADMIN@example.com",
+      });
+      expect(
+        await call("save_selection", { finish: true }, admin, mixed),
+      ).toEqual({ result: { ok: true, tool: "save_selection" } });
+      const unverified = await linked({
+        kind: "indexer",
+        ownerEmail: "unverified-owner@example.com",
+      });
+      await expect(
+        call(
+          "save_selection",
+          { finish: true },
+          {
+            kind: "member",
+            role: "admin",
+            userId: "user_owner_gate_unverified",
+          },
+          unverified,
+        ),
+      ).rejects.toThrow("aren't a member of this organization");
+    });
   });
 
   it("answers a message only of the conversation it sends to", async () => {

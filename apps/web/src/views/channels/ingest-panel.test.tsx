@@ -14,6 +14,9 @@ interface Call {
 
 const state = {
   actions: [] as string[],
+  /** Actions only the account's owner runs, and who that is. */
+  ownerOnly: [] as string[],
+  owner: null as { email: string; name: string | null; you: boolean } | null,
   answers: {} as Record<string, unknown>,
   calls: [] as Call[],
 };
@@ -38,8 +41,10 @@ mock.module("@/lib/studio-tools", () => ({
             name: a,
             description: null,
             scope: "channels:manage",
+            owner_only: state.ownerOnly.includes(a),
             input_schema: {},
           })),
+          owner: state.owner,
         };
       }
       if (name === "CHANNELS_ACTION_CALL" && input.tool) {
@@ -102,6 +107,8 @@ const callsTo = (tool: string) =>
 
 beforeEach(() => {
   state.calls = [];
+  state.ownerOnly = [];
+  state.owner = null;
   state.actions = [
     "list_account_spaces",
     "save_space_selection",
@@ -259,6 +266,73 @@ describe("IngestPanel", () => {
     await view.findByText("Ticked automatically now: Spaces");
     expect(callsTo("set_auto_tick")[0]?.input.arguments).toEqual({
       types: ["SPACE"],
+    });
+  });
+
+  describe("on a person's own account", () => {
+    beforeEach(() => {
+      state.ownerOnly = ["save_space_selection", "set_auto_tick"];
+    });
+
+    test("someone else sees it read-only, with who can change it", async () => {
+      state.owner = {
+        email: "owner@example.com",
+        name: "Account Owner",
+        you: false,
+      };
+      const view = renderPanel("gchat");
+      await view.findByText("Client group");
+      expect(view.getByRole("alert")).toHaveTextContent(
+        "Only Account Owner, who connected this account, can change what it ingests.",
+      );
+      expect(
+        view.getByRole("checkbox", { name: /Project room/ }),
+      ).toBeDisabled();
+      expect(
+        view.getByRole("checkbox", { name: "Tick every conversation shown" }),
+      ).toBeDisabled();
+      expect(
+        view.queryByText("Tick new conversations automatically"),
+      ).toBeNull();
+      expect(view.queryByRole("button", { name: "Save" })).toBeNull();
+      // The list itself still refreshes.
+      fireEvent.click(view.getByRole("button", { name: /Refresh/ }));
+      await waitFor(() =>
+        expect(callsTo("list_account_spaces")).toHaveLength(2),
+      );
+    });
+
+    test("names the owner by email when they aren't a member", async () => {
+      state.owner = { email: "owner@example.com", name: null, you: false };
+      const view = renderPanel("gchat");
+      await view.findByText(/Only owner@example.com, who connected/);
+    });
+
+    test("says Studio doesn't know the owner yet", async () => {
+      const view = renderPanel("gchat");
+      await view.findByText(/Studio doesn't know yet who that is/);
+      expect(
+        view.getByRole("checkbox", { name: /Project room/ }),
+      ).toBeDisabled();
+    });
+
+    test("the owner edits it, and is told only they do", async () => {
+      state.owner = { email: "me@example.com", name: "Me", you: true };
+      const view = renderPanel("gchat");
+      await view.findByText("Client group");
+      expect(
+        view.getByText(
+          "You connected this account, so only you choose what it ingests.",
+        ),
+      ).toBeInTheDocument();
+      fireEvent.click(view.getByRole("checkbox", { name: /Client group/ }));
+      fireEvent.click(view.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(callsTo("save_space_selection")).toHaveLength(1),
+      );
+      expect(
+        view.getByText("Tick new conversations automatically"),
+      ).toBeInTheDocument();
     });
   });
 });

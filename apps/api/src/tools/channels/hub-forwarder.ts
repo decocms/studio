@@ -16,6 +16,10 @@
  * The hub's copy of a message doesn't say where a worker stored its files
  * (`channel-uploads.ts`), so each batch looks them up where Studio would have
  * put them, and removes the folder of a message deleted or withheld there.
+ *
+ * Each tick also copies the hub connection's `kind` and `owner_email`: who
+ * connected the account decides what a person's own account ingests
+ * (`action-binding.ts`, `personal`).
  */
 
 import type { Pool } from "pg";
@@ -309,6 +313,23 @@ async function readHub(
   return { ...batch, people };
 }
 
+/** The hub connection's kind and who connected it; null when it has no row. */
+async function readHubAccount(
+  source: Pool,
+  hubConnectionId: string,
+): Promise<{ kind: string | null; ownerEmail: string | null } | null> {
+  const { rows } = await source.query<{
+    kind: string | null;
+    owner_email: string | null;
+  }>(`SELECT kind, owner_email FROM channels.connections WHERE id = $1`, [
+    hubConnectionId,
+  ]);
+  const [row] = rows;
+  return row
+    ? { kind: row.kind ?? null, ownerEmail: row.owner_email?.trim() || null }
+    : null;
+}
+
 type HubBatch = Awaited<ReturnType<typeof readHub>>;
 
 /** `batch` up to and including its message `last`. */
@@ -386,6 +407,8 @@ export async function forwardConnection(
 ): Promise<{ forwarded: number; error?: string }> {
   const hubConnectionId = `${connection.source}:${connection.externalId}`;
   try {
+    const account = await readHubAccount(source, hubConnectionId);
+    if (account) await storage.recordSourceAccount(connection.id, account);
     const { batch, events, remove } = await resolveBatchFiles(
       connection.source,
       await readHub(

@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   ChevronDown,
   Globe01,
+  Lock01,
   RefreshCw01,
 } from "@untitledui/icons";
 import { useState } from "react";
@@ -43,6 +44,8 @@ import {
   autoTickOf,
   changeSummary,
   type Picker,
+  type PickerAccess,
+  pickerAccess,
   type PickerRow,
   pickerOf,
   PRIVATE_KINDS,
@@ -82,7 +85,8 @@ const KINDS_LABEL: Record<RowKind, TranslationKey> = {
 /**
  * The panel for a connection linked to the channels hub, for someone with
  * `channels:manage`; the caller checks both. Nothing shows when its worker
- * offers no picker.
+ * offers no picker. On a person's own account only the person who connected
+ * it changes the picker; anyone else sees it read-only.
  */
 export function IngestPanel({ connection }: { connection: Connection }) {
   const t = useT();
@@ -121,7 +125,13 @@ export function IngestPanel({ connection }: { connection: Connection }) {
       .map((a) => a.name),
   );
   if (!picker) return null;
-  return <PickerPanel connection={connection} picker={picker} />;
+  return (
+    <PickerPanel
+      connection={connection}
+      picker={picker}
+      access={pickerAccess(picker, actions.data.actions, actions.data.owner)}
+    />
+  );
 }
 
 function Frame({
@@ -185,10 +195,13 @@ function LoadError({
 function PickerPanel({
   connection,
   picker,
+  access,
 }: {
   connection: Connection;
   picker: Picker;
+  access: PickerAccess;
 }) {
+  const locked = access.kind === "locked";
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
@@ -305,6 +318,22 @@ function PickerPanel({
         </Button>
       }
     >
+      {access.kind === "locked" ? (
+        <Alert variant="info">
+          <Lock01 />
+          <AlertDescription>
+            {access.owner
+              ? t("channelsIngest.owner.locked", { name: access.owner })
+              : t("channelsIngest.owner.unknown")}
+          </AlertDescription>
+        </Alert>
+      ) : access.kind === "owner" ? (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Lock01 size={14} className="shrink-0" />
+          {t("channelsIngest.owner.you")}
+        </p>
+      ) : null}
+
       {list.isPending ? (
         <div className="space-y-2 rounded-xl border p-3">
           {["a", "b", "c", "d"].map((k, i) => (
@@ -375,7 +404,7 @@ function PickerPanel({
           <div className="flex items-center gap-2.5 border-b px-3 py-2">
             <Checkbox
               aria-label={t("channelsIngest.tickShown")}
-              disabled={shown.length === 0 || save.isPending}
+              disabled={shown.length === 0 || save.isPending || locked}
               checked={
                 shown.length > 0 && shownTicked === shown.length
                   ? true
@@ -411,7 +440,7 @@ function PickerPanel({
                     row={r}
                     ticked={tickedOf(r)}
                     changed={changes[r.id] !== undefined}
-                    disabled={save.isPending}
+                    disabled={save.isPending || locked}
                     language={language}
                     onToggle={(value) => setTick([r.id], value)}
                   />
@@ -431,7 +460,7 @@ function PickerPanel({
               </li>
             )}
           </ul>
-          {dirty && (
+          {dirty && !locked && (
             <div className="flex flex-col gap-2 border-t bg-muted/40 p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="min-w-0 flex-1 text-sm text-foreground">
@@ -480,7 +509,8 @@ function PickerPanel({
           </p>
         ))}
 
-      {picker.autoTick && (
+      {/* Studio can't read the setting, so there is nothing to show read-only. */}
+      {picker.autoTick && !locked && (
         <AutoTick picker={picker} types={picker.autoTick} run={run} />
       )}
     </Frame>
