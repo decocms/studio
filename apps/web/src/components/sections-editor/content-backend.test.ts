@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { isBlocksV8Project } from "@decocms/shared/blocks-major";
 import {
   blockKeysOfWrite,
+  contentBackendMode,
   contentMode,
   decisionKind,
   contentProbesEnabled,
@@ -123,7 +124,73 @@ describe("selectContentBackend: the Blocks v8 site switch decides, in every mode
     }
   });
 
-  test("Sandbox mode never reads the hosted backend, GitHub mode never the sandbox", () => {
+  test("a coding session on a project with a hosted site reads the hosted draft, never the working tree", () => {
+    const hostedSandbox: Input = { ...sandbox, hostedSite: true };
+    for (const sandboxSite of [...PROBES, "unavailable"] as const) {
+      expect(
+        selectContentBackend({
+          ...hostedSandbox,
+          githubSite: "ready",
+          sandboxSite,
+        }),
+      ).toBe("protocol-github");
+      expect(
+        selectContentBackend({
+          ...hostedSandbox,
+          githubSite: "loading",
+          sandboxSite,
+        }),
+      ).toBe("pending");
+      expect(
+        selectContentBackend({
+          ...hostedSandbox,
+          githubSite: "error",
+          sandboxSite,
+        }),
+      ).toBe("unavailable-github");
+      expect(
+        selectContentBackend({
+          ...hostedSandbox,
+          githubSite: "not-owned",
+          sandboxSite,
+        }),
+      ).toBe("site-not-owned-github");
+    }
+    // A v7 project stays on its sandbox's v7 path, site or not.
+    expect(selectContentBackend({ ...hostedSandbox, v8: false })).toBe(
+      "legacy",
+    );
+    // A connected deco serve still wins.
+    expect(
+      selectContentBackend({ ...hostedSandbox, hasServeConnection: true }),
+    ).toBe("protocol-local");
+  });
+
+  test("the backend mode: only a v8 coding session with a hosted site moves to the hosted draft", () => {
+    for (const mode of ["github", "sandbox", "local"] as const) {
+      for (const v8 of [true, false]) {
+        for (const hostedSite of [true, false]) {
+          expect(contentBackendMode({ mode, v8, hostedSite })).toBe(
+            mode === "sandbox" && v8 && hostedSite ? "github" : mode,
+          );
+        }
+      }
+    }
+    // The probes follow it: the hosted backend's, not the sandbox's.
+    expect(
+      contentProbesEnabled({
+        mode: contentBackendMode({
+          mode: "sandbox",
+          v8: true,
+          hostedSite: true,
+        }),
+        v8: true,
+        workingTreeReady: true,
+      }),
+    ).toEqual({ github: true, sandbox: false });
+  });
+
+  test("Sandbox mode with no hosted site never reads the hosted backend, GitHub mode never the sandbox", () => {
     for (const githubSite of [...PROBES, "not-owned"] as const) {
       expect(selectContentBackend({ ...sandbox, githubSite })).toBe(
         "protocol-sandbox",
