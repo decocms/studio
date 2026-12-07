@@ -5,6 +5,7 @@
  * workflows. Dispatch returns before the workflows finish.
  */
 
+import type { Alert } from "@/storage/alerts";
 import type { AutomationsStorage } from "@/storage/automations";
 import type { Automation, AutomationTrigger } from "@/storage/types";
 import type { ContextMessage } from "./dbos-workflow";
@@ -13,18 +14,18 @@ import {
   type GithubPullRequestDelivery,
 } from "./github-pull-request";
 
-/** What an `alert_opened` run is told about the alert (storage/alerts.ts). */
-export interface OpenedAlert {
-  organizationId: string;
-  id: string;
-  source: string;
-  subjectId: string;
-  rule: string;
-  title: string;
-  body: string;
-  link: string | null;
-  createdAt: string;
-}
+/** What an `alert_opened` run is told about the alert. */
+export type OpenedAlert = Pick<
+  Alert,
+  | "id"
+  | "source"
+  | "subjectId"
+  | "rule"
+  | "title"
+  | "body"
+  | "link"
+  | "createdAt"
+> & { organizationId: string };
 
 // Resolves once the workflow is durably enqueued, not when it finishes.
 export type EventFireFn = (input: {

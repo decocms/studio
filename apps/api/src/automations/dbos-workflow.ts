@@ -72,6 +72,7 @@ import {
   contextMessageId,
   type ResolvedAutomationModel,
 } from "./build-stream-request";
+import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { DEX_ALERTS_SYSTEM_KEY } from "./builtin";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
 import { agentSandboxEnabled } from "@/settings";
@@ -163,8 +164,23 @@ export function automationSystemDatabaseUrl(): string | undefined {
   return runtime?.systemDatabaseUrl;
 }
 
+/** `automation` with the member its run acts as in `created_by`: Dex for
+ *  Dex: alerts, null where Dex isn't a member. The steps after prepare read
+ *  the journaled result, so the lookup runs once per fire. */
+async function withRunner(
+  rt: AutomationRuntime,
+  automation: Automation,
+): Promise<Automation | null> {
+  if (automation.system_key !== DEX_ALERTS_SYSTEM_KEY) return automation;
+  const dex = await rt.storage.memberIdByEmail(
+    automation.organization_id,
+    DEX_EMAIL,
+  );
+  return dex ? { ...automation, created_by: dex } : null;
+}
+
 /** The context a fire runs with: the creator's, or the org's for a built-in
- *  (Dex: alerts runs as Dex, its creator). */
+ *  (Dex: alerts runs as Dex, put in `created_by` by `withRunner`). */
 async function fireContext(
   rt: AutomationRuntime,
   automation: Automation,
@@ -233,6 +249,7 @@ export type FireAutomationOutcome =
         | "creator_invalid"
         | "org_unavailable"
         | "agent_not_found"
+        | "dex_not_member"
         | CardRunSkip
         | JiraRunSkip;
       /** Why a card or Jira run was refused. */
@@ -256,7 +273,8 @@ type PrepareOutcome =
         | "inactive"
         | "creator_invalid"
         | "org_unavailable"
-        | "agent_not_found";
+        | "agent_not_found"
+        | "dex_not_member";
     }
   /** A card run resolves its own model (`enqueueAgentRunForTask`). */
   | { automation: Automation; onCard: CardTarget }
@@ -271,14 +289,13 @@ async function prepareFireStep(
 ): Promise<PrepareOutcome> {
   const rt = requireRuntime();
 
-  const automation = await rt.storage.findById(
-    ctx.automationId,
-    ctx.organizationId,
-  );
-  if (!automation) return { skip: "not_found" };
+  const found = await rt.storage.findById(ctx.automationId, ctx.organizationId);
+  if (!found) return { skip: "not_found" };
   // A run someone asked for runs whether or not the automation fires on its
   // own: off means its starters don't fire.
-  if (!automation.active && !ctx.target?.manual) return { skip: "inactive" };
+  if (!found.active && !ctx.target?.manual) return { skip: "inactive" };
+  const automation = await withRunner(rt, found);
+  if (!automation) return { skip: "dex_not_member" };
 
   const studioCtx = await fireContext(rt, automation);
   if (!studioCtx && automation.system_key) return { skip: "org_unavailable" };

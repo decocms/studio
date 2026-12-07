@@ -1,7 +1,7 @@
 {
   "auth/install-studio-pack-workflow.ts": "2d29e13a9ada45c4dca448391957c75323e1a9d5e5b76d9b79c60a31171dbe29",
   "automations/board-column-transition-workflows.ts": "58aa3b56b8acb3b89823df7784ed8967a17179377d2437f49b97f1d104e21df6",
-  "automations/dbos-workflow.ts": "692218e857659e19513916e192614ccdc0096a8b87cdcc3f427ba88957c1290a",
+  "automations/dbos-workflow.ts": "d2bc8cae29cf83097da1dcbec65839bdeb37a220a8b6ac65098d3e5649726b0f",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
   "dispatch-queue/hosted-harness-workflow.ts": "5cabf3f03759e55c1264eb78e50fa1047b6e67b5a62eb582f60dc6848dd54f01",
   "dispatch-queue/thread-gate-workflow.ts": "2d778d4f178f8fc0517c6f7fb3bf145f765de3d1c8bae66e63d533fbfd840698",
@@ -11,7 +11,7 @@
   "jira/dbos-jira-trigger-sweep.ts": "649651ee57fde683050a71158bf0248162323875ffb705b39d7a549bddd8f20a",
   "monitoring/dbos-alert-emails.ts": "a74bde201575599d8f72fa8ebb7e5e712d422a88ee8511bb197c95048bca69b8",
   "monitoring/dbos-order-ingest-backfill.ts": "2fa1caf868ee5988c875b61071264876ad559d0a51af4ceb66b853d410b8efb6",
-  "monitoring/dbos-order-monitor.ts": "f0be5956df08efc1d228bab9e41008fbf5c59e6383f8ce7c009ee4ec253954cc",
+  "monitoring/dbos-order-monitor.ts": "c93d30901aab66360a8ba7225bbabd27a25b2058c61dfe9983ee5333ce1d6974",
   "monitoring/dbos-retention-workflow.ts": "757e9999af900d9395c6629d4966b84c723512d0a5a8e488f70b7ba634752bd8",
   "monitoring/dbos-traffic-monitor.ts": "a8daf728e5f8d3d548fb0cd3386cf6c3f652603a6bd2697874cfd84b1bc77cb7",
   "notifications/dbos-digest.ts": "cf3de868c0e85d8c7dec44b229e97f63640c18c19d454afceccc66c3d317f6fa",

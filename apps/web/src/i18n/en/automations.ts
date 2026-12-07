@@ -202,7 +202,7 @@ export const automations = {
   "automations.builtin.mentionsDescription":
     "Mention the Super Agent in a card's comments to run it there. With no run on the card, the comment starts one, and the agent answers in that comment's thread; with a run in progress, the comment goes to that run. A reply in a run's thread goes to that run, and picks a finished one up again. One run works a card at a time. Off, a mention is a plain comment.",
   "automations.builtin.dexAlertsDescription":
-    "When a Monitor alert opens, Dex looks into what caused it with the organization's data, acknowledges it with a note on what it found, and tells the people the alert concerns. It runs as Dex, with Dex's role in this organization. Off, alerts wait for someone to acknowledge them.",
+    "When a Monitor alert opens, Dex looks into what caused it with the organization's data, acknowledges it with a note on what it found, and tells the people the alert concerns. It runs as Dex, with Dex's role in this organization, and only while Dex is a member here. Off, alerts wait for someone to acknowledge them.",
   "automations.builtin.description":
     "Studio runs this automation for the board. It follows the board's column instructions and skills; change them there.",
   "automations.columnTransitionDialog.title": "When a card enters a column",

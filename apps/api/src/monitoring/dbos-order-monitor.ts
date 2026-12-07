@@ -254,7 +254,21 @@ async function evaluateOneStore(
       verdicts,
       day.timezone,
     );
-    if (!written) return { connectionId, day: read };
+    if (!written) {
+      // A newer tick wrote first. If this is a recovered tick whose write
+      // committed before the crash, its alerts still need their runs.
+      const opened = await new AlertStorage(requireDb()).openedInTick(
+        organizationId,
+        ORDER_MONITOR_ALERT_SOURCE,
+        connectionId,
+        at,
+      );
+      return {
+        connectionId,
+        day: read,
+        opened: opened.map((alert) => openedAlert(organizationId, alert)),
+      };
+    }
     const { prev, states, opened } = written;
 
     for (const s of states) {

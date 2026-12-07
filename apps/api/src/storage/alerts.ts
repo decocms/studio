@@ -137,6 +137,22 @@ export class AlertStorage {
     return row ? this.byId(input.organizationId, row.id) : null;
   }
 
+  /** Every alert `source` opened on `subjectId` at `createdAt`, one tick's. */
+  async openedInTick(
+    organizationId: string,
+    source: string,
+    subjectId: string,
+    createdAt: Date,
+  ): Promise<Alert[]> {
+    const rows = await this.select(organizationId)
+      .where("a.source", "=", source)
+      .where("a.subject_id", "=", subjectId)
+      .where("a.created_at", "=", createdAt)
+      .orderBy("a.id")
+      .execute();
+    return rows.map(toAlert);
+  }
+
   /**
    * Newest first, `limit` at a time; `cursor` is the previous page's
    * `nextCursor`, null on the last page.

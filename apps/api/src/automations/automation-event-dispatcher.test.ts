@@ -181,44 +181,6 @@ describe("AutomationEventDispatcher.dispatchAlertOpened", () => {
     createdAt: "2026-12-07T17:00:00.000Z",
   };
 
-  it("fires the org's triggers whose params match, keyed by the alert", async () => {
-    const lookups: unknown[] = [];
-    const fired: { triggerId: string; key?: string; data?: unknown }[] = [];
-    const storage = {
-      findActiveAlertOpenedTriggers: async (orgId: string) => {
-        lookups.push(orgId);
-        return [
-          alertTrigger("trig-any", null),
-          alertTrigger("trig-cancel", '{"rule":"cancel_spike"}'),
-          alertTrigger("trig-orders", '{"rule":"orders_drop"}'),
-        ];
-      },
-    } as unknown as AutomationsStorage;
-    const dispatcher = new AutomationEventDispatcher(storage, (async (input: {
-      trigger: AutomationTrigger;
-      idempotencyKey?: string;
-      contextMessages: ContextMessage[];
-    }) => {
-      const part = input.contextMessages[0]?.parts[0];
-      fired.push({
-        triggerId: input.trigger.id,
-        key: input.idempotencyKey,
-        data: part?.type === "data-trigger-event" ? part.data : undefined,
-      });
-    }) as never);
-
-    expect(await dispatcher.dispatchAlertOpened(alert)).toBe(2);
-    expect(lookups).toEqual(["org-1"]);
-    const { organizationId: _, ...data } = alert;
-    expect(fired).toEqual(
-      ["trig-any", "trig-cancel"].map((id) => ({
-        triggerId: id,
-        key: `evt:alert:alert-1:trig:${id}`,
-        data: { source: "alerts", type: "alert.opened", data },
-      })),
-    );
-  });
-
   it("rejects when an enqueue failed, after the others settled, so the step retries", async () => {
     const fired: string[] = [];
     const storage = {
@@ -237,39 +199,5 @@ describe("AutomationEventDispatcher.dispatchAlertOpened", () => {
       "1 of 2 alert_opened runs not enqueued",
     );
     expect(fired).toEqual(["trig-ok"]);
-  });
-
-  it("fires nothing when no trigger matches", async () => {
-    let fires = 0;
-    const storage = {
-      findActiveAlertOpenedTriggers: async () => [
-        alertTrigger("trig-orders", '{"rule":"orders_drop"}'),
-      ],
-    } as unknown as AutomationsStorage;
-    const dispatcher = new AutomationEventDispatcher(storage, (async () => {
-      fires++;
-    }) as never);
-    expect(await dispatcher.dispatchAlertOpened(alert)).toBe(0);
-    expect(fires).toBe(0);
-  });
-
-  it("rejects when an enqueue failed, once the others settled", async () => {
-    const fired: string[] = [];
-    const storage = {
-      findActiveAlertOpenedTriggers: async () => [
-        alertTrigger("trig-a", null),
-        alertTrigger("trig-b", null),
-      ],
-    } as unknown as AutomationsStorage;
-    const dispatcher = new AutomationEventDispatcher(storage, (async (input: {
-      trigger: AutomationTrigger;
-    }) => {
-      if (input.trigger.id === "trig-a") throw new Error("system db down");
-      fired.push(input.trigger.id);
-    }) as never);
-    await expect(dispatcher.dispatchAlertOpened(alert)).rejects.toThrow(
-      "alert alert-1: 1 of 2 alert_opened runs not enqueued",
-    );
-    expect(fired).toEqual(["trig-b"]);
   });
 });

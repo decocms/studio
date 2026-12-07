@@ -152,6 +152,10 @@ export interface AutomationsStorage {
     organizationId: string,
     systemKey: string,
   ): Promise<boolean | null>;
+  memberIdByEmail(
+    organizationId: string,
+    email: string,
+  ): Promise<string | null>;
   findAllCronTriggers(): Promise<
     (AutomationTrigger & { automation: Automation })[]
   >;
@@ -859,6 +863,20 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .where("system_key", "=", systemKey)
       .executeTakeFirst();
     return row?.active ?? null;
+  }
+
+  async memberIdByEmail(
+    organizationId: string,
+    email: string,
+  ): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("member as m")
+      .innerJoin("user as u", "u.id", "m.userId")
+      .select("m.userId")
+      .where("m.organizationId", "=", organizationId)
+      .where("u.email", "=", email)
+      .executeTakeFirst();
+    return row?.userId ?? null;
   }
 
   /**

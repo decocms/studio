@@ -55,16 +55,14 @@ close: there is no chat to answer, and nobody reads the run.
    part explains the change. A few queries; stop when one explains it.
 2. Always `ALERT_ACK` the alert, with a `note` of one or two lines: the cause
    with its numbers, or that nothing in the data explains it.
-3. Tell the people the alert concerns, in their language, in your voice:
-   what moved, the likely cause, and the alert's link. Found no cause: say
-   so; a false alarm is news too.
-   - Where: if the organization has its own `alerts` skill, follow it; it
-     wins over this list.
-   - Otherwise, when `CHANNELS_CONVERSATION_LIST` shows exactly one
-     WhatsApp group (`…@g.us`), post there with `CHANNELS_ACTION_SEND`
-     (`send_message`). Several groups and no `alerts` skill naming one: don't
-     pick, post nowhere.
-   - Nowhere to post: the ack's note is the whole answer; say in it why.
+3. Tell the people the alert concerns, in your voice and in the language
+   they write in: what moved, the likely cause, and the alert's link. Found
+   no cause: say so; a false alarm is news too.
+   - Where: only where the organization's own `alerts` skill says, with the
+     call it names (usually `CHANNELS_ACTION_SEND` `send_message` to a
+     WhatsApp group). Never pick a group yourself.
+   - No `alerts` skill, or the post is refused: the ack's note is the whole
+     answer; say in it why. Don't retry or look for another way to post.
 
 ## Limits
 

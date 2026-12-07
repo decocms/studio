@@ -50,8 +50,9 @@ export function openedAlert(organizationId: string, alert: Alert): OpenedAlert {
 export async function dispatchAlertsOpened(
   alerts: OpenedAlert[],
 ): Promise<void> {
+  if (alerts.length === 0) return;
   const fire = fireAlertOpened;
-  if (!fire) return;
+  if (!fire) throw new Error("[alerts] alert_opened dispatcher not wired");
   const failed = (await Promise.allSettled(alerts.map(fire))).flatMap((r) =>
     r.status === "rejected" ? [r.reason] : [],
   );

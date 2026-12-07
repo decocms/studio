@@ -35,8 +35,9 @@ import {
   AutomationEventDispatcher,
   type OpenedAlert,
 } from "./automation-event-dispatcher";
+import { ensureBuiltinAutomations } from "./builtin";
 import { enqueueAutomationFire } from "./dbos-sync";
-import { setAutomationRuntime } from "./dbos-workflow";
+import { fireAutomationWorkflow, setAutomationRuntime } from "./dbos-workflow";
 
 describe("findActiveAlertOpenedTriggers (real Postgres)", () => {
   let database: StudioDatabase;
@@ -224,5 +225,49 @@ describe("dispatchAlertsOpened in a DBOS step (real Postgres, real DBOS)", () =>
     );
     const steps = await DBOS.listWorkflowSteps(first);
     expect(steps?.map((s) => s.name)).toEqual(["dispatchAlertsOpened"]);
+  });
+
+  it("runs Dex: alerts as Dex where Dex is a member, and skips it elsewhere", async () => {
+    await sql`
+      insert into "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      values ('user_dex', 'dex@deco.bot', true, 'Dex', now(), now())
+      on conflict do nothing
+    `.execute(database.db);
+    await sql`
+      insert into member (id, "organizationId", "userId", role, "createdAt")
+      values ('mem_dex', 'org_1', 'user_dex', 'member', now())
+      on conflict do nothing
+    `.execute(database.db);
+    for (const id of ["org_1", "org_test"]) {
+      await ensureBuiltinAutomations(database.db, { id, createdBy: "user_1" });
+    }
+    const runsAs: string[] = [];
+    setAutomationRuntime({
+      storage,
+      studioContextFactory: async (_org, userId) => {
+        runsAs.push(userId);
+        return null;
+      },
+      systemDatabaseUrl: databaseUrl,
+    });
+
+    const fire = async (organizationId: string) => {
+      const builtin = await storage.findBuiltinTrigger(
+        organizationId,
+        "dex_alerts",
+      );
+      return (
+        await DBOS.startWorkflow(fireAutomationWorkflow)({
+          automationId: builtin!.automationId,
+          organizationId,
+          triggerId: builtin!.triggerId,
+          contextMessages: [],
+        })
+      ).getResult();
+    };
+    expect(await fire("org_test")).toEqual({ skipped: "dex_not_member" });
+    expect(runsAs).toEqual([]);
+    await fire("org_1");
+    expect(runsAs).toEqual(["user_dex"]);
   });
 });
