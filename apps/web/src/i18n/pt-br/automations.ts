@@ -214,7 +214,7 @@ export const automations = {
   "automations.builtin.mentionsDescription":
     "Mencione o Super Agent nos comentários de um card para rodá-lo ali. Sem run no card, o comentário começa um, e o agente responde na thread desse comentário; com um run em andamento, o comentário vai para esse run. Uma resposta na thread de um run vai para esse run, e retoma um que já terminou. Um run por vez em cada card. Desligada, uma menção é um comentário comum.",
   "automations.builtin.dexAlertsDescription":
-    "Quando um alerta do Monitor abre, o Dex investiga a causa com os dados da organização, dá o ack com uma nota do que encontrou e avisa as pessoas a quem o alerta interessa. Roda como o Dex, com o papel dele nesta organização, e só enquanto o Dex for membro dela. Desligada, os alertas esperam alguém dar o ack.",
+    "Quando um alerta do Monitor abre, o Dex investiga a causa com os dados da organização, dá o ack com uma nota do que encontrou e posta onde a skill de alertas da organização disser. Roda como o Dex, com o papel dele nesta organização, e só enquanto o Dex for membro dela. Desligada, os alertas esperam alguém dar o ack.",
   "automations.builtin.description":
     "O Studio roda esta automação para o board. Ela segue as instruções e skills das colunas do board; mude lá.",
   "automations.columnTransitionDialog.title":

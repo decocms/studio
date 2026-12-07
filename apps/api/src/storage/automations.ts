@@ -874,7 +874,10 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .innerJoin("user as u", "u.id", "m.userId")
       .select("m.userId")
       .where("m.organizationId", "=", organizationId)
-      .where("u.email", "=", email)
+      .where(sql<boolean>`lower(u.email) = ${email.toLowerCase()}`)
+      // An unverified email names nobody: no one becomes Dex by signing up
+      // with its address.
+      .where(sql<boolean>`u."emailVerified" is true`)
       .executeTakeFirst();
     return row?.userId ?? null;
   }

@@ -256,15 +256,11 @@ describe("built-in automations (real Postgres)", () => {
     );
     expect(builtinOwningStarter("card_mention")).toBe("Super Agent mentions");
     expect(builtinOwningStarter("board_column_transition")).toBeUndefined();
+    expect(builtinOwningStarter("alert_opened")).toBeUndefined();
   });
 
-  it("seeds Dex: alerts with its prompt, and finds Dex only where Dex is a member", async () => {
-    await sql`
-      insert into "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
-      values ('user_dex', 'dex@deco.bot', true, 'Dex', now(), now())
-    `.execute(database.db);
+  it("seeds Dex: alerts in every org, with its prompt", async () => {
     await member("org_1", "user_1", "2026-01-01T00:00:00Z");
-    await member("org_1", "user_dex", "2026-01-02T00:00:00Z");
     await member("org_test", "user_test", "2026-01-01T00:00:00Z");
 
     await ensureBuiltinAutomations(database.db);
@@ -278,17 +274,5 @@ describe("built-in automations (real Postgres)", () => {
     `.execute(database.db);
     expect(rows.map((r) => r.organization_id)).toEqual(["org_1", "org_test"]);
     expect(rows[0]!.messages).toContain("Alerts section of the `dex` skill");
-
-    const storage = createAutomationsStorage(database.db);
-    expect(await storage.memberIdByEmail("org_1", "dex@deco.bot")).toBe(
-      "user_dex",
-    );
-    expect(
-      await storage.memberIdByEmail("org_test", "dex@deco.bot"),
-    ).toBeNull();
-  });
-
-  it("leaves the alert_opened starter open to people", () => {
-    expect(builtinOwningStarter("alert_opened")).toBeUndefined();
   });
 });

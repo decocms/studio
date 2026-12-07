@@ -35,7 +35,7 @@
  * - Ship merged pull requests and Track chat pull requests run no agent: their starter is code gated on `builtinActive`.
  * - Super Agent mentions: its starter is a comment (`tools/task-board/mention-runs.ts`), and its card step starts the run without claiming the card and ties it to the comment (`card-run.ts`).
  * - Dex: alerts runs as Dex, not with the org's context, and only in an org
- *   Dex is a member of; elsewhere its fires skip (`prepareFireStep`,
+ *   Dex is a member of; elsewhere its fires skip (`withRunner`,
  *   `fireContext`). It is the one built-in with its own prompt, and its
  *   starter, `alert_opened`, stays open to people.
  *
@@ -76,14 +76,13 @@ export const CHAT_PR_SYSTEM_KEY = "chat_pr";
  *  replies in a run's comment thread to that run. */
 export const MENTIONS_SYSTEM_KEY = "agent_mentions";
 
-/** Dex looks into each Monitor alert, acks it and tells the people it
- *  concerns; what it does lives in the `dex` skill's Alerts section. */
+/** Dex looks into each Monitor alert; what it does lives in the `dex`
+ *  skill's Alerts section. */
 export const DEX_ALERTS_SYSTEM_KEY = "dex_alerts";
 
 const DEX_ALERTS_PROMPT =
-  "A Monitor alert just opened in this organization: it is in the event below. " +
-  "Follow the Alerts section of the `dex` skill: find what caused it, " +
-  "acknowledge it with ALERT_ACK, and tell the people it concerns.";
+  "A Monitor alert opened; it is in the event below. " +
+  "Follow the Alerts section of the `dex` skill.";
 
 const BUILTINS = [
   {

@@ -72,8 +72,9 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "`params.repo` (owner/name, one of the org's repositories), with the " +
     "event in the run's message; it needs no GitHub connection. An " +
     "alert_opened trigger runs it when one of the org's Monitor alerts " +
-    "opens, with the alert (id, source, rule, subjectId, title, body, link) " +
-    "in the run's message; `params` optionally filters on those fields, " +
+    "opens, with the alert (id, source, rule, subjectId, title, body, link, " +
+    "createdAt) in the run's message; `params` optionally filters on those " +
+    "fields, " +
     'e.g. {"rule":"cancel_spike"}.',
   annotations: {
     title: "Add Trigger",
