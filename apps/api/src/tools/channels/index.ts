@@ -15,6 +15,7 @@ import {
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
+import { API_KEY_MAX_EXPIRES_IN_DAYS } from "../../auth/api-key-expiry";
 import { ApiKeyListInputSchema } from "../apiKeys/schema";
 import { MEDIA_VOLUME } from "./hub-media";
 import {
@@ -1588,7 +1589,15 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       .describe(
         "Also let the key send messages to the conversations it reads. Off: read only.",
       ),
-    expires_in_days: z.number().int().min(1).max(3650).optional(),
+    expires_in_days: z
+      .number()
+      .int()
+      .min(1)
+      .max(API_KEY_MAX_EXPIRES_IN_DAYS)
+      .optional()
+      .describe(
+        `Days until the key expires, at most ${API_KEY_MAX_EXPIRES_IN_DAYS}. Omitted: it never expires.`,
+      ),
   }),
   outputSchema: z.object({
     id: z.string(),

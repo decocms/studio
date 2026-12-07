@@ -6,6 +6,7 @@
  */
 
 import { z } from "zod";
+import { API_KEY_MAX_EXPIRES_IN_SECONDS } from "../../auth/api-key-expiry";
 import {
   API_KEY_PAGE_DEFAULT_LIMIT,
   API_KEY_PAGE_MAX_LIMIT,
@@ -98,9 +99,11 @@ export const ApiKeyCreateInputSchema = z.object({
   expiresIn: z
     .number()
     .positive()
+    .max(API_KEY_MAX_EXPIRES_IN_SECONDS)
+    .nullable()
     .optional()
     .describe(
-      "Expiration time in seconds. If not provided, key never expires.",
+      `Expiration time in seconds, at most ${API_KEY_MAX_EXPIRES_IN_SECONDS} (365 days). Omitted: the key expires in 90 days. null: the key never expires.`,
     ),
   metadata: z
     .record(z.string(), z.unknown())

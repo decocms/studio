@@ -37,3 +37,18 @@ describe("ApiKeyCreateInputSchema permissions bound", () => {
     expect(result.success).toBe(false);
   });
 });
+
+describe("ApiKeyCreateInputSchema expiresIn", () => {
+  const base = { name: "k", permissions: { self: ["ORGANIZATION_GET"] } };
+  const parse = (expiresIn: unknown) =>
+    ApiKeyCreateInputSchema.safeParse({ ...base, expiresIn });
+
+  it("accepts null, for a key that never expires", () => {
+    expect(parse(null).success).toBe(true);
+  });
+
+  it("accepts up to 365 days and rejects longer", () => {
+    expect(parse(365 * 86_400).success).toBe(true);
+    expect(parse(365 * 86_400 + 1).success).toBe(false);
+  });
+});

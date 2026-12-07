@@ -6996,7 +6996,7 @@ export interface StudioToolIO {
     input: {
       name: string;
       permissions: Record<string, string[]>;
-      expiresIn?: number | undefined;
+      expiresIn?: number | null | undefined;
       metadata?: Record<string, unknown> | undefined;
     };
     output: {
