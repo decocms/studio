@@ -3,7 +3,7 @@ name: Sandbox ARM64 smoke
 on:
   pull_request:
     paths:
-      - "packages/sandbox/image/Dockerfile"
+      - "packages/sandbox/image-base/Dockerfile"
       - ".github/workflows/release-studio-sandbox.yaml"
       - ".github/workflows/sandbox-arm64-smoke.yml"
   workflow_dispatch:
@@ -36,7 +36,7 @@ jobs:
         run: |
           docker buildx build --load --platform linux/arm64 \
             --target node-dist --tag sandbox-node-arm64-smoke \
-            --file packages/sandbox/image/Dockerfile packages/sandbox
+            --file packages/sandbox/image-base/Dockerfile packages/sandbox/image-base
 
       - name: Exercise Node and npm
         run: |

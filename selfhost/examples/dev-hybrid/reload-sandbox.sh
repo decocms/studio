@@ -9,6 +9,8 @@
 #   packages/sandbox/daemon-go/**     the Go daemon
 #   packages/harness-runner/**        the in-pod harness runner (claude-code)
 #   packages/sandbox/image/**         the Dockerfile + bundled skills
+#   packages/sandbox/image-base/**    the base it builds FROM (rebuilt here only
+#                                     when not published for these inputs)
 #   packages/typegen/**               packed into the image
 #
 # Rebuilds the image and recycles the sandboxes so the next run picks it up.
@@ -56,9 +58,7 @@ echo "==> Packing sandbox tarballs (harness-runner + typegen)"
 bun run --cwd="${REPO_ROOT}/packages/sandbox" build
 
 echo "==> Building ${IMAGE}"
-docker build -t "${IMAGE}" \
-  -f "${REPO_ROOT}/packages/sandbox/image/Dockerfile" \
-  "${REPO_ROOT}/packages/sandbox"
+"${REPO_ROOT}/packages/sandbox/image/build.sh" -t "${IMAGE}"
 
 # Same tag + imagePullPolicy: IfNotPresent means kubelet already resolves to the
 # new local image — only the pods holding the old one need replacing. Studio

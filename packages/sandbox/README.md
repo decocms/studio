@@ -302,7 +302,8 @@ path.
 | `dispatch/` | Harness run schemas, error codes, and fixtures. |
 | `orgfs/` | Org-filesystem client, WebDAV handler, and the privileged mounter sidecar image entrypoint. |
 | `proxy/` | HTTP/WebSocket preview-proxy primitives used by Studio. |
-| `image/` | Sandbox container image (Dockerfile + bundled skills). |
+| `image/` | Sandbox container image (Dockerfile + bundled skills), built FROM `image-base/`. Build it locally with `image/build.sh`. |
+| `image-base/` | The sandbox image's heavy, slow-moving layers (OS packages, runtimes, browsers, CLIs), published as `studio-sandbox-base:<tag.sh hash>` and rebuilt only when this directory changes. |
 | `daemon-protocol.ts` | TypeScript view of the daemon's config wire contract. |
 
 ## Related documentation

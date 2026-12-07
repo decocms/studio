@@ -17,7 +17,7 @@ echo "==> building daemon bundle"
 bun run --cwd packages/sandbox build
 
 echo "==> building image $IMAGE"
-docker build -t "$IMAGE" -f packages/sandbox/image/Dockerfile packages/sandbox
+packages/sandbox/image/build.sh -t "$IMAGE"
 
 echo "==> loading into kind ($CLUSTER)"
 kind load docker-image "$IMAGE" --name "$CLUSTER"
