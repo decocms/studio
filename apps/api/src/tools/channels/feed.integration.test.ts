@@ -488,6 +488,8 @@ describe("CHANNELS_MESSAGE_FEED", () => {
       const byId = new Map(out.messages.map((m) => [m.id, m]));
       expect(byId.get("c3")).toMatchObject({
         text: null,
+        derived_text: null,
+        attachments: [],
         withheld: true,
         author_name: "Ana Example",
       });

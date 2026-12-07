@@ -1230,8 +1230,9 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
     }
 
     const messages = merged.map(({ message: m }) => {
-      const text = cut(m.text, FEED_TEXT_LIMIT);
-      const derived = cut(m.derived_text, FEED_TEXT_LIMIT);
+      // Withheld at the source: no content, even what a first copy stored.
+      const text = cut(m.withheld ? null : m.text, FEED_TEXT_LIMIT);
+      const derived = cut(m.withheld ? null : m.derived_text, FEED_TEXT_LIMIT);
       return {
         id: m.id,
         ts: m.ts,
@@ -1251,9 +1252,10 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
         thread_id: m.thread_id,
         edited_at: m.edited_at,
         withheld: m.withheld,
-        attachments: Array.isArray(m.attachments)
-          ? m.attachments.map(attachmentSummary)
-          : [],
+        attachments:
+          !m.withheld && Array.isArray(m.attachments)
+            ? m.attachments.map(attachmentSummary)
+            : [],
         ...(input.include_thread_context
           ? { thread_context: contexts.get(key(m)) ?? null }
           : {}),
