@@ -12,7 +12,8 @@ test.use({ locale: "en-US" });
  *  Not a visual assertion — CI has no baselines and fonts differ per OS. */
 async function shot(page: Page, name: string) {
   const dir = process.env.CT_SHOT_DIR;
-  if (dir) await page.getByTestId("card").screenshot({ path: `${dir}/${name}.png` });
+  if (dir)
+    await page.getByTestId("card").screenshot({ path: `${dir}/${name}.png` });
 }
 
 interface World {
@@ -68,7 +69,11 @@ test("an enabled org sees the fee and the total before it confirms", async ({
   await expect.poll(() => w.calls.length).toBe(1);
   expect(w.calls[0]?.input).toEqual({ creditCents: 5000 });
   await page.waitForTimeout(400);
-  await page.screenshot({ path: process.env.CT_SHOT_DIR ? `${process.env.CT_SHOT_DIR}/studio-3-done.png` : undefined });
+  await page.screenshot({
+    path: process.env.CT_SHOT_DIR
+      ? `${process.env.CT_SHOT_DIR}/studio-3-done.png`
+      : undefined,
+  });
 });
 
 test("the credits dialog offers the card and, for an enabled org, the invoice", async ({

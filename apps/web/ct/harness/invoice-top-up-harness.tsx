@@ -35,7 +35,9 @@ function Shell({ picker }: { picker: boolean }) {
 export function InvoiceTopUpHarness({ picker = false }: { picker?: boolean }) {
   const [router] = useState(() =>
     createRouter({
-      routeTree: createRootRoute({ component: () => <Shell picker={picker} /> }),
+      routeTree: createRootRoute({
+        component: () => <Shell picker={picker} />,
+      }),
       history: createMemoryHistory({ initialEntries: ["/acme/settings"] }),
     }),
   );
