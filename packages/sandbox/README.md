@@ -195,6 +195,25 @@ host already called `warm()` (the control plane does when it starts);
 release of this package's version. Org-fs runs there too, with the sidecar
 as a second container in the VM; see [`orgfs/README.md`](orgfs/README.md).
 
+A sandbox for a repository forks that repository's snapshot when one exists:
+cloned, installed and serving, built for the head of the default branch
+(`STUDIO_SANDBOX_REPO_SNAPSHOTS=false` turns this off). A push to the default
+branch starts a new build in the background, which can take up to 30 minutes.
+Each finished build is recorded in the `sandbox_repo_snapshots` table with its
+commit and lockfile hash, so every replica knows the repository's last one.
+A project with an install command override gets its own snapshots and its own
+row, since the override installs a different tree.
+While the new build runs, a sandbox whose branch checkout fetches forks the
+last snapshot. With the organization's `sandbox_snapshot_fallback` flag, every
+other sandbox does too: before the claim, the provider fetches the default
+branch's head into the fork, and the claim's checkout step finds HEAD moved
+and reinstalls on top of the snapshot's `node_modules`. When that fetch fails,
+the fork is replaced by a cold clone. The span `sandbox.freestyle.create`
+records `sandbox.snapshot.source` (`exact`, `previous`, `cold`, or `none`
+without a repository snapshot), whether the provider moved the fork
+(`sandbox.snapshot.refresh`), and `sandbox.snapshot.lockfile_changed` when both
+lockfile hashes are known.
+
 Codex plan and read-only modes need nested Linux user namespaces for
 bubblewrap. Set `STUDIO_SANDBOX_FREESTYLE_USER_NAMESPACES=true` to allow them.
 This defaults off and starts the sandbox container with Docker's seccomp and

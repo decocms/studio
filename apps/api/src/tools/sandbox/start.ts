@@ -891,12 +891,21 @@ async function provisionSandbox(params: StartParams): Promise<{
           // that only wanted the checkout).
           cloneOnly,
           // Every org: a new Freestyle sandbox forks its repo's snapshot,
-          // already cloned, installed and serving. The provider only forks a
-          // snapshot older than the default branch's head when the claim's
-          // checkout fetches; otherwise it clones fresh (see repoSnapshotFor).
+          // already cloned, installed and serving. While the default branch's
+          // head has none, it forks the previous one when the claim's checkout
+          // fetches, or with `sandbox_snapshot_fallback` brings it to the
+          // head first; otherwise it clones fresh (see pickRepoSnapshot).
           // STUDIO_SANDBOX_REPO_SNAPSHOTS=false turns it off fleet-wide.
           ...(getSettings().sandboxRepoSnapshotsEnabled
-            ? { repoSnapshot: true }
+            ? {
+                repoSnapshot: true,
+                ...(orgFlagEnabled(
+                  orgSettings?.flags,
+                  "sandbox_snapshot_fallback",
+                )
+                  ? { repoSnapshotFallback: true }
+                  : {}),
+              }
             : {}),
           ...(purpose ? { purpose } : {}),
           ...(provider ? { provider } : {}),

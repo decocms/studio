@@ -10,6 +10,7 @@ import type { Kysely } from "kysely";
 import { meter } from "@/observability";
 import type { Database as DatabaseSchema } from "@/storage/types";
 import { KyselySandboxProviderStateStore } from "@/storage/sandbox-runner-state";
+import { KyselyRepoSnapshotStore } from "@/storage/sandbox-repo-snapshots";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { getSettings } from "@/settings";
 import { sandboxCredentialMinters } from "@/sandbox/credential-mint";
@@ -175,6 +176,7 @@ async function instantiate(
           process.env.STUDIO_SANDBOX_FREESTYLE_USER_NAMESPACES === "true",
         commitSigning: readCommitSigning(),
         meter,
+        repoSnapshotStore: new KyselyRepoSnapshotStore(db),
       }),
     },
     { freestyleShare: readFreestyleShare() },

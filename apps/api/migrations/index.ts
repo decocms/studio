@@ -26,6 +26,7 @@ import * as migration282connectionsecretdelivery from "./282-connection-secret-d
 import * as migration283organizationdomainsretireautojoin from "./283-organization-domains-retire-auto-join";
 import * as migration284channelsvirtualconnections from "./284-channels-virtual-connections";
 import * as migration285channelsconversationmoves from "./285-channels-conversation-moves";
+import * as migration286sandboxreposnapshots from "./286-sandbox-repo-snapshots";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -612,6 +613,7 @@ const migrations: Record<string, Migration> = {
     migration283organizationdomainsretireautojoin,
   "284-channels-virtual-connections": migration284channelsvirtualconnections,
   "285-channels-conversation-moves": migration285channelsconversationmoves,
+  "286-sandbox-repo-snapshots": migration286sandboxreposnapshots,
 };
 
 export default migrations;
