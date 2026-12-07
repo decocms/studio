@@ -844,6 +844,9 @@ export interface StudioToolIO {
           value: string;
           source: "manual" | "ingest";
         }[];
+        display_title: string;
+        display_avatar_path: string | null;
+        display_avatar_url: string | null;
       }[];
       next_cursor: string | null;
     };

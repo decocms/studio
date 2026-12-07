@@ -9,6 +9,7 @@ import {
   type StudioContext,
 } from "@/core/studio-context";
 import {
+  type ChannelConversation,
   type ChannelReadScope,
   type ChannelThreadContext,
   type ChannelVirtualConnection,
@@ -47,14 +48,17 @@ import {
   mergeConversations,
   mergeMessages,
   openShareKey,
+  originFiles,
   resolveVirtual,
   type ShareScope,
   type VirtualOrigin,
   VIRTUAL_FAN_OUT,
   virtualConversation,
   virtualExternalId,
+  virtualFileUrl,
   virtualMessages,
 } from "./virtual";
+import { displaysOf } from "./conversation-display";
 import { withSentFile } from "./send-file";
 import {
   callWorkerTool,
@@ -120,6 +124,25 @@ const ConversationSchema = z.object({
   /** internal: only this org; external: also share keys for one of its labels. */
   visibility: VisibilitySchema,
   labels: z.array(ConversationLabelSchema),
+  /**
+   * What to call it. Its `title` when the source gave one; without one, a 1:1
+   * conversation (a DM) is named after the other person in it and any other
+   * after the people who wrote there ("Ana, Bruno, Carla +2"); its `id` when
+   * nobody is known. `title` stays what the source sent.
+   */
+  display_title: z.string(),
+  /**
+   * The other person's picture in a 1:1 conversation, as a path in the org's
+   * `home` volume (`/app/org/home/<path>` in a sandbox); null without one,
+   * and always null for a share key, which can't read the org's files.
+   */
+  display_avatar_path: z.string().nullable(),
+  /**
+   * That picture in a connection added with a key: a Studio address (it
+   * starts with `/api/`) read with the caller's own Studio credentials. Null
+   * everywhere else.
+   */
+  display_avatar_url: z.string().nullable(),
 });
 
 const MessageSchema = z.object({
@@ -319,6 +342,87 @@ async function withFiles<
         })
       : m.attachments,
   }));
+}
+
+type Displayed<T> = T & {
+  display_title: string;
+  display_avatar_path: string | null;
+  display_avatar_url: string | null;
+};
+
+/**
+ * The org's own conversations with what each is shown as
+ * (`conversation-display.ts`). A picture stays only while its file is there,
+ * and never for a share key, as with a message author's.
+ */
+async function displayed(
+  ctx: StudioContext,
+  orgId: string,
+  scope: ChannelReadScope | null,
+  conversations: ChannelConversation[],
+): Promise<Displayed<ChannelConversation>[]> {
+  const shown = await displaysOf(
+    ctx.storage.channels,
+    orgId,
+    conversations.map((c) => ({ ...c, connectionId: c.connection_id })),
+  );
+  const paths = [
+    ...new Set(shown.flatMap((d) => (d.avatar ? [d.avatar.path] : []))),
+  ];
+  const live =
+    paths.length === 0 || scope || !ctx.orgFs
+      ? new Set<string>()
+      : await ctx.orgFs.filesExist(MEDIA_VOLUME, paths);
+  return conversations.map((c, i) => {
+    const avatar = shown[i]?.avatar;
+    return {
+      ...c,
+      display_title: shown[i]?.title ?? c.id,
+      display_avatar_path: avatar && live.has(avatar.path) ? avatar.path : null,
+      display_avatar_url: null,
+    };
+  });
+}
+
+/**
+ * A virtual connection's conversations with what each is shown as, read in
+ * the organization that issued the key. A picture is an address of this
+ * organization's, through the message of that person's it was found by.
+ */
+async function virtualDisplayed(
+  ctx: StudioContext,
+  organizationSlug: string | undefined,
+  origin: VirtualOrigin,
+  conversations: ChannelConversation[],
+): Promise<Displayed<ChannelConversation>[]> {
+  const shown = await displaysOf(
+    ctx.storage.channels,
+    origin.organizationId,
+    conversations.map((c) => ({ ...c, connectionId: origin.connectionId })),
+  );
+  const paths = [
+    ...new Set(shown.flatMap((d) => (d.avatar ? [d.avatar.path] : []))),
+  ];
+  const live =
+    paths.length > 0 && organizationSlug
+      ? await originFiles(ctx, origin).filesExist(MEDIA_VOLUME, paths)
+      : new Set<string>();
+  return conversations.map((c, i) => {
+    const avatar = shown[i]?.avatar;
+    return {
+      ...c,
+      display_title: shown[i]?.title ?? c.id,
+      display_avatar_path: null,
+      display_avatar_url:
+        avatar && live.has(avatar.path)
+          ? virtualFileUrl(organizationSlug ?? "", c.connection_id, {
+              conversationId: c.id,
+              messageId: avatar.messageId,
+              path: avatar.path,
+            })
+          : null,
+    };
+  });
 }
 
 /**
@@ -628,7 +732,7 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LIST = defineTool({
   name: "CHANNELS_CONVERSATION_LIST",
   description:
-    "List channel conversations, newest activity first, with their visibility and labels. Filter by connection, by a piece of the title, by visibility, or by label values (any of them, ids from CHANNELS_LABEL_LIST); `conversation_id` with `connection_id` returns that one conversation. Page with the returned cursor.",
+    "List channel conversations, newest activity first, with their visibility and labels. `display_title` is what to call one: a DM without a title is named after the other person in it, a group without one after its people. Filter by connection, by a piece of the title, by visibility, or by label values (any of them, ids from CHANNELS_LABEL_LIST); `conversation_id` with `connection_id` returns that one conversation. Page with the returned cursor.",
   annotations: {
     title: "List Channel Conversations",
     readOnlyHint: true,
@@ -687,7 +791,12 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
         origin.scope,
       );
       return {
-        conversations: page.conversations.map(virtualConversation),
+        conversations: await virtualDisplayed(
+          ctx,
+          org.slug,
+          origin,
+          page.conversations.map(virtualConversation),
+        ),
         nextCursor: page.nextCursor,
       };
     };
@@ -699,7 +808,7 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
         next_cursor: page.nextCursor,
       };
     }
-    const own = await ctx.storage.channels.listConversations(
+    const stored = await ctx.storage.channels.listConversations(
       org.id,
       {
         connectionId: input.connection_id,
@@ -715,6 +824,10 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
       },
       scope,
     );
+    const own = {
+      conversations: await displayed(ctx, org.id, scope, stored.conversations),
+      nextCursor: stored.nextCursor,
+    };
     if (rows.length === 0) {
       return { conversations: own.conversations, next_cursor: own.nextCursor };
     }

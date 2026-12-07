@@ -59,6 +59,7 @@ import {
   filterCount,
   NO_FILTER,
 } from "./conversation-list-tools.tsx";
+import { conversationPhoto, conversationTitle } from "./conversation-face.ts";
 import {
   ConversationSharing,
   SharingSummary,
@@ -159,7 +160,7 @@ export function ConnectionView({
             ? [
                 {
                   key: "channels-conversation",
-                  label: current?.title ?? conversationId,
+                  label: conversationTitle(current, conversationId),
                 },
               ]
             : []
@@ -284,7 +285,7 @@ export function ConnectionView({
                     <Checkbox
                       checked={!!picked[c.id]}
                       aria-label={t("channelsSharing.selectRow", {
-                        name: c.title ?? c.id,
+                        name: conversationTitle(c, c.id),
                       })}
                       onCheckedChange={() => pick(c)}
                     />
@@ -300,7 +301,8 @@ export function ConnectionView({
                     className="focus-ring flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 text-left"
                   >
                     <Avatar
-                      fallback={c.title ?? c.id}
+                      url={conversationPhoto(c, org.slug)}
+                      fallback={conversationTitle(c, c.id)}
                       shape={
                         squareFaces(connection.source) ? "square" : "circle"
                       }
@@ -309,7 +311,7 @@ export function ConnectionView({
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                          {c.title ?? c.id}
+                          {conversationTitle(c, c.id)}
                         </span>
                         {c.last_message_at && (
                           <span className="text-meta shrink-0">
@@ -605,7 +607,7 @@ function Reader({
   });
   const rows = messages.data?.pages.flatMap((p) => p.messages) ?? [];
   const skin = skinOf(connection.source);
-  const title = conversation?.title ?? conversationId;
+  const title = conversationTitle(conversation, conversationId);
   const openLink = (url: string) => window.open(url, "_blank", "noopener");
 
   return (
@@ -621,6 +623,7 @@ function Reader({
           <ChevronLeft size={16} />
         </Button>
         <Avatar
+          url={conversationPhoto(conversation, org.slug)}
           fallback={title}
           shape={squareFaces(connection.source) ? "square" : "circle"}
           size="md"

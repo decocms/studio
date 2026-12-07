@@ -252,6 +252,28 @@ export interface ChannelConversation {
   labels: ChannelConversationLabel[];
 }
 
+/** Someone who wrote in a conversation, as `conversationParticipants` finds them. */
+export interface ChannelParticipant {
+  /** The author id at the source. */
+  id: string;
+  /** The person's name, else the name on their messages. */
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  /** Their picture in the org's `home` volume, as last stored. */
+  avatarPath: string | null;
+  /** Their messages among the ones looked at. */
+  messages: number;
+  /** Their newest message among those. */
+  lastMessageId: string;
+}
+
+/**
+ * How many of a conversation's newest messages are looked at to find who is
+ * in it: enough for both sides of a 1:1, and an index range per conversation.
+ */
+const PARTICIPANT_SAMPLE = 300;
+
 /**
  * What a share key may read: external conversations carrying one of these
  * label values. `null` = no narrowing (the org's own members and keys).
@@ -1602,6 +1624,91 @@ export class ChannelsStorage {
             })
           : null,
     };
+  }
+
+  /**
+   * Who wrote in each of these conversations, by `connectionId\0conversationId`:
+   * each author among its newest `PARTICIPANT_SAMPLE` messages, with their
+   * person row when the source sent one. The caller has already checked that
+   * it may read these conversations.
+   */
+  async conversationParticipants(
+    organizationId: string,
+    conversations: { connectionId: string; conversationId: string }[],
+  ): Promise<Map<string, ChannelParticipant[]>> {
+    const byConversation = new Map<string, ChannelParticipant[]>();
+    if (conversations.length === 0) return byConversation;
+    const { rows } = await sql<{
+      connection_id: string;
+      conversation_id: string;
+      author_id: string;
+      n: number;
+      last_id: string;
+      name: string | null;
+      email: string | null;
+      phone: string | null;
+      avatar_path: string | null;
+    }>`
+      SELECT v.connection_id, v.conversation_id, a.author_id, a.n, a.last_id,
+        coalesce(p.name, a.author_name) AS name, p.email, p.phone,
+        p.raw #>> '{avatar,path}' AS avatar_path
+      FROM (VALUES ${sql.join(
+        conversations.map(
+          (c) => sql`(${c.connectionId}::text, ${c.conversationId}::text)`,
+        ),
+      )}) AS v(connection_id, conversation_id)
+      CROSS JOIN LATERAL (
+        SELECT s.author_id, count(*)::int AS n, max(s.author_name) AS author_name,
+          (array_agg(s.external_id ORDER BY s.ts DESC, s.external_id DESC))[1] AS last_id
+        FROM (
+          SELECT m.author_id, m.author_name, m.external_id, m.ts
+          FROM channels.messages m
+          WHERE m.organization_id = ${organizationId}
+            AND m.connection_id = v.connection_id
+            AND m.conversation_id = v.conversation_id
+          ORDER BY m.ts DESC, m.external_id DESC
+          LIMIT ${PARTICIPANT_SAMPLE}
+        ) s
+        WHERE s.author_id IS NOT NULL
+        GROUP BY s.author_id
+      ) a
+      LEFT JOIN channels.people p
+        ON p.connection_id = v.connection_id
+        AND p.external_id = a.author_id
+        AND p.organization_id = ${organizationId}
+    `.execute(this.db);
+    for (const r of rows) {
+      const key = `${r.connection_id}\u0000${r.conversation_id}`;
+      const list = byConversation.get(key) ?? [];
+      list.push({
+        id: r.author_id,
+        name: r.name,
+        email: r.email,
+        phone: r.phone,
+        avatarPath: r.avatar_path,
+        messages: r.n,
+        lastMessageId: r.last_id,
+      });
+      byConversation.set(key, list);
+    }
+    return byConversation;
+  }
+
+  /** The account each of these connections ingests as, by connection id. */
+  async connectionAccounts(
+    organizationId: string,
+    connectionIds: string[],
+  ): Promise<Map<string, { externalId: string; name: string | null }>> {
+    if (connectionIds.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("channels.connections")
+      .select(["id", "external_id", "name"])
+      .where("organization_id", "=", organizationId)
+      .where("id", "in", connectionIds)
+      .execute();
+    return new Map(
+      rows.map((r) => [r.id, { externalId: r.external_id, name: r.name }]),
+    );
   }
 
   /** The labels on these conversations; under a share key, only its own. */
