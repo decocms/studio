@@ -15,6 +15,8 @@
  *   PUT    /api/cms/:site/schema                      `deco schema push`
  *   GET    /api/cms/:site/site-tokens                 list
  *   POST   /api/cms/:site/site-tokens                 issue (shown once)
+ *   POST   /api/cms/:site/site-tokens/provision       connect to Monitor (token
+ *                                                    secret + OTel env + redeploy)
  *
  * The path names no organization: `org_sites` (slug is its key) resolves
  * the site's. Every route runs, in order (§4.1): an authenticated caller
@@ -47,6 +49,7 @@ import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { resolveCallerProjectScope } from "@/core/project-scope";
 import { isProjectAllowed } from "@decocms/shared/auth/project-scope";
+import { hasAdminRole } from "@decocms/shared/auth/roles";
 import { orgHasFeature } from "@/core/plan-feature-gate";
 import { ForbiddenError, UnauthorizedError } from "@/core/access-control";
 import {
@@ -94,6 +97,11 @@ import {
 import { isRevisionId } from "@/hosted/revision-id";
 import { refuseUnguardedSave, saveRequestBody } from "@/hosted/save-guards";
 import { createSiteTokens, importSigningKey } from "@/hosted/site-token";
+import {
+  provisionSiteTelemetry,
+  SiteTelemetryError,
+} from "@/hosted/site-telemetry";
+import { controlplane } from "@/analytics/registration";
 import { viaOf } from "@/hosted/via";
 import { getSettings } from "@/settings";
 import type { DraftStoragePort } from "@/storage/ports";
@@ -244,6 +252,7 @@ async function admitToOrganization(
 }
 
 const SITE_TOKENS_ROUTE = "/:site/site-tokens";
+const SITE_TELEMETRY_ROUTE = "/:site/site-tokens/provision";
 
 /**
  * The permission a request needs, from the route pattern that answers it
@@ -251,7 +260,8 @@ const SITE_TOKENS_ROUTE = "/:site/site-tokens";
  */
 export function cmsPermission(write: boolean, route: string): CmsPermission {
   if (!write) return CMS_PERMISSIONS.read;
-  return route.endsWith(SITE_TOKENS_ROUTE)
+  return route.endsWith(SITE_TOKENS_ROUTE) ||
+    route.endsWith(SITE_TELEMETRY_ROUTE)
     ? CMS_PERMISSIONS.issueSiteToken
     : CMS_PERMISSIONS.write;
 }
@@ -716,6 +726,55 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     try {
       return c.json(await tokens.issue(site.organizationId, site.site));
     } catch (err) {
+      return cmsError(c, err);
+    }
+  });
+
+  app.post(SITE_TELEMETRY_ROUTE, async (c) => {
+    const site = c.get("cmsSite");
+    // It also writes a secret and the env and redeploys: the hosting BFF's
+    // writes, which need an admin or owner.
+    if (!hasAdminRole(c.var.studioContext.access.getRole())) {
+      return fail(
+        c,
+        403,
+        "forbidden",
+        "You don't have permission to modify this site's hosting",
+      );
+    }
+    const tokens = siteTokens(c);
+    if (!tokens) {
+      return fail(
+        c,
+        503,
+        "hosted_delivery_unconfigured",
+        "site tokens not configured",
+      );
+    }
+    const { controlplaneRestUrl, controlplaneServiceToken } = getSettings();
+    if (!controlplaneRestUrl || !controlplaneServiceToken) {
+      return fail(
+        c,
+        503,
+        "hosting_unconfigured",
+        "Hosting integration is not configured",
+      );
+    }
+    try {
+      return c.json(
+        await provisionSiteTelemetry({
+          site: site.site,
+          controlplane,
+          issueToken: () => tokens.issue(site.organizationId, site.site),
+        }),
+      );
+    } catch (err) {
+      if (err instanceof SiteTelemetryError) {
+        return c.json(
+          { error: err.message, code: err.code, completed: err.completed },
+          err.status,
+        );
+      }
       return cmsError(c, err);
     }
   });

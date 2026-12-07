@@ -17,4 +17,15 @@ export const siteTokens = {
   "siteTokens.copy": "Copiar token do site",
   "siteTokens.copied": "Token do site copiado para a área de transferência",
   "siteTokens.done": "Concluir",
+  "siteTokens.connectMonitor": "Conectar ao Monitor",
+  "siteTokens.connectMonitorDescription":
+    "Envie os logs, métricas e traces deste site para o Monitor. Apenas sites no Cloudflare Workers.",
+  "siteTokens.connectMonitorConfirmTitle": "Conectar este site ao Monitor?",
+  "siteTokens.connectMonitorConfirmDescription":
+    "O Studio emite um novo token do site, guarda-o como o segredo DECO_OTEL_AUTH_TOKEN do site, aponta a telemetria do site para o Studio e faz um novo deploy do commit atual. A telemetria pode ser recusada até o deploy terminar.",
+  "siteTokens.connectMonitorConfirm": "Conectar e fazer deploy",
+  "siteTokens.cancel": "Cancelar",
+  "siteTokens.connectMonitorRedeploying":
+    "Conectado ao Monitor. O site está fazendo um novo deploy.",
+  "siteTokens.connectMonitorLive": "Conectado ao Monitor.",
 } satisfies Record<keyof typeof enSiteTokens, string>;

@@ -28,7 +28,8 @@ export type AnalyticsRegistration =
   /** Unreachable or not configured: never cache this as "unregistered". */
   | { status: "error" };
 
-async function controlplane(
+/** A control-plane REST call with the service token; null when not configured. */
+export async function controlplane(
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<Response | null> {

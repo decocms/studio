@@ -4,13 +4,24 @@
  * only place settings show it; hover the row to copy it). A token is shown
  * once, in a dialog with its copy button; issuing always works, and the list
  * shows every token issued (their key ids, never the tokens). Keyed by the
- * site on the hosted CMS (`/api/cms/:site/site-tokens`).
+ * site on the hosted CMS (`/api/cms/:site/site-tokens`). "Connect to Monitor"
+ * issues a token and wires it into the hosted site, then redeploys it.
  */
 
 import { useId, useState } from "react";
-import { Key01, Plus } from "@untitledui/icons";
+import { Activity, Key01, Plus } from "@untitledui/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@decocms/ui/components/alert-dialog.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import {
   Dialog,
@@ -52,6 +63,7 @@ export function SiteTokenSection({
   const queryClient = useQueryClient();
   const key = KEYS.hostedSiteTokens(orgSlug, virtualMcpId);
   const [created, setCreated] = useState<string | null>(null);
+  const [confirmConnect, setConfirmConnect] = useState(false);
   const siteIdField = useId();
 
   const list = useQuery({
@@ -68,6 +80,22 @@ export function SiteTokenSection({
         method: "POST",
       }),
     onSuccess: ({ token }) => setCreated(token),
+    onError: (error) => toast.error(error.message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+  });
+  const connect = useMutation({
+    mutationFn: async () =>
+      cmsRequest<{ deploymentId: string | null }>(
+        projectSite,
+        "site-tokens/provision",
+        { method: "POST" },
+      ),
+    onSuccess: ({ deploymentId }) =>
+      toast.success(
+        deploymentId
+          ? t("siteTokens.connectMonitorRedeploying")
+          : t("siteTokens.connectMonitorLive"),
+      ),
     onError: (error) => toast.error(error.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });
@@ -117,6 +145,33 @@ export function SiteTokenSection({
             </Button>
           </div>
         </SettingsCardRow>
+        <SettingsCardRow>
+          <div className="flex items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium">
+                {t("siteTokens.connectMonitor")}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {t("siteTokens.connectMonitorDescription")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              disabled={!list.data || connect.isPending}
+              onClick={() => setConfirmConnect(true)}
+            >
+              {connect.isPending ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <Activity size={14} />
+              )}
+              {t("siteTokens.connectMonitor")}
+            </Button>
+          </div>
+        </SettingsCardRow>
         {list.isError ? (
           <SettingsCardRow>
             <p className="text-xs text-destructive">{list.error.message}</p>
@@ -138,6 +193,25 @@ export function SiteTokenSection({
           </SettingsCardRow>
         ))}
       </SettingsCard>
+
+      <AlertDialog open={confirmConnect} onOpenChange={setConfirmConnect}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("siteTokens.connectMonitorConfirmTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("siteTokens.connectMonitorConfirmDescription")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("siteTokens.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => connect.mutate()}>
+              {t("siteTokens.connectMonitorConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog
         open={created !== null}
