@@ -893,6 +893,46 @@ describe("repo snapshots", () => {
     provider.close();
   });
 
+  test("a small VM boots its own base and forks only small repo snapshots", async () => {
+    const { fake, snapshots, creates } = client();
+    // Bases are built here too, so the Freestyle base each size boots shows.
+    (fake.vms.snapshots as { get: (slug: string) => Promise<unknown> }).get =
+      async (slug) => {
+        if (snapshots.includes(slug)) return {};
+        throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+      };
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client: fake,
+    });
+    const built = (prefix: string) =>
+      snapshots.filter((s) => s.startsWith(prefix));
+    const opts = { tenant: TENANT, repo: REPO, repoSnapshot: true };
+
+    await provider.ensure(ref("a"), opts);
+    await settled(() => built("studio-repo-").length > 0);
+    await provider.ensure(ref("b"), { ...opts, vmSize: "small" });
+    await settled(() => built("studio-repo-").length > 1);
+
+    const [base, small] = built("studio-sandbox-");
+    expect(small).toBeDefined();
+    expect(small).not.toBe(base);
+    // Only base builds boot a Freestyle base; the default size names none.
+    expect(
+      creates
+        .map((c) => c.snapshotId)
+        .filter((id) => !String(id).startsWith("studio-")),
+    ).toEqual([undefined, "freestyle/ubuntu-sm"]);
+    const [repoBase, repoSmall] = built("studio-repo-");
+    expect(repoSmall).not.toBe(repoBase);
+
+    await provider.ensure(ref("c"), { ...opts, vmSize: "small" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoSmall);
+    await provider.ensure(ref("d"), opts);
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    provider.close();
+  });
+
   test("a push to the default branch rebuilds; meanwhile sandboxes fork the previous head's", async () => {
     const { fake, snapshots, creates } = client();
     const provider = new FreestyleSandboxProvider({

@@ -27,6 +27,7 @@ import {
 } from "freestyle";
 import { appHostLabel } from "@decocms/shared/app-preview-host";
 import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
+import type { VmSize } from "@decocms/shared/runtime-defaults";
 import { retry, sleep } from "@decocms/shared/std";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -99,6 +100,15 @@ const ORG_KEY = "studio-org-id";
 /** The base snapshot a VM's daemon took its sentinel from, when it forked a repo snapshot. */
 const BASE_KEY = "studio-base-snapshot";
 const USER_KEY = "studio-user-id";
+/**
+ * The Freestyle base a size's base snapshot boots from. A fork keeps its
+ * snapshot's size and a resize only grows, so each size has its own base
+ * snapshot and, through it, its own repo snapshots. `base` boots the platform
+ * default, `freestyle/ubuntu`.
+ */
+const FREESTYLE_BASES: Partial<Record<VmSize, string>> = {
+  small: "freestyle/ubuntu-sm",
+};
 
 /** The daemon answers within seconds of boot; this bounds a VM that never serves. */
 const DAEMON_BOOT_TIMEOUT_MS = 120_000;
@@ -424,14 +434,17 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
   }
 
-  private baseSnapshot(): Promise<string> {
+  private baseSnapshot(size: VmSize = "base"): Promise<string> {
     const { image, sidecarImage } = this;
     const namespaceMode = this.allowUserNamespaces ? "\nuser-namespaces" : "";
     // In the slug so that setting or rotating the key builds a new snapshot.
     const signing = this.commitSigning
       ? `\nsigning\n${this.commitSigning.email}\n${this.commitSigning.privateKey}`
       : "";
-    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}`).digest("hex").slice(0, 16)}`;
+    // Only a non-default size is in the slug, so the existing base snapshot holds.
+    const from = FREESTYLE_BASES[size];
+    const sized = from ? `\nsize:${size}` : "";
+    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
     if (this.knownSnapshots.has(slug)) return Promise.resolve(slug);
     return this.snapshotInflight.run(slug, async () => {
       if (await this.snapshotExists(slug)) {
@@ -440,6 +453,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       }
       console.log(`[${LOG_LABEL}] building base snapshot ${slug} for ${image}`);
       const { vm } = await this.freestyle.vms.create({
+        ...(from ? { snapshotId: from } : {}),
         ttlSeconds: 1800,
         firewall: {
           rules: [
@@ -1086,7 +1100,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       opts.repoSnapshot && opts.repo
         ? lookUpHead(opts.repo.cloneUrl)
         : undefined;
-    const base = await this.baseSnapshot();
+    const base = await this.baseSnapshot(opts.vmSize);
     let choice = await this.repoSnapshotFor(opts, base, head);
     step("snapshot");
     const token = randomBytes(24).toString("hex");

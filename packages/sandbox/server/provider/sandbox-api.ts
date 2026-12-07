@@ -8,7 +8,10 @@
 
 import { z } from "zod";
 import { SandboxImageSchema } from "@decocms/shared/git-providers";
-import { RUNTIME_COMMAND_MAX } from "@decocms/shared/runtime-defaults";
+import {
+  RUNTIME_COMMAND_MAX,
+  VM_SIZES,
+} from "@decocms/shared/runtime-defaults";
 import type { ClaimPhase } from "./agent-sandbox/lifecycle-types";
 import {
   SANDBOX_PLACEMENT_REASONS,
@@ -98,6 +101,7 @@ export const ensureOptionsSchema: z.ZodType<Omit<EnsureOptions, "image">> =
     cloneOnly: z.boolean().optional(),
     repoSnapshot: z.boolean().optional(),
     repoSnapshotFallback: z.boolean().optional(),
+    vmSize: z.enum(VM_SIZES).optional(),
     env: z.record(z.string(), z.string()).optional(),
     tenant: tenantSchema.optional(),
     orgFsConfigJson: z.string().max(ORG_FS_CONFIG_MAX).optional(),

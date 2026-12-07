@@ -50,3 +50,10 @@ export function normalizeRuntimeCommand(raw: unknown): string | null {
   const trimmed = raw.trim();
   return trimmed === "" ? null : trimmed;
 }
+
+/**
+ * The Freestyle VM sizes a project may pick. `base` is 4 vCPU, 8 GiB and
+ * 32 GB of disk; `small` is 2 vCPU, 4 GiB and 16 GB.
+ */
+export const VM_SIZES = ["base", "small"] as const;
+export type VmSize = (typeof VM_SIZES)[number];

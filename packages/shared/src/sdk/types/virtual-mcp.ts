@@ -8,7 +8,7 @@
 import { z } from "zod";
 import { UrlSlugSchema } from "../../url-slug";
 import { THREAD_RUNTIMES } from "../../thread/session-runtime";
-import { RUNTIME_COMMAND_MAX } from "../../runtime-defaults";
+import { RUNTIME_COMMAND_MAX, VM_SIZES } from "../../runtime-defaults";
 
 /**
  * Virtual MCP connection schema - defines which connection and tools/resources/prompts are included
@@ -490,6 +490,13 @@ const RuntimeMetadataSchema = z.object({
     .optional()
     .describe(
       "Shell command that starts the main app's dev server instead of the package manager's `dev`/`start` script. Runs in `path` (repo root when unset) and must bind to $PORT. Null/absent/blank means the script lookup.",
+    ),
+  vmSize: z
+    .enum(VM_SIZES)
+    .nullable()
+    .optional()
+    .describe(
+      "Size of the Freestyle VM a new sandbox runs on: `base` (4 vCPU, 8 GiB, 32 GB disk) or `small` (2 vCPU, 4 GiB, 16 GB disk). Null/absent means `base`. A sandbox keeps the size it was created with; Kubernetes sandboxes ignore it.",
     ),
   env: z
     .array(RuntimeEnvEntrySchema)
