@@ -589,6 +589,94 @@ describe("channels share keys", () => {
     });
   });
 
+  it("an untitled DM shows as the other person, with their picture for the org only", async () => {
+    const dms = await channels.createConnection({
+      organizationId: ORG_ID,
+      source: "gchat",
+      externalId: "100",
+      name: "Me Example",
+    });
+    if (!dms) throw new Error("connection not created");
+    const id = dms.connection.id;
+    const path = "channels/avatars/gchat/users~2F200";
+    const say = (conversation: string, msg: string, author: string) => ({
+      type: "message.upsert" as const,
+      message: {
+        id: msg,
+        conversation_id: conversation,
+        author_id: author,
+        ts: new Date(`2026-11-0${msg.slice(-1)}T10:00:00Z`),
+        text: "olá",
+      },
+    });
+    await channels.ingest(ORG_ID, id, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "spaces/dm-1",
+          kind: "direct_message",
+          visibility: "external",
+          labels: [{ key: "account", value: "acme" }],
+        },
+      },
+      {
+        type: "conversation.upsert",
+        conversation: { id: "spaces/group-1", kind: "group_chat" },
+      },
+      {
+        type: "conversation.upsert",
+        conversation: { id: "spaces/space-1", kind: "space", title: "Design" },
+      },
+      {
+        type: "person.upsert",
+        person: { id: "users/100", name: "Me Example" },
+      },
+      {
+        type: "person.upsert",
+        person: { id: "users/200", name: "Ana Example" },
+      },
+      {
+        type: "person.upsert",
+        person: { id: "users/300", name: "Bruno Example" },
+      },
+      say("spaces/dm-1", "m-1", "users/100"),
+      say("spaces/dm-1", "m-2", "users/200"),
+      say("spaces/group-1", "m-3", "users/200"),
+      say("spaces/group-1", "m-4", "users/300"),
+      say("spaces/group-1", "m-5", "users/100"),
+      say("spaces/space-1", "m-6", "users/300"),
+    ]);
+    await channels.recordAvatar(id, "users/200", {
+      path,
+      next_check_at: "2026-12-01T10:00:00.000Z",
+    });
+    const list = async (principal: Principal) => {
+      const ctx = {
+        ...makeCtx("CHANNELS_CONVERSATION_LIST", principal),
+        orgFs: { filesExist: async () => new Set([path]) },
+      } as unknown as StudioContext;
+      const { conversations } = await CHANNELS_CONVERSATION_LIST.handler(
+        { connection_id: id, limit: 50 },
+        ctx,
+      );
+      return conversations.map((c) => [
+        c.id,
+        c.title,
+        c.display_title,
+        c.display_avatar_path,
+      ]);
+    };
+    expect(await list(owner)).toEqual([
+      ["spaces/space-1", "Design", "Design", null],
+      ["spaces/group-1", null, "Ana Example, Bruno Example", null],
+      ["spaces/dm-1", null, "Ana Example", path],
+    ]);
+    // A share key reads the name (it reads the messages) but no org file.
+    expect(await list(shareKey([acmeValueId]))).toEqual([
+      ["spaces/dm-1", null, "Ana Example", null],
+    ]);
+  });
+
   it("lists a conversation's labels with who keeps them, and filters by visibility and id", async () => {
     const external = await CHANNELS_CONVERSATION_LIST.handler(
       { connection_id: connectionId, visibility: "external", limit: 50 },

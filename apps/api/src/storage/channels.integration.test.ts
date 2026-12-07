@@ -529,6 +529,86 @@ describe("ChannelsStorage", () => {
     ]);
   });
 
+  test("a conversation's participants are its authors, with their person rows", async () => {
+    const { connection } = await connect();
+    const other = await connect();
+    await channels.ingest(orgId, connection.id, [
+      {
+        type: "person.upsert",
+        person: { id: "p-1", name: "Ana Example", email: "ana@example.com" },
+      },
+      { type: "person.upsert", person: { id: "p-2", phone: "5500000000002" } },
+      message("dm-1", "m-1", "2026-01-01T00:00:00.000Z", { author_id: "p-1" }),
+      message("dm-1", "m-2", "2026-01-01T00:01:00.000Z", { author_id: "p-1" }),
+      message("dm-1", "m-3", "2026-01-01T00:02:00.000Z", {
+        author_id: "p-2",
+        author_name: "Bob On The Message",
+      }),
+      // No author: nobody to name.
+      message("dm-1", "m-4", "2026-01-01T00:03:00.000Z"),
+      message("dm-2", "m-5", "2026-01-01T00:00:00.000Z", { author_id: "p-2" }),
+    ]);
+    await channels.recordAvatar(connection.id, "p-1", {
+      path: "channels/avatars/whatsapp/p-1",
+      next_check_at: "2026-02-01T00:00:00.000Z",
+    });
+    // The same conversation id elsewhere is another conversation.
+    await channels.ingest(orgId, other.connection.id, [
+      message("dm-1", "m-9", "2026-01-01T00:00:00.000Z", { author_id: "p-9" }),
+    ]);
+
+    const found = await channels.conversationParticipants(orgId, [
+      { connectionId: connection.id, conversationId: "dm-1" },
+      { connectionId: connection.id, conversationId: "dm-2" },
+      { connectionId: connection.id, conversationId: "no-such" },
+    ]);
+    const sorted = (key: string) =>
+      [...(found.get(key) ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+    expect(sorted(`${connection.id}\u0000dm-1`)).toEqual([
+      {
+        id: "p-1",
+        name: "Ana Example",
+        email: "ana@example.com",
+        phone: null,
+        avatarPath: "channels/avatars/whatsapp/p-1",
+        messages: 2,
+        lastMessageId: "m-2",
+      },
+      {
+        id: "p-2",
+        name: "Bob On The Message",
+        email: null,
+        phone: "5500000000002",
+        avatarPath: null,
+        messages: 1,
+        lastMessageId: "m-3",
+      },
+    ]);
+    expect(sorted(`${connection.id}\u0000dm-2`).map((p) => p.id)).toEqual([
+      "p-2",
+    ]);
+    expect(found.has(`${connection.id}\u0000no-such`)).toBe(false);
+    // Another org reads none of them.
+    expect(
+      (
+        await channels.conversationParticipants(otherOrg, [
+          { connectionId: connection.id, conversationId: "dm-1" },
+        ])
+      ).size,
+    ).toBe(0);
+    expect(await channels.connectionAccounts(orgId, [connection.id])).toEqual(
+      new Map([
+        [
+          connection.id,
+          { externalId: connection.external_id, name: "Support line" },
+        ],
+      ]),
+    );
+    expect(
+      (await channels.connectionAccounts(otherOrg, [connection.id])).size,
+    ).toBe(0);
+  });
+
   test("messages page newest first through the cursor, ties broken by id", async () => {
     const { connection } = await connect();
     const ts = "2026-01-01T00:00:00.000Z";
