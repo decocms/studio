@@ -367,6 +367,12 @@ export const monitor = {
   "monitor.verdict.unmeasured": "Not measured",
   "monitor.view.deploys": "Deploys",
   "monitor.connect.firstExperiment": "Create an experiment",
+  "monitor.experiments.external.title": "A/B tests only run on sites on deco",
+  "monitor.experiments.external.description":
+    "This site runs outside deco. If you'd like to bring it over, we'll help you move it, and you can test versions of your site with real visits.",
+  "monitor.experiments.external.orgDescription":
+    "This organization's sites run outside deco. If you'd like to bring one over, we'll help you move it, and you can test versions of your site with real visits.",
+  "monitor.experiments.external.cta": "Talk to deco",
   "monitor.locked.experiments.title": "Run experiments on your sites",
   "monitor.locked.firstExperiment.title": "No experiments yet",
   "monitor.org.unreadable": "Couldn't read {names}",

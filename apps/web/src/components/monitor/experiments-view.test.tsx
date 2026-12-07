@@ -27,7 +27,19 @@ const state = {
   projects: [] as Array<{ id: string; title: string; site: string }>,
   /** Sites with a test Studio keeps (`EXPERIMENT_LIST`). */
   studioTests: new Set<string>(),
+  /** Projects whose site runs outside deco (registered for Deco Analytics only). */
+  external: new Set<string>(),
 };
+
+const withMetadata = (p: { id: string; site: string }) => ({
+  ...p,
+  metadata: {
+    siteSlug: p.site,
+    ...(state.external.has(p.id) && {
+      decoAnalytics: { id: `da-${p.id}`, key: "synthetic-key" },
+    }),
+  },
+});
 
 const restore = {
   live: { ...realLive },
@@ -110,12 +122,10 @@ mock.module("@/lib/studio-tools", () => ({
 mock.module("@/sdk", () => ({
   ...restore.sdk,
   useProjectContext: () => ({ org: { slug: "acme" }, locator: "acme/x" }),
-  useVirtualMCPsNonBlocking: () => state.projects,
+  useVirtualMCPsNonBlocking: () => state.projects.map(withMetadata),
   useVirtualMCP: (id: string | null | undefined) => {
     const project = state.projects.find((p) => p.id === id);
-    return project
-      ? { ...project, metadata: { siteSlug: project.site } }
-      : null;
+    return project ? withMetadata(project) : null;
   },
 }));
 mock.module("./locked", () => ({
@@ -135,6 +145,7 @@ beforeEach(() => {
   state.v8 = new Set();
   state.projects = [];
   state.studioTests = new Set();
+  state.external = new Set();
 });
 
 const body = () => within(document.body);
@@ -177,6 +188,21 @@ describe("Monitor › Experiments of one project", () => {
     await renderView(<ExperimentsView scopeId="vm-7" />);
     expect((await body().findByTestId("crud-tab")).textContent).toBe("vm-7");
     expect(body().queryByTestId("live-view")).toBeNull();
+  });
+
+  test("a site outside deco invites the user to bring it over", async () => {
+    state.orgFlag = true;
+    state.external = new Set(["vm-x"]);
+    state.projects = [{ id: "vm-x", title: "Outside store", site: "outside" }];
+    await renderView(<ExperimentsView scopeId="vm-x" />);
+    expect(
+      await body().findByText("A/B tests only run on sites on deco"),
+    ).toBeTruthy();
+    expect(body().getByText(/This site runs outside deco/)).toBeTruthy();
+    const cta = body().getByRole("link", { name: /Talk to deco/ });
+    expect(cta.getAttribute("href")).toStartWith("https://");
+    expect(cta.getAttribute("target")).toBe("_blank");
+    expect(body().queryByTestId("crud-tab")).toBeNull();
   });
 
   test("a v7 project without the rollout stays locked", async () => {
@@ -236,6 +262,37 @@ describe("Monitor › Experiments of the org", () => {
     ).toBeTruthy();
     expect(body().queryByTestId("v7-row")).toBeNull();
     expect(body().queryByTestId("locked")).toBeNull();
+  });
+
+  test("when every site runs outside deco, the org gets the invitation", async () => {
+    state.orgFlag = true;
+    state.external = new Set(["vm-x", "vm-y"]);
+    state.projects = [
+      { id: "vm-x", title: "Outside store", site: "outside" },
+      { id: "vm-y", title: "Other store", site: "other" },
+    ];
+    await renderView(<ExperimentsView scopeId={null} />);
+    expect(
+      await body().findByText(/This organization's sites run outside deco/),
+    ).toBeTruthy();
+    expect(body().queryByTestId("locked")).toBeNull();
+  });
+
+  test("one site on deco keeps the org's list", async () => {
+    state.orgFlag = true;
+    state.external = new Set(["vm-x"]);
+    state.projects = [
+      { id: "vm-x", title: "Outside store", site: "outside" },
+      { id: "vm-7", title: "Store", site: "store" },
+    ];
+    state.studioTests = new Set(["store"]);
+    await renderView(<ExperimentsView scopeId={null} />);
+    expect((await body().findByTestId("v7-row")).textContent).toBe(
+      "store test",
+    );
+    expect(
+      body().queryByText("A/B tests only run on sites on deco"),
+    ).toBeNull();
   });
 
   test("with neither, it stays locked", async () => {
