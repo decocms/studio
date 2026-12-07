@@ -125,6 +125,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Pulls studio-sandbox-base, which the image is built FROM.
+      packages: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -135,12 +139,17 @@ jobs:
       - name: Build typegen package
         run: bun run --cwd=packages/sandbox build
 
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pulls the published studio-sandbox-base for this checkout's base inputs;
+      # builds it here only when this change edits packages/sandbox/image-base.
       - name: Build the sandbox image
-        run: |
-          docker build \
-            -t studio-sandbox-go:ci \
-            -f packages/sandbox/image/Dockerfile \
-            packages/sandbox
+        run: packages/sandbox/image/build.sh -t studio-sandbox-go:ci
 
       # The image must boot the daemon with no env telling it which — the
       # `impl=` boot line is the assertion, so an image that shipped the wrong
