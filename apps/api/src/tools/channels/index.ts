@@ -10,11 +10,20 @@ import {
 } from "@/core/studio-context";
 import {
   type ChannelReadScope,
+  type ChannelThreadContext,
   type ChannelVirtualConnection,
   conversationCursorAfter,
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
+import {
+  cut,
+  decodeFeedCursor,
+  encodeFeedCursor,
+  FEED_TEXT_LIMIT,
+  feedBefore,
+  feedPositionOf,
+} from "@/storage/channels-feed";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "../../auth/api-key-expiry";
 import { ApiKeyListInputSchema } from "../apiKeys/schema";
 import { MEDIA_VOLUME } from "./hub-media";
@@ -168,6 +177,12 @@ const SHARE_KEY_TOOLS = [
   "CHANNELS_MESSAGE_SEARCH",
   "CHANNELS_LABEL_LIST",
 ];
+
+/**
+ * Also given to a share key when its creator may grant it. A creator whose
+ * own allowlist predates the feed still creates a key, without it.
+ */
+const SHARE_KEY_FEED_TOOL = "CHANNELS_MESSAGE_FEED";
 
 /** The one tool a share key created with `can_send` gets besides those. */
 const SHARE_KEY_SEND_TOOL = "CHANNELS_ACTION_SEND";
@@ -863,6 +878,433 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
         ],
         input.limit,
       ),
+    };
+  },
+});
+
+const FeedAttachmentSchema = z.object({
+  name: z.string().nullable(),
+  type: z.string().nullable(),
+  size: z.number().nullable(),
+  /** In the org's `home` volume, as CHANNELS_MESSAGE_LIST gives it. */
+  path: z.string().optional(),
+  url: z.string().optional(),
+  /** `copied`, `pending` or `at_source`, as CHANNELS_MESSAGE_LIST gives it. */
+  status: z.string().optional(),
+});
+
+const FeedConversationSchema = z.object({
+  connection_id: z.string(),
+  id: z.string(),
+  title: z.string().nullable(),
+  source: z.string(),
+});
+
+const FeedMessageSchema = z.object({
+  id: z.string(),
+  ts: z.string(),
+  conversation: FeedConversationSchema,
+  author_id: z.string().nullable(),
+  author_name: z.string().nullable(),
+  text: z.string().nullable(),
+  /** A transcription or OCR of the message's media. */
+  derived_text: z.string().nullable(),
+  /** `text` or `derived_text` was cut; CHANNELS_MESSAGE_LIST has all of it. */
+  truncated: z.boolean(),
+  kind: z.string().nullable(),
+  reply_to: z.string().nullable(),
+  thread_id: z.string().nullable(),
+  edited_at: z.string().nullable(),
+  /** Sensitive at the source: no content was kept, say so instead. */
+  withheld: z.boolean(),
+  attachments: z.array(FeedAttachmentSchema),
+  /**
+   * With `include_thread_context`, for a reply: its thread's first message
+   * (`thread`) or the message it replies to (`reply`). Null for a message
+   * that is neither, or whose parent isn't stored.
+   */
+  thread_context: z
+    .object({
+      relation: z.enum(["thread", "reply"]),
+      id: z.string(),
+      ts: z.string(),
+      author_name: z.string().nullable(),
+      text: z.string().nullable(),
+      truncated: z.boolean(),
+      withheld: z.boolean(),
+    })
+    .nullable()
+    .optional(),
+});
+
+/** An attachment as the feed lists it: what it is and where to read it. */
+function attachmentSummary(attachment: unknown) {
+  const a: Record<string, unknown> =
+    typeof attachment === "object" && attachment !== null
+      ? { ...attachment }
+      : {};
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const media = a.media;
+  const status =
+    typeof media === "object" && media !== null
+      ? str((media as Record<string, unknown>).status)
+      : undefined;
+  return {
+    name: str(a.name) ?? null,
+    type: str(a.type) ?? null,
+    size: typeof a.size === "number" ? a.size : null,
+    ...(str(a.path) ? { path: str(a.path) } : {}),
+    ...(str(a.url) ? { url: str(a.url) } : {}),
+    ...(status ? { status } : {}),
+  };
+}
+
+/** Where a conversation opens in Studio, for a caller of this org. */
+function conversationUrl(
+  ctx: StudioContext,
+  orgSlug: string | undefined,
+  connectionId: string,
+  conversationId: string,
+): string | null {
+  if (!ctx.baseUrl || !orgSlug) return null;
+  const search = new URLSearchParams({
+    section: "channels",
+    connection: connectionId,
+    conversation: conversationId,
+  });
+  return `${ctx.baseUrl.replace(/\/+$/, "")}/${encodeURIComponent(orgSlug)}/library?${search}`;
+}
+
+const FEED_DESCRIPTION = `Read channel messages across conversations in one call, in time order: the way to ask "what was said, where, since when". Filters combine (AND): a time window (since inclusive, until exclusive, ISO 8601), label values (any of them, ids from CHANNELS_LABEL_LIST), connections, conversation ids, source, author (a piece of their name or id, any case), query (full-text over text and transcriptions, web-search syntax: quotes, OR, -word), message kinds, and replies_only. Oldest first by default (order: "asc"), so pages run forward from since; order "desc" reads back from now. Each message carries its conversation (id, title, source, connection_id); \`conversations\` counts this page's messages per conversation with a link to open it in Studio. Long texts are cut (truncated: true; read the whole message with CHANNELS_MESSAGE_LIST). Deleted messages are left out; withheld ones come with withheld: true and no content. When next_cursor is not null, call again with the same filters and cursor set to it. It reads exactly what CHANNELS_MESSAGE_LIST reads for you.
+
+Examples:
+- New messages in the last hour for a label: {"since": "2026-12-07T14:00:00Z", "label_value_ids": ["chlv_..."]}
+- What a person said in a channel this week: {"since": "2026-12-01T00:00:00Z", "conversation_ids": ["120363...@g.us"], "author": "maria"}
+- Threads with new replies since T, with what each replies to: {"since": "2026-12-07T09:00:00Z", "replies_only": true, "include_thread_context": true}`;
+
+export const CHANNELS_MESSAGE_FEED = defineTool({
+  name: "CHANNELS_MESSAGE_FEED",
+  description: FEED_DESCRIPTION,
+  annotations: {
+    title: "Channel Message Feed",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    since: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("Messages at or after this time (ISO 8601)."),
+    until: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("Messages before this time (ISO 8601)."),
+    label_value_ids: LabelValueIds.optional().describe(
+      "Conversations carrying any of these label values (CHANNELS_LABEL_LIST).",
+    ),
+    connection_ids: z
+      .array(z.string().min(1).max(100))
+      .min(1)
+      .max(50)
+      .optional()
+      .describe("Channel connections (CHANNELS_CONNECTION_LIST)."),
+    conversation_ids: z
+      .array(z.string().min(1).max(512))
+      .min(1)
+      .max(100)
+      .optional()
+      .describe("Conversation ids, as CHANNELS_CONVERSATION_LIST gives them."),
+    source: z.enum(SOURCES).optional(),
+    author: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("A piece of the author's name or id, any case."),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe(
+        "Full-text search over text and transcriptions (web-search syntax).",
+      ),
+    kinds: z
+      .array(z.string().min(1).max(64))
+      .min(1)
+      .max(20)
+      .optional()
+      .describe("Message kinds as the source names them (text, image…)."),
+    replies_only: z
+      .boolean()
+      .optional()
+      .describe(
+        "Only replies: to a message, or in a thread after its first message.",
+      ),
+    include_thread_context: z
+      .boolean()
+      .optional()
+      .describe(
+        "For each reply, a snippet of its thread's first message or of the message it replies to.",
+      ),
+    order: z.enum(["asc", "desc"]).default("asc"),
+    limit: z.number().int().min(1).max(500).default(100),
+    cursor: z.string().max(2000).optional(),
+  }),
+  outputSchema: z.object({
+    messages: z.array(FeedMessageSchema),
+    conversations: z.array(
+      FeedConversationSchema.extend({
+        /** This page's messages in it. */
+        messages: z.number(),
+        first_ts: z.string(),
+        last_ts: z.string(),
+        url: z.string().nullable(),
+      }),
+    ),
+    next_cursor: z.string().nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    const after = input.cursor ? decodeFeedCursor(input.cursor) : null;
+    if (input.cursor && !after) {
+      throw new Error("That cursor isn't one this feed returned.");
+    }
+    if (after && after.o !== input.order) {
+      throw new Error(
+        `That cursor pages order "${after.o}": pass the same order as the call that returned it.`,
+      );
+    }
+    const filter = {
+      since: input.since,
+      until: input.until,
+      conversationIds: input.conversation_ids,
+      author: input.author,
+      query: input.query,
+      kinds: input.kinds,
+      repliesOnly: input.replies_only,
+      order: input.order,
+      after,
+      limit: input.limit,
+    };
+
+    // Channels this org added with a key: read as their key reads, under
+    // their own ids. Never for a share key, and never with a label filter
+    // (these carry no labels of this org).
+    const allVirtual =
+      scope || input.label_value_ids?.length
+        ? []
+        : await ctx.storage.channels.listVirtualConnections(org.id);
+    const virtualIds = new Set(allVirtual.map((row) => row.id));
+    const named = input.connection_ids;
+    const virtualRows = (
+      named
+        ? allVirtual.filter((row) => named.includes(row.id))
+        : allVirtual.slice(0, VIRTUAL_FAN_OUT)
+    ).filter((row) => !input.source || row.source === input.source);
+    // The feed reads what listing a conversation's messages reads, so a
+    // stored key opens it when it lets its holder list conversations and
+    // their messages.
+    const origins =
+      virtualRows.length > 0
+        ? await resolveVirtual(
+            ctx,
+            org.id,
+            virtualRows,
+            "CHANNELS_MESSAGE_LIST",
+          )
+        : new Map<string, VirtualOrigin>();
+    const ownIds = named?.filter((id) => !virtualIds.has(id));
+
+    type Read = {
+      /** null: the org's own rows. */
+      origin: VirtualOrigin | null;
+      messages: Awaited<
+        ReturnType<typeof ctx.storage.channels.feedMessages>
+      >["messages"];
+      more: boolean;
+    };
+    const reads: Promise<Read>[] = [];
+    if (!named || (ownIds && ownIds.length > 0)) {
+      reads.push(
+        ctx.storage.channels
+          .feedMessages(
+            org.id,
+            {
+              ...filter,
+              labelValueIds: input.label_value_ids,
+              connectionIds: ownIds,
+              sources: input.source ? [input.source] : undefined,
+            },
+            scope,
+          )
+          .then(async (page) => ({
+            origin: null,
+            messages: await withFiles(
+              ctx,
+              scope,
+              // The feed carries no pictures: none to look up.
+              page.messages.map((m) => ({ ...m, author_avatar_path: null })),
+            ),
+            more: page.more,
+          })),
+      );
+    }
+    for (const row of virtualRows) {
+      const origin = origins.get(row.id);
+      if (!origin?.permits("CHANNELS_CONVERSATION_LIST")) continue;
+      reads.push(
+        ctx.storage.channels
+          .feedMessages(
+            origin.organizationId,
+            { ...filter, connectionIds: [origin.connectionId], as: row.id },
+            origin.scope,
+          )
+          .then(async (page) => ({
+            origin,
+            messages: await virtualMessages(
+              ctx,
+              org.slug,
+              row.id,
+              origin,
+              page.messages.map((m) => ({ ...m, author_avatar_path: null })),
+            ),
+            more: page.more,
+          })),
+      );
+    }
+    const pages = await Promise.all(reads);
+
+    // One order across every place read; each read its page from the same
+    // position, so the merged page continues from its last message.
+    const at = pages.map(() => 0);
+    const merged: { read: Read; message: Read["messages"][number] }[] = [];
+    while (merged.length < input.limit) {
+      let pick = -1;
+      for (let i = 0; i < pages.length; i++) {
+        const head = pages[i]?.messages[at[i] ?? 0];
+        if (!head) continue;
+        const best =
+          pick === -1 ? undefined : pages[pick]?.messages[at[pick] ?? 0];
+        if (
+          !best ||
+          feedBefore(feedPositionOf(head), feedPositionOf(best), input.order)
+        ) {
+          pick = i;
+        }
+      }
+      const read = pages[pick];
+      const message = read?.messages[at[pick] ?? 0];
+      if (!read || !message) break;
+      merged.push({ read, message });
+      at[pick] = (at[pick] ?? 0) + 1;
+    }
+    const more =
+      pages.some((p) => p.more) ||
+      pages.reduce((n, p) => n + p.messages.length, 0) > merged.length;
+    const last = merged.at(-1)?.message;
+
+    // Thread context for this page only, read where each message is stored.
+    const contexts = new Map<string, ChannelThreadContext>();
+    const key = (m: {
+      connection_id: string;
+      conversation_id: string;
+      id: string;
+    }) => `${m.connection_id}\u0000${m.conversation_id}\u0000${m.id}`;
+    if (input.include_thread_context) {
+      for (const read of pages) {
+        const mine = merged
+          .filter((x) => x.read === read)
+          .map((x) => x.message);
+        if (mine.length === 0) continue;
+        const stored = (m: (typeof mine)[number]) =>
+          read.origin ? read.origin.connectionId : m.connection_id;
+        const found = await ctx.storage.channels.threadContext(
+          read.origin?.organizationId ?? org.id,
+          mine.map((m) => ({ ...m, connection_id: stored(m) })),
+        );
+        for (const m of mine) {
+          const context = found.get(key({ ...m, connection_id: stored(m) }));
+          if (context) contexts.set(key(m), context);
+        }
+      }
+    }
+
+    const messages = merged.map(({ message: m }) => {
+      // Withheld at the source: no content, even what a first copy stored.
+      const text = cut(m.withheld ? null : m.text, FEED_TEXT_LIMIT);
+      const derived = cut(m.withheld ? null : m.derived_text, FEED_TEXT_LIMIT);
+      return {
+        id: m.id,
+        ts: m.ts,
+        conversation: {
+          connection_id: m.connection_id,
+          id: m.conversation_id,
+          title: m.conversation_title,
+          source: m.source,
+        },
+        author_id: m.author_id,
+        author_name: m.author_name,
+        text: text.text,
+        derived_text: derived.text,
+        truncated: text.cut || derived.cut,
+        kind: m.kind,
+        reply_to: m.reply_to,
+        thread_id: m.thread_id,
+        edited_at: m.edited_at,
+        withheld: m.withheld,
+        attachments:
+          !m.withheld && Array.isArray(m.attachments)
+            ? m.attachments.map(attachmentSummary)
+            : [],
+        ...(input.include_thread_context
+          ? { thread_context: contexts.get(key(m)) ?? null }
+          : {}),
+      };
+    });
+
+    const summary = new Map<
+      string,
+      z.infer<typeof FeedConversationSchema> & {
+        messages: number;
+        first_ts: string;
+        last_ts: string;
+      }
+    >();
+    for (const m of messages) {
+      const k = `${m.conversation.connection_id}\u0000${m.conversation.id}`;
+      const seen = summary.get(k);
+      if (seen) {
+        seen.messages++;
+        if (m.ts < seen.first_ts) seen.first_ts = m.ts;
+        if (m.ts > seen.last_ts) seen.last_ts = m.ts;
+      } else {
+        summary.set(k, {
+          ...m.conversation,
+          messages: 1,
+          first_ts: m.ts,
+          last_ts: m.ts,
+        });
+      }
+    }
+
+    return {
+      messages,
+      conversations: [...summary.values()].map((c) => ({
+        ...c,
+        // A share key's caller is another org: it has no Studio page here.
+        url: scope
+          ? null
+          : conversationUrl(ctx, org.slug, c.connection_id, c.id),
+      })),
+      next_cursor:
+        more && last
+          ? encodeFeedCursor(input.order, feedPositionOf(last))
+          : null,
     };
   },
 });
@@ -1748,11 +2190,13 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
     if (known.length !== labelValueIds.length) {
       throw new Error("A label value isn't this organization's.");
     }
-    const permissions = {
-      self: input.can_send
-        ? [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL]
-        : SHARE_KEY_TOOLS,
-    };
+    const base = input.can_send
+      ? [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL]
+      : SHARE_KEY_TOOLS;
+    const withFeed = { self: [...base, SHARE_KEY_FEED_TOOL] };
+    const permissions = (await ctx.access.canGrant(withFeed))
+      ? withFeed
+      : { self: base };
     if (!(await ctx.access.canGrant(permissions))) {
       throw new Error(
         "Insufficient privileges: a share key cannot read or send what you can't.",
