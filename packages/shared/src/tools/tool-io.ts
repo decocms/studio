@@ -929,9 +929,9 @@ export interface StudioToolIO {
   };
   CHANNELS_ACTION_SEND: {
     input: {
-      connection_id: string;
       tool: string;
       arguments?: Record<string, unknown> | undefined;
+      connection_id?: string | undefined;
     };
     output: { result: unknown };
   };

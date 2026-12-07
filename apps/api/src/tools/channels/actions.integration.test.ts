@@ -1090,6 +1090,178 @@ describe("CHANNELS_ACTION tools", () => {
     });
   });
 
+  describe("naming only the conversation", () => {
+    const sendTo = (
+      tool: string,
+      args: Record<string, unknown>,
+      principal?: Principal,
+    ) =>
+      CHANNELS_ACTION_SEND.handler(
+        { tool, arguments: args },
+        makeCtx("CHANNELS_ACTION_SEND", principal),
+      );
+    const none = "No channel connection you can send through";
+
+    beforeAll(async () => {
+      // The same group with both of the org's linked numbers in it.
+      for (const id of [connectionId, secondConnectionId]) {
+        await channels.ingest(ORG_ID, id, [
+          { type: "conversation.upsert", conversation: { id: "both@g.us" } },
+        ]);
+      }
+      await channels.ingest(ORG_ID, unlinkedConnectionId, [
+        { type: "conversation.upsert", conversation: { id: "unlinked@g.us" } },
+      ]);
+      await channels.ingest(OTHER_ORG_ID, foreignConnectionId, [
+        {
+          type: "conversation.upsert",
+          conversation: {
+            id: "foreign@g.us",
+            visibility: "external",
+            labels: [{ key: "account", value: "acme" }],
+          },
+        },
+      ]);
+    });
+
+    it("sends through the one connection of the org that holds the group", async () => {
+      await sendTo("send_message", { group_jid: "client@g.us", text: "a" });
+      await sendTo("bot_say", { chat: "second-client@g.us", text: "b" });
+      await sendTo("react_message", {
+        chat: "client@g.us",
+        message_id: "m-client",
+        emoji: "👍",
+      });
+      expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+        [
+          "send_message",
+          {
+            group_jid: "client@g.us",
+            text: "a",
+            bot: ACCOUNT,
+            _viewer: "member@example.com",
+          },
+        ],
+        [
+          "bot_say",
+          {
+            chat: "second-client@g.us",
+            text: "b",
+            bot: "account-3",
+            _viewer: "member@example.com",
+          },
+        ],
+        [
+          "react_message",
+          {
+            chat: "client@g.us",
+            message_id: "m-client",
+            emoji: "👍",
+            bot: ACCOUNT,
+            _viewer: "member@example.com",
+          },
+        ],
+      ]);
+    });
+
+    it("asks for connection_id when several connections hold it, naming them", async () => {
+      const refusal = await sendTo("send_message", {
+        group_jid: "both@g.us",
+        text: "hello",
+      }).catch((e: Error) => e.message);
+      expect(refusal).toContain("pass connection_id");
+      expect(refusal).toContain(connectionId);
+      expect(refusal).toContain(secondConnectionId);
+      expect(calls).toEqual([]);
+      // Named, it goes.
+      await send("send_message", { group_jid: "both@g.us", text: "hello" });
+      expect(calls.map((c) => c.name)).toEqual(["send_message"]);
+    });
+
+    it("finds nothing the org can't send to: unknown, unlinked, another org's", async () => {
+      for (const group_jid of [
+        "unknown@g.us",
+        "unlinked@g.us",
+        "foreign@g.us",
+      ]) {
+        await expect(
+          sendTo("send_message", { group_jid, text: "hello" }),
+        ).rejects.toThrow(none);
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("needs the conversation in the tool's own argument", async () => {
+      await expect(sendTo("send_message", { text: "hello" })).rejects.toThrow(
+        "name the conversation in 'arguments' (group_jid on whatsapp",
+      );
+      await expect(sendTo("list_outbox", {})).rejects.toThrow(
+        "'list_outbox' names no conversation: pass connection_id.",
+      );
+      // Another source's argument for the tool doesn't reach a WhatsApp group.
+      await expect(
+        sendTo("send_message", { channel_id: "client@g.us", text: "hello" }),
+      ).rejects.toThrow(none);
+      expect(calls).toEqual([]);
+    });
+
+    it("keeps the checks the send runs with connection_id given", async () => {
+      await expect(
+        sendTo("send_message", {
+          group_jid: "client@g.us",
+          text: "hello",
+          reply_to: "m-internal",
+        }),
+      ).rejects.toThrow("isn't in that conversation");
+      await expect(
+        sendTo(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello" },
+          { kind: "member", role: "user" },
+        ),
+      ).rejects.toThrow("Access denied");
+      expect(calls).toEqual([]);
+    });
+
+    it("a share key sends to a conversation it reads, and finds no other", async () => {
+      expect(
+        await sendTo(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello" },
+          shareKey(),
+        ),
+      ).toEqual({ result: { ok: true } });
+      expect(calls.map((c) => c.arguments)).toEqual([
+        {
+          group_jid: "client@g.us",
+          text: "hello",
+          bot: ACCOUNT,
+          source: "share:key_share",
+          _viewer: `${USER_ID}@test.com`,
+        },
+      ]);
+      calls.length = 0;
+      for (const group_jid of [
+        "internal@g.us",
+        "other-client@g.us",
+        "both@g.us",
+        "foreign@g.us",
+      ]) {
+        await expect(
+          sendTo("send_message", { group_jid, text: "hello" }, shareKey()),
+        ).rejects.toThrow(none);
+      }
+      await expect(
+        sendTo(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello" },
+          shareKey({ canSend: false }),
+        ),
+      ).rejects.toThrow("can only read");
+      expect(calls).toEqual([]);
+    });
+  });
+
   describe("an image named by its path", () => {
     const MB = 1024 * 1024;
     const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];

@@ -22,6 +22,8 @@ import {
   type BoundAction,
   bindAction,
   boundResult,
+  conversationArgs,
+  conversationsNamed,
   listedActions,
   outboxLookup,
   picksLookup,
@@ -911,6 +913,14 @@ const ActionInput = z.object({
   arguments: z.record(z.string(), z.unknown()).default({}),
 });
 
+const SendInput = ActionInput.extend({
+  connection_id: ActionInput.shape.connection_id
+    .optional()
+    .describe(
+      "The channel connection to send through. Leave it out to send through the one connection that holds the conversation the arguments name.",
+    ),
+});
+
 const ActionOutput = z.object({ result: z.unknown() });
 
 const NOT_ITS_CONVERSATION =
@@ -1186,10 +1196,100 @@ async function sendThroughVirtual(
   });
 }
 
+/**
+ * The org's channels added with a key that may send into one of these
+ * conversations: the key permits sending and reads the conversation in the
+ * issuing organization.
+ */
+async function virtualHolding(
+  ctx: StudioContext,
+  orgId: string,
+  named: { source: string; conversationId: string }[],
+): Promise<string[]> {
+  const rows = (
+    await ctx.storage.channels.listVirtualConnections(orgId)
+  ).filter((row) => named.some((n) => n.source === row.source));
+  if (rows.length === 0) return [];
+  const origins = await resolveVirtual(ctx, orgId, rows, SHARE_KEY_SEND_TOOL);
+  const held = await Promise.all(
+    rows.map(async (row) => {
+      const origin = origins.get(row.id);
+      if (!origin?.scope.canSend) return false;
+      for (const { source, conversationId } of named) {
+        if (
+          source === row.source &&
+          (await ctx.storage.channels.holdsConversation(
+            origin.organizationId,
+            { connectionId: origin.connectionId, conversationId },
+            origin.scope,
+          ))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }),
+  );
+  return rows.filter((_, i) => held[i]).map((row) => row.id);
+}
+
+/**
+ * The connection a send goes through when the caller names only the
+ * conversation, in the tool's own argument (`group_jid`, `chat`,
+ * `channel_id`, `conversation_id`): the one this caller can send through
+ * that holds it. For a member, a linked connection of the org or a channel
+ * added with a key that sends there; for a share key, a linked connection
+ * of the issuing org where the key reads the conversation. None or several
+ * is refused. The send then runs every check it runs with `connection_id`
+ * given, so leaving it out reaches nothing more.
+ */
+async function connectionOfConversation(
+  ctx: StudioContext,
+  orgId: string,
+  scope: ShareScope | null,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const named = conversationsNamed(tool, args);
+  if (named.length === 0) {
+    const argsOf = conversationArgs(tool);
+    throw new Error(
+      argsOf.length > 0
+        ? `Pass connection_id, or name the conversation in 'arguments' (${argsOf.map((a) => `${a.arg} on ${a.source}`).join(", ")}).`
+        : `'${tool}' names no conversation: pass connection_id.`,
+    );
+  }
+  const found = [
+    ...(await ctx.storage.channels.connectionsHolding(orgId, named, scope)),
+    // A share key gets no channel this org added with a key.
+    ...(scope ? [] : await virtualHolding(ctx, orgId, named)),
+  ];
+  const [only] = found;
+  if (only !== undefined && found.length === 1) return only;
+  if (found.length === 0) {
+    throw new Error(
+      "No channel connection you can send through holds that conversation: check its id (CHANNELS_CONVERSATION_LIST) or pass connection_id.",
+    );
+  }
+  const names = new Map(
+    (await ctx.storage.channels.listConnections(orgId, scope)).map((c) => [
+      c.id,
+      forScope(c, scope).name,
+    ]),
+  );
+  const candidates = found.map((id) => {
+    const name = names.get(id);
+    return name ? `${id} (${name})` : id;
+  });
+  throw new Error(
+    `That conversation is in ${found.length} channel connections you can send through: pass connection_id, one of ${candidates.join(", ")}.`,
+  );
+}
+
 export const CHANNELS_ACTION_LIST = defineTool({
   name: "CHANNELS_ACTION_LIST",
   description:
-    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions with CHANNELS_ACTION_SEND and the others with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions.",
+    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions with CHANNELS_ACTION_SEND (which also takes just the conversation, without `connection_id`) and the others with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions.",
   annotations: {
     title: "List Channel Actions",
     readOnlyHint: true,
@@ -1275,7 +1375,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection of this organization, as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key; `tool` is one of what CHANNELS_ACTION_LIST shows for it, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us): send_message {group_jid, text, reply_to?, and an image as image_path or image}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file.",
+    "Send, edit or cancel a message through a channel connection of this organization, as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us): send_message {group_jid, text, reply_to?, and an image as image_path or image}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -1283,14 +1383,26 @@ export const CHANNELS_ACTION_SEND = defineTool({
     idempotentHint: false,
     openWorldHint: true,
   },
-  inputSchema: ActionInput,
+  inputSchema: SendInput,
   outputSchema: ActionOutput,
-  handler: async (input, ctx) => {
+  handler: async (sent, ctx) => {
     const { org, scope } = await channelsRead(ctx);
+    if (scope && !scope.canSend) {
+      throw new Error("A shared channels key can only read.");
+    }
+    const input = {
+      ...sent,
+      connection_id:
+        sent.connection_id ??
+        (await connectionOfConversation(
+          ctx,
+          org.id,
+          scope,
+          sent.tool,
+          sent.arguments,
+        )),
+    };
     if (scope) {
-      if (!scope.canSend) {
-        throw new Error("A shared channels key can only read.");
-      }
       return sendThroughShareKey(input, ctx, {
         organizationId: org.id,
         connectionId: input.connection_id,

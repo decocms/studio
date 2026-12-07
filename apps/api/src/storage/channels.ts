@@ -685,6 +685,44 @@ export class ChannelsStorage {
   }
 
   /**
+   * The org's connections that hold one of these conversations and can act
+   * (a deployment admin linked them; none added with a key), each
+   * conversation named with its connection's source, since an id is only
+   * unique inside one connection. Under a share key, only where the key
+   * reads the conversation.
+   */
+  async connectionsHolding(
+    organizationId: string,
+    conversations: { source: string; conversationId: string }[],
+    scope: ChannelReadScope | null,
+  ): Promise<string[]> {
+    if (conversations.length === 0) return [];
+    let q = this.db
+      .selectFrom("channels.conversations as c")
+      .innerJoin("channels.connections as k", "k.id", "c.connection_id")
+      .select("k.id")
+      .distinct()
+      .where("c.organization_id", "=", organizationId)
+      .where("k.organization_id", "=", organizationId)
+      .where("k.source_linked_at", "is not", null)
+      .where("k.virtual_origin_id", "is", null)
+      .where("c.deleted_at", "is", null)
+      .where((eb) =>
+        eb.or(
+          conversations.map(({ source, conversationId }) =>
+            eb.and([
+              eb("k.source", "=", source),
+              eb("c.external_id", "=", conversationId),
+            ]),
+          ),
+        ),
+      );
+    for (const filter of conversationFilters("c", scope)) q = q.where(filter);
+    const rows = await q.orderBy("k.id").execute();
+    return rows.map((r) => r.id);
+  }
+
+  /**
    * Whether a message a share key reads holds this stored file: one of its
    * attachments, or its author's picture. The message is named by its key, so
    * the check never scans a connection.

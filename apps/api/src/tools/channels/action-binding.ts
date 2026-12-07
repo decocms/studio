@@ -503,6 +503,35 @@ export function actionOf(source: string, tool: string): ActionSpec {
   return entry;
 }
 
+/** For each source whose `tool` names a conversation, the argument naming it. */
+export function conversationArgs(
+  tool: string,
+): { source: string; arg: string }[] {
+  return Object.keys(INVENTORY).flatMap((source) => {
+    const entry = entryOf(source, tool);
+    return typeof entry === "object" && entry.conversation
+      ? [{ source, arg: entry.conversation.arg }]
+      : [];
+  });
+}
+
+/**
+ * The conversation `args` names for `tool`, once for each source whose
+ * argument it sets: what finds the connection when the caller names none.
+ * Nothing is checked here; the send that follows checks it all.
+ */
+export function conversationsNamed(
+  tool: string,
+  args: Record<string, unknown>,
+): { source: string; conversationId: string }[] {
+  return conversationArgs(tool).flatMap(({ source, arg }) => {
+    const value = args[arg];
+    return typeof value === "string" && value.length > 0
+      ? [{ source, conversationId: value }]
+      : [];
+  });
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
