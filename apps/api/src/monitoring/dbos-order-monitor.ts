@@ -32,7 +32,7 @@ import type { OpenedAlert } from "@/automations/automation-event-dispatcher";
 import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
 import { ORDER_FORECAST_QUEUE } from "@/dispatch-queue/queue-names";
 import { getSettings } from "@/settings";
-import { type Alert, AlertStorage } from "@/storage/alerts";
+import { AlertStorage } from "@/storage/alerts";
 import {
   type MonitoredStore,
   OrderMonitorStorage,
@@ -130,7 +130,8 @@ interface StoreResult {
   error?: string;
   /** What the forecast needs of the day read; absent when it wasn't read. */
   day?: SweptStore["day"];
-  /** The alerts this tick opened, for the `dispatchAlertsOpened` step. */
+  /** The alerts this tick dispatches (`evaluateOneStore`), for the
+   *  `dispatchAlertsOpened` step. */
   opened?: OpenedAlert[];
 }
 
@@ -146,7 +147,7 @@ const storeLock = (trx: Kysely<Database>, connectionId: string) =>
  * tick that lost the race writes nothing over newer verdicts (null). A tick
  * re-run after its write committed (crash before DBOS recorded the step) gets
  * the same transitions back from `prev_status`, and the alert it opened
- * stays the one open alert and comes back in `opened`.
+ * stays the one open alert.
  */
 export async function writeStates(
   db: Kysely<Database>,
@@ -188,12 +189,12 @@ export async function writeStates(
     });
     await storage.upsertStates(organizationId, connectionId, states);
     const alerts = new AlertStorage(trx);
-    const opened: Alert[] = [];
+    const opened: string[] = [];
     for (const s of states) {
       if (s.status !== "alert" || prev.get(s.rule)?.status === "alert") {
         continue;
       }
-      const input = {
+      const alert = await alerts.open({
         organizationId,
         source: ORDER_MONITOR_ALERT_SOURCE,
         subjectId: connectionId,
@@ -202,10 +203,8 @@ export async function writeStates(
         body: alertBody(s.rule, s.verdict),
         link: alertLink(orgSlug, connectionId, at, s.verdict),
         createdAt: at,
-      };
-      const alert =
-        (await alerts.open(input)) ?? (await alerts.openedAt(input));
-      if (alert) opened.push(alert);
+      });
+      if (alert) opened.push(alert.id);
     }
     return { prev, states, opened };
   });
@@ -254,21 +253,19 @@ async function evaluateOneStore(
       verdicts,
       day.timezone,
     );
-    if (!written) {
-      // A newer tick wrote first. If this is a recovered tick whose write
-      // committed before the crash, its alerts still need their runs.
-      const opened = await new AlertStorage(requireDb()).openedInTick(
+    // Every tick dispatches the store's unacked alerts of the last hour, not
+    // only the ones it opened: a dispatch that ran out of retries, or a
+    // recovered tick that lost the race to a newer one, gets another go. The
+    // run's workflow id is the alert's, so none starts twice.
+    const dispatch = (
+      await new AlertStorage(requireDb()).openSince(
         organizationId,
         ORDER_MONITOR_ALERT_SOURCE,
         connectionId,
-        at,
-      );
-      return {
-        connectionId,
-        day: read,
-        opened: opened.map((alert) => openedAlert(organizationId, alert)),
-      };
-    }
+        new Date(at.getTime() - 60 * 60 * 1000),
+      )
+    ).map((alert) => openedAlert(organizationId, alert));
+    if (!written) return { connectionId, day: read, opened: dispatch };
     const { prev, states, opened } = written;
 
     for (const s of states) {
@@ -290,12 +287,8 @@ async function evaluateOneStore(
     if (states.some((s) => prev.get(s.rule)?.status !== s.status)) {
       emitOrderMonitorEvaluated(organizationId, connectionId);
     }
-    for (const alert of opened) emitAlertsUpdated(organizationId, alert.id);
-    return {
-      connectionId,
-      day: read,
-      opened: opened.map((alert) => openedAlert(organizationId, alert)),
-    };
+    for (const id of opened) emitAlertsUpdated(organizationId, id);
+    return { connectionId, day: read, opened: dispatch };
   } catch (err) {
     return {
       connectionId,

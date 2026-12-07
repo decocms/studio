@@ -116,16 +116,16 @@ describe("writeStates opens an alert when a rule crosses into alert", () => {
     expect((await alerts.list(ORG)).alerts).toEqual([]);
   });
 
-  test("the crossing opens one alert, and a re-run of that tick returns that one", async () => {
+  test("the crossing opens one alert, and a re-run of that tick keeps it one", async () => {
     const first = await write(minute(13), "alert");
     expect(first?.opened).toHaveLength(1);
     const rerun = await write(minute(13), "alert");
-    expect(rerun?.opened.map((a) => a.id)).toEqual([first!.opened[0]!.id]);
+    expect(rerun?.opened).toEqual([]);
 
     const open = (await alerts.list(ORG)).alerts;
     expect(open).toHaveLength(1);
     expect(open[0]).toMatchObject({
-      id: first!.opened[0]!.id,
+      id: first!.opened[0],
       source: "order_monitor",
       subjectId: STORE.connectionId,
       rule: "orders_drop",
@@ -141,19 +141,13 @@ describe("writeStates opens an alert when a rule crosses into alert", () => {
   test("staying in alert opens nothing, acked or not", async () => {
     expect((await write(minute(18), "alert"))?.opened).toEqual([]);
     const [open] = (await alerts.list(ORG)).alerts;
-    // The crossing tick recovered after this one wrote: its alert is found.
-    expect(await write(minute(13), "alert")).toBeNull();
-    expect(
-      (
-        await alerts.openedInTick(
-          ORG,
-          "order_monitor",
-          STORE.connectionId,
-          minute(13),
-        )
-      ).map((a) => a.id),
-    ).toEqual([open!.id]);
+    // What a tick dispatches: the store's unacked alerts opened after `since`.
+    const openSince = (since: Date) =>
+      alerts.openSince(ORG, "order_monitor", STORE.connectionId, since);
+    expect((await openSince(minute(0))).map((a) => a.id)).toEqual([open!.id]);
+    expect(await openSince(minute(13))).toEqual([]);
     await alerts.ack(ORG, open!.id, USER);
+    expect(await openSince(minute(0))).toEqual([]);
     expect((await write(minute(23), "alert"))?.opened).toEqual([]);
     expect((await alerts.list(ORG)).alerts).toEqual([]);
   });
@@ -163,21 +157,13 @@ describe("writeStates opens an alert when a rule crosses into alert", () => {
     const again = await write(minute(33), "alert");
     expect(again?.opened).toHaveLength(1);
     expect((await alerts.list(ORG)).alerts.map((a) => a.id)).toEqual(
-      again!.opened.map((a) => a.id),
+      again!.opened,
     );
   });
 
   test("an older tick that lost the race writes nothing and opens nothing", async () => {
     await write(minute(38), "ok");
     expect(await write(minute(36), "alert")).toBeNull();
-    expect(
-      await alerts.openedInTick(
-        ORG,
-        "order_monitor",
-        STORE.connectionId,
-        minute(36),
-      ),
-    ).toEqual([]);
     expect((await alerts.list(ORG)).alerts).toHaveLength(1);
   });
 });

@@ -137,17 +137,18 @@ export class AlertStorage {
     return row ? this.byId(input.organizationId, row.id) : null;
   }
 
-  /** Every alert `source` opened on `subjectId` at `createdAt`, one tick's. */
-  async openedInTick(
+  /** The alerts `source` opened on `subjectId` after `since`, still unacked. */
+  async openSince(
     organizationId: string,
     source: string,
     subjectId: string,
-    createdAt: Date,
+    since: Date,
   ): Promise<Alert[]> {
     const rows = await this.select(organizationId)
       .where("a.source", "=", source)
       .where("a.subject_id", "=", subjectId)
-      .where("a.created_at", "=", createdAt)
+      .where("a.created_at", ">", since)
+      .where("a.acked_at", "is", null)
       .orderBy("a.id")
       .execute();
     return rows.map(toAlert);
