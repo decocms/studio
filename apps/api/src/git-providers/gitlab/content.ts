@@ -28,7 +28,12 @@ import {
   encodeProjectPath,
   GitlabProviderClient,
 } from "./client";
-import { gitlabApiBaseUrl, gitlabFailure, gitlabJson } from "./http";
+import {
+  gitlabApiBaseUrl,
+  gitlabFailure,
+  gitlabHostFetch,
+  gitlabJson,
+} from "./http";
 import { decoDirFor, groupPathsByDirectory } from "../paths";
 import { GitProviderError, type TokenSource } from "../types";
 import {
@@ -1178,7 +1183,7 @@ export class GitlabContentClient implements RepoContentClient {
     if (init.body !== undefined) headers["Content-Type"] = "application/json";
     let res: Response;
     try {
-      res = await fetch(`${this.apiBase}${pathAndQuery}`, {
+      res = await gitlabHostFetch(`${this.apiBase}${pathAndQuery}`, {
         method: init.method ?? "GET",
         headers,
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
