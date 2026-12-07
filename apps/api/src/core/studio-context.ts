@@ -386,6 +386,7 @@ import type { AlertStorage } from "@/storage/alerts";
 import type { ChannelAccountStorage } from "@/storage/channel-accounts";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { PermissionRequestStorage } from "@/storage/permission-requests";
+import type { OrganizationRoleStorage } from "@/storage/organization-roles";
 import type { OrgFsEntryStorage } from "@/storage/org-fs";
 import type { OrgFs } from "@/file-storage/org-fs";
 import type { KVStorage } from "@/storage/kv";
@@ -454,6 +455,7 @@ export interface StudioStorage {
   channelAccounts: ChannelAccountStorage;
   channels: ChannelsStorage;
   permissionRequests: PermissionRequestStorage;
+  organizationRoles: OrganizationRoleStorage;
   orgFsEntries: OrgFsEntryStorage;
   oauthPkceStates: OAuthPkceStateStorage;
   codexSubscriptions: CodexSubscriptionStorage;

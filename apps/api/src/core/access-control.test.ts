@@ -502,5 +502,53 @@ describe("AccessControl", () => {
       expect(await ac.canGrant({ self: ["*"] })).toBe(false);
       expect(await ac.canGrant({ self: ["API_KEY_CREATE"] })).toBe(false);
     });
+
+    const scopedBoundAuth = (
+      scopes: string[],
+      granted: Permission = {},
+    ): BoundAuthClient =>
+      ({
+        ...subsetBoundAuth(granted),
+        oauthToolScopes: new Set(scopes),
+      }) as unknown as BoundAuthClient;
+
+    it("bounds an owner's OAuth token by its tool scopes", async () => {
+      const ac = new AccessControl(
+        "user_1",
+        "ORGANIZATION_ROLE_UPDATE",
+        scopedBoundAuth(["ORGANIZATION_ROLE_UPDATE", "MONITORING_STATS"]),
+        "owner",
+        "self",
+        undefined,
+        "org_1",
+      );
+      expect(await ac.canGrant({ self: ["MONITORING_STATS"] })).toBe(true);
+      // The scope of the tool being called doesn't widen what it can grant.
+      expect(await ac.canGrant({ self: ["MONITORING_LOGS_LIST"] })).toBe(false);
+      expect(
+        await ac.canGrant({ self: ["MONITORING_STATS", "API_KEY_CREATE"] }),
+      ).toBe(false);
+      expect(await ac.canGrant({ self: ["*"] })).toBe(false);
+      // Scopes name only Studio tools, so they cover no other resource.
+      expect(await ac.canGrant({ conn_a: ["X"] })).toBe(false);
+      expect(await ac.canGrant({ "*": ["*"] })).toBe(false);
+      expect(await ac.canGrant({ connections: ["*"] })).toBe(false);
+    });
+
+    it("bounds a member's OAuth token by its scopes and its role", async () => {
+      const ac = new AccessControl(
+        "user_1",
+        "API_KEY_CREATE",
+        scopedBoundAuth(["API_KEY_CREATE", "ORGANIZATION_GET"], {
+          self: ["API_KEY_CREATE", "ORGANIZATION_GET", "MONITORING_STATS"],
+        }),
+        "custom-role",
+        "self",
+        undefined,
+        "org_1",
+      );
+      expect(await ac.canGrant({ self: ["ORGANIZATION_GET"] })).toBe(true);
+      expect(await ac.canGrant({ self: ["MONITORING_STATS"] })).toBe(false);
+    });
   });
 });
