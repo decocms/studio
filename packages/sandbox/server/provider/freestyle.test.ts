@@ -893,14 +893,27 @@ describe("repo snapshots", () => {
     provider.close();
   });
 
-  test("a small VM boots its own base and forks only small repo snapshots", async () => {
-    const { fake, snapshots, creates } = client();
+  test("a small VM boots its own grown base and forks only small repo snapshots", async () => {
+    const { fake, snapshots, creates, commands } = client();
     // Bases are built here too, so the Freestyle base each size boots shows.
     (fake.vms.snapshots as { get: (slug: string) => Promise<unknown> }).get =
       async (slug) => {
         if (snapshots.includes(slug)) return {};
         throw new FreestyleApiError(404, { code: "NOT_FOUND" });
       };
+    const resizes: { at: number; storage?: number }[] = [];
+    const create = fake.vms.create.bind(fake.vms);
+    (fake.vms as { create: unknown }).create = async (
+      o: Parameters<typeof create>[0],
+    ) => {
+      const r = await create(o);
+      Object.assign(r.vm, {
+        resize: async (opts: { storage?: number }) => {
+          resizes.push({ at: commands.length, ...opts });
+        },
+      });
+      return r;
+    };
     const provider = new FreestyleSandboxProvider({
       apiKey: "k",
       client: fake,
@@ -923,6 +936,16 @@ describe("repo snapshots", () => {
         .map((c) => c.snapshotId)
         .filter((id) => !String(id).startsWith("studio-")),
     ).toEqual([undefined, "freestyle/ubuntu-sm"]);
+    // Its disk is grown to 32 GB, filesystem included, before anything lands on it.
+    expect(resizes).toHaveLength(1);
+    expect(resizes[0]?.storage).toBe(32_768);
+    const grow = commands[resizes[0]!.at];
+    expect(grow).toContain("resize2fs");
+    expect(
+      commands
+        .slice(resizes[0]!.at + 1)
+        .some((c) => c.startsWith("docker pull")),
+    ).toBe(true);
     const [repoBase, repoSmall] = built("studio-repo-");
     expect(repoSmall).not.toBe(repoBase);
 
