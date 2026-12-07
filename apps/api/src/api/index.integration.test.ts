@@ -135,5 +135,24 @@ describe("Hono App", () => {
       // Should not be 500 (route exists)
       expect(res.status).toBeLessThan(500);
     });
+
+    it("advertises only the standard OAuth scopes, not one per tool", async () => {
+      for (const path of [
+        "/.well-known/oauth-authorization-server/mcp/gateway/conn_test",
+        "/mcp/gateway/conn_test/.well-known/oauth-protected-resource/mcp",
+      ]) {
+        const res = await app.request(path);
+        expect(res.status).toBe(200);
+        const { scopes_supported } = (await res.json()) as {
+          scopes_supported: string[];
+        };
+        expect(scopes_supported).toEqual([
+          "openid",
+          "profile",
+          "email",
+          "offline_access",
+        ]);
+      }
+    });
   });
 });

@@ -259,7 +259,7 @@ export function resolveCallerConnectionId(
   return user?.connectionId ?? req?.headers.get("x-caller-id") ?? undefined;
 }
 
-// The `self:<TOOL>` scopes auth/index.ts advertises.
+// The `self:<TOOL>` scopes auth/index.ts accepts.
 // ponytail: an OAuth token counts as narrowed only below half of these (heuristic ceiling); upgrade path = store an explicit "all tools" marker scope at consent.
 const ADVERTISED_TOOL_SCOPE_COUNT = Object.values(getToolsByCategory()).flat()
   .length;
