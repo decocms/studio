@@ -19,16 +19,36 @@ export function useNewChatHarness(): "decopilot" | "claude-code" | "codex" {
   const { data: session } = authClient.useSession();
   const userId = session?.user.id ?? "";
   const studio = useStudioTools();
-  // The org flag only decides for org keys; a linked ChatGPT subscription
-  // selects Codex on its own.
-  const orgKeyCodex =
-    codexChats && allKeys.some((key) => selectsCodexForChats(key.providerId));
+  const hasCodexKey = allKeys.some((key) =>
+    selectsCodexForChats(key.providerId),
+  );
   const subscription = useQuery({
     queryKey: KEYS.codexSubscription(org.id, userId),
     queryFn: () => studio.call("CODEX_SUBSCRIPTION_STATUS", {}),
-    enabled: sandboxOnlyChats && !orgKeyCodex,
+    enabled: sandboxOnlyChats && !(codexChats && hasCodexKey),
+  });
+  // Without the org flag, a Claude Code plan (own Claude or Copilot, or a
+  // Copilot plan another member shared) keeps the member on Claude Code.
+  const planCheck = sandboxOnlyChats && !codexChats;
+  const claudePlan = useQuery({
+    queryKey: KEYS.claudeSubscription(org.id, userId),
+    queryFn: () => studio.call("CLAUDE_SUBSCRIPTION_STATUS", {}),
+    enabled: planCheck,
+  });
+  const copilot = useQuery({
+    queryKey: KEYS.githubCopilot(org.id),
+    queryFn: () => studio.call("GITHUB_COPILOT_STATUS", {}),
+    enabled: planCheck,
   });
   if (!sandboxOnlyChats) return "decopilot";
-  if (orgKeyCodex || subscription.data?.connected === true) return "codex";
-  return "claude-code";
+  const linkedChatGpt = subscription.data?.connected === true;
+  if (codexChats) {
+    return hasCodexKey || linkedChatGpt ? "codex" : "claude-code";
+  }
+  // Codex only once both plan reads say there is no Claude Code plan.
+  const noClaudeCodePlan =
+    claudePlan.data?.connected === false &&
+    copilot.data?.connected === false &&
+    !copilot.data?.orgShare;
+  return linkedChatGpt && noClaudeCodePlan ? "codex" : "claude-code";
 }

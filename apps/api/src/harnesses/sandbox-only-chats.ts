@@ -138,14 +138,17 @@ export async function startThreadSandbox(
 }
 
 /**
- * The harness a user's new sandbox chat pins: Codex when the user linked their
- * own ChatGPT subscription, or when the org turned Codex on and has a
- * Responses API key; Claude Code otherwise. Existing thread pins remain
+ * The harness a user's new sandbox chat pins. Existing thread pins remain
  * authoritative.
  *
- * A linked subscription is the member's own choice and bills their own seat,
- * the way a linked Claude plan already does, so it needs no org opt-in. The
- * org flag only decides for org keys, which move every member at once.
+ * - The org turned Codex on (`chat_harness_codex`): Codex for any member with
+ *   a Codex credential, as before.
+ * - Otherwise, Codex only for a member who linked their own ChatGPT
+ *   subscription and has no Claude Code plan: their own Claude or Copilot
+ *   plan, or one another member shared with the org. That plan already
+ *   outranks the org key at dispatch, so a member who has one keeps Claude
+ *   Code; linking ChatGPT next to it changes nothing.
+ * - Claude Code for everyone else.
  */
 export async function sandboxChatHarness(
   ctx: StudioContext,
@@ -153,15 +156,16 @@ export async function sandboxChatHarness(
   userId: string | undefined,
 ): Promise<"claude-code" | "codex"> {
   if (!userId) return "claude-code";
-  if (await userPlanCredentialId(ctx, organizationId, userId, "codex")) {
-    return "codex";
-  }
   const settings = await ctx.storage.organizationSettings.get(organizationId);
-  if (!orgFlagEnabled(settings?.flags, "chat_harness_codex")) {
+  if (orgFlagEnabled(settings?.flags, "chat_harness_codex")) {
+    return (await hasCodexCredential(ctx, organizationId, userId))
+      ? "codex"
+      : "claude-code";
+  }
+  if (await userPlanCredentialId(ctx, organizationId, userId)) {
     return "claude-code";
   }
-  const keys = await ctx.storage.aiProviderKeys.list({ organizationId });
-  return keys.some((key) => selectsCodexForChats(key.providerId))
+  return (await userPlanCredentialId(ctx, organizationId, userId, "codex"))
     ? "codex"
     : "claude-code";
 }

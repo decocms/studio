@@ -637,7 +637,7 @@ export const settings = {
   "settings.agentTools.chatHarnessCodexTitle":
     "Use Codex for new sandbox chats",
   "settings.agentTools.chatHarnessCodexDescription":
-    "New chats run with Codex for everyone when a Responses API provider is connected. Members who link their own ChatGPT subscription in AI Providers get Codex even with this off. Other chats use Claude Code. Existing chats keep their runtime.",
+    "New chats run with Codex for members who link their ChatGPT subscription in AI Providers, or for everyone when a Responses API provider is connected. With this off, members who link ChatGPT and no Claude or Copilot plan still get Codex. Other chats use Claude Code. Existing chats keep their runtime.",
   "settings.codexSubscription.connect": "Link",
   "settings.codexSubscription.connected": "ChatGPT subscription linked",
   "settings.codexSubscription.disconnect": "Disconnect",

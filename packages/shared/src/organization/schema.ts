@@ -273,7 +273,7 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Use Codex for new sandbox chats of every member when the org has a Responses API provider other than the deco gateway. A member who linked their own ChatGPT subscription gets Codex either way. Everyone else stays on Claude Code. Off by default; requires hosted sandboxes. Existing chats keep their pinned runtime.",
+      "Use Codex for new sandbox chats of members with a Codex credential: their linked ChatGPT subscription, or an org Responses API provider other than the deco gateway. With this off, only a member who linked ChatGPT and has no Claude or Copilot plan (their own or one shared with the org) gets Codex. Everyone else stays on Claude Code. Off by default; requires hosted sandboxes. Existing chats keep their pinned runtime.",
     ),
   sandbox_run_metadata: z
     .boolean()

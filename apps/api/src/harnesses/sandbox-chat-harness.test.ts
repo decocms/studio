@@ -6,7 +6,15 @@ function ctx(opts: {
   codexFlag?: boolean;
   keys?: string[];
   linkedChatGpt?: string[];
+  linkedClaude?: string[];
+  linkedCopilot?: string[];
+  /** Members who shared their Copilot plan with the org. */
+  sharedCopilot?: string[];
 }): StudioContext {
+  const plan = (linked: string[] | undefined) => ({
+    findLiveToken: async (userId: string) =>
+      linked?.includes(userId) ? "token_example" : null,
+  });
   return {
     storage: {
       organizationSettings: {
@@ -21,9 +29,19 @@ function ctx(opts: {
         list: async () =>
           (opts.keys ?? []).map((providerId) => ({ providerId })),
       },
-      codexSubscriptions: {
-        findLiveToken: async (userId: string) =>
-          opts.linkedChatGpt?.includes(userId) ? "auth_example" : null,
+      codexSubscriptions: plan(opts.linkedChatGpt),
+      claudeSubscriptions: plan(opts.linkedClaude),
+      githubCopilotSubscriptions: plan(
+        // A shared plan is its holder's own linked plan.
+        [...(opts.linkedCopilot ?? []), ...(opts.sharedCopilot ?? [])],
+      ),
+      orgSharedPlans: {
+        list: async () =>
+          (opts.sharedCopilot ?? []).map((userId) => ({
+            userId,
+            userName: null,
+            providerId: "github-copilot",
+          })),
       },
     },
   } as unknown as StudioContext;
@@ -40,7 +58,7 @@ describe("sandboxChatHarness", () => {
     ).toBe("claude-code");
   });
 
-  test("runs Codex for a member who linked ChatGPT, without the org flag", async () => {
+  test("runs Codex without the org flag for a member who linked only ChatGPT", async () => {
     for (const codexFlag of [undefined, false]) {
       expect(
         await sandboxChatHarness(
@@ -50,6 +68,44 @@ describe("sandboxChatHarness", () => {
         ),
       ).toBe("codex");
     }
+  });
+
+  test("keeps Claude Code without the org flag when a Claude Code plan sits next to ChatGPT", async () => {
+    const plans = [
+      { linkedClaude: ["me"] },
+      { linkedCopilot: ["me"] },
+      { sharedCopilot: ["teammate"] },
+    ];
+    for (const plan of plans) {
+      expect(
+        await sandboxChatHarness(
+          ctx({ ...plan, keys: ["deco"], linkedChatGpt: ["me"] }),
+          "org",
+          "me",
+        ),
+      ).toBe("claude-code");
+    }
+  });
+
+  test("stays on Claude Code without the org flag for a member who linked nothing", async () => {
+    expect(await sandboxChatHarness(ctx({ keys: ["deco"] }), "org", "me")).toBe(
+      "claude-code",
+    );
+  });
+
+  test("still runs Codex with the org flag when a Claude plan sits next to ChatGPT", async () => {
+    expect(
+      await sandboxChatHarness(
+        ctx({
+          codexFlag: true,
+          keys: ["deco"],
+          linkedChatGpt: ["me"],
+          linkedClaude: ["me"],
+        }),
+        "org",
+        "me",
+      ),
+    ).toBe("codex");
   });
 
   test("runs Codex for a member who linked ChatGPT", async () => {
