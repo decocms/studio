@@ -293,6 +293,9 @@ export const monitor = {
   "monitor.powers.analytics": "Conversion and the funnel",
   "monitor.powers.search": "Search clicks and queries",
   "monitor.loadError": "Couldn't read the monitors",
+  "monitor.unreadStores.title": "Couldn't read {count} of your stores",
+  "monitor.unreadStores.description":
+    "Totals and charts leave them out until they load again.",
   "monitor.vtex.description":
     "Your VTEX account and an app key with OMS read and Feed v3 and Hook Admin. Use a key only this monitor uses.",
   "monitor.vtex.existing":
