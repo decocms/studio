@@ -331,9 +331,9 @@ const plugins = [
     loginPage: "/login",
     // Note: Authorization page (/authorize) is served as static HTML
     // Better Auth will redirect there based on loginPage flow
+    // Tool scopes stay unadvertised: clients request them all, and the URL overflows the proxy (502).
     oidcConfig: {
       scopes: scopes,
-      metadata: { scopes_supported: scopes },
       loginPage: "/login",
     },
   }),
