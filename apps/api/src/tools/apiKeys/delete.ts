@@ -47,11 +47,8 @@ export const API_KEY_DELETE = defineTool({
       throw new Error("User ID required to delete API key");
     }
 
-    // First, list all keys to find the target key and verify organization ownership
-    const allKeys = await ctx.boundAuth.apiKey.list();
-    const targetKey = allKeys?.find(
-      (k: NonNullable<typeof allKeys>[number]) => k.id === input.keyId,
-    );
+    // Look the key up by id among the caller's own, then check its organization
+    const targetKey = await ctx.boundAuth.apiKey.get(input.keyId);
 
     if (!targetKey) {
       throw new Error("API key not found");

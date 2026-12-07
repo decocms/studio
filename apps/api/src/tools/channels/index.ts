@@ -15,6 +15,7 @@ import {
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
+import { ApiKeyListInputSchema } from "../apiKeys/schema";
 import { MEDIA_VOLUME } from "./hub-media";
 import {
   type ActionSpec,
@@ -1545,36 +1546,55 @@ const isoOf = (value: unknown): string | null => {
   return typeof value === "string" ? value : null;
 };
 
+type ApiKeyRecord = NonNullable<
+  Awaited<ReturnType<StudioContext["boundAuth"]["apiKey"]["get"]>>
+>;
+
+/** A key as a share key of this organization, or null when it isn't one. */
+function asShareKey(key: ApiKeyRecord, orgId: string) {
+  const metadata: Record<string, unknown> = key.metadata ?? {};
+  const owner = z.object({ id: z.string() }).safeParse(metadata.organization);
+  if (!owner.success || owner.data.id !== orgId) return null;
+  if (metadata.channelsScope === undefined) return null;
+  const scope = ChannelsScopeSchema.safeParse(metadata.channelsScope);
+  return {
+    id: key.id,
+    name: key.name ?? "",
+    // A malformed scope reads nothing, and is listed as reading nothing.
+    label_value_ids: scope.success ? scope.data.labelValueIds : [],
+    can_send: scope.success && scope.data.canSend === true,
+    expires_at: isoOf(key.expiresAt),
+    created_at: isoOf(key.createdAt),
+  };
+}
+
 /**
- * The caller's API keys that are share keys of this organization. Better
- * Auth lists a person's own keys, so another member's are not here.
+ * One page of the caller's API keys that are share keys of this organization.
+ * Better Auth lists a person's own keys, so another member's are not here.
  */
-async function ownShareKeys(ctx: StudioContext, orgId: string) {
-  const keys = (await ctx.boundAuth.apiKey.list()) ?? [];
-  return keys.flatMap((key) => {
-    const metadata: Record<string, unknown> = key.metadata ?? {};
-    const owner = z.object({ id: z.string() }).safeParse(metadata.organization);
-    if (!owner.success || owner.data.id !== orgId) return [];
-    if (metadata.channelsScope === undefined) return [];
-    const scope = ChannelsScopeSchema.safeParse(metadata.channelsScope);
-    return [
-      {
-        id: key.id,
-        name: key.name ?? "",
-        // A malformed scope reads nothing, and is listed as reading nothing.
-        label_value_ids: scope.success ? scope.data.labelValueIds : [],
-        can_send: scope.success && scope.data.canSend === true,
-        expires_at: isoOf(key.expiresAt),
-        created_at: isoOf(key.createdAt),
-      },
-    ];
+async function ownShareKeys(
+  ctx: StudioContext,
+  orgId: string,
+  page: { limit?: number; cursor?: string | null },
+) {
+  const { keys, nextCursor } = await ctx.boundAuth.apiKey.list({
+    organizationId: orgId,
+    match: (key) => asShareKey(key, orgId) !== null,
+    ...page,
   });
+  return {
+    keys: keys.flatMap((key) => {
+      const shareKey = asShareKey(key, orgId);
+      return shareKey ? [shareKey] : [];
+    }),
+    next_cursor: nextCursor,
+  };
 }
 
 export const CHANNELS_SHARE_KEY_LIST = defineTool({
   name: "CHANNELS_SHARE_KEY_LIST",
   description:
-    "List the channel share keys you created in this organization: the label values each reads through, whether it also sends, and when it expires. Key values are never shown again; other members' keys are not listed.",
+    "List the channel share keys you created in this organization, one page at a time (limit: default 50, max 200): the label values each reads through, whether it also sends, and when it expires. When next_cursor is not null, call again with cursor set to it for the next page. Key values are never shown again; other members' keys are not listed.",
   annotations: {
     title: "List Channel Share Keys",
     readOnlyHint: true,
@@ -1582,11 +1602,19 @@ export const CHANNELS_SHARE_KEY_LIST = defineTool({
     idempotentHint: true,
     openWorldHint: false,
   },
-  inputSchema: z.object({}),
-  outputSchema: z.object({ keys: z.array(ShareKeySchema) }),
-  handler: async (_, ctx) => {
+  inputSchema: ApiKeyListInputSchema,
+  outputSchema: z.object({
+    keys: z.array(ShareKeySchema),
+    next_cursor: z
+      .string()
+      .nullable()
+      .describe(
+        "Pass as cursor to get the next page; null when this is the last page",
+      ),
+  }),
+  handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    return { keys: await ownShareKeys(ctx, org.id) };
+    return ownShareKeys(ctx, org.id, input);
   },
 });
 
@@ -1605,9 +1633,10 @@ export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
   outputSchema: z.object({ revoked: z.boolean() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    const keys = await ownShareKeys(ctx, org.id);
-    // Only a share key of this organization: other API keys have their own tool.
-    if (!keys.some((key) => key.id === input.id)) return { revoked: false };
+    // The caller's own key by id. Only a share key of this organization:
+    // other API keys have their own tool.
+    const key = await ctx.boundAuth.apiKey.get(input.id);
+    if (!key || !asShareKey(key, org.id)) return { revoked: false };
     await ctx.boundAuth.apiKey.delete(input.id);
     return { revoked: true };
   },

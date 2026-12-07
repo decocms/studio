@@ -6,6 +6,10 @@
  */
 
 import { z } from "zod";
+import {
+  API_KEY_PAGE_DEFAULT_LIMIT,
+  API_KEY_PAGE_MAX_LIMIT,
+} from "../../core/sessionless-api-keys";
 
 // ============================================================================
 // Permission Schema
@@ -143,7 +147,20 @@ export type ApiKeyCreateOutput = z.infer<typeof ApiKeyCreateOutputSchema>;
  * Input schema for listing API keys
  */
 export const ApiKeyListInputSchema = z.object({
-  // No input parameters needed - lists all keys for the authenticated user
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(API_KEY_PAGE_MAX_LIMIT)
+    .optional()
+    .describe(
+      `Keys per page (default ${API_KEY_PAGE_DEFAULT_LIMIT}, max ${API_KEY_PAGE_MAX_LIMIT})`,
+    ),
+  cursor: z
+    .string()
+    .max(256)
+    .nullish()
+    .describe("next_cursor from the previous page; omit it for the first page"),
 });
 
 export type ApiKeyListInput = z.infer<typeof ApiKeyListInputSchema>;
@@ -154,7 +171,13 @@ export type ApiKeyListInput = z.infer<typeof ApiKeyListInputSchema>;
 export const ApiKeyListOutputSchema = z.object({
   items: z
     .array(ApiKeyEntitySchema)
-    .describe("List of API keys (without key values)"),
+    .describe("One page of API keys (without key values)"),
+  next_cursor: z
+    .string()
+    .nullable()
+    .describe(
+      "Pass as cursor to get the next page; null when this is the last page",
+    ),
 });
 
 export type ApiKeyListOutput = z.infer<typeof ApiKeyListOutputSchema>;

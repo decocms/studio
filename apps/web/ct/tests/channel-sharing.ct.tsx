@@ -105,7 +105,10 @@ async function serve(page: Page, w: World) {
       },
     ],
   }));
-  await tool("CHANNELS_SHARE_KEY_LIST", () => ({ keys: [] }));
+  await tool("CHANNELS_SHARE_KEY_LIST", () => ({
+    keys: [],
+    next_cursor: null,
+  }));
   // Linked to the hub: nothing on the screen should ask, or care.
   await tool("CHANNELS_CONNECTION_GET", () => ({
     last_event_at: null,

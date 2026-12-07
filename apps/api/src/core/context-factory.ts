@@ -71,8 +71,11 @@ import {
 } from "./sessionless-organization";
 import {
   deleteApiKeyForUser,
+  getApiKeyForUser,
   listApiKeysForUser,
+  pageApiKeys,
 } from "./sessionless-api-keys";
+import { APIError } from "better-auth/api";
 import { buildWildcardPermission } from "./permission-wildcard";
 import {
   activeOrganizations,
@@ -82,6 +85,7 @@ import {
 import type {
   BetterAuthInstance,
   BoundAuthClient,
+  ListApiKeysResult,
   StudioContext,
   Timings,
 } from "./studio-context";
@@ -350,6 +354,12 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
   // Key listing and deletion stay off for Studio JWTs: those are minted for
   // downstream MCP servers, which must not read or revoke the user's keys.
   const sessionlessApiKeys = authMethod === "mcpOAuth";
+  // Callers whose own keys are read straight from Better Auth's table. Its
+  // `/api-key/list` stops at `defaultFindManyLimit` rows, so listing it would
+  // hide keys from a user with more than that. Studio JWTs and callers with no
+  // auth method keep Better Auth's session-gated endpoints, which refuse them.
+  const ownApiKeysFromTable =
+    sessionlessApiKeys || authMethod === "session" || authMethod === "apiKey";
 
   // Get hasPermission from Better Auth's organization plugin (for browser sessions)
   const hasPermissionApi = (auth.api as { hasPermission?: HasPermissionAPI })
@@ -586,11 +596,30 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
         });
       },
 
-      list: async () => {
-        if (sessionlessApiKeys) {
-          return userId ? listApiKeysForUser(auth, userId) : [];
+      list: async (options) => {
+        if (ownApiKeysFromTable) {
+          return userId
+            ? listApiKeysForUser(auth, userId, options)
+            : { keys: [], nextCursor: null };
         }
-        return auth.api.listApiKeys(sessionArgs);
+        return pageApiKeys(await auth.api.listApiKeys(sessionArgs), options);
+      },
+
+      get: async (keyId) => {
+        if (ownApiKeysFromTable) {
+          return userId ? getApiKeyForUser(auth, userId, keyId) : null;
+        }
+        try {
+          return (await auth.api.getApiKey({
+            ...sessionArgs,
+            query: { id: keyId },
+          })) as ListApiKeysResult[number];
+        } catch (error) {
+          if (error instanceof APIError && error.status === "NOT_FOUND") {
+            return null;
+          }
+          throw error;
+        }
       },
 
       update: async (data) => {
