@@ -26,6 +26,11 @@ func Fingerprint(cfg *config.Enriched, branchHead string) string {
 		"runtime":    orNil(cfg.Runtime()),
 		"branchHead": orNil(branchHead),
 	}
+	// Only when set, so a sandbox without an override keeps the fingerprint it
+	// had before overrides existed.
+	if install := cfg.InstallCommand(); install != "" {
+		slice["installCommand"] = install
+	}
 	raw, _ := json.Marshal(slice)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])[:16]

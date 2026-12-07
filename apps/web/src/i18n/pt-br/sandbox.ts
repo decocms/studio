@@ -1386,6 +1386,15 @@ export const sandbox = {
   "sandbox.runtimeFields.packagePath": "Caminho do pacote",
   "sandbox.runtimeFields.packagePathDescription":
     "Caminho (relativo à raiz do repositório) do diretório que contém package.json. Deixe em branco para a raiz do repositório.",
+  "sandbox.runtimeCommands.advanced": "Avançado",
+  "sandbox.runtimeCommands.packageManagerDefault":
+    "Padrão do gerenciador de pacotes",
+  "sandbox.runtimeCommands.installCommand": "Comando de instalação",
+  "sandbox.runtimeCommands.installCommandDescription":
+    "Substitui a instalação do gerenciador de pacotes, por exemplo para instalar só o workspace que o preview usa. Roda no caminho do pacote. Deixe em branco para usar o padrão.",
+  "sandbox.runtimeCommands.devCommand": "Comando de dev",
+  "sandbox.runtimeCommands.devCommandDescription":
+    "Substitui o script dev ou start. Roda no caminho do pacote e precisa escutar em $PORT. Deixe em branco para usar o padrão.",
   "sandbox.runtimeApps.title": "Outros apps",
   "sandbox.runtimeApps.description":
     "Outros apps deste repositório para ver ao lado do principal, até {max}. Cada um roda o próprio servidor de desenvolvimento.",

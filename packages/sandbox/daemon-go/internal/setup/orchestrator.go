@@ -790,7 +790,12 @@ func (o *Orchestrator) stepInstallInner() bool {
 		Env:         os.Getenv("SANDBOX_ENV"),
 		Log:         func(m string) { o.chunk(m + "\r\n") },
 	}
-	if TryRestoreGolden(golden) {
+	// The golden key is the lockfile, not the command that installed it. An
+	// install override (one workspace of a monorepo, say) builds a different
+	// tree from the same lockfile, so it neither restores a golden nor
+	// publishes one: either direction would hand some sandbox the other's tree.
+	useGolden := cfg.InstallCommand() == ""
+	if useGolden && TryRestoreGolden(golden) {
 		o.mu.Lock()
 		o.pendingGolden = nil // restored an existing golden — nothing to publish
 		o.mu.Unlock()
@@ -807,7 +812,7 @@ func (o *Orchestrator) stepInstallInner() bool {
 	// node's L1 from the extracted tree — the next pod here gets the reflink
 	// instead of another extract. PublishRemoteGolden no-ops on an existing key,
 	// so it is safe that the same transition also runs the L2 publish.
-	if TryRestoreRemoteGolden(RemoteGoldenFrom(golden)) {
+	if useGolden && TryRestoreRemoteGolden(RemoteGoldenFrom(golden)) {
 		o.mu.Lock()
 		o.pendingGolden = &golden
 		o.mu.Unlock()
@@ -847,9 +852,11 @@ func (o *Orchestrator) stepInstallInner() bool {
 
 	// Not published yet: PublishPendingGolden runs off the probe's `running`
 	// transition, so only a boot that actually came up publishes.
-	o.mu.Lock()
-	o.pendingGolden = &golden
-	o.mu.Unlock()
+	if useGolden {
+		o.mu.Lock()
+		o.pendingGolden = &golden
+		o.mu.Unlock()
+	}
 
 	// Install scripts (postinstall/prepare — lefthook, husky) can overwrite
 	// .git/hooks; reinstall so branch protection and build-artifact unstaging
@@ -1000,7 +1007,20 @@ type startCommand struct {
 }
 
 func (o *Orchestrator) buildStartCommand(cfg *config.Enriched) (startCommand, bool) {
-	return buildStartCommandAt(cfg, paths.ResolvePmRoot(o.deps.RepoDir, cfg.PmPath()))
+	return buildMainStartCommand(cfg, paths.ResolvePmRoot(o.deps.RepoDir, cfg.PmPath()))
+}
+
+// buildMainStartCommand is the main app's dev command: the project's dev
+// override when set, else the package manager running the first well-known
+// starter script. The override is logged as the "dev" task so everything that
+// finds the dev server by log name (stop, restart, port sniffing) still does.
+// Extra apps never take it: it names the main app's server.
+func buildMainStartCommand(cfg *config.Enriched, cwd string) (startCommand, bool) {
+	if dev := cfg.DevCommand(); dev != "" && cfg.PmName() != "" {
+		cmd := fmt.Sprintf("%scd %s && %s", cfg.RuntimePathPrefix, cwd, dev)
+		return startCommand{Cmd: cmd, Cwd: cwd, Label: "$ " + cmd, Source: proc.WellKnownStarters[0]}, true
+	}
+	return buildStartCommandAt(cfg, cwd)
 }
 
 func buildStartCommandAt(cfg *config.Enriched, cwd string) (startCommand, bool) {
@@ -1241,6 +1261,12 @@ func (o *Orchestrator) fillApplicationDefaults() {
 func (o *Orchestrator) markInstallSucceeded(cfg *config.Enriched) {
 	o.deps.InstallState.Mark(Fingerprint(cfg, o.branchHead()), true)
 	o.broadcastDiscoveredScripts(cfg)
+	if o.deps.RepoDir != "" {
+		installRoot := paths.ResolvePmRoot(o.deps.RepoDir, cfg.PmPath())
+		for _, excluded := range ExcludeForeignLockfiles(o.deps.RepoDir, installRoot) {
+			o.chunk(fmt.Sprintf("[orchestrator] %s is not the repo's lockfile; added it to .git/info/exclude\r\n", excluded))
+		}
+	}
 }
 
 func (o *Orchestrator) broadcastDiscoveredScripts(cfg *config.Enriched) {

@@ -106,6 +106,7 @@ import { omitServerManagedMetadata } from "@/lib/omit-server-managed-metadata";
 import { RepositoryCard } from "./settings/repository-card";
 import { RuntimeFields } from "@/components/sandbox/runtime-card/runtime-fields";
 import { RuntimeAppsField } from "@/components/sandbox/runtime-card/runtime-apps-field";
+import { RuntimeCommandsField } from "@/components/sandbox/runtime-card/runtime-commands-field";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-url";
 import { FieldDescriptionTooltipsField } from "@/components/sandbox/runtime-card/field-description-tooltips-field";
@@ -1258,6 +1259,9 @@ function VirtualMcpDetailViewWithData({
                         <RuntimeAppsField control={form.control} />
                       </SettingsCardRow>
                     )}
+                    <SettingsCardRow>
+                      <RuntimeCommandsField control={form.control} />
+                    </SettingsCardRow>
                     <SettingsCardRow>
                       <EnvVarsField
                         control={form.control}

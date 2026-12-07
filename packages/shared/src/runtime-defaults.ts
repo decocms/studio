@@ -36,3 +36,17 @@ export const PACKAGE_MANAGER_CONFIG: Record<
     runtime: "deno",
   },
 };
+
+/** Cap on an install/dev command override; the sandbox daemon enforces the same. */
+export const RUNTIME_COMMAND_MAX = 1000;
+
+/**
+ * A `metadata.runtime.installCommand` / `devCommand` value as the sandbox
+ * should get it: trimmed, or null when unset, blank or not a string (the
+ * metadata column is JSON, so the static type can't be trusted).
+ */
+export function normalizeRuntimeCommand(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed === "" ? null : trimmed;
+}

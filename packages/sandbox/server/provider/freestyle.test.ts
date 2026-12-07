@@ -788,6 +788,56 @@ describe("repo snapshots", () => {
     provider.close();
   });
 
+  test("an install override gets its own snapshot of the same repo", async () => {
+    const { fake, snapshots, creates, posted } = client();
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client: fake,
+    });
+    const workload = {
+      runtime: "node" as const,
+      packageManager: "yarn" as const,
+    };
+    const filtered = {
+      ...workload,
+      installCommand: "bun install --filter web",
+    };
+
+    await provider.ensure(ref("a"), {
+      tenant: TENANT,
+      repo: REPO,
+      repoSnapshot: true,
+      workload,
+    });
+    await settled(() => snapshots.length > 0);
+    expect(snapshots).toHaveLength(1);
+
+    // Built with the default install, so the override does not fork it.
+    await provider.ensure(ref("b"), {
+      tenant: TENANT,
+      repo: REPO,
+      repoSnapshot: true,
+      workload: filtered,
+    });
+    expect(String(creates.at(-1)?.snapshotId)).toStartWith("studio-sandbox-");
+    await settled(() => snapshots.length > 1);
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]).not.toBe(snapshots[0]);
+    // The override's snapshot was built running the override.
+    expect(posted.some((b) => b.includes("bun install --filter web"))).toBe(
+      true,
+    );
+
+    await provider.ensure(ref("c"), {
+      tenant: TENANT,
+      repo: REPO,
+      repoSnapshot: true,
+      workload: filtered,
+    });
+    expect(creates.at(-1)?.snapshotId).toBe(snapshots[1]);
+    provider.close();
+  });
+
   test("a push to the default branch rebuilds; meanwhile sandboxes fork the previous head's", async () => {
     const { fake, snapshots, creates } = client();
     const provider = new FreestyleSandboxProvider({

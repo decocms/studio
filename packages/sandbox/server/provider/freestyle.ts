@@ -37,6 +37,7 @@ import {
   extraAppsPatch,
   gitCredentialRefreshPatch,
   Inflight,
+  workloadPackageManager,
 } from "./shared";
 import {
   type DaemonAddress,
@@ -491,7 +492,12 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     if ((opts.sandboxImage ?? "default") !== "default") return null;
     const repoUrl = normalizeRepoUrl(repo.cloneUrl)?.toLowerCase();
     if (!repoUrl) return null;
-    const key = `${base}\n${opts.tenant.orgId}\n${repoUrl}`;
+    // An install override builds a different tree from the same commit (one
+    // workspace instead of all), so it gets its own snapshot: sharing one with
+    // a project on the default install would reinstall on every fork, whichever
+    // of the two built it. Appended only when set, so every existing key holds.
+    const installCommand = opts.workload?.installCommand;
+    const key = `${base}\n${opts.tenant.orgId}\n${repoUrl}${installCommand ? `\ninstall:${installCommand}` : ""}`;
     const known = this.repoSnapshots.get(key);
     const remote = await (prefetched ?? lookUpHead(repo.cloneUrl));
     const head = remote?.head ?? null;
@@ -1016,14 +1022,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   private configPayload(opts: EnsureOptions) {
     return buildConfigPayload({
       runtime: opts.workload?.runtime ?? "node",
-      packageManager: opts.workload?.packageManager
-        ? {
-            name: opts.workload.packageManager,
-            ...(opts.workload.packageManagerPath
-              ? { path: opts.workload.packageManagerPath }
-              : {}),
-          }
-        : null,
+      packageManager: workloadPackageManager(opts.workload),
       repo: opts.repo ?? null,
       extraRepos: opts.extraRepos ?? [],
       port: opts.workload?.devPort ?? DEFAULT_DEV_PORT,

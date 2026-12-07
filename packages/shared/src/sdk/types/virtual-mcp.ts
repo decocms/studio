@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { UrlSlugSchema } from "../../url-slug";
 import { THREAD_RUNTIMES } from "../../thread/session-runtime";
+import { RUNTIME_COMMAND_MAX } from "../../runtime-defaults";
 
 /**
  * Virtual MCP connection schema - defines which connection and tools/resources/prompts are included
@@ -474,6 +475,22 @@ const RuntimeMetadataSchema = z.object({
     .describe(
       "Additional monorepo apps previewed beside the one at `path`, each run by its own dev server on the main app's install. Started only when the organization's `multi_app_preview` flag is on.",
     ),
+  installCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that replaces the package manager's install (e.g. installing one workspace of a monorepo). Runs in `path` (repo root when unset). Null/absent/blank means the package manager's default install.",
+    ),
+  devCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that starts the main app's dev server instead of the package manager's `dev`/`start` script. Runs in `path` (repo root when unset) and must bind to $PORT. Null/absent/blank means the script lookup.",
+    ),
   env: z
     .array(RuntimeEnvEntrySchema)
     .max(RUNTIME_ENV_MAX)
@@ -579,10 +596,22 @@ const SandboxRecordShape = {
         .describe(
           "Extra app paths the sandbox was given at SANDBOX_START; null when none were sent.",
         ),
+      installCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "metadata.runtime.installCommand at the time of SANDBOX_START",
+        ),
+      devCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("metadata.runtime.devCommand at the time of SANDBOX_START"),
     })
     .optional()
     .describe(
-      "Snapshot of metadata.runtime fields (selected/port/path/apps) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
+      "Snapshot of metadata.runtime fields (selected/port/path/apps/installCommand/devCommand) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
     ),
 } satisfies z.ZodRawShape;
 

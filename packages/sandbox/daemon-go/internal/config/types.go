@@ -60,6 +60,14 @@ type Operator struct {
 type PackageManagerConfig struct {
 	Name *string `json:"name,omitempty"`
 	Path *string `json:"path,omitempty"`
+	// InstallCommand and DevCommand replace the package manager's own install
+	// command and dev-script lookup, for a monorepo whose preview needs only one
+	// workspace installed (or a different installer than the committed
+	// lockfile's). Both run in the same directory as the defaults: Path, or the
+	// repo root when Path is unset. An empty string means "no override"; Studio
+	// sends "" to clear one, since an absent field keeps the current value.
+	InstallCommand *string `json:"installCommand,omitempty"`
+	DevCommand     *string `json:"devCommand,omitempty"`
 }
 
 type Application struct {
@@ -226,6 +234,22 @@ func (c *TenantConfig) PmPath() string {
 		return ""
 	}
 	return *c.Application.PackageManager.Path
+}
+
+// InstallCommand is the per-project install override, "" when there is none.
+func (c *TenantConfig) InstallCommand() string {
+	if c == nil || c.Application == nil || c.Application.PackageManager == nil || c.Application.PackageManager.InstallCommand == nil {
+		return ""
+	}
+	return strings.TrimSpace(*c.Application.PackageManager.InstallCommand)
+}
+
+// DevCommand is the per-project dev server override, "" when there is none.
+func (c *TenantConfig) DevCommand() string {
+	if c == nil || c.Application == nil || c.Application.PackageManager == nil || c.Application.PackageManager.DevCommand == nil {
+		return ""
+	}
+	return strings.TrimSpace(*c.Application.PackageManager.DevCommand)
 }
 
 func (c *TenantConfig) Runtime() string {

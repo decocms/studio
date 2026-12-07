@@ -1354,6 +1354,14 @@ export const sandbox = {
   "sandbox.runtimeFields.packagePath": "Package path",
   "sandbox.runtimeFields.packagePathDescription":
     "Path (relative to repo root) to the directory containing package.json. Leave blank for the repo root.",
+  "sandbox.runtimeCommands.advanced": "Advanced",
+  "sandbox.runtimeCommands.packageManagerDefault": "Package manager default",
+  "sandbox.runtimeCommands.installCommand": "Install command",
+  "sandbox.runtimeCommands.installCommandDescription":
+    "Replaces the package manager's install, e.g. to install only the workspace this preview needs. Runs in the package path. Leave blank for the default.",
+  "sandbox.runtimeCommands.devCommand": "Dev command",
+  "sandbox.runtimeCommands.devCommandDescription":
+    "Replaces the dev or start script. Runs in the package path and must listen on $PORT. Leave blank for the default.",
   "sandbox.runtimeApps.title": "Other apps",
   "sandbox.runtimeApps.description":
     "Other apps of this repository to preview beside the main one, up to {max}. Each runs its own dev server.",
