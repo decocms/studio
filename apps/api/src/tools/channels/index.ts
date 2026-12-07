@@ -28,6 +28,7 @@ import {
   conversationsNamed,
   listedActions,
   outboxLookup,
+  ownerOnly,
   picksLookup,
   shareSendResult,
 } from "./action-binding";
@@ -873,6 +874,10 @@ interface ActionTarget {
   source: string;
   /** The account at the worker: the only one an action reaches. */
   account: string;
+  /** The account's kind at the hub; null until the forwarder copies it. */
+  kind: string | null;
+  /** Who connected the account at its worker, as the hub has it. */
+  ownerEmail: string | null;
 }
 
 /**
@@ -893,7 +898,67 @@ async function actionTarget(
   if (!target) throw new Error(notFound);
   if (!target.linked) throw new Error(unverified);
   workerOf(target.source);
-  return { source: target.source, account: target.externalId };
+  return {
+    source: target.source,
+    account: target.externalId,
+    kind: target.kind,
+    ownerEmail: target.ownerEmail,
+  };
+}
+
+/**
+ * Who connected a person's own account, as Studio knows them: the org's
+ * member with that verified email (`member` null when there is none), and
+ * whether that is the caller. Null when the hub names nobody (yet).
+ */
+async function accountOwner(
+  ctx: StudioContext,
+  orgId: string,
+  target: ActionTarget,
+): Promise<{
+  email: string;
+  member: { id: string; name: string | null } | null;
+  you: boolean;
+} | null> {
+  if (!target.ownerEmail) return null;
+  const member = await ctx.storage.channels.memberByEmail(
+    orgId,
+    target.ownerEmail,
+  );
+  const userId = getUserId(ctx);
+  return {
+    email: member?.email ?? target.ownerEmail,
+    member: member ? { id: member.id, name: member.name } : null,
+    you: member !== null && userId !== undefined && member.id === userId,
+  };
+}
+
+/**
+ * Refuses `spec` on a person's own account to anyone but the person who
+ * connected it: what of their account the organization reads is theirs to
+ * choose. Admins still list it; a bot's or business number's setup stays
+ * with whoever has `channels:manage`.
+ */
+async function requireAccountOwner(
+  ctx: StudioContext,
+  orgId: string,
+  target: ActionTarget,
+  spec: ActionSpec,
+): Promise<void> {
+  if (!ownerOnly(spec, target.kind)) return;
+  const owner = await accountOwner(ctx, orgId, target);
+  if (owner?.you) return;
+  if (!owner) {
+    throw new Error(
+      "Only the person who connected this account can choose what it ingests, and Studio doesn't know yet who that is: try again in a minute.",
+    );
+  }
+  const who = owner.member?.name ?? owner.email;
+  throw new Error(
+    owner.member
+      ? `Only ${who}, who connected this account, can choose what it ingests.`
+      : `Only ${who}, who connected this account, can choose what it ingests, and they aren't a member of this organization.`,
+  );
 }
 
 /** The calling person's email; an API key's is its creator's. */
@@ -1014,7 +1079,9 @@ async function runAction(
   runs: (spec: ActionSpec) => void,
 ) {
   const target = await actionTarget(ctx, orgId, input.connection_id);
-  runs(actionOf(target.source, input.tool));
+  const spec = actionOf(target.source, input.tool);
+  runs(spec);
+  await requireAccountOwner(ctx, orgId, target, spec);
   const bound = bindAction(
     target.source,
     input.tool,
@@ -1324,7 +1391,7 @@ async function connectionOfConversation(
 export const CHANNELS_ACTION_LIST = defineTool({
   name: "CHANNELS_ACTION_LIST",
   description:
-    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions with CHANNELS_ACTION_SEND (which also takes just the conversation, without `connection_id`) and the others with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions.",
+    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions with CHANNELS_ACTION_SEND (which also takes just the conversation, without `connection_id`) and the others with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions. On a person's own account (a Google Chat, Teams or paired WhatsApp login), the actions that choose what it ingests are `owner_only`: only `owner`, who connected it, runs them.",
   annotations: {
     title: "List Channel Actions",
     readOnlyHint: true,
@@ -1339,9 +1406,26 @@ export const CHANNELS_ACTION_LIST = defineTool({
         name: z.string(),
         description: z.string().nullable(),
         scope: z.enum(["channels:send", "channels:manage"]),
+        /**
+         * Only the person who connected the account runs it (`owner`): it
+         * chooses what a person's own account ingests.
+         */
+        owner_only: z.boolean(),
         input_schema: z.unknown(),
       }),
     ),
+    /**
+     * Who connected the account, when it is one person's own login: their
+     * name in this organization (null when they aren't a member) and whether
+     * it is you. Null on a bot's account, or while Studio doesn't know yet.
+     */
+    owner: z
+      .object({
+        email: z.string(),
+        name: z.string().nullable(),
+        you: z.boolean(),
+      })
+      .nullable(),
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
@@ -1357,29 +1441,45 @@ export const CHANNELS_ACTION_LIST = defineTool({
       // All a virtual connection can do is send into a conversation, when
       // its key allows it and the connection it sends through is linked.
       const origin = origins.get(virtual.id);
-      if (!origin?.scope.canSend) return { actions: [] };
+      if (!origin?.scope.canSend) return { actions: [], owner: null };
       const target = await ctx.storage.channels.actionTarget(
         origin.organizationId,
         origin.connectionId,
       );
-      if (!target?.linked) return { actions: [] };
+      if (!target?.linked) return { actions: [], owner: null };
       return {
         actions: listedActions(
           target.source,
           await listWorkerTools(target.source),
           { share: true },
         ),
+        owner: null,
       };
     }
-    const { source } = await actionTarget(ctx, org.id, input.connection_id);
-    return { actions: listedActions(source, await listWorkerTools(source)) };
+    const target = await actionTarget(ctx, org.id, input.connection_id);
+    const actions = listedActions(
+      target.source,
+      await listWorkerTools(target.source),
+      { kind: target.kind },
+    );
+    const owner = actions.some((a) => a.owner_only)
+      ? await accountOwner(ctx, org.id, target)
+      : null;
+    return {
+      actions,
+      owner: owner && {
+        email: owner.email,
+        name: owner.member?.name ?? null,
+        you: owner.you,
+      },
+    };
   },
 });
 
 export const CHANNELS_ACTION_CALL = defineTool({
   name: "CHANNELS_ACTION_CALL",
   description:
-    "Run one of the setup actions CHANNELS_ACTION_LIST shows for a channel connection (what it indexes, its settings, reconnecting…), as you, on the connection's own account: `arguments` can't name another. Sending goes through CHANNELS_ACTION_SEND.",
+    "Run one of the setup actions CHANNELS_ACTION_LIST shows for a channel connection (what it indexes, its settings, reconnecting…), as you, on the connection's own account: `arguments` can't name another. An `owner_only` action runs only for the person who connected the account. Sending goes through CHANNELS_ACTION_SEND.",
   annotations: {
     title: "Run Channel Action",
     readOnlyHint: false,

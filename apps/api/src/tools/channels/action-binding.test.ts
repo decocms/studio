@@ -9,6 +9,8 @@ import {
   inventory,
   listedActions,
   outboxLookup,
+  ownerOnly,
+  personalAccount,
   picksLookup,
   shareSendResult,
 } from "./action-binding";
@@ -598,6 +600,7 @@ describe("listedActions", () => {
         name: "send_message",
         description: "Send a message",
         scope: "channels:send",
+        owner_only: false,
         input_schema: {
           type: "object",
           properties: {
@@ -611,6 +614,7 @@ describe("listedActions", () => {
         name: "restart_number",
         description: null,
         scope: "channels:manage",
+        owner_only: false,
         input_schema: null,
       },
     ]);
@@ -648,6 +652,97 @@ describe("listedActions", () => {
       ["react_message", schema("chat", "message_id", "emoji")],
       ["bot_say", null],
     ]);
+  });
+});
+
+describe("owner-only actions", () => {
+  /** Every tool flagged `personal`, as `source.tool`. */
+  const flagged = () =>
+    inventory()
+      .filter(
+        ({ decision }) =>
+          typeof decision === "object" && decision.personal === true,
+      )
+      .map(({ source, tool }) => `${source}.${tool}`)
+      .sort();
+
+  test("are the ones that choose what a person's own account ingests", () => {
+    expect(flagged()).toEqual([
+      "gchat.save_label_selection",
+      "gchat.save_space_selection",
+      "gchat.set_auto_tick",
+      "gchat.set_products",
+      "teams.save_space_selection",
+      "teams.set_auto_tick",
+      "whatsapp.save_selection",
+      "whatsapp.save_selection_draft",
+    ]);
+  });
+
+  test("are all setup actions; the lists stay open to every manager", () => {
+    for (const { source, tool, decision } of inventory()) {
+      if (typeof decision !== "object" || !decision.personal) continue;
+      expect(decision.scope, `${source}.${tool}`).toBe("channels:manage");
+      expect(decision.share, `${source}.${tool}`).toBeUndefined();
+    }
+    for (const [source, tool] of [
+      ["gchat", "list_account_spaces"],
+      ["gchat", "list_account_labels"],
+      ["teams", "list_account_spaces"],
+      ["whatsapp", "list_number_groups"],
+      ["whatsapp", "list_number_directs"],
+      ["whatsapp", "get_selection_draft"],
+    ] as const) {
+      expect(ownerOnly(actionOf(source, tool), "indexer"), tool).toBe(false);
+    }
+  });
+
+  test("bot and workspace sources have none", () => {
+    expect(flagged().filter((t) => /^(slack|discord|grain)\./.test(t))).toEqual(
+      [],
+    );
+  });
+
+  test("a bot or business number isn't a person's own; any other kind, or none yet, is", () => {
+    expect(personalAccount("bot")).toBe(false);
+    expect(personalAccount("cloud")).toBe(false);
+    expect(personalAccount("indexer")).toBe(true);
+    expect(personalAccount(null)).toBe(true);
+  });
+
+  test("only on a person's own account", () => {
+    const save = actionOf("whatsapp", "save_selection");
+    expect(ownerOnly(save, "indexer")).toBe(true);
+    expect(ownerOnly(save, null)).toBe(true);
+    expect(ownerOnly(save, "bot")).toBe(false);
+    expect(ownerOnly(save, "cloud")).toBe(false);
+    expect(
+      ownerOnly(actionOf("gchat", "save_space_selection"), "indexer"),
+    ).toBe(true);
+    expect(
+      ownerOnly(actionOf("slack", "save_conversation_selection"), null),
+    ).toBe(false);
+  });
+
+  test("are marked when listed, for the account's kind", () => {
+    const tools = [
+      { name: "list_account_spaces" },
+      { name: "save_space_selection" },
+      { name: "set_auto_tick" },
+      { name: "disconnect_account" },
+    ];
+    const marked = (kind: string | null) =>
+      listedActions("gchat", tools, { kind }).map((a) => [
+        a.name,
+        a.owner_only,
+      ]);
+    expect(marked("indexer")).toEqual([
+      ["list_account_spaces", false],
+      ["save_space_selection", true],
+      ["set_auto_tick", true],
+      ["disconnect_account", false],
+    ]);
+    expect(marked("bot").every(([, only]) => only === false)).toBe(true);
   });
 });
 

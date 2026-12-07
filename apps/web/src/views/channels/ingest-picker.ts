@@ -303,3 +303,32 @@ const AutoTickAnswer = z.object({ auto_tick: z.array(z.string()) });
 export function autoTickOf(result: unknown): string[] | null {
   return AutoTickAnswer.safeParse(result).data?.auto_tick ?? null;
 }
+
+/** Who connected the account, as CHANNELS_ACTION_LIST names them. */
+export interface AccountOwner {
+  email: string;
+  name: string | null;
+  you: boolean;
+}
+
+/**
+ * Who changes the picker. `shared`: anyone with `channels:manage` (a bot's
+ * account). `owner`: the caller, who connected this person's own account.
+ * `locked`: someone else did (`owner`, null while Studio doesn't know who),
+ * so the caller only sees what it ingests.
+ */
+export type PickerAccess =
+  | { kind: "shared" }
+  | { kind: "owner" }
+  | { kind: "locked"; owner: string | null };
+
+export function pickerAccess(
+  picker: Pick<Picker, "save">,
+  actions: readonly { name: string; owner_only: boolean }[],
+  owner: AccountOwner | null,
+): PickerAccess {
+  const save = actions.find((a) => a.name === picker.save);
+  if (!save?.owner_only) return { kind: "shared" };
+  if (owner?.you) return { kind: "owner" };
+  return { kind: "locked", owner: owner ? (owner.name ?? owner.email) : null };
+}

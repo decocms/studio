@@ -918,8 +918,10 @@ export interface StudioToolIO {
         name: string;
         description: string | null;
         scope: "channels:send" | "channels:manage";
+        owner_only: boolean;
         input_schema: unknown;
       }[];
+      owner: { email: string; name: string | null; you: boolean } | null;
     };
   };
   CHANNELS_ACTION_CALL: {

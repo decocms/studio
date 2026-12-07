@@ -81,6 +81,12 @@ export interface ActionSpec {
   rows?: { list: string; account: string };
   /** Result fields that name other accounts, removed wherever they appear. */
   omit?: readonly string[];
+  /**
+   * It chooses what the account ingests. On an account that is one person's
+   * own login (`personalAccount`), only the person who connected it runs it:
+   * the organization's admins list what it holds but don't pick for them.
+   */
+  personal?: true;
 }
 
 /** Why a worker tool stays closed. */
@@ -112,6 +118,32 @@ const manage = (
   args,
   ...(omit ? { omit } : {}),
 });
+
+/** `spec`, run only by whoever connected a person's own account. */
+const personal = (spec: ActionSpec): ActionSpec => ({
+  ...spec,
+  personal: true,
+});
+
+/**
+ * The hub's kinds for an account that isn't one person's own login: a bot,
+ * a WhatsApp Cloud API business number. Any other kind (`indexer`, or none
+ * known yet) is a person's own Google or Microsoft account or paired phone.
+ */
+const SHARED_KINDS: readonly string[] = ["bot", "cloud"];
+
+/** Whether an account of the hub's `kind` is one person's own login. */
+export function personalAccount(kind: string | null): boolean {
+  return kind === null || !SHARED_KINDS.includes(kind);
+}
+
+/**
+ * Whether only the person who connected the account runs `spec` there: it
+ * chooses what the account ingests, and the account is a person's own.
+ */
+export function ownerOnly(spec: ActionSpec, kind: string | null): boolean {
+  return spec.personal === true && personalAccount(kind);
+}
 
 /** Tokens and webhooks: every worker has these, for the whole deployment. */
 const ACCESS_TOOLS = [
@@ -188,7 +220,7 @@ const INVENTORY: Record<string, Inventory> = {
     request_pairing_code: manage("account", ["phone"]),
     reconnect_number: manage("account", [], ["duplicate"]),
     restart_number: manage("account"),
-    save_selection: {
+    save_selection: personal({
       ...manage("account", ["finish"]),
       picks: {
         arg: "groups",
@@ -198,10 +230,10 @@ const INVENTORY: Record<string, Inventory> = {
           { tool: "list_number_directs", list: "items", key: "jid" },
         ],
       },
-    },
+    }),
     list_number_directs: manage("account"),
     get_selection_draft: manage("account"),
-    save_selection_draft: manage("account", ["groups"]),
+    save_selection_draft: personal(manage("account", ["groups"])),
     set_profile: manage("account", ["name", "about"]),
     set_profile_picture: manage("account", ["jpeg_base64"]),
     remove_profile_picture: manage("account"),
@@ -407,12 +439,13 @@ const INVENTORY: Record<string, Inventory> = {
   },
   gchat: {
     disconnect_account: manage("account", ["confirm"]),
-    set_auto_tick: manage("account", ["types"]),
+    set_auto_tick: personal(manage("account", ["types"])),
     list_account_spaces: manage("account", ["refresh"], ["indexed_by_other"]),
-    save_space_selection: manage("account", ["space_ids"]),
-    set_products: manage("account", ["products"]),
+    save_space_selection: personal(manage("account", ["space_ids"])),
+    // Which of the account's Google products (Chat, Gmail) it ingests.
+    set_products: personal(manage("account", ["products"])),
     list_account_labels: manage("account", ["refresh"]),
-    save_label_selection: manage("account", ["label_ids"]),
+    save_label_selection: personal(manage("account", ["label_ids"])),
     ...closed("creates", ["connect_account"]),
     ...closed("deployment", [
       ...ACCESS_TOOLS,
@@ -434,9 +467,9 @@ const INVENTORY: Record<string, Inventory> = {
   },
   teams: {
     disconnect_account: manage("account", ["confirm"]),
-    set_auto_tick: manage("account", ["types"]),
+    set_auto_tick: personal(manage("account", ["types"])),
     list_account_spaces: manage("account", ["refresh"], ["indexed_by_other"]),
-    save_space_selection: manage("account", ["space_ids"]),
+    save_space_selection: personal(manage("account", ["space_ids"])),
     ...closed("creates", ["connect_account"]),
     ...closed("deployment", [
       ...ACCESS_TOOLS,
@@ -854,12 +887,17 @@ function listedSchema(
 
 /**
  * Of a worker's tools, the actions Studio runs, as a caller sets them. For a
- * share key (`share`), only what it runs, with only what it may set.
+ * share key (`share`), only what it runs, with only what it may set. `kind`
+ * is the account's at the hub: on a person's own account, `owner_only` marks
+ * what only the person who connected it runs.
  */
 export function listedActions(
   source: string,
   tools: { name: string; description?: string; inputSchema?: unknown }[],
-  { share = false }: { share?: boolean } = {},
+  {
+    share = false,
+    kind = null,
+  }: { share?: boolean; kind?: string | null } = {},
 ) {
   return tools.flatMap((tool) => {
     const spec = entryOf(source, tool.name);
@@ -870,6 +908,7 @@ export function listedActions(
         name: tool.name,
         description: tool.description ?? null,
         scope: spec.scope,
+        owner_only: ownerOnly(spec, kind),
         input_schema: listedSchema(
           tool.inputSchema,
           settable(spec, share),
