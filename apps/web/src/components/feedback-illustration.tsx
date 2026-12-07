@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import {
   AlertCircle,
+  Beaker02,
   ClockRewind,
   Eye,
   Globe01,
@@ -30,6 +31,7 @@ const FEEDBACK_ILLUSTRATIONS = {
     icon: AlertCircle,
   },
   nothingMonitored: { image: "/feedback/nada-monitorado.jpg", icon: Eye },
+  experimentsOutsideDeco: { image: "/feedback/testes-ab.jpg", icon: Beaker02 },
 } as const satisfies Record<
   string,
   { image: string; icon: ComponentType<{ className?: string }> }
