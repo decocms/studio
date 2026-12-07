@@ -773,6 +773,12 @@ export const KEYS = {
     connectionId: string,
     conversationId: string,
   ) => ["channels", orgId, "messages", connectionId, conversationId] as const,
+  // What a connection's worker lets the caller run on it.
+  channelsActions: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "actions", connectionId] as const,
+  // A connection's picker of what it ingests, as its worker lists it.
+  channelsPicker: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "picker", connectionId] as const,
   // The caller's own channel accounts (per user; the tool call is org-scoped)
   channelAccounts: (orgId: string, userId: string) =>
     ["channel-accounts", orgId, userId] as const,

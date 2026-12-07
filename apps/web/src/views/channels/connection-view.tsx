@@ -37,6 +37,7 @@ import { ChatText } from "@/components/channel-skins/text.tsx";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
 import { Page } from "@/components/page";
 import { useDebouncedValue } from "@/hooks/use-debounced-value.ts";
+import { useCapability } from "@/hooks/use-capability.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { channelName } from "@/lib/channel-accounts";
@@ -69,6 +70,8 @@ import {
   LabelChip,
   useSharingAccess,
 } from "./sharing.tsx";
+import { IngestPanel } from "./ingest-panel.tsx";
+import { PICKER_SOURCES } from "./ingest-picker.ts";
 import { homeFileUrl, toChat } from "./to-chat.ts";
 
 /** How many labels a list row names before it counts the rest. */
@@ -396,6 +399,7 @@ function Overview({ connection }: { connection: Connection }) {
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const [{ language }] = usePreferences();
+  const canManage = useCapability("channels:manage").granted;
   const detail = useQuery({
     queryKey: KEYS.channelsConnection(org.id, connection.id),
     queryFn: () =>
@@ -514,6 +518,14 @@ function Overview({ connection }: { connection: Connection }) {
           <Fact label={t("channels.fact.kind")}>{connection.kind}</Fact>
         )}
       </dl>
+
+      {/* Only a connection linked to the hub runs actions on its account. */}
+      {!connection.virtual &&
+        canManage &&
+        !!data?.sync.linked_at &&
+        PICKER_SOURCES.has(connection.source) && (
+          <IngestPanel connection={connection} />
+        )}
 
       {!connection.virtual && (
         <section className="flex flex-col gap-2">
