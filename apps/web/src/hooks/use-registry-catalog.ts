@@ -1,10 +1,20 @@
 import { useInfiniteQuery, keepPreviousData } from "@tanstack/react-query";
 import { useProjectContext } from "@/sdk";
-import { useStudioTools } from "@/lib/studio-tools";
+import { StudioToolError, useStudioTools } from "@/lib/studio-tools";
 import { KEYS } from "@/lib/query-keys";
 import type { RegistryItem } from "@/components/store/types";
 
-export function useRegistryCatalog(search?: string) {
+/** A role without `registry:manage` gets a 403 here. The catalog is an extra
+ *  next to the org's own connections, so that caller sees no catalog items
+ *  instead of an error boundary taking down the surface around it (the chat
+ *  composer mounts a caller of this hook in every chat). */
+const isAccessDenied = (error: unknown) =>
+  error instanceof StudioToolError && error.status === 403;
+
+export function useRegistryCatalog(
+  search?: string,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const tokens = search?.trim().split(/\s+/).filter(Boolean) ?? [];
@@ -33,7 +43,8 @@ export function useRegistryCatalog(search?: string) {
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     staleTime: 5 * 60_000,
     placeholderData: keepPreviousData,
-    throwOnError: true,
+    enabled,
+    throwOnError: (error) => !isAccessDenied(error),
   });
   const items: RegistryItem[] =
     query.data?.pages.flatMap((page) => page.items) ?? [];
