@@ -6,8 +6,6 @@ export const monitor = {
   "monitor.connect.more": "Connect more sources",
   "monitor.connect.ordersAlerts":
     "Alerts when orders drop or cancellations spike",
-  "monitor.performance.external":
-    "This site isn't on deco's CDN, so it has no CDN performance",
   "monitor.signal.ack": "Ack",
   "monitor.signals.title": "Needs attention",
   "monitor.signal.deploy": "{metric} {pct} after a deploy",
@@ -47,7 +45,39 @@ export const monitor = {
   "monitor.logs.col.message": "Message",
   "monitor.logs.empty": "No events in this period",
   "monitor.logs.noMatch": "No events match these filters",
-  "monitor.logs.unavailable": "This site doesn't send logs yet",
+  "monitor.logs.external.title": "This site isn't on deco",
+  "monitor.logs.external.description":
+    "Logs only show up here for sites that run on deco.",
+  "monitor.logs.notV8.title": "This site doesn't send logs yet",
+  "monitor.logs.notV8.description":
+    "It's on an older version of deco. Once it's updated, its logs will start showing up here.",
+  "monitor.read.plan.title": "Your plan doesn't include monitoring",
+  "monitor.read.plan.description":
+    "Once your plan includes it, you'll see how the site is doing and its logs here.",
+  "monitor.read.plan.short": "Not in the plan",
+  "monitor.read.noSite.description":
+    "This project doesn't have a site connected yet, so there's nothing to show.",
+  "monitor.read.noSite.short": "No site in this organization",
+  "monitor.read.notConfigured.title": "Monitoring isn't turned on yet",
+  "monitor.read.notConfigured.description":
+    "Studio still needs a setting changed for it to work. Ask the team that runs Studio to turn it on. After that, the data shows up here on its own.",
+  "monitor.off.org.title": "Monitor isn't available to you yet",
+  "monitor.off.org.description":
+    "Ask deco to turn it on. After that, the data shows up here on its own.",
+  "monitor.read.failed.description":
+    "Something went wrong on our side. Try again in a few minutes.",
+  "monitor.read.retry": "Try again",
+  "monitor.alerts.unread.title": "We couldn't read the alerts right now",
+  "monitor.alerts.unread.description":
+    "This doesn't mean everything is fine, or that something is wrong. Try again in a few minutes.",
+  "monitor.alerts.nothing.title": "Nothing is being monitored yet",
+  "monitor.alerts.nothing.description":
+    "Alerts show up once a store or a site is connected to Monitor. Connect one on the Overview to get started.",
+  "monitor.alerts.email.notInPlan":
+    "Your plan doesn't include monitoring, so alert emails are off.",
+  "monitor.read.failed.short": "Couldn't read it now",
+  "monitor.performance.org.unread":
+    "We couldn't read {count} projects: {projects}. The totals leave them out.",
   "monitor.logs.loadError": "Couldn't load the site's logs",
   "monitor.logs.detail.duration": "Duration",
   "monitor.logs.detail.trace": "Trace ID",
@@ -62,15 +92,16 @@ export const monitor = {
   "monitor.logs.overTime": "Events over time",
   "monitor.logs.level.all": "All",
   "monitor.pickProject.open": "Open",
-  "monitor.logs.blocks": "deco site",
-  "monitor.logs.blocksMeta": "Sites on Blocks 8 send their logs here",
   "monitor.logs.rangeLabel": "Period",
   "monitor.logs.range.1h": "Last hour",
   "monitor.logs.range.24h": "Last 24 hours",
   "monitor.logs.range.7d": "Last 7 days",
   "monitor.audience.rightNow": "Right now",
   "monitor.performance.offCdn":
-    "This site doesn't go through the deco CDN, so requests and bandwidth aren't measured here.",
+    "This site reaches visitors another way, outside deco's network. So only the page speed scores show up here.",
+  "monitor.performance.offCdnNotice.title": "We can't measure this site here",
+  "monitor.performance.offCdnNotice.description":
+    "Visits and speed only show up for sites that go through deco's network (the CDN). This site reaches visitors another way.",
   "monitor.view.metrics": "Overview",
   "monitor.view.performance": "Performance",
   "monitor.view.audience": "Analytics",

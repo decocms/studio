@@ -28,6 +28,9 @@ import {
 } from "@/hooks/use-alerts";
 import { type TFunction, useT } from "@/i18n/use-t.ts";
 import { formatTimeAgo } from "@/lib/format-time";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
+import { readProblem, ReadProblemState } from "./read-problem";
+import { SkeletonNotice } from "./skeleton-notice";
 
 const ROW = "flex items-center gap-4 px-5 py-4";
 /** A list that scrolls inside the page instead of growing it. */
@@ -383,10 +386,25 @@ function RulesForm({
   );
 }
 
+function AlertsFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="mx-auto flex w-full max-w-[1200px] flex-col px-4 pt-6 pb-10 md:px-10">
+      {children}
+    </div>
+  );
+}
+
 /** Whether the user gets the organization's new alerts by email. */
 function EmailToggle({ orgSlug }: { orgSlug: string }) {
   const t = useT();
   const emails = useAlertEmails(orgSlug);
+  if (emails.notInPlan) {
+    return (
+      <div className="surface px-5 py-4 text-sm text-muted-foreground">
+        {t("monitor.alerts.email.notInPlan")}
+      </div>
+    );
+  }
   if (emails.failed) {
     return (
       <div className="surface flex items-center gap-4 px-5 py-4">
@@ -420,12 +438,15 @@ function EmailToggle({ orgSlug }: { orgSlug: string }) {
 export function AlertsView({
   orgSlug,
   stores,
+  nothingMonitored,
   scoped,
   onOpenStore,
 }: {
   orgSlug: string;
   /** The monitored stores in scope, by connection id. */
   stores: ReadonlySet<string>;
+  /** No store or site is connected, so no rule has anything to watch. */
+  nothingMonitored: boolean;
   /** A project's tab: alerts about stores outside it are left out. */
   scoped: boolean;
   onOpenStore: (connectionId: string) => void;
@@ -440,6 +461,52 @@ export function AlertsView({
   const acked = inScope(ackedQuery.alerts);
   const openStore = (a: Alert) =>
     stores.has(a.subjectId) ? () => onOpenStore(a.subjectId) : null;
+
+  // An unread list would read as "no alerts": say it couldn't be read instead.
+  if (openQuery.error) {
+    return (
+      <AlertsFrame>
+        {readProblem(openQuery.error) === "failed" ? (
+          <SkeletonNotice
+            shape="page"
+            illustration={<FeedbackIllustration kind="alertsUnread" />}
+            title={t("monitor.alerts.unread.title")}
+            description={t("monitor.alerts.unread.description")}
+            action={
+              <Button variant="outline" size="sm" onClick={openQuery.retry}>
+                {t("monitor.read.retry")}
+              </Button>
+            }
+          />
+        ) : (
+          <ReadProblemState
+            error={openQuery.error}
+            icon={<AlertCircle className="size-5" />}
+            shape="page"
+            failedTitle={t("monitor.alerts.unread.title")}
+          />
+        )}
+      </AlertsFrame>
+    );
+  }
+  // Nothing connected reads as healthy too; say there is nothing to watch yet.
+  if (
+    nothingMonitored &&
+    !openQuery.loading &&
+    open.length === 0 &&
+    acked.length === 0
+  ) {
+    return (
+      <AlertsFrame>
+        <SkeletonNotice
+          shape="page"
+          illustration={<FeedbackIllustration kind="nothingMonitored" />}
+          title={t("monitor.alerts.nothing.title")}
+          description={t("monitor.alerts.nothing.description")}
+        />
+      </AlertsFrame>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-4 pt-6 pb-10 md:px-10">

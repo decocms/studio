@@ -8,8 +8,6 @@ export const monitor = {
   "monitor.connect.more": "Conecte mais fontes",
   "monitor.connect.ordersAlerts":
     "Alertas quando pedidos caem ou cancelamentos sobem",
-  "monitor.performance.external":
-    "Este site não está na CDN da deco, então não tem performance de CDN",
   "monitor.signal.ack": "Ciente",
   "monitor.signals.title": "Precisa de atenção",
   "monitor.signal.deploy": "{metric} {pct} depois de um deploy",
@@ -51,7 +49,39 @@ export const monitor = {
   "monitor.logs.col.message": "Mensagem",
   "monitor.logs.empty": "Nenhum evento neste período",
   "monitor.logs.noMatch": "Nenhum evento com esses filtros",
-  "monitor.logs.unavailable": "Este site ainda não envia logs",
+  "monitor.logs.external.title": "Este site não fica na deco",
+  "monitor.logs.external.description":
+    "Os logs só aparecem aqui para sites que ficam na deco.",
+  "monitor.logs.notV8.title": "Este site ainda não manda logs",
+  "monitor.logs.notV8.description":
+    "Ele está numa versão mais antiga da deco. Quando for atualizado, os logs começam a aparecer aqui.",
+  "monitor.read.plan.title": "Seu plano não inclui o monitoramento",
+  "monitor.read.plan.description":
+    "Quando o plano incluir, você vai ver aqui como o site está indo e os logs dele.",
+  "monitor.read.plan.short": "Fora do plano",
+  "monitor.read.noSite.description":
+    "Este projeto ainda não tem um site ligado a ele, então não há nada para mostrar.",
+  "monitor.read.noSite.short": "Sem site nesta organização",
+  "monitor.read.notConfigured.title": "O monitoramento ainda não está ligado",
+  "monitor.read.notConfigured.description":
+    "Falta um ajuste no Studio para ele funcionar. Peça para a equipe que cuida do Studio ligar. Depois disso, os dados aparecem aqui sozinhos.",
+  "monitor.off.org.title": "O Monitor ainda não está liberado para vocês",
+  "monitor.off.org.description":
+    "Peça para a deco liberar. Depois disso, os dados aparecem aqui sozinhos.",
+  "monitor.read.failed.description":
+    "Algo deu errado do nosso lado. Tente de novo em alguns minutos.",
+  "monitor.read.retry": "Tentar de novo",
+  "monitor.alerts.unread.title": "Não conseguimos ler os alertas agora",
+  "monitor.alerts.unread.description":
+    "Isso não quer dizer que está tudo bem, nem que tem algo errado. Tente de novo em alguns minutos.",
+  "monitor.alerts.nothing.title": "Ainda não há nada sendo monitorado",
+  "monitor.alerts.nothing.description":
+    "Os alertas aparecem depois que uma loja ou um site é conectado ao Monitor. Conecte um na Visão geral para começar.",
+  "monitor.alerts.email.notInPlan":
+    "Seu plano não inclui o monitoramento, então os alertas por e-mail ficam desligados.",
+  "monitor.read.failed.short": "Não deu para ler agora",
+  "monitor.performance.org.unread":
+    "Não conseguimos ler {count} projetos: {projects}. Os totais não contam esses projetos.",
   "monitor.logs.loadError": "Não deu pra carregar os logs do site",
   "monitor.logs.detail.duration": "Duração",
   "monitor.logs.detail.trace": "Trace ID",
@@ -66,15 +96,17 @@ export const monitor = {
   "monitor.logs.overTime": "Eventos ao longo do tempo",
   "monitor.logs.level.all": "Todos",
   "monitor.pickProject.open": "Abrir",
-  "monitor.logs.blocks": "Site deco",
-  "monitor.logs.blocksMeta": "Sites no Blocks 8 mandam os logs pra cá",
   "monitor.logs.rangeLabel": "Período",
   "monitor.logs.range.1h": "Última hora",
   "monitor.logs.range.24h": "Últimas 24 horas",
   "monitor.logs.range.7d": "Últimos 7 dias",
   "monitor.audience.rightNow": "Agora",
   "monitor.performance.offCdn":
-    "Este site não passa pelo CDN da deco, então requisições e banda não são medidas aqui.",
+    "Este site chega aos visitantes por outro caminho, fora da rede da deco. Por isso, aqui só aparecem as notas de velocidade das páginas.",
+  "monitor.performance.offCdnNotice.title":
+    "Não dá para medir este site por aqui",
+  "monitor.performance.offCdnNotice.description":
+    "As visitas e a velocidade só aparecem para sites que passam pela rede da deco (a CDN). Este site chega aos visitantes por outro caminho.",
   "monitor.view.metrics": "Visão geral",
   "monitor.view.performance": "Desempenho",
   "monitor.view.audience": "Analytics",

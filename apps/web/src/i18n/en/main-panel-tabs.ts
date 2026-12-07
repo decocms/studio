@@ -611,9 +611,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.cdnTab.noSiteTitle": "No site linked",
   "mainPanelTabs.cdnTab.noSiteBody":
     "This project isn't linked to a site, so there's no CDN traffic to show.",
-  "mainPanelTabs.cdnTab.unconfiguredTitle": "CDN analytics unavailable",
-  "mainPanelTabs.cdnTab.unconfiguredBody":
-    "The analytics warehouse isn't wired for this deployment.",
   "mainPanelTabs.cdnTab.errorTitle": "Couldn't load CDN analytics",
   "mainPanelTabs.cdnTab.requests": "Requests",
   "mainPanelTabs.cdnTab.bandwidth": "Bandwidth",
@@ -693,9 +690,9 @@ export const mainPanelTabs = {
   "mainPanelTabs.monitorV8.errors.since.h": "{count} h ago",
   "mainPanelTabs.monitorV8.errors.since.d": "{count} d ago",
   "mainPanelTabs.monitorV8.empty.serverMetricMissing.title":
-    "Request metrics are on their way",
+    "Visit numbers aren't coming in yet",
   "mainPanelTabs.monitorV8.empty.serverMetricMissing.body":
-    'Request data starts with @decocms/blocks 8.5. Upgrade the site to it; on Next.js, also add an instrumentation.ts file with: export { register } from "@decocms/nextjs/instrumentation". Upstream calls and errors are already shown.',
+    "This site is on a version that doesn't send these numbers yet. Once it's updated, they'll show up here. Integration calls and errors already show up.",
   "mainPanelTabs.monitorV8.empty.seeUpstreams": "See upstream calls",
   "mainPanelTabs.monitorV8.empty.noTelemetry.title":
     "Waiting for this site's first data",
@@ -712,9 +709,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.monitorV8.empty.errors.body":
     "Nothing went wrong that Monitor caught. Errors are sampled, so a rare one may not show.",
   "mainPanelTabs.monitorV8.loadError.title": "Monitor couldn't load right now",
-  "mainPanelTabs.monitorV8.loadError.body":
-    "This usually clears up on its own. Try again in a moment.",
-  "mainPanelTabs.monitorV8.loadError.retry": "Try again",
   "mainPanelTabs.mobileMainPanelTabSelect.chat": "Chat",
   "mainPanelTabs.mobileMainPanelTabSelect.library": "Library",
   "mainPanelTabs.mobileMainPanelTabSelect.mainView": "Main view",
