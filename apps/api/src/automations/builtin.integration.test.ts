@@ -271,8 +271,9 @@ describe("built-in automations (real Postgres)", () => {
     await member("org_1", "user_dex", "2026-01-02T00:00:00Z");
     await member("org_test", "user_test", "2026-01-01T00:00:00Z");
 
-    await ensureDexAlerts(database.db);
     await ensureDexAlerts(database.db, "org_1");
+    await ensureDexAlerts(database.db, "org_1");
+    await ensureDexAlerts(database.db, "org_test");
 
     const seeded = async () =>
       (
@@ -303,7 +304,7 @@ describe("built-in automations (real Postgres)", () => {
     await sql`update automations set active = false where system_key = 'dex_alerts'`.execute(
       database.db,
     );
-    await ensureDexAlerts(database.db);
+    await ensureDexAlerts(database.db, "org_1");
     expect((await seeded()).map((r) => r.active)).toEqual([false]);
   });
 

@@ -31,7 +31,6 @@ import {
 import { isAlreadyMemberError } from "@/auth/is-already-member-error";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { assignableAdminRole, ensureBotRole } from "@/auth/bot-role";
-import { ensureDexAlerts } from "@/automations/builtin";
 import { getDb } from "@/database";
 import { installShopifyOrderIngests } from "@/monitoring/dbos-order-ingest-backfill";
 import { getObjectStorageS3Service } from "@/object-storage/factory";
@@ -551,8 +550,6 @@ export function createAdminRoutes(): Hono<Env> {
       }
       throw error;
     }
-    // A no-op unless the new member is Dex.
-    if (role === BOT_ROLE) await ensureDexAlerts(db, orgId);
 
     // Unlike /impersonate (which 409s while impersonating), this route IS
     // reachable by an admin impersonating a fellow admin — attribute to the

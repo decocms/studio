@@ -2094,9 +2094,12 @@ export async function createApp(options: CreateAppOptions = {}) {
         { idempotencyKey },
       ),
   );
-  setAlertOpenedDispatcher((alert) =>
-    automationEventDispatcher.dispatchAlertOpened(alert),
-  );
+  setAlertOpenedDispatcher(async (alert) => {
+    // Seeded here, the one place it fires: an org Dex joined gets it on its
+    // first alert, with no hook on membership.
+    await ensureDexAlerts(database.db, alert.organizationId);
+    return automationEventDispatcher.dispatchAlertOpened(alert);
+  });
 
   // Orphan/crash recovery is owned by the external DBOS Conductor now: it
   // recovers a dead executor's PENDING workflows (incl. the thread-gate
@@ -2644,11 +2647,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     // Seeds the built-in automations an org lacks. One set-based statement
     // per built-in, a no-op once every org has them; replicas booting
     // together collapse on the unique key.
-    ensureBuiltinAutomations(database.db)
-      .then(() => ensureDexAlerts(database.db))
-      .catch((err) => {
-        console.error("[automations] built-in seed failed:", err);
-      });
+    ensureBuiltinAutomations(database.db).catch((err) => {
+      console.error("[automations] built-in seed failed:", err);
+    });
 
     // Fire-and-forget immediate public-sets sync (hour-bucketed workflow ID,
     // so parallel-booting replicas collapse via OAOO).

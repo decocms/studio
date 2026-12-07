@@ -34,10 +34,11 @@
  * - Move cards from linked chats runs no agent: its starter is the board's run reactions, gated in `TaskBoardStorage.runMovesLinkedCards`.
  * - Ship merged pull requests and Track chat pull requests run no agent: their starter is code gated on `builtinActive`.
  * - Super Agent mentions: its starter is a comment (`tools/task-board/mention-runs.ts`), and its card step starts the run without claiming the card and ties it to the comment (`card-run.ts`).
- * - Dex: alerts is seeded only in the orgs Dex is a member of, with Dex as
- *   its creator, and runs as Dex, not with the org's context; Dex leaving
- *   the org turns it off like any creator's automation (`ensureDexAlerts`,
- *   `fireContext`). Its starter, `alert_opened`, stays open to people.
+ * - Dex: alerts is seeded when an alert opens in an org Dex is a member of,
+ *   with Dex as its creator, and runs as Dex, not with the org's context;
+ *   Dex leaving the org turns it off like any creator's automation
+ *   (`ensureDexAlerts`, `fireContext`). Its starter, `alert_opened`, stays
+ *   open to people.
  *
  * A new built-in adds its special case to this list. Its board run takes its
  * instructions from the board's column prompts, which is where an org
@@ -181,13 +182,13 @@ export function builtinOwningStarter(type: string): string | undefined {
 }
 
 /**
- * Seed Dex: alerts in `orgId`, or in every org, where Dex is a member, with
- * Dex as its creator so its runs act as Dex. Idempotent like the other
- * built-ins: an org gets it once, and one it switched off stays off.
+ * Seed Dex: alerts in `orgId` when Dex is a member there, with Dex as its
+ * creator so its runs act as Dex. Idempotent like the other built-ins: an org
+ * gets it once, and one it switched off stays off.
  */
 export async function ensureDexAlerts(
   db: Kysely<Database>,
-  orgId?: string,
+  orgId: string,
 ): Promise<void> {
   const messages = JSON.stringify([
     { role: "user", parts: [{ type: "text", text: DEX_ALERTS_PROMPT }] },
@@ -196,8 +197,7 @@ export async function ensureDexAlerts(
     with dex as (
       select m."organizationId" as org_id, m."userId" as user_id
         from member m join "user" u on u.id = m."userId"
-       where u.email = ${DEX_EMAIL}
-         and (${orgId ?? null}::text is null or m."organizationId" = ${orgId ?? null})
+       where u.email = ${DEX_EMAIL} and m."organizationId" = ${orgId}
     ), seeded as (
       insert into automations
         (id, organization_id, name, active, created_by, messages, models,
