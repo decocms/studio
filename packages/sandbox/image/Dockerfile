@@ -24,7 +24,9 @@ COPY daemon-go/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" \
       go build -trimpath -ldflags="-s -w" -o /out/daemon-go .
 
-FROM oven/bun:1.3.14-debian AS runtime-base
+# Bun 1.4.4+ resolves `link:./dir` workspace deps without a prior `bun link`;
+# 1.3.x fails `bun install` on them with "Package ... is not linked".
+FROM oven/bun:1.4.5-debian AS runtime-base
 
 ARG COREPACK_VERSION=0.35.0
 ARG DENO_VERSION=v1.46.3
