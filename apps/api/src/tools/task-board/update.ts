@@ -307,7 +307,10 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       );
       if (!target) throw new Error(`Task board item not found: ${input.id}`);
       const thread = await ctx.storage.threads.get(input.linkThreadId);
-      if (!thread) {
+      // Only the caller's own thread: a mention on the card nudges a linked
+      // thread as its owner, so linking a teammate's (or Dex's) would run a
+      // turn as them.
+      if (!thread || thread.created_by !== getUserId(ctx)) {
         throw new Error(`Thread not found: ${input.linkThreadId}`);
       }
       await ctx.storage.taskBoard.linkThread(
