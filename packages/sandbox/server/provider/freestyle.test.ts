@@ -68,6 +68,7 @@ describe("FreestyleSandboxProvider", () => {
     const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
     await provider.ensure(ID);
     expect(creates.at(-1)?.autoDeleteSeconds).toBe(4 * 60 * 60);
+    expect(creates.at(-1)?.maxRunSeconds).toBe(3 * 60 * 60);
     provider.close();
   });
 

@@ -765,11 +765,26 @@ func (d *daemon) registerSandboxRoutes(mux *http.ServeMux, pre string, h sandbox
 	mux.HandleFunc(pre+"/", notFound)
 }
 
+// countsAsUse: whether a request resets the idle clock the providers pause and
+// reap by. The daemon's own API counts only with the bearer (Studio, the
+// harness); a preview counts only as a page load. The preview URL is public,
+// and an open tab's HMR socket and background fetches would otherwise keep the
+// sandbox awake for as long as the tab stays open. A live run bumps the clock
+// itself, per frame and keepalive.
+func countsAsUse(r *http.Request, token string) bool {
+	if isSandboxPath(r.URL.Path) {
+		return r.URL.Path != sandboxPrefix+"/idle" && auth.TokenOK(r, token)
+	}
+	return r.Header.Get("Sec-Fetch-Mode") == "navigate"
+}
+
 func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 
 	if p != "/health" && p != sandboxPrefix+"/idle" {
-		activity.Bump()
+		if countsAsUse(r, d.getToken()) {
+			activity.Bump()
+		}
 		d.mu.Lock()
 		if !d.firstWorkLogged {
 			d.firstWorkLogged = true
@@ -780,8 +795,7 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if proxy.IsWebSocketUpgrade(r) && !isSandboxPath(p) {
 		proxy.ServeWs(w, r, proxy.WsDeps{
-			GetDevPort:   func() int { return d.devPortFor(r) },
-			OnClientData: func() { activity.Bump() },
+			GetDevPort: func() int { return d.devPortFor(r) },
 		})
 		return
 	}
