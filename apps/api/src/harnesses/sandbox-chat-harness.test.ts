@@ -30,14 +30,26 @@ function ctx(opts: {
 }
 
 describe("sandboxChatHarness", () => {
-  test("stays on Claude Code while the org has not turned Codex on", async () => {
+  test("keeps an org Responses API key on Claude Code while the org has not turned Codex on", async () => {
     expect(
       await sandboxChatHarness(
-        ctx({ keys: ["openai-compatible"], linkedChatGpt: ["me"] }),
+        ctx({ keys: ["deco", "openai-compatible"] }),
         "org",
         "me",
       ),
     ).toBe("claude-code");
+  });
+
+  test("runs Codex for a member who linked ChatGPT, without the org flag", async () => {
+    for (const codexFlag of [undefined, false]) {
+      expect(
+        await sandboxChatHarness(
+          ctx({ codexFlag, keys: ["deco"], linkedChatGpt: ["me"] }),
+          "org",
+          "me",
+        ),
+      ).toBe("codex");
+    }
   });
 
   test("runs Codex for a member who linked ChatGPT", async () => {

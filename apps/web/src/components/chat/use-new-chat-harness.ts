@@ -19,17 +19,16 @@ export function useNewChatHarness(): "decopilot" | "claude-code" | "codex" {
   const { data: session } = authClient.useSession();
   const userId = session?.user.id ?? "";
   const studio = useStudioTools();
-  const hasCodexKey = allKeys.some((key) =>
-    selectsCodexForChats(key.providerId),
-  );
+  // The org flag only decides for org keys; a linked ChatGPT subscription
+  // selects Codex on its own.
+  const orgKeyCodex =
+    codexChats && allKeys.some((key) => selectsCodexForChats(key.providerId));
   const subscription = useQuery({
     queryKey: KEYS.codexSubscription(org.id, userId),
     queryFn: () => studio.call("CODEX_SUBSCRIPTION_STATUS", {}),
-    enabled: sandboxOnlyChats && codexChats && !hasCodexKey,
+    enabled: sandboxOnlyChats && !orgKeyCodex,
   });
   if (!sandboxOnlyChats) return "decopilot";
-  if (codexChats && (hasCodexKey || subscription.data?.connected === true)) {
-    return "codex";
-  }
+  if (orgKeyCodex || subscription.data?.connected === true) return "codex";
   return "claude-code";
 }

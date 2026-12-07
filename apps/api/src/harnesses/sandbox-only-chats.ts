@@ -138,9 +138,14 @@ export async function startThreadSandbox(
 }
 
 /**
- * The harness a user's new sandbox chat pins: Codex only when the org turned
- * it on and the user has a Codex credential; Claude Code otherwise. Existing
- * thread pins remain authoritative.
+ * The harness a user's new sandbox chat pins: Codex when the user linked their
+ * own ChatGPT subscription, or when the org turned Codex on and has a
+ * Responses API key; Claude Code otherwise. Existing thread pins remain
+ * authoritative.
+ *
+ * A linked subscription is the member's own choice and bills their own seat,
+ * the way a linked Claude plan already does, so it needs no org opt-in. The
+ * org flag only decides for org keys, which move every member at once.
  */
 export async function sandboxChatHarness(
   ctx: StudioContext,
@@ -148,11 +153,15 @@ export async function sandboxChatHarness(
   userId: string | undefined,
 ): Promise<"claude-code" | "codex"> {
   if (!userId) return "claude-code";
+  if (await userPlanCredentialId(ctx, organizationId, userId, "codex")) {
+    return "codex";
+  }
   const settings = await ctx.storage.organizationSettings.get(organizationId);
   if (!orgFlagEnabled(settings?.flags, "chat_harness_codex")) {
     return "claude-code";
   }
-  return (await hasCodexCredential(ctx, organizationId, userId))
+  const keys = await ctx.storage.aiProviderKeys.list({ organizationId });
+  return keys.some((key) => selectsCodexForChats(key.providerId))
     ? "codex"
     : "claude-code";
 }
