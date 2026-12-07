@@ -1,3 +1,7 @@
+import {
+  CODEX_DEFAULT_MODEL,
+  isCodexModel,
+} from "@decocms/shared/harness/codex-models";
 import type { ChatTier } from "@decocms/shared/organization/schema";
 import {
   simpleModeDefaultSlot,
@@ -51,4 +55,28 @@ export function resolveEffectiveSimpleMode(
       deep_research: resolve("deep_research"),
     },
   };
+}
+
+/**
+ * The model a Codex chat runs for a chat tier, in the server's order for the
+ * codex harness (`resolvePerRequestModels`): the user's override, then the org
+ * slot, each only when its key and model can run Codex, then the default pick
+ * among Codex models, then Codex's own default on a linked ChatGPT
+ * subscription. `codexDefaults` is the default pick over Codex models only.
+ */
+export function resolveCodexTierModelName(
+  tier: ChatTier,
+  org: SimpleModeConfig,
+  user: ModelTierPreferences,
+  keys: readonly { id: string; providerId: string }[],
+  codexDefaults: SimpleModeDefaults,
+): string {
+  const runsCodex = (slot: ModelSlot | null | undefined): slot is ModelSlot => {
+    const key = slot ? keys.find((k) => k.id === slot.keyId) : undefined;
+    return !!slot && !!key && isCodexModel(key.providerId, slot.modelId);
+  };
+  const slot =
+    [user.tiers[tier], org.tiers[tier]].find(runsCodex) ??
+    simpleModeDefaultSlot(codexDefaults, tier);
+  return slot ? (slot.title ?? slot.modelId) : CODEX_DEFAULT_MODEL;
 }
