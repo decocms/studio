@@ -423,6 +423,7 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_CONVERSATION_LIST",
   "CHANNELS_MESSAGE_LIST",
   "CHANNELS_MESSAGE_SEARCH",
+  "CHANNELS_MESSAGE_FEED",
   "CHANNELS_ACTION_LIST",
   "CHANNELS_ACTION_CALL",
   "CHANNELS_ACTION_SEND",
@@ -1946,6 +1947,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Connections",
   },
   {
+    name: "CHANNELS_MESSAGE_FEED",
+    description: "Read channel messages across conversations in time order",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_ACTION_LIST",
     description: "List what a channel connection's worker can do",
     category: "Connections",
@@ -2602,6 +2608,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_CONVERSATION_LIST",
       "CHANNELS_MESSAGE_LIST",
       "CHANNELS_MESSAGE_SEARCH",
+      "CHANNELS_MESSAGE_FEED",
       "CHANNELS_ACTION_LIST",
       "CHANNELS_LABEL_LIST",
     ],

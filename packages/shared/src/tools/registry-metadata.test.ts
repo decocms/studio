@@ -89,6 +89,7 @@ describe("channels permissions", () => {
     "CHANNELS_CONVERSATION_LIST",
     "CHANNELS_MESSAGE_LIST",
     "CHANNELS_MESSAGE_SEARCH",
+    "CHANNELS_MESSAGE_FEED",
   ];
 
   it("gives the built-in user channels:read, which a custom role can leave out", () => {

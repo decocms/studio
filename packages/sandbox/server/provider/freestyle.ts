@@ -38,11 +38,13 @@ import {
 import type { SandboxProvider } from "./agent-sandbox";
 import type { ClaimPhase } from "./agent-sandbox/lifecycle-types";
 import { normalizeRepoUrl } from "./agent-sandbox/tenant-pools";
+import { repoIdentityOf } from "./pushed-credentials";
 import type {
   RepoSnapshotPointer,
   RepoSnapshotRef,
   RepoSnapshotStore,
 } from "./repo-snapshot-store";
+import type { RepoIdentity } from "./sandbox-api";
 import {
   buildConfigPayload,
   computeHandle,
@@ -59,6 +61,7 @@ import { proxyPreview } from "./shared/preview-proxy";
 import { daemonProxyTimer, RUNNER_KIND } from "./shared/proxy-metrics";
 import type {
   EnsureOptions,
+  EnsureRepo,
   PodTermination,
   ProxyRequestInit,
   Sandbox,
@@ -100,6 +103,11 @@ const ORG_KEY = "studio-org-id";
 /** The base snapshot a VM's daemon took its sentinel from, when it forked a repo snapshot. */
 const BASE_KEY = "studio-base-snapshot";
 const USER_KEY = "studio-user-id";
+/** The repo whose clone credential the retire sweep re-mints; see `repoMetadata`. */
+const REPOSITORY_KEY = "studio-repository-id";
+const CONNECTION_KEY = "studio-connection-id";
+const REPO_OWNER_KEY = "studio-repo-owner";
+const REPO_NAME_KEY = "studio-repo-name";
 /**
  * The Freestyle base a size's base snapshot boots from, and the disk (MiB) it
  * is grown to first. A fork keeps its snapshot's size and a resize only grows,
@@ -152,11 +160,23 @@ const WATCH_TIMEOUT_MS = 5 * 60_000;
 const LOOKUP_TIMEOUT_MS = 3_000;
 const IDLE_SWEEP_MS = 60_000;
 const IDLE_SWEEP_PAGE = 100;
+/**
+ * Pause a sandbox VM once one run has lasted this long, however busy: a
+ * backstop for whatever the daemon's idle clock misses. A turn still going at
+ * the cap is cut off; `wake` or `ensure` starts the VM again with a fresh
+ * budget.
+ *
+ * ponytail: a constant, not an option; VMs created before it need a one-off
+ * `vm.update({ maxRunSeconds })`.
+ */
+const MAX_RUN_SECONDS = 3 * 60 * 60;
 const RETIRE_SWEEP_MS = 30 * 60_000;
 /** How long before Freestyle's auto-delete the retire sweep looks at a VM. */
 const RETIRE_MARGIN_MS = 2 * 60 * 60_000;
 /** A VM older than this is no longer kept for its unsaved work. */
 const KEEP_UNSAVED_MAX_MS = 3 * 24 * 60 * 60_000;
+/** Life a re-minted clone token needs for the retire check and the shutdown push. */
+const RETIRE_CREDENTIAL_BUFFER_MS = 5 * 60_000;
 /**
  * Exits 0 when the sandbox's repo has nothing git's remote lacks: no changed
  * or untracked file, no commit outside a remote-tracking ref or a branch head
@@ -254,6 +274,16 @@ export interface FreestyleSandboxProviderOptions {
   retireSweep?: boolean;
   /** Where daemon ports are published. Default `style.dev`, free on every account. */
   domainSuffix?: string;
+  /**
+   * A fresh credentialed clone URL for a VM's repo, or null. The retire sweep
+   * hands it to the daemon before checking for unsaved work and stopping the
+   * VM, since the token the VM was created with has expired by then. Unset,
+   * the sweep uses that token, and a check or push that needs one fails.
+   */
+  mintCloneUrl?: (
+    repo: EnsureRepo,
+    opts?: { bufferMs?: number; tenant?: EnsureOptions["tenant"] },
+  ) => Promise<string | null>;
   /** Records daemon request latency; see `daemonProxyTimer`. */
   meter?: Meter;
   /**
@@ -338,6 +368,12 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   private sweeping = false;
   private readonly retireSweep: ReturnType<typeof setInterval> | null = null;
   private retiring = false;
+  private readonly mintCloneUrl: FreestyleSandboxProviderOptions["mintCloneUrl"];
+  /**
+   * Handle → the VM's tenant and repo, for VMs the retire sweep checks next,
+   * listed so a host's credential push covers them before then.
+   */
+  private readonly retireCandidates = new Map<string, RetireListing>();
   /** Org + repo → the newest repo snapshot known to exist, and the head it was built for. */
   private readonly repoSnapshots = new Map<string, KnownSnapshot>();
   /** Handle → the app domains its VM was last given, so a resume skips the API. */
@@ -381,6 +417,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     this.domainSuffix = opts.domainSuffix ?? "style.dev";
     this.timeDaemonRequest = daemonProxyTimer(opts.meter);
     this.repoSnapshotStore = opts.repoSnapshotStore;
+    this.mintCloneUrl = opts.mintCloneUrl;
     if (this.idlePauseMs > 0) {
       this.idleSweep = setInterval(() => void this.pauseIdle(), IDLE_SWEEP_MS);
       this.idleSweep.unref?.();
@@ -1144,12 +1181,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         snapshotId: from ?? base,
         slug: handle,
         idleTimeoutSeconds: this.idleTimeoutSeconds,
+        maxRunSeconds: MAX_RUN_SECONDS,
         metadata: {
           [TOKEN_KEY]: token,
           ...(from ? { [BASE_KEY]: base } : {}),
           ...(opts.tenant
             ? { [ORG_KEY]: opts.tenant.orgId, [USER_KEY]: opts.tenant.userId }
             : {}),
+          ...(this.mintCloneUrl ? repoMetadata(opts.repo) : {}),
         },
         firewall: {
           rules: [
@@ -1631,8 +1670,9 @@ export class FreestyleSandboxProvider implements SandboxProvider {
    * lacks is stopped, which pushes the work, and deleted once that push is
    * confirmed. When it isn't, the VM is paused again, which resets Freestyle's
    * clock, so it stays until a returning user's next run pushes the work; past
-   * `KEEP_UNSAVED_MAX_MS` it is deleted anyway. Returns the handles deleted;
-   * never throws.
+   * `KEEP_UNSAVED_MAX_MS` it is deleted anyway. Both the check and the push
+   * use a clone credential minted for the sweep, when `mintCloneUrl` gives one.
+   * Returns the handles deleted; never throws.
    *
    * ponytail: a kept VM costs one start a day; a per-VM "kept" mark would
    * save that if many pile up.
@@ -1642,6 +1682,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     this.retiring = true;
     try {
       const deleted: string[] = [];
+      const seen = new Set<string>();
       for (let offset = 0; ; ) {
         const { vms } = await this.freestyle.vms.list({
           state: "paused",
@@ -1651,6 +1692,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         let gone = 0;
         // One at a time: each check starts a VM.
         for (const data of vms) {
+          if (data.slug) seen.add(data.slug);
           const handle = await this.retireIfDue(data);
           if (handle) {
             deleted.push(handle);
@@ -1659,6 +1701,10 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         }
         if (vms.length < IDLE_SWEEP_PAGE) break;
         offset += vms.length - gone;
+      }
+      // A VM resumed since it was listed is no longer paused, nor due.
+      for (const handle of this.retireCandidates.keys()) {
+        if (!seen.has(handle)) this.retireCandidates.delete(handle);
       }
       return deleted;
     } catch (err) {
@@ -1681,7 +1727,26 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       Date.parse(data.lastNetworkActivity ?? data.updatedAt),
     );
     const deletesAt = lastUp + data.autoDeleteSeconds * 1000;
-    if (Date.now() < deletesAt - RETIRE_MARGIN_MS) return null;
+    const dueAt = deletesAt - RETIRE_MARGIN_MS;
+    if (Date.now() < dueAt - RETIRE_SWEEP_MS) return null;
+    const listing = this.mintCloneUrl ? retireListingOf(handle, data) : null;
+    if (Date.now() < dueAt) {
+      // Due at the next sweep: listed now, so the host's push covers it by then.
+      if (listing) this.retireCandidates.set(handle, listing);
+      return null;
+    }
+    const cloneUrl = listing ? await this.mintRetireCloneUrl(listing) : null;
+    if (
+      listing &&
+      !cloneUrl &&
+      !this.retireCandidates.has(handle) &&
+      Date.now() < deletesAt - 2 * RETIRE_SWEEP_MS
+    ) {
+      // First seen already due (this host just started): give the push a sweep.
+      this.retireCandidates.set(handle, listing);
+      return null;
+    }
+    this.retireCandidates.delete(handle);
     const keepable =
       Date.now() - Date.parse(data.createdAt) <= KEEP_UNSAVED_MAX_MS;
     const vm = this.freestyle.vms.ref(data.id);
@@ -1694,6 +1759,11 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     };
     try {
       await vm.start();
+      // The refresh is a daemon request, so it restarts the daemon's idle clock.
+      const refreshedAt =
+        cloneUrl && listing
+          ? await this.refreshRetireCredential(handle, data, cloneUrl)
+          : null;
       const { statusCode } = await vm.exec({
         command: NOTHING_UNSAVED,
         timeoutMs: 60_000,
@@ -1701,7 +1771,9 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       if (statusCode === 0) return await retire("nothing unsaved");
       // A user who came back while this ran keeps their VM running.
       const idleMs = await daemonIdleMs(this.daemonUrl(handle));
-      if (idleMs !== null && idleMs < RETIRE_MARGIN_MS) return null;
+      const quietFor =
+        refreshedAt === null ? RETIRE_MARGIN_MS : Date.now() - refreshedAt;
+      if (idleMs !== null && idleMs < quietFor) return null;
       // The daemon's shutdown sync pushes the work, to a rescue branch when
       // the remote branch moved on.
       if (await this.syncedOnShutdown(vm)) {
@@ -1724,6 +1796,66 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     return null;
   }
 
+  /** Never throws: a failed mint leaves the VM's own credential in place. */
+  private async mintRetireCloneUrl(
+    listing: RetireListing,
+  ): Promise<string | null> {
+    const [identity] = listing.repos;
+    if (!this.mintCloneUrl || !identity || !listing.tenant) return null;
+    try {
+      return await this.mintCloneUrl(ensureRepoOf(identity), {
+        tenant: listing.tenant,
+        bufferMs: RETIRE_CREDENTIAL_BUFFER_MS,
+      });
+    } catch (err) {
+      console.warn(
+        `[${LOG_LABEL}] clone credential mint for ${listing.handle} failed: ${errMsg(err)}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Hands the started VM's daemon a fresh clone URL, which it sets on
+   * `origin` before answering. Returns when the daemon last heard from this
+   * sweep, or null when it did not; never throws.
+   */
+  private async refreshRetireCredential(
+    handle: string,
+    data: { metadata: Record<string, string> },
+    cloneUrl: string,
+  ): Promise<number | null> {
+    const token = data.metadata[TOKEN_KEY];
+    const patch = gitCredentialRefreshPatch({
+      repo: { cloneUrl, userName: "", userEmail: "" },
+    });
+    if (!token || !patch) return null;
+    try {
+      await retry(() => postConfig(this.daemonUrl(handle), token, patch), {
+        maxAttempts: 8,
+        minTimeout: 250,
+        maxTimeout: 4_000,
+        isRetriable: (err) =>
+          err instanceof ConfigRequestError && err.status === 502,
+      });
+    } catch (err) {
+      console.warn(
+        `[${LOG_LABEL}] retire ${handle}: credential refresh failed: ${redact(errMsg(err), cloneUrl)}`,
+      );
+    }
+    // After the last attempt either way: one that reached the daemon moved its clock.
+    return Date.now();
+  }
+
+  /**
+   * The paused VMs the retire sweep checks next, with the tenant and repo
+   * whose clone credential it will mint, so a host's credential push covers
+   * them. Empty without `mintCloneUrl`.
+   */
+  listSandboxes(): RetireListing[] {
+    return [...this.retireCandidates.values()];
+  }
+
   private cancelRelease(handle: string): void {
     const timer = this.releaseTimers.get(handle);
     if (timer) clearTimeout(timer);
@@ -1737,6 +1869,83 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     this.releaseTimers.clear();
     this.lookups.clear();
   }
+}
+
+/** A VM the retire sweep checks next, as `SandboxListing` names it. */
+interface RetireListing {
+  handle: string;
+  tenant: { orgId: string; userId: string } | null;
+  repos: RepoIdentity[];
+  orgFs: false;
+}
+
+/**
+ * Freestyle caps metadata at 63 characters and matches it like Kubernetes
+ * labels, so only values a label would take are written.
+ */
+const LABEL_VALUE = /^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
+
+/**
+ * VM metadata naming the repo as its credential is minted: by repository
+ * record, or by connection and GitHub owner and name. Empty when the repo has
+ * no such identity or a value would not fit.
+ */
+export function repoMetadata(
+  repo: EnsureOptions["repo"],
+): Record<string, string> {
+  const identity = repo ? repoIdentityOf(repo) : null;
+  if (!identity) return {};
+  let entries: Record<string, string>;
+  if ("repositoryId" in identity) {
+    entries = { [REPOSITORY_KEY]: identity.repositoryId };
+  } else {
+    const [owner = "", name = ""] = identity.repo.split("/");
+    entries = {
+      [CONNECTION_KEY]: identity.connectionId,
+      [REPO_OWNER_KEY]: owner,
+      [REPO_NAME_KEY]: name,
+    };
+  }
+  return Object.values(entries).every((v) => LABEL_VALUE.test(v))
+    ? entries
+    : {};
+}
+
+function retireListingOf(
+  handle: string,
+  data: { metadata: Record<string, string> },
+): RetireListing | null {
+  const m = data.metadata;
+  const orgId = m[ORG_KEY];
+  const userId = m[USER_KEY];
+  if (!orgId || !userId) return null;
+  const repositoryId = m[REPOSITORY_KEY];
+  const connectionId = m[CONNECTION_KEY];
+  const owner = m[REPO_OWNER_KEY];
+  const name = m[REPO_NAME_KEY];
+  let repo: RepoIdentity;
+  if (repositoryId) repo = { repositoryId };
+  else if (connectionId && owner && name) {
+    repo = { connectionId, repo: `${owner}/${name}` };
+  } else return null;
+  return { handle, tenant: { orgId, userId }, repos: [repo], orgFs: false };
+}
+
+/** What a mint hook reads of a repo: its identity, and a connection's GitHub clone URL. */
+function ensureRepoOf(identity: RepoIdentity): EnsureRepo {
+  return "repositoryId" in identity
+    ? {
+        cloneUrl: "",
+        repositoryId: identity.repositoryId,
+        userName: "",
+        userEmail: "",
+      }
+    : {
+        cloneUrl: `https://github.com/${identity.repo}.git`,
+        connectionId: identity.connectionId,
+        userName: "",
+        userEmail: "",
+      };
 }
 
 async function daemonAnswers(url: string): Promise<boolean> {
