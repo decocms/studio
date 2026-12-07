@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   metadataKeptOnClear,
+  replaceClientMetadata,
   stripServerManagedMetadata,
 } from "./strip-server-managed-metadata";
 
@@ -53,5 +54,29 @@ describe("metadataKeptOnClear", () => {
   test("is null when there is nothing to keep", () => {
     expect(metadataKeptOnClear({ instructions: "x" })).toBeNull();
     expect(metadataKeptOnClear(null)).toBeNull();
+  });
+});
+
+describe("replaceClientMetadata", () => {
+  const existing = {
+    siteSlug: "s",
+    decoAnalytics: { id: "s_own", key: "dq_own" },
+    note: "old",
+  };
+
+  test("keeps stored server-managed keys and ignores the client's", () => {
+    expect(
+      replaceClientMetadata(existing, {
+        note: "new",
+        decoAnalytics: { id: "s_other", key: "dq_x" },
+      }),
+    ).toEqual({ note: "new", decoAnalytics: existing.decoAnalytics });
+  });
+
+  test("a clear keeps only the server-managed keys and the slug", () => {
+    expect(replaceClientMetadata(existing, null)).toEqual({
+      siteSlug: "s",
+      decoAnalytics: existing.decoAnalytics,
+    });
   });
 });
