@@ -327,5 +327,5 @@ jobs:
           # No [skip ci], no API dispatch: this push (made with the App token,
           # which re-triggers workflows) is itself what kicks off release-studio
           # and the package publish workflows for the package.json files that
-          # changed. The heavy test/multi-pod/resilience suites skip [release]:
+          # changed. The heavy test suites skip [release]:
           # commits via guards.

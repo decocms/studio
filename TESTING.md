@@ -113,13 +113,6 @@ Decision tree:
 3. Does the feature **cross auth, an HTTP route, the MCP boundary, NATS or the UI** — or would testing it otherwise force you to mock your own code? → **Playwright** spec.
 4. Did you just reach for a mock of something you own to make a test compile? → You're in the bad zone. Go back to 2 or 3.
 
-## Specialized suites (don't write these casually)
-
-- **Resilience tests** — `tests/resilience/scenarios/`. Docker Compose + Toxiproxy chaos. For testing behavior under infrastructure failure (DB outage, NATS disconnect, MCP latency).
-- **Multi-pod tests** — `tests/multi-pod/scenarios/`. 3-pod Studio cluster, shared Postgres + NATS. For testing cross-pod behavior (session rehoming, API key sharing, DBOS replay).
-
-These are not part of the default test loop. They run on dedicated CI workflows. Only add a scenario here if the behavior cannot be expressed in a single-pod Playwright spec.
-
 ## Running tests
 
 ```bash
@@ -135,9 +128,6 @@ bun test apps/api/src/storage/threads.integration.test.ts
 bun run --cwd=packages/e2e test:e2e              # all e2e
 bun run --cwd=packages/e2e test:e2e:ui           # interactive UI
 bun run --cwd=packages/e2e test:e2e some-spec    # filter by name
-
-# Resilience / multi-pod (requires Docker)
-./tests/resilience/run.sh
 ```
 
 CI splits the three tiers by filename convention:
@@ -153,7 +143,6 @@ Adding a test is just choosing the right filename — it auto-routes.
 - **`unit` job** must stay fast (target < 2 min). If a "unit" test starts needing infra, it's the wrong tier — move it.
 - **`storage-integration` job** runs each `*.integration.test.ts` against real `postgres:16`. No HTTP/auth/browser here; those belong in e2e.
 - **`e2e` job** runs parallel against real services. Target < 10 min wall time; shard if it grows.
-- **Resilience / multi-pod** run on dedicated workflows (`resilience.yml`, multi-pod equivalent). Not required on every PR.
 
 ## Examples
 
