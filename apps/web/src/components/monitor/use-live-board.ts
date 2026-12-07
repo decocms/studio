@@ -36,10 +36,8 @@ import {
   type MonitorBoard,
   ordersSource,
   type ProjectRow,
-  measureDeploy,
   type Signal,
   type SourceRow,
-  type StoreHours,
   storeStatus,
   storeTimezone,
   sum,
@@ -480,21 +478,7 @@ export function useLiveBoard(
     ];
   });
 
-  const storeHours = (connectionId: string): StoreHours[] => {
-    const day = dayOf.get(connectionId);
-    return day
-      ? [
-          {
-            start: Date.parse(localInstant(day.date, "00:00:00", day.timezone)),
-            done: day.done,
-            today: day.orders.today,
-            w1: day.orders.w1,
-          },
-        ]
-      : [];
-  };
   const repositoryOf = new Map(monitored.map((r) => [r.id, r]));
-  // Each push is measured on the orders of the stores its projects sell through.
   const deployHistory: Deploy[] | null =
     monitored.length === 0
       ? null
@@ -511,9 +495,6 @@ export function useLiveBoard(
             return !!binding && sameRepositoryBinding(binding, target);
           });
           if (scopeId && bound.length === 0) return [];
-          const own = stores.filter((s) =>
-            bound.some((p) => s.agentIds.includes(p.id)),
-          );
           return [
             {
               id: `${push.repositoryId}:${last.sha}`,
@@ -524,11 +505,6 @@ export function useLiveBoard(
               message: last.message,
               author: last.author,
               task: null,
-              around: null,
-              ...measureDeploy(
-                Date.parse(push.at),
-                own.flatMap((s) => storeHours(s.connectionId)),
-              ),
             },
           ];
         });
