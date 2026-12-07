@@ -64,6 +64,25 @@ export type UpdateApiKeyResult = Awaited<
   ReturnType<BetterAuthApi["updateApiKey"]>
 >;
 
+/** Which of the user's keys to list, one page at a time. */
+export interface ListApiKeysOptions {
+  /** Only keys whose metadata names this organization. */
+  organizationId?: string;
+  /** Only keys this accepts; the page still fills up to `limit`. */
+  match?: (key: ListApiKeysResult[number]) => boolean;
+  /** Keys per page: 50 by default, at most 200. */
+  limit?: number;
+  /** The `nextCursor` of the previous page; the first page without it. */
+  cursor?: string | null;
+}
+
+/** One page of keys, ordered by id. */
+export interface ApiKeyPage {
+  keys: ListApiKeysResult;
+  /** Pass as `cursor` for the next page; null on the last one. */
+  nextCursor: string | null;
+}
+
 /**
  * Bound auth client for Better Auth operations
  * Encapsulates HTTP context internally, keeping StudioContext HTTP-agnostic
@@ -173,11 +192,12 @@ export interface BoundAuthClient {
     }): Promise<CreateApiKeyResult>;
 
     /**
-     * List all API keys for the authenticated user, optionally only those of
-     * one organization. Every key is returned, however many there are.
-     * @returns Array of API keys (WITHOUT key values)
+     * One page of the authenticated user's API keys, ordered by id,
+     * optionally only those of one organization. Follow `nextCursor` for the
+     * rest.
+     * @returns API keys (WITHOUT key values) and the next page's cursor
      */
-    list(options?: { organizationId?: string }): Promise<ListApiKeysResult>;
+    list(options?: ListApiKeysOptions): Promise<ApiKeyPage>;
 
     /**
      * One of the authenticated user's own API keys by id, or null when it

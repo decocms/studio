@@ -27,6 +27,9 @@ interface ToolEnvelope<T> {
   content?: Array<{ type?: string; text?: string }>;
 }
 
+/** The most keys API_KEY_LIST returns per call. */
+const API_KEY_PAGE_LIMIT = 200;
+
 function unwrap<T>(result: ToolEnvelope<T>, fallbackMessage: string): T {
   if (result?.isError) {
     throw new Error(result.content?.[0]?.text ?? fallbackMessage);
@@ -51,11 +54,19 @@ export function useApiKeysList(options?: {
   return useQuery({
     queryKey: KEYS.apiKeysList(org.id),
     queryFn: async () => {
-      const result = (await client.callTool({
-        name: "API_KEY_LIST",
-        arguments: {},
-      })) as ToolEnvelope<{ items: ApiKey[] }>;
-      return unwrap(result, "Failed to list API keys").items;
+      // API_KEY_LIST is paged; Settings and the home banner need every key.
+      const keys: ApiKey[] = [];
+      let cursor: string | null = null;
+      do {
+        const result = (await client.callTool({
+          name: "API_KEY_LIST",
+          arguments: { limit: API_KEY_PAGE_LIMIT, cursor },
+        })) as ToolEnvelope<{ items: ApiKey[]; next_cursor: string | null }>;
+        const page = unwrap(result, "Failed to list API keys");
+        keys.push(...page.items);
+        cursor = page.next_cursor;
+      } while (cursor);
+      return keys;
     },
     staleTime: 30_000,
     enabled: options?.enabled ?? true,

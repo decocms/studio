@@ -84,7 +84,9 @@ describe("API keys and Better Auth sessions", () => {
       permissions: { conn_1: ["SOME_TOOL"] },
       organizationId: org.id,
     });
-    expect((await boundAuth.apiKey.list()).map((k) => k.id)).toEqual([key.id]);
+    expect((await boundAuth.apiKey.list()).keys.map((k) => k.id)).toEqual([
+      key.id,
+    ]);
     expect((await boundAuth.organization.list()).map((o) => o.id)).toEqual([
       org.id,
     ]);

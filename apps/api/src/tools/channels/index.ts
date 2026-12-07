@@ -15,6 +15,7 @@ import {
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
+import { ApiKeyListInputSchema } from "../apiKeys/schema";
 import { MEDIA_VOLUME } from "./hub-media";
 import {
   type ActionSpec,
@@ -1568,22 +1569,32 @@ function asShareKey(key: ApiKeyRecord, orgId: string) {
 }
 
 /**
- * The caller's API keys that are share keys of this organization. Better
- * Auth lists a person's own keys, so another member's are not here.
+ * One page of the caller's API keys that are share keys of this organization.
+ * Better Auth lists a person's own keys, so another member's are not here.
  */
-async function ownShareKeys(ctx: StudioContext, orgId: string) {
-  const keys =
-    (await ctx.boundAuth.apiKey.list({ organizationId: orgId })) ?? [];
-  return keys.flatMap((key) => {
-    const shareKey = asShareKey(key, orgId);
-    return shareKey ? [shareKey] : [];
+async function ownShareKeys(
+  ctx: StudioContext,
+  orgId: string,
+  page: { limit?: number; cursor?: string | null },
+) {
+  const { keys, nextCursor } = await ctx.boundAuth.apiKey.list({
+    organizationId: orgId,
+    match: (key) => asShareKey(key, orgId) !== null,
+    ...page,
   });
+  return {
+    keys: keys.flatMap((key) => {
+      const shareKey = asShareKey(key, orgId);
+      return shareKey ? [shareKey] : [];
+    }),
+    next_cursor: nextCursor,
+  };
 }
 
 export const CHANNELS_SHARE_KEY_LIST = defineTool({
   name: "CHANNELS_SHARE_KEY_LIST",
   description:
-    "List the channel share keys you created in this organization: the label values each reads through, whether it also sends, and when it expires. Key values are never shown again; other members' keys are not listed.",
+    "List the channel share keys you created in this organization, one page at a time (limit: default 50, max 200): the label values each reads through, whether it also sends, and when it expires. When next_cursor is not null, call again with cursor set to it for the next page. Key values are never shown again; other members' keys are not listed.",
   annotations: {
     title: "List Channel Share Keys",
     readOnlyHint: true,
@@ -1591,11 +1602,19 @@ export const CHANNELS_SHARE_KEY_LIST = defineTool({
     idempotentHint: true,
     openWorldHint: false,
   },
-  inputSchema: z.object({}),
-  outputSchema: z.object({ keys: z.array(ShareKeySchema) }),
-  handler: async (_, ctx) => {
+  inputSchema: ApiKeyListInputSchema,
+  outputSchema: z.object({
+    keys: z.array(ShareKeySchema),
+    next_cursor: z
+      .string()
+      .nullable()
+      .describe(
+        "Pass as cursor to get the next page; null when this is the last page",
+      ),
+  }),
+  handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    return { keys: await ownShareKeys(ctx, org.id) };
+    return ownShareKeys(ctx, org.id, input);
   },
 });
 

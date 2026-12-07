@@ -73,6 +73,7 @@ import {
   deleteApiKeyForUser,
   getApiKeyForUser,
   listApiKeysForUser,
+  pageApiKeys,
 } from "./sessionless-api-keys";
 import { APIError } from "better-auth/api";
 import { buildWildcardPermission } from "./permission-wildcard";
@@ -597,9 +598,11 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       list: async (options) => {
         if (ownApiKeysFromTable) {
-          return userId ? listApiKeysForUser(auth, userId, options) : [];
+          return userId
+            ? listApiKeysForUser(auth, userId, options)
+            : { keys: [], nextCursor: null };
         }
-        return auth.api.listApiKeys(sessionArgs);
+        return pageApiKeys(await auth.api.listApiKeys(sessionArgs), options);
       },
 
       get: async (keyId) => {

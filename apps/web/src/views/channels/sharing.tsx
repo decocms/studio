@@ -80,7 +80,18 @@ export function useShareKeys(enabled: boolean) {
   const studio = useStudioTools();
   return useQuery({
     queryKey: KEYS.channelsShareKeys(org.id),
-    queryFn: () => studio.call("CHANNELS_SHARE_KEY_LIST", {}),
+    // The list is paged; the sharing views need every key.
+    queryFn: async () => {
+      const keys: ShareKey[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: StudioToolIO["CHANNELS_SHARE_KEY_LIST"]["output"] =
+          await studio.call("CHANNELS_SHARE_KEY_LIST", { limit: 200, cursor });
+        keys.push(...page.keys);
+        cursor = page.next_cursor;
+      } while (cursor);
+      return { keys };
+    },
     enabled,
   });
 }

@@ -7,8 +7,12 @@ import { apiKeyForSessionCall } from "../auth/api-key-permissions";
 import { API_KEY_DELETE } from "../tools/apiKeys/delete";
 import { API_KEY_LIST } from "../tools/apiKeys/list";
 import { createBoundAuthClient } from "./context-factory";
-import { listApiKeysForUser } from "./sessionless-api-keys";
-import type { BetterAuthInstance, StudioContext } from "./studio-context";
+import { listApiKeysForUser, pageApiKeys } from "./sessionless-api-keys";
+import type {
+  ApiKeyPage,
+  BetterAuthInstance,
+  StudioContext,
+} from "./studio-context";
 
 /**
  * API key list and delete for callers Better Auth holds no session for, against
@@ -114,10 +118,11 @@ describe.each(["mcpOAuth"] as const)(
 
     it("lists the caller's own keys, parsed, without the key hash", async () => {
       const { auth, me, mine } = await setup();
-      const keys = await bind(
+      const { keys, nextCursor } = await bind(
         auth as unknown as BetterAuthInstance,
         me.id,
       ).apiKey.list();
+      expect(nextCursor).toBeNull();
       expect(keys.map((key) => key.id)).toEqual([mine.id]);
       expect(keys[0]?.metadata).toEqual({
         organization: { id: "org_a" },
@@ -191,8 +196,22 @@ describe("a user with more API keys than one adapter page", () => {
       boundAuth: client,
     }) as unknown as StudioContext;
 
+  /** Every page of `list`, following the cursors. */
+  async function allPages(
+    list: (cursor: string | null) => Promise<ApiKeyPage>,
+  ) {
+    const pages: ApiKeyPage[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await list(cursor);
+      pages.push(page);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return pages;
+  }
+
   it.each(["mcpOAuth", "session", "apiKey"] as const)(
-    "lists every key of the organization for a %s caller",
+    "pages every key of the organization for a %s caller",
     async (authMethod) => {
       const { studioAuth, me, inOrg } = await seed();
       const client = createBoundAuthClient({
@@ -202,32 +221,90 @@ describe("a user with more API keys than one adapter page", () => {
         userId: me.id,
         role: "owner",
       });
-      const keys = await client.apiKey.list({ organizationId: "org_b" });
-      expect(keys.map((key) => key.id).sort()).toEqual([...inOrg].sort());
+      const pages = await allPages((cursor) =>
+        client.apiKey.list({ organizationId: "org_b", cursor }),
+      );
+      // 50, 50 and 50: the last page full, and no empty page after it.
+      expect(pages.map((page) => page.keys.length)).toEqual([50, 50, 50]);
+      const ids = pages.flatMap((page) => page.keys.map((key) => key.id));
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.sort()).toEqual([...inOrg].sort());
       // Unfiltered: these, the other organization's 15 and the setup's one.
-      expect((await client.apiKey.list()).length).toBe(ORG_KEYS + 15 + 1);
+      const unfiltered = await allPages((cursor) =>
+        client.apiKey.list({ limit: 200, cursor }),
+      );
+      expect(unfiltered.map((page) => page.keys.length)).toEqual([
+        ORG_KEYS + 15 + 1,
+      ]);
     },
   );
 
-  it("reads every page when there are more keys than one page", async () => {
+  it("fills a page past the rows the exact match drops", async () => {
     const { studioAuth, me, inOrg } = await seed();
-    const keys = await listApiKeysForUser(studioAuth, me.id, {
-      organizationId: "org_b",
-      pageSize: 7,
-    });
-    expect(keys.map((key) => key.id).sort()).toEqual([...inOrg].sort());
-    expect(
-      await listApiKeysForUser(studioAuth, me.id, { pageSize: 7 }),
-    ).toHaveLength(ORG_KEYS + 15 + 1);
+    // One key of every three passes; each page still holds 7 until the end.
+    const passes = new Set(inOrg.filter((_, i) => i % 3 === 0));
+    const pages = await allPages((cursor) =>
+      listApiKeysForUser(studioAuth, me.id, {
+        organizationId: "org_b",
+        match: (key) => passes.has(key.id),
+        limit: 7,
+        cursor,
+      }),
+    );
+    const sizes = pages.map((page) => page.keys.length);
+    expect(sizes.slice(0, -1).every((size) => size === 7)).toBe(true);
+    expect(sizes.at(-1)).toBeGreaterThan(0);
+    const ids = pages.flatMap((page) => page.keys.map((key) => key.id));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.sort()).toEqual([...passes].sort());
   });
 
-  it("API_KEY_LIST returns all of them and API_KEY_DELETE revokes the 150th", async () => {
+  it("clamps the page size to 1..200", async () => {
+    const { studioAuth, me } = await seed();
+    const list = (limit: number) =>
+      listApiKeysForUser(studioAuth, me.id, { limit });
+    expect((await list(0)).keys).toHaveLength(1);
+    expect((await list(1000)).keys).toHaveLength(ORG_KEYS + 15 + 1);
+    expect((await listApiKeysForUser(studioAuth, me.id)).keys).toHaveLength(50);
+  });
+
+  it("pages a list read in full the same way", async () => {
+    const { studioAuth, me, inOrg } = await seed();
+    const { keys: all } = await listApiKeysForUser(studioAuth, me.id, {
+      limit: 200,
+    });
+    const pages = await allPages(async (cursor) =>
+      pageApiKeys([...all].reverse(), { organizationId: "org_b", cursor }),
+    );
+    expect(pages.map((page) => page.keys.length)).toEqual([50, 50, 50]);
+    expect(
+      pages.flatMap((page) => page.keys.map((key) => key.id)).sort(),
+    ).toEqual([...inOrg].sort());
+  });
+
+  it("API_KEY_LIST pages all of them and API_KEY_DELETE revokes the 150th", async () => {
     const { studioAuth, me, inOrg } = await seed();
     const client = bindAs("mcpOAuth")(studioAuth, me.id);
     const ctx = toolCtx(client, me.id);
 
-    const { items } = await API_KEY_LIST.handler({}, ctx);
-    expect(items).toHaveLength(ORG_KEYS);
+    const first = await API_KEY_LIST.handler({}, ctx);
+    expect(first.items).toHaveLength(50);
+    expect(first.next_cursor).not.toBeNull();
+
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: Awaited<ReturnType<typeof API_KEY_LIST.handler>> =
+        await API_KEY_LIST.handler({ cursor }, ctx);
+      ids.push(...page.items.map((item) => item.id));
+      cursor = page.next_cursor;
+    } while (cursor);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.sort()).toEqual([...inOrg].sort());
+
+    const big = await API_KEY_LIST.handler({ limit: 200 }, ctx);
+    expect(big.items).toHaveLength(ORG_KEYS);
+    expect(big.next_cursor).toBeNull();
 
     const last = inOrg[ORG_KEYS - 1] as string;
     expect(await client.apiKey.get(last)).toMatchObject({

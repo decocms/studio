@@ -990,7 +990,7 @@ export interface StudioToolIO {
     };
   };
   CHANNELS_SHARE_KEY_LIST: {
-    input: { [x: string]: never };
+    input: { limit?: number | undefined; cursor?: string | null | undefined };
     output: {
       keys: {
         id: string;
@@ -1000,6 +1000,7 @@ export interface StudioToolIO {
         expires_at: string | null;
         created_at: string | null;
       }[];
+      next_cursor: string | null;
     };
   };
   CHANNELS_SHARE_KEY_REVOKE: {
@@ -6977,7 +6978,7 @@ export interface StudioToolIO {
     };
   };
   API_KEY_LIST: {
-    input: { [x: string]: never };
+    input: { limit?: number | undefined; cursor?: string | null | undefined };
     output: {
       items: {
         id: string;
@@ -6987,6 +6988,7 @@ export interface StudioToolIO {
         createdAt: string;
         expiresAt?: string | null | undefined;
       }[];
+      next_cursor: string | null;
     };
   };
   API_KEY_UPDATE: {

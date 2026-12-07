@@ -14,9 +14,12 @@ import {
 } from "../../auth/builtin-role-permission";
 import { AccessControl } from "../../core/access-control";
 import { createBoundAuthClient } from "../../core/context-factory";
+import { pageApiKeys } from "../../core/sessionless-api-keys";
 import type {
   BetterAuthInstance,
   BoundAuthClient,
+  ListApiKeysOptions,
+  ListApiKeysResult,
   StudioContext,
 } from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
@@ -118,7 +121,8 @@ describe("channels share keys", () => {
               getCachedBuiltinRoleStatements(),
             ) === "grant",
       apiKey: {
-        list: async () => ownKeys,
+        list: async (options?: ListApiKeysOptions) =>
+          pageApiKeys(ownKeys as unknown as ListApiKeysResult, options),
         get: async (keyId: string) =>
           ownKeys.find((key) => key.id === keyId) ?? null,
         delete: async (keyId: string) => {
@@ -696,6 +700,14 @@ describe("channels share keys", () => {
         invitation: table(),
       }),
       emailAndPassword: { enabled: true },
+      // Lowercase hex ids: the memory adapter sorts strings with localeCompare
+      // but compares them with `>`, which agree only on such ids. The key
+      // lists page by id with both.
+      advanced: {
+        database: {
+          generateId: () => crypto.randomUUID().replaceAll("-", ""),
+        },
+      },
       plugins: [
         organization(),
         apiKey({
@@ -776,13 +788,25 @@ describe("channels share keys", () => {
       labelValueIds: ["chlv_x"],
       visibility: "external",
     };
-    const listIds = async (caller: Caller) =>
-      (
-        await CHANNELS_SHARE_KEY_LIST.handler(
-          {},
-          realCtx("CHANNELS_SHARE_KEY_LIST", caller),
-        )
-      ).keys.map((key) => key.id);
+    const listPage = (caller: Caller, cursor?: string | null) =>
+      CHANNELS_SHARE_KEY_LIST.handler(
+        { cursor },
+        realCtx("CHANNELS_SHARE_KEY_LIST", caller),
+      );
+    /** Every page's ids, following the cursors. */
+    const listIds = async (caller: Caller) => {
+      const ids: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: Awaited<ReturnType<typeof listPage>> = await listPage(
+          caller,
+          cursor,
+        );
+        ids.push(...page.keys.map((key) => key.id));
+        cursor = page.next_cursor;
+      } while (cursor);
+      return ids;
+    };
     const revoke = (id: string, caller: Caller) =>
       CHANNELS_SHARE_KEY_REVOKE.handler(
         { id },
@@ -873,7 +897,7 @@ describe("channels share keys", () => {
     });
 
     // Better Auth's adapter stops at 100 rows here unless asked for more.
-    it("the CLI lists and revokes every share key past the adapter's default limit", async () => {
+    it("the CLI pages and revokes every share key past the adapter's default limit", async () => {
       const before = new Set(await listIds(cli));
       const minted: string[] = [];
       for (let i = 0; i < 150; i++) {
@@ -889,7 +913,12 @@ describe("channels share keys", () => {
         }
       }
 
+      const first = await listPage(cli);
+      expect(first.keys).toHaveLength(50);
+      expect(first.next_cursor).not.toBeNull();
+
       const listed = await listIds(cli);
+      expect(new Set(listed).size).toBe(listed.length);
       expect(listed.filter((id) => !before.has(id)).sort()).toEqual(
         [...minted].sort(),
       );
