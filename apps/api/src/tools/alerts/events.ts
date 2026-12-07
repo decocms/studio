@@ -1,4 +1,5 @@
 import { ALERTS_UPDATED_EVENT } from "@decocms/shared/alerts";
+import { mapBounded } from "@decocms/shared/std";
 import type { OpenedAlert } from "@/automations/automation-event-dispatcher";
 import { getBaseUrl } from "@/core/server-constants";
 import { sseHub } from "@/event-bus/sse-hub";
@@ -53,9 +54,16 @@ export async function dispatchAlertsOpened(
   if (alerts.length === 0) return;
   const fire = fireAlertOpened;
   if (!fire) throw new Error("[alerts] alert_opened dispatcher not wired");
-  const failed = (await Promise.allSettled(alerts.map(fire))).flatMap((r) =>
-    r.status === "rejected" ? [r.reason] : [],
-  );
+  // Bounded: a platform-wide outage opens an alert on every store at once,
+  // and each enqueue from a step opens its own system-database connection.
+  const failed = (
+    await mapBounded(alerts, 4, (alert) =>
+      fire(alert).then(
+        () => [],
+        (err: unknown) => [err],
+      ),
+    )
+  ).flat();
   if (failed.length > 0) {
     throw new AggregateError(
       failed,

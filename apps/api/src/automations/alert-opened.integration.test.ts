@@ -99,6 +99,33 @@ describe("findActiveAlertOpenedTriggers (real Postgres)", () => {
     await alertTrigger("org_1");
     expect(await storage.findActiveAlertOpenedTriggers("org_456")).toEqual([]);
   });
+
+  it("rejects when an enqueue failed, after the others settled, so the step retries", async () => {
+    const ok = await alertTrigger("org_1");
+    const down = await alertTrigger("org_1");
+    const fired: string[] = [];
+    const dispatcher = new AutomationEventDispatcher(
+      storage,
+      async ({ trigger }) => {
+        if (trigger.id === down.id) throw new Error("queue down");
+        fired.push(trigger.id);
+      },
+    );
+    await expect(
+      dispatcher.dispatchAlertOpened({
+        organizationId: "org_1",
+        id: "alert_1",
+        source: "order_monitor",
+        subjectId: "conn_store",
+        rule: "cancel_spike",
+        title: "cancel_spike at Store",
+        body: "",
+        link: null,
+        createdAt: "2026-12-07T17:00:00.000Z",
+      }),
+    ).rejects.toThrow("1 of 2 alert_opened runs not enqueued");
+    expect(fired).toEqual([ok.id]);
+  });
 });
 
 describe("dispatchAlertsOpened in a DBOS step (real Postgres, real DBOS)", () => {
@@ -266,6 +293,14 @@ describe("dispatchAlertsOpened in a DBOS step (real Postgres, real DBOS)", () =>
       ).getResult();
     };
     expect(await fire("org_test")).toEqual({ skipped: "dex_not_member" });
+    // An unverified dex@ address names nobody.
+    await sql`update "user" set "emailVerified" = false where id = 'user_dex'`.execute(
+      database.db,
+    );
+    expect(await fire("org_1")).toEqual({ skipped: "dex_not_member" });
+    await sql`update "user" set "emailVerified" = true where id = 'user_dex'`.execute(
+      database.db,
+    );
     expect(runsAs).toEqual([]);
     await fire("org_1");
     expect(runsAs).toEqual(["user_dex"]);

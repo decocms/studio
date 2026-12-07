@@ -132,7 +132,7 @@ interface StoreResult {
   day?: SweptStore["day"];
   /** The alerts this tick dispatches (`evaluateOneStore`), for the
    *  `dispatchAlertsOpened` step. */
-  opened?: OpenedAlert[];
+  dispatch?: OpenedAlert[];
 }
 
 const storeLock = (trx: Kysely<Database>, connectionId: string) =>
@@ -265,7 +265,7 @@ async function evaluateOneStore(
         new Date(at.getTime() - 60 * 60 * 1000),
       )
     ).map((alert) => openedAlert(organizationId, alert));
-    if (!written) return { connectionId, day: read, opened: dispatch };
+    if (!written) return { connectionId, day: read, dispatch };
     const { prev, states, opened } = written;
 
     for (const s of states) {
@@ -288,7 +288,7 @@ async function evaluateOneStore(
       emitOrderMonitorEvaluated(organizationId, connectionId);
     }
     for (const id of opened) emitAlertsUpdated(organizationId, id);
-    return { connectionId, day: read, opened: dispatch };
+    return { connectionId, day: read, dispatch };
   } catch (err) {
     return {
       connectionId,
@@ -457,17 +457,17 @@ async function orderMonitorWorkflowFn(
 
   // Its own step, after the steps that opened the alerts: a crash between
   // them replays their recorded alerts into it.
-  const opened = results.flatMap((r) => r.opened ?? []);
-  if (opened.length > 0) {
+  const dispatch = results.flatMap((r) => r.dispatch ?? []);
+  if (dispatch.length > 0) {
     try {
-      await DBOS.runStep(() => dispatchAlertsOpened(opened), {
+      await DBOS.runStep(() => dispatchAlertsOpened(dispatch), {
         name: "dispatchAlertsOpened",
         retriesAllowed: true,
         maxAttempts: 5,
       });
     } catch (err) {
       console.error("[order-monitor] alert_opened dispatch failed", {
-        alerts: opened.map((a) => a.id),
+        alerts: dispatch.map((a) => a.id),
         error: err instanceof Error ? err.message : String(err),
       });
     }

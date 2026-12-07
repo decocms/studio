@@ -53,15 +53,15 @@ close: there is no chat to answer, and nobody reads the run.
    Compare the alert's window with the same hours on the previous days, and
    break it down (payment method, product, region, channel, device) until one
    part explains the change. A few queries; stop when one explains it.
-2. Always `ALERT_ACK` the alert, with a `note` of one or two lines: the cause
-   with its numbers, or that nothing in the data explains it.
-3. Post only if the organization's own `alerts` skill (its own, not a
+2. Post only if the organization's own `alerts` skill (its own, not a
    public one) names where: post there, with the call it names, and nowhere
    else. Never choose a group, person or channel yourself. In your voice and
    the organization's language: what moved, the likely cause, and the
-   alert's link. Found no cause: say so; a false alarm is news too.
-4. No such skill, or the post is refused: the ack's note is the whole
-   answer; say in it why. Don't retry or look for another way to post.
+   alert's link. Found no cause: say so; a false alarm is news too. Post
+   refused: don't retry or look for another way to post.
+3. Last, always `ALERT_ACK` the alert, once, with a `note` of one or two
+   lines: the cause with its numbers (or that nothing in the data explains
+   it), and where you posted or why you didn't.
 
 ## Limits
 
