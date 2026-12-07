@@ -4,7 +4,8 @@
  * sessions live. Each worker's MCP (`<origin>/api/mcp`) accepts its
  * CHANNELS_WORKER_<SOURCE>_TOKEN as admin for every account it holds, so who
  * may run what, and on which account, is decided before this is called
- * (`action-binding.ts`); the worker is only told who acts (`_viewer`).
+ * (`action-binding.ts`); the worker is only told who acts (`_viewer`) and,
+ * when that is someone else's name, who asked (`_on_behalf_of`).
  * Arguments and results carry message content: never log them.
  */
 import { z } from "zod";
@@ -17,7 +18,14 @@ const WorkerTool = z.object({
 });
 
 /** Fields only Studio writes; whatever a caller sent in them is dropped. */
-const STAMPED = ["_viewer", "_org", "_member", "_owner", "_access"];
+const STAMPED = [
+  "_viewer",
+  "_org",
+  "_member",
+  "_owner",
+  "_access",
+  "_on_behalf_of",
+];
 
 /**
  * A worker's own refusal. Its words can name other accounts (another bot's
@@ -48,14 +56,25 @@ export function redacted(text: string): string {
 const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
+/**
+ * Who the worker is told acts (`viewer`, an email) and, when that person is
+ * not the caller, who asked and from which org (`onBehalfOf`), which the
+ * worker only records next to what it sends.
+ */
+export interface WorkerActor {
+  viewer: string;
+  onBehalfOf?: string;
+}
+
 /** The caller's arguments, with only Studio saying who acts. */
 export function forwardedArguments(
   args: Record<string, unknown>,
-  viewer: string,
+  { viewer, onBehalfOf }: WorkerActor,
 ): Record<string, unknown> {
   const forward = { ...args };
   for (const key of STAMPED) delete forward[key];
   forward._viewer = viewer;
+  if (onBehalfOf) forward._on_behalf_of = onBehalfOf;
   return forward;
 }
 
@@ -191,22 +210,23 @@ export async function listWorkerTools(source: string, timeoutMs?: number) {
 }
 
 /**
- * Run `tool` on `source`'s worker as `viewer` (an email). The worker runs
- * whatever it is asked for any account: `tool` and `args` must come from
- * `bindAction`, never straight from a caller.
+ * Run `tool` on `source`'s worker as `actor` (an email, or an email with who
+ * asked). The worker runs whatever it is asked for any account: `tool` and
+ * `args` must come from `bindAction`, never straight from a caller.
  */
 export async function callWorkerTool(
   source: string,
   tool: string,
   args: Record<string, unknown>,
-  viewer: string,
+  actor: string | WorkerActor,
   timeoutMs?: number,
 ): Promise<unknown> {
+  const who = typeof actor === "string" ? { viewer: actor } : actor;
   return payloadOf(
     await rpc(
       source,
       "tools/call",
-      { name: tool, arguments: forwardedArguments(args, viewer) },
+      { name: tool, arguments: forwardedArguments(args, who) },
       timeoutMs,
     ),
   );
