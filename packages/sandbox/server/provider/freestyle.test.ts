@@ -893,6 +893,73 @@ describe("repo snapshots", () => {
     provider.close();
   });
 
+  test("a small VM boots its own grown base and forks only small repo snapshots", async () => {
+    const { fake, snapshots, creates, commands } = client();
+    // Bases are built here too, so the Freestyle base each size boots shows.
+    (fake.vms.snapshots as { get: (slug: string) => Promise<unknown> }).get =
+      async (slug) => {
+        if (snapshots.includes(slug)) return {};
+        throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+      };
+    const resizes: { at: number; storage?: number }[] = [];
+    const create = fake.vms.create.bind(fake.vms);
+    (fake.vms as { create: unknown }).create = async (
+      o: Parameters<typeof create>[0],
+    ) => {
+      const r = await create(o);
+      Object.assign(r.vm, {
+        resize: async (opts: { storage?: number }) => {
+          resizes.push({ at: commands.length, ...opts });
+        },
+      });
+      return r;
+    };
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client: fake,
+    });
+    const built = (prefix: string) =>
+      snapshots.filter((s) => s.startsWith(prefix));
+    const opts = { tenant: TENANT, repo: REPO, repoSnapshot: true };
+
+    await provider.ensure(ref("a"), opts);
+    await settled(() => built("studio-repo-").length > 0);
+    await provider.ensure(ref("b"), { ...opts, vmSize: "small" });
+    await settled(() => built("studio-repo-").length > 1);
+
+    const [base, small] = built("studio-sandbox-");
+    expect(small).toBeDefined();
+    expect(small).not.toBe(base);
+    // Only base builds boot a Freestyle base; the default size names none.
+    expect(
+      creates
+        .map((c) => c.snapshotId)
+        .filter((id) => !String(id).startsWith("studio-")),
+    ).toEqual([undefined, "freestyle/ubuntu-sm"]);
+    // Its disk is grown to 32 GB, filesystem included, before anything lands on it.
+    expect(resizes).toHaveLength(1);
+    expect(resizes[0]?.storage).toBe(32_768);
+    const grow = commands[resizes[0]!.at];
+    expect(grow).toContain("resize2fs");
+    expect(
+      commands
+        .slice(resizes[0]!.at + 1)
+        .some((c) => c.startsWith("docker pull")),
+    ).toBe(true);
+    const [repoBase, repoSmall] = built("studio-repo-");
+    expect(repoSmall).not.toBe(repoBase);
+
+    await provider.ensure(ref("c"), { ...opts, vmSize: "small" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoSmall);
+    await provider.ensure(ref("d"), opts);
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    // `medium` is the default by name: same base, same repo snapshot.
+    await provider.ensure(ref("e"), { ...opts, vmSize: "medium" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    expect(built("studio-sandbox-")).toHaveLength(2);
+    provider.close();
+  });
+
   test("a push to the default branch rebuilds; meanwhile sandboxes fork the previous head's", async () => {
     const { fake, snapshots, creates } = client();
     const provider = new FreestyleSandboxProvider({

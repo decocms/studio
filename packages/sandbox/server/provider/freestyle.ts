@@ -27,6 +27,7 @@ import {
 } from "freestyle";
 import { appHostLabel } from "@decocms/shared/app-preview-host";
 import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
+import type { VmSize } from "@decocms/shared/runtime-defaults";
 import { retry, sleep } from "@decocms/shared/std";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -99,6 +100,39 @@ const ORG_KEY = "studio-org-id";
 /** The base snapshot a VM's daemon took its sentinel from, when it forked a repo snapshot. */
 const BASE_KEY = "studio-base-snapshot";
 const USER_KEY = "studio-user-id";
+/**
+ * The Freestyle base a size's base snapshot boots from, and the disk (MiB) it
+ * is grown to first. A fork keeps its snapshot's size and a resize only grows,
+ * so each size has its own base snapshot and, through it, its own repo
+ * snapshots. `medium` boots the platform default, `freestyle/ubuntu`. `small`
+ * keeps ubuntu-sm's 2 vCPU and 4 GiB but not its 16 GB disk: the sandbox
+ * images take 8 GB of it, and a monorepo install fills the rest.
+ */
+const FREESTYLE_BASES: Partial<
+  Record<VmSize, { snapshotId: string; storageMib: number }>
+> = {
+  small: { snapshotId: "freestyle/ubuntu-sm", storageMib: 32_768 },
+};
+/**
+ * Grows the root filesystem, and its partition when it has one, to its
+ * resized disk, then exits non-zero unless `df` shows at least `minMib`.
+ * The resize can take a moment to reach the guest, hence the retries.
+ */
+const growRootFs = (minMib: number) =>
+  [
+    'n=$(basename "$(readlink -f /sys/dev/block/$(mountpoint -d /))")',
+    "dev=/dev/$n",
+    `[ -b "$dev" ] || mknod "$dev" b $(mountpoint -d / | tr : ' ')`,
+    "for i in $(seq 1 30); do",
+    '  if [ -e /sys/class/block/$n/partition ]; then growpart /dev/$(basename "$(readlink -f /sys/class/block/$n/..)") $(cat /sys/class/block/$n/partition) >/dev/null 2>&1 || true; fi',
+    '  case $(findmnt -no FSTYPE /) in ext*) resize2fs "$dev" >/dev/null 2>&1 ;; xfs) xfs_growfs / >/dev/null 2>&1 ;; btrfs) btrfs filesystem resize max / >/dev/null 2>&1 ;; esac',
+    "  s=$(df -m --output=size / | tail -1 | tr -d ' ')",
+    `  [ "$s" -ge ${minMib} ] && exit 0`,
+    "  sleep 2",
+    "done",
+    `echo "root filesystem is $s MiB, wanted ${minMib}" >&2`,
+    "exit 1",
+  ].join("\n");
 
 /** The daemon answers within seconds of boot; this bounds a VM that never serves. */
 const DAEMON_BOOT_TIMEOUT_MS = 120_000;
@@ -424,14 +458,17 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
   }
 
-  private baseSnapshot(): Promise<string> {
+  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
     const { image, sidecarImage } = this;
     const namespaceMode = this.allowUserNamespaces ? "\nuser-namespaces" : "";
     // In the slug so that setting or rotating the key builds a new snapshot.
     const signing = this.commitSigning
       ? `\nsigning\n${this.commitSigning.email}\n${this.commitSigning.privateKey}`
       : "";
-    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}`).digest("hex").slice(0, 16)}`;
+    // Only `small` is in the slug, so `medium` keeps the slug the base had before sizes.
+    const from = FREESTYLE_BASES[size];
+    const sized = from ? `\nsize:${size}\nstorage:${from.storageMib}` : "";
+    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
     if (this.knownSnapshots.has(slug)) return Promise.resolve(slug);
     return this.snapshotInflight.run(slug, async () => {
       if (await this.snapshotExists(slug)) {
@@ -440,6 +477,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       }
       console.log(`[${LOG_LABEL}] building base snapshot ${slug} for ${image}`);
       const { vm } = await this.freestyle.vms.create({
+        ...(from ? { snapshotId: from.snapshotId } : {}),
         ttlSeconds: 1800,
         firewall: {
           rules: [
@@ -448,6 +486,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         },
       });
       try {
+        if (from) {
+          await vm.resize({ storage: from.storageMib });
+          await this.run(
+            vm,
+            `sudo sh -c ${shellQuote(growRootFs(Math.floor(from.storageMib * 0.9)))}`,
+            { timeoutMs: 120_000 },
+          );
+        }
         await this.run(
           vm,
           `docker pull -q ${shellQuote(image)} && docker pull -q ${shellQuote(sidecarImage)}`,
@@ -1086,7 +1132,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       opts.repoSnapshot && opts.repo
         ? lookUpHead(opts.repo.cloneUrl)
         : undefined;
-    const base = await this.baseSnapshot();
+    const base = await this.baseSnapshot(opts.vmSize);
     let choice = await this.repoSnapshotFor(opts, base, head);
     step("snapshot");
     const token = randomBytes(24).toString("hex");
