@@ -4602,6 +4602,8 @@ export interface StudioToolIO {
                 port?: string | null | undefined;
                 path?: string | null | undefined;
                 apps?: { path: string }[] | null | undefined;
+                installCommand?: string | null | undefined;
+                devCommand?: string | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -4667,6 +4669,8 @@ export interface StudioToolIO {
                               port?: string | null | undefined;
                               path?: string | null | undefined;
                               apps?: string[] | null | undefined;
+                              installCommand?: string | null | undefined;
+                              devCommand?: string | null | undefined;
                             }
                           | undefined;
                       }
@@ -5192,6 +5196,8 @@ export interface StudioToolIO {
                     port?: string | null | undefined;
                     path?: string | null | undefined;
                     apps?: { path: string }[] | null | undefined;
+                    installCommand?: string | null | undefined;
+                    devCommand?: string | null | undefined;
                     env?:
                       | (
                           | { key: string; kind: "literal"; value: string }
@@ -5422,6 +5428,8 @@ export interface StudioToolIO {
                 port?: string | null | undefined;
                 path?: string | null | undefined;
                 apps?: { path: string }[] | null | undefined;
+                installCommand?: string | null | undefined;
+                devCommand?: string | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5487,6 +5495,8 @@ export interface StudioToolIO {
                               port?: string | null | undefined;
                               path?: string | null | undefined;
                               apps?: string[] | null | undefined;
+                              installCommand?: string | null | undefined;
+                              devCommand?: string | null | undefined;
                             }
                           | undefined;
                       }
@@ -5691,6 +5701,8 @@ export interface StudioToolIO {
                 port?: string | null | undefined;
                 path?: string | null | undefined;
                 apps?: { path: string }[] | null | undefined;
+                installCommand?: string | null | undefined;
+                devCommand?: string | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5756,6 +5768,8 @@ export interface StudioToolIO {
                               port?: string | null | undefined;
                               path?: string | null | undefined;
                               apps?: string[] | null | undefined;
+                              installCommand?: string | null | undefined;
+                              devCommand?: string | null | undefined;
                             }
                           | undefined;
                       }
@@ -5951,6 +5965,8 @@ export interface StudioToolIO {
                 port?: string | null | undefined;
                 path?: string | null | undefined;
                 apps?: { path: string }[] | null | undefined;
+                installCommand?: string | null | undefined;
+                devCommand?: string | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -6016,6 +6032,8 @@ export interface StudioToolIO {
                               port?: string | null | undefined;
                               path?: string | null | undefined;
                               apps?: string[] | null | undefined;
+                              installCommand?: string | null | undefined;
+                              devCommand?: string | null | undefined;
                             }
                           | undefined;
                       }
@@ -6214,6 +6232,8 @@ export interface StudioToolIO {
                     port?: string | null | undefined;
                     path?: string | null | undefined;
                     apps?: { path: string }[] | null | undefined;
+                    installCommand?: string | null | undefined;
+                    devCommand?: string | null | undefined;
                     env?:
                       | (
                           | { key: string; kind: "literal"; value: string }
@@ -6452,6 +6472,8 @@ export interface StudioToolIO {
                 port?: string | null | undefined;
                 path?: string | null | undefined;
                 apps?: { path: string }[] | null | undefined;
+                installCommand?: string | null | undefined;
+                devCommand?: string | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -6517,6 +6539,8 @@ export interface StudioToolIO {
                               port?: string | null | undefined;
                               path?: string | null | undefined;
                               apps?: string[] | null | undefined;
+                              installCommand?: string | null | undefined;
+                              devCommand?: string | null | undefined;
                             }
                           | undefined;
                       }
@@ -6710,6 +6734,8 @@ export interface StudioToolIO {
                 port?: string | null | undefined;
                 path?: string | null | undefined;
                 apps?: { path: string }[] | null | undefined;
+                installCommand?: string | null | undefined;
+                devCommand?: string | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -6775,6 +6801,8 @@ export interface StudioToolIO {
                               port?: string | null | undefined;
                               path?: string | null | undefined;
                               apps?: string[] | null | undefined;
+                              installCommand?: string | null | undefined;
+                              devCommand?: string | null | undefined;
                             }
                           | undefined;
                       }
@@ -8419,6 +8447,8 @@ export interface StudioToolIO {
                 port?: string | null | undefined;
                 path?: string | null | undefined;
                 apps?: { path: string }[] | null | undefined;
+                installCommand?: string | null | undefined;
+                devCommand?: string | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -8484,6 +8514,8 @@ export interface StudioToolIO {
                               port?: string | null | undefined;
                               path?: string | null | undefined;
                               apps?: string[] | null | undefined;
+                              installCommand?: string | null | undefined;
+                              devCommand?: string | null | undefined;
                             }
                           | undefined;
                       }

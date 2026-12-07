@@ -611,8 +611,15 @@ async function provisionSandbox(params: StartParams): Promise<{
       })
     : null;
 
-  let { runtime, packageManager, port, packageManagerPath, apps } =
-    resolveRuntimeConfig(metadata);
+  let {
+    runtime,
+    packageManager,
+    port,
+    packageManagerPath,
+    apps,
+    installCommand,
+    devCommand,
+  } = resolveRuntimeConfig(metadata);
 
   // Submodules and private package deps live in repos a per-repo clone token
   // can't reach. Read off the ORG, not this agent: a task-board run's sandbox
@@ -802,6 +809,8 @@ async function provisionSandbox(params: StartParams): Promise<{
           packageManager,
           ...(port !== null ? { devPort: Number(port) } : {}),
           ...(packageManagerPath ? { packageManagerPath } : {}),
+          ...(installCommand ? { installCommand } : {}),
+          ...(devCommand ? { devCommand } : {}),
           ...(orgFlagEnabled(orgSettings?.flags, "multi_app_preview")
             ? { apps }
             : {}),
@@ -947,6 +956,8 @@ async function provisionSandbox(params: StartParams): Promise<{
       port: runtimePort,
       path: runtimePath,
       apps: workload?.apps ?? null,
+      installCommand,
+      devCommand,
     },
   };
 

@@ -66,6 +66,16 @@ export interface Workload {
   devPort?: number;
   /** Subdirectory inside the repo where the package manager manifest lives (e.g. `apps/web`). */
   packageManagerPath?: string;
+  /**
+   * Replaces the package manager's install command. Runs in
+   * `packageManagerPath` (repo root when unset). Absent = the default install.
+   */
+  installCommand?: string;
+  /**
+   * Replaces the dev-script lookup for the main app. Runs in
+   * `packageManagerPath` (repo root when unset). Absent = `dev`/`start`.
+   */
+  devCommand?: string;
   /** Other monorepo apps to serve beside it, by path. Absent keeps what the sandbox has. */
   apps?: string[];
 }

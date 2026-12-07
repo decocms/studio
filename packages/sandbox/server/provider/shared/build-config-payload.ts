@@ -77,6 +77,12 @@ export function buildConfigPayload(args: {
     ? {
         name: args.packageManager.name,
         ...(args.packageManager.path ? { path: args.packageManager.path } : {}),
+        ...(args.packageManager.installCommand !== undefined
+          ? { installCommand: args.packageManager.installCommand }
+          : {}),
+        ...(args.packageManager.devCommand !== undefined
+          ? { devCommand: args.packageManager.devCommand }
+          : {}),
       }
     : undefined;
 
@@ -115,6 +121,29 @@ export function buildConfigPayload(args: {
     // be able to turn itself back off on a normal (dev-server) provision.
     ...(args.cloneOnly !== undefined ? { cloneOnly: args.cloneOnly } : {}),
     ...(application ? { application } : {}),
+  };
+}
+
+/**
+ * The daemon's `application.packageManager` for an ensure's workload, or null
+ * when it names no package manager.
+ *
+ * The command overrides are always sent, "" when unset: the daemon's merge
+ * reads an absent field as "keep current", so a project that drops its
+ * override would otherwise keep running the old command on a resumed or
+ * warm-pool sandbox.
+ */
+export function workloadPackageManager(
+  workload: EnsureOptions["workload"] | null | undefined,
+): PackageManagerConfig | null {
+  if (!workload?.packageManager) return null;
+  return {
+    name: workload.packageManager,
+    ...(workload.packageManagerPath
+      ? { path: workload.packageManagerPath }
+      : {}),
+    installCommand: workload.installCommand ?? "",
+    devCommand: workload.devCommand ?? "",
   };
 }
 

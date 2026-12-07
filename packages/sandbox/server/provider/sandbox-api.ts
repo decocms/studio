@@ -8,6 +8,7 @@
 
 import { z } from "zod";
 import { SandboxImageSchema } from "@decocms/shared/git-providers";
+import { RUNTIME_COMMAND_MAX } from "@decocms/shared/runtime-defaults";
 import type { ClaimPhase } from "./agent-sandbox/lifecycle-types";
 import {
   SANDBOX_PLACEMENT_REASONS,
@@ -89,6 +90,8 @@ export const ensureOptionsSchema: z.ZodType<Omit<EnsureOptions, "image">> =
         packageManager: z.enum(["npm", "pnpm", "yarn", "bun", "deno"]),
         devPort: z.number().int().optional(),
         packageManagerPath: z.string().optional(),
+        installCommand: z.string().max(RUNTIME_COMMAND_MAX).optional(),
+        devCommand: z.string().max(RUNTIME_COMMAND_MAX).optional(),
         apps: z.array(z.string().min(1).max(256)).max(8).optional(),
       })
       .optional(),

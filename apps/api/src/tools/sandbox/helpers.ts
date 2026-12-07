@@ -19,7 +19,10 @@ import {
   getUserId,
   type StudioContext,
 } from "../../core/studio-context";
-import { PACKAGE_MANAGER_CONFIG } from "@decocms/shared/runtime-defaults";
+import {
+  normalizeRuntimeCommand,
+  PACKAGE_MANAGER_CONFIG,
+} from "@decocms/shared/runtime-defaults";
 import type { PackageManager } from "@decocms/shared/runtime-defaults";
 import { readSandboxMap, resolveVm } from "./sandbox-map";
 import { resolveSandboxUserId } from "./thread-repo";
@@ -30,6 +33,8 @@ export type RuntimeConfigMeta = {
     port?: string | null;
     path?: string | null;
     apps?: { path?: unknown }[] | null;
+    installCommand?: string | null;
+    devCommand?: string | null;
     env?: RuntimeEnvEntry[] | null;
   } | null;
 };
@@ -126,6 +131,7 @@ function parseValidPort(port: string | null): string | null {
  * Returns null packageManager/runtime when no package manager is selected
  * (clone-only mode for non-JS repos). `port` is null unless the user
  * explicitly pinned one — runners free to pick a free port otherwise.
+ * `installCommand` / `devCommand` are null unless the user set an override.
  */
 export function resolveRuntimeConfig(metadata: Record<string, unknown>) {
   const runtime = (metadata as RuntimeConfigMeta).runtime ?? null;
@@ -134,6 +140,8 @@ export function resolveRuntimeConfig(metadata: Record<string, unknown>) {
   const port = parseValidPort(runtime?.port ?? null);
   const packageManagerPath = runtime?.path ?? null;
   const apps = readRuntimeApps(runtime?.apps);
+  const installCommand = normalizeRuntimeCommand(runtime?.installCommand);
+  const devCommand = normalizeRuntimeCommand(runtime?.devCommand);
 
   if (!pm || !(pm in PACKAGE_MANAGER_CONFIG)) {
     return {
@@ -142,6 +150,8 @@ export function resolveRuntimeConfig(metadata: Record<string, unknown>) {
       port,
       packageManagerPath,
       apps,
+      installCommand,
+      devCommand,
       runtimeBinPath: null,
     };
   }
@@ -160,6 +170,8 @@ export function resolveRuntimeConfig(metadata: Record<string, unknown>) {
     port,
     packageManagerPath,
     apps,
+    installCommand,
+    devCommand,
     runtimeBinPath,
   };
 }
