@@ -52,7 +52,7 @@ import { callWorkerTool } from "./worker";
 const ORG_ID = "org_123";
 const OTHER_ORG_ID = "org_456";
 const USER_ID = "user_1";
-const HUB_TOKEN = "hub-token-test";
+const WORKER_TOKEN = "worker-token-test";
 const ACCOUNT = "account-1";
 const OTHER_ORG_ACCOUNT = "account-2";
 
@@ -110,11 +110,15 @@ describe("CHANNELS_ACTION tools", () => {
       orgId,
     );
 
-  const configure = (urls: Record<string, string> | undefined) =>
+  const configure = (urls: Record<string, string>) =>
     setGlobalSettings({
       ...originalSettings,
-      channelsHubToken: HUB_TOKEN,
-      channelsWorkerUrls: urls,
+      channelsWorkers: Object.fromEntries(
+        Object.entries(urls).map(([source, url]) => [
+          source,
+          { url, token: WORKER_TOKEN },
+        ]),
+      ),
     });
 
   function makeCtx(
@@ -477,7 +481,7 @@ describe("CHANNELS_ACTION tools", () => {
       ],
       ["list_outbox", { account: ACCOUNT, _viewer: "member@example.com" }],
     ]);
-    expect(calls.every((c) => c.auth === `Bearer ${HUB_TOKEN}`)).toBe(true);
+    expect(calls.every((c) => c.auth === `Bearer ${WORKER_TOKEN}`)).toBe(true);
   });
 
   it("refuses an argument that reaches past the account", async () => {
@@ -857,13 +861,13 @@ describe("CHANNELS_ACTION tools", () => {
     await expect(call("restart_number")).rejects.toThrow(
       "whatsapp has no worker configured",
     );
-    configure(undefined);
+    configure({});
     await expect(call("restart_number")).rejects.toThrow("aren't configured");
     expect(calls).toEqual([]);
   });
 
   it("says actions aren't configured before it checks the arguments", async () => {
-    configure(undefined);
+    configure({});
     // Missing arguments, an unknown tool, the wrong tool for SEND: the
     // configuration is what the caller hears about first.
     await expect(send("bot_say", {})).rejects.toThrow("aren't configured");
@@ -887,7 +891,7 @@ describe("CHANNELS_ACTION tools", () => {
       expect(result).toEqual({ result: { ok: true } });
       expect(calls).toEqual([
         {
-          auth: `Bearer ${HUB_TOKEN}`,
+          auth: `Bearer ${WORKER_TOKEN}`,
           name: "send_message",
           arguments: {
             group_jid: "client@g.us",

@@ -6,7 +6,7 @@
  *
  * Where a picture comes from:
  * - WhatsApp: its worker keeps them and serves `GET /api/avatar/<person id>`
- *   to the bearer Studio already holds (CHANNELS_HUB_TOKEN).
+ *   to the bearer Studio holds for it (CHANNELS_WORKER_WHATSAPP_TOKEN).
  * - The others: the hub's `channels.persons.photo_url`, a public CDN address
  *   (or `wa:<id>` when the person's best picture is their WhatsApp one).
  *
@@ -23,7 +23,7 @@ import {
   createNoRedirectFetch,
   guardAgainstPrivateUrl,
 } from "@/mcp-clients/url-security";
-import { getSettings } from "@/settings";
+import { type ChannelWorker, getSettings } from "@/settings";
 import {
   type ChannelAvatarState,
   type ChannelSourceSync,
@@ -126,8 +126,8 @@ async function readCapped(res: Response): Promise<Uint8Array | null> {
 }
 
 export function makeAvatarFetcher(deps: {
-  token: string | undefined;
-  workerUrls: Record<string, string> | undefined;
+  /** The WhatsApp worker, which serves WhatsApp pictures. */
+  whatsapp: ChannelWorker | undefined;
   fetchFn?: typeof fetch;
   /** Why a URL may not be fetched, or null (`guardAgainstPrivateUrl`). */
   guard?: (url: string) => Promise<string | null>;
@@ -143,14 +143,14 @@ export function makeAvatarFetcher(deps: {
         : null;
     let res: Response;
     if (whatsappId) {
-      const origin = deps.workerUrls?.whatsapp;
-      if (!deps.token || !origin) {
+      const worker = deps.whatsapp;
+      if (!worker) {
         throw new Error("no WhatsApp worker configured for avatars");
       }
       res = await doFetch(
-        new URL(`/api/avatar/${encodeURIComponent(whatsappId)}`, origin),
+        new URL(`/api/avatar/${encodeURIComponent(whatsappId)}`, worker.url),
         {
-          headers: { authorization: `Bearer ${deps.token}` },
+          headers: { authorization: `Bearer ${worker.token}` },
           redirect: "error",
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         },
@@ -321,7 +321,7 @@ function avatarFiles(db: Kysely<Database>, organizationId: string) {
 /**
  * The avatar pass of one connection's tick. Never throws: pictures must not
  * hold back the copy of messages. A WhatsApp connection is skipped while this
- * Studio has no worker to ask (CHANNELS_HUB_TOKEN, CHANNELS_WORKER_URLS).
+ * Studio has no worker to ask (CHANNELS_WORKER_WHATSAPP_URL and _TOKEN).
  */
 export async function syncConnectionAvatars(
   db: Kysely<Database>,
@@ -329,13 +329,8 @@ export async function syncConnectionAvatars(
   connection: ChannelSourceSync,
   deadline: number,
 ): Promise<void> {
-  const { channelsHubToken, channelsWorkerUrls } = getSettings();
-  if (
-    connection.source === "whatsapp" &&
-    !(channelsHubToken && channelsWorkerUrls?.whatsapp)
-  ) {
-    return;
-  }
+  const whatsapp = getSettings().channelsWorkers.whatsapp;
+  if (connection.source === "whatsapp" && !whatsapp) return;
   if (Date.now() > deadline) return;
   if ((photoUrlsDown.get(connection.source) ?? 0) > Date.now()) return;
   try {
@@ -343,10 +338,7 @@ export async function syncConnectionAvatars(
       {
         storage: new ChannelsStorage(db),
         photoUrls: (source, ids) => readHubPhotoUrls(hub, source, ids),
-        fetchAvatar: makeAvatarFetcher({
-          token: channelsHubToken,
-          workerUrls: channelsWorkerUrls,
-        }),
+        fetchAvatar: makeAvatarFetcher({ whatsapp }),
         files: avatarFiles(db, connection.organizationId),
       },
       connection,

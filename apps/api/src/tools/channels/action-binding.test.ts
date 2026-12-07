@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { CHANNEL_WORKER_SOURCES } from "@/settings";
 import {
   actionOf,
   bindAction,
@@ -13,6 +14,11 @@ import {
 const ACCOUNT = "account-1";
 
 describe("the inventory", () => {
+  test("covers exactly the sources Studio reads a worker for", () => {
+    const sources = new Set(inventory().map(({ source }) => source));
+    expect([...sources].sort()).toEqual([...CHANNEL_WORKER_SOURCES].sort());
+  });
+
   test("every open tool names the account, or a queued message checked against it", () => {
     for (const { source, tool, decision } of inventory()) {
       if (typeof decision === "string") continue;

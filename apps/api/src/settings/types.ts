@@ -8,6 +8,24 @@
 /** Pod dispatch role — selects which DBOS run queues a pod dequeues. */
 export type DispatchRole = "all" | "worker" | "api";
 
+/** The channel workers Studio can call, one per source of `action-binding.ts`. */
+export const CHANNEL_WORKER_SOURCES = [
+  "whatsapp",
+  "discord",
+  "slack",
+  "gchat",
+  "teams",
+  "grain",
+] as const;
+
+export type ChannelWorkerSource = (typeof CHANNEL_WORKER_SOURCES)[number];
+
+/** One channel worker: its https origin and the bearer it takes as admin. */
+export interface ChannelWorker {
+  url: string;
+  token: string;
+}
+
 export interface Settings {
   // Core
   nodeEnv: "production" | "development" | "test";
@@ -365,12 +383,11 @@ export interface Settings {
   /** The channels hub's Postgres (CHANNELS_SOURCE_DATABASE_URL), read by the
    *  hub forwarder job. Unset = the job does nothing. */
   channelsSourceDatabaseUrl: string | undefined;
-  /** The bearer each channel worker accepts as admin (CHANNELS_HUB_TOKEN).
-   *  Unset = the CHANNELS_ACTION_* tools refuse. */
-  channelsHubToken: string | undefined;
-  /** Each channel worker's https origin by source (CHANNELS_WORKER_URLS, a
-   *  JSON object). Unset or malformed = the CHANNELS_ACTION_* tools refuse. */
-  channelsWorkerUrls: Record<string, string> | undefined;
+  /** Each channel worker by source, from CHANNELS_WORKER_<SOURCE>_URL and
+   *  CHANNELS_WORKER_<SOURCE>_TOKEN (e.g. CHANNELS_WORKER_WHATSAPP_URL). A
+   *  source is here only when both are set and the URL is https; the
+   *  CHANNELS_ACTION_* tools refuse for any other. */
+  channelsWorkers: Partial<Record<ChannelWorkerSource, ChannelWorker>>;
   /** How many store diagnoses an org may start in 24 h with the built-in
    *  engine (PLAN_ENGINE_MAX_DAILY_STARTS, default 10; 0 = none). Each page
    *  of a run counts. */

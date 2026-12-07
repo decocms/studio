@@ -67,7 +67,7 @@ const OWNER = "org_123";
 const RECEIVER = "org_456";
 const OWNER_USER = "user_1";
 const RECEIVER_USER = "user_123";
-const HUB_TOKEN = "hub-token-test";
+const WORKER_TOKEN = "worker-token-test";
 
 const KEY = "share-key-plaintext-acme";
 const KEY_ID = "key_acme";
@@ -305,8 +305,12 @@ describe("a channel added with a share key", () => {
     });
     setGlobalSettings({
       ...originalSettings,
-      channelsHubToken: HUB_TOKEN,
-      channelsWorkerUrls: { whatsapp: `http://127.0.0.1:${worker.port}` },
+      channelsWorkers: {
+        whatsapp: {
+          url: `http://127.0.0.1:${worker.port}`,
+          token: WORKER_TOKEN,
+        },
+      },
     });
 
     database = await connectTestPgDatabase();
