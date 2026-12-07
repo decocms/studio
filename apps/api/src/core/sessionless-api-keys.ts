@@ -21,7 +21,7 @@ type ApiKeyRow = ListApiKeysResult[number] & {
 export type ApiKeyRecord = ListApiKeysResult[number];
 
 /** Rows read per query while listing; every page is read. */
-export const API_KEY_PAGE_SIZE = 500;
+const API_KEY_PAGE_SIZE = 500;
 
 /** Better Auth stores both as JSON text; older rows hold metadata stringified twice. */
 function parseJson(value: unknown): unknown {
