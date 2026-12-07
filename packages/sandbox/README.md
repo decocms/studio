@@ -190,7 +190,11 @@ two hours before that a sweep checks the VM's repo: one with nothing missing
 from its remote is deleted, and one holding unpushed commits or changed files
 is stopped, which runs the daemon's shutdown sync, and deleted once that push
 is confirmed. If the push fails, the VM is kept, up to 3 days from its
-creation, for the user's next run to push. The first
+creation, for the user's next run to push. The VM's clone token has expired
+by then, so with a `mintCloneUrl` hook the sweep hands the daemon a fresh one
+before the check and the stop. The VM's metadata names its tenant and repo for
+that mint. On the control plane the hook reads pushed credentials, so the
+provider lists the VMs it checks next to Studio's credential push. The first
 ensure for an image builds a base snapshot with the image pulled, unless the
 host already called `warm()` (the control plane does when it starts);
 `STUDIO_SANDBOX_FREESTYLE_IMAGE` overrides the default image, which is the
