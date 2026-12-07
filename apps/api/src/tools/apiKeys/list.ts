@@ -45,11 +45,13 @@ export const API_KEY_LIST = defineTool({
     // Check authorization for this tool
     await ctx.access.check();
 
-    // List API keys via Better Auth
-    const result = await ctx.boundAuth.apiKey.list();
-
     // Get current organization ID for filtering
     const currentOrgId = ctx.organization?.id;
+
+    // List the caller's API keys of this organization (all of them)
+    const result = await ctx.boundAuth.apiKey.list(
+      currentOrgId ? { organizationId: currentOrgId } : undefined,
+    );
 
     // Filter to only show keys belonging to current organization
     // and map to our entity schema (ensuring no key values are exposed)

@@ -173,10 +173,18 @@ export interface BoundAuthClient {
     }): Promise<CreateApiKeyResult>;
 
     /**
-     * List all API keys for the authenticated user
+     * List all API keys for the authenticated user, optionally only those of
+     * one organization. Every key is returned, however many there are.
      * @returns Array of API keys (WITHOUT key values)
      */
-    list(): Promise<ListApiKeysResult>;
+    list(options?: { organizationId?: string }): Promise<ListApiKeysResult>;
+
+    /**
+     * One of the authenticated user's own API keys by id, or null when it
+     * doesn't exist or belongs to someone else.
+     * @returns The API key (WITHOUT key value)
+     */
+    get(keyId: string): Promise<ListApiKeysResult[number] | null>;
 
     /**
      * Update an existing API key

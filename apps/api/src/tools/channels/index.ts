@@ -1545,29 +1545,38 @@ const isoOf = (value: unknown): string | null => {
   return typeof value === "string" ? value : null;
 };
 
+type ApiKeyRecord = NonNullable<
+  Awaited<ReturnType<StudioContext["boundAuth"]["apiKey"]["get"]>>
+>;
+
+/** A key as a share key of this organization, or null when it isn't one. */
+function asShareKey(key: ApiKeyRecord, orgId: string) {
+  const metadata: Record<string, unknown> = key.metadata ?? {};
+  const owner = z.object({ id: z.string() }).safeParse(metadata.organization);
+  if (!owner.success || owner.data.id !== orgId) return null;
+  if (metadata.channelsScope === undefined) return null;
+  const scope = ChannelsScopeSchema.safeParse(metadata.channelsScope);
+  return {
+    id: key.id,
+    name: key.name ?? "",
+    // A malformed scope reads nothing, and is listed as reading nothing.
+    label_value_ids: scope.success ? scope.data.labelValueIds : [],
+    can_send: scope.success && scope.data.canSend === true,
+    expires_at: isoOf(key.expiresAt),
+    created_at: isoOf(key.createdAt),
+  };
+}
+
 /**
  * The caller's API keys that are share keys of this organization. Better
  * Auth lists a person's own keys, so another member's are not here.
  */
 async function ownShareKeys(ctx: StudioContext, orgId: string) {
-  const keys = (await ctx.boundAuth.apiKey.list()) ?? [];
+  const keys =
+    (await ctx.boundAuth.apiKey.list({ organizationId: orgId })) ?? [];
   return keys.flatMap((key) => {
-    const metadata: Record<string, unknown> = key.metadata ?? {};
-    const owner = z.object({ id: z.string() }).safeParse(metadata.organization);
-    if (!owner.success || owner.data.id !== orgId) return [];
-    if (metadata.channelsScope === undefined) return [];
-    const scope = ChannelsScopeSchema.safeParse(metadata.channelsScope);
-    return [
-      {
-        id: key.id,
-        name: key.name ?? "",
-        // A malformed scope reads nothing, and is listed as reading nothing.
-        label_value_ids: scope.success ? scope.data.labelValueIds : [],
-        can_send: scope.success && scope.data.canSend === true,
-        expires_at: isoOf(key.expiresAt),
-        created_at: isoOf(key.createdAt),
-      },
-    ];
+    const shareKey = asShareKey(key, orgId);
+    return shareKey ? [shareKey] : [];
   });
 }
 
@@ -1605,9 +1614,10 @@ export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
   outputSchema: z.object({ revoked: z.boolean() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    const keys = await ownShareKeys(ctx, org.id);
-    // Only a share key of this organization: other API keys have their own tool.
-    if (!keys.some((key) => key.id === input.id)) return { revoked: false };
+    // The caller's own key by id. Only a share key of this organization:
+    // other API keys have their own tool.
+    const key = await ctx.boundAuth.apiKey.get(input.id);
+    if (!key || !asShareKey(key, org.id)) return { revoked: false };
     await ctx.boundAuth.apiKey.delete(input.id);
     return { revoked: true };
   },

@@ -70,6 +70,41 @@ describe("channels share keys", () => {
   const updated: Record<string, unknown>[] = [];
   const deleted: string[] = [];
 
+  /** The caller's own API keys, as the bound auth client returns them. */
+  const ownKeys = [
+    {
+      id: "key_share",
+      name: "share",
+      userId: USER_ID,
+      metadata: {
+        organization: { id: ORG_ID },
+        channelsScope: {
+          labelValueIds: ["chlv_x"],
+          visibility: "external",
+        },
+      },
+    },
+    {
+      id: "key_plain",
+      name: "not a share key",
+      userId: USER_ID,
+      metadata: { organization: { id: ORG_ID } },
+    },
+    {
+      id: "key_elsewhere",
+      name: "another org's share key",
+      userId: USER_ID,
+      metadata: {
+        organization: { id: "org_other" },
+        channelsScope: {
+          labelValueIds: ["chlv_y"],
+          visibility: "external",
+          canSend: true,
+        },
+      },
+    },
+  ];
+
   function makeCtx(toolName: string, principal: Principal): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
     const boundAuth = {
@@ -83,39 +118,9 @@ describe("channels share keys", () => {
               getCachedBuiltinRoleStatements(),
             ) === "grant",
       apiKey: {
-        list: async () => [
-          {
-            id: "key_share",
-            name: "share",
-            userId: USER_ID,
-            metadata: {
-              organization: { id: ORG_ID },
-              channelsScope: {
-                labelValueIds: ["chlv_x"],
-                visibility: "external",
-              },
-            },
-          },
-          {
-            id: "key_plain",
-            name: "not a share key",
-            userId: USER_ID,
-            metadata: { organization: { id: ORG_ID } },
-          },
-          {
-            id: "key_elsewhere",
-            name: "another org's share key",
-            userId: USER_ID,
-            metadata: {
-              organization: { id: "org_other" },
-              channelsScope: {
-                labelValueIds: ["chlv_y"],
-                visibility: "external",
-                canSend: true,
-              },
-            },
-          },
-        ],
+        list: async () => ownKeys,
+        get: async (keyId: string) =>
+          ownKeys.find((key) => key.id === keyId) ?? null,
         delete: async (keyId: string) => {
           deleted.push(keyId);
         },
@@ -865,6 +870,34 @@ describe("channels share keys", () => {
         }),
       ).rejects.toThrow("Access denied");
       expect(await exists(shared)).toBe(true);
+    });
+
+    // Better Auth's adapter stops at 100 rows here unless asked for more.
+    it("the CLI lists and revokes every share key past the adapter's default limit", async () => {
+      const before = new Set(await listIds(cli));
+      const minted: string[] = [];
+      for (let i = 0; i < 150; i++) {
+        const key = await mintKey(
+          me,
+          { self: ["X"] },
+          { organization: { id: ORG_ID }, channelsScope: shareScope },
+        );
+        minted.push(key.id);
+        // Plain keys of this organization, mixed in.
+        if (i % 5 === 0) {
+          await mintKey(me, { self: ["X"] }, { organization: { id: ORG_ID } });
+        }
+      }
+
+      const listed = await listIds(cli);
+      expect(listed.filter((id) => !before.has(id)).sort()).toEqual(
+        [...minted].sort(),
+      );
+
+      const last = minted[minted.length - 1] as string;
+      expect(await revoke(last, cli)).toEqual({ revoked: true });
+      expect(await exists(last)).toBe(false);
+      expect(await listIds(cli)).not.toContain(last);
     });
   });
 });
