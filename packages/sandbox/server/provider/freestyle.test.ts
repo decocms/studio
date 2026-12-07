@@ -16,6 +16,7 @@ import {
   FreestyleSandboxProvider,
   fetchesOnClaim,
   pickRepoSnapshot,
+  repoMetadata,
 } from "./freestyle";
 import type {
   RepoSnapshotPointer,
@@ -1710,6 +1711,228 @@ describe("retireIdle", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe("with a fresh clone credential", () => {
+    const FRESH = "https://x-access-token:fresh@github.com/acme/site.git";
+    const owned = (slug: string, extra: Record<string, unknown> = {}) =>
+      vm(slug, {
+        metadata: {
+          "studio-daemon-token": "t",
+          "studio-org-id": "org1",
+          "studio-user-id": "user1",
+          "studio-repository-id": "repo_1",
+        },
+        ...extra,
+      });
+
+    /** Every step in order: VM calls, the daemon's config writes, the check. */
+    function credentialFleet(
+      vms: ReturnType<typeof vm>[],
+      opts: {
+        mint: (repo: unknown, o: unknown) => Promise<string | null>;
+        configStatus?: number;
+        idleMs?: number;
+      },
+    ) {
+      const log: string[] = [];
+      const configs: unknown[] = [];
+      // Like the daemon, any request but /idle restarts its idle clock.
+      let lastRequestAt = Date.now() - DAY * 1000;
+      globalThis.fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith("/idle")) {
+            return Response.json({
+              idleMs: opts.idleMs ?? Date.now() - lastRequestAt,
+            });
+          }
+          lastRequestAt = Date.now();
+          log.push(`config ${url.hostname.split(".")[0]}`);
+          configs.push(JSON.parse(String(init?.body)));
+          return Response.json({}, { status: opts.configStatus ?? 200 });
+        },
+        { preconnect: realFetch.preconnect },
+      );
+      const client = {
+        vms: {
+          list: async () => ({ vms }),
+          ref: (id: string) => ({
+            data: async () => ({ state: "running" }),
+            start: async () => void log.push(`start ${id}`),
+            pause: async () => void log.push(`pause ${id}`),
+            delete: async () => void log.push(`delete ${id}`),
+            exec: async ({ command }: { command: string }) => {
+              if (command.includes("docker stop")) {
+                log.push(`sync ${id}`);
+                return { statusCode: 0 };
+              }
+              if (command.startsWith("docker start")) return { statusCode: 0 };
+              log.push(`check ${id}`);
+              await sleep(5);
+              return { statusCode: 1 };
+            },
+          }),
+        },
+      } as unknown as Freestyle;
+      const provider = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client,
+        idlePauseMs: 0,
+        retireSweep: false,
+        mintCloneUrl: opts.mint,
+      });
+      return { provider, log, configs };
+    }
+
+    test("hands the daemon the fresh credential before the check and the stop", async () => {
+      const mints: unknown[] = [];
+      const { provider, log, configs } = credentialFleet([owned("v")], {
+        mint: async (repo, o) => {
+          mints.push({ repo, o });
+          return FRESH;
+        },
+      });
+      expect(await provider.retireIdle()).toEqual(["v"]);
+      expect(log).toEqual([
+        "start id-v",
+        "config v",
+        "check id-v",
+        "sync id-v",
+        "delete id-v",
+      ]);
+      expect(configs).toEqual([{ git: { repository: { cloneUrl: FRESH } } }]);
+      expect(mints).toEqual([
+        {
+          repo: expect.objectContaining({ repositoryId: "repo_1" }),
+          o: {
+            tenant: { orgId: "org1", userId: "user1" },
+            bufferMs: 5 * 60_000,
+          },
+        },
+      ]);
+      provider.close();
+    });
+
+    test("a failed refresh leaves the sweep as it was", async () => {
+      for (const failure of [
+        { mint: async () => FRESH, configStatus: 500 },
+        {
+          mint: async () => {
+            throw new Error("mint down");
+          },
+        },
+      ]) {
+        const { provider, log } = credentialFleet([owned("v")], failure);
+        expect(await provider.retireIdle()).toEqual(["v"]);
+        expect(log.filter((l) => !l.startsWith("config"))).toEqual([
+          "start id-v",
+          "check id-v",
+          "sync id-v",
+          "delete id-v",
+        ]);
+        provider.close();
+      }
+    });
+
+    test("a user who came back after the refresh keeps the VM running", async () => {
+      const { provider, log } = credentialFleet([owned("v")], {
+        mint: async () => FRESH,
+        idleMs: 0,
+      });
+      expect(await provider.retireIdle()).toEqual([]);
+      expect(log).toEqual(["start id-v", "config v", "check id-v"]);
+      provider.close();
+    });
+
+    test("lists a VM a sweep before it is due, for the host's credential push", async () => {
+      const { provider, log } = credentialFleet(
+        [
+          owned("soon", { lastNetworkActivity: ago(21.75 * 60 * 60_000) }),
+          owned("later", { lastNetworkActivity: ago(20 * 60 * 60_000) }),
+          vm("unowned", { lastNetworkActivity: ago(21.75 * 60 * 60_000) }),
+        ],
+        { mint: async () => FRESH },
+      );
+      expect(await provider.retireIdle()).toEqual([]);
+      expect(log).toEqual([]);
+      expect(provider.listSandboxes()).toEqual([
+        {
+          handle: "soon",
+          tenant: { orgId: "org1", userId: "user1" },
+          repos: [{ repositoryId: "repo_1" }],
+          orgFs: false,
+        },
+      ]);
+      provider.close();
+    });
+
+    test("waits one sweep for a credential when first seen already due, then goes on without", async () => {
+      const vms = [
+        owned("v", { lastNetworkActivity: ago(22.5 * 60 * 60_000) }),
+      ];
+      const { provider, log } = credentialFleet(vms, {
+        mint: async () => null,
+      });
+      expect(await provider.retireIdle()).toEqual([]);
+      expect(log).toEqual([]);
+      expect(provider.listSandboxes().map((l) => l.handle)).toEqual(["v"]);
+      expect(await provider.retireIdle()).toEqual(["v"]);
+      expect(log).toEqual([
+        "start id-v",
+        "check id-v",
+        "sync id-v",
+        "delete id-v",
+      ]);
+      expect(provider.listSandboxes()).toEqual([]);
+      provider.close();
+    });
+
+    test("forgets a listed VM that is no longer paused", async () => {
+      const vms = [
+        owned("v", { lastNetworkActivity: ago(21.75 * 60 * 60_000) }),
+      ];
+      const { provider } = credentialFleet(vms, { mint: async () => FRESH });
+      await provider.retireIdle();
+      expect(provider.listSandboxes()).toHaveLength(1);
+      vms.length = 0;
+      await provider.retireIdle();
+      expect(provider.listSandboxes()).toEqual([]);
+      provider.close();
+    });
+  });
+});
+
+describe("repoMetadata", () => {
+  const repo = (extra: Record<string, string>) => ({
+    cloneUrl: "https://x-access-token:t@github.com/Acme/Site.git",
+    userName: "",
+    userEmail: "",
+    ...extra,
+  });
+
+  test("names a repository record, or a connection and its GitHub repo", () => {
+    expect(repoMetadata(repo({ repositoryId: "repo_1" }))).toEqual({
+      "studio-repository-id": "repo_1",
+    });
+    expect(repoMetadata(repo({ connectionId: "conn_1" }))).toEqual({
+      "studio-connection-id": "conn_1",
+      "studio-repo-owner": "acme",
+      "studio-repo-name": "site",
+    });
+  });
+
+  test("writes nothing it could not mint for or Freestyle might refuse", () => {
+    expect(repoMetadata(undefined)).toEqual({});
+    expect(repoMetadata(repo({}))).toEqual({});
+    expect(
+      repoMetadata({
+        ...repo({ connectionId: "conn_1" }),
+        cloneUrl: "https://gitlab.com/acme/site.git",
+      }),
+    ).toEqual({});
+    expect(repoMetadata(repo({ repositoryId: "repo_1-" }))).toEqual({});
+    expect(repoMetadata(repo({ repositoryId: "r".repeat(64) }))).toEqual({});
   });
 });
 
