@@ -862,6 +862,20 @@ describe("CHANNELS_ACTION tools", () => {
     expect(calls).toEqual([]);
   });
 
+  it("says actions aren't configured before it checks the arguments", async () => {
+    configure(undefined);
+    // Missing arguments, an unknown tool, the wrong tool for SEND: the
+    // configuration is what the caller hears about first.
+    await expect(send("bot_say", {})).rejects.toThrow("aren't configured");
+    await expect(send("no_such_tool")).rejects.toThrow("aren't configured");
+    await expect(call("send_message")).rejects.toThrow("aren't configured");
+    configure({ discord: `http://127.0.0.1:${worker.port}` });
+    await expect(send("bot_say", {})).rejects.toThrow(
+      "whatsapp has no worker configured",
+    );
+    expect(calls).toEqual([]);
+  });
+
   describe("through a share key", () => {
     it("a key created to send sends to a conversation it reads, as its creator", async () => {
       const result = await send(

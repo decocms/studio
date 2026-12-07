@@ -1,11 +1,61 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { getSettings, setGlobalSettings } from "@/settings";
 import {
+  callWorkerTool,
   forwardedArguments,
   payloadOf,
   redacted,
   rpcMessageOf,
   WorkerRefusal,
+  workerOf,
 } from "./worker";
+
+describe("workerOf", () => {
+  const original = getSettings();
+  const configure = (
+    token: string | undefined,
+    urls: Record<string, string> | undefined,
+  ) =>
+    setGlobalSettings({
+      ...original,
+      channelsHubToken: token,
+      channelsWorkerUrls: urls,
+    });
+  afterEach(() => setGlobalSettings(original));
+
+  test("gives the source's worker and the hub token", () => {
+    configure("hub-token", { whatsapp: "http://worker.test" });
+    expect(workerOf("whatsapp")).toEqual({
+      origin: "http://worker.test",
+      token: "hub-token",
+    });
+  });
+
+  test("without a token or worker URLs, channel actions aren't configured", () => {
+    configure(undefined, { whatsapp: "http://worker.test" });
+    expect(() => workerOf("whatsapp")).toThrow(
+      "Channel actions aren't configured on this Studio.",
+    );
+    configure("hub-token", undefined);
+    expect(() => workerOf("whatsapp")).toThrow(
+      "Channel actions aren't configured on this Studio.",
+    );
+  });
+
+  test("a source without its own worker says so", () => {
+    configure("hub-token", { discord: "http://worker.test" });
+    expect(() => workerOf("whatsapp")).toThrow(
+      "whatsapp has no worker configured.",
+    );
+  });
+
+  test("a call to an unconfigured worker fails before any request", async () => {
+    configure(undefined, undefined);
+    await expect(
+      callWorkerTool("whatsapp", "bot_say", {}, "member@example.com"),
+    ).rejects.toThrow("aren't configured");
+  });
+});
 
 describe("rpcMessageOf", () => {
   test("reads a plain JSON answer", () => {
