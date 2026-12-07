@@ -253,6 +253,9 @@ describe("stsCredentialProvider", () => {
     globalThis.fetch = realFetch;
   });
 
+  /** admin.example.com is public; skip the DNS lookup so the suite runs offline. */
+  const publicHost = { guard: async () => null };
+
   const stsInfo = info({
     credentialType: "sts-session",
     refreshUrl: "https://admin.example.com/api/acme/s3-credentials",
@@ -274,7 +277,11 @@ describe("stsCredentialProvider", () => {
       );
     }) as unknown as typeof fetch;
 
-    const creds = await stsCredentialProvider(stsInfo, "api-key-123")();
+    const creds = await stsCredentialProvider(
+      stsInfo,
+      "api-key-123",
+      publicHost,
+    )();
 
     expect(seen.url).toBe("https://admin.example.com/api/acme/s3-credentials");
     expect(seen.headers?.get("x-api-key")).toBe("api-key-123");
@@ -287,7 +294,7 @@ describe("stsCredentialProvider", () => {
     globalThis.fetch = mock(
       async () => new Response("nope", { status: 403 }),
     ) as unknown as typeof fetch;
-    expect(stsCredentialProvider(stsInfo, "k")()).rejects.toThrow(
+    expect(stsCredentialProvider(stsInfo, "k", publicHost)()).rejects.toThrow(
       /sts refresh failed \(403\)/,
     );
   });
@@ -300,7 +307,7 @@ describe("stsCredentialProvider", () => {
           { status: 200 },
         ),
     ) as unknown as typeof fetch;
-    expect(stsCredentialProvider(stsInfo, "k")()).rejects.toThrow(
+    expect(stsCredentialProvider(stsInfo, "k", publicHost)()).rejects.toThrow(
       /incomplete credentials/,
     );
   });
@@ -318,9 +325,35 @@ describe("stsCredentialProvider", () => {
           { status: 200 },
         ),
     ) as unknown as typeof fetch;
-    expect(stsCredentialProvider(stsInfo, "k")()).rejects.toThrow(
+    expect(stsCredentialProvider(stsInfo, "k", publicHost)()).rejects.toThrow(
       /invalid expiration/,
     );
+  });
+
+  test("does not call a refreshUrl on a private address", async () => {
+    const fetch = mock(async () => new Response("{}", { status: 200 }));
+    const internal = info({
+      credentialType: "sts-session",
+      refreshUrl: "http://169.254.169.254/latest/meta-data/",
+    });
+    await expect(
+      stsCredentialProvider(internal, "k", { fetch })(),
+    ).rejects.toThrow(/sts refresh refused/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test("does not follow a redirect from the refreshUrl", async () => {
+    const fetch = mock(
+      async (_url: string | URL, _init?: RequestInit) =>
+        new Response(null, {
+          status: 307,
+          headers: { location: "http://10.0.0.5/creds" },
+        }),
+    );
+    await expect(
+      stsCredentialProvider(stsInfo, "k", { ...publicHost, fetch })(),
+    ).rejects.toThrow(/redirect/);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   test("throws when refreshUrl is missing", () => {
