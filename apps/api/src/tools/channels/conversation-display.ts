@@ -17,7 +17,7 @@
 import type { ChannelParticipant, ChannelsStorage } from "@/storage/channels";
 
 /** Conversation kinds that are one person talking to the account. */
-export const DIRECT_KINDS: ReadonlySet<string> = new Set([
+const DIRECT_KINDS: ReadonlySet<string> = new Set([
   "direct_message", // gchat
   "direct", // whatsapp
   "im", // slack
@@ -27,7 +27,7 @@ export const DIRECT_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /** How many group members a joined title names before it counts the rest. */
-export const JOINED_NAMES = 3;
+const JOINED_NAMES = 3;
 
 /** Someone who wrote in a conversation, as Studio holds them. */
 export type Participant = ChannelParticipant;
@@ -44,10 +44,10 @@ export interface ConversationDisplay {
   avatar: { path: string; messageId: string } | null;
 }
 
-export const isDirect = (kind: string) => DIRECT_KINDS.has(kind);
+const isDirect = (kind: string) => DIRECT_KINDS.has(kind);
 
 /** A title the source really gave: not empty, and not just the id again. */
-export function storedTitle(conversation: {
+function storedTitle(conversation: {
   id: string;
   title: string | null;
 }): string | null {
