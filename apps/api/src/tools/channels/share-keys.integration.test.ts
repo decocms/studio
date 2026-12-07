@@ -450,8 +450,8 @@ describe("channels share keys", () => {
         "CHANNELS_CONVERSATION_LIST",
         "CHANNELS_MESSAGE_LIST",
         "CHANNELS_MESSAGE_SEARCH",
-        "CHANNELS_MESSAGE_FEED",
         "CHANNELS_LABEL_LIST",
+        "CHANNELS_MESSAGE_FEED",
       ],
     });
     expect(data?.metadata).toMatchObject({
@@ -473,9 +473,9 @@ describe("channels share keys", () => {
         "CHANNELS_CONVERSATION_LIST",
         "CHANNELS_MESSAGE_LIST",
         "CHANNELS_MESSAGE_SEARCH",
-        "CHANNELS_MESSAGE_FEED",
         "CHANNELS_LABEL_LIST",
         "CHANNELS_ACTION_SEND",
+        "CHANNELS_MESSAGE_FEED",
       ],
     });
     expect(data?.metadata).toMatchObject({
@@ -515,6 +515,17 @@ describe("channels share keys", () => {
       makeCtx("CHANNELS_SHARE_KEY_CREATE", reader),
     );
     expect(created).toHaveLength(before + 1);
+    // Its allowlist has no feed: neither does the key it creates.
+    expect(created.at(-1)?.permissions).toEqual({
+      self: [
+        "CHANNELS_CONNECTION_LIST",
+        "CHANNELS_CONNECTION_GET",
+        "CHANNELS_CONVERSATION_LIST",
+        "CHANNELS_MESSAGE_LIST",
+        "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_LABEL_LIST",
+      ],
+    });
   });
 
   it("refuses label values that aren't the org's", async () => {

@@ -175,9 +175,14 @@ const SHARE_KEY_TOOLS = [
   "CHANNELS_CONVERSATION_LIST",
   "CHANNELS_MESSAGE_LIST",
   "CHANNELS_MESSAGE_SEARCH",
-  "CHANNELS_MESSAGE_FEED",
   "CHANNELS_LABEL_LIST",
 ];
+
+/**
+ * Also given to a share key when its creator may grant it. A creator whose
+ * own allowlist predates the feed still creates a key, without it.
+ */
+const SHARE_KEY_FEED_TOOL = "CHANNELS_MESSAGE_FEED";
 
 /** The one tool a share key created with `can_send` gets besides those. */
 const SHARE_KEY_SEND_TOOL = "CHANNELS_ACTION_SEND";
@@ -2185,11 +2190,13 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
     if (known.length !== labelValueIds.length) {
       throw new Error("A label value isn't this organization's.");
     }
-    const permissions = {
-      self: input.can_send
-        ? [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL]
-        : SHARE_KEY_TOOLS,
-    };
+    const base = input.can_send
+      ? [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL]
+      : SHARE_KEY_TOOLS;
+    const withFeed = { self: [...base, SHARE_KEY_FEED_TOOL] };
+    const permissions = (await ctx.access.canGrant(withFeed))
+      ? withFeed
+      : { self: base };
     if (!(await ctx.access.canGrant(permissions))) {
       throw new Error(
         "Insufficient privileges: a share key cannot read or send what you can't.",
