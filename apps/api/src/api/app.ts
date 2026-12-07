@@ -80,6 +80,7 @@ import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { endTime, startTime, timing } from "hono/timing";
 import { auth } from "../auth";
+import { deleteExpiredApiKeys } from "../auth/expired-api-keys";
 import { createMemberRoleCache } from "../auth/member-role-cache";
 import {
   ContextFactory,
@@ -2109,16 +2110,21 @@ export async function createApp(options: CreateAppOptions = {}) {
       );
   }
 
-  // Expired API key cleanup — the api-key plugin's own sweep, not a raw query.
+  // Expired API key cleanup. Not the api-key plugin's sweep: on Postgres it
+  // deletes nothing (see auth/expired-api-keys.ts).
   const cleanupExpiredApiKeys = () =>
-    auth.api
-      .deleteAllExpiredApiKeys()
+    deleteExpiredApiKeys(database.db)
+      .then((deleted) => {
+        if (deleted > 0) {
+          console.log(`[auth] Deleted ${deleted} expired API keys`);
+        }
+      })
       .catch((err: unknown) =>
         console.error("[auth] Expired API key cleanup failed:", err),
       );
 
   cleanupExpiredApiKeys();
-  setInterval(cleanupExpiredApiKeys, 24 * 60 * 60 * 1000).unref();
+  setInterval(cleanupExpiredApiKeys, 60 * 60 * 1000).unref();
 
   // Inject StudioContext into requests
   // Skip auth routes, static files, health check, and metrics - they don't need StudioContext
