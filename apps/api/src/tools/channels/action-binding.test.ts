@@ -4,6 +4,8 @@ import {
   actionOf,
   bindAction,
   boundResult,
+  conversationArgs,
+  conversationsNamed,
   inventory,
   listedActions,
   outboxLookup,
@@ -778,5 +780,34 @@ describe("shareSendResult", () => {
     });
     expect(shareSendResult("done")).toEqual({});
     expect(shareSendResult(null)).toEqual({});
+  });
+});
+
+describe("conversationsNamed", () => {
+  test("reads the conversation from each source's own argument for the tool", () => {
+    expect(conversationArgs("send_message")).toEqual([
+      { source: "whatsapp", arg: "group_jid" },
+      { source: "discord", arg: "channel_id" },
+      { source: "slack", arg: "conversation_id" },
+    ]);
+    expect(
+      conversationsNamed("send_message", { group_jid: "g@g.us", text: "hi" }),
+    ).toEqual([{ source: "whatsapp", conversationId: "g@g.us" }]);
+    expect(
+      conversationsNamed("send_message", { conversation_id: "C0CLIENT" }),
+    ).toEqual([{ source: "slack", conversationId: "C0CLIENT" }]);
+    expect(conversationsNamed("bot_say", { chat: "g@g.us" })).toEqual([
+      { source: "whatsapp", conversationId: "g@g.us" },
+    ]);
+  });
+
+  test("names nothing for a tool without a conversation, or an empty one", () => {
+    expect(conversationArgs("list_outbox")).toEqual([]);
+    expect(conversationsNamed("list_outbox", { group_jid: "g@g.us" })).toEqual(
+      [],
+    );
+    expect(conversationsNamed("send_message", { group_jid: "" })).toEqual([]);
+    expect(conversationsNamed("send_message", { group_jid: 7 })).toEqual([]);
+    expect(conversationsNamed("bot_say", { group_jid: "g@g.us" })).toEqual([]);
   });
 });

@@ -1501,6 +1501,92 @@ describe("a channel added with a share key", () => {
         expect(await actions(sending)).toEqual([]);
         expect(calls).toEqual([]);
       });
+
+      describe("naming only the conversation", () => {
+        const sendTo = (tool: string, args: Record<string, unknown>) =>
+          receive(CHANNELS_ACTION_SEND, { tool, arguments: args });
+        const none = "No channel connection you can send through";
+
+        it("sends through the channel whose key reads it, not the one that only reads", async () => {
+          // The read-only channel added first reads the same group.
+          expect(await conversationIds(whatsapp)).toContain("client@g.us");
+          expect(
+            await sendTo("send_message", {
+              group_jid: "client@g.us",
+              text: "hello",
+            }),
+          ).toEqual({ result: { id: 7, status: "queued" } });
+          expect(calls).toEqual([
+            {
+              name: "send_message",
+              arguments: {
+                group_jid: "client@g.us",
+                text: "hello",
+                bot: "+5500000009001",
+                source: `share:${SEND_KEY_ID}`,
+                _viewer: `${OWNER_USER}@test.com`,
+              },
+            },
+          ]);
+        });
+
+        it("finds nothing outside the key's scope, nor the org's own unlinked number", async () => {
+          for (const group_jid of [
+            "internal@g.us",
+            "other@g.us",
+            "own@g.us",
+            "unknown@g.us",
+          ]) {
+            await expect(
+              sendTo("send_message", { group_jid, text: "hi" }),
+            ).rejects.toThrow(none);
+          }
+          expect(calls).toEqual([]);
+        });
+
+        it("finds nothing once the key stops sending", async () => {
+          keys.set(
+            SEND_KEY,
+            shareKey(SEND_KEY_ID, { labelValueIds: [acmeValueId] }, [
+              ...READ_TOOLS,
+              "CHANNELS_ACTION_SEND",
+            ]),
+          );
+          await expect(
+            sendTo("send_message", { group_jid: "client@g.us", text: "hi" }),
+          ).rejects.toThrow(none);
+          keys.delete(SEND_KEY);
+          await expect(
+            sendTo("send_message", { group_jid: "client@g.us", text: "hi" }),
+          ).rejects.toThrow(none);
+          expect(calls).toEqual([]);
+        });
+
+        it("asks for connection_id when the org's own number is in the group too", async () => {
+          expect(
+            await channels.setSourceLink(RECEIVER, ownConnection, "admin"),
+          ).toBe("done");
+          await channels.ingest(RECEIVER, ownConnection, [
+            {
+              type: "conversation.upsert",
+              conversation: { id: "client@g.us" },
+            },
+          ]);
+          try {
+            const refusal = await sendTo("send_message", {
+              group_jid: "client@g.us",
+              text: "hi",
+            }).catch((e: Error) => e.message);
+            expect(refusal).toContain("pass connection_id");
+            expect(refusal).toContain(sending);
+            expect(refusal).toContain(ownConnection);
+            expect(refusal).not.toContain(whatsapp);
+            expect(calls).toEqual([]);
+          } finally {
+            await channels.setSourceLink(RECEIVER, ownConnection, null);
+          }
+        });
+      });
     });
   });
 
