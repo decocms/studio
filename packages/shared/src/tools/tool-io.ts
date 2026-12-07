@@ -4607,7 +4607,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
-                vmSize?: "small" | "base" | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5202,7 +5202,7 @@ export interface StudioToolIO {
                     apps?: { path: string }[] | null | undefined;
                     installCommand?: string | null | undefined;
                     devCommand?: string | null | undefined;
-                    vmSize?: "small" | "base" | null | undefined;
+                    vmSize?: "small" | "medium" | null | undefined;
                     env?:
                       | (
                           | { key: string; kind: "literal"; value: string }
@@ -5435,7 +5435,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
-                vmSize?: "small" | "base" | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5709,7 +5709,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
-                vmSize?: "small" | "base" | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -5974,7 +5974,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
-                vmSize?: "small" | "base" | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -6242,7 +6242,7 @@ export interface StudioToolIO {
                     apps?: { path: string }[] | null | undefined;
                     installCommand?: string | null | undefined;
                     devCommand?: string | null | undefined;
-                    vmSize?: "small" | "base" | null | undefined;
+                    vmSize?: "small" | "medium" | null | undefined;
                     env?:
                       | (
                           | { key: string; kind: "literal"; value: string }
@@ -6483,7 +6483,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
-                vmSize?: "small" | "base" | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -6746,7 +6746,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
-                vmSize?: "small" | "base" | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }
@@ -8460,7 +8460,7 @@ export interface StudioToolIO {
                 apps?: { path: string }[] | null | undefined;
                 installCommand?: string | null | undefined;
                 devCommand?: string | null | undefined;
-                vmSize?: "small" | "base" | null | undefined;
+                vmSize?: "small" | "medium" | null | undefined;
                 env?:
                   | (
                       | { key: string; kind: "literal"; value: string }

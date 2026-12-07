@@ -104,7 +104,7 @@ const USER_KEY = "studio-user-id";
  * The Freestyle base a size's base snapshot boots from, and the disk (MiB) it
  * is grown to first. A fork keeps its snapshot's size and a resize only grows,
  * so each size has its own base snapshot and, through it, its own repo
- * snapshots. `base` boots the platform default, `freestyle/ubuntu`. `small`
+ * snapshots. `medium` boots the platform default, `freestyle/ubuntu`. `small`
  * keeps ubuntu-sm's 2 vCPU and 4 GiB but not its 16 GB disk: the sandbox
  * images take 8 GB of it, and a monorepo install fills the rest.
  */
@@ -458,14 +458,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
   }
 
-  private baseSnapshot(size: VmSize = "base"): Promise<string> {
+  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
     const { image, sidecarImage } = this;
     const namespaceMode = this.allowUserNamespaces ? "\nuser-namespaces" : "";
     // In the slug so that setting or rotating the key builds a new snapshot.
     const signing = this.commitSigning
       ? `\nsigning\n${this.commitSigning.email}\n${this.commitSigning.privateKey}`
       : "";
-    // Only a non-default size is in the slug, so the existing base snapshot holds.
+    // Only `small` is in the slug, so `medium` keeps the slug the base had before sizes.
     const from = FREESTYLE_BASES[size];
     const sized = from ? `\nsize:${size}\nstorage:${from.storageMib}` : "";
     const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;

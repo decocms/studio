@@ -953,6 +953,10 @@ describe("repo snapshots", () => {
     expect(creates.at(-1)?.snapshotId).toBe(repoSmall);
     await provider.ensure(ref("d"), opts);
     expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    // `medium` is the default by name: same base, same repo snapshot.
+    await provider.ensure(ref("e"), { ...opts, vmSize: "medium" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    expect(built("studio-sandbox-")).toHaveLength(2);
     provider.close();
   });
 

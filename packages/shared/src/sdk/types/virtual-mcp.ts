@@ -496,7 +496,7 @@ const RuntimeMetadataSchema = z.object({
     .nullable()
     .optional()
     .describe(
-      "Size of the Freestyle VM a new sandbox runs on: `base` (4 vCPU, 8 GiB, 32 GB disk) or `small` (2 vCPU, 4 GiB, 16 GB disk). Null/absent means `base`. A sandbox keeps the size it was created with; Kubernetes sandboxes ignore it.",
+      "Size of the Freestyle VM a new sandbox runs on: `medium` (4 vCPU, 8 GiB, 32 GB disk) or `small` (2 vCPU, 4 GiB, 32 GB disk). Null/absent means `medium`. A sandbox keeps the size it was created with; Kubernetes sandboxes ignore it.",
     ),
   env: z
     .array(RuntimeEnvEntrySchema)

@@ -236,7 +236,7 @@ export interface EnsureOptions {
    */
   repoSnapshotFallback?: boolean;
   /**
-   * The size of a new sandbox's VM; absent is `base`. Freestyle only. An
+   * The size of a new sandbox's VM; absent is `medium`. Freestyle only. An
    * existing VM keeps the size it was created with.
    */
   vmSize?: VmSize;

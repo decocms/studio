@@ -909,7 +909,7 @@ async function provisionSandbox(params: StartParams): Promise<{
             : {}),
           ...(purpose ? { purpose } : {}),
           ...(provider ? { provider } : {}),
-          // Absent is `base`; the metadata column is JSON, so only `small` is trusted.
+          // Absent is `medium`; the metadata column is JSON, so only `small` is trusted.
           ...((metadata as RuntimeConfigMeta).runtime?.vmSize === "small"
             ? { vmSize: "small" as const }
             : {}),
