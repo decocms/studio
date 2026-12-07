@@ -83,19 +83,53 @@ export interface Secret {
   scope?: EnvScope;
   boundOnWorker?: boolean;
   /** Control-plane runtime secret on a Cloudflare worker site, when the worker
-   *  could be read: `missing` = stored but NOT on the worker yet (the push
-   *  failed), so the site does not see it. Absent = n/a or unknown. */
+   *  could be read: `missing` = stored but NOT on the worker yet, so the site
+   *  does not see it. The row does not say why (a push that failed, or one
+   *  waiting for a deploy). Absent = n/a or unknown. */
   workerSync?: "synced" | "missing";
 }
 
-/** PUT /secrets response. `workerSync` is present for a Cloudflare worker
- *  site's runtime secret: whether the worker actually received it. Status
- *  only — the control-plane keeps the CF error detail (substrate) server-side. */
-export interface SecretPutResult {
-  name: string;
-  workerSync?: {
-    status: "pushed" | "skipped-no-cf-config" | "failed";
+/**
+ * What a secret save did to the site's Cloudflare worker, read off the PUT
+ * answer: `{ name, workerSync?: { status, pendingDeploy? } }`. `workerSync` is
+ * there for a worker site's runtime secret, status only (the control-plane keeps
+ * the Cloudflare error server-side).
+ *
+ * - `saved`: nothing to warn about (pushed, or not a worker site).
+ * - `pending-deploy`: stored, and Cloudflare refused the write only because the
+ *   worker's newest version is not the deployed one. The control-plane pushes
+ *   it right after the next production code deploy.
+ * - `not-on-worker`: stored, the push failed, and nothing will retry it.
+ */
+export type SecretSaveOutcome = "saved" | "pending-deploy" | "not-on-worker";
+
+export function secretSaveOutcome(res: unknown): SecretSaveOutcome {
+  const sync = workerSyncOf(res);
+  if (sync?.status !== "failed") return "saved";
+  return sync.pendingDeploy === true ? "pending-deploy" : "not-on-worker";
+}
+
+/** True when a secret DELETE answer (`{ name, deleted, workerSync? }`) says the
+ *  Cloudflare worker still binds the name the store just dropped. */
+export function secretStillOnWorker(res: unknown): boolean {
+  return workerSyncOf(res)?.status === "failed";
+}
+
+function workerSyncOf(
+  res: unknown,
+): { status: unknown; pendingDeploy: unknown } | null {
+  if (!res || typeof res !== "object" || !("workerSync" in res)) return null;
+  const sync = res.workerSync;
+  if (!sync || typeof sync !== "object") return null;
+  return {
+    status: "status" in sync ? sync.status : undefined,
+    pendingDeploy: "pendingDeploy" in sync ? sync.pendingDeploy : undefined,
   };
+}
+
+/** The runtime secrets the list reports as stored but not on the worker. */
+export function secretsMissingOnWorker(secrets: Secret[]): string[] {
+  return secrets.filter((s) => s.workerSync === "missing").map((s) => s.name);
 }
 
 export interface Redirect {
