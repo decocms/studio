@@ -544,6 +544,7 @@ const STAMPED = [
   "_access",
   "_sender",
   "_scope",
+  "_on_behalf_of",
 ];
 
 /** What a caller may set on `spec`, the account aside. */

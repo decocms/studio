@@ -131,12 +131,29 @@ describe("forwardedArguments", () => {
       _member: {},
       _owner: "x",
       _access: "admin",
+      _on_behalf_of: "anyone@example.com",
     };
-    expect(forwardedArguments(args, "me@example.com")).toEqual({
+    expect(forwardedArguments(args, { viewer: "me@example.com" })).toEqual({
       chat: "c1",
       _viewer: "me@example.com",
     });
     expect(args._viewer).toBe("someone-else@example.com");
+  });
+
+  test("stamps who asked when the worker acts as someone else", () => {
+    expect(
+      forwardedArguments(
+        { chat: "c1", _on_behalf_of: "anyone@example.com" },
+        {
+          viewer: "key-creator@example.com",
+          onBehalfOf: "member@example.com (org org_example)",
+        },
+      ),
+    ).toEqual({
+      chat: "c1",
+      _viewer: "key-creator@example.com",
+      _on_behalf_of: "member@example.com (org org_example)",
+    });
   });
 });
 

@@ -48,6 +48,7 @@ import { withSentFile } from "./send-file";
 import {
   callWorkerTool,
   listWorkerTools,
+  type WorkerActor,
   WorkerRefusal,
   workerOf,
 } from "./worker";
@@ -894,12 +895,18 @@ async function actionTarget(
   return { source: target.source, account: target.externalId };
 }
 
-/** The worker acts as the calling person; an API key acts as its creator. */
-async function viewerEmail(ctx: StudioContext): Promise<string> {
+/** The calling person's email; an API key's is its creator's. */
+async function callerEmail(ctx: StudioContext): Promise<string | undefined> {
   const userId = getUserId(ctx);
   const email =
     ctx.auth.user?.email ??
     (userId && (await ctx.storage.users.findById(userId, userId))?.email);
+  return email || undefined;
+}
+
+/** The worker acts as the calling person; an API key acts as its creator. */
+async function viewerEmail(ctx: StudioContext): Promise<string> {
+  const email = await callerEmail(ctx);
   if (!email) {
     throw new Error(
       "Channel actions run as a person, and this caller has none.",
@@ -945,12 +952,14 @@ async function runBound(
   tool: string,
   bound: BoundAction,
   /** Who the worker is told acts; the caller, unless said otherwise. */
-  actor: () => Promise<string> = () => viewerEmail(ctx),
+  actor: () => Promise<WorkerActor> = async () => ({
+    viewer: await viewerEmail(ctx),
+  }),
 ) {
-  const viewer = await actor();
+  const who = await actor();
   const call = async (name: string, args: Record<string, unknown>) => {
     try {
-      return await callWorkerTool(target.source, name, args, viewer);
+      return await callWorkerTool(target.source, name, args, who);
     } catch (error) {
       // The worker's own words, unredacted, stay in the server log; never
       // the arguments, which carry message content.
@@ -1051,8 +1060,11 @@ interface ShareSendTarget {
   connectionId: string;
   scope: ChannelReadScope;
   keyId: string;
-  /** The person the worker acts as: whoever created the key. */
-  actor: () => Promise<string>;
+  /**
+   * The person the worker acts as (whoever created the key) and, from a
+   * virtual connection, who asked for the send.
+   */
+  actor: () => Promise<WorkerActor>;
   /** Who is refused, how a conversation out of reach and an unlinked connection read. */
   who: string;
   outOfScope: string;
@@ -1073,8 +1085,9 @@ interface ShareSendTarget {
  * message of that conversation, when the action names one). The worker gets
  * arguments Studio wrote, sends as the connection's account, acts as the
  * person who created the key (it takes no other viewer) and, for a queued
- * message, records the key as its `source`. The caller has already checked
- * the key may send.
+ * message, records the key as its `source` and, from a virtual connection,
+ * who asked as `_on_behalf_of`. The caller has already checked the key may
+ * send.
  */
 async function sendThroughShareKey(
   input: z.infer<typeof ActionInput>,
@@ -1152,15 +1165,35 @@ async function sendThroughShareKey(
 
 const VIRTUAL_READ_ONLY = "This channel can't send messages.";
 
-/** Who created the key behind a virtual connection: the worker acts as them. */
-const keyCreator = (ctx: StudioContext, origin: VirtualOrigin) => async () => {
-  const creator = await ctx.storage.users.findById(
-    origin.keyUserId,
-    origin.keyUserId,
-  );
-  if (!creator?.email) throw new Error(VIRTUAL_READ_ONLY);
-  return creator.email;
-};
+/**
+ * Who asked for a virtual send, as the worker records it next to the
+ * message: the caller's email (or user id) and the org they called from.
+ * Only a record: a caller without either still sends.
+ */
+async function askedBy(ctx: StudioContext): Promise<string | undefined> {
+  const userId = getUserId(ctx);
+  const who =
+    (await callerEmail(ctx).catch(() => undefined)) ??
+    (userId ? `user ${userId}` : undefined);
+  if (!who) return undefined;
+  const org = ctx.organization?.slug ?? ctx.organization?.id;
+  return org ? `${who} (org ${org})` : who;
+}
+
+/**
+ * Who created the key behind a virtual connection: the worker acts as them,
+ * and records the caller who asked.
+ */
+const keyCreator =
+  (ctx: StudioContext, origin: VirtualOrigin) =>
+  async (): Promise<WorkerActor> => {
+    const creator = await ctx.storage.users.findById(
+      origin.keyUserId,
+      origin.keyUserId,
+    );
+    if (!creator?.email) throw new Error(VIRTUAL_READ_ONLY);
+    return { viewer: creator.email, onBehalfOf: await askedBy(ctx) };
+  };
 
 /**
  * A send from a virtual connection: the same check as a request made with
@@ -1173,8 +1206,8 @@ async function sendThroughVirtual(
   origin: VirtualOrigin | undefined,
 ) {
   if (!origin?.scope.canSend) throw new Error(VIRTUAL_READ_ONLY);
-  // The worker records the key, which names neither who used it nor from
-  // where; this line is the record of which member of which org sent.
+  // The worker records the key as the message's source and the caller's
+  // email and org slug as `on_behalf_of`; this line keeps their ids.
   console.info(
     JSON.stringify({
       event: "channels_virtual_send",
@@ -1409,7 +1442,7 @@ export const CHANNELS_ACTION_SEND = defineTool({
         connectionId: input.connection_id,
         scope,
         keyId: ctx.auth.apiKey?.id ?? "",
-        actor: () => viewerEmail(ctx),
+        actor: async () => ({ viewer: await viewerEmail(ctx) }),
         who: "A shared channels key",
         outOfScope: OUT_OF_SCOPE,
         unverified: UNVERIFIED,

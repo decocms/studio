@@ -73,6 +73,8 @@ const KEY = "share-key-plaintext-acme";
 const KEY_ID = "key_acme";
 const SEND_KEY = "share-key-plaintext-send";
 const SEND_KEY_ID = "key_send";
+/** What the worker records as who asked for a virtual send. */
+const ASKED_BY = `${RECEIVER_USER}@test.com (org ${RECEIVER})`;
 
 const READ_TOOLS = [
   "CHANNELS_CONNECTION_LIST",
@@ -1218,6 +1220,7 @@ describe("a channel added with a share key", () => {
               text: "on it",
               bot: "+5500000009001",
               _viewer: `${OWNER_USER}@test.com`,
+              _on_behalf_of: ASKED_BY,
             },
           },
           {
@@ -1229,6 +1232,7 @@ describe("a channel added with a share key", () => {
               emoji: "👍",
               bot: "+5500000009001",
               _viewer: `${OWNER_USER}@test.com`,
+              _on_behalf_of: ASKED_BY,
             },
           },
         ]);
@@ -1312,6 +1316,7 @@ describe("a channel added with a share key", () => {
               bot: "+5500000009001",
               source: `share:${SEND_KEY_ID}`,
               _viewer: `${OWNER_USER}@test.com`,
+              _on_behalf_of: ASKED_BY,
             },
           },
         ]);
@@ -1338,6 +1343,7 @@ describe("a channel added with a share key", () => {
               bot: "+5500000009001",
               source: `share:${SEND_KEY_ID}`,
               _viewer: `${OWNER_USER}@test.com`,
+              _on_behalf_of: ASKED_BY,
             },
           },
         ]);
@@ -1369,6 +1375,7 @@ describe("a channel added with a share key", () => {
               bot: "+5500000009001",
               source: `share:${SEND_KEY_ID}`,
               _viewer: `${OWNER_USER}@test.com`,
+              _on_behalf_of: ASKED_BY,
             },
           },
         ]);
@@ -1525,6 +1532,7 @@ describe("a channel added with a share key", () => {
                 bot: "+5500000009001",
                 source: `share:${SEND_KEY_ID}`,
                 _viewer: `${OWNER_USER}@test.com`,
+                _on_behalf_of: ASKED_BY,
               },
             },
           ]);
