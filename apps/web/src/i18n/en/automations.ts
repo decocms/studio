@@ -187,6 +187,7 @@ export const automations = {
     "A new token will be generated and the current token will stop working. Any senders using the old token must be updated.",
   "automations.triggerCard.starterRemoved": "Starter removed",
   "automations.triggerCard.webhookPostToFire": "Webhook · POST to fire",
+  "automations.triggerCard.alertOpened": "A Monitor alert opens",
   "automations.builtin.badge": "Built-in",
   "automations.builtin.implementerDescription":
     "Picks up each unassigned card that lands in In Progress and works on it as the Super Agent. It is also what runs when someone clicks Run or Re-run on a card, delegates one to the agent, or the board retries a run. Turning it off stops it picking cards up on its own; Run on a card still works. The run follows the In Progress column's instructions and skills on the board; change them there.",

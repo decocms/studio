@@ -8086,7 +8086,8 @@ export interface StudioToolIO {
             | "chat_pr_opened"
             | "card_mention"
             | "jira_transition"
-            | "github_pull_request";
+            | "github_pull_request"
+            | "alert_opened";
           cron_expression: string | null;
           connection_id: string | null;
           event_type: string | null;
@@ -8172,7 +8173,8 @@ export interface StudioToolIO {
         | "chat_pr_opened"
         | "card_mention"
         | "jira_transition"
-        | "github_pull_request";
+        | "github_pull_request"
+        | "alert_opened";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
       event_type?: string | undefined;
@@ -8211,7 +8213,8 @@ export interface StudioToolIO {
         | "chat_pr_opened"
         | "card_mention"
         | "jira_transition"
-        | "github_pull_request";
+        | "github_pull_request"
+        | "alert_opened";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
     };

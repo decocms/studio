@@ -31,13 +31,13 @@ import { type Kysely, sql } from "kysely";
 import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
 import { ORDER_FORECAST_QUEUE } from "@/dispatch-queue/queue-names";
 import { getSettings } from "@/settings";
-import { AlertStorage } from "@/storage/alerts";
+import { type Alert, AlertStorage } from "@/storage/alerts";
 import {
   type MonitoredStore,
   OrderMonitorStorage,
 } from "@/storage/order-monitor";
 import type { Database } from "@/storage/types";
-import { emitAlertsUpdated } from "@/tools/alerts/events";
+import { emitAlertOpened } from "@/tools/alerts/events";
 import {
   alertBody,
   alertLink,
@@ -181,7 +181,7 @@ export async function writeStates(
     });
     await storage.upsertStates(organizationId, connectionId, states);
     const alerts = new AlertStorage(trx);
-    const opened: string[] = [];
+    const opened: Alert[] = [];
     for (const s of states) {
       if (s.status !== "alert" || prev.get(s.rule)?.status === "alert") {
         continue;
@@ -196,7 +196,7 @@ export async function writeStates(
         link: alertLink(orgSlug, connectionId, at, s.verdict),
         createdAt: at,
       });
-      if (alert) opened.push(alert.id);
+      if (alert) opened.push(alert);
     }
     return { prev, states, opened };
   });
@@ -267,7 +267,7 @@ async function evaluateOneStore(
     if (states.some((s) => prev.get(s.rule)?.status !== s.status)) {
       emitOrderMonitorEvaluated(organizationId, connectionId);
     }
-    for (const id of opened) emitAlertsUpdated(organizationId, id);
+    for (const alert of opened) emitAlertOpened(organizationId, alert);
     return { connectionId, day: read };
   } catch (err) {
     return {

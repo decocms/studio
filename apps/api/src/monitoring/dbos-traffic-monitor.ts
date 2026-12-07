@@ -21,7 +21,7 @@ import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
 import { isCustomerLakeConfigured } from "@/customer-lake/client";
 import { AlertStorage } from "@/storage/alerts";
 import type { Database } from "@/storage/types";
-import { emitAlertsUpdated } from "@/tools/alerts/events";
+import { emitAlertOpened } from "@/tools/alerts/events";
 import {
   loadTrafficThresholds,
   siteNames,
@@ -152,7 +152,7 @@ async function evaluateOrg(
         });
         if (alert) {
           opened++;
-          emitAlertsUpdated(organizationId, alert.id);
+          emitAlertOpened(organizationId, alert);
         }
       }
     }

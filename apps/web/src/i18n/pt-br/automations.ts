@@ -199,6 +199,7 @@ export const automations = {
     "Um novo token será gerado e o token atual deixará de funcionar. Quaisquer remetentes que usem o token antigo devem ser atualizados.",
   "automations.triggerCard.starterRemoved": "Disparador removido",
   "automations.triggerCard.webhookPostToFire": "Webhook · POST para disparar",
+  "automations.triggerCard.alertOpened": "Um alerta do Monitor abre",
   "automations.builtin.badge": "Nativa",
   "automations.builtin.implementerDescription":
     "Pega cada card sem dono que chega em In Progress e trabalha nele como o Super Agent. É também o que roda quando alguém clica em Run ou Re-run num card, delega um card ao agente, ou o board tenta uma run de novo. Desligar faz ele parar de pegar cards sozinho; o Run num card continua funcionando. A run segue as instruções e skills da coluna In Progress no board; mude lá.",

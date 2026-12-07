@@ -151,7 +151,7 @@ describe("writeStates opens an alert when a rule crosses into alert", () => {
     const again = await write(minute(33), "alert");
     expect(again?.opened).toHaveLength(1);
     expect((await alerts.list(ORG)).alerts.map((a) => a.id)).toEqual(
-      again!.opened,
+      again!.opened.map((a) => a.id),
     );
   });
 

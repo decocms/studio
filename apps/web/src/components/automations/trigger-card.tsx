@@ -138,6 +138,7 @@ export function TriggerCard({
               : null;
   const isJiraTransition = trigger.type === "jira_transition";
   const isGithubPullRequest = trigger.type === "github_pull_request";
+  const isAlertOpened = trigger.type === "alert_opened";
 
   const handleRemove = async () => {
     try {
@@ -283,7 +284,9 @@ export function TriggerCard({
                         })
                       : isWebhook
                         ? t("automations.triggerCard.webhookPostToFire")
-                        : `${trigger.event_type}${connectionName ? ` · ${connectionName}` : ""}`}
+                        : isAlertOpened
+                          ? t("automations.triggerCard.alertOpened")
+                          : `${trigger.event_type}${connectionName ? ` · ${connectionName}` : ""}`}
             </span>
             {isColumnTransition && <ColumnOrigin from={trigger.from} />}
             {isJiraTransition && <JiraOrigin from={trigger.from} />}

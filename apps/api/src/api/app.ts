@@ -258,6 +258,7 @@ import { buildOrgContext } from "../tools/task-board/org-context";
 import { registerMonitoringRetentionWorkflow } from "../monitoring/dbos-retention-workflow";
 import "../auth/install-studio-pack-workflow";
 import { cleanupOldMonitoringFiles } from "../monitoring/ndjson-retention";
+import { setAlertOpenedDispatcher } from "@/tools/alerts/events";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -2089,6 +2090,9 @@ export async function createApp(options: CreateAppOptions = {}) {
         },
         { idempotencyKey },
       ),
+  );
+  setAlertOpenedDispatcher((alert) =>
+    automationEventDispatcher.dispatchAlertOpened(alert),
   );
 
   // Orphan/crash recovery is owned by the external DBOS Conductor now: it

@@ -127,6 +127,10 @@ export interface AutomationsStorage {
     repoId: string,
     eventType: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
+  /** Active `alert_opened` triggers of the org's automations. */
+  findActiveAlertOpenedTriggers(
+    organizationId: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
   findActiveBoardColumnTriggers(): Promise<
     (AutomationTrigger & { automation: Automation })[]
@@ -668,6 +672,35 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         ...triggerFromDbRow(row),
         automation: automationFromAliasedRow(row),
       }));
+  }
+
+  async findActiveAlertOpenedTriggers(
+    organizationId: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]> {
+    const rows = await this.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select([
+        "t.id",
+        "t.automation_id",
+        "t.type",
+        "t.cron_expression",
+        "t.connection_id",
+        "t.event_type",
+        "t.params",
+        "t.last_run_at",
+        "t.api_key_id",
+        "t.created_at",
+        ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
+      ])
+      .where("t.type", "=", "alert_opened")
+      .where("a.organization_id", "=", organizationId)
+      .where("a.active", "=", true)
+      .execute();
+    return rows.map((row) => ({
+      ...triggerFromDbRow(row),
+      automation: automationFromAliasedRow(row),
+    }));
   }
 
   /**

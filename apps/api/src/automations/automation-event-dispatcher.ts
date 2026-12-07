@@ -13,6 +13,19 @@ import {
   type GithubPullRequestDelivery,
 } from "./github-pull-request";
 
+/** What an `alert_opened` run is told about the alert (storage/alerts.ts). */
+export interface OpenedAlert {
+  organizationId: string;
+  id: string;
+  source: string;
+  subjectId: string;
+  rule: string;
+  title: string;
+  body: string;
+  link: string | null;
+  createdAt: string;
+}
+
 // Resolves once the workflow is durably enqueued, not when it finishes.
 export type EventFireFn = (input: {
   automation: Automation;
@@ -176,6 +189,26 @@ export class AutomationEventDispatcher {
       fired += triggers.length;
     }
     return fired;
+  }
+
+  /**
+   * Fire the org's `alert_opened` triggers whose params match the alert; the
+   * number enqueued. The alert id is the event id, so an alert fires each
+   * trigger once however often this is called for it.
+   */
+  async dispatchAlertOpened(alert: OpenedAlert): Promise<number> {
+    const { organizationId, ...data } = alert;
+    const triggers = (
+      await this.storage.findActiveAlertOpenedTriggers(organizationId)
+    ).filter((trigger) => this.paramsMatch(trigger.params, data));
+    if (triggers.length === 0) return 0;
+    await this.fireTriggers(triggers, {
+      id: `alert:${alert.id}`,
+      source: "alerts",
+      type: "alert.opened",
+      data,
+    });
+    return triggers.length;
   }
 
   /**
