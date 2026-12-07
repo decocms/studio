@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { getSettings, setGlobalSettings } from "@/settings";
+import { getSettings, type Settings, setGlobalSettings } from "@/settings";
 import {
   callWorkerTool,
   forwardedArguments,
@@ -12,45 +12,44 @@ import {
 
 describe("workerOf", () => {
   const original = getSettings();
-  const configure = (
-    token: string | undefined,
-    urls: Record<string, string> | undefined,
-  ) =>
-    setGlobalSettings({
-      ...original,
-      channelsHubToken: token,
-      channelsWorkerUrls: urls,
-    });
+  const configure = (workers: Settings["channelsWorkers"]) =>
+    setGlobalSettings({ ...original, channelsWorkers: workers });
   afterEach(() => setGlobalSettings(original));
 
-  test("gives the source's worker and the hub token", () => {
-    configure("hub-token", { whatsapp: "http://worker.test" });
+  test("gives the source's worker and its own token", () => {
+    configure({
+      whatsapp: { url: "http://wa.test", token: "wa-token" },
+      discord: { url: "http://discord.test", token: "discord-token" },
+    });
     expect(workerOf("whatsapp")).toEqual({
-      origin: "http://worker.test",
-      token: "hub-token",
+      origin: "http://wa.test",
+      token: "wa-token",
+    });
+    expect(workerOf("discord")).toEqual({
+      origin: "http://discord.test",
+      token: "discord-token",
     });
   });
 
-  test("without a token or worker URLs, channel actions aren't configured", () => {
-    configure(undefined, { whatsapp: "http://worker.test" });
-    expect(() => workerOf("whatsapp")).toThrow(
-      "Channel actions aren't configured on this Studio.",
-    );
-    configure("hub-token", undefined);
+  test("without any worker, channel actions aren't configured", () => {
+    configure({});
     expect(() => workerOf("whatsapp")).toThrow(
       "Channel actions aren't configured on this Studio.",
     );
   });
 
   test("a source without its own worker says so", () => {
-    configure("hub-token", { discord: "http://worker.test" });
+    configure({ discord: { url: "http://worker.test", token: "t" } });
     expect(() => workerOf("whatsapp")).toThrow(
       "whatsapp has no worker configured.",
+    );
+    expect(() => workerOf("toString")).toThrow(
+      "toString has no worker configured.",
     );
   });
 
   test("a call to an unconfigured worker fails before any request", async () => {
-    configure(undefined, undefined);
+    configure({});
     await expect(
       callWorkerTool("whatsapp", "bot_say", {}, "member@example.com"),
     ).rejects.toThrow("aren't configured");

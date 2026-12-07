@@ -406,10 +406,10 @@ configMap:
     # default for every org; "false" is the fleet-wide kill switch, which puts
     # every new sandbox back on a full clone and install.
     # STUDIO_SANDBOX_REPO_SNAPSHOTS: "true"
-    # Each channel worker's origin, by source, for the CHANNELS_ACTION_* tools
-    # (with secret.CHANNELS_HUB_TOKEN). A JSON object of https URLs; anything
-    # else leaves the tools off.
-    # CHANNELS_WORKER_URLS: '{"whatsapp":"https://…","discord":"https://…"}'
+    # Each channel worker's https origin, one per source (WHATSAPP, DISCORD,
+    # SLACK, GCHAT, TEAMS, GRAIN), for the CHANNELS_ACTION_* tools. A source is
+    # on only with its secret.CHANNELS_WORKER_<SOURCE>_TOKEN too.
+    # CHANNELS_WORKER_WHATSAPP_URL: "https://…"
     # DECO_AI_GATEWAY_URL: ""      # the gateway's base url
     # Tiered plans. OFF by default, and turning it on is a fleet-wide
     # entitlement cutover, not a progressive rollout: with plans on, an org with
@@ -476,10 +476,11 @@ secret:
   # Read-only Postgres URL of the channels hub, copied into each channel
   # connection every minute. Leave unset to disable the copy.
   # CHANNELS_SOURCE_DATABASE_URL: ""
-  # Bearer every channel worker accepts as admin, for the CHANNELS_ACTION_*
-  # tools (pairing, bots, sending). Leave unset to disable them; they also
-  # need CHANNELS_WORKER_URLS in the config.
-  # CHANNELS_HUB_TOKEN: ""
+  # Bearer each channel worker accepts as admin, one per source (WHATSAPP,
+  # DISCORD, SLACK, GCHAT, TEAMS, GRAIN), for the CHANNELS_ACTION_* tools
+  # (pairing, bots, sending). Leave a source's unset to disable it; each also
+  # needs its CHANNELS_WORKER_<SOURCE>_URL in the config.
+  # CHANNELS_WORKER_WHATSAPP_TOKEN: ""
   # Optional internal NATS credentials. Prefer secret.secretName or
   # externalSecret for production GitOps so credentials are not stored in
   # plain values files.

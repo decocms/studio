@@ -1,14 +1,14 @@
 /**
  * Studio's way to each channel worker's own actions (pairing a number,
  * connecting a bot, sending a message), which stay on the workers where the
- * sessions live. Each worker's MCP (`<origin>/api/mcp`) accepts
- * CHANNELS_HUB_TOKEN as admin for every account it holds, so who may run
- * what, and on which account, is decided before this is called
+ * sessions live. Each worker's MCP (`<origin>/api/mcp`) accepts its
+ * CHANNELS_WORKER_<SOURCE>_TOKEN as admin for every account it holds, so who
+ * may run what, and on which account, is decided before this is called
  * (`action-binding.ts`); the worker is only told who acts (`_viewer`).
  * Arguments and results carry message content: never log them.
  */
 import { z } from "zod";
-import { getSettings } from "@/settings";
+import { type ChannelWorkerSource, getSettings } from "@/settings";
 
 const WorkerTool = z.object({
   name: z.string(),
@@ -129,17 +129,19 @@ async function readCapped(res: Response): Promise<string> {
 
 /**
  * Where `source`'s worker answers and the token it takes. Throws when this
- * Studio has no token or no worker for `source`, so an action can say so
- * before it checks the caller's arguments.
+ * Studio has no worker for `source`, so an action can say so before it
+ * checks the caller's arguments.
  */
 export function workerOf(source: string): { origin: string; token: string } {
-  const { channelsHubToken, channelsWorkerUrls } = getSettings();
-  if (!channelsHubToken || !channelsWorkerUrls) {
+  const workers = getSettings().channelsWorkers;
+  const worker = Object.hasOwn(workers, source)
+    ? workers[source as ChannelWorkerSource]
+    : undefined;
+  if (worker) return { origin: worker.url, token: worker.token };
+  if (Object.keys(workers).length === 0) {
     throw new Error("Channel actions aren't configured on this Studio.");
   }
-  const origin = channelsWorkerUrls[source];
-  if (!origin) throw new Error(`${source} has no worker configured.`);
-  return { origin, token: channelsHubToken };
+  throw new Error(`${source} has no worker configured.`);
 }
 
 /** One JSON-RPC call to `source`'s worker; the result, or throws. */

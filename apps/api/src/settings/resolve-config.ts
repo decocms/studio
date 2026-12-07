@@ -6,7 +6,13 @@
 
 import { homedir } from "os";
 import { z } from "zod";
-import type { DispatchRole, Settings } from "./types";
+import {
+  CHANNEL_WORKER_SOURCES,
+  type ChannelWorker,
+  type ChannelWorkerSource,
+  type DispatchRole,
+  type Settings,
+} from "./types";
 import { parseMcpAppUrlOrigins } from "@decocms/shared/mcp-apps/app-url";
 
 const DISPATCH_ROLES = new Set<DispatchRole>(["all", "worker", "api"]);
@@ -139,34 +145,36 @@ function parseHostOriginMap(value: string | undefined): Record<string, string> {
   return map;
 }
 
-const WorkerUrlsSchema = z.record(
-  z.string().min(1),
-  z.url({ protocol: /^https$/ }),
-);
+const WorkerUrlSchema = z.url({ protocol: /^https$/ });
 
 /**
- * `{"whatsapp":"https://…"}` → the map. Anything malformed turns the whole
- * feature off with a warning: a half-read map could send a call to the wrong
- * worker, and an optional feature must not stop the process from booting.
+ * Each source's worker from CHANNELS_WORKER_<SOURCE>_URL and
+ * CHANNELS_WORKER_<SOURCE>_TOKEN. A source with only one of the two, or a
+ * URL that isn't https, is left off with a warning: an optional feature must
+ * not stop the process from booting, and the other sources still work.
  */
-function parseWorkerUrls(
-  value: string | undefined,
-): Record<string, string> | undefined {
-  if (!value) return undefined;
-  let json: unknown;
-  try {
-    json = JSON.parse(value);
-  } catch {
-    json = undefined;
+function parseChannelWorkers(
+  envVars: Record<string, string | undefined>,
+): Partial<Record<ChannelWorkerSource, ChannelWorker>> {
+  const workers: Partial<Record<ChannelWorkerSource, ChannelWorker>> = {};
+  for (const source of CHANNEL_WORKER_SOURCES) {
+    const prefix = `CHANNELS_WORKER_${source.toUpperCase()}`;
+    const url = envVars[`${prefix}_URL`] || undefined;
+    const token = envVars[`${prefix}_TOKEN`] || undefined;
+    if (!url && !token) continue;
+    if (!url || !token) {
+      console.warn(
+        `${prefix}: ignored, needs both ${prefix}_URL and ${prefix}_TOKEN`,
+      );
+      continue;
+    }
+    if (!WorkerUrlSchema.safeParse(url).success) {
+      console.warn(`${prefix}_URL: ignored, expected an https URL`);
+      continue;
+    }
+    workers[source] = { url, token };
   }
-  const parsed = WorkerUrlsSchema.safeParse(json);
-  if (!parsed.success) {
-    console.warn(
-      "CHANNELS_WORKER_URLS: ignored, expected a JSON object of source → https URL",
-    );
-    return undefined;
-  }
-  return parsed.data;
+  return workers;
 }
 
 function toNonNegativeIntegerOrDefault(
@@ -484,8 +492,7 @@ export function resolveConfig(
     planDiagnosisMcpUrl: envVars.PLAN_DIAGNOSIS_MCP_URL || undefined,
     channelsSourceDatabaseUrl:
       envVars.CHANNELS_SOURCE_DATABASE_URL || undefined,
-    channelsHubToken: envVars.CHANNELS_HUB_TOKEN || undefined,
-    channelsWorkerUrls: parseWorkerUrls(envVars.CHANNELS_WORKER_URLS),
+    channelsWorkers: parseChannelWorkers(envVars),
     planEngineMaxDailyStarts: toNonNegativeIntegerOrDefault(
       "PLAN_ENGINE_MAX_DAILY_STARTS",
       envVars.PLAN_ENGINE_MAX_DAILY_STARTS,
