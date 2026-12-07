@@ -122,21 +122,24 @@ const RETIRE_SWEEP_MS = 30 * 60_000;
 /** How long before Freestyle's auto-delete the retire sweep looks at a VM. */
 const RETIRE_MARGIN_MS = 2 * 60 * 60_000;
 /** A VM older than this is no longer kept for its unsaved work. */
-const KEEP_UNSAVED_MAX_MS = 30 * 24 * 60 * 60_000;
+const KEEP_UNSAVED_MAX_MS = 3 * 24 * 60 * 60_000;
 /**
  * Exits 0 when the sandbox's repo has nothing git's remote lacks: no changed
- * or untracked file, no commit outside a remote-tracking ref. A sandbox with
- * no repository still has the directory, without `.git`, and has nothing to
- * lose. Local only, so
- * an expired push token can't make a clean VM look unsaved. Any git failure
- * exits non-zero, which keeps the VM.
+ * or untracked file, no commit outside a remote-tracking ref or a branch head
+ * `ls-remote` lists. A `--depth 1` clone tracks only the branch it cloned, so
+ * a branch pushed later has no remote-tracking ref; `ls-remote` covers it.
+ * When `ls-remote` fails (an expired push token), the local refs still decide,
+ * so a token can't make a clean VM look unsaved. A sandbox with no repository
+ * still has the directory, without `.git`, and has nothing to lose. Any other
+ * git failure exits non-zero, which keeps the VM.
  */
 const NOTHING_UNSAVED = `docker exec ${CONTAINER} sh -c ${shellQuote(
   [
     `cd ${WORKDIR}/repo 2>/dev/null || exit 0`,
     `[ -e .git ] || exit 0`,
     `s=$(git -c safe.directory='*' status --porcelain) || exit 1`,
-    `c=$(git -c safe.directory='*' log --branches --not --remotes -1 --format=%H) || exit 1`,
+    `r=$({ git -c safe.directory='*' for-each-ref --format='%(objectname)' refs/remotes; GIT_TERMINAL_PROMPT=0 git -c safe.directory='*' -c credential.helper= -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 ls-remote --heads origin 2>/dev/null | cut -f1; } | git -c safe.directory='*' cat-file --batch-check='%(objectname) %(objecttype)' | sed -n 's/^\\([0-9a-f]*\\) commit$/^\\1/p')`,
+    `c=$(printf '%s\\n' "$r" | git -c safe.directory='*' rev-list --branches --stdin -1) || exit 1`,
     `[ -z "$s" ] && [ -z "$c" ]`,
   ].join("; "),
 )}`;
@@ -1579,9 +1582,11 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   /**
    * Look at every paused VM of ours that Freestyle is about to delete. One with
    * nothing unsaved is deleted now. One whose repo holds work git's remote
-   * lacks is started and paused again, which resets Freestyle's clock, so it
-   * stays until a returning user's next run pushes the work (or for
-   * `KEEP_UNSAVED_MAX_MS`). Returns the handles deleted; never throws.
+   * lacks is stopped, which pushes the work, and deleted once that push is
+   * confirmed. When it isn't, the VM is paused again, which resets Freestyle's
+   * clock, so it stays until a returning user's next run pushes the work; past
+   * `KEEP_UNSAVED_MAX_MS` it is deleted anyway. Returns the handles deleted;
+   * never throws.
    *
    * ponytail: a kept VM costs one start a day; a per-VM "kept" mark would
    * save that if many pile up.
@@ -1631,26 +1636,38 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
     const deletesAt = lastUp + data.autoDeleteSeconds * 1000;
     if (Date.now() < deletesAt - RETIRE_MARGIN_MS) return null;
-    if (Date.now() - Date.parse(data.createdAt) > KEEP_UNSAVED_MAX_MS) {
-      return null;
-    }
+    const keepable =
+      Date.now() - Date.parse(data.createdAt) <= KEEP_UNSAVED_MAX_MS;
     const vm = this.freestyle.vms.ref(data.id);
+    const retire = async (why: string) => {
+      await vm.delete();
+      this.lookups.delete(handle);
+      this.appIngress.delete(handle);
+      console.log(`[${LOG_LABEL}] retired ${handle}: ${why}`);
+      return handle;
+    };
     try {
       await vm.start();
       const { statusCode } = await vm.exec({
         command: NOTHING_UNSAVED,
         timeoutMs: 60_000,
       });
-      if (statusCode === 0) {
-        await vm.delete();
-        this.lookups.delete(handle);
-        this.appIngress.delete(handle);
-        console.log(`[${LOG_LABEL}] retired ${handle}: nothing unsaved`);
-        return handle;
-      }
+      if (statusCode === 0) return await retire("nothing unsaved");
       // A user who came back while this ran keeps their VM running.
       const idleMs = await daemonIdleMs(this.daemonUrl(handle));
-      if (idleMs === null || idleMs >= RETIRE_MARGIN_MS) await pauseVm(vm);
+      if (idleMs !== null && idleMs < RETIRE_MARGIN_MS) return null;
+      // The daemon's shutdown sync pushes the work, to a rescue branch when
+      // the remote branch moved on.
+      if (await this.syncedOnShutdown(vm)) {
+        return await retire("pushed its unsaved work on shutdown");
+      }
+      if (!keepable) {
+        return await retire("unsaved work could not be pushed, past keeping");
+      }
+      await vm
+        .exec({ command: `docker start ${SIDECAR} ${CONTAINER}` })
+        .catch(() => {});
+      await pauseVm(vm);
       console.warn(
         `[${LOG_LABEL}] kept ${handle} (VM ${data.id}): its repo has work that is not on the remote`,
       );
