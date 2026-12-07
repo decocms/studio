@@ -7,9 +7,8 @@
  *
  * A no-op without CHANNELS_SOURCE_DATABASE_URL, and it only copies into
  * connections a deployment admin linked to the hub, in orgs with
- * `channels_enabled` on. Every tenth minute it also brings each linked
- * conversation's account labels back in step (never its visibility), one window per
- * pass, since the hub changes those without moving its cursor. The copy also
+ * `channels_enabled` on. Labels and visibility are Studio's: the copy brings
+ * neither (see `hub-forwarder.ts`). The copy also
  * finds the files workers stored for its messages and removes those of
  * messages deleted or withheld (see `hub-forwarder.ts`). After each
  * connection's copy, a bounded pass keeps its people's pictures in the org's
@@ -33,9 +32,6 @@ export interface ChannelsHubForwarderRuntime {
   db: Kysely<Database>;
   sourceDatabaseUrl: string | undefined;
 }
-
-/** Minutes between passes that re-read every linked conversation's rules. */
-const RULES_EVERY_MINUTES = 10;
 
 /** Time a tick may spend on people's pictures, all connections together. */
 const AVATARS_TICK_BUDGET_MS = 25_000;
@@ -77,17 +73,12 @@ function hubPool(connectionString: string): Pool {
 }
 
 async function hubForwarderWorkflowFn(
-  scheduledTime: Date,
+  _scheduledTime: Date,
   _currentTime: Date,
 ): Promise<void> {
   // Env-derived, identical on every pod — deterministic across replays.
   const { db, sourceDatabaseUrl } = requireRuntime();
   if (!sourceDatabaseUrl) return;
-  // From the scheduled time, so a replay makes the same choice.
-  const rulesPass =
-    scheduledTime.getUTCMinutes() % RULES_EVERY_MINUTES === 0
-      ? Math.floor(scheduledTime.getTime() / (RULES_EVERY_MINUTES * 60_000))
-      : undefined;
 
   const connections = await DBOS.runStep(
     () => new ChannelsStorage(db).listSourceSyncs(),
@@ -105,10 +96,7 @@ async function hubForwarderWorkflowFn(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
-          {
-            rulesPass,
-            files: channelOrgFs(db, connection.organizationId),
-          },
+          { files: channelOrgFs(db, connection.organizationId) },
         );
         // After the messages, in the same step: it adds none to the workflow.
         await syncConnectionAvatars(

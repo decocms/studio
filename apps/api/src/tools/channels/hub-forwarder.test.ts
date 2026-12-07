@@ -3,7 +3,6 @@ import {
   type HubConversation,
   type HubMessage,
   resolveBatchFiles,
-  rulesOf,
   takeInOrder,
   toEvents,
 } from "./hub-forwarder";
@@ -23,7 +22,6 @@ const conversation = (
   started_at: null,
   last_message_at: null,
   deleted_at: null,
-  accounts: null,
   ...extra,
 });
 
@@ -188,38 +186,16 @@ describe("toEvents", () => {
   });
 });
 
-describe("rulesOf", () => {
-  test("carries the labels and nothing about visibility", () => {
-    expect(rulesOf(conversation("a", "t", { accounts: ["acme"] }))).toEqual({
-      id: "a",
-      labels: [{ key: "account", value: "acme" }],
-    });
-  });
-
-  test("accounts become sorted, distinct `account` labels; blank ones are dropped", () => {
-    expect(
-      rulesOf(
-        conversation("a", "t", { accounts: ["beta", "acme", "beta", " "] }),
-      ).labels,
-    ).toEqual([
-      { key: "account", value: "acme" },
-      { key: "account", value: "beta" },
-    ]);
-    expect(rulesOf(conversation("a", "t", { accounts: null })).labels).toEqual(
-      [],
-    );
-  });
-
-  test("conversation events carry the labels and no visibility", () => {
+describe("labels and visibility", () => {
+  test("conversation events carry neither: both are Studio's", () => {
     const [event] = toEvents("whatsapp", {
-      conversations: [conversation("a", "t", { accounts: ["acme"] })],
+      conversations: [conversation("a", "t")],
       messages: [],
       people: [],
     });
     const sent = event?.type === "conversation.upsert" && event.conversation;
-    expect(sent).toMatchObject({
-      labels: [{ key: "account", value: "acme" }],
-    });
+    expect(sent).toMatchObject({ id: "a" });
+    expect(sent).not.toHaveProperty("labels");
     expect(sent).not.toHaveProperty("visibility");
   });
 });

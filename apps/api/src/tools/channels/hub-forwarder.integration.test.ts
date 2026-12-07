@@ -59,7 +59,6 @@ describe("hub forwarder", () => {
     id: string,
     opts: {
       limit?: number;
-      rulesPass?: number;
       files?: ForwarderFiles;
       maxRemovals?: number;
     } = {},
@@ -419,7 +418,7 @@ describe("hub forwarder", () => {
     await setFlag(orgId, true);
   });
 
-  test("brings the hub's accounts along as labels; a new conversation is internal whatever the hub says", async () => {
+  test("leaves the hub's accounts behind; a new conversation is internal whatever the hub says", async () => {
     const { id, hubId } = await connect();
     await conversation(hubId, "client-group", 10, { visibility: "external" });
     await grant("client-group", "acme");
@@ -431,16 +430,14 @@ describe("hub forwarder", () => {
       limit: 10,
     });
     const byId = new Map(page.conversations.map((c) => [c.id, c]));
-    // External in the hub: Studio decides that for itself.
+    // External in the hub, tied to an account there: Studio decides both.
     expect(byId.get("client-group")?.visibility).toBe("internal");
-    expect(
-      byId.get("client-group")?.labels.map((l) => `${l.key}=${l.value}`),
-    ).toEqual(["account=acme"]);
+    expect(byId.get("client-group")?.labels).toEqual([]);
     expect(byId.get("pending-group")?.visibility).toBe("internal");
     expect(byId.get("pending-group")?.labels).toEqual([]);
   });
 
-  test("a visibility set in Studio survives the hub's copies and rules passes", async () => {
+  test("a visibility set in Studio survives the hub's copies", async () => {
     const { id, hubId } = await connect();
     await conversation(hubId, "opened-here-group", 10, {
       visibility: "internal",
@@ -474,58 +471,64 @@ describe("hub forwarder", () => {
       visibility: "external",
     });
     await forward(id);
-    await forward(id, { rulesPass: 0 });
     const after = await visibilityOf();
     expect(after.get("opened-here-group")).toBe("external");
     expect(after.get("external-in-hub-group")).toBe("internal");
   });
 
-  test("a rules pass picks up changes the hub makes without moving its cursor", async () => {
+  test("labels are Studio's: a label removed here stays removed, and older copied ones stay put", async () => {
     const { id, hubId } = await connect();
-    await conversation(hubId, "moving-group", 10);
+    await conversation(hubId, "labelled-group", 10);
+    await grant("labelled-group", "acme");
     await forward(id);
+    const labelsOf = async () =>
+      (
+        await channels.listConversations(orgId, { connectionId: id, limit: 10 })
+      ).conversations[0]?.labels.map(
+        (l) => `${l.key}=${l.value} (${l.source})`,
+      );
+    expect(await labelsOf()).toEqual([]);
 
-    // The hub restamps rules without touching mirrored_at.
-    await admin.query(
-      `UPDATE channels.conversations SET visibility = 'external' WHERE id = 'whatsapp:moving-group'`,
-    );
-    await grant("moving-group", "acme");
-    await forward(id);
-    let [conv] = (
-      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
-    ).conversations;
-    expect(conv?.visibility).toBe("internal");
-
-    await forward(id, { rulesPass: 0 });
-    [conv] = (
-      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
-    ).conversations;
-    // The labels follow the hub; the visibility stays Studio's.
-    expect(conv?.visibility).toBe("internal");
-    expect(conv?.labels.map((l) => l.value)).toEqual(["acme"]);
-
-    // A label a person set survives the source dropping its own.
+    // A person labels it, the hub re-stamps it: the label stays.
     const { value } = await channels.createLabel(orgId, {
-      key: "topic",
-      value: "billing",
+      key: "account",
+      value: "acme",
     });
     if (!value) throw new Error("no value");
     await channels.labelConversation(orgId, {
       connectionId: id,
-      conversationId: "moving-group",
+      conversationId: "labelled-group",
       add: [value.id],
       remove: [],
     });
-    await admin.query(
-      `DELETE FROM channels.org_access WHERE conversation_id = 'whatsapp:moving-group'`,
-    );
-    await forward(id, { rulesPass: 0 });
-    [conv] = (
-      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
-    ).conversations;
-    expect(conv?.labels.map((l) => `${l.key}=${l.value}`)).toEqual([
-      "topic=billing",
+    await conversation(hubId, "labelled-group", 5, { title: "Renamed" });
+    expect(await forward(id)).toEqual({ forwarded: 1 });
+    expect(await labelsOf()).toEqual(["account=acme (manual)"]);
+
+    // Removed here, it doesn't come back from the hub's account link.
+    await channels.labelConversation(orgId, {
+      connectionId: id,
+      conversationId: "labelled-group",
+      add: [],
+      remove: [value.id],
+    });
+    await conversation(hubId, "labelled-group", 4, { title: "Again" });
+    expect(await forward(id)).toEqual({ forwarded: 1 });
+    expect(await labelsOf()).toEqual([]);
+
+    // One an earlier forwarder set (`ingest`) is left as it is.
+    await channels.ingest(orgId, id, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "labelled-group",
+          labels: [{ key: "account", value: "acme" }],
+        },
+      },
     ]);
+    await conversation(hubId, "labelled-group", 3, { title: "Once more" });
+    expect(await forward(id)).toEqual({ forwarded: 1 });
+    expect(await labelsOf()).toEqual(["account=acme (ingest)"]);
   });
 
   test("a conversation the hub hands to another connection moves in Studio, copied once", async () => {
@@ -609,7 +612,7 @@ describe("hub forwarder", () => {
     await admin.query(
       `UPDATE channels.conversations SET visibility = 'external' WHERE id = 'whatsapp:handover-group'`,
     );
-    expect(await forward(b.id, { rulesPass: 0 })).toEqual({ forwarded: 2 });
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
     expect(await moved()).toEqual([
       ["m1", "edited", { withheld: false }],
       ["m2", null, { withheld: true }],
