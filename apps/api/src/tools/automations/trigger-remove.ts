@@ -10,6 +10,7 @@ import { syncTriggerDeleted } from "../../automations/dbos-sync";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
 import { configureTriggerOnMcp } from "./configure-trigger";
+import { revokeWebhookTriggerKey } from "./webhook-trigger";
 
 export const AUTOMATION_TRIGGER_REMOVE = defineTool({
   name: "AUTOMATION_TRIGGER_REMOVE",
@@ -79,18 +80,8 @@ export const AUTOMATION_TRIGGER_REMOVE = defineTool({
     }
 
     // Webhook triggers own a Better Auth API key — revoke it so a leaked
-    // token can't keep firing the now-deleted webhook. Best-effort: if the
-    // delete fails the trigger row is already gone, so the URL is dead.
-    if (trigger.type === "webhook" && trigger.api_key_id) {
-      try {
-        await ctx.boundAuth.apiKey.delete(trigger.api_key_id);
-      } catch (err) {
-        console.warn(
-          `[trigger-remove] failed to delete api key ${trigger.api_key_id} for trigger ${trigger.id}:`,
-          err instanceof Error ? err.message : err,
-        );
-      }
-    }
+    // token can't keep firing the now-deleted webhook.
+    await revokeWebhookTriggerKey(ctx, trigger, "trigger-remove");
 
     return { success };
   },
