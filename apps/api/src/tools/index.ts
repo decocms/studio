@@ -339,6 +339,8 @@ export const CORE_TOOLS = [
   AiProvidersTools.AI_PLAN_LIST,
   AiProvidersTools.AI_PLAN_SET,
   AiProvidersTools.AI_PLAN_INVOICE_UPGRADE,
+  AiProvidersTools.AI_CREDITS_INVOICE_STATUS,
+  AiProvidersTools.AI_CREDITS_INVOICE_TOPUP,
   CodexSubscriptionTools.CODEX_SUBSCRIPTION_CONNECT,
   CodexSubscriptionTools.CODEX_SUBSCRIPTION_STATUS,
   SubscriptionUsageTools.SUBSCRIPTION_USAGE_GET,
