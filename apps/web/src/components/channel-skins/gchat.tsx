@@ -22,6 +22,8 @@ import {
   Media,
   Reactions,
   Skinned,
+  ThreadLine,
+  ThreadStub,
   who,
 } from "./parts.tsx";
 import type { SkinProps } from "./types.ts";
@@ -54,6 +56,15 @@ export function GChat({
         if (it.type === "day") return <Notice key={it.key}>{it.label}</Notice>;
         const { m, first } = it;
         if (m.system) return <Notice key={it.key}>{m.system}</Notice>;
+        if (m.stub)
+          return (
+            <ThreadStub
+              key={it.key}
+              m={m}
+              onThread={onThread}
+              className={cn("mt-3 text-[13px]", faces ? "pl-12" : "pl-3")}
+            />
+          );
         const next = items[i + 1];
         const last = !(next?.type === "message" && !next.first);
         const action = actions?.(m);
@@ -151,20 +162,11 @@ export function GChat({
                 className="mt-1"
                 chip="sk-gc-chip flex items-center gap-1 rounded-full px-2 py-0.5"
               />
-              {m.thread ? (
-                <button
-                  type="button"
-                  onClick={() => onThread?.(m)}
-                  disabled={!onThread}
-                  className="sk-link focus-ring mt-1 rounded px-1 text-xs font-medium enabled:hover:underline"
-                >
-                  {m.thread.count
-                    ? m.thread.count === 1
-                      ? t("channelSkins.repliesOne")
-                      : t("channelSkins.replies", { count: m.thread.count })
-                    : (m.thread.title ?? t("channelSkins.viewThread"))}
-                </button>
-              ) : null}
+              <ThreadLine
+                m={m}
+                onThread={onThread}
+                className="mt-1 px-1 text-xs"
+              />
             </div>
             {action ? (
               <div className="self-center opacity-0 transition-opacity duration-150 group-hover/m:opacity-100 focus-within:opacity-100">

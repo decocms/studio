@@ -99,6 +99,13 @@ export const channels = {
   "channelSkins.repliesOne": "1 resposta",
   "channelSkins.replies": "{count} respostas",
   "channelSkins.viewThread": "Ver thread",
+  "channelSkins.lastReply": "Última resposta {time}",
+  "channelSkins.threadStarted": "Thread iniciada em {date}",
+  "channelSkins.threadStartedEarlier": "Thread iniciada antes",
+  "channels.thread.title": "Thread",
+  "channels.thread.close": "Fechar thread",
+  "channels.thread.rootMissing":
+    "A primeira mensagem desta thread não está guardada no Studio.",
   "channelSkins.someone": "alguém",
   "channelSkins.channel": "canal",
   "channelSkins.group": "grupo",

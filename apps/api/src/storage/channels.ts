@@ -1670,7 +1670,12 @@ export class ChannelsStorage {
       ]);
   }
 
-  /** A conversation's messages, newest first; deleted ones included, marked. */
+  /**
+   * A conversation's messages, newest first; deleted ones included, marked.
+   * With `threadId`, only that thread: the messages that carry it, and its
+   * first message by id (on Slack the first message is stored before it has
+   * replies, so it may carry no `thread_id`; its id is the thread's).
+   */
   async listMessages(
     organizationId: string,
     opts: {
@@ -1678,6 +1683,7 @@ export class ChannelsStorage {
       conversationId: string;
       limit: number;
       before?: string;
+      threadId?: string;
     },
     scope: ChannelReadScope | null = null,
   ): Promise<{ messages: ChannelMessage[]; nextBefore: string | null }> {
@@ -1690,6 +1696,15 @@ export class ChannelsStorage {
       .where("m.conversation_id", "=", opts.conversationId);
     const filters = conversationFilters("c", scope);
     if (filters.length) q = q.where(messageFilter("m", filters));
+    const threadId = opts.threadId;
+    if (threadId) {
+      q = q.where((eb) =>
+        eb.or([
+          eb("m.thread_id", "=", threadId),
+          eb("m.external_id", "=", threadId),
+        ]),
+      );
+    }
     if (before) {
       q = q.where(
         sql<boolean>`(m.ts, m.external_id) < (${before.ts}::timestamptz, ${before.e})`,
