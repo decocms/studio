@@ -227,6 +227,13 @@ export interface EnsureOptions {
    * elsewhere and without `repo`.
    */
   repoSnapshot?: boolean;
+  /**
+   * With `repoSnapshot`, while the default branch's current head has no
+   * snapshot yet, start from the repo's last built one and bring it to the
+   * head before the claim, so the daemon's install only adds what changed.
+   * Without it, only a sandbox whose branch checkout fetches does that.
+   */
+  repoSnapshotFallback?: boolean;
   /** Frozen for the sandbox's lifetime — changing requires recreate. */
   env?: Record<string, string>;
   /**

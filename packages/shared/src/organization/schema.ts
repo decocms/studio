@@ -407,6 +407,12 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Channels: connect outside sources (WhatsApp, Discord, Slack…) whose workers push conversations into Studio, and read and search them. Off by default; with it off the CHANNELS_* tools refuse. Ingestion still answers for connections already created.",
     ),
+  sandbox_snapshot_fallback: z
+    .boolean()
+    .optional()
+    .describe(
+      "Freestyle sandboxes start from the repository's last built snapshot while the snapshot of the default branch's newest commit builds: the sandbox fetches that commit, or its own branch, and installs only what changed, instead of cloning and installing from nothing. Off by default.",
+    ),
   order_monitor_shopify: z
     .boolean()
     .optional()

@@ -12,7 +12,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Freestyle, FreestyleApiError } from "freestyle";
 import { sleep } from "@decocms/shared/std";
-import { FreestyleSandboxProvider, fetchesOnClaim } from "./freestyle";
+import {
+  FreestyleSandboxProvider,
+  fetchesOnClaim,
+  pickRepoSnapshot,
+} from "./freestyle";
+import type {
+  RepoSnapshotPointer,
+  RepoSnapshotRef,
+  RepoSnapshotStore,
+} from "./repo-snapshot-store";
 
 const ID = { userId: "u1", projectRef: "agent:org:vmcp:feature-x" };
 const realFetch = globalThis.fetch;
@@ -655,11 +664,13 @@ describe("repo snapshots", () => {
     userEmail: "u@example.com",
   };
 
-  function client(opts: { tokenLeft?: boolean } = {}) {
+  function client(opts: { tokenLeft?: boolean; refreshFails?: boolean } = {}) {
     const snapshots: string[] = [];
     const creates: Record<string, unknown>[] = [];
     const posted: string[] = [];
     const commands: string[] = [];
+    const execs: { command: string; env?: Record<string, string> }[] = [];
+    let deletes = 0;
     const vm = {
       exec: async ({
         command,
@@ -669,7 +680,19 @@ describe("repo snapshots", () => {
         env?: Record<string, string>;
       }) => {
         commands.push(command);
+        execs.push({ command, env });
         if (env?.DAEMON_BODY) posted.push(env.DAEMON_BODY);
+        if (command.includes("rev-parse HEAD &&")) {
+          return { statusCode: 0, stdout: `${head}\n${BUILT_LOCK}\n` };
+        }
+        if (env?.GIT_URL) {
+          return opts.refreshFails
+            ? {
+                statusCode: 128,
+                stderr: `fatal: unable to access '${CLONE_URL}'`,
+              }
+            : { statusCode: 0, stdout: `${REFRESHED_LOCK}\n` };
+        }
         if (command.includes("/health")) {
           return { statusCode: 0, stdout: '{"ready":true}' };
         }
@@ -684,7 +707,9 @@ describe("repo snapshots", () => {
       snapshot: async ({ slug }: { slug: string }) => {
         snapshots.push(slug);
       },
-      delete: async () => {},
+      delete: async () => {
+        deletes++;
+      },
     };
     const fake = {
       vms: {
@@ -708,7 +733,37 @@ describe("repo snapshots", () => {
         },
       },
     } as unknown as Freestyle;
-    return { fake, snapshots, creates, posted, commands };
+    return {
+      fake,
+      snapshots,
+      creates,
+      posted,
+      commands,
+      execs,
+      deletes: () => deletes,
+    };
+  }
+
+  const BUILT_LOCK = "0123456789abcdef";
+  const REFRESHED_LOCK = "fedcba9876543210";
+
+  /** The store every replica of one Studio shares, in memory. */
+  function sharedStore() {
+    const rows = new Map<string, RepoSnapshotPointer>();
+    const forgotten: string[] = [];
+    const keyOf = (r: RepoSnapshotRef) =>
+      `${r.orgId} ${r.repoUrl}${r.installCommand ? ` install:${r.installCommand}` : ""}`;
+    const store: RepoSnapshotStore = {
+      get: async (r) => rows.get(keyOf(r)) ?? null,
+      put: async (r, pointer) => {
+        rows.set(keyOf(r), pointer);
+      },
+      forget: async (r, slug) => {
+        forgotten.push(slug);
+        if (rows.get(keyOf(r))?.slug === slug) rows.delete(keyOf(r));
+      },
+    };
+    return { store, rows, forgotten };
   }
 
   const ref = (name: string) => ({
@@ -995,6 +1050,367 @@ describe("repo snapshots", () => {
     expect(snapshots).toHaveLength(0);
     expect(creates.filter((c) => !c.slug).length).toBe(builds);
     provider.close();
+  });
+
+  describe("the last built snapshot, shared across replicas", () => {
+    const fallback = {
+      tenant: TENANT,
+      repo: { ...REPO, branch: "main" },
+      repoSnapshot: true,
+      repoSnapshotFallback: true,
+    };
+
+    /** Replica A builds the snapshot of the current head and records it. */
+    async function builtByAnotherReplica() {
+      const shared = sharedStore();
+      const a = client();
+      const replicaA = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: a.fake,
+        repoSnapshotStore: shared.store,
+      });
+      await replicaA.ensure(ref("a"), fallback);
+      await settled(() => shared.rows.size === 1);
+      replicaA.close();
+      return { ...shared, built: a.snapshots[0]! };
+    }
+
+    test("a build records its snapshot, head and lockfile hash", async () => {
+      const { rows, built } = await builtByAnotherReplica();
+      expect([...rows.entries()]).toEqual([
+        [
+          "org-1 https://github.com/acme/site",
+          {
+            baseSnapshot: expect.stringMatching(/^studio-sandbox-/),
+            slug: built,
+            head: "a".repeat(40),
+            lockfileHash: BUILT_LOCK,
+          },
+        ],
+      ]);
+    });
+
+    test("an install override keeps its own last snapshot", async () => {
+      const { store, rows, built } = await builtByAnotherReplica();
+      const filtered = {
+        ...fallback,
+        workload: {
+          runtime: "node" as const,
+          installCommand: "bun install --filter web",
+        },
+      };
+      head = "b".repeat(40);
+      const b = client();
+      const replicaB = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: b.fake,
+        repoSnapshotStore: store,
+      });
+      // The default install's last snapshot is not the override's.
+      await replicaB.ensure(ref("b"), filtered);
+      const forked = b.creates.find((c) => c.slug)?.snapshotId;
+      expect(forked).not.toBe(built);
+      expect(String(forked)).toStartWith("studio-sandbox-");
+      await settled(() => rows.size === 2);
+      expect(
+        rows.get(
+          "org-1 https://github.com/acme/site install:bun install --filter web",
+        )?.slug,
+      ).toBe(b.snapshots[0]);
+      expect(rows.get("org-1 https://github.com/acme/site")?.slug).toBe(built);
+      replicaB.close();
+    });
+
+    test("while the new head builds, the default branch forks the last snapshot and moves it to the head", async () => {
+      const { store, built } = await builtByAnotherReplica();
+      head = "b".repeat(40);
+      const b = client();
+      const replicaB = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: b.fake,
+        repoSnapshotStore: store,
+      });
+      // Moved before the claim, so the claim's checkout step sees the new HEAD.
+      let movedBeforeClaim: boolean | undefined;
+      const remote = globalThis.fetch;
+      globalThis.fetch = Object.assign(
+        (input: string | URL | Request, init?: RequestInit) => {
+          if (String(input).endsWith("/_sandbox/config")) {
+            movedBeforeClaim ??= b.execs.some((e) => e.env?.GIT_URL);
+          }
+          return remote(input, init);
+        },
+        { preconnect: realFetch.preconnect },
+      );
+      const sb = await replicaB.ensure(ref("b"), fallback);
+      expect(b.creates.find((c) => c.slug)?.snapshotId).toBe(built);
+      expect(sb.warmPoolAdopted).toBe(true);
+      expect(movedBeforeClaim).toBe(true);
+      const refresh = b.execs.find((e) => e.env?.GIT_URL);
+      expect(refresh?.env?.GIT_URL).toBe(CLONE_URL);
+      expect(refresh?.command).not.toContain(TOKEN);
+      // The new head still builds.
+      await settled(() => b.snapshots.length === 1);
+      expect(b.snapshots[0]).not.toBe(built);
+      replicaB.close();
+    });
+
+    // Run for real against a local remote: only `docker exec` is stubbed.
+    test("the move fetches the head into the snapshot's shallow checkout and hashes its lockfile", async () => {
+      const { store } = await builtByAnotherReplica();
+      head = "b".repeat(40);
+      const b = client();
+      const replicaB = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: b.fake,
+        repoSnapshotStore: store,
+      });
+      await replicaB.ensure(ref("b"), fallback);
+      replicaB.close();
+      const command = b.execs.find((e) => e.env?.GIT_URL)!.command;
+
+      const root = mkdtempSync(join(tmpdir(), "freestyle-refresh-"));
+      const git = (cwd: string, ...args: string[]) => {
+        const proc = Bun.spawnSync(["git", ...args], {
+          cwd,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "t",
+            GIT_AUTHOR_EMAIL: "t@example.com",
+            GIT_COMMITTER_NAME: "t",
+            GIT_COMMITTER_EMAIL: "t@example.com",
+          },
+        });
+        if (proc.exitCode !== 0) throw new Error(proc.stderr.toString());
+        return proc.stdout.toString().trim();
+      };
+      try {
+        const remote = join(root, "remote.git");
+        const work = join(root, "work");
+        const repo = join(root, "app/repo");
+        mkdirSync(work);
+        git(root, "init", "-q", "--bare", "-b", "main", remote);
+        git(work, "init", "-q", "-b", "main");
+        writeFileSync(join(work, "bun.lock"), "v1\n");
+        git(work, "add", ".");
+        git(work, "commit", "-qm", "one");
+        git(work, "push", "-q", `file://${remote}`, "main");
+        git(root, "clone", "-q", "--depth", "1", `file://${remote}`, repo);
+        writeFileSync(join(work, "bun.lock"), "v2\n");
+        mkdirSync(join(work, "apps/web"), { recursive: true });
+        writeFileSync(join(work, "apps/web/pnpm-lock.yaml"), "nested\n");
+        git(work, "add", ".");
+        git(work, "commit", "-qm", "two");
+        git(work, "push", "-q", `file://${remote}`, "main");
+        const newHead = git(work, "rev-parse", "HEAD");
+        // The dev server rewrote a tracked file in the snapshot.
+        writeFileSync(join(repo, "bun.lock"), "dirty\n");
+
+        const bin = join(root, "bin");
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, "docker"),
+          '#!/bin/sh\nwhile [ "$1" != sh ]; do shift; done\nexec "$@"\n',
+          { mode: 0o755 },
+        );
+        const proc = Bun.spawnSync(
+          ["sh", "-c", command.replaceAll("/app/repo", repo)],
+          {
+            env: {
+              PATH: `${bin}:${process.env.PATH}`,
+              HOME: root,
+              GIT_URL: `file://${remote}`,
+            },
+          },
+        );
+        expect(proc.stderr.toString()).toBe("");
+        expect(proc.exitCode).toBe(0);
+        expect(git(repo, "rev-parse", "HEAD")).toBe(newHead);
+        expect(git(repo, "rev-parse", "refs/remotes/origin/main")).toBe(
+          newHead,
+        );
+        expect(git(repo, "status", "--porcelain")).toBe("");
+        expect(() => statSync(join(repo, ".git/FETCH_HEAD"))).toThrow();
+        expect(proc.stdout.toString().trim()).toBe(
+          // In path order, nested lockfiles included.
+          createHash("sha256")
+            .update("nested\nv2\n")
+            .digest("hex")
+            .slice(0, 16),
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    test("a branch whose checkout fetches forks it without the provider moving it", async () => {
+      const { store, built } = await builtByAnotherReplica();
+      head = "b".repeat(40);
+      const b = client();
+      const replicaB = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: b.fake,
+        repoSnapshotStore: store,
+      });
+      await replicaB.ensure(ref("b"), { ...fallback, repo: REPO });
+      expect(b.creates.find((c) => c.slug)?.snapshotId).toBe(built);
+      expect(b.execs.some((e) => e.env?.GIT_URL)).toBe(false);
+      replicaB.close();
+    });
+
+    test("without the flag, a replica that never saw the snapshot clones fresh", async () => {
+      const { store } = await builtByAnotherReplica();
+      head = "b".repeat(40);
+      for (const repo of [{ ...REPO, branch: "main" }, REPO]) {
+        const b = client();
+        const replicaB = new FreestyleSandboxProvider({
+          apiKey: "k",
+          client: b.fake,
+          repoSnapshotStore: store,
+        });
+        await replicaB.ensure(ref(`b-${repo.branch}`), {
+          tenant: TENANT,
+          repo,
+          repoSnapshot: true,
+        });
+        expect(String(b.creates.find((c) => c.slug)?.snapshotId)).toStartWith(
+          "studio-sandbox-",
+        );
+        replicaB.close();
+      }
+    });
+
+    test("a fork that cannot reach the head is deleted for a cold clone", async () => {
+      const { store } = await builtByAnotherReplica();
+      head = "b".repeat(40);
+      const b = client({ refreshFails: true });
+      const replicaB = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: b.fake,
+        repoSnapshotStore: store,
+      });
+      const sb = await replicaB.ensure(ref("b"), fallback);
+      const forks = b.creates.filter((c) => c.slug);
+      expect(forks).toHaveLength(2);
+      expect(String(forks[1]?.snapshotId)).toStartWith("studio-sandbox-");
+      expect(b.deletes()).toBeGreaterThanOrEqual(1);
+      expect(sb.warmPoolAdopted).toBe(false);
+      replicaB.close();
+    });
+
+    test("a pointer from another image is ignored", async () => {
+      const { store, rows } = await builtByAnotherReplica();
+      const [key, pointer] = [...rows.entries()][0]!;
+      rows.set(key, { ...pointer, baseSnapshot: "studio-sandbox-older" });
+      head = "b".repeat(40);
+      const b = client();
+      const replicaB = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: b.fake,
+        repoSnapshotStore: store,
+      });
+      await replicaB.ensure(ref("b"), fallback);
+      expect(String(b.creates.find((c) => c.slug)?.snapshotId)).toStartWith(
+        "studio-sandbox-",
+      );
+      replicaB.close();
+    });
+
+    test("a snapshot Freestyle deleted leaves the store too", async () => {
+      const { store, rows, forgotten, built } = await builtByAnotherReplica();
+      head = "b".repeat(40);
+      const b = client();
+      const create = b.fake.vms.create.bind(b.fake.vms);
+      b.fake.vms.create = (async (options: Record<string, unknown>) => {
+        if (options.snapshotId === built) {
+          b.creates.push(options);
+          throw new FreestyleApiError(400, {
+            code: "BAD_REQUEST",
+            message: `snapshot ${built} does not exist`,
+          });
+        }
+        return create(options);
+      }) as typeof b.fake.vms.create;
+      const replicaB = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client: b.fake,
+        repoSnapshotStore: store,
+      });
+      const sb = await replicaB.ensure(ref("b"), fallback);
+      expect(forgotten).toEqual([built]);
+      expect(
+        String(b.creates.filter((c) => c.slug).at(-1)?.snapshotId),
+      ).toStartWith("studio-sandbox-");
+      expect(sb.warmPoolAdopted).toBe(false);
+      // The new head's build replaces the pointer once it finishes.
+      await settled(() => rows.size === 1);
+      expect([...rows.values()][0]?.slug).not.toBe(built);
+      replicaB.close();
+    });
+  });
+});
+
+describe("pickRepoSnapshot", () => {
+  const OLD = { slug: "studio-repo-old", head: "a".repeat(40) };
+  const HEAD = "b".repeat(40);
+  const pick = (input: Partial<Parameters<typeof pickRepoSnapshot>[0]>) =>
+    pickRepoSnapshot({
+      head: HEAD,
+      defaultBranch: "main",
+      branch: "main",
+      exact: null,
+      previous: OLD,
+      fallback: false,
+      ...input,
+    });
+
+  test("the head's own snapshot wins", () => {
+    expect(pick({ exact: "studio-repo-new", fallback: true })).toEqual({
+      source: "exact",
+      slug: "studio-repo-new",
+      refresh: false,
+    });
+    expect(pick({ previous: { ...OLD, head: HEAD } })).toEqual({
+      source: "exact",
+      slug: OLD.slug,
+      refresh: false,
+    });
+  });
+
+  test("a branch whose checkout fetches takes the previous one as is", () => {
+    for (const fallback of [false, true]) {
+      expect(pick({ branch: "feature-x", fallback })).toEqual({
+        source: "previous",
+        slug: OLD.slug,
+        refresh: false,
+      });
+    }
+  });
+
+  test("with the fallback, any other branch takes it and moves it to the head", () => {
+    for (const branch of ["main", "thread:abc", "ephemeral"]) {
+      expect(pick({ branch, fallback: true })).toEqual({
+        source: "previous",
+        slug: OLD.slug,
+        refresh: true,
+      });
+    }
+    // The remote did not answer: the move fetches whatever it holds.
+    expect(pick({ head: null, defaultBranch: null, fallback: true })).toEqual({
+      source: "previous",
+      slug: OLD.slug,
+      refresh: true,
+    });
+  });
+
+  test("clones fresh without the fallback, without a branch, or with nothing built", () => {
+    const cold = { source: "cold", slug: null, refresh: false };
+    expect(pick({ branch: "main" })).toEqual(cold);
+    expect(pick({ branch: "thread:abc" })).toEqual(cold);
+    expect(pick({ branch: undefined, fallback: true })).toEqual(cold);
+    expect(pick({ branch: "", fallback: true })).toEqual(cold);
+    expect(pick({ previous: null, fallback: true })).toEqual(cold);
+    expect(pick({ previous: null, branch: "feature-x" })).toEqual(cold);
   });
 });
 

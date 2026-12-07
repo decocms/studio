@@ -2017,6 +2017,19 @@ export interface KVTable {
   updated_at: ColumnType<Date, Date | string, Date | string>;
 }
 
+/** Each organization repository's last built Freestyle repo snapshot. */
+export interface SandboxRepoSnapshotTable {
+  organization_id: string;
+  repo_url: string;
+  /** '' for the default install. */
+  install_command: ColumnType<string, string | undefined, string>;
+  base_snapshot: string;
+  snapshot_slug: string;
+  head_commit: string;
+  lockfile_hash: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 export interface SandboxProviderStateTable {
   user_id: string;
   project_ref: string;
@@ -3240,4 +3253,5 @@ export interface Database {
   notifications: NotificationTable;
 
   sandbox_runner_state: SandboxProviderStateTable;
+  sandbox_repo_snapshots: SandboxRepoSnapshotTable;
 }
