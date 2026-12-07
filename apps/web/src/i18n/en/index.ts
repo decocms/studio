@@ -53,6 +53,7 @@ import { assets } from "./assets.ts";
 import { plan } from "./plan.ts";
 import { channels } from "./channels.ts";
 import { channelsSharing } from "./channels-sharing.ts";
+import { channelsIngest } from "./channels-ingest.ts";
 
 // English is the source of truth: every domain file is spread here and
 // TranslationKey is derived from the result. pt-BR mirrors this structure
@@ -111,6 +112,7 @@ export const en = {
   ...plan,
   ...channels,
   ...channelsSharing,
+  ...channelsIngest,
   ...projects,
   ...page,
 } as const;
