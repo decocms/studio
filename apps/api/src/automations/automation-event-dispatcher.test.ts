@@ -232,4 +232,24 @@ describe("AutomationEventDispatcher.dispatchAlertOpened", () => {
     expect(await dispatcher.dispatchAlertOpened(alert)).toBe(0);
     expect(fires).toBe(0);
   });
+
+  it("rejects when an enqueue failed, once the others settled", async () => {
+    const fired: string[] = [];
+    const storage = {
+      findActiveAlertOpenedTriggers: async () => [
+        alertTrigger("trig-a", null),
+        alertTrigger("trig-b", null),
+      ],
+    } as unknown as AutomationsStorage;
+    const dispatcher = new AutomationEventDispatcher(storage, (async (input: {
+      trigger: AutomationTrigger;
+    }) => {
+      if (input.trigger.id === "trig-a") throw new Error("system db down");
+      fired.push(input.trigger.id);
+    }) as never);
+    await expect(dispatcher.dispatchAlertOpened(alert)).rejects.toThrow(
+      "alert alert-1: 1 of 2 alert_opened runs not enqueued",
+    );
+    expect(fired).toEqual(["trig-b"]);
+  });
 });

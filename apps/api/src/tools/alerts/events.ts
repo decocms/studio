@@ -24,15 +24,9 @@ export function setAlertOpenedDispatcher(
   fireAlertOpened = fire;
 }
 
-/**
- * A new alert: update the org's views and start its `alert_opened`
- * automations. ponytail: best-effort, like the SSE emit; a pod that dies
- * between opening the alert and enqueueing the run drops that run. Add a
- * claim column like `emailed_at` if that loss matters.
- */
-export function emitAlertOpened(organizationId: string, alert: Alert): void {
-  emitAlertsUpdated(organizationId, alert.id);
-  fireAlertOpened?.({
+/** What an `alert_opened` run is told about `alert`. */
+export function openedAlert(organizationId: string, alert: Alert): OpenedAlert {
+  return {
     organizationId,
     id: alert.id,
     source: alert.source,
@@ -43,10 +37,28 @@ export function emitAlertOpened(organizationId: string, alert: Alert): void {
     // A run posts it outside Studio (a WhatsApp group): the full URL.
     link: alert.link && new URL(alert.link, getBaseUrl()).toString(),
     createdAt: alert.createdAt,
-  }).catch((err) =>
-    console.error(
-      `[alerts] alert_opened dispatch failed for ${alert.id}:`,
-      err,
-    ),
+  };
+}
+
+/**
+ * Start the `alert_opened` automations of the alerts a monitor opened. Runs as
+ * its own DBOS step after the step that opened them and recorded them, so a
+ * crash in between replays the recorded alerts into this step. Throws when an
+ * enqueue failed, for DBOS to retry the step: a run's workflow id is its
+ * alert's and trigger's, so a retried or replayed step starts no run twice.
+ */
+export async function dispatchAlertsOpened(
+  alerts: OpenedAlert[],
+): Promise<void> {
+  const fire = fireAlertOpened;
+  if (!fire) return;
+  const failed = (await Promise.allSettled(alerts.map(fire))).flatMap((r) =>
+    r.status === "rejected" ? [r.reason] : [],
   );
+  if (failed.length > 0) {
+    throw new AggregateError(
+      failed,
+      `[alerts] alert_opened dispatch failed for ${failed.length} of ${alerts.length} alerts`,
+    );
+  }
 }

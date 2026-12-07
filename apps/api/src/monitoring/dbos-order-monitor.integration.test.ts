@@ -116,16 +116,16 @@ describe("writeStates opens an alert when a rule crosses into alert", () => {
     expect((await alerts.list(ORG)).alerts).toEqual([]);
   });
 
-  test("the crossing opens one alert, and a re-run of that tick keeps it one", async () => {
+  test("the crossing opens one alert, and a re-run of that tick returns that one", async () => {
     const first = await write(minute(13), "alert");
     expect(first?.opened).toHaveLength(1);
     const rerun = await write(minute(13), "alert");
-    expect(rerun?.opened).toEqual([]);
+    expect(rerun?.opened.map((a) => a.id)).toEqual([first!.opened[0]!.id]);
 
     const open = (await alerts.list(ORG)).alerts;
     expect(open).toHaveLength(1);
     expect(open[0]).toMatchObject({
-      id: first!.opened[0],
+      id: first!.opened[0]!.id,
       source: "order_monitor",
       subjectId: STORE.connectionId,
       rule: "orders_drop",

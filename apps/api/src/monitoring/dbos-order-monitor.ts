@@ -28,6 +28,7 @@ import {
   type OrderMonitorVerdict,
 } from "@decocms/shared/order-monitor";
 import { type Kysely, sql } from "kysely";
+import type { OpenedAlert } from "@/automations/automation-event-dispatcher";
 import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
 import { ORDER_FORECAST_QUEUE } from "@/dispatch-queue/queue-names";
 import { getSettings } from "@/settings";
@@ -37,7 +38,11 @@ import {
   OrderMonitorStorage,
 } from "@/storage/order-monitor";
 import type { Database } from "@/storage/types";
-import { emitAlertOpened } from "@/tools/alerts/events";
+import {
+  dispatchAlertsOpened,
+  emitAlertsUpdated,
+  openedAlert,
+} from "@/tools/alerts/events";
 import {
   alertBody,
   alertLink,
@@ -125,6 +130,8 @@ interface StoreResult {
   error?: string;
   /** What the forecast needs of the day read; absent when it wasn't read. */
   day?: SweptStore["day"];
+  /** The alerts this tick opened, for the `dispatchAlertsOpened` step. */
+  opened?: OpenedAlert[];
 }
 
 const storeLock = (trx: Kysely<Database>, connectionId: string) =>
@@ -139,7 +146,7 @@ const storeLock = (trx: Kysely<Database>, connectionId: string) =>
  * tick that lost the race writes nothing over newer verdicts (null). A tick
  * re-run after its write committed (crash before DBOS recorded the step) gets
  * the same transitions back from `prev_status`, and the alert it opened
- * stays the one open alert.
+ * stays the one open alert and comes back in `opened`.
  */
 export async function writeStates(
   db: Kysely<Database>,
@@ -186,7 +193,7 @@ export async function writeStates(
       if (s.status !== "alert" || prev.get(s.rule)?.status === "alert") {
         continue;
       }
-      const alert = await alerts.open({
+      const input = {
         organizationId,
         source: ORDER_MONITOR_ALERT_SOURCE,
         subjectId: connectionId,
@@ -195,7 +202,9 @@ export async function writeStates(
         body: alertBody(s.rule, s.verdict),
         link: alertLink(orgSlug, connectionId, at, s.verdict),
         createdAt: at,
-      });
+      };
+      const alert =
+        (await alerts.open(input)) ?? (await alerts.openedAt(input));
       if (alert) opened.push(alert);
     }
     return { prev, states, opened };
@@ -267,8 +276,12 @@ async function evaluateOneStore(
     if (states.some((s) => prev.get(s.rule)?.status !== s.status)) {
       emitOrderMonitorEvaluated(organizationId, connectionId);
     }
-    for (const alert of opened) emitAlertOpened(organizationId, alert);
-    return { connectionId, day: read };
+    for (const alert of opened) emitAlertsUpdated(organizationId, alert.id);
+    return {
+      connectionId,
+      day: read,
+      opened: opened.map((alert) => openedAlert(organizationId, alert)),
+    };
   } catch (err) {
     return {
       connectionId,
@@ -432,6 +445,24 @@ async function orderMonitorWorkflowFn(
       console.warn(
         `[order-monitor] connection ${result.connectionId} failed: ${result.error}`,
       );
+    }
+  }
+
+  // Its own step, after the steps that opened the alerts: a crash between
+  // them replays their recorded alerts into it.
+  const opened = results.flatMap((r) => r.opened ?? []);
+  if (opened.length > 0) {
+    try {
+      await DBOS.runStep(() => dispatchAlertsOpened(opened), {
+        name: "dispatchAlertsOpened",
+        retriesAllowed: true,
+        maxAttempts: 5,
+      });
+    } catch (err) {
+      console.error("[order-monitor] alert_opened dispatch failed", {
+        alerts: opened.map((a) => a.id),
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 

@@ -240,6 +240,31 @@ describe("AlertStorage", () => {
     expect(next?.id).not.toBe(first!.id);
   });
 
+  test("finds what an opener opened for the same time, acked or not", async () => {
+    const hour = new Date("2026-11-19T16:00:00Z");
+    const crossing = {
+      organizationId: orgId,
+      source: "site_traffic",
+      subjectId: "s2",
+      rule: "pageviews_drop",
+      title: "Pageviews on site are 70 % below expected since 13:00",
+      createdAt: hour,
+    };
+    expect(await alerts.openedAt(crossing)).toBeNull();
+    const opened = await alerts.openOnce(crossing);
+    expect((await alerts.openedAt(crossing))?.id).toBe(opened!.id);
+    await alerts.ack(orgId, opened!.id, userId);
+    expect((await alerts.openedAt(crossing))?.id).toBe(opened!.id);
+    for (const other of [
+      { createdAt: new Date("2026-11-19T17:00:00Z") },
+      { subjectId: "s3" },
+      { rule: "sessions_drop" },
+      { organizationId: otherOrg },
+    ]) {
+      expect(await alerts.openedAt({ ...crossing, ...other })).toBeNull();
+    }
+  });
+
   test("goes with its organization", async () => {
     await sql`DELETE FROM "organization" WHERE id = ${otherOrg}`.execute(
       database.db,

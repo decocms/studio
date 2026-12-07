@@ -119,6 +119,25 @@ export class AlertStorage {
   }
 
   /**
+   * The alert for the same source, subject and rule created at exactly
+   * `input.createdAt`, acked or not: what an opener that already ran for that
+   * time opened, so a re-run can still return it.
+   */
+  async openedAt(input: NewAlert & { createdAt: Date }): Promise<Alert | null> {
+    const row = await this.db
+      .selectFrom("alerts")
+      .select("id")
+      .where("organization_id", "=", input.organizationId)
+      .where("source", "=", input.source)
+      .where("subject_id", "=", input.subjectId ?? "")
+      .where("rule", "=", input.rule)
+      .where("created_at", "=", input.createdAt)
+      .orderBy("id")
+      .executeTakeFirst();
+    return row ? this.byId(input.organizationId, row.id) : null;
+  }
+
+  /**
    * Newest first, `limit` at a time; `cursor` is the previous page's
    * `nextCursor`, null on the last page.
    */
