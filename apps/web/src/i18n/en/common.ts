@@ -254,6 +254,24 @@ export const common = {
   "common.connectChannelScreen.loadError":
     "We couldn't load this link. Try again.",
   "common.connectChannelScreen.retry": "Try again",
+  "common.connectAppScreen.title": "Connect {app} to {bot}",
+  "common.connectAppScreen.connectButton": "Connect {app}",
+  "common.connectAppScreen.opening": "Opening {app}…",
+  "common.connectAppScreen.backToWhatsApp": "Back to WhatsApp",
+  "common.connectAppScreen.connectedNote": "You can go back to WhatsApp now.",
+  "common.connectAppScreen.expiredTitle": "This link has expired",
+  "common.connectAppScreen.usedTitle": "This link was already used",
+  "common.connectAppScreen.notFoundTitle": "Link not found",
+  "common.connectAppScreen.askAgain": "Ask {bot} for a new one on WhatsApp.",
+  "common.connectAppScreen.askAgainAnyBot": "Ask for a new one on WhatsApp.",
+  "common.connectAppScreen.declined":
+    "The connection was cancelled. You can try again.",
+  "common.connectAppScreen.failed": "We couldn't connect {app}. Try again.",
+  "common.connectAppScreen.startError":
+    "We couldn't open {app} right now. Try again in a moment.",
+  "common.connectAppScreen.notOAuth":
+    "{app} can't be connected from a link. Ask {bot} for help.",
+  "common.connectAppScreen.tryAgain": "Try again",
   "common.inviteMemberDialog.cancelButton": "Cancel",
   "common.inviteMemberDialog.emailLabel": "Email addresses",
   "common.inviteMemberDialog.emailPlaceholder":

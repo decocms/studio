@@ -421,6 +421,32 @@ export interface ChannelAccountClaimTable {
   used_at: ColumnType<Date | null, never, Date | string | null>;
 }
 
+/** A one-time link to authorize one app connection of one org (migration 294). */
+export interface ConnectAppClaimTable {
+  id: string;
+  organization_id: string;
+  connection_id: string;
+  bot_name: ColumnType<string | null, string | null | undefined, string | null>;
+  bot_phone: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  used_at: ColumnType<Date | null, never, Date | string | null>;
+  oauth_nonce: ColumnType<string | null, never, string | null>;
+  /** Encrypted. */
+  oauth_code_verifier: ColumnType<string | null, never, string | null>;
+  oauth_client_id: ColumnType<string | null, never, string | null>;
+  /** Encrypted. */
+  oauth_client_secret: ColumnType<string | null, never, string | null>;
+  oauth_token_endpoint: ColumnType<string | null, never, string | null>;
+  oauth_redirect_uri: ColumnType<string | null, never, string | null>;
+  oauth_resource: ColumnType<string | null, never, string | null>;
+  oauth_started_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
 // Channels (migration 276, schema `channels`).
 type ChannelsOptional<T> = ColumnType<T | null, T | null | undefined, T | null>;
 type ChannelsOptionalStamp = ColumnType<
@@ -3172,6 +3198,7 @@ export interface Database {
   alerts: AlertTable;
   channel_accounts: ChannelAccountTable;
   channel_account_claims: ChannelAccountClaimTable;
+  connect_app_claims: ConnectAppClaimTable;
   "channels.connections": ChannelsConnectionTable;
   "channels.conversations": ChannelsConversationTable;
   "channels.people": ChannelsPersonTable;

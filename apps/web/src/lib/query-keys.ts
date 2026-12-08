@@ -807,6 +807,9 @@ export const KEYS = {
   // What a connect link shows before sign-in: its channel and masked account
   channelAccountClaimPreview: (claimId: string) =>
     ["channel-account-claim-preview", claimId] as const,
+  // An app connect link: the app, the org's name and the link's state
+  connectAppClaim: (orgSlug: string, claimId: string) =>
+    ["connect-app-claim", orgSlug, claimId] as const,
   // Permission requests in Settings: the viewer's own, or the ones waiting for them
   permissionRequestList: (orgId: string, scope: "mine" | "to_decide") =>
     ["permission-request-list", orgId, scope] as const,

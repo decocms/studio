@@ -169,6 +169,11 @@ import {
   createChannelClaimPreviewRoutes,
   createConnectChannelPagesRoutes,
 } from "./routes/connect-channel-pages";
+import {
+  CONNECT_APP_API_PREFIX,
+  createConnectAppPagesRoutes,
+  createConnectAppPublicRoutes,
+} from "./routes/connect-app";
 import { createReportPagesRoutes } from "./routes/report-pages";
 import { createFileLinkRoutes } from "./routes/file-links";
 import { createShortLinkResolveRoutes } from "./routes/short-links";
@@ -1586,6 +1591,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     "/api/_channel-claims",
     createChannelClaimPreviewRoutes(database.db),
   );
+  // An app connect link's unfurl card (the page reads /api/_connect-app).
+  app.route(
+    "/connect-app",
+    createConnectAppPagesRoutes(options.clientDir, database.db),
+  );
   app.route("/f", createFileLinkRoutes());
   app.route("/s", createShortLinkResolveRoutes(database.db));
 
@@ -2434,6 +2444,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     ORGANIZATION_NOTICES_API_PREFIX,
     createOrganizationNoticeSiteResolutionRoutes(),
   );
+
+  // An app connect link sent by a bot: the link is the authorization, no
+  // session. Instance-level (the claim names its org), so before `:org` below.
+  app.route(CONNECT_APP_API_PREFIX, createConnectAppPublicRoutes());
 
   // Storefront "." shortcut: resolve (site, domain) → editor. Instance-level (org from org_sites), so it must win over `:org` below.
   app.route("/api/_editor-resolve", createEditorResolveRoutes());

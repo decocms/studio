@@ -21,6 +21,7 @@ function Logo({ src }: { src: string | null }) {
 
 export function ConnectScreen({
   stage,
+  title: titleOverride,
   logo,
   name,
   who,
@@ -29,6 +30,8 @@ export function ConnectScreen({
   footer,
 }: {
   stage: ConnectStage;
+  /** Replaces the stage's title, for a screen before or beside the stages. */
+  title?: string;
   /** The thing's logo (an image URL), or null for a neutral mark. */
   logo: string | null;
   /** What is being connected: "WhatsApp", "Webflow". */
@@ -55,6 +58,7 @@ export function ConnectScreen({
       throw new Error(`Unknown stage: ${String(unknown)}`);
     }
   }
+  if (titleOverride) title = titleOverride;
   const forWhom = [who, org].filter(Boolean).join(" · ");
   return (
     <div className="relative flex min-h-dvh items-center justify-center bg-background px-6 pb-16">

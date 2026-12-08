@@ -391,6 +391,18 @@ const connectChannelRoute = createRoute({
   component: lazyRouteComponent(() => import("./routes/connect-channel.tsx")),
 });
 
+// A bot's link to connect one app of one org; the link is the authorization.
+const connectAppRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-app/$org/$claimId",
+  component: lazyRouteComponent(() => import("./routes/connect-app.tsx")),
+  validateSearch: z.lazy(() =>
+    z.object({
+      result: z.enum(["connected", "declined", "failed"]).optional(),
+    }),
+  ),
+});
+
 // A bot's permission request: the signed-in person approves or denies it.
 const permissionRequestRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -1992,6 +2004,7 @@ const routeTree = rootRoute.addChildren([
   reportRoute,
   inviteLinkRoute,
   connectChannelRoute,
+  connectAppRoute,
   permissionRequestRoute,
   loginRoute,
   cliAuthSuccessRoute,

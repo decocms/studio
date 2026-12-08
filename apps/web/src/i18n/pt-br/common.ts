@@ -264,6 +264,25 @@ export const common = {
   "common.connectChannelScreen.loadError":
     "Não conseguimos carregar este link. Tente de novo.",
   "common.connectChannelScreen.retry": "Tentar de novo",
+  "common.connectAppScreen.title": "Conectar {app} ao {bot}",
+  "common.connectAppScreen.connectButton": "Conectar {app}",
+  "common.connectAppScreen.opening": "Abrindo {app}…",
+  "common.connectAppScreen.backToWhatsApp": "Voltar ao WhatsApp",
+  "common.connectAppScreen.connectedNote": "Pode voltar ao WhatsApp.",
+  "common.connectAppScreen.expiredTitle": "Este link expirou",
+  "common.connectAppScreen.usedTitle": "Este link já foi usado",
+  "common.connectAppScreen.notFoundTitle": "Link não encontrado",
+  "common.connectAppScreen.askAgain": "Peça um novo ao {bot} no WhatsApp.",
+  "common.connectAppScreen.askAgainAnyBot": "Peça um novo no WhatsApp.",
+  "common.connectAppScreen.declined":
+    "A conexão foi cancelada. Você pode tentar de novo.",
+  "common.connectAppScreen.failed":
+    "Não deu para conectar o {app}. Tente de novo.",
+  "common.connectAppScreen.startError":
+    "Não deu para abrir o {app} agora. Tente de novo em instantes.",
+  "common.connectAppScreen.notOAuth":
+    "O {app} não pode ser conectado por link. Peça ajuda ao {bot}.",
+  "common.connectAppScreen.tryAgain": "Tentar de novo",
   "common.inviteMemberDialog.cancelButton": "Cancelar",
   "common.inviteMemberDialog.emailLabel": "Endereços de e-mail",
   "common.inviteMemberDialog.emailPlaceholder":

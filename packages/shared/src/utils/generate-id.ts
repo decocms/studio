@@ -33,6 +33,7 @@ type IdPrefixes =
   | "goal"
   | "alert"
   | "chc"
+  | "cac"
   | "chan"
   | "chlk"
   | "chlv"

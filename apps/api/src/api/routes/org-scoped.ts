@@ -39,6 +39,7 @@ import { createReportsShareRoutes } from "./reports-share";
 import { createInternalRepositoryRoutes } from "./internal-repositories";
 import { createOrganizationNoticeServiceRoutes } from "./organization-notices-service";
 import { createChannelAccountServiceRoutes } from "./channel-accounts-service";
+import { createConnectAppServiceRoutes } from "./connect-app";
 import { createChannelEventsRoutes } from "./channels-events";
 import { createChannelFilesRoutes } from "./channels-files";
 import { createTaskBoardImportRoutes } from "./task-board-import";
@@ -119,6 +120,7 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   app.route("/", createReportsShareRoutes()); // /api/:org/internal/commerce-diagnostic/share-invite — service-token share invite
   app.route("/", createOrganizationNoticeServiceRoutes()); // /api/:org/internal/organization-notices
   app.route("/", createChannelAccountServiceRoutes()); // /api/:org/internal/channel-accounts
+  app.route("/", createConnectAppServiceRoutes()); // /api/:org/internal/connect-app/claims — a bot's one-time link to connect an app
   app.route("/", createChannelEventsRoutes()); // /api/:org/channels/connections/:connectionId/{events,uploads} — a channel worker's own token; /api/channels/ingest (app.ts) needs no path
   app.route("/", createChannelFilesRoutes()); // /api/:org/channels/connections/:connectionId/files — a virtual connection's attachments and pictures
   app.route("/", createInternalRepositoryRoutes()); // /api/:org/internal/repositories/... — service-token repository reads

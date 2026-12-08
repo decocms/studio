@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
+import { connectAppCallbackPath } from "@/lib/connect-app";
 import { handleOAuthCallback } from "@/lib/mcp-oauth";
 import { useT } from "@/i18n/use-t.ts";
 
@@ -11,6 +12,12 @@ export default function OAuthCallback() {
   // oxlint-disable-next-line ban-use-effect/ban-use-effect
   useEffect(() => {
     const processCallback = async () => {
+      // A connect-app link's attempt: no opener, the server finishes it.
+      const forward = connectAppCallbackPath(window.location.search);
+      if (forward) {
+        window.location.replace(forward);
+        return;
+      }
       try {
         // handleOAuthCallback forwards the code/state to parent window via postMessage
         // The parent window handles the token exchange (it has the provider in memory)
