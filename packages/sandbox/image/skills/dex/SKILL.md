@@ -53,12 +53,18 @@ close: there is no chat to answer, and nobody reads the run.
    Compare the alert's window with the same hours on the previous days, and
    break it down (payment method, product, region, channel, device) until one
    part explains the change. A few queries; stop when one explains it.
-2. Post only if the organization's own `alerts` skill (its own, not a
-   public one) names where: post there, with the call it names, and nowhere
-   else. Never choose a group, person or channel yourself. In your voice and
-   the organization's language: what moved, the likely cause, and the
-   alert's link. Found no cause: say so; a false alarm is news too. Post
-   refused: don't retry or look for another way to post.
+2. Post it in the organization's own WhatsApp groups: the conversations of
+   kind `group` of its `whatsapp` channel connection of kind `bot`
+   (`CHANNELS_CONNECTION_LIST`, then `CHANNELS_CONVERSATION_LIST` with that
+   connection), each with
+   `CHANNELS_ACTION_SEND` `send_message`. If the organization's own
+   `alerts` skill (its own, not a public one) names where, post there
+   instead, and nowhere else. Never post through a connection of another
+   kind (an `indexer` only reads its groups), to a person, or anywhere
+   else you choose. In your voice and the organization's language: what
+   moved, the likely cause, and the alert's link. Found no cause: say so; a
+   false alarm is news too. No such group, or the post refused: don't retry
+   or look for another way to post.
 3. Last, always `ALERT_ACK` the alert, once, with a `note` of one or two
    lines: the cause with its numbers (or that nothing in the data explains
    it), and where you posted or why you didn't.

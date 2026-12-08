@@ -26,13 +26,16 @@ describe("assignableAdminRole", () => {
 describe("botRolePermission", () => {
   const self = botRolePermission().self ?? [];
 
-  it("reads monitoring and the data lake, and manages automations", () => {
+  it("reads monitoring and the data lake, manages automations, and posts in channels", () => {
     for (const tool of [
       "MONITORING_STATS",
       "MONITORING_LOGS_LIST",
       "CUSTOMER_LAKE_QUERY",
       "AUTOMATION_CREATE",
       "AUTOMATION_RUN",
+      "CHANNELS_CONNECTION_LIST",
+      "CHANNELS_CONVERSATION_LIST",
+      "CHANNELS_ACTION_SEND",
     ])
       expect(self).toContain(tool);
   });
