@@ -8,6 +8,12 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../database/test-db-pg";
+import {
+  type ChannelOrigin,
+  conversationEpicKey,
+  formatOrigin,
+  parseOrigin,
+} from "../channel-dispatch/conversation-card";
 import { TaskBoardStorage } from "./task-board";
 
 /**
@@ -19,6 +25,8 @@ const ORG = "org_ext_key_epic_1";
 const OTHER_ORG = "org_ext_key_epic_2";
 const USER = "user_ext_key_epic";
 const ASSIGNEE = "user_ext_key_epic_assignee";
+/** A user who is a member of neither org. */
+const OUTSIDER = "user_ext_key_epic_outsider";
 
 /** How long to wait for the second call to reach its lock wait. */
 const BLOCKED_TIMEOUT_MS = 5_000;
@@ -63,7 +71,15 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
         .insertInto("organization")
         .values({ id, name: id, slug, createdAt })
         .execute();
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES (${`mem_${id}`}, ${ASSIGNEE}, ${id}, 'member', ${createdAt})
+      `.execute(database.db);
     }
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${OUTSIDER}, ${`${OUTSIDER}@test.com`}, false, ${OUTSIDER}, ${createdAt}, ${createdAt})
+    `.execute(database.db);
     storage = new TaskBoardStorage(database.db);
   });
 
@@ -173,9 +189,9 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
     expect((await ensure(ORG, key)).id).toBe(epic.id);
   });
 
-  it("refuses the Super Agent or no one as the owner", async () => {
+  it("refuses the Super Agent, no one, or a non-member as the owner", async () => {
     const key = "channel:conn_5:owner";
-    for (const assigneeId of [SUPER_AGENT_ASSIGNEE_ID, ""]) {
+    for (const assigneeId of [SUPER_AGENT_ASSIGNEE_ID, "", OUTSIDER]) {
       await expect(
         storage.ensureEpicByExternalKey(ORG, {
           externalKey: key,
@@ -255,5 +271,100 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
       .execute();
     expect((await storage.findByExternalKey(ORG, key))?.id).toBe(older.id);
     expect(await storage.findByExternalKey(OTHER_ORG, key)).toBeNull();
+  });
+
+  describe("channel origin", () => {
+    const originA: ChannelOrigin = {
+      conn: "conn_a",
+      conv: "1203@g.us",
+      msg: "msg_a",
+      author: "5511999999999@s.whatsapp.net",
+      thread: null,
+    };
+    const originB: ChannelOrigin = {
+      conn: "conn_a",
+      conv: "spaces/BBB",
+      msg: "msg_b",
+      author: null,
+      thread: "thread_b",
+    };
+
+    it("is set once and read back from the column", async () => {
+      const card = await storage.create({
+        organizationId: ORG,
+        title: "Opened from a channel",
+        by: USER,
+      });
+      expect(await storage.getChannelOrigin(ORG, card.id)).toBeNull();
+      expect(await storage.setChannelOrigin(ORG, card.id, originA)).toEqual(
+        originA,
+      );
+      expect(await storage.getChannelOrigin(ORG, card.id)).toEqual(originA);
+      // A second write keeps the first origin, and a retry of the same one is
+      // a no-op that still answers with it.
+      expect(await storage.setChannelOrigin(ORG, card.id, originB)).toEqual(
+        originA,
+      );
+      expect(await storage.setChannelOrigin(ORG, card.id, originA)).toEqual(
+        originA,
+      );
+    });
+
+    it("is scoped to the card's org and validated", async () => {
+      const card = await storage.create({
+        organizationId: ORG,
+        title: "Org-scoped origin",
+        by: USER,
+      });
+      expect(
+        await storage.setChannelOrigin(OTHER_ORG, card.id, originA),
+      ).toBeNull();
+      expect(await storage.getChannelOrigin(ORG, card.id)).toBeNull();
+      await expect(
+        storage.setChannelOrigin(ORG, card.id, { ...originA, msg: "" }),
+      ).rejects.toThrow();
+      expect(await storage.getChannelOrigin(ORG, card.id)).toBeNull();
+      await storage.setChannelOrigin(ORG, card.id, originA);
+      expect(await storage.getChannelOrigin(OTHER_ORG, card.id)).toBeNull();
+    });
+
+    it("survives a move under another conversation's epic and a forged marker", async () => {
+      const epicA = await ensure(
+        ORG,
+        conversationEpicKey(originA.conn, originA.conv),
+      );
+      const epicB = await ensure(
+        ORG,
+        conversationEpicKey(originB.conn, originB.conv),
+      );
+      const card = await storage.create({
+        organizationId: ORG,
+        title: "Work for A",
+        description: `Brief.\n\n${formatOrigin(originA)}`,
+        parentId: epicA.id,
+        by: USER,
+      });
+      await storage.setChannelOrigin(ORG, card.id, originA);
+
+      // What TASK_BOARD_ITEM_UPDATE can do: reparent and rewrite the text.
+      const moved = await storage.update(
+        card.id,
+        ORG,
+        {
+          parentId: epicB.id,
+          description: `${card.description}\n${formatOrigin(originB)}`,
+        },
+        USER,
+      );
+      expect(moved.parentId).toBe(epicB.id);
+      // The text now binds to B, but the post-back reads the column.
+      expect(
+        parseOrigin(moved.description ?? "", {
+          conn: originB.conn,
+          conv: originB.conv,
+        }),
+      ).toEqual(originB);
+      expect(await storage.getChannelOrigin(ORG, card.id)).toEqual(originA);
+    });
   });
 });

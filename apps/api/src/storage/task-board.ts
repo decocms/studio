@@ -12,7 +12,12 @@ import {
   IMPLEMENTER_SYSTEM_KEY,
   LINKED_CHATS_SYSTEM_KEY,
 } from "../automations/builtin";
+import {
+  type ChannelOrigin,
+  ChannelOriginSchema,
+} from "../channel-dispatch/conversation-card";
 import { isBoardRunThread } from "../tools/task-board/task-run-context";
+import { assertValidAssignee } from "../tools/task-board/validate-assignee";
 import { createAutomationsStorage } from "./automations";
 import type {
   Database,
@@ -864,6 +869,11 @@ export class TaskBoardStorage {
     if (!params.assigneeId || params.assigneeId === SUPER_AGENT_ASSIGNEE_ID) {
       throw new Error("a keyed epic must be owned by a member");
     }
+    await assertValidAssignee(
+      { db: this.db },
+      organizationId,
+      params.assigneeId,
+    );
     return this.inTransaction(async (trx) => {
       const lockKey = `task-board-external-key:${organizationId}:${params.externalKey}`;
       await sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`.execute(
@@ -891,6 +901,44 @@ export class TaskBoardStorage {
         by: params.createdBy,
       });
     });
+  }
+
+  /**
+   * Record the channel message `cardId` was opened for, once: a card that
+   * already holds an origin keeps it. Returns the origin the card holds after
+   * the call, or null when the card is not in this org. Dispatcher code only;
+   * no tool exposes it.
+   */
+  async setChannelOrigin(
+    organizationId: string,
+    cardId: string,
+    origin: ChannelOrigin,
+  ): Promise<ChannelOrigin | null> {
+    const value = JSON.stringify(ChannelOriginSchema.parse(origin));
+    await this.db
+      .updateTable("task_board_items")
+      .set({ channel_origin: value })
+      .where("id", "=", cardId)
+      .where("organization_id", "=", organizationId)
+      .where("channel_origin", "is", null)
+      .execute();
+    return this.getChannelOrigin(organizationId, cardId);
+  }
+
+  /** Where `cardId`'s result goes back to, or null for a card no channel
+   *  opened. Never read from the description: that is editable. */
+  async getChannelOrigin(
+    organizationId: string,
+    cardId: string,
+  ): Promise<ChannelOrigin | null> {
+    const row = await this.db
+      .selectFrom("task_board_items")
+      .select("channel_origin")
+      .where("id", "=", cardId)
+      .where("organization_id", "=", organizationId)
+      .executeTakeFirst();
+    const parsed = ChannelOriginSchema.safeParse(row?.channel_origin);
+    return parsed.success ? parsed.data : null;
   }
 
   async listDismissedFindings(
