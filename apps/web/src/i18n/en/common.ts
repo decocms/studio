@@ -234,24 +234,15 @@ export const common = {
   "common.permissionRequestScreen.day": "1 day",
   "common.permissionRequestScreen.hours": "{count} hours",
   "common.permissionRequestScreen.days": "{count} days",
-  "common.connectChannelScreen.title":
-    "Connect your {channel} to your Studio account",
-  "common.connectChannelScreen.titleAnyChannel":
-    "Connect your channel to your Studio account",
-  "common.connectChannelScreen.purpose":
-    "So the {channel} bot can answer with your Studio projects and tools.",
-  "common.connectChannelScreen.purposeAnyChannel":
-    "So the bot can answer with your Studio projects and tools.",
-  "common.connectChannelScreen.anyChannel": "Channel",
-  "common.connectChannelScreen.studio": "Studio",
-  "common.connectChannelScreen.yourAccount": "Your account",
-  "common.connectChannelScreen.connectsTo": "connects to",
-  "common.connectChannelScreen.warning":
-    "Only continue if this account is yours.",
+  "common.connectScreen.connecting": "Connecting {name}",
+  "common.connectScreen.connected": "{name} connected",
+  "common.connectScreen.for": "For {who}",
+  "common.connectChannelScreen.anyChannel": "your channel",
+  "common.connectChannelScreen.continue": "Continue",
   "common.connectChannelScreen.connectButton": "Connect",
   "common.connectChannelScreen.connecting": "Connecting…",
   "common.connectChannelScreen.notMine": "This isn't my account",
-  "common.connectChannelScreen.signInButton": "Sign in to Studio",
+  "common.connectChannelScreen.signedInAs": "Signed in as {email}.",
   "common.connectChannelScreen.personalLink":
     "Personal link, valid for 15 minutes.",
   "common.connectChannelScreen.invalidTitle": "Link unavailable",

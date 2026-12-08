@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Kysely } from "kysely";
 import type { Database } from "@/storage/types";
 import {
+  botNameOf,
   buildConnectChannelHead,
   createChannelClaimPreviewRoutes,
   createConnectChannelPagesRoutes,
@@ -40,21 +41,31 @@ describe("shareLocale", () => {
   });
 });
 
+describe("botNameOf", () => {
+  test("the link names the bot, or it is Dex", () => {
+    expect(botNameOf("Ana Bot")).toBe("Ana Bot");
+    expect(botNameOf(undefined)).toBe("Dex");
+    expect(botNameOf("<script>")).toBe("Dex");
+    expect(botNameOf("x".repeat(40))).toBe("Dex");
+  });
+});
+
 describe("buildConnectChannelHead", () => {
   test("the card says what the link does, with an absolute square image", () => {
     const head = buildConnectChannelHead(
       "/connect-channel/acme/chc_x",
       "whatsapp",
       "pt-BR",
+      "Dex",
     );
     expect(attr(head, /property="og:title" content="([^"]*)"/)).toBe(
-      "Conectar seu WhatsApp à sua conta do Studio",
+      "Conectar WhatsApp ao Dex",
     );
     expect(attr(head, /property="og:description" content="([^"]*)"/)).toContain(
       "15 minutos",
     );
     expect(attr(head, /property="og:image" content="([^"]*)"/)).toMatch(
-      /^https?:\/\/.+\/connect-channel-og\.png$/,
+      /^https?:\/\/.+\/channels\/og\/whatsapp\.png$/,
     );
     expect(head).toContain('name="robots" content="noindex, nofollow"');
   });
@@ -64,10 +75,9 @@ describe("buildConnectChannelHead", () => {
       "/connect-channel/acme/chc_x",
       null,
       "en",
+      "Dex",
     );
-    expect(attr(head, /<title>([^<]*)<\/title>/)).toBe(
-      "Connect your channel to your Studio account",
-    );
+    expect(attr(head, /<title>([^<]*)<\/title>/)).toBe("Connect to Dex");
   });
 });
 
@@ -115,9 +125,9 @@ describe("the connect link's public routes", () => {
       '<html><head><title>deco Studio</title><meta property="og:title" content="deco Studio" /><script src="/app.js"></script></head><body></body></html>',
     );
     const app = createConnectChannelPagesRoutes(dir, dbWith(whatsapp));
-    const html = await (await app.request("/acme/chc_abc")).text();
+    const html = await (await app.request("/acme/chc_abc?bot=Dex")).text();
     expect(html).toContain(
-      'property="og:title" content="Conectar seu WhatsApp à sua conta do Studio"',
+      'property="og:title" content="Conectar WhatsApp ao Dex"',
     );
     expect(html).not.toContain('property="og:title" content="deco Studio"');
     expect(html).toMatch(
