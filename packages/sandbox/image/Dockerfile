@@ -258,7 +258,7 @@ ENV GLAB_CHECK_UPDATE=0 \
 # multi-arch build. It is deliberately NOT a dependency of the harness-runner
 # workspace — that would put 270MB into every developer's `bun install`.
 ARG CODEX_CLI_VERSION=0.172.0
-ARG CLAUDE_CODE_CLI_VERSION=2.1.280
+ARG CLAUDE_CODE_CLI_VERSION=2.1.339
 COPY --chown=sandbox:sandbox dist/harness-runner.tgz /opt/sandbox-daemon/harness-runner.tgz
 RUN npm install -g /opt/sandbox-daemon/harness-runner.tgz \
   && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_CLI_VERSION}" \
