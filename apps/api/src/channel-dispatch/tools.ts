@@ -58,6 +58,17 @@ export type CallTool = <TIn extends z.ZodType, TOut extends z.ZodType>(
   input: z.input<TIn>,
 ) => Promise<z.infer<TOut>>;
 
+export interface ToolDeps {
+  callTool: CallTool;
+  /** Writes a card's post-back destination once (`setChannelOrigin`) and
+   *  returns the stored one, which may be an earlier write's. */
+  setOrigin: (
+    cardId: string,
+    origin: ChannelOrigin,
+  ) => Promise<ChannelOrigin | null>;
+  getOrigin: (cardId: string) => Promise<ChannelOrigin | null>;
+}
+
 export function callToolAs(ctx: StudioContext): CallTool {
   // `execute` trusts its input as MCP-validated; parsing also fills defaults.
   // A fresh access control per call: a grant is sticky, so a shared one would
@@ -241,48 +252,70 @@ async function reply(
 async function openCard(
   args: z.infer<typeof inputs.open_card>,
   scope: DispatchScope,
-  callTool: CallTool,
+  { callTool, setOrigin }: ToolDeps,
   attempt: WriteAttempt,
 ) {
   const title = neutralizeWritten(args.title).slice(0, MAX_TASK_TITLE_LENGTH);
-  const description = `${neutralizeWritten(args.brief)}\n\n${formatOrigin(originOf(scope))}`;
+  const origin = originOf(scope);
+  const description = `${neutralizeWritten(args.brief)}\n\n${formatOrigin(origin)}`;
   // A step that ran but was not recorded runs again on replay: the card it
   // opened for this message, under this title, stands in for a second one.
-  // The title tells apart two cards one message asked for.
+  // The title tells apart two cards one message asked for. The marker only
+  // finds candidates; the card is ours when its origin column names this
+  // message, and a column still empty (cut off between create and set) is
+  // set now.
   const { items } = await callTool(TASK_BOARD_ITEM_LIST, {
     parentId: scope.epicId,
   });
-  const opened = items.find(
+  const candidates = items.filter(
     (item) =>
       item.title === title &&
       parseOrigin(item.description ?? "", expectedOrigin(scope))?.msg ===
-        scope.replyTo.messageId,
+        origin.msg,
   );
   attempt.wrote = true;
-  const item =
-    opened ??
-    (
-      await callTool(TASK_BOARD_ITEM_CREATE, {
-        title,
-        description,
-        assigneeId: SUPER_AGENT_ASSIGNEE_ID,
-        parentId: scope.epicId,
-      })
-    ).item;
+  for (const candidate of candidates) {
+    if (sameOrigin(await setOrigin(candidate.id, origin), origin)) {
+      return {
+        card_id: candidate.id,
+        title: candidate.title,
+        status: candidate.status,
+      };
+    }
+  }
+  const { item } = await callTool(TASK_BOARD_ITEM_CREATE, {
+    title,
+    description,
+    assigneeId: SUPER_AGENT_ASSIGNEE_ID,
+    parentId: scope.epicId,
+  });
+  await setOrigin(item.id, origin);
   return { card_id: item.id, title: item.title, status: item.status };
+}
+
+function sameOrigin(a: ChannelOrigin | null, b: ChannelOrigin): boolean {
+  return !!a && a.conn === b.conn && a.conv === b.conv && a.msg === b.msg;
 }
 
 async function followUp(
   args: z.infer<typeof inputs.follow_up>,
   scope: DispatchScope,
-  callTool: CallTool,
+  { callTool, getOrigin }: ToolDeps,
   attempt: WriteAttempt,
 ) {
   const { items } = await callTool(TASK_BOARD_ITEM_LIST, {
     parentId: scope.epicId,
   });
   const card = items.find((item) => item.id === args.card_id);
-  if (!card) {
+  // A card's parent is editable: one moved here from another conversation
+  // still posts its result there, so this message must not reach it.
+  const posts = card && (await getOrigin(card.id));
+  if (
+    !card ||
+    (posts &&
+      (posts.conn !== scope.connectionId ||
+        posts.conv !== scope.conversationId))
+  ) {
     throw new Error(
       "That card isn't one of this conversation's cards: pick one from list_cards.",
     );
@@ -360,26 +393,17 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
 export async function runDispatcherTool(
   call: { toolName: string; input: unknown },
   scope: DispatchScope,
-  callTool: CallTool,
+  deps: ToolDeps,
   attempt: WriteAttempt,
 ): Promise<unknown> {
+  const { callTool } = deps;
   switch (call.toolName) {
     case "reply":
       return reply(inputs.reply.parse(call.input), scope, callTool, attempt);
     case "open_card":
-      return openCard(
-        inputs.open_card.parse(call.input),
-        scope,
-        callTool,
-        attempt,
-      );
+      return openCard(inputs.open_card.parse(call.input), scope, deps, attempt);
     case "follow_up":
-      return followUp(
-        inputs.follow_up.parse(call.input),
-        scope,
-        callTool,
-        attempt,
-      );
+      return followUp(inputs.follow_up.parse(call.input), scope, deps, attempt);
     case "list_cards":
       return listCards(inputs.list_cards.parse(call.input), scope, callTool);
     case "read_feed":

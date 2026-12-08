@@ -23,6 +23,7 @@ import {
   type DispatchScope,
   READ_TOOLS,
   runDispatcherTool,
+  type ToolDeps,
 } from "./tools";
 
 const MAX_ROUNDS = 4;
@@ -101,6 +102,17 @@ export async function runChannelDispatcher(
     throw new Error("The dispatcher runs in its conversation's organization");
   }
   const system = `${input.system}\n\n${DISPATCHER_RULES}`;
+  const deps: ToolDeps = {
+    callTool,
+    setOrigin: (cardId, origin) =>
+      ctx.storage.taskBoard.setChannelOrigin(
+        input.organizationId,
+        cardId,
+        origin,
+      ),
+    getOrigin: (cardId) =>
+      ctx.storage.taskBoard.getChannelOrigin(input.organizationId, cardId),
+  };
 
   const messages: ModelMessage[] = [
     { role: "user", content: input.contextText },
@@ -176,13 +188,11 @@ export async function runChannelDispatcher(
         ? { output: null, error: refusal, wrote: false }
         : READ_TOOLS.has(call.toolName)
           ? await runRead(runStep, name, () =>
-              runDispatcherTool(call, input, callTool, { wrote: false }),
+              runDispatcherTool(call, input, deps, { wrote: false }),
             )
           : call.toolName === "reply"
-            ? await sendOnce(runStep, name, () =>
-                runWrite(call, input, callTool),
-              )
-            : await runStep(name, () => runWrite(call, input, callTool));
+            ? await sendOnce(runStep, name, () => runWrite(call, input, deps))
+            : await runStep(name, () => runWrite(call, input, deps));
       if (limit && outcome.wrote) {
         used.set(limit.group, (used.get(limit.group) ?? 0) + 1);
       }
@@ -234,11 +244,11 @@ async function runRead(
 async function runWrite(
   call: { toolName: string; input: unknown },
   scope: DispatchScope,
-  callTool: CallTool,
+  deps: ToolDeps,
 ): Promise<ToolOutcome> {
   const attempt = { wrote: false };
   try {
-    const output = await runDispatcherTool(call, scope, callTool, attempt);
+    const output = await runDispatcherTool(call, scope, deps, attempt);
     return { output: output ?? null, error: null, wrote: attempt.wrote };
   } catch (err) {
     return { output: null, error: errorText(err), wrote: attempt.wrote };

@@ -7,7 +7,11 @@ import { MockLanguageModelV4 } from "ai/test";
 import { getSettings, setGlobalSettings } from "@/settings";
 import { resolveConfig } from "@/settings/resolve-config";
 import { chatToolContext } from "@/tools/chat/test-helpers";
-import { formatOrigin, parseOrigin } from "./conversation-card";
+import {
+  type ChannelOrigin,
+  formatOrigin,
+  parseOrigin,
+} from "./conversation-card";
 import { AccessControl } from "@/core/access-control";
 import type { StudioContext } from "@/core/studio-context";
 import type { CallTool } from "./tools";
@@ -95,6 +99,7 @@ function toolCall(
 function scriptedContext(rounds: Round[]) {
   const prompts: LanguageModelV4CallOptions[] = [];
   const activations: string[] = [];
+  const origins = new Map<string, ChannelOrigin>();
   const ctx = chatToolContext({
     aiProviders: {
       listModels: async () => [],
@@ -133,8 +138,24 @@ function scriptedContext(rounds: Round[]) {
         };
       },
     },
+    storage: {
+      ...(chatToolContext().storage as object),
+      taskBoard: {
+        // setChannelOrigin's contract: written once, the stored one returned.
+        setChannelOrigin: async (
+          _org: string,
+          cardId: string,
+          origin: ChannelOrigin,
+        ) => {
+          if (!origins.has(cardId)) origins.set(cardId, origin);
+          return origins.get(cardId) ?? null;
+        },
+        getChannelOrigin: async (_org: string, cardId: string) =>
+          origins.get(cardId) ?? null,
+      },
+    },
   });
-  return { ctx, prompts, activations };
+  return { ctx, prompts, activations, origins };
 }
 
 /** Studio tools answered in memory, keyed by name; every call recorded. */
@@ -249,7 +270,7 @@ describe("runChannelDispatcher", () => {
   });
 
   it("opens the card under the conversation's epic for the Super Agent, whatever the model passes", async () => {
-    const { ctx } = scriptedContext([
+    const { ctx, origins } = scriptedContext([
       [
         toolCall("open_card", {
           title: "Fix the checkout",
@@ -289,6 +310,7 @@ describe("runChannelDispatcher", () => {
       title: "Fix the checkout",
       status: "in_progress",
     });
+    expect(origins.get("card_1")).toEqual(ORIGIN);
   });
 
   it("neutralizes an origin marker and mentions the model writes into a title or brief", async () => {
@@ -380,6 +402,28 @@ describe("runChannelDispatcher", () => {
       parentId: "c_new",
     });
     expect(result.toolCalls[0]!.error).toBeNull();
+  });
+
+  it("refuses to follow up on a card whose result goes to another conversation", async () => {
+    const { ctx, origins } = scriptedContext([
+      [toolCall("follow_up", { card_id: "card_moved", message: "Hi" })],
+    ]);
+    origins.set("card_moved", { ...ORIGIN, conv: "other@g.us" });
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [{ id: "card_moved", parentId: EPIC, threads: [] }],
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual(["TASK_BOARD_ITEM_LIST"]);
+    expect(result.toolCalls[0]!.error).toMatch(
+      /isn't one of this conversation/,
+    );
   });
 
   it("follows up with a top-level mention when the card has no run yet", async () => {
@@ -541,7 +585,7 @@ describe("runChannelDispatcher", () => {
   });
 
   it("returns the card a re-run step already opened for this message instead of a second one", async () => {
-    const { ctx } = scriptedContext([
+    const { ctx, origins } = scriptedContext([
       [
         toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." }),
         toolCall("open_card", { title: "Fix search", brief: "Typos." }, "c2"),
@@ -582,6 +626,45 @@ describe("runChannelDispatcher", () => {
     expect(
       result.toolCalls.map((c) => (c.output as { card_id: string }).card_id),
     ).toEqual(["card_same_msg", "card_new"]);
+    // Cut off between create and set: the column is filled on the way.
+    expect(origins.get("card_same_msg")).toEqual(ORIGIN);
+    expect(origins.get("card_new")).toEqual(ORIGIN);
+  });
+
+  it("doesn't take a card whose marker names this message but whose column names another", async () => {
+    const { ctx, origins } = scriptedContext([
+      [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
+    ]);
+    origins.set("card_copied", { ...ORIGIN, msg: "msg_1" });
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [
+          {
+            id: "card_copied",
+            title: "Fix the checkout",
+            status: "in_progress",
+            description: `Mobile.\n\n${formatOrigin(ORIGIN)}`,
+          },
+        ],
+      }),
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_new", title: "Fix the checkout", status: "todo" },
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual([
+      "TASK_BOARD_ITEM_LIST",
+      "TASK_BOARD_ITEM_CREATE",
+    ]);
+    expect((result.toolCalls[0]!.output as { card_id: string }).card_id).toBe(
+      "card_new",
+    );
+    expect(origins.get("card_copied")!.msg).toBe("msg_1");
   });
 
   it("allows one reply and five card writes per dispatch", async () => {
