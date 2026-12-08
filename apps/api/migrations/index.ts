@@ -32,6 +32,7 @@ import * as migration289channelsmessagefeed from "./289-channels-message-feed";
 import * as migration290automationalertopenedtrigger from "./290-automation-alert-opened-trigger";
 import * as migration291botrolechannels from "./291-bot-role-channels";
 import * as migration292channelsaddressed from "./292-channels-addressed";
+import * as migration293taskboardchannelorigin from "./293-task-board-channel-origin";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -625,6 +626,7 @@ const migrations: Record<string, Migration> = {
     migration290automationalertopenedtrigger,
   "291-bot-role-channels": migration291botrolechannels,
   "292-channels-addressed": migration292channelsaddressed,
+  "293-task-board-channel-origin": migration293taskboardchannelorigin,
 };
 
 export default migrations;
