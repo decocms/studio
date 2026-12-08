@@ -103,8 +103,8 @@ const APPROX_CANCELS_SQL = byDay(
 );
 
 // A VTEX store's `order_events` start at the install: its backfill writes only
-// `orders`. The Shopify backfill writes the cancellation and expiry events of
-// the history it loads, so those start where it does (`eventHistoryDaysAgo`).
+// `orders`. The Shopify and Wake backfills write the cancellation events of
+// the history they load, so those start where they do (`eventHistoryDaysAgo`).
 const FIRST_EVENT_SQL = `
   SELECT ${daysAgo("minOrNull(changed_at)")} AS days_ago
   FROM customer_lake.order_events

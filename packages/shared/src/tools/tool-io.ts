@@ -152,6 +152,7 @@ export interface StudioToolIO {
             channels_enabled?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
+            order_monitor_wake?: boolean | undefined;
           }
         | null
         | undefined;
@@ -253,6 +254,7 @@ export interface StudioToolIO {
             channels_enabled?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
+            order_monitor_wake?: boolean | undefined;
           }
         | undefined;
       submodule_credentials?: { host: string; secretId: string }[] | undefined;
@@ -346,6 +348,7 @@ export interface StudioToolIO {
             channels_enabled?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
+            order_monitor_wake?: boolean | undefined;
           }
         | null
         | undefined;
@@ -5025,7 +5028,7 @@ export interface StudioToolIO {
         areas?: string[] | undefined;
         evidencia?: string | undefined;
         trecho?: string | null | undefined;
-        confiabilidade?: "alta" | "media" | "baixa" | undefined;
+        confiabilidade?: "media" | "alta" | "baixa" | undefined;
         limitacoes?: string | undefined;
         resultado?: "positivo" | "negativo" | "neutro" | null | undefined;
       };
@@ -10691,7 +10694,7 @@ export interface StudioToolIO {
     input: {
       query: string;
       limit?: number | undefined;
-      types?: ("connection" | "task" | "thread")[] | undefined;
+      types?: ("connection" | "thread" | "task")[] | undefined;
     };
     output: {
       items: (

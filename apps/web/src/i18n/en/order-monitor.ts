@@ -52,5 +52,5 @@ export const orderMonitor = {
   "orderMonitor.noStoresBody":
     "Install the order ingest app on a VTEX connection to watch its order flow here.",
   "orderMonitor.noStoresBodyAnyPlatform":
-    "Connect a VTEX or Shopify store with its credentials to watch its order flow here.",
+    "Connect a store ({platforms}) with its credentials to watch its order flow here.",
 } as const;

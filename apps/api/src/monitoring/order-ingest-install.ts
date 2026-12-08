@@ -3,11 +3,12 @@
  * install that feeds the Monitor's order rules. Made when the connection is
  * saved, so a store whose credentials were entered anywhere is watched without
  * a separate "Connect store", and removed with the connection. A VTEX
- * connection always; a Shopify one only in an org with `order_monitor_shopify`
- * on.
+ * connection always; a Shopify or Wake one only in an org with that platform's
+ * flag on (`ORDER_MONITOR_PLATFORM_FLAG`).
  */
 
 import {
+  ORDER_MONITOR_PLATFORM_FLAG,
   orderMonitorPlatformName,
   type OrderMonitorPlatform,
 } from "@decocms/shared/order-monitor";
@@ -35,13 +36,15 @@ export const STORE_APP: Record<
 > = {
   vtex: { appId: "deco/vtex", appName: "vtex" },
   shopify: { appId: "deco/shopify", appName: "shopify" },
+  wake: { appId: "deco/wake", appName: "wake" },
 };
 
 /**
  * What the ingest declares per platform: its binding's type, and the reads of
  * the bound connection it leases from the vault. VTEX keeps its key in the
  * configuration; Shopify keeps the store there, with either a static token on
- * the connection or the app's client credentials beside the store.
+ * the connection or the app's client credentials beside the store; Wake keeps
+ * its admin API token there.
  */
 const INGEST: Record<
   OrderMonitorPlatform,
@@ -60,6 +63,12 @@ const INGEST: Record<
       `${INGEST_BINDING_KEY.shopify}::${CREDENTIAL_ACCESS_TOKEN_READ_SCOPE}`,
     ],
   },
+  wake: {
+    bindingType: "wake",
+    scopes: [
+      `${INGEST_BINDING_KEY.wake}::${CREDENTIAL_CONFIGURATION_READ_SCOPE}`,
+    ],
+  },
 };
 
 type StoreConnection = Pick<
@@ -75,7 +84,7 @@ function storeApp(
   connection: Pick<ConnectionEntity, "app_id" | "app_name">,
 ): OrderMonitorPlatform | null {
   // VTEX first, as when it was the only one.
-  for (const platform of ["vtex", "shopify"] as const) {
+  for (const platform of ["vtex", "shopify", "wake"] as const) {
     const { appId, appName } = STORE_APP[platform];
     if (connection.app_id === appId || connection.app_name === appName) {
       return platform;
@@ -104,31 +113,49 @@ export function storePlatform(
         (filled(state?.clientId) && filled(state?.clientSecret));
       return filled(state?.storeDomain) && credentials ? "shopify" : null;
     }
+    case "wake":
+      return filled(state?.apiToken) ? "wake" : null;
     default:
       return null;
   }
 }
 
-/** What the Shopify ingest leases from its store connection. */
-const shopifyLease = (connection: StoreConnection) => [
-  connection.configuration_state?.storeDomain,
-  connection.configuration_state?.apiVersion,
-  connection.configuration_state?.clientId,
-  connection.configuration_state?.clientSecret,
-  connection.connection_token,
-];
+/**
+ * What an ingest that sets the store up at install leases from its store
+ * connection: Shopify registers webhooks on one store with one app's
+ * credentials, Wake starts reading one account's orders with one token. A
+ * VTEX ingest leases its key on every use and needs no second install.
+ */
+const INSTALL_LEASE: Partial<
+  Record<OrderMonitorPlatform, (connection: StoreConnection) => unknown[]>
+> = {
+  shopify: (connection) => [
+    connection.configuration_state?.storeDomain,
+    connection.configuration_state?.apiVersion,
+    connection.configuration_state?.clientId,
+    connection.configuration_state?.clientSecret,
+    connection.connection_token,
+  ],
+  wake: (connection) => [
+    connection.configuration_state?.apiToken,
+    connection.configuration_state?.account,
+  ],
+};
 
 /** One per store connection, so two saves racing to install it collide on the id. */
 export function orderIngestId(storeConnectionId: string): string {
   return `${storeConnectionId}_order_ingest`;
 }
 
-async function shopifyMonitorEnabled(
+/** Whether the org monitors `platform`'s stores: always for VTEX, by its flag for the rest. */
+async function platformMonitorEnabled(
   ctx: StudioContext,
   organizationId: string,
+  platform: OrderMonitorPlatform,
 ): Promise<boolean> {
+  if (platform === "vtex") return true;
   const settings = await ctx.storage.organizationSettings.get(organizationId);
-  return orgFlagEnabled(settings?.flags, "order_monitor_shopify");
+  return orgFlagEnabled(settings?.flags, ORDER_MONITOR_PLATFORM_FLAG[platform]);
 }
 
 /**
@@ -138,10 +165,10 @@ async function shopifyMonitorEnabled(
  * failure (a key the platform rejects, an ingest that is down) is logged, not
  * thrown.
  *
- * `previous` is the connection before the save. A Shopify ingest registers its
- * webhooks on one store with one app's credentials, so when either changed the
- * ingest already bound is configured again. A VTEX one leases its key on every
- * use and is left as it is.
+ * `previous` is the connection before the save. When what a Shopify or Wake
+ * ingest set up its store with changed (`INSTALL_LEASE`), the ingest already
+ * bound is configured again. A VTEX one leases its key on every use and is
+ * left as it is.
  */
 export async function provisionOrderIngest(
   ctx: StudioContext,
@@ -157,15 +184,15 @@ export async function provisionOrderIngest(
   const ingestUrl = orderIngestUrls()?.[platform];
   if (!ingestUrl) return;
   const { previous, ...install } = params;
-  const next = shopifyLease(params.connection);
+  const lease = INSTALL_LEASE[platform];
+  const next = lease?.(params.connection);
   const reconfigure =
-    platform === "shopify" &&
+    lease !== undefined &&
     previous !== undefined &&
-    shopifyLease(previous).some((value, i) => value !== next[i]);
+    lease(previous).some((value, i) => value !== next?.[i]);
   try {
     if (
-      platform === "shopify" &&
-      !(await shopifyMonitorEnabled(ctx, params.organization.id))
+      !(await platformMonitorEnabled(ctx, params.organization.id, platform))
     ) {
       return;
     }

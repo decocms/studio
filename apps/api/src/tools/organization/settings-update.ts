@@ -1,14 +1,14 @@
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
-import { installShopifyOrderIngests } from "../../monitoring/dbos-order-ingest-backfill";
+import { ORDER_MONITOR_PLATFORM_FLAG } from "@decocms/shared/order-monitor";
+import { installOrderIngestsForFlagsTurnedOn } from "../../monitoring/dbos-order-ingest-backfill";
 import {
   SidebarItemSchema,
   SimpleModeConfigSchema,
   DefaultHomeAgentsConfigSchema,
   GIT_CREDENTIALS_MAX,
   OrgFlagsSchema,
-  orgFlagTurnedOn,
   PlanObjectiveSchema,
   SubmoduleCredentialSchema,
 } from "@decocms/shared/organization/schema";
@@ -97,12 +97,13 @@ export const ORGANIZATION_SETTINGS_UPDATE = defineTool({
       throw new Error("Cannot update settings for a different organization");
     }
 
-    // Read before the write, and only for the one flag whose turning on acts.
-    const flagsBefore =
-      input.flags?.order_monitor_shopify === true
-        ? ((await ctx.storage.organizationSettings.get(input.organizationId))
-            ?.flags ?? {})
-        : null;
+    // Read before the write, and only for the flags whose turning on acts.
+    const flagsBefore = Object.values(ORDER_MONITOR_PLATFORM_FLAG).some(
+      (flag) => input.flags?.[flag] === true,
+    )
+      ? ((await ctx.storage.organizationSettings.get(input.organizationId))
+          ?.flags ?? {})
+      : null;
 
     const settings = await ctx.storage.organizationSettings.upsert(
       input.organizationId,
@@ -116,13 +117,14 @@ export const ORGANIZATION_SETTINGS_UPDATE = defineTool({
       },
     );
 
-    // The org's Shopify connections were saved while the flag kept them from
-    // getting the order ingest, and nothing saves them again on its own.
-    if (
-      flagsBefore &&
-      orgFlagTurnedOn(flagsBefore, settings.flags, "order_monitor_shopify")
-    ) {
-      await installShopifyOrderIngests(organization.id);
+    // The org's Shopify or Wake connections were saved while the flag kept
+    // them from getting the order ingest, and nothing saves them again on its own.
+    if (flagsBefore) {
+      await installOrderIngestsForFlagsTurnedOn(
+        organization.id,
+        flagsBefore,
+        settings.flags,
+      );
     }
 
     // Convert dates to ISO strings for JSON Schema compatibility

@@ -419,6 +419,12 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Order monitoring for Shopify stores: a Shopify connection with its store domain and token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Shopify connections the organization already has. Off by default; with it off no Shopify ingest is installed, and one already installed is neither evaluated nor listed, though it keeps writing orders to the lake until its connection is deleted.",
     ),
+  order_monitor_wake: z
+    .boolean()
+    .optional()
+    .describe(
+      "Order monitoring for Wake stores: a Wake connection with its admin API token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Wake connections the organization already has. Off by default; with it off no Wake ingest is installed, and one already installed is neither evaluated nor listed, though it keeps writing orders to the lake until its connection is deleted.",
+    ),
 });
 
 export type OrgFlags = z.infer<typeof OrgFlagsSchema>;
