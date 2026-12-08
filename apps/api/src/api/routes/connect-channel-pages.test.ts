@@ -48,7 +48,7 @@ describe("buildConnectChannelHead", () => {
       "pt-BR",
     );
     expect(attr(head, /property="og:title" content="([^"]*)"/)).toBe(
-      "Conectar WhatsApp ao Studio",
+      "Conectar seu WhatsApp à sua conta do Studio",
     );
     expect(attr(head, /property="og:description" content="([^"]*)"/)).toContain(
       "15 minutos",
@@ -65,7 +65,9 @@ describe("buildConnectChannelHead", () => {
       null,
       "en",
     );
-    expect(attr(head, /<title>([^<]*)<\/title>/)).toBe("Connect to Studio");
+    expect(attr(head, /<title>([^<]*)<\/title>/)).toBe(
+      "Connect your channel to your Studio account",
+    );
   });
 });
 
@@ -115,7 +117,7 @@ describe("the connect link's public routes", () => {
     const app = createConnectChannelPagesRoutes(dir, dbWith(whatsapp));
     const html = await (await app.request("/acme/chc_abc")).text();
     expect(html).toContain(
-      'property="og:title" content="Conectar WhatsApp ao Studio"',
+      'property="og:title" content="Conectar seu WhatsApp à sua conta do Studio"',
     );
     expect(html).not.toContain('property="og:title" content="deco Studio"');
     expect(html).toMatch(

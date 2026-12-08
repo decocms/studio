@@ -3,7 +3,7 @@
  * sent by a bot in WhatsApp, Slack…).
  *
  * Link unfurlers don't run the SPA, so production serves the built index.html
- * with metadata that says what the link does ("Conectar WhatsApp ao Studio")
+ * with metadata that says what the link does ("Conectar seu WhatsApp à sua conta do Studio")
  * instead of Studio's generic home card. And the page shows, before sign-in,
  * which channel and which account the link is for, from
  * `GET /api/_channel-claims/:claimId`.
@@ -62,17 +62,21 @@ function shareCopy(locale: ShareLocale, channel: string | null) {
   switch (locale) {
     case "pt-BR":
       return {
-        title: name ? `Conectar ${name} ao Studio` : "Conectar ao Studio",
+        title: name
+          ? `Conectar seu ${name} à sua conta do Studio`
+          : "Conectar seu canal à sua conta do Studio",
         description: name
-          ? `Para o bot do ${name} responder com o seu acesso ao Studio. Link pessoal, vale por 15 minutos.`
-          : "Para o bot responder com o seu acesso ao Studio. Link pessoal, vale por 15 minutos.",
+          ? `Pra o bot do ${name} responder com seus projetos e ferramentas do Studio. Link pessoal, vale por 15 minutos.`
+          : "Pra o bot responder com seus projetos e ferramentas do Studio. Link pessoal, vale por 15 minutos.",
       };
     case "en":
       return {
-        title: name ? `Connect ${name} to Studio` : "Connect to Studio",
+        title: name
+          ? `Connect your ${name} to your Studio account`
+          : "Connect your channel to your Studio account",
         description: name
-          ? `So the ${name} bot can answer with your Studio access. Personal link, valid for 15 minutes.`
-          : "So the bot can answer with your Studio access. Personal link, valid for 15 minutes.",
+          ? `So the ${name} bot can answer with your Studio projects and tools. Personal link, valid for 15 minutes.`
+          : "So the bot can answer with your Studio projects and tools. Personal link, valid for 15 minutes.",
       };
     default: {
       const unknown: never = locale;

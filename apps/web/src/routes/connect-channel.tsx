@@ -8,9 +8,15 @@
  */
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { AlertTriangle, LinkBroken01 } from "@untitledui/icons";
+import {
+  AlertTriangle,
+  ArrowNarrowRight,
+  LinkBroken01,
+  MessageChatCircle,
+} from "@untitledui/icons";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { AccessScreenLayout } from "@/components/access-screen-layout";
@@ -46,17 +52,81 @@ async function fetchClaimPreview(claimId: string) {
 function DecoMark() {
   return (
     <>
-      <img
-        src="/logos/deco logo.svg"
-        alt="deco"
-        className="size-12 dark:hidden"
-      />
+      <img src="/logos/deco logo.svg" alt="" className="size-10 dark:hidden" />
       <img
         src="/logos/deco logo negative.svg"
-        alt="deco"
-        className="hidden size-12 dark:block"
+        alt=""
+        className="hidden size-10 dark:block"
       />
     </>
+  );
+}
+
+function Side({
+  icon,
+  label,
+  detail,
+}: {
+  icon: ReactNode;
+  label: string;
+  detail: string | null;
+}) {
+  return (
+    <div className="surface flex min-w-0 flex-1 flex-col items-center gap-2 px-3 py-4">
+      {icon}
+      <p className="text-sm font-medium text-foreground">{label}</p>
+      {detail && (
+        <p className="text-meta w-full truncate" title={detail}>
+          {detail}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The two ends of the connection: the channel account, and the Studio account it will act as. */
+function ConnectionPair({
+  channel,
+  account,
+  studioAccount,
+}: {
+  channel: string | null;
+  account: string | null;
+  studioAccount: string;
+}) {
+  const t = useT();
+  return (
+    <div className="flex w-full items-stretch gap-2">
+      <Side
+        icon={
+          <div className="flex size-10 items-center justify-center rounded-full bg-muted">
+            <MessageChatCircle className="size-5 text-foreground" />
+          </div>
+        }
+        label={channel ?? t("common.connectChannelScreen.anyChannel")}
+        detail={account}
+      />
+      <ArrowNarrowRight
+        className="size-5 shrink-0 self-center text-muted-foreground"
+        aria-label={t("common.connectChannelScreen.connectsTo")}
+      />
+      <Side
+        icon={<DecoMark />}
+        label={t("common.connectChannelScreen.studio")}
+        detail={studioAccount}
+      />
+    </div>
+  );
+}
+
+function Purpose({ channel }: { channel: string | null }) {
+  const t = useT();
+  return (
+    <p className="text-sm text-muted-foreground">
+      {channel
+        ? t("common.connectChannelScreen.purpose", { channel })
+        : t("common.connectChannelScreen.purposeAnyChannel")}
+    </p>
   );
 }
 
@@ -138,25 +208,22 @@ export default function ConnectChannelRoute() {
     }
     // A failed preview still lets them sign in: the signed-in page reads the claim.
     const shown = preview.data ?? null;
+    const channel = shown ? channelName(shown.channel) : null;
     return (
       <AccessScreenLayout>
-        <DecoMark />
         <h1 className="font-display text-2xl">
-          {shown
-            ? t("common.connectChannelScreen.signInTitle", {
-                channel: channelName(shown.channel),
-              })
-            : t("common.connectChannelScreen.signInTitleAnyChannel")}
+          {channel
+            ? t("common.connectChannelScreen.title", { channel })
+            : t("common.connectChannelScreen.titleAnyChannel")}
         </h1>
-        {shown?.account && (
-          <p className="text-sm text-muted-foreground tnum">
-            {t("common.connectChannelScreen.signInFor", {
-              account: shown.account,
-            })}
-          </p>
-        )}
+        <ConnectionPair
+          channel={channel}
+          account={shown?.account ?? null}
+          studioAccount={t("common.connectChannelScreen.yourAccount")}
+        />
+        <Purpose channel={channel} />
         <Button
-          className="mt-2 w-full"
+          className="w-full"
           onClick={() =>
             navigate({
               to: "/login",
@@ -201,22 +268,17 @@ export default function ConnectChannelRoute() {
 
   return (
     <AccessScreenLayout>
-      <DecoMark />
       <h1 className="font-display text-2xl">
         {t("common.connectChannelScreen.title", { channel: name })}
       </h1>
-      <div className="surface w-full px-4 py-3 text-left">
-        <p className="text-sm font-medium text-foreground">{accountName}</p>
-        <p className="text-meta">
-          {accountWhere ? `${name} · ${accountWhere}` : name}
-        </p>
-      </div>
-      <p className="text-sm text-muted-foreground">
-        {t("common.connectChannelScreen.description", {
-          channel: name,
-          email: user.email,
-        })}
-      </p>
+      <ConnectionPair
+        channel={name}
+        account={
+          accountWhere ? `${accountName} · ${accountWhere}` : accountName
+        }
+        studioAccount={user.email}
+      />
+      <Purpose channel={name} />
       <p className="flex items-center gap-1.5 text-xs text-warning">
         <AlertTriangle className="size-3.5 shrink-0" />
         {t("common.connectChannelScreen.warning")}
