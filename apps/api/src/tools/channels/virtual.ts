@@ -164,7 +164,8 @@ export const virtualExternalId = (keyId: string, originId: string) =>
 /**
  * A conversation of a virtual connection as its organization sees it. Labels
  * and visibility are the issuing organization's own sharing rules, so none
- * are shown: here it is a conversation nobody else reads.
+ * are shown: here it is a conversation nobody else reads. Nor is its
+ * dispatcher, which is the issuing organization's too.
  */
 export const virtualConversation = (
   conversation: ChannelConversation,
@@ -172,6 +173,7 @@ export const virtualConversation = (
   ...conversation,
   visibility: "internal",
   labels: [],
+  dispatcher_enabled: false,
 });
 
 /**

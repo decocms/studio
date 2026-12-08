@@ -100,6 +100,33 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
       WHERE organization_id = ${orgId} AND external_id = ${id}
     `.execute(database.db);
 
+  /** As if the dispatcher had handed that message of the copy to an agent. */
+  const dispatchedThrough = (
+    connectionId: string,
+    id: string,
+    ts: string,
+    messageId: string,
+  ) =>
+    database.db
+      .updateTable("channels.conversations")
+      .set({ dispatched_through_ts: ts, dispatched_through_id: messageId })
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", id)
+      .execute();
+
+  const dispatcherOf = (id: string) =>
+    database.db
+      .selectFrom("channels.conversations")
+      .select([
+        "connection_id",
+        "dispatcher_enabled",
+        "dispatched_through_ts",
+        "dispatched_through_id",
+      ])
+      .where("organization_id", "=", orgId)
+      .where("external_id", "=", id)
+      .execute();
+
   beforeAll(async () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
@@ -274,6 +301,282 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
     expect(byId.get("m-2")?.text).toBe("text of m-2");
     expect(await count("messages", a, id)).toBe(0);
     expect(await count("conversations", a, id)).toBe(0);
+  });
+
+  test("the dispatcher's switch and position follow a move", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    await channels.ingest(orgId, a, [conversation(id), message(id, "m-1")]);
+    expect(
+      await channels.setConversationDispatcher(orgId, {
+        connectionId: a,
+        conversationId: id,
+        enabled: true,
+      }),
+    ).toBe(true);
+    await dispatchedThrough(a, id, "2026-01-01T10:01:00.000Z", "m-1");
+
+    await channels.ingest(orgId, b, [conversation(id), message(id, "m-2")]);
+
+    expect(await dispatcherOf(id)).toEqual([
+      {
+        connection_id: b,
+        dispatcher_enabled: true,
+        dispatched_through_ts: new Date("2026-01-01T10:01:00.000Z"),
+        dispatched_through_id: "m-1",
+      },
+    ]);
+    // Where it lived, it is gone: the switch names it there no more.
+    expect(
+      await channels.setConversationDispatcher(orgId, {
+        connectionId: a,
+        conversationId: id,
+        enabled: false,
+      }),
+    ).toBe(false);
+  });
+
+  test("merged copies keep the dispatcher on if either had it, at the later position", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    // Neither says what it is: each keeps its own copy, as in the merge above.
+    for (const connection of [a, b]) {
+      await channels.ingest(orgId, connection, [message(id, "m-1")]);
+    }
+    await channels.setConversationDispatcher(orgId, {
+      connectionId: a,
+      conversationId: id,
+      enabled: true,
+    });
+    await dispatchedThrough(a, id, "2026-01-01T10:05:00.000Z", "m-5");
+    await dispatchedThrough(b, id, "2026-01-01T10:02:00.000Z", "m-2");
+
+    await channels.ingest(orgId, b, [conversation(id)]);
+
+    expect(await dispatcherOf(id)).toEqual([
+      {
+        connection_id: b,
+        dispatcher_enabled: true,
+        dispatched_through_ts: new Date("2026-01-01T10:05:00.000Z"),
+        dispatched_through_id: "m-5",
+      },
+    ]);
+  });
+
+  test("an addressed message comes back under the connection holding its conversation", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    await channels.ingest(orgId, a, [conversation(id), message(id, "m-1")]);
+    const addressed = (
+      connectionId: string,
+      sender: string,
+      externalId: string,
+    ) => ({
+      connectionId,
+      addressedConnectionId: sender,
+      conversationId: id,
+      externalId,
+      ts: new Date(`2026-01-01T10:0${externalId.at(-1)}:00.000Z`),
+      inserted: true,
+    });
+
+    // It moves to the second connection with the message.
+    expect(
+      await channels.ingest(orgId, b, [
+        conversation(id),
+        message(id, "m-2", { addressed: true }),
+      ]),
+    ).toEqual({ addressed: [addressed(b, b, "m-2")] });
+
+    // The first right after: applied where it lives, so under the second.
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(
+        await channels.ingest(orgId, a, [
+          message(id, "m-3", { addressed: true }),
+          message(id, "m-4", { addressed: false }),
+        ]),
+      ).toEqual({ addressed: [addressed(b, a, "m-3")] });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  describe("two connections in one conversation (a personal number and the bot)", () => {
+    /** The conversation under `bot`, with `personal` sending it in place. */
+    const shared = async () => {
+      const personal = await connect();
+      const bot = await connect();
+      const id = group();
+      await channels.ingest(orgId, personal, [
+        conversation(id),
+        message(id, "m-0"),
+      ]);
+      await channels.ingest(orgId, bot, [conversation(id)]);
+      return { personal, bot, id };
+    };
+    /** As if a batch were put off: the cooldown's warning, kept quiet. */
+    const quietly = async <T>(run: () => Promise<T>) => {
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        return await run();
+      } finally {
+        warn.mockRestore();
+      }
+    };
+    const claim = async (id: string, messageId: string) =>
+      database.db
+        .selectFrom("channels.messages")
+        .select(["addressed", "addressed_connection_id", "mentions"])
+        .where("organization_id", "=", orgId)
+        .where("conversation_id", "=", id)
+        .where("external_id", "=", messageId)
+        .executeTakeFirstOrThrow();
+
+    test("a mention of the personal number is reported as the personal number's, not the bot's", async () => {
+      const { personal, bot, id } = await shared();
+      const mention = message(id, "m-1", {
+        addressed: true,
+        mentions: ["personal"],
+      });
+
+      const result = await quietly(() =>
+        channels.ingest(orgId, personal, [mention]),
+      );
+
+      expect(result.addressed).toEqual([
+        {
+          connectionId: bot,
+          addressedConnectionId: personal,
+          conversationId: id,
+          externalId: "m-1",
+          ts: new Date("2026-01-01T10:01:00.000Z"),
+          inserted: true,
+        },
+      ]);
+      // The bot's own copy of the same message, which isn't for it.
+      const fromBot = await channels.ingest(orgId, bot, [
+        message(id, "m-1", { addressed: false, mentions: ["someone-else"] }),
+      ]);
+      expect(fromBot.addressed).toMatchObject([
+        { addressedConnectionId: personal, inserted: false },
+      ]);
+      expect(await claim(id, "m-1")).toEqual({
+        addressed: true,
+        addressed_connection_id: personal,
+        mentions: ["personal"],
+      });
+    });
+
+    test("another connection's false never clears a true, in either order; the claimer's own does", async () => {
+      const { personal, bot, id } = await shared();
+      // The bot's false first, then the personal number's true.
+      await channels.ingest(orgId, bot, [
+        message(id, "m-1", { addressed: false }),
+      ]);
+      await quietly(() =>
+        channels.ingest(orgId, personal, [
+          message(id, "m-1", { addressed: true }),
+        ]),
+      );
+      expect(await claim(id, "m-1")).toMatchObject({
+        addressed: true,
+        addressed_connection_id: personal,
+      });
+      // The bot's false again, after: still the personal number's.
+      await channels.ingest(orgId, bot, [
+        message(id, "m-1", { addressed: false }),
+      ]);
+      expect(await claim(id, "m-1")).toMatchObject({
+        addressed: true,
+        addressed_connection_id: personal,
+      });
+      // The bot's true doesn't take over another connection's claim.
+      await channels.ingest(orgId, bot, [
+        message(id, "m-1", { addressed: true }),
+      ]);
+      expect(await claim(id, "m-1")).toMatchObject({
+        addressed_connection_id: personal,
+      });
+      // The personal number takes its own claim back; now the bot can claim.
+      await quietly(() =>
+        channels.ingest(orgId, personal, [
+          message(id, "m-1", { addressed: false }),
+        ]),
+      );
+      expect(await claim(id, "m-1")).toEqual({
+        addressed: false,
+        addressed_connection_id: null,
+        mentions: null,
+      });
+      await channels.ingest(orgId, bot, [
+        message(id, "m-1", { addressed: true }),
+      ]);
+      expect(await claim(id, "m-1")).toMatchObject({
+        addressed: true,
+        addressed_connection_id: bot,
+      });
+    });
+  });
+
+  test("merged copies keep the claim, the claimer's mentions, and no mentions once withheld", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    // Neither says what it is: each keeps its own copy.
+    await channels.ingest(orgId, a, [
+      message(id, "m-1", { addressed: true, mentions: ["a-bot"] }),
+      message(id, "m-2", { addressed: true, mentions: ["a-bot"] }),
+      message(id, "m-3", { addressed: true }),
+      message(id, "m-4", { mentions: ["a-bot"] }),
+    ]);
+    await channels.ingest(orgId, b, [
+      message(id, "m-1"),
+      message(id, "m-2", { addressed: false, mentions: ["x"] }),
+      message(id, "m-3", { addressed: false, mentions: ["y"] }),
+      // Withheld under the copy that stays.
+      message(id, "m-4", { raw: { withheld: true } }),
+    ]);
+
+    await channels.ingest(orgId, b, [conversation(id)]);
+
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select([
+        "connection_id",
+        "external_id",
+        "addressed",
+        "addressed_connection_id",
+        "mentions",
+        "raw",
+      ])
+      .where("organization_id", "=", orgId)
+      .where("conversation_id", "=", id)
+      .orderBy("external_id")
+      .execute();
+    const claim = (addressed: boolean | null, by: string | null) => ({
+      connection_id: b,
+      addressed,
+      addressed_connection_id: by,
+    });
+    expect(rows).toEqual([
+      // The other copy's claim and mentions, where the staying one had none.
+      { ...claim(true, a), external_id: "m-1", mentions: ["a-bot"], raw: null },
+      // The claim moves to the other copy, and its mentions with it.
+      { ...claim(true, a), external_id: "m-2", mentions: ["a-bot"], raw: null },
+      // The claimer had no mentions: the staying copy's fill in.
+      { ...claim(true, a), external_id: "m-3", mentions: ["y"], raw: null },
+      // Withheld stays withheld, with no mentions from the other copy.
+      {
+        ...claim(null, null),
+        external_id: "m-4",
+        mentions: null,
+        raw: { withheld: true },
+      },
+    ]);
   });
 
   test("merged copies stay external only when both were", async () => {

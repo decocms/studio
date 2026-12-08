@@ -76,7 +76,7 @@ describe("what a virtual connection shows", () => {
     expect(id).not.toBe(virtualExternalId("key_1", "chan_other"));
   });
 
-  it("drops the issuing org's labels and visibility from a conversation", () => {
+  it("drops the issuing org's labels, visibility and dispatcher from a conversation", () => {
     expect(
       virtualConversation({
         connection_id: "chan_v",
@@ -97,8 +97,14 @@ describe("what a virtual connection shows", () => {
             source: "manual",
           },
         ],
+        dispatcher_enabled: true,
       }),
-    ).toMatchObject({ id: "c1", visibility: "internal", labels: [] });
+    ).toMatchObject({
+      id: "c1",
+      visibility: "internal",
+      labels: [],
+      dispatcher_enabled: false,
+    });
   });
 
   it("addresses a file under the org and connection that read it", () => {

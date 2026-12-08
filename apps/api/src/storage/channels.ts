@@ -23,7 +23,7 @@ import {
 import type { ChannelVisibility, Database } from "./types";
 
 /**
- * Channels (migrations 276, 279, 284, 285): connections to outside sources and what
+ * Channels (migrations 276, 279, 284, 285, 292): connections to outside sources and what
  * their workers push through the ingestion route. Every read and write is
  * scoped by organization; ingestion is scoped by the connection its token
  * belongs to. A share key narrows reads further (`ChannelReadScope`).
@@ -44,6 +44,7 @@ const raw = z.record(z.string(), z.unknown());
 export const LabelKeySchema = z.string().trim().min(1).max(64);
 export const LabelValueSchema = z.string().trim().min(1).max(200);
 const visibility = z.enum(["internal", "external"]);
+const MAX_MENTIONS = 100;
 
 /**
  * Where `channels/media/<channel>/<conversation>/<message>/<file>` files live
@@ -155,6 +156,23 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       duration_ms: z.number().int().nonnegative().optional(),
       edited_at: stamp.optional(),
       raw: raw.optional(),
+      /**
+       * Addressed to the sending connection's own account (the bot): a DM to
+       * it, a mention of it, or a reply to one of its messages. The worker
+       * decides. Omitted keeps what is stored, so a copy that doesn't know
+       * (the hub's) never clears it, and another connection's `false` never
+       * clears this one's `true`.
+       */
+      addressed: z.boolean().optional(),
+      /**
+       * The source ids the message mentions, trimmed, without blanks or
+       * repeats. Omitted keeps what is stored.
+       */
+      mentions: z
+        .array(z.string().trim().max(512))
+        .max(MAX_MENTIONS)
+        .transform((ids) => [...new Set(ids.filter((m) => m.length > 0))])
+        .optional(),
     }),
   }),
   z.object({
@@ -200,6 +218,26 @@ export interface ChannelVirtualConnection {
   source: string;
   encryptedKey: string;
   originId: string;
+}
+
+/** A message addressed to a connection's bot, neither deleted nor withheld. */
+export interface AddressedMessage {
+  /** The connection holding its conversation, where its rows are stored. */
+  connectionId: string;
+  /**
+   * The connection whose account it was addressed to: the one that said so,
+   * which after a move need not be the holder.
+   */
+  addressedConnectionId: string;
+  conversationId: string;
+  externalId: string;
+  ts: Date;
+  /** First stored by this batch, not an upsert of a stored message. */
+  inserted: boolean;
+}
+
+export interface IngestResult {
+  addressed: AddressedMessage[];
 }
 
 /** What a connection's token resolves to: the connection and its organization. */
@@ -250,6 +288,8 @@ export interface ChannelConversation {
   last_message_at: string | null;
   visibility: ChannelVisibility;
   labels: ChannelConversationLabel[];
+  /** Its dispatcher's switch; false for a share key, which can't change it. */
+  dispatcher_enabled: boolean;
 }
 
 /** Someone who wrote in a conversation, as `conversationParticipants` finds them. */
@@ -395,6 +435,30 @@ const keep = (table: string, column: string) =>
  * A message marked `raw: { withheld: true }` (sensitive at the source) clears
  * its content: an omitted field can't, since omitted keeps what was stored.
  */
+const WITHHELD_RAW = sql`'{"withheld": true}'::jsonb`;
+
+/**
+ * Who a message is addressed to, as its senders say. Each connection speaks
+ * for its own account: its `true` claims the message, its `false` clears only
+ * its own claim, and a claim stays while another connection holds it. Its
+ * mentions are taken from the claimer, or anyone while none claims, and
+ * dropped with the content of a withheld message.
+ */
+const addressedBy = (connectionId: string) => {
+  const keepStored = sql`excluded.addressed IS NULL OR (messages.addressed_connection_id IS NOT NULL
+    AND messages.addressed_connection_id <> ${connectionId})`;
+  return {
+    addressed: sql<never>`CASE WHEN ${keepStored} THEN messages.addressed ELSE excluded.addressed END`,
+    addressed_connection_id: sql<never>`CASE WHEN ${keepStored}
+      THEN messages.addressed_connection_id ELSE excluded.addressed_connection_id END`,
+    mentions: sql<never>`CASE
+      WHEN coalesce(excluded.raw, messages.raw) @> ${WITHHELD_RAW} THEN NULL
+      WHEN excluded.mentions IS NULL OR (messages.addressed_connection_id IS NOT NULL
+        AND messages.addressed_connection_id <> ${connectionId}) THEN messages.mentions
+      ELSE excluded.mentions END`,
+  };
+};
+
 const keepUnlessWithheld = (column: string) =>
   sql<never>`case when excluded.raw @> '{"withheld": true}'::jsonb then null else ${keep("messages", column)} end`;
 
@@ -1223,23 +1287,26 @@ export class ChannelsStorage {
    * A conversation another connection of the organization holds for the same
    * source moves here, or the batch is applied to it where it is: the rule
    * is in `channels-moves.ts`. Either way no event is dropped.
+   *
+   * Returns the batch's messages addressed to a connection's bot as stored
+   * after it, upserts of ones already stored as addressed included
+   * (`inserted: false`); never a deleted or withheld one.
    */
   async ingest(
     organizationId: string,
     connectionId: string,
     events: ChannelEvent[],
-  ): Promise<void> {
+  ): Promise<IngestResult> {
     let moves = true;
     for (let attempt = 1; ; attempt++) {
       const state = { moving: false };
       try {
-        await this.applyBatch(organizationId, connectionId, events, {
+        return await this.applyBatch(organizationId, connectionId, events, {
           moves,
           onMoving: () => {
             state.moving = true;
           },
         });
-        return;
       } catch (err) {
         if (attempt >= INGEST_ATTEMPTS) throw err;
         if (state.moving && isQueryCanceled(err)) {
@@ -1261,7 +1328,7 @@ export class ChannelsStorage {
     connectionId: string,
     events: ChannelEvent[],
     opts: { moves: boolean; onMoving: () => void },
-  ): Promise<void> {
+  ): Promise<IngestResult> {
     const conversations = lastByKey(
       events.flatMap((e) =>
         e.type === "conversation.upsert" ? [e.conversation] : [],
@@ -1298,7 +1365,7 @@ export class ChannelsStorage {
       conversations.flatMap((c) => (c.kind ? [[c.id, c.kind] as const] : [])),
     );
 
-    await this.db.transaction().execute(async (trx) => {
+    return await this.db.transaction().execute(async (trx) => {
       const settled = await settleConversations(trx, {
         organizationId,
         connectionId,
@@ -1399,8 +1466,9 @@ export class ChannelsStorage {
           .execute();
       }
 
+      let addressed: AddressedMessage[] = [];
       if (messages.length) {
-        await trx
+        const stored = await trx
           .insertInto("channels.messages")
           .values(
             messages.map((m) => ({
@@ -1421,6 +1489,9 @@ export class ChannelsStorage {
               edited_at: m.edited_at ?? null,
               raw: json(m.raw),
               updated_at: now,
+              addressed: m.addressed ?? null,
+              addressed_connection_id: m.addressed ? connectionId : null,
+              mentions: m.raw?.withheld === true ? null : json(m.mentions),
             })),
           )
           .onConflict((oc) =>
@@ -1441,9 +1512,46 @@ export class ChannelsStorage {
                 edited_at: keep("messages", "edited_at"),
                 raw: keep("messages", "raw"),
                 updated_at: now,
+                ...addressedBy(connectionId),
               }),
           )
+          .returning([
+            "connection_id",
+            "conversation_id",
+            "external_id",
+            "ts",
+            "addressed",
+            "addressed_connection_id",
+            "deleted_at",
+            sql<boolean>`coalesce(raw @> ${WITHHELD_RAW}, false)`.as(
+              "withheld",
+            ),
+            sql<boolean>`xmax = 0`.as("inserted"),
+          ])
           .execute();
+        // Deleted, withheld, or deleted further down this batch: nothing to
+        // answer.
+        const deleted = new Set(
+          deletes.map((d) => `${d.conversation_id}\u0000${d.id}`),
+        );
+        addressed = stored.flatMap((m) =>
+          m.addressed &&
+          m.addressed_connection_id &&
+          !m.deleted_at &&
+          !m.withheld &&
+          !deleted.has(`${m.conversation_id}\u0000${m.external_id}`)
+            ? [
+                {
+                  connectionId: m.connection_id,
+                  addressedConnectionId: m.addressed_connection_id,
+                  conversationId: m.conversation_id,
+                  externalId: m.external_id,
+                  ts: m.ts,
+                  inserted: m.inserted,
+                },
+              ]
+            : [],
+        );
 
         // A stub for a conversation not seen yet, and activity that only
         // ever moves forward.
@@ -1514,6 +1622,7 @@ export class ChannelsStorage {
         .where("id", "=", connectionId)
         .where("organization_id", "=", organizationId)
         .execute();
+      return { addressed };
     });
   }
 
@@ -1614,6 +1723,7 @@ export class ChannelsStorage {
         last_message_at: isoOrNull(r.last_message_at),
         visibility: r.visibility,
         labels: labels.get(`${r.connection_id}\u0000${r.external_id}`) ?? [],
+        dispatcher_enabled: scope ? false : r.dispatcher_enabled,
       })),
       nextCursor:
         rows.length > opts.limit && last
@@ -2216,6 +2326,38 @@ export class ChannelsStorage {
       labels:
         labels.get(`${input.connectionId}\u0000${input.conversationId}`) ?? [],
     };
+  }
+
+  /**
+   * Turn a conversation's dispatcher on or off. Turned on from off, it is
+   * dispatched through the conversation's newest message, so what was said
+   * before is never answered; turned off, or on again while on, its position
+   * stays. False when the organization holds no such conversation under that
+   * connection (or it just moved).
+   */
+  async setConversationDispatcher(
+    organizationId: string,
+    input: { connectionId: string; conversationId: string; enabled: boolean },
+  ): Promise<boolean> {
+    const newest = (column: "ts" | "external_id") => sql<never>`CASE
+      WHEN conversations.dispatcher_enabled OR NOT ${input.enabled}
+        THEN ${sql.ref(column === "ts" ? "conversations.dispatched_through_ts" : "conversations.dispatched_through_id")}
+      ELSE (SELECT ${sql.ref(`m.${column}`)} FROM channels.messages m
+        WHERE m.connection_id = conversations.connection_id
+          AND m.conversation_id = conversations.external_id
+        ORDER BY m.ts DESC, m.external_id DESC LIMIT 1) END`;
+    const res = await this.db
+      .updateTable("channels.conversations")
+      .set({
+        dispatcher_enabled: input.enabled,
+        dispatched_through_ts: newest("ts"),
+        dispatched_through_id: newest("external_id"),
+      })
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", input.connectionId)
+      .where("external_id", "=", input.conversationId)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows) > 0;
   }
 
   private async writeConversationLabels(

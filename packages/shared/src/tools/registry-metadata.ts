@@ -431,6 +431,7 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_LABEL_CREATE",
   "CHANNELS_LABEL_DELETE",
   "CHANNELS_CONVERSATION_LABEL",
+  "CHANNELS_CONVERSATION_DISPATCHER_SET",
   "CHANNELS_SHARE_KEY_CREATE",
   "CHANNELS_SHARE_KEY_LIST",
   "CHANNELS_SHARE_KEY_REVOKE",
@@ -1991,6 +1992,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
+    description: "Turn a channel conversation's dispatcher on or off",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
     name: "CHANNELS_SHARE_KEY_CREATE",
     description:
       "Create a key another organization uses to read, and optionally post to, labeled conversations",
@@ -2577,7 +2584,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:manage",
     label: "Manage channels",
     description:
-      "Connect and remove channel accounts, issue their tokens, change their setup, and edit the label vocabulary",
+      "Connect and remove channel accounts, issue their tokens, change their setup, edit the label vocabulary, and turn a conversation's dispatcher on or off",
     section: "Connections & Agents",
     tools: [
       // A channel connection's token lets its worker write into the org.
@@ -2591,6 +2598,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       // conversation and cuts the share keys that read through it.
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",
+      // Whether the bot answers in a conversation, as the organization.
+      "CHANNELS_CONVERSATION_DISPATCHER_SET",
     ],
     dangerous: true,
   },

@@ -226,6 +226,194 @@ describe("ChannelsStorage", () => {
     });
   });
 
+  describe("messages addressed to the bot", () => {
+    const stored = async (connectionId: string) =>
+      database.db
+        .selectFrom("channels.messages")
+        .select([
+          "external_id",
+          "addressed",
+          "addressed_connection_id",
+          "mentions",
+          "text",
+        ])
+        .where("connection_id", "=", connectionId)
+        .orderBy("external_id")
+        .execute();
+
+    test("a later copy that doesn't say keeps addressed and mentions", async () => {
+      const { connection } = await connect();
+      const ts = "2026-03-01T10:00:00.000Z";
+      const addressed = (inserted: boolean) => ({
+        addressed: [
+          {
+            connectionId: connection.id,
+            addressedConnectionId: connection.id,
+            conversationId: "chat-1",
+            externalId: "m-1",
+            ts: new Date(ts),
+            inserted,
+          },
+        ],
+      });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, {
+            text: "@bot hi",
+            addressed: true,
+            mentions: ["bot"],
+          }),
+        ]),
+      ).toEqual(addressed(true));
+
+      // The hub's copy, a minute later: neither field.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, { text: "@bot hi (edited)" }),
+        ]),
+      ).toEqual(addressed(false));
+      expect(await stored(connection.id)).toEqual([
+        {
+          external_id: "m-1",
+          addressed: true,
+          addressed_connection_id: connection.id,
+          mentions: ["bot"],
+          text: "@bot hi (edited)",
+        },
+      ]);
+
+      // The worker itself says it no longer is (an edit dropped the mention).
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, { addressed: false, mentions: [] }),
+        ]),
+      ).toEqual({ addressed: [] });
+      expect(await stored(connection.id)).toEqual([
+        expect.objectContaining({
+          addressed: false,
+          addressed_connection_id: null,
+          mentions: [],
+        }),
+      ]);
+    });
+
+    test("turning the dispatcher on skips what was said before; off, or on again, keeps its position", async () => {
+      const { connection } = await connect();
+      const toggle = (enabled: boolean) =>
+        channels.setConversationDispatcher(orgId, {
+          connectionId: connection.id,
+          conversationId: "chat-1",
+          enabled,
+        });
+      const position = async () =>
+        database.db
+          .selectFrom("channels.conversations")
+          .select([
+            "dispatcher_enabled",
+            "dispatched_through_ts",
+            "dispatched_through_id",
+          ])
+          .where("connection_id", "=", connection.id)
+          .where("external_id", "=", "chat-1")
+          .executeTakeFirstOrThrow();
+      const at = (enabled: boolean, ts: string | null, id: string | null) => ({
+        dispatcher_enabled: enabled,
+        dispatched_through_ts: ts ? new Date(ts) : null,
+        dispatched_through_id: id,
+      });
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-2", "2026-03-01T10:01:00.000Z"),
+        message("chat-1", "m-1", "2026-03-01T10:00:00.000Z"),
+      ]);
+      expect(await position()).toEqual(at(false, null, null));
+
+      expect(await toggle(true)).toBe(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-3", "2026-03-01T10:02:00.000Z"),
+      ]);
+      // On again while on: m-3 is still to be answered.
+      await toggle(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+      await toggle(false);
+      expect(await position()).toEqual(
+        at(false, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+      // Back on: what came while it was off is not answered.
+      await toggle(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:02:00.000Z", "m-3"),
+      );
+    });
+
+    test("a batch with nothing addressed returns none", async () => {
+      const { connection } = await connect();
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", "2026-03-01T10:00:00.000Z"),
+          message("chat-1", "m-2", "2026-03-01T10:01:00.000Z", {
+            addressed: false,
+            mentions: ["someone"],
+          }),
+        ]),
+      ).toEqual({ addressed: [] });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          {
+            type: "conversation.upsert",
+            conversation: { id: "chat-1", title: "No messages here" },
+          },
+        ]),
+      ).toEqual({ addressed: [] });
+    });
+
+    test("a deleted or withheld message is not reported, and a withheld one keeps no mentions", async () => {
+      const { connection } = await connect();
+      const at = "2026-03-01T10:00:00.000Z";
+      const said = { addressed: true, mentions: ["bot"] };
+      // Deleted further down the same batch.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", at, said),
+          {
+            type: "message.delete",
+            message: { id: "m-1", conversation_id: "chat-1" },
+          },
+        ]),
+      ).toEqual({ addressed: [] });
+      // Deleted before, upserted again.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", at, said),
+        ]),
+      ).toEqual({ addressed: [] });
+      // Withheld from the start, and withheld later.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-2", at, { ...said, raw: { withheld: true } }),
+          message("chat-1", "m-3", at, said),
+        ]),
+      ).toMatchObject({ addressed: [{ externalId: "m-3" }] });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-3", at, { raw: { withheld: true } }),
+        ]),
+      ).toEqual({ addressed: [] });
+      expect(
+        (await stored(connection.id)).map((m) => [m.external_id, m.mentions]),
+      ).toEqual([
+        ["m-1", ["bot"]],
+        ["m-2", null],
+        ["m-3", null],
+      ]);
+    });
+  });
+
   describe("attachments a later copy of the message doesn't know the files of", () => {
     const path = "channels/media/whatsapp/chat-1/m-1/0.png";
     const media = {
