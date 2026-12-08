@@ -47,6 +47,19 @@ describe("importBodySchema", () => {
     ).toBe(false);
   });
 
+  it("rejects an externalKey in the conversation epics' namespace", () => {
+    expect(
+      importBodySchema.safeParse({
+        items: [{ title: "t", externalKey: "channel:conn_1:1203@g.us" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      importBodySchema.safeParse({
+        items: [{ title: "t", externalKey: "diag:channel:x" }],
+      }).success,
+    ).toBe(true);
+  });
+
   it("rejects an empty batch, an empty title and an unknown priority", () => {
     expect(importBodySchema.safeParse({ items: [] }).success).toBe(false);
     expect(importBodySchema.safeParse({ items: [{ title: "" }] }).success).toBe(

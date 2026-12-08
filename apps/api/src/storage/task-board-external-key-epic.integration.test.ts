@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sql } from "kysely";
 import { sleep } from "@decocms/shared/std";
+import { SUPER_AGENT_ASSIGNEE_ID } from "@decocms/shared/task-board";
 import type { StudioDatabase } from "../database";
 import {
   closeTestPgDatabase,
@@ -22,19 +23,21 @@ const ASSIGNEE = "user_ext_key_epic_assignee";
 /** How long to wait for the second call to reach its lock wait. */
 const BLOCKED_TIMEOUT_MS = 5_000;
 
-/** Resolve once a backend is parked waiting on a lock. */
-async function waitForBlockedBackend(database: StudioDatabase): Promise<void> {
+/** Resolve once a backend is parked waiting on an advisory lock. */
+async function waitForAdvisoryLockWait(
+  database: StudioDatabase,
+): Promise<void> {
   const deadline = Date.now() + BLOCKED_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const { rows } = await sql<{ count: number }>`
-      SELECT count(*)::int AS count FROM pg_stat_activity
-      WHERE wait_event_type = 'Lock' AND state = 'active'
+      SELECT count(*)::int AS count FROM pg_locks
+      WHERE locktype = 'advisory' AND NOT granted
     `.execute(database.db);
     if ((rows[0]?.count ?? 0) > 0) return;
     await sleep(10);
   }
   throw new Error(
-    `no backend blocked on a lock within ${BLOCKED_TIMEOUT_MS}ms — the second call never queued`,
+    `no backend waited on an advisory lock within ${BLOCKED_TIMEOUT_MS}ms — the second call never queued`,
   );
 }
 
@@ -144,7 +147,7 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
 
     await inserted;
     const second = ensure(ORG, key);
-    await waitForBlockedBackend(database);
+    await waitForAdvisoryLockWait(database);
     releaseFirst();
 
     const [a, b] = await Promise.all([first, second]);
@@ -168,6 +171,50 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
     expect(epic.id).not.toBe(plain.id);
     expect(epic.isEpic).toBe(true);
     expect((await ensure(ORG, key)).id).toBe(epic.id);
+  });
+
+  it("refuses the Super Agent or no one as the owner", async () => {
+    const key = "channel:conn_5:owner";
+    for (const assigneeId of [SUPER_AGENT_ASSIGNEE_ID, ""]) {
+      await expect(
+        storage.ensureEpicByExternalKey(ORG, {
+          externalKey: key,
+          title: "Conversation",
+          createdBy: USER,
+          assigneeId,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(await countByKey(ORG, key)).toBe(0);
+  });
+
+  it("files a new epic instead of reusing one a board run could take", async () => {
+    for (const [conv, assigneeId] of [
+      ["unowned", null],
+      ["super-agent", SUPER_AGENT_ASSIGNEE_ID],
+    ] as const) {
+      const key = `channel:conn_6:${conv}`;
+      const claimable = await storage.create({
+        organizationId: ORG,
+        title: "Claimable epic",
+        isEpic: true,
+        externalKey: key,
+        assigneeId,
+        by: USER,
+      });
+      await sql`
+        UPDATE task_board_items SET created_at = now() - interval '1 minute'
+        WHERE id = ${claimable.id}
+      `.execute(database.db);
+      const epic = await ensure(ORG, key);
+      expect(epic.id).not.toBe(claimable.id);
+      expect(epic.assigneeId).toBe(ASSIGNEE);
+      expect((await ensure(ORG, key)).id).toBe(epic.id);
+      // The claimable card is left as it was.
+      expect((await storage.getById(claimable.id, ORG))?.assigneeId).toBe(
+        assigneeId,
+      );
+    }
   });
 
   it("keeps keys apart across organizations", async () => {

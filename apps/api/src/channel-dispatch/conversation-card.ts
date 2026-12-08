@@ -10,18 +10,44 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { channelPathSegment } from "../tools/channels/channel-fs-path";
 
-/** The `external_key` of the epic a conversation's cards are filed under. */
+/** Prefix of every conversation epic's `external_key`; no import may use it. */
+export const CONVERSATION_EPIC_KEY_PREFIX = "channel:";
+
+/**
+ * The `external_key` of the epic a conversation's cards are filed under:
+ * `channel:<conn>:<conv>`. Connection ids are nanoids and never hold `:`, so
+ * the first `:` after the prefix ends the connection id and the conversation
+ * id may hold any. Throws on an empty id or a connection id with `:`.
+ */
 export function conversationEpicKey(
   connectionId: string,
   conversationId: string,
 ): string {
-  return `channel:${connectionId}:${conversationId}`;
+  if (
+    connectionId === "" ||
+    connectionId.includes(":") ||
+    conversationId === ""
+  ) {
+    throw new Error("invalid connection or conversation id for an epic key");
+  }
+  return `${CONVERSATION_EPIC_KEY_PREFIX}${connectionId}:${conversationId}`;
+}
+
+/** The ids `conversationEpicKey` built `key` from, or null for any other key. */
+export function parseConversationEpicKey(
+  key: string,
+): { conn: string; conv: string } | null {
+  if (!key.startsWith(CONVERSATION_EPIC_KEY_PREFIX)) return null;
+  const rest = key.slice(CONVERSATION_EPIC_KEY_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  return { conn: rest.slice(0, sep), conv: rest.slice(sep + 1) };
 }
 
 export const ChannelOriginSchema = z.object({
-  conn: z.string(),
-  conv: z.string(),
-  msg: z.string(),
+  conn: z.string().min(1),
+  conv: z.string().min(1),
+  msg: z.string().min(1),
   author: z.string().nullable(),
   thread: z.string().nullable(),
 });
@@ -53,10 +79,16 @@ export function formatOrigin(o: ChannelOrigin): string {
 
 /**
  * The origin in the last marker of `text`, or null when that marker is
- * missing, malformed or oversized. An earlier marker never stands in for a
- * bad last one.
+ * missing, malformed, oversized, or names another conversation than
+ * `expected`. An earlier marker never stands in for a bad last one. Anyone who
+ * can edit a card can write a marker, so `expected` must come from what no
+ * tool can set: the parent epic's `external_key`, via
+ * `parseConversationEpicKey`.
  */
-export function parseOrigin(text: string): ChannelOrigin | null {
+export function parseOrigin(
+  text: string,
+  expected: { conn: string; conv: string },
+): ChannelOrigin | null {
   const start = text.lastIndexOf(ORIGIN_OPEN);
   if (start === -1) return null;
   const end = text.indexOf(ORIGIN_CLOSE, start + ORIGIN_OPEN.length);
@@ -69,7 +101,11 @@ export function parseOrigin(text: string): ChannelOrigin | null {
     return null;
   }
   const parsed = ChannelOriginSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  const origin = parsed.data;
+  return origin.conn === expected.conn && origin.conv === expected.conv
+    ? origin
+    : null;
 }
 
 /**
