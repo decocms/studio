@@ -2950,13 +2950,17 @@ export const USER_ROLE_TOOLS: ReadonlySet<string> = new Set(
 
 /**
  * Gated capabilities of the platform-managed `bot` role (BOT_ROLE): read
- * monitoring and the data lake, manage automations. Everything else a bot
- * reads comes from basic-usage, which AccessControl grants to every member.
+ * monitoring and the data lake, manage automations, and read and post in the
+ * org's channels (Dex posts what it found about an alert in the org's own
+ * WhatsApp groups). Everything else a bot reads comes from basic-usage, which
+ * AccessControl grants to every member.
  */
 const BOT_ROLE_CAPABILITY_IDS: string[] = [
   "monitoring:view",
   "lake:read",
   "automations:manage",
+  "channels:read",
+  "channels:send",
 ];
 
 /** Tools of the `bot` role's `self` statement. Specific names only, never `"*"`. */

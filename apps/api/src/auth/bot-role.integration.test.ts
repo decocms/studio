@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { Kysely } from "kysely";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { fetchRolePermissions } from "../core/context-factory";
 import type { StudioDatabase } from "../database";
@@ -8,6 +9,7 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
+import { up as addChannelsToBotRoles } from "../../migrations/291-bot-role-channels";
 import { botRolePermission, ensureBotRole } from "./bot-role";
 
 describe("ensureBotRole", () => {
@@ -61,5 +63,35 @@ describe("ensureBotRole", () => {
     await ensureBotRole(database.db, "org_123");
     expect(await rows("org_123")).toHaveLength(1);
     expect(await rows("org_456")).toHaveLength(0);
+  });
+
+  it("adds channels to existing bot roles, keeping what they had (migration 291)", async () => {
+    // org_1's role holds the custom grant the previous test left.
+    await ensureBotRole(database.db, "org_456");
+    await database.db
+      .updateTable("organizationRole")
+      .set({ permission: JSON.stringify({ self: ["*"] }) })
+      .where("organizationId", "=", "org_456")
+      .where("role", "=", BOT_ROLE)
+      .execute();
+
+    await addChannelsToBotRoles(database.db as unknown as Kysely<unknown>);
+
+    const self = (await fetchRolePermissions(database.db, "org_1", BOT_ROLE))
+      ?.self;
+    for (const tool of [
+      "MONITORING_STATS",
+      "AUTOMATION_LIST",
+      "CHANNELS_CONVERSATION_LIST",
+      "CHANNELS_ACTION_SEND",
+    ])
+      expect(self).toContain(tool);
+    expect(
+      await fetchRolePermissions(database.db, "org_456", BOT_ROLE),
+    ).toEqual({ self: ["*"] });
+    // What the migration adds is what a new bot role gets.
+    expect(
+      (await fetchRolePermissions(database.db, "org_123", BOT_ROLE))?.self,
+    ).toEqual(botRolePermission().self);
   });
 });

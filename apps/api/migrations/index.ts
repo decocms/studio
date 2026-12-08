@@ -30,6 +30,7 @@ import * as migration286sandboxreposnapshots from "./286-sandbox-repo-snapshots"
 import * as migration288channelsconnectionowner from "./288-channels-connection-owner";
 import * as migration289channelsmessagefeed from "./289-channels-message-feed";
 import * as migration290automationalertopenedtrigger from "./290-automation-alert-opened-trigger";
+import * as migration291botrolechannels from "./291-bot-role-channels";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -621,6 +622,7 @@ const migrations: Record<string, Migration> = {
   "289-channels-message-feed": migration289channelsmessagefeed,
   "290-automation-alert-opened-trigger":
     migration290automationalertopenedtrigger,
+  "291-bot-role-channels": migration291botrolechannels,
 };
 
 export default migrations;
