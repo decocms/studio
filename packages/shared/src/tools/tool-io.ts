@@ -150,6 +150,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            channel_dispatcher?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
             order_monitor_wake?: boolean | undefined;
@@ -252,6 +253,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            channel_dispatcher?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
             order_monitor_wake?: boolean | undefined;
@@ -346,6 +348,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
+            channel_dispatcher?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
             order_monitor_wake?: boolean | undefined;
@@ -847,6 +850,7 @@ export interface StudioToolIO {
           value: string;
           source: "manual" | "ingest";
         }[];
+        dispatcher_enabled: boolean;
         display_title: string;
         display_avatar_path: string | null;
         display_avatar_url: string | null;
@@ -1066,6 +1070,10 @@ export interface StudioToolIO {
         source: "manual" | "ingest";
       }[];
     };
+  };
+  CHANNELS_CONVERSATION_DISPATCHER_SET: {
+    input: { connection_id: string; conversation_id: string; enabled: boolean };
+    output: { dispatcher_enabled: boolean };
   };
   CHANNELS_SHARE_KEY_CREATE: {
     input: {

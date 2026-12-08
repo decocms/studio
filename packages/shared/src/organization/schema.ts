@@ -407,6 +407,12 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Channels: connect outside sources (WhatsApp, Discord, Slack…) whose workers push conversations into Studio, and read and search them. Off by default; with it off the CHANNELS_* tools refuse. Ingestion still answers for connections already created.",
     ),
+  channel_dispatcher: z
+    .boolean()
+    .optional()
+    .describe(
+      "Channels dispatcher: messages addressed to the channel's bot (a DM, a mention, a reply to it) in a conversation whose dispatcher is on (CHANNELS_CONVERSATION_DISPATCHER_SET) are handed to an agent. Off by default. Nothing dispatches yet: this release only stores which messages were addressed.",
+    ),
   sandbox_snapshot_fallback: z
     .boolean()
     .optional()

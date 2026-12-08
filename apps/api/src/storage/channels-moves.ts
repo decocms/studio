@@ -302,6 +302,11 @@ interface Move {
 
 const WITHHELD = sql`'{"withheld": true}'::jsonb`;
 
+/** The moving copy's dispatcher position is past the staying copy's. */
+const laterCursor = sql`(conversations.dispatched_through_ts IS NULL
+  OR (excluded.dispatched_through_ts, excluded.dispatched_through_id)
+    > (conversations.dispatched_through_ts, conversations.dispatched_through_id))`;
+
 /**
  * Move conversations to connection `to`, at most one source copy per
  * conversation id, in a fixed number of statements whatever the number of
@@ -317,6 +322,8 @@ const WITHHELD = sql`'{"withheld": true}'::jsonb`;
  *   again);
  * - messages: one per id, the row of the copy that stays, deleted or
  *   withheld if either copy had it so;
+ * - dispatcher: on if either copy had it on, dispatched through the later of
+ *   the two positions;
  * - other fields: the copy that stays, filled from the other where empty.
  */
 async function moveConversations(
@@ -352,10 +359,12 @@ async function moveConversations(
     INSERT INTO channels.conversations
       (connection_id, organization_id, external_id, kind, title, parent_id, space,
        started_at, last_message_at, deleted_at, raw, updated_at, visibility,
-       moved_at, moved_from)
+       moved_at, moved_from, dispatcher_enabled, dispatched_through_ts,
+       dispatched_through_id, dispatcher_thread_id)
     SELECT ${to}::text, a.organization_id, a.external_id, a.kind, a.title, a.parent_id, a.space,
       a.started_at, a.last_message_at, a.deleted_at, a.raw, ${now}::timestamptz, a.visibility,
-      ${now}::timestamptz, a.connection_id
+      ${now}::timestamptz, a.connection_id, a.dispatcher_enabled, a.dispatched_through_ts,
+      a.dispatched_through_id, a.dispatcher_thread_id
     FROM channels.conversations a
     JOIN ${all} ON a.connection_id = mv.from_id AND a.external_id = mv.id
     WHERE a.organization_id = ${organizationId}
@@ -371,7 +380,13 @@ async function moveConversations(
         AND excluded.visibility = 'external' THEN 'external' ELSE 'internal' END,
       updated_at = excluded.updated_at,
       moved_at = excluded.moved_at,
-      moved_from = excluded.moved_from
+      moved_from = excluded.moved_from,
+      dispatcher_enabled = conversations.dispatcher_enabled OR excluded.dispatcher_enabled,
+      dispatched_through_ts = CASE WHEN ${laterCursor}
+        THEN excluded.dispatched_through_ts ELSE conversations.dispatched_through_ts END,
+      dispatched_through_id = CASE WHEN ${laterCursor}
+        THEN excluded.dispatched_through_id ELSE conversations.dispatched_through_id END,
+      dispatcher_thread_id = coalesce(conversations.dispatcher_thread_id, excluded.dispatcher_thread_id)
   `.execute(trx);
 
   if (merges.length > 0) {

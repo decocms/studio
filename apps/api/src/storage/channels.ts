@@ -23,7 +23,7 @@ import {
 import type { ChannelVisibility, Database } from "./types";
 
 /**
- * Channels (migrations 276, 279, 284, 285): connections to outside sources and what
+ * Channels (migrations 276, 279, 284, 285, 292): connections to outside sources and what
  * their workers push through the ingestion route. Every read and write is
  * scoped by organization; ingestion is scoped by the connection its token
  * belongs to. A share key narrows reads further (`ChannelReadScope`).
@@ -44,6 +44,7 @@ const raw = z.record(z.string(), z.unknown());
 export const LabelKeySchema = z.string().trim().min(1).max(64);
 export const LabelValueSchema = z.string().trim().min(1).max(200);
 const visibility = z.enum(["internal", "external"]);
+const MAX_MENTIONS = 100;
 
 /**
  * Where `channels/media/<channel>/<conversation>/<message>/<file>` files live
@@ -155,6 +156,15 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       duration_ms: z.number().int().nonnegative().optional(),
       edited_at: stamp.optional(),
       raw: raw.optional(),
+      /**
+       * Addressed to the connection's own account (the bot): a DM to it, a
+       * mention of it, or a reply to one of its messages. The worker decides.
+       * Omitted keeps what is stored, so a copy that doesn't know (the hub's)
+       * never clears it.
+       */
+      addressed: z.boolean().optional(),
+      /** The source ids the message mentions. Omitted keeps what is stored. */
+      mentions: z.array(id).max(MAX_MENTIONS).optional(),
     }),
   }),
   z.object({
@@ -200,6 +210,21 @@ export interface ChannelVirtualConnection {
   source: string;
   encryptedKey: string;
   originId: string;
+}
+
+/**
+ * A message addressed to the connection's bot, under the connection that
+ * holds its conversation (after a move, not always the one that sent it).
+ */
+export interface AddressedMessage {
+  connectionId: string;
+  conversationId: string;
+  externalId: string;
+  ts: Date;
+}
+
+export interface IngestResult {
+  addressed: AddressedMessage[];
 }
 
 /** What a connection's token resolves to: the connection and its organization. */
@@ -250,6 +275,8 @@ export interface ChannelConversation {
   last_message_at: string | null;
   visibility: ChannelVisibility;
   labels: ChannelConversationLabel[];
+  /** Its dispatcher's switch; false for a share key, which can't change it. */
+  dispatcher_enabled: boolean;
 }
 
 /** Someone who wrote in a conversation, as `conversationParticipants` finds them. */
@@ -1223,23 +1250,25 @@ export class ChannelsStorage {
    * A conversation another connection of the organization holds for the same
    * source moves here, or the batch is applied to it where it is: the rule
    * is in `channels-moves.ts`. Either way no event is dropped.
+   *
+   * Returns the batch's messages that are addressed to the bot as stored
+   * after it, including ones already stored as addressed and upserted again.
    */
   async ingest(
     organizationId: string,
     connectionId: string,
     events: ChannelEvent[],
-  ): Promise<void> {
+  ): Promise<IngestResult> {
     let moves = true;
     for (let attempt = 1; ; attempt++) {
       const state = { moving: false };
       try {
-        await this.applyBatch(organizationId, connectionId, events, {
+        return await this.applyBatch(organizationId, connectionId, events, {
           moves,
           onMoving: () => {
             state.moving = true;
           },
         });
-        return;
       } catch (err) {
         if (attempt >= INGEST_ATTEMPTS) throw err;
         if (state.moving && isQueryCanceled(err)) {
@@ -1261,7 +1290,7 @@ export class ChannelsStorage {
     connectionId: string,
     events: ChannelEvent[],
     opts: { moves: boolean; onMoving: () => void },
-  ): Promise<void> {
+  ): Promise<IngestResult> {
     const conversations = lastByKey(
       events.flatMap((e) =>
         e.type === "conversation.upsert" ? [e.conversation] : [],
@@ -1298,7 +1327,7 @@ export class ChannelsStorage {
       conversations.flatMap((c) => (c.kind ? [[c.id, c.kind] as const] : [])),
     );
 
-    await this.db.transaction().execute(async (trx) => {
+    return await this.db.transaction().execute(async (trx) => {
       const settled = await settleConversations(trx, {
         organizationId,
         connectionId,
@@ -1399,8 +1428,9 @@ export class ChannelsStorage {
           .execute();
       }
 
+      let addressed: AddressedMessage[] = [];
       if (messages.length) {
-        await trx
+        const stored = await trx
           .insertInto("channels.messages")
           .values(
             messages.map((m) => ({
@@ -1421,6 +1451,8 @@ export class ChannelsStorage {
               edited_at: m.edited_at ?? null,
               raw: json(m.raw),
               updated_at: now,
+              addressed: m.addressed ?? null,
+              mentions: json(m.mentions),
             })),
           )
           .onConflict((oc) =>
@@ -1441,9 +1473,30 @@ export class ChannelsStorage {
                 edited_at: keep("messages", "edited_at"),
                 raw: keep("messages", "raw"),
                 updated_at: now,
+                addressed: keep("messages", "addressed"),
+                mentions: keep("messages", "mentions"),
               }),
           )
+          .returning([
+            "connection_id",
+            "conversation_id",
+            "external_id",
+            "ts",
+            "addressed",
+          ])
           .execute();
+        addressed = stored.flatMap((m) =>
+          m.addressed
+            ? [
+                {
+                  connectionId: m.connection_id,
+                  conversationId: m.conversation_id,
+                  externalId: m.external_id,
+                  ts: m.ts,
+                },
+              ]
+            : [],
+        );
 
         // A stub for a conversation not seen yet, and activity that only
         // ever moves forward.
@@ -1514,6 +1567,7 @@ export class ChannelsStorage {
         .where("id", "=", connectionId)
         .where("organization_id", "=", organizationId)
         .execute();
+      return { addressed };
     });
   }
 
@@ -1614,6 +1668,7 @@ export class ChannelsStorage {
         last_message_at: isoOrNull(r.last_message_at),
         visibility: r.visibility,
         labels: labels.get(`${r.connection_id}\u0000${r.external_id}`) ?? [],
+        dispatcher_enabled: scope ? false : r.dispatcher_enabled,
       })),
       nextCursor:
         rows.length > opts.limit && last
@@ -2216,6 +2271,24 @@ export class ChannelsStorage {
       labels:
         labels.get(`${input.connectionId}\u0000${input.conversationId}`) ?? [],
     };
+  }
+
+  /**
+   * Turn a conversation's dispatcher on or off. False when the organization
+   * holds no such conversation under that connection (or it just moved).
+   */
+  async setConversationDispatcher(
+    organizationId: string,
+    input: { connectionId: string; conversationId: string; enabled: boolean },
+  ): Promise<boolean> {
+    const res = await this.db
+      .updateTable("channels.conversations")
+      .set({ dispatcher_enabled: input.enabled })
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", input.connectionId)
+      .where("external_id", "=", input.conversationId)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows) > 0;
   }
 
   private async writeConversationLabels(

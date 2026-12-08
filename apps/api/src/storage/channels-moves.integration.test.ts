@@ -100,6 +100,33 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
       WHERE organization_id = ${orgId} AND external_id = ${id}
     `.execute(database.db);
 
+  /** As if the dispatcher had handed that message of the copy to an agent. */
+  const dispatchedThrough = (
+    connectionId: string,
+    id: string,
+    ts: string,
+    messageId: string,
+  ) =>
+    database.db
+      .updateTable("channels.conversations")
+      .set({ dispatched_through_ts: ts, dispatched_through_id: messageId })
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", id)
+      .execute();
+
+  const dispatcherOf = (id: string) =>
+    database.db
+      .selectFrom("channels.conversations")
+      .select([
+        "connection_id",
+        "dispatcher_enabled",
+        "dispatched_through_ts",
+        "dispatched_through_id",
+      ])
+      .where("organization_id", "=", orgId)
+      .where("external_id", "=", id)
+      .execute();
+
   beforeAll(async () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
@@ -274,6 +301,102 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
     expect(byId.get("m-2")?.text).toBe("text of m-2");
     expect(await count("messages", a, id)).toBe(0);
     expect(await count("conversations", a, id)).toBe(0);
+  });
+
+  test("the dispatcher's switch and position follow a move", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    await channels.ingest(orgId, a, [conversation(id), message(id, "m-1")]);
+    expect(
+      await channels.setConversationDispatcher(orgId, {
+        connectionId: a,
+        conversationId: id,
+        enabled: true,
+      }),
+    ).toBe(true);
+    await dispatchedThrough(a, id, "2026-01-01T10:01:00.000Z", "m-1");
+
+    await channels.ingest(orgId, b, [conversation(id), message(id, "m-2")]);
+
+    expect(await dispatcherOf(id)).toEqual([
+      {
+        connection_id: b,
+        dispatcher_enabled: true,
+        dispatched_through_ts: new Date("2026-01-01T10:01:00.000Z"),
+        dispatched_through_id: "m-1",
+      },
+    ]);
+    // Where it lived, it is gone: the switch names it there no more.
+    expect(
+      await channels.setConversationDispatcher(orgId, {
+        connectionId: a,
+        conversationId: id,
+        enabled: false,
+      }),
+    ).toBe(false);
+  });
+
+  test("merged copies keep the dispatcher on if either had it, at the later position", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    // Neither says what it is: each keeps its own copy, as in the merge above.
+    for (const connection of [a, b]) {
+      await channels.ingest(orgId, connection, [message(id, "m-1")]);
+    }
+    await channels.setConversationDispatcher(orgId, {
+      connectionId: a,
+      conversationId: id,
+      enabled: true,
+    });
+    await dispatchedThrough(a, id, "2026-01-01T10:05:00.000Z", "m-5");
+    await dispatchedThrough(b, id, "2026-01-01T10:02:00.000Z", "m-2");
+
+    await channels.ingest(orgId, b, [conversation(id)]);
+
+    expect(await dispatcherOf(id)).toEqual([
+      {
+        connection_id: b,
+        dispatcher_enabled: true,
+        dispatched_through_ts: new Date("2026-01-01T10:05:00.000Z"),
+        dispatched_through_id: "m-5",
+      },
+    ]);
+  });
+
+  test("an addressed message comes back under the connection holding its conversation", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    await channels.ingest(orgId, a, [conversation(id), message(id, "m-1")]);
+    const addressed = (connectionId: string, externalId: string) => ({
+      connectionId,
+      conversationId: id,
+      externalId,
+      ts: new Date(`2026-01-01T10:0${externalId.at(-1)}:00.000Z`),
+    });
+
+    // It moves to the second connection with the message.
+    expect(
+      await channels.ingest(orgId, b, [
+        conversation(id),
+        message(id, "m-2", { addressed: true }),
+      ]),
+    ).toEqual({ addressed: [addressed(b, "m-2")] });
+
+    // The first right after: applied where it lives, so under the second.
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(
+        await channels.ingest(orgId, a, [
+          message(id, "m-3", { addressed: true }),
+          message(id, "m-4", { addressed: false }),
+        ]),
+      ).toEqual({ addressed: [addressed(b, "m-3")] });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("merged copies stay external only when both were", async () => {

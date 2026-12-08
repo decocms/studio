@@ -226,6 +226,84 @@ describe("ChannelsStorage", () => {
     });
   });
 
+  describe("messages addressed to the bot", () => {
+    const stored = async (connectionId: string) =>
+      database.db
+        .selectFrom("channels.messages")
+        .select(["external_id", "addressed", "mentions", "text"])
+        .where("connection_id", "=", connectionId)
+        .orderBy("external_id")
+        .execute();
+
+    test("a later copy that doesn't say keeps addressed and mentions", async () => {
+      const { connection } = await connect();
+      const ts = "2026-03-01T10:00:00.000Z";
+      const addressed = [
+        {
+          connectionId: connection.id,
+          conversationId: "chat-1",
+          externalId: "m-1",
+          ts: new Date(ts),
+        },
+      ];
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, {
+            text: "@bot hi",
+            addressed: true,
+            mentions: ["bot"],
+          }),
+        ]),
+      ).toEqual({ addressed });
+
+      // The hub's copy, a minute later: neither field.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, { text: "@bot hi (edited)" }),
+        ]),
+      ).toEqual({ addressed });
+      expect(await stored(connection.id)).toEqual([
+        {
+          external_id: "m-1",
+          addressed: true,
+          mentions: ["bot"],
+          text: "@bot hi (edited)",
+        },
+      ]);
+
+      // The worker itself says it no longer is (an edit dropped the mention).
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, { addressed: false, mentions: [] }),
+        ]),
+      ).toEqual({ addressed: [] });
+      expect(await stored(connection.id)).toEqual([
+        expect.objectContaining({ addressed: false, mentions: [] }),
+      ]);
+    });
+
+    test("a batch with nothing addressed returns none", async () => {
+      const { connection } = await connect();
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", "2026-03-01T10:00:00.000Z"),
+          message("chat-1", "m-2", "2026-03-01T10:01:00.000Z", {
+            addressed: false,
+            mentions: ["someone"],
+          }),
+        ]),
+      ).toEqual({ addressed: [] });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          {
+            type: "conversation.upsert",
+            conversation: { id: "chat-1", title: "No messages here" },
+          },
+        ]),
+      ).toEqual({ addressed: [] });
+    });
+  });
+
   describe("attachments a later copy of the message doesn't know the files of", () => {
     const path = "channels/media/whatsapp/chat-1/m-1/0.png";
     const media = {

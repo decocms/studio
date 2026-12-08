@@ -218,6 +218,115 @@ describe("the channel ingestion route", () => {
     expect(page.messages.map((m) => m.id)).toEqual(["m-2", "m-1", "m-0"]);
   });
 
+  describe("messages addressed to the bot", () => {
+    const say = (
+      id: string,
+      extra: Record<string, unknown> = {},
+      conversationId = "chat-1",
+    ) => ({
+      type: "message.upsert",
+      message: {
+        id,
+        conversation_id: conversationId,
+        ts: `2026-01-01T00:00:0${id.at(-1)}.000Z`,
+        text: `text of ${id}`,
+        ...extra,
+      },
+    });
+    const group = {
+      type: "conversation.upsert",
+      conversation: { id: "chat-1", kind: "channel" },
+    };
+
+    it("stores addressed and mentions, and ingest returns the message under the connection holding its conversation", async () => {
+      const first = await connect("org_1", "bot-1");
+      const second = await connect("org_1", "bot-2");
+      const ingested = vi.spyOn(ChannelsStorage.prototype, "ingest");
+      const results = async () =>
+        Promise.all(ingested.mock.results.map((r) => r.value));
+      const at = (connectionId: string, id: string) => ({
+        connectionId,
+        conversationId: "chat-1",
+        externalId: id,
+        ts: new Date(`2026-01-01T00:00:0${id.at(-1)}.000Z`),
+      });
+
+      for (const [connection, events] of [
+        [first, [group, say("m-1")]],
+        // The conversation moves to the second connection.
+        [
+          second,
+          [group, say("m-2", { addressed: true, mentions: ["bot-2", "u-9"] })],
+        ],
+        // Right after, the first again: applied where the conversation
+        // lives now, under the second.
+        [first, [say("m-3", { addressed: true })]],
+      ] as const) {
+        const res = await post(
+          "org_1",
+          connection.id,
+          { events },
+          connection.token,
+        );
+        expect(res.status).toBe(200);
+      }
+
+      expect(await results()).toEqual([
+        { addressed: [] },
+        { addressed: [at(second.id, "m-2")] },
+        { addressed: [at(second.id, "m-3")] },
+      ]);
+      const rows = await database.db
+        .selectFrom("channels.messages")
+        .select(["connection_id", "external_id", "addressed", "mentions"])
+        .where("organization_id", "=", "org_1")
+        .orderBy("external_id")
+        .execute();
+      expect(rows).toEqual([
+        {
+          connection_id: second.id,
+          external_id: "m-1",
+          addressed: null,
+          mentions: null,
+        },
+        {
+          connection_id: second.id,
+          external_id: "m-2",
+          addressed: true,
+          mentions: ["bot-2", "u-9"],
+        },
+        {
+          connection_id: second.id,
+          external_id: "m-3",
+          addressed: true,
+          mentions: null,
+        },
+      ]);
+    });
+
+    it("refuses too many mentions, or one too long", async () => {
+      const { id, token } = await connect("org_1", "bot-1");
+      const mentions = (n: number, length = 8) =>
+        Array.from({ length: n }, (_, i) => `${i}`.padStart(length, "u"));
+      for (const tooMany of [mentions(101), mentions(1, 513), [""]]) {
+        const res = await post(
+          "org_1",
+          id,
+          { events: [say("m-1", { mentions: tooMany })] },
+          token,
+        );
+        expect(res.status).toBe(400);
+      }
+      const res = await post(
+        "org_1",
+        id,
+        { events: [say("m-1", { mentions: mentions(100, 512) })] },
+        token,
+      );
+      expect(res.status).toBe(200);
+    });
+  });
+
   describe("files a worker uploads itself", () => {
     const DIR = "channels/media/discord/chat-1/m-1";
     const PNG = new Uint8Array([
