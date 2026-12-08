@@ -2873,12 +2873,15 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
 /**
  * Resource keys of the hosted CMS HTTP API (`/api/cms/:site`), checked under
  * `self`. Not MCP tools. Reads cover drafts, releases and the site-token
- * list; writes cover drafts, saves, publish, rollback and schema push.
- * Issuing a site token is separate because it mints a credential.
+ * list; writes cover drafts, saves and schema push. Publishing and rollback
+ * change the live site, so they are separate: a chat run's key carries read
+ * and write, and asks for publish through a permission request. Issuing a
+ * site token is separate because it mints a credential.
  */
 export const CMS_PERMISSIONS = {
   read: "CMS_READ",
   write: "CMS_WRITE",
+  publish: "CMS_PUBLISH",
   issueSiteToken: "CMS_SITE_TOKEN_ISSUE",
 } as const;
 
@@ -2907,8 +2910,8 @@ export const BASIC_USAGE_TOOLS: ReadonlySet<string> = new Set([
   // changes. See `.context/org-filesystem-proposal.md`.
   "ORG_FS_READ",
   "ORG_FS_WRITE",
-  // Hosted CMS HTTP-API resource keys: every member may edit, publish and
-  // issue site tokens. An API key needs them in its own allowlist.
+  // Hosted CMS HTTP-API resource keys: every member may edit, publish, roll
+  // back and issue site tokens. An API key needs them in its own allowlist.
   ...Object.values(CMS_PERMISSIONS),
   // First-party app permissions (app-catalog.ts), e.g. `editor:site.publish`:
   // every member holds them, as the CMS keys above. An API key needs them in

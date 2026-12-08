@@ -85,13 +85,19 @@ import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
 import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
+import {
+  getProjectScope,
+  unionProjectScopes,
+} from "@decocms/shared/auth/project-scope";
 import { fetchRolePermissions } from "@/core/context-factory";
 import type { OrganizationSettings, Permission, Thread } from "@/storage/types";
 import {
+  cmsKeyGrantsFor,
   connectionGrantsFor,
   selfToolGrantsFor,
 } from "@/harnesses/org-mcp-grants";
 import {
+  resolveRunCmsKeys,
   resolveRunScopedToolNames,
   resolveThreadToolNames,
 } from "@/tools/task-board/task-run-context";
@@ -419,6 +425,10 @@ export class SandboxDispatchClient {
       ],
       runScoped: resolveRunScopedToolNames(thread),
     });
+    const cmsKeys = cmsKeyGrantsFor({
+      ...authority,
+      keys: resolveRunCmsKeys(thread),
+    });
     const mcp = await mintMcpEndpoint(
       this.ctx,
       this.virtualMcpId,
@@ -431,9 +441,10 @@ export class SandboxDispatchClient {
        * key management tools are checked under) comes from the same resolver
        * the endpoint uses, so key and server never name different surfaces —
        * a Jira run once served `JIRA_COMMENT_ADD` its key did not authorize —
-       * then narrowed to what the dispatcher may call themselves.
+       * then narrowed to what the dispatcher may call themselves. The CMS
+       * keys are HTTP resource keys, not tools, so they go on the key only.
        */
-      runKeyPermissions({ toolNames: selfTools, grants }),
+      runKeyPermissions({ toolNames: [...selfTools, ...cmsKeys], grants }),
       orgFlagEnabled(settings?.flags, "sandbox_run_metadata")
         ? this.ctx.metadata?.runMetadata
         : undefined,
@@ -554,7 +565,11 @@ export class SandboxDispatchClient {
   private async dispatcherAuthority(
     organizationId: string,
     dispatcherUserId: string,
-  ): Promise<{ role: string | undefined; roleStatements: Permission[] }> {
+  ): Promise<{
+    role: string | undefined;
+    roleStatements: Permission[];
+    projectScope: string[] | null;
+  }> {
     const member = await this.ctx.db
       .selectFrom("member")
       .select(["role"])
@@ -562,16 +577,23 @@ export class SandboxDispatchClient {
       .where("userId", "=", dispatcherUserId)
       .executeTakeFirst();
     const role = member?.role;
-    const roleStatements = hasAdminRole(role ?? undefined)
-      ? []
-      : (
-          await Promise.all(
-            rolesOf(role).map((one) =>
-              fetchRolePermissions(this.ctx.db, organizationId, one),
-            ),
-          )
-        ).filter((statement): statement is Permission => Boolean(statement));
-    return { role, roleStatements };
+    if (hasAdminRole(role ?? undefined)) {
+      return { role, roleStatements: [], projectScope: null };
+    }
+    const statements = await Promise.all(
+      rolesOf(role).map((one) =>
+        fetchRolePermissions(this.ctx.db, organizationId, one),
+      ),
+    );
+    return {
+      role,
+      roleStatements: statements.filter((statement): statement is Permission =>
+        Boolean(statement),
+      ),
+      // As `resolveCallerProjectScope` reads it: a built-in role (no stored
+      // statement) is unrestricted.
+      projectScope: unionProjectScopes(statements.map(getProjectScope)),
+    };
   }
 
   /** This run's {@link runConnectionCandidates}, read from storage. */

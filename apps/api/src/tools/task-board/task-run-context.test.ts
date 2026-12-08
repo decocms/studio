@@ -13,6 +13,7 @@ import { TOOL_BY_NAME } from "..";
 import {
   REVIEW_RUN_TOOL_NAMES,
   JIRA_RUN_TOOL_NAMES,
+  resolveRunCmsKeys,
   resolveRunScopedToolNames,
   resolveThreadToolNames,
   TASK_RUN_TOOL_NAMES,
@@ -228,5 +229,34 @@ describe("a run's key covers the surface its endpoint serves", () => {
   test("the reviewer list does not cover a Jira run", () => {
     expect(REVIEW_RUN_TOOL_NAMES).not.toContain("JIRA_COMMENT_ADD");
     expect(JIRA_RUN_TOOL_NAMES).toContain("JIRA_COMMENT_ADD");
+  });
+});
+
+describe("resolveRunCmsKeys", () => {
+  test("a chat or Super Agent run asks for CMS read and write, never publish", () => {
+    for (const thread of [
+      { title: "Some chat" },
+      { title: "Super Agent: Add an H1" },
+      null,
+    ]) {
+      expect(resolveRunCmsKeys(thread)).toEqual(["CMS_READ", "CMS_WRITE"]);
+    }
+  });
+
+  test("reviewer and Jira runs ask for none", () => {
+    expect(resolveRunCmsKeys({ title: "Reviewer: Add an H1" })).toEqual([]);
+    expect(
+      resolveRunCmsKeys({
+        title: "Jira ABC-1: x",
+        metadata: { source: "jira" },
+      }),
+    ).toEqual([]);
+  });
+
+  // Resource keys of an HTTP API, not tools: the endpoint must not serve them.
+  test("the CMS keys are not on any served surface", () => {
+    for (const key of ["CMS_READ", "CMS_WRITE", "CMS_PUBLISH"]) {
+      expect(THREAD_TOOL_NAMES as readonly string[]).not.toContain(key);
+    }
   });
 });

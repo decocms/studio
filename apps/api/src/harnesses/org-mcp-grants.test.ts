@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { connectionGrantsFor, selfToolGrantsFor } from "./org-mcp-grants";
+import {
+  cmsKeyGrantsFor,
+  connectionGrantsFor,
+  selfToolGrantsFor,
+} from "./org-mcp-grants";
 
 describe("connectionGrantsFor", () => {
   const ids = ["conn_a", "conn_b"];
@@ -179,5 +183,71 @@ describe("selfToolGrantsFor", () => {
         runScoped,
       }),
     ).toEqual(["TASK_ADD_REPO"]);
+  });
+});
+
+describe("cmsKeyGrantsFor", () => {
+  const keys = ["CMS_READ", "CMS_WRITE"];
+
+  it("gives an admin's run the keys its surface asks for", () => {
+    expect(
+      cmsKeyGrantsFor({
+        role: "admin",
+        roleStatements: [],
+        projectScope: null,
+        keys,
+      }),
+    ).toEqual(keys);
+  });
+
+  // Every member holds the CMS keys as basic usage, a custom role included.
+  it("gives a member's run the same, whatever the role grants", () => {
+    for (const role of ["user", "viewer"]) {
+      expect(
+        cmsKeyGrantsFor({
+          role,
+          roleStatements: role === "viewer" ? [{ self: [] }] : [],
+          projectScope: null,
+          keys,
+        }),
+      ).toEqual(keys);
+    }
+  });
+
+  it("gives nothing when the surface asks for nothing", () => {
+    expect(
+      cmsKeyGrantsFor({
+        role: "admin",
+        roleStatements: [],
+        projectScope: null,
+        keys: [],
+      }),
+    ).toEqual([]);
+  });
+
+  // The CMS reads no project scope for an API key: the run would reach
+  // sites its dispatcher cannot.
+  it("gives nothing to a dispatcher scoped to some projects", () => {
+    for (const projectScope of [["vmcp_a"], []]) {
+      expect(
+        cmsKeyGrantsFor({
+          role: "editor",
+          roleStatements: [{ projects: projectScope }],
+          projectScope,
+          keys,
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  it("never adds a key the surface did not ask for", () => {
+    expect(
+      cmsKeyGrantsFor({
+        role: "owner",
+        roleStatements: [],
+        projectScope: null,
+        keys: ["CMS_READ"],
+      }),
+    ).toEqual(["CMS_READ"]);
   });
 });
