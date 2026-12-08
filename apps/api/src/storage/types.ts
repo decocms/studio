@@ -2466,6 +2466,10 @@ export interface TaskBoardItemTable {
     string | null | undefined,
     string | null
   >;
+  /** The channel message the card was opened for, where its result is posted
+   *  back (`ChannelOrigin`, read through `ChannelOriginSchema`). Written only
+   *  by `setChannelOrigin`; no tool, update or import path touches it. */
+  channel_origin: ColumnType<unknown, string | null | undefined, string | null>;
   /** Set when a reports-pushed finding's card is dismissed (its "delete") —
    *  the card leaves the board and the import skips its `external_key`, so the
    *  finding doesn't return on the next scan. Null for a live card. Cleared by

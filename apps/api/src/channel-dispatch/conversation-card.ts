@@ -83,7 +83,9 @@ export function formatOrigin(o: ChannelOrigin): string {
  * `expected`. An earlier marker never stands in for a bad last one. Anyone who
  * can edit a card can write a marker, so `expected` must come from what no
  * tool can set: the parent epic's `external_key`, via
- * `parseConversationEpicKey`.
+ * `parseConversationEpicKey`. A marker is only a routing hint within that
+ * conversation; where a card's result is posted comes from its
+ * `channel_origin` column (`TaskBoardStorage.getChannelOrigin`).
  */
 export function parseOrigin(
   text: string,

@@ -131,6 +131,22 @@ describe("formatOrigin / parseOrigin", () => {
     );
   });
 
+  test("writes and reads a marker of exactly 2048 chars, not 2049", () => {
+    const withMsg = (msg: string) => ({ ...origin, msg });
+    const rawMarker = (msg: string) =>
+      `<!-- deco:origin ${JSON.stringify(withMsg(msg))} -->`;
+    const pad = 2048 - rawMarker("m").length;
+    const atCap = "m".repeat(1 + pad);
+    const overCap = "m".repeat(2 + pad);
+    expect(rawMarker(atCap)).toHaveLength(2048);
+    expect(rawMarker(overCap)).toHaveLength(2049);
+
+    expect(formatOrigin(withMsg(atCap))).toBe(rawMarker(atCap));
+    expect(parseOrigin(rawMarker(atCap), expected)).toEqual(withMsg(atCap));
+    expect(() => formatOrigin(withMsg(overCap))).toThrow(RangeError);
+    expect(parseOrigin(rawMarker(overCap), expected)).toBeNull();
+  });
+
   test("returns null for an oversized marker", () => {
     const json = JSON.stringify({ ...origin, msg: "m".repeat(2048) });
     expect(parseOrigin(`<!-- deco:origin ${json} -->`, expected)).toBeNull();

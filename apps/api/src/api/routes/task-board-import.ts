@@ -311,10 +311,23 @@ export const createTaskBoardImportRoutes = () => {
       ownerId = owner?.userId ?? null;
     }
 
+    // A conversation epic is never a finding's card, by title or by meaning.
+    const conversationEpicIds = new Set(
+      (
+        await ctx.db
+          .selectFrom("task_board_items")
+          .select("id")
+          .where("organization_id", "=", organizationId)
+          .where("external_key", "like", `${CONVERSATION_EPIC_KEY_PREFIX}%`)
+          .execute()
+      ).map((row) => row.id),
+    );
     // Exact-title matches are the transaction's job; the model only sees the rest.
     const openTitleKeys = new Set(
       (await ctx.storage.taskBoard.list(organizationId))
-        .filter((row) => row.status !== "done")
+        .filter(
+          (row) => row.status !== "done" && !conversationEpicIds.has(row.id),
+        )
         .map((row) => normalizeTitleKey(row.title)),
     );
     const heldKeys = await ctx.storage.taskBoard.heldFindingKeys(
@@ -328,6 +341,11 @@ export const createTaskBoardImportRoutes = () => {
       openTitleKeys,
       heldKeys,
     );
+    for (const [index, match] of semantic) {
+      if ("item" in match && conversationEpicIds.has(match.item.id)) {
+        semantic.delete(index);
+      }
+    }
 
     const runId = parsed.data.source?.run_id;
 
@@ -397,6 +415,16 @@ export const createTaskBoardImportRoutes = () => {
             eb.or([
               eb("dismissed_at", "is not", null),
               eb("status", "!=", "done"),
+            ]),
+          )
+          .where((eb) =>
+            eb.or([
+              eb("external_key", "is", null),
+              eb(
+                "external_key",
+                "not like",
+                `${CONVERSATION_EPIC_KEY_PREFIX}%`,
+              ),
             ]),
           )
           .execute();
