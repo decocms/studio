@@ -191,11 +191,25 @@ interface WriteAttempt {
   wrote: boolean;
 }
 
-/** Channel-wide pings (Slack, Discord) as plain text that notifies no one. */
-function withoutChannelPings(text: string): string {
-  return text
-    .replace(/<!(channel|here|everyone)(?:\|[^>]*)?>/gi, "@​$1")
-    .replace(/@(everyone|here|channel)\b/gi, "@​$1");
+// Slack `<!…>` (channel, here, user groups) and `<@U…>`; Discord `<@id>`,
+// `<@!id>` and `<@&role>`.
+const PING_TOKEN = /<([!@])([!&]?)([^>|]*)(?:\|([^>]*))?>/g;
+
+/** Pings (Slack, Discord) as plain text that notifies no one, except a direct
+ *  mention of the author the reply answers. */
+function withoutPings(text: string, authorId: string | null): string {
+  // A label can hold a token of its own: repeat until nothing changes.
+  for (;;) {
+    const next = text
+      .replace(PING_TOKEN, (_, sigil, kind, id, label) =>
+        sigil === "@" && kind !== "&" && authorId !== null && id === authorId
+          ? `<@${id}>`
+          : `@​${label ?? id}`,
+      )
+      .replace(/@(everyone|here|channel)\b/gi, "@​$1");
+    if (next === text) return text;
+    text = next;
+  }
 }
 
 async function reply(
@@ -215,7 +229,7 @@ async function reply(
   }
   const sendArgs: Record<string, unknown> = {
     [conversation.arg]: scope.conversationId,
-    text: withoutChannelPings(args.text),
+    text: withoutPings(args.text, scope.replyTo.authorId),
   };
   // A `thread` argument places the answer in the message's thread; any other
   // reply argument quotes one message.
@@ -263,13 +277,15 @@ async function openCard(
   // The title tells apart two cards one message asked for. The marker only
   // finds candidates; the card is ours when its origin column names this
   // message, and a column still empty (cut off between create and set) is
-  // set now.
+  // set now. A card cut off before its run fired sits In Progress with no
+  // run: a board gap, since stall recovery only looks at cards with threads.
   const { items } = await callTool(TASK_BOARD_ITEM_LIST, {
     parentId: scope.epicId,
   });
   const candidates = items.filter(
     (item) =>
       item.title === title &&
+      item.assigneeId === SUPER_AGENT_ASSIGNEE_ID &&
       parseOrigin(item.description ?? "", expectedOrigin(scope))?.msg ===
         origin.msg,
   );
@@ -325,6 +341,8 @@ async function followUp(
     taskBoardItemId: card.id,
   });
   // As in open_card: the comment a re-run step already posted stands in.
+  // Delivery to the agent is at most once: cut off between creating the
+  // comment and firing its mention, the mention is lost.
   const posted = comments.find(
     (c) =>
       c.body === body &&

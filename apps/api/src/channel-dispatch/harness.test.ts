@@ -9,6 +9,7 @@ import { resolveConfig } from "@/settings/resolve-config";
 import { chatToolContext } from "@/tools/chat/test-helpers";
 import {
   type ChannelOrigin,
+  conversationEpicKey,
   formatOrigin,
   parseOrigin,
 } from "./conversation-card";
@@ -59,6 +60,7 @@ mock.module("@/auth/jwt", () => ({
 
 const { runChannelDispatcher } = await import("./harness");
 const { invalidateOrgFeaturesCache } = await import("@/core/plan-feature-gate");
+const { NOT_ITS_MESSAGE } = await import("@/tools/channels");
 
 const EPIC = "epic_conv";
 const ORIGIN = {
@@ -100,6 +102,9 @@ function scriptedContext(rounds: Round[]) {
   const prompts: LanguageModelV4CallOptions[] = [];
   const activations: string[] = [];
   const origins = new Map<string, ChannelOrigin>();
+  const epicKeys: string[] = [];
+  /** Epic ids by external key; any other key finds EPIC. */
+  const epics = new Map<string, string | undefined>();
   const ctx = chatToolContext({
     aiProviders: {
       listModels: async () => [],
@@ -152,10 +157,15 @@ function scriptedContext(rounds: Round[]) {
         },
         getChannelOrigin: async (_org: string, cardId: string) =>
           origins.get(cardId) ?? null,
+        findByExternalKey: async (_org: string, key: string) => {
+          epicKeys.push(key);
+          const id = epics.has(key) ? epics.get(key) : EPIC;
+          return id ? { id } : null;
+        },
       },
     },
   });
-  return { ctx, prompts, activations, origins };
+  return { ctx, prompts, activations, origins, epicKeys, epics };
 }
 
 /** Studio tools answered in memory, keyed by name; every call recorded. */
@@ -598,12 +608,14 @@ describe("runChannelDispatcher", () => {
             id: "card_same_msg",
             title: "Fix the checkout",
             status: "in_progress",
+            assigneeId: "super-agent",
             description: `Mobile.\n\n${formatOrigin(ORIGIN)}`,
           },
           {
             id: "card_other_msg",
             title: "Fix search",
             status: "in_progress",
+            assigneeId: "super-agent",
             description: `Typos.\n\n${formatOrigin({ ...ORIGIN, msg: "msg_1" })}`,
           },
         ],
@@ -631,6 +643,42 @@ describe("runChannelDispatcher", () => {
     expect(origins.get("card_new")).toEqual(ORIGIN);
   });
 
+  it("doesn't take a card someone reassigned away from the Super Agent", async () => {
+    const { ctx, origins } = scriptedContext([
+      [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [
+          {
+            id: "card_taken",
+            title: "Fix the checkout",
+            status: "in_progress",
+            assigneeId: "user_1",
+            description: `Mobile.\n\n${formatOrigin(ORIGIN)}`,
+          },
+        ],
+      }),
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_new", title: "Fix the checkout", status: "todo" },
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual([
+      "TASK_BOARD_ITEM_LIST",
+      "TASK_BOARD_ITEM_CREATE",
+    ]);
+    expect((result.toolCalls[0]!.output as { card_id: string }).card_id).toBe(
+      "card_new",
+    );
+    expect(origins.has("card_taken")).toBe(false);
+  });
+
   it("doesn't take a card whose marker names this message but whose column names another", async () => {
     const { ctx, origins } = scriptedContext([
       [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
@@ -643,6 +691,7 @@ describe("runChannelDispatcher", () => {
             id: "card_copied",
             title: "Fix the checkout",
             status: "in_progress",
+            assigneeId: "super-agent",
             description: `Mobile.\n\n${formatOrigin(ORIGIN)}`,
           },
         ],
@@ -935,6 +984,118 @@ describe("runChannelDispatcher at-most-once and limits", () => {
     expect(result.toolCalls[0]!.error).toBe("feed unavailable");
   });
 
+  it.each([
+    ["a Slack user group", "<!subteam^S01AB>", "@​subteam^S01AB"],
+    ["a labeled Slack user group", "<!subteam^S01AB|devs>", "@​devs"],
+    ["any other Slack token", "<!date^1700000000|now>", "@​now"],
+    ["a Slack user", "<@U0OTHER>", "@​U0OTHER"],
+    ["a labeled Slack user", "<@U0OTHER|bob>", "@​bob"],
+    ["a Discord user", "<@111>", "@​111"],
+    ["a Discord nickname", "<@!111>", "@​111"],
+    ["a Discord role", "<@&222>", "@​222"],
+    ["a Discord role named like the author", "<@&author_1>", "@​author_1"],
+  ])("sends %s mention as text that notifies no one", async (_, text, sent) => {
+    const { ctx } = scriptedContext([[toolCall("reply", { text })]]);
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    expect((calls[0]!.input.arguments as { text: string }).text).toBe(sent);
+  });
+
+  it("keeps a mention of the author the reply answers", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("reply", { text: "<@author_1> <@!author_1> <@author_1|ana>" })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    expect((calls[0]!.input.arguments as { text: string }).text).toBe(
+      "<@author_1> <@author_1> <@author_1>",
+    );
+  });
+
+  it("neutralizes a token hidden in another token's label", async () => {
+    const { ctx } = scriptedContext([
+      [
+        toolCall("reply", {
+          text: "<@U0OTHER|<!channel>> <@author_1|<!here>>",
+        }),
+      ],
+    ]);
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    const sent = (calls[0]!.input.arguments as { text: string }).text;
+    expect(sent).toBe("@​@​channel <@author_1>>");
+  });
+
+  it("frees the reply slot when the send is refused as another message's", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("reply", { text: "On it", reply_to: "msg_other" }, "r1")],
+      [toolCall("reply", { text: "On it" }, "r2")],
+    ]);
+    let sends = 0;
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => {
+        if (sends++ === 0) throw new Error(NOT_ITS_MESSAGE);
+        return { result: {} };
+      },
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual([
+      "CHANNELS_ACTION_SEND",
+      "CHANNELS_ACTION_SEND",
+    ]);
+    expect(result.toolCalls.map((c) => c.error)).toEqual([
+      NOT_ITS_MESSAGE,
+      null,
+    ]);
+  });
+
+  it("refuses an epic that isn't the conversation's before calling the model", async () => {
+    const { ctx, prompts, epicKeys, epics } = scriptedContext([
+      [toolCall("reply", { text: "On it" })],
+    ]);
+    epics.set(conversationEpicKey(ORIGIN.conn, ORIGIN.conv), "epic_other");
+    const { calls, callTool } = fakeTools({});
+
+    await expect(
+      runChannelDispatcher(ctx, input, { runStep, callTool }),
+    ).rejects.toThrow("The epic isn't this conversation's");
+    expect(epicKeys).toEqual([conversationEpicKey(ORIGIN.conn, ORIGIN.conv)]);
+    expect(prompts).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a conversation with no epic", async () => {
+    const { ctx, prompts, epics } = scriptedContext([
+      [toolCall("reply", { text: "On it" })],
+    ]);
+    epics.set(conversationEpicKey(ORIGIN.conn, ORIGIN.conv), undefined);
+
+    await expect(
+      runChannelDispatcher(ctx, input, {
+        runStep,
+        callTool: fakeTools({}).callTool,
+      }),
+    ).rejects.toThrow("The epic isn't this conversation's");
+    expect(prompts).toEqual([]);
+  });
+
   it("sends channel-wide pings as text that notifies no one", async () => {
     const { ctx } = scriptedContext([
       [
@@ -1026,7 +1187,10 @@ describe("runChannelDispatcher access", () => {
       },
       storage: {
         ...base.storage,
-        taskBoard: { list: async () => [] },
+        taskBoard: {
+          list: async () => [],
+          findByExternalKey: async () => ({ id: EPIC }),
+        },
         connections: { list: async () => ({ items: [] }) },
         repositories: { listByOrg: async () => [] },
         demoBoard: { frozenItemIds: async () => new Set<string>() },

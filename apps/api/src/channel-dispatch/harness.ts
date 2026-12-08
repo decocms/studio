@@ -15,6 +15,7 @@ import { generateText, type ModelMessage, type ToolResultPart } from "ai";
 import { assertAiBudget } from "@/core/plan-feature-gate";
 import { resolveTier } from "@/core/resolve-tier";
 import type { StudioContext } from "@/core/studio-context";
+import { conversationEpicKey } from "./conversation-card";
 import { DISPATCHER_RULES } from "./prompt";
 import {
   type CallTool,
@@ -100,6 +101,15 @@ export async function runChannelDispatcher(
 ): Promise<ChannelDispatchResult> {
   if (ctx.organization?.id !== input.organizationId) {
     throw new Error("The dispatcher runs in its conversation's organization");
+  }
+  // The epic bounds every card the tools touch, so it must be this
+  // conversation's.
+  const epic = await ctx.storage.taskBoard.findByExternalKey(
+    input.organizationId,
+    conversationEpicKey(input.connectionId, input.conversationId),
+  );
+  if (epic?.id !== input.epicId) {
+    throw new Error("The epic isn't this conversation's");
   }
   const system = `${input.system}\n\n${DISPATCHER_RULES}`;
   const deps: ToolDeps = {
