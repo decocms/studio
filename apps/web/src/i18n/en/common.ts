@@ -208,7 +208,9 @@ export const common = {
   "common.permissionRequestScreen.deny": "Deny",
   "common.permissionRequestScreen.deciding": "Saving…",
   "common.permissionRequestScreen.cannotDecide":
-    "You can't approve this: you need these permissions yourself (and to be an owner or admin to change a role), and you can't decide your own request.",
+    "You can't approve this: you need these permissions yourself, and to be an owner or admin to change a role.",
+  "common.permissionRequestScreen.cannotDecideOwn":
+    "This is your own request. Send this link to an owner or admin to approve it: you can approve your own only for temporary access with permissions you hold, and only if you can create API keys.",
   "common.permissionRequestScreen.denied": "Denied by {name}.",
   "common.permissionRequestScreen.expired":
     "This request expired. Ask for a new link.",

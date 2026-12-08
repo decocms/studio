@@ -316,12 +316,83 @@ describe("permission requests", () => {
     expect((await get(id, member)).can_decide).toBe(false);
     await expect(
       decide(id, "approve", { ...bot, method: "session" }),
-    ).rejects.toThrow("your own request");
+    ).rejects.toThrow("Send this link to someone else");
     await expect(
       decide(id, "approve", { ...owner, method: "apiKey" }),
     ).rejects.toThrow("signed in");
     expect((await get(id, owner)).can_decide).toBe(true);
     expect((await get(id, owner)).request.status).toBe("pending");
+  });
+
+  it("the requester approves their own temporary grant only for a key they could create", async () => {
+    // An admin's agent asks with the admin's identity; the admin approves it.
+    const mine = await create(
+      {
+        kind: "temporary_grant",
+        permissions: { conn_sales: ["VTEX_GET_ORDER"] },
+        reason: "My agent reads one order",
+      },
+      admin,
+    );
+    expect((await get(mine.id, admin)).can_decide).toBe(true);
+    const { request } = await decide(mine.id, "approve", admin);
+    expect(request.status).toBe("approved");
+    expect(request.decided_by?.id).toBe(ADMIN);
+    expect(minted.at(-1)).toMatchObject({
+      userId: ADMIN,
+      permissions: { conn_sales: ["VTEX_GET_ORDER"] },
+    });
+
+    const holds: Caller = {
+      ...bot,
+      method: "session",
+      grants: {
+        self: ["PERMISSION_REQUEST_GET", "PERMISSION_REQUEST_DECIDE"],
+        conn_sales: ["VTEX_GET_ORDER"],
+      },
+    };
+    const own = await create({
+      kind: "temporary_grant",
+      permissions: { conn_sales: ["VTEX_GET_ORDER"] },
+      reason: "Read one order",
+    });
+    // Holds the tool but can't create API keys: someone else approves.
+    expect((await get(own.id, holds)).can_decide).toBe(false);
+    await expect(decide(own.id, "approve", holds)).rejects.toThrow(
+      "Send this link to someone else",
+    );
+    await expect(decide(own.id, "deny", holds)).rejects.toThrow(
+      "Send this link to someone else",
+    );
+    const canMint: Caller = {
+      ...holds,
+      grants: {
+        ...holds.grants,
+        self: [...(holds.grants?.self ?? []), "API_KEY_CREATE"],
+      },
+    };
+    expect((await get(own.id, canMint)).can_decide).toBe(true);
+    expect((await decide(own.id, "deny", canMint)).request.status).toBe(
+      "denied",
+    );
+
+    // Never their own role, even holding everything it adds.
+    const role = await create({
+      kind: "role_grant",
+      permissions: { self: ["CHANNELS_MESSAGE_SEARCH"] },
+      reason: "Every day",
+    });
+    const holdsAll: Caller = {
+      ...canMint,
+      grants: {
+        ...canMint.grants,
+        self: [...(canMint.grants?.self ?? []), "CHANNELS_MESSAGE_SEARCH"],
+      },
+    };
+    expect((await get(role.id, holdsAll)).can_decide).toBe(false);
+    await expect(decide(role.id, "approve", holdsAll)).rejects.toThrow(
+      "Send this link to someone else",
+    );
   });
 
   it("a role grant adds to the requester's custom role, and only an admin approves it", async () => {

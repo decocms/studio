@@ -9,7 +9,9 @@
  * - `role_grant`: the permissions are added to the requester's custom role.
  *
  * Whoever approves must already hold the permissions (no escalation) and do
- * it in their own browser session, never through an agent or a key.
+ * it in their own browser session, never through an agent or a key. That can
+ * be the requester for a temporary grant: their agent asks, and they approve
+ * a key they could have created themselves.
  */
 
 import { BUILTIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
@@ -184,7 +186,7 @@ function audit(event: string, props: Record<string, unknown>) {
 export const PERMISSION_REQUEST_CREATE = defineTool({
   name: "PERMISSION_REQUEST_CREATE",
   description:
-    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel). Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added to your own custom role for good. Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve.',
+    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel), or to the person you act for, who can approve a temporary_grant for permissions they hold. Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added to your own custom role for good. Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve.',
   annotations: {
     title: "Request Permissions",
     readOnlyHint: false,
@@ -261,7 +263,7 @@ export const PERMISSION_REQUEST_GET = defineTool({
   inputSchema: z.object({ id: z.string().min(1).max(100) }),
   outputSchema: z.object({
     request: RequestSchema,
-    /** Whether the caller may decide it (holds the permissions, isn't the requester). */
+    /** Whether the caller may decide it (holds the permissions; see mayApprove). */
     can_decide: z.boolean(),
     /**
      * role_grant only, for an owner or admin (who can see roles anyway): what
@@ -289,9 +291,8 @@ export const PERMISSION_REQUEST_GET = defineTool({
       target_role_permissions,
       can_decide:
         request.status === "pending" &&
-        request.requester.id !== userId &&
         ctx.auth.method === "session" &&
-        (await mayApprove(ctx, request)),
+        (await mayApprove(ctx, request, userId)),
     };
   },
 });
@@ -326,7 +327,8 @@ export const PERMISSION_REQUEST_LIST = defineTool({
       if (!request) continue;
       if (
         input.scope === "to_decide" &&
-        (ctx.auth.method !== "session" || !(await mayApprove(ctx, request)))
+        (ctx.auth.method !== "session" ||
+          !(await mayApprove(ctx, request, userId)))
       ) {
         continue;
       }
@@ -340,7 +342,16 @@ export const PERMISSION_REQUEST_LIST = defineTool({
 async function mayApprove(
   ctx: StudioContext,
   request: PermissionRequestView,
+  userId: string,
 ): Promise<boolean> {
+  if (request.requester.id === userId) {
+    // Only a key they could create themselves; never their own role.
+    return (
+      request.kind === "temporary_grant" &&
+      (await ctx.access.can("API_KEY_CREATE")) &&
+      (await ctx.access.canGrant(request.permissions))
+    );
+  }
   // The approver's role in this org (the URL's), not the session's active one.
   if (request.kind === "role_grant" && !hasAdminRole(ctx.access.getRole())) {
     return false;
@@ -351,7 +362,7 @@ async function mayApprove(
 export const PERMISSION_REQUEST_DECIDE = defineTool({
   name: "PERMISSION_REQUEST_DECIDE",
   description:
-    "Approve or deny a permission request someone sent you. Approving needs the permissions yourself (and owner or admin for a role_grant), from your own Studio session.",
+    "Approve or deny a permission request. Approving needs the permissions yourself (and owner or admin for a role_grant), from your own Studio session. The requester can decide their own temporary_grant only, and only if they could create that API key themselves.",
   annotations: {
     title: "Decide Permission Request",
     readOnlyHint: false,
@@ -377,8 +388,18 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
     if (request.status !== "pending") {
       throw new ConflictError(`This request is already ${request.status}.`);
     }
-    if (request.requester.id === userId) {
-      throw new ForbiddenError("You can't decide your own request.");
+    const own = request.requester.id === userId;
+    if (
+      (own || input.decision === "approve") &&
+      !(await mayApprove(ctx, request, userId))
+    ) {
+      throw new ForbiddenError(
+        own
+          ? "Send this link to someone else: you can approve your own request only for a temporary key with permissions you hold, and only if you can create API keys."
+          : request.kind === "role_grant"
+            ? "Only an owner or admin who holds these permissions can add them to a role."
+            : "You can only grant permissions you hold yourself.",
+      );
     }
     if (
       input.decision === "approve" &&
@@ -390,13 +411,6 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
     ) {
       throw new ConflictError(
         "The requester no longer has the role this request would extend. Ask for a new link.",
-      );
-    }
-    if (input.decision === "approve" && !(await mayApprove(ctx, request))) {
-      throw new ForbiddenError(
-        request.kind === "role_grant"
-          ? "Only an owner or admin who holds these permissions can add them to a role."
-          : "You can only grant permissions you hold yourself.",
       );
     }
 

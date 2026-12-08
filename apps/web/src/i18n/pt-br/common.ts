@@ -218,7 +218,9 @@ export const common = {
   "common.permissionRequestScreen.deny": "Recusar",
   "common.permissionRequestScreen.deciding": "Salvando…",
   "common.permissionRequestScreen.cannotDecide":
-    "Você não pode aprovar: precisa ter estas permissões (e ser owner ou admin para mudar uma função), e não pode decidir o próprio pedido.",
+    "Você não pode aprovar: precisa ter estas permissões e, para mudar uma função, ser owner ou admin.",
+  "common.permissionRequestScreen.cannotDecideOwn":
+    "Este pedido é seu. Mande este link para um owner ou admin aprovar: você só aprova o próprio pedido de acesso temporário a permissões que já tem, e se puder criar API keys.",
   "common.permissionRequestScreen.denied": "Recusado por {name}.",
   "common.permissionRequestScreen.expired":
     "Este pedido venceu. Peça um link novo.",
