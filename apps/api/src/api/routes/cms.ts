@@ -22,7 +22,8 @@
  * the same answer for an unknown site and for one the caller can't reach,
  * so existence doesn't leak); the caller's project scope over the site's
  * project (403 `project_not_allowed`, `isProjectAllowed`); the route's
- * `CMS_READ` / `CMS_WRITE` / `CMS_SITE_TOKEN_ISSUE` permission (403
+ * `CMS_READ` / `CMS_WRITE` / `CMS_PUBLISH` (publish and rollback) /
+ * `CMS_SITE_TOKEN_ISSUE` permission (403
  * `forbidden`, `ctx.access.check`); the `cms` plan
  * gate on that organization (403, failing open); a blocked organization's
  * writes (403 `org_blocked`); then a configured delivery bucket (503). No
@@ -244,6 +245,10 @@ async function admitToOrganization(
 }
 
 const SITE_TOKENS_ROUTE = "/:site/site-tokens";
+const PUBLISH_ROUTES = [
+  "/:site/drafts/:name/publish",
+  "/:site/releases/:revision/rollback",
+];
 
 /**
  * The permission a request needs, from the route pattern that answers it
@@ -251,8 +256,9 @@ const SITE_TOKENS_ROUTE = "/:site/site-tokens";
  */
 export function cmsPermission(write: boolean, route: string): CmsPermission {
   if (!write) return CMS_PERMISSIONS.read;
-  return route.endsWith(SITE_TOKENS_ROUTE)
-    ? CMS_PERMISSIONS.issueSiteToken
+  if (route.endsWith(SITE_TOKENS_ROUTE)) return CMS_PERMISSIONS.issueSiteToken;
+  return PUBLISH_ROUTES.some((pattern) => route.endsWith(pattern))
+    ? CMS_PERMISSIONS.publish
     : CMS_PERMISSIONS.write;
 }
 
@@ -316,7 +322,7 @@ function gates(options: CmsRoutesOptions) {
       }
     }
     // Admission is membership only; the permission is what bounds an API
-    // key to its allowlist (members hold all three as basic usage).
+    // key to its allowlist (members hold every CMS key as basic usage).
     try {
       // The last matched route is the handler (middlewares register first).
       await ctx.access.check(cmsPermission(write, routePath(c, -1)));

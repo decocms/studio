@@ -710,28 +710,74 @@ describe("permissions: an API key is bounded by its own allowlist", () => {
     }
   });
 
-  it("CMS_WRITE edits, publishes and pushes the schema, but can't issue a site token", async () => {
+  it("CMS_WRITE edits drafts and pushes the schema, but can't publish, roll back or issue a site token", async () => {
     const t = cmsTestApp();
     t.as(key({ self: ["CMS_WRITE"] }));
     expect((await t.call("POST", "acme/drafts", { name: "main" })).status).toBe(
       200,
     );
-    // Past the gate, to the handler's own answer.
-    expect(
-      (await t.call("POST", "acme/drafts/nope/publish", {})).body.code,
-    ).toBe("draft_not_found");
     expect(
       (await t.call("PUT", "acme/schema", undefined, SCHEMA_TEXT)).status,
     ).toBe(200);
-    const issue = await t.call("POST", "acme/site-tokens");
-    expect(issue.status).toBe(403);
-    expect(issue.body.code).toBe("forbidden");
+    for (const path of [
+      "acme/drafts/main/publish",
+      rollback(),
+      "acme/site-tokens",
+    ]) {
+      const res = await t.call("POST", path, {});
+      expect([path, res.status, res.body.code]).toEqual([
+        path,
+        403,
+        "forbidden",
+      ]);
+    }
+    expect(t.delivery.objects.has(deliveryKeys.latest("acme"))).toBe(false);
     // An encoded path still resolves to the issuing route.
     expect((await t.call("POST", "acme/site%2Dtokens")).status).toBe(403);
-    // A draft named `site-tokens` is a write, not issuance.
+    // A draft named `site-tokens` or `publish` is a write, not issuance or a publish.
     expect((await t.call("DELETE", "acme/drafts/site-tokens")).body.code).toBe(
       "draft_not_found",
     );
+    expect((await t.call("DELETE", "acme/drafts/publish")).body.code).toBe(
+      "draft_not_found",
+    );
+  });
+
+  it("CMS_PUBLISH publishes and rolls back, and nothing else", async () => {
+    const t = cmsTestApp();
+    t.as(key({ self: ["CMS_PUBLISH"] }));
+    // Past the gate, to the handlers' own answers.
+    expect(
+      (await t.call("POST", "acme/drafts/nope/publish", {})).body.code,
+    ).toBe("draft_not_found");
+    expect((await t.call("POST", rollback(), {})).body.code).toBe(
+      "revision_not_found",
+    );
+    expect((await t.call("POST", "acme/drafts", { name: "main" })).status).toBe(
+      403,
+    );
+    expect(
+      (await t.call("PUT", "acme/schema", undefined, SCHEMA_TEXT)).status,
+    ).toBe(403);
+    expect((await t.call("POST", "acme/site-tokens")).status).toBe(403);
+  });
+
+  // The key a chat run carries: it saves drafts, and publishing stays a
+  // decision someone grants (a permission request for CMS_PUBLISH).
+  it("a chat run's key (CMS_READ + CMS_WRITE) edits a draft but can't publish it", async () => {
+    const t = cmsTestApp();
+    t.as(key({ self: ["CMS_READ", "CMS_WRITE"] }));
+    expect((await t.call("POST", "acme/drafts", { name: "main" })).status).toBe(
+      200,
+    );
+    expect((await t.call("GET", "acme/drafts/main")).status).toBe(200);
+    expect((await t.call("GET", "acme/releases")).status).toBe(200);
+    const publish = await t.call("POST", "acme/drafts/main/publish", {});
+    expect([publish.status, publish.body.code]).toEqual([403, "forbidden"]);
+    const back = await t.call("POST", rollback(), {});
+    expect([back.status, back.body.code]).toEqual([403, "forbidden"]);
+    expect(t.delivery.objects.has(deliveryKeys.latest("acme"))).toBe(false);
+    expect((await t.call("GET", "acme/drafts/main")).status).toBe(200);
   });
 
   it("CMS_SITE_TOKEN_ISSUE issues tokens and nothing else", async () => {
@@ -776,6 +822,9 @@ describe("permissions: an API key is bounded by its own allowlist", () => {
       expect(
         (await t.call("POST", "acme/drafts/nope/publish", {})).body.code,
       ).toBe("draft_not_found");
+      expect((await t.call("POST", rollback(), {})).body.code).toBe(
+        "revision_not_found",
+      );
       expect((await t.call("POST", "acme/site-tokens")).body.code).toBe(
         "hosted_delivery_unconfigured",
       );
@@ -784,8 +833,18 @@ describe("permissions: an API key is bounded by its own allowlist", () => {
 });
 
 describe("cmsPermission", () => {
-  it("maps reads, writes and site-token issuance by route pattern", () => {
+  it("maps reads, writes, publishes and site-token issuance by route pattern", () => {
     expect(cmsPermission(false, "/api/cms/:site/site-tokens")).toBe("CMS_READ");
+    expect(cmsPermission(true, "/api/cms/:site/drafts/:name/publish")).toBe(
+      "CMS_PUBLISH",
+    );
+    expect(
+      cmsPermission(true, "/api/cms/:site/releases/:revision/rollback"),
+    ).toBe("CMS_PUBLISH");
+    expect(cmsPermission(true, "/api/cms/:site/drafts/:name/rpc")).toBe(
+      "CMS_WRITE",
+    );
+    expect(cmsPermission(true, "/api/cms/:site/schema")).toBe("CMS_WRITE");
     expect(cmsPermission(true, "/api/cms/:site/site-tokens")).toBe(
       "CMS_SITE_TOKEN_ISSUE",
     );
