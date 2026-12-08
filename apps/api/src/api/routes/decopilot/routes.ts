@@ -12,7 +12,6 @@ import {
  * Uses Memory and ModelProvider abstractions.
  */
 
-import { createHash } from "node:crypto";
 import type { StudioContext } from "@/core/studio-context";
 import {
   TierUnavailableError,
@@ -69,7 +68,8 @@ import {
   assertAiBudget,
   orgHasFeature,
 } from "@/core/plan-feature-gate";
-import { cancelHostedHarness, enqueueThreadRun } from "@/dispatch-queue";
+import { cancelHostedHarness } from "@/dispatch-queue";
+import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
 import {
   publishRunStatusStage,
   shouldPublishRunStatus,
@@ -80,7 +80,6 @@ import type { Thread } from "@/storage/types";
 import { cancelThreadBackgroundJobs } from "@/harnesses/decopilot/background-tool-workflow";
 import { abortBackgroundJobs } from "@/harnesses/decopilot/background-abort-registry";
 import { broadcastFlip } from "./flip-broadcast";
-import { PartEmitter } from "./part-emitter";
 import { uploadFileParts } from "./file-materializer";
 import { answerPrompt, toolOutputAnswer } from "./tool-answer";
 import {
@@ -98,7 +97,6 @@ import {
   userPlanCredentialId,
 } from "@/harnesses/sandbox-only-chats";
 import { markTurn, startTurnClock } from "@/harnesses/turn-latency";
-import { deliverLiveMessage, liveRunIdOf } from "@/harnesses/live-messages";
 import { publishUserMessage } from "./user-message-stream";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildHistoryPrefix } from "./history-prefix";
@@ -122,60 +120,6 @@ const MAX_TOOL_CALL_ID_LENGTH = 256;
 // deliverPolicy / cross-run replay race) is visible. The null-tail (204) case
 // is logged unconditionally below since it always means a degraded buffer.
 const STREAM_TAIL_TRACE = process.env.DECOPILOT_STREAM_TRACE === "1";
-
-// ============================================================================
-// Canonical serialization helper
-// ============================================================================
-
-/**
- * Deterministic JSON serialization with sorted object keys. Arrays keep
- * their original order; primitives are passed through as-is.
- *
- * Used by computeIdempotencyKey so that a re-serialized assistant
- * continuation message (approval / tool-output round) always hashes to the
- * same value regardless of the order in which JS inserted object keys at
- * runtime.
- */
-function canonicalStringify(v: unknown): string {
-  if (v === null || typeof v !== "object") return JSON.stringify(v);
-  if (Array.isArray(v)) return `[${v.map(canonicalStringify).join(",")}]`;
-  const keys = Object.keys(v as object).sort();
-  const pairs = keys.map(
-    (k) =>
-      `${JSON.stringify(k)}:${canonicalStringify((v as Record<string, unknown>)[k])}`,
-  );
-  return `{${pairs.join(",")}}`;
-}
-
-// ============================================================================
-// Idempotency
-// ============================================================================
-
-/**
- * Derive the workflowID idempotency key from the last request message.
- *
- * - User messages have a fresh id per turn, so the id itself is unique.
- * - Assistant messages are re-POSTed with the same id across approval /
- *   tool-output rounds in a single logical turn. Hashing the serialized
- *   message makes each round produce a distinct key while still letting
- *   a genuine network retry of an identical POST collapse onto the same
- *   workflow.
- */
-export function computeIdempotencyKey(
-  lastMsg: ChatMessage | undefined,
-): string | undefined {
-  if (!lastMsg) return undefined;
-  if (lastMsg.role === "user" && lastMsg.id) return lastMsg.id;
-  return createHash("sha1").update(canonicalStringify(lastMsg)).digest("hex");
-}
-
-export function shouldPersistRequestMessage(input: {
-  alreadyPersisted: boolean;
-  role: ChatMessage["role"];
-}): boolean {
-  if (!input.alreadyPersisted) return true;
-  return input.role === "assistant";
-}
 
 // ============================================================================
 // Request Validation
@@ -926,148 +870,92 @@ export function createDecopilotRoutes(deps: DecopilotDeps) {
         });
       }
       const messageId = materializedRequestMessage.id ?? crypto.randomUUID();
-      let persistedRequestMessage = {
-        ...materializedRequestMessage,
-        id: messageId,
-      };
-      const storedRows = await ctx.db
-        .selectFrom("thread_message_parts")
-        .select(["kind", "metadata"])
-        .where("thread_id", "=", taskId)
-        .where("message_id", "=", messageId)
-        .execute();
-      let alreadyPersisted = storedRows.length > 0;
-
-      const emitter = new PartEmitter({
-        storage: ctx.storage.threads.messageParts(),
-        orgId: input.organizationId,
-        threadId: taskId,
-        runId: taskId,
-      });
-
-      // A message for a sandbox run that is working goes into that run
-      // (see `harnesses/live-messages.ts`). Whatever it cannot deliver is
-      // queued below exactly as before.
-      if (existingThread && answer === null) {
-        const live = await deliverLiveMessage({
-          ctx,
-          organizationId: input.organizationId,
-          thread: existingThread,
-          harnessId: pinnedHarness,
+      const delivered = await deliverToThread(ctx, {
+        organizationId: input.organizationId,
+        thread: existingThread,
+        message: { ...materializedRequestMessage, id: messageId },
+        // An answer to a tool call resumes the run it belongs to; it never
+        // goes live.
+        mode: answer === null ? "live_or_queue" : "queue",
+        live: {
           userId: input.userId,
           agentId: input.agent.id,
-          runBranch: branch,
-          message: persistedRequestMessage,
-          storedLiveRunId: alreadyPersisted
-            ? liveRunIdOf(
-                storedRows.find((row) => row.kind === "finish")?.metadata,
-              )
-            : undefined,
-          persist: (message) => emitter.emitRequestMessage(message),
-        });
-        if (live.outcome === "delivered") {
-          // Other viewers of the thread see it now, as they do a queued turn.
-          await publishUserMessage(
-            streamBuffer,
-            taskId,
-            live.message as UIMessage,
-          );
-          markTurn(taskId, "delivered-live");
-          return c.json(
-            {
-              taskId,
-              delivery: "live",
-              liveRunId: liveRunIdOf(live.message.metadata),
-            },
-            202,
-          );
-        }
-        if (live.outcome === "queue-persisted") {
-          persistedRequestMessage = live.message;
-          alreadyPersisted = true;
-        }
-      }
-      // Idempotency: the gate workflow id is keyed by the turn's idempotency
-      // key (user message id, or SHA1 for continuations), so a network
-      // redelivery collapses onto the existing workflow. The run FENCE is NOT
-      // minted here: `claimRunFenceForDispatch` mints + persists it inside the
-      // gate's dispatch step, i.e. only while holding the thread's partition
-      // slot — so queueing a message behind a running turn can never clobber
-      // the running turn's fence (which stranded its projection).
-      const idempotencyKey = computeIdempotencyKey(persistedRequestMessage);
-      const workflowID = idempotencyKey
-        ? `thread-run:${taskId}:${idempotencyKey}`
-        : undefined;
-
-      if (
-        shouldPersistRequestMessage({
-          alreadyPersisted,
-          role: persistedRequestMessage.role,
-        })
-      ) {
-        await emitter.emitRequestMessage(persistedRequestMessage);
-      }
-
-      // Only the send that wins the move carries history: there is no session to resume.
-      let historyPrefix: string | undefined;
-      if (sandboxOnlyChats && pinnedHarness === "decopilot") {
-        const repinned = await ctx.storage.threads.repinDecopilotToClaudeCode(
-          taskId,
-          threadBranch(taskId),
-        );
-        if (!repinned.thread) {
-          throw new HTTPException(404, { message: "Thread not found" });
-        }
-        pinnedHarness = repinned.thread.harness_id as HarnessId | null;
-        branch = repinned.thread.branch ?? fallbackBranch;
-        if (repinned.claimed) {
-          const { messages } = await ctx.storage.threads
-            .messageParts()
-            .loadWindow(taskId, {
-              limit: HISTORY_PREFIX_WINDOW,
-              excludeSubtasks: true,
-            });
-          historyPrefix =
-            buildHistoryPrefix(messages.filter((m) => m.id !== messageId)) ??
-            undefined;
-        }
-      }
-
-      // The RUN's harness is the row's pin, not `validate()`'s default. This is
-      // the whole difference between accepting a follow-up and answering it: the
-      // gate above opens for `claude-code`, but `validate()` returns a fixed
-      // `harnessId: "decopilot"`, and that value is the only one that reaches
-      // `prepareRun` (nothing downstream re-reads `threads.harness_id`). Passing
-      // it through would run the in-process Decopilot loop behind a claude-code
-      // pin — no pod, no checkout, no resumed session — which reads as a working
-      // reply while being a different agent entirely.
-      assertHostedDispatchHarness(pinnedHarness);
-      const serializableRequest = buildDurableDispatchInput(
-        { ...input, harnessId: pinnedHarness },
-        { messageId, branch, historyPrefix },
-      );
-      // The workflow body emits `chat_message_started` inside a DBOS step,
-      // so idempotent retries that collapse onto an existing workflowID
-      // don't double-count in PostHog. Don't add a duplicate emit here.
-      if (
-        existingThread.status !== "in_progress" &&
-        shouldPublishRunStatus(pinnedHarness)
-      ) {
-        await publishRunStatusStage({
-          streamBuffer,
           harnessId: pinnedHarness,
-          taskId,
-          stage: "waiting-runner",
-        });
-      }
-      await enqueueThreadRun(
-        {
-          threadId: taskId,
-          request: serializableRequest,
-          source: "user-message",
+          runBranch: branch,
         },
-        { workflowID },
-      );
+        persist: "once",
+        source: "user-message",
+        buildRequest: async () => {
+          // Only the send that wins the move carries history: there is no session to resume.
+          let historyPrefix: string | undefined;
+          if (sandboxOnlyChats && pinnedHarness === "decopilot") {
+            const repinned =
+              await ctx.storage.threads.repinDecopilotToClaudeCode(
+                taskId,
+                threadBranch(taskId),
+              );
+            if (!repinned.thread) {
+              throw new HTTPException(404, { message: "Thread not found" });
+            }
+            pinnedHarness = repinned.thread.harness_id as HarnessId | null;
+            branch = repinned.thread.branch ?? fallbackBranch;
+            if (repinned.claimed) {
+              const { messages } = await ctx.storage.threads
+                .messageParts()
+                .loadWindow(taskId, {
+                  limit: HISTORY_PREFIX_WINDOW,
+                  excludeSubtasks: true,
+                });
+              historyPrefix =
+                buildHistoryPrefix(
+                  messages.filter((m) => m.id !== messageId),
+                ) ?? undefined;
+            }
+          }
+
+          // The RUN's harness is the row's pin, not `validate()`'s default. This is
+          // the whole difference between accepting a follow-up and answering it: the
+          // gate above opens for `claude-code`, but `validate()` returns a fixed
+          // `harnessId: "decopilot"`, and that value is the only one that reaches
+          // `prepareRun` (nothing downstream re-reads `threads.harness_id`). Passing
+          // it through would run the in-process Decopilot loop behind a claude-code
+          // pin — no pod, no checkout, no resumed session — which reads as a working
+          // reply while being a different agent entirely.
+          assertHostedDispatchHarness(pinnedHarness);
+          const serializableRequest = buildDurableDispatchInput(
+            { ...input, harnessId: pinnedHarness },
+            { messageId, branch, historyPrefix },
+          );
+          // The workflow body emits `chat_message_started` inside a DBOS step,
+          // so idempotent retries that collapse onto an existing workflowID
+          // don't double-count in PostHog. Don't add a duplicate emit here.
+          if (
+            existingThread.status !== "in_progress" &&
+            shouldPublishRunStatus(pinnedHarness)
+          ) {
+            await publishRunStatusStage({
+              streamBuffer,
+              harnessId: pinnedHarness,
+              taskId,
+              stage: "waiting-runner",
+            });
+          }
+          return serializableRequest;
+        },
+      });
+      if (delivered.delivery === "live") {
+        // Other viewers of the thread see it now, as they do a queued turn.
+        await publishUserMessage(
+          streamBuffer,
+          taskId,
+          delivered.message as UIMessage,
+        );
+        markTurn(taskId, "delivered-live");
+        return c.json(
+          { taskId, delivery: "live", liveRunId: delivered.liveRunId },
+          202,
+        );
+      }
       markTurn(taskId, "enqueued");
       return c.json({ taskId, delivery: "queued" }, 202);
     } catch (err) {
