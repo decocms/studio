@@ -1,10 +1,11 @@
 /** What every skin shares: how messages group, and how media is drawn. */
-import { BanIcon, FileIcon, LockIcon } from "lucide-react";
+import { BanIcon, FileIcon, LockIcon, MessagesSquareIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Avatar as StudioAvatar } from "@decocms/ui/components/avatar.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
+import { useSkinFormat } from "./format.ts";
 import type { ChatMedia, ChatMessage, SkinProps } from "./types.ts";
 
 /**
@@ -74,6 +75,8 @@ export function layout(
       !!prev &&
       !m.system &&
       !prev.system &&
+      !m.stub &&
+      !prev.stub &&
       who(prev) === who(m) &&
       !!m.ts &&
       !!prev.ts &&
@@ -282,3 +285,107 @@ export const Skinned = ({
     {children}
   </div>
 );
+
+/**
+ * The line under a thread's first message, as Slack and Google Chat draw it:
+ * the faces of who replied, "3 replies" in the link colour, and when the
+ * last reply was. A thread with neither count nor time says its title, or
+ * "View thread".
+ */
+export function ThreadLine({
+  m,
+  onThread,
+  className,
+  square,
+}: {
+  m: ChatMessage;
+  onThread?: SkinProps["onThread"];
+  className?: string;
+  /** Faces with corners (Slack), not round. */
+  square?: boolean;
+}) {
+  const t = useT();
+  const f = useSkinFormat();
+  const thread = m.thread;
+  if (!thread) return null;
+  const count = thread.count
+    ? thread.count === 1
+      ? t("channelSkins.repliesOne")
+      : t("channelSkins.replies", { count: thread.count })
+    : (thread.title ?? t("channelSkins.viewThread"));
+  return (
+    <button
+      type="button"
+      onClick={() => onThread?.(m)}
+      disabled={!onThread}
+      className={cn(
+        "group/t focus-ring flex max-w-full items-center gap-2 rounded text-left",
+        className,
+      )}
+    >
+      {thread.people?.length ? (
+        <span className="flex shrink-0 gap-1">
+          {thread.people.map((p) => (
+            <Avatar
+              key={p.id ?? p.name}
+              name={p.name}
+              src={p.photo ?? null}
+              square={square}
+              className="size-6 text-[10px]"
+            />
+          ))}
+        </span>
+      ) : null}
+      <span className="sk-link shrink-0 font-semibold group-enabled/t:group-hover/t:underline">
+        {count}
+      </span>
+      {thread.lastTs ? (
+        <span className="sk-muted min-w-0 truncate">
+          {t("channelSkins.lastReply", { time: f.chatStamp(thread.lastTs) })}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+/**
+ * A thread whose first message isn't loaded (older than what is shown): a
+ * quiet line saying when it started, where known, then its thread line.
+ * Either opens the thread, which loads the first message.
+ */
+export function ThreadStub({
+  m,
+  onThread,
+  className,
+  square,
+}: {
+  m: ChatMessage;
+  onThread?: SkinProps["onThread"];
+  className?: string;
+  square?: boolean;
+}) {
+  const t = useT();
+  const f = useSkinFormat();
+  const started = m.thread?.startedAt;
+  return (
+    <div
+      data-message-id={m.id}
+      className={cn("flex flex-col items-start gap-1", className)}
+    >
+      <button
+        type="button"
+        onClick={() => onThread?.(m)}
+        disabled={!onThread}
+        className="sk-muted focus-ring inline-flex max-w-full items-center gap-1.5 rounded text-left text-[0.86em] italic enabled:hover:underline"
+      >
+        <MessagesSquareIcon aria-hidden className="size-3.5 shrink-0" />
+        <span className="truncate">
+          {started
+            ? t("channelSkins.threadStarted", { date: f.date(started) })
+            : t("channelSkins.threadStartedEarlier")}
+        </span>
+      </button>
+      <ThreadLine m={m} onThread={onThread} square={square} />
+    </div>
+  );
+}

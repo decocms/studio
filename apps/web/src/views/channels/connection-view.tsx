@@ -73,6 +73,8 @@ import {
 } from "./sharing.tsx";
 import { IngestPanel } from "./ingest-panel.tsx";
 import { PICKER_SOURCES } from "./ingest-picker.ts";
+import { ThreadPanel } from "./thread-panel.tsx";
+import { threadedChat } from "./threads.ts";
 import { homeFileUrl, toChat } from "./to-chat.ts";
 
 /** How many labels a list row names before it counts the rest. */
@@ -566,10 +568,14 @@ function Fact({
   );
 }
 
+/** The skins that draw threads: a thread's replies fold under its first message. */
+const THREADED = new Set(["gchat", "slack", "discord"]);
+
 /**
  * The open conversation in its channel's skin, newest at the bottom. The
  * scroller runs bottom-up (`flex-col-reverse`), so it opens on the newest
  * message and loading older ones above keeps what was on screen in place.
+ * Where the channel has threads, their replies open in a panel beside it.
  */
 function Reader({
   connection,
@@ -592,6 +598,8 @@ function Reader({
     useConversation(connection.id, conversationId, fromList).data ?? fromList;
   // Until asked for, the panel shows where there is room beside the messages.
   const [panel, setPanel] = useState<boolean | null>(null);
+  // The thread open beside the messages, by its id; it takes the panel's place.
+  const [openThread, setOpenThread] = useState<string | null>(null);
 
   const messages = useInfiniteQuery({
     queryKey: KEYS.channelsMessages(org.id, connection.id, conversationId),
@@ -609,6 +617,11 @@ function Reader({
   const skin = skinOf(connection.source);
   const title = conversationTitle(conversation, conversationId);
   const openLink = (url: string) => window.open(url, "_blank", "noopener");
+  const fileUrl = (path: string) => homeFileUrl(org.slug, path);
+  const chat = THREADED.has(skin)
+    ? threadedChat(rows, t, fileUrl)
+    : { messages: toChat(rows, t, fileUrl), threads: null };
+  const thread = openThread ? chat.threads?.get(openThread) : undefined;
 
   return (
     <>
@@ -681,9 +694,12 @@ function Reader({
             ) : (
               <ChatView
                 skin={skin}
-                messages={toChat(rows, t, (path) =>
-                  homeFileUrl(org.slug, path),
-                )}
+                messages={chat.messages}
+                onThread={
+                  chat.threads
+                    ? (m) => setOpenThread(m.thread?.id ?? null)
+                    : undefined
+                }
                 onOpen={openLink}
                 renderText={
                   skin === "transcript"
@@ -708,18 +724,41 @@ function Reader({
             )}
           </div>
         </div>
-        {conversation && !connection.virtual && panel !== false && (
-          <ConversationSharing
+        {openThread ? (
+          <ThreadPanel
+            key={openThread}
             connectionId={connection.id}
-            conversation={conversation}
-            onClose={() => setPanel(false)}
-            onManageLabels={onManageLabels}
-            className={cn(
+            conversationId={conversationId}
+            threadId={openThread}
+            skin={skin}
+            loaded={
+              thread
+                ? [...(thread.root ? [thread.root] : []), ...thread.replies]
+                : []
+            }
+            onClose={() => setOpenThread(null)}
+            onOpenLink={openLink}
+            className={
               // Narrow, it lies over the messages; wide, beside them.
-              "absolute inset-y-0 right-0 z-10 w-full max-w-xs @5xl:static @5xl:w-72 @5xl:shrink-0",
-              panel === null && "hidden @5xl:flex",
-            )}
+              "absolute inset-y-0 right-0 z-10 w-full max-w-md @4xl:static @4xl:w-96 @4xl:shrink-0"
+            }
           />
+        ) : (
+          conversation &&
+          !connection.virtual &&
+          panel !== false && (
+            <ConversationSharing
+              connectionId={connection.id}
+              conversation={conversation}
+              onClose={() => setPanel(false)}
+              onManageLabels={onManageLabels}
+              className={cn(
+                // Narrow, it lies over the messages; wide, beside them.
+                "absolute inset-y-0 right-0 z-10 w-full max-w-xs @5xl:static @5xl:w-72 @5xl:shrink-0",
+                panel === null && "hidden @5xl:flex",
+              )}
+            />
+          )
         )}
       </div>
     </>

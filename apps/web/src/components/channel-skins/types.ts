@@ -29,10 +29,29 @@ export interface ChatMessage {
   embeds?: ChatEmbed[];
   /** Link buttons under it (Discord's components). Skins without them ignore it. */
   buttons?: { label: string; url: string }[];
+  /**
+   * Stands in for a message that isn't loaded: the first message of a thread
+   * older than what is shown. The skin draws a quiet line and the thread.
+   */
+  stub?: boolean;
   /** A thread hanging from this message. */
-  thread?: { title?: string | null; count?: number | null } | null;
+  thread?: ChatThread | null;
   /** A call: how far into it this was said. */
   offsetMs?: number | null;
+}
+
+export interface ChatThread {
+  /** The thread's id at the source, for `onThread`. */
+  id?: string | null;
+  title?: string | null;
+  /** How many replies (Discord: messages). */
+  count?: number | null;
+  /** When the latest reply was sent (ISO). */
+  lastTs?: string | null;
+  /** Who replied, latest first: the faces beside the count. */
+  people?: ChatAuthor[];
+  /** When its first message was sent, when known: a stub says it. */
+  startedAt?: string | null;
 }
 
 export interface ChatAuthor {

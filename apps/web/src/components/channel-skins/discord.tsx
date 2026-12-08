@@ -11,7 +11,15 @@ import { ExternalLinkIcon } from "lucide-react";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { type SkinFormat, useSkinFormat } from "./format.ts";
-import { Avatar, Body, layout, Media, Reactions, Skinned } from "./parts.tsx";
+import {
+  Avatar,
+  Body,
+  layout,
+  Media,
+  Reactions,
+  Skinned,
+  ThreadStub,
+} from "./parts.tsx";
 import type { ChatMessage, SkinProps } from "./types.ts";
 
 /** Discord starts a new header after seven minutes. */
@@ -142,6 +150,15 @@ export function Discord({
             </div>
           );
         const { m } = it;
+        if (m.stub)
+          return (
+            <ThreadStub
+              key={it.key}
+              m={m}
+              onThread={onThread}
+              className="mt-[17px] px-4 pl-[72px] text-sm"
+            />
+          );
         if (m.system)
           return (
             <div

@@ -160,6 +160,51 @@ describe("ChannelsStorage", () => {
     expect(listed?.last_event_at).not.toBeNull();
   });
 
+  test("a thread reads as its first message and its replies", async () => {
+    const { connection } = await connect();
+    await channels.ingest(orgId, connection.id, [
+      // Slack-shaped: the first message's id is the thread's, and it was
+      // stored before anyone replied, so it carries no thread_id.
+      message("chat-thread", "C1/100.1", "2026-01-01T10:00:00.000Z", {
+        text: "root",
+      }),
+      message("chat-thread", "C1/100.2", "2026-01-01T10:01:00.000Z", {
+        text: "elsewhere",
+      }),
+      message("chat-thread", "C1/100.3", "2026-01-02T10:00:00.000Z", {
+        text: "reply one",
+        thread_id: "C1/100.1",
+      }),
+      message("chat-thread", "C1/100.4", "2026-01-03T10:00:00.000Z", {
+        text: "reply two",
+        thread_id: "C1/100.1",
+      }),
+      message("chat-thread", "C1/100.5", "2026-01-03T11:00:00.000Z", {
+        text: "other thread",
+        thread_id: "C1/100.2",
+      }),
+    ]);
+    const page = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "chat-thread",
+      threadId: "C1/100.1",
+      limit: 2,
+    });
+    expect(page.messages.map((m) => m.text)).toEqual([
+      "reply two",
+      "reply one",
+    ]);
+    const older = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "chat-thread",
+      threadId: "C1/100.1",
+      limit: 2,
+      before: page.nextBefore ?? undefined,
+    });
+    expect(older.messages.map((m) => m.text)).toEqual(["root"]);
+    expect(older.nextBefore).toBeNull();
+  });
+
   test("an upsert that omits a field keeps what was stored", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [

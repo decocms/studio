@@ -857,6 +857,7 @@ export interface StudioToolIO {
       conversation_id: string;
       limit?: number | undefined;
       before?: string | undefined;
+      thread_id?: string | undefined;
     };
     output: {
       messages: {

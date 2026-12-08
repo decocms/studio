@@ -853,7 +853,7 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
 export const CHANNELS_MESSAGE_LIST = defineTool({
   name: "CHANNELS_MESSAGE_LIST",
   description:
-    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones.",
+    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones. With `thread_id` (a message's `thread_id`), only that thread: its first message and its replies.",
   annotations: {
     title: "List Channel Messages",
     readOnlyHint: true,
@@ -866,6 +866,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
     conversation_id: z.string().min(1).max(512),
     limit: limit(500),
     before: z.string().max(2000).optional(),
+    thread_id: z.string().min(1).max(512).optional(),
   }),
   outputSchema: z.object({
     messages: z.array(MessageSchema),
@@ -891,6 +892,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
           conversationId: input.conversation_id,
           limit: input.limit,
           before: input.before,
+          threadId: input.thread_id,
         },
         origin.scope,
       );
@@ -912,6 +914,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
         conversationId: input.conversation_id,
         limit: input.limit,
         before: input.before,
+        threadId: input.thread_id,
       },
       scope,
     );
