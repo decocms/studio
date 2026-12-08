@@ -53,7 +53,7 @@ This table records the pre-migration state this plan was written against.
 | `deploy/docker-compose/docker-compose.postgres.yml` | Complete image-based Studio/PostgreSQL/NATS/MinIO stack; fixed container names; no explicit NATS data volume/store directory |
 | `deploy/docker-compose/docker-compose.dev.yml` | Host-source development dependencies: PostgreSQL and three-node NATS; fixed names and ports |
 | `selfhost/examples/docker-compose/compose.yaml` | Includes the complete stack; preserve this contributor/self-host entry point |
-| `tests/multi-pod/docker-compose.yml` | Existing precedent for one-shot migrations before application processes |
+| `tests/multi-pod/docker-compose.yml` (removed) | Existing precedent for one-shot migrations before application processes |
 | `apps/api/src/services/ensure-services.ts` (removed) | Managed local dependency lifecycle, shared by repository development and the distributed CLI |
 | `apps/api/src/settings/pipeline.ts` (removed) | Resolves configuration, starts services, migrates, and assembles settings |
 | `apps/api/src/cli/commands/dev.ts` (removed) | Custom development launcher and lifecycle coordination |
