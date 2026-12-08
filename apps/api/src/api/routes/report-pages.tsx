@@ -116,7 +116,7 @@ export function buildReportHead(
 }
 
 /** Replace only metadata tags; Vite-injected script/style tags stay intact. */
-function rewriteHead(html: string, headBlock: string): string {
+export function rewriteHead(html: string, headBlock: string): string {
   const stripped = html
     .replace(/<title>[\s\S]*?<\/title>\s*/i, "")
     .replace(/<meta\s+name="(?:description|twitter:[^"]*)"[^>]*>\s*/gi, "")

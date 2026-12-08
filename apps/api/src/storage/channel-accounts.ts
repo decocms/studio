@@ -90,6 +90,21 @@ export class ChannelAccountStorage {
   }
 
   /**
+   * What anyone holding a live link may see before signing in: the channel and
+   * the account id, to be masked by the caller. No org, name or email.
+   */
+  async previewClaim(id: string): Promise<ChannelAccountRef | null> {
+    const row = await this.db
+      .selectFrom("channel_account_claims")
+      .select(["channel", "account_id"])
+      .where("id", "=", id)
+      .where("used_at", "is", null)
+      .where("expires_at", ">", new Date())
+      .executeTakeFirst();
+    return row ? { channel: row.channel, accountId: row.account_id } : null;
+  }
+
+  /**
    * Spend a claim: the account becomes `userId`'s. The claim is marked used
    * first and only once, so two clicks, or a click after it expired, link
    * nothing. A link someone else had to this account is replaced.

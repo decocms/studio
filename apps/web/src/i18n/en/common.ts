@@ -236,16 +236,20 @@ export const common = {
   "common.permissionRequestScreen.days": "{count} days",
   "common.connectChannelScreen.title": "Connect {channel} to Studio",
   "common.connectChannelScreen.description":
-    "Bots in {channel} will talk to Studio as you ({email}), with your permissions, when this account writes to them.",
+    "The {channel} bot will answer with your Studio access, as {email}.",
   "common.connectChannelScreen.warning":
-    "Only continue if this account is yours. If someone sent you this link, close this page.",
+    "Only continue if this account is yours.",
   "common.connectChannelScreen.connectButton": "Connect",
   "common.connectChannelScreen.connecting": "Connecting…",
   "common.connectChannelScreen.notMine": "This isn't my account",
-  "common.connectChannelScreen.signInTitle": "Connect a channel to Studio",
-  "common.connectChannelScreen.signInDescription":
-    "Sign in to see which account wants to talk to Studio as you.",
+  "common.connectChannelScreen.signInTitle":
+    "Connecting your {channel} to Studio",
+  "common.connectChannelScreen.signInTitleAnyChannel":
+    "Connecting your channel to Studio",
+  "common.connectChannelScreen.signInFor": "For {account}",
   "common.connectChannelScreen.signInButton": "Sign in to continue",
+  "common.connectChannelScreen.personalLink":
+    "Personal link, valid for 15 minutes.",
   "common.connectChannelScreen.invalidTitle": "Link unavailable",
   "common.connectChannelScreen.invalidDescription":
     "This link was already used or has expired. Write to the bot again for a new one.",
