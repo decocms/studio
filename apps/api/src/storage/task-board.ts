@@ -348,8 +348,16 @@ export class TaskBoardStorage {
       : this.db.transaction().execute(fn);
   }
 
-  async list(organizationId: string): Promise<TaskBoardItem[]> {
-    const rows = await this.db
+  async list(
+    organizationId: string,
+    filter: {
+      /** Only the cards filed directly under this one. */
+      parentId?: string;
+      /** Only cards in one of these lanes. */
+      statuses?: readonly TaskBoardItemStatus[];
+    } = {},
+  ): Promise<TaskBoardItem[]> {
+    let query = this.db
       .selectFrom("task_board_items")
       .selectAll()
       .where("organization_id", "=", organizationId)
@@ -357,9 +365,15 @@ export class TaskBoardStorage {
       .where("dismissed_at", "is", null)
       // So is a Jira run's anchor: the issue lives in Jira, the item only
       // carries the run.
-      .where("source", "is", null)
-      .orderBy("sort_order", "asc")
-      .execute();
+      .where("source", "is", null);
+    if (filter.parentId !== undefined) {
+      query = query.where("parent_id", "=", filter.parentId);
+    }
+    if (filter.statuses !== undefined) {
+      if (filter.statuses.length === 0) return [];
+      query = query.where("status", "in", filter.statuses);
+    }
+    const rows = await query.orderBy("sort_order", "asc").execute();
 
     const items = rows.map((row) => this.itemFromDbRow(row));
     await this.attachRefs(items, organizationId);

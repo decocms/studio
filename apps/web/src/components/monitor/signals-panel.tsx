@@ -150,7 +150,8 @@ function rowOf(
  * A store as people name it: its title without the platform, which the icon
  * beside it already shows ("Outlet · VTEX" is "Outlet").
  */
-const storeName = (title: string) => title.replace(/\s·\s(VTEX|Shopify)$/i, "");
+const storeName = (title: string) =>
+  title.replace(/\s·\s(VTEX|Shopify|Wake)$/i, "");
 
 /** Signals shown before "show more": the worst ones, the rest a click away. */
 const VISIBLE = 5;

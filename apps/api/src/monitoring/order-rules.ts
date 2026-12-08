@@ -216,17 +216,18 @@ function spike(
  * null when it has none to count by yet.
  *
  * VTEX's start at the install, since its backfill writes only `orders`: the
- * day of its first event. Shopify's backfill writes the cancellations and
- * expiries of the history it loads, so once all of it is in, its oldest day is
- * where the events start, even for a store that never had one. While it still
- * loads, the events of the days it reaches are partial, and none count.
+ * day of its first event. Shopify's and Wake's backfills write the
+ * cancellations (and Shopify's expiries) of the history they load, so once all
+ * of it is in, its oldest day is where the events start, even for a store that
+ * never had one. While it still loads, the events of the days it reaches are
+ * partial, and none count.
  */
 function eventHistoryDaysAgo(
   day: StoreDay,
   platform: OrderMonitorPlatform,
 ): number | null {
   const oldest = day.backfill?.oldest;
-  if (platform !== "shopify" || !day.backfill || oldest === undefined) {
+  if (platform === "vtex" || !day.backfill || oldest === undefined) {
     return day.firstEventDaysAgo;
   }
   if (day.backfill.pending > 0) return null;

@@ -560,6 +560,87 @@ describe("CHANNELS_MESSAGE_FEED", () => {
     });
   });
 
+  describe("max_bytes", () => {
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+    it("takes a positive whole number up to its cap", () => {
+      const parse = (max_bytes: unknown) =>
+        CHANNELS_MESSAGE_FEED.inputSchema.safeParse({ max_bytes }).success;
+      expect(parse(1)).toBe(true);
+      expect(parse(1_000_000)).toBe(true);
+      expect(parse(0)).toBe(false);
+      expect(parse(-1)).toBe(false);
+      expect(parse(1.5)).toBe(false);
+      expect(parse(1_000_001)).toBe(false);
+      expect(parse("100")).toBe(false);
+    });
+
+    it("leaves the answer as it was when absent", async () => {
+      const out = await feed({});
+      expect("max_bytes_reached" in out).toBe(false);
+      expect(out.messages.map((m) => m.id)).toEqual(ALL);
+    });
+
+    it("a budget the page fits in changes nothing", async () => {
+      const out = await feed({ max_bytes: 1_000_000 });
+      expect(out.messages.map((m) => m.id)).toEqual(ALL);
+      expect(out.max_bytes_reached).toBe(false);
+      expect(out.next_cursor).toBeNull();
+    });
+
+    it("stops before the message that would pass it, with a cursor to go on", async () => {
+      const whole = (await feed({})).messages;
+      const budget = bytes(whole[0]) + bytes(whole[1]);
+      const out = await feed({ max_bytes: budget });
+      expect(out.messages.map((m) => m.id)).toEqual(["c1", "g1"]);
+      expect(out.max_bytes_reached).toBe(true);
+      expect(out.next_cursor).not.toBeNull();
+      // The summary counts only what the page carries.
+      expect(out.conversations.map((c) => [c.id, c.messages])).toEqual([
+        ["client@g.us", 1],
+        ["spaces/AAA", 1],
+      ]);
+      const next = await feed({
+        max_bytes: budget,
+        cursor: out.next_cursor ?? "",
+      });
+      expect(next.messages[0]?.id).toBe("i1");
+
+      expect((await feed({ max_bytes: budget - 1 })).messages).toHaveLength(1);
+    });
+
+    it("a message larger than the budget still comes, alone", async () => {
+      const out = await feed({ order: "desc", max_bytes: 100 });
+      expect(out.messages.map((m) => m.id)).toEqual(["c5"]);
+      expect(bytes(out.messages[0])).toBeGreaterThan(100);
+      expect(out.max_bytes_reached).toBe(true);
+      expect(out.next_cursor).not.toBeNull();
+    });
+
+    it("pages through the whole feed without gaps or repeats", async () => {
+      for (const max_bytes of [1, 300, 600]) {
+        expect(await allPages({ max_bytes })).toEqual(ALL);
+        expect(await allPages({ max_bytes, order: "desc" })).toEqual(
+          [...ALL].reverse(),
+        );
+      }
+    });
+
+    it("limit still cuts a page the budget would take whole", async () => {
+      const out = await feed({ limit: 2, max_bytes: 1_000_000 });
+      expect(out.messages.map((m) => m.id)).toEqual(["c1", "g1"]);
+      expect(out.max_bytes_reached).toBe(false);
+      expect(out.next_cursor).not.toBeNull();
+    });
+
+    it("an empty window is empty", async () => {
+      const out = await feed({ since: at(21), max_bytes: 1 });
+      expect(out.messages).toEqual([]);
+      expect(out.max_bytes_reached).toBe(false);
+      expect(out.next_cursor).toBeNull();
+    });
+  });
+
   describe("as a share key", () => {
     const SCOPED = ["c1", "g1", "c2", "g2", "g3", "c3", "c5"];
 
@@ -621,6 +702,12 @@ describe("CHANNELS_MESSAGE_FEED", () => {
         expect(
           await allPages({ limit, order: "desc" }, owner, RECEIVER),
         ).toEqual([...RECEIVED].reverse());
+      }
+      // A page cut by bytes resumes across both too.
+      for (const max_bytes of [1, 400]) {
+        expect(await allPages({ max_bytes }, owner, RECEIVER)).toEqual(
+          RECEIVED,
+        );
       }
     });
 

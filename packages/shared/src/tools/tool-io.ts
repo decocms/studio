@@ -152,6 +152,7 @@ export interface StudioToolIO {
             channels_enabled?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
+            order_monitor_wake?: boolean | undefined;
           }
         | null
         | undefined;
@@ -253,6 +254,7 @@ export interface StudioToolIO {
             channels_enabled?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
+            order_monitor_wake?: boolean | undefined;
           }
         | undefined;
       submodule_credentials?: { host: string; secretId: string }[] | undefined;
@@ -346,6 +348,7 @@ export interface StudioToolIO {
             channels_enabled?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
+            order_monitor_wake?: boolean | undefined;
           }
         | null
         | undefined;
@@ -938,6 +941,7 @@ export interface StudioToolIO {
       order?: "asc" | "desc" | undefined;
       limit?: number | undefined;
       cursor?: string | undefined;
+      max_bytes?: number | undefined;
     };
     output: {
       messages: {
@@ -991,6 +995,7 @@ export interface StudioToolIO {
         url: string | null;
       }[];
       next_cursor: string | null;
+      max_bytes_reached?: boolean | undefined;
     };
   };
   CHANNELS_ACTION_LIST: {
@@ -1204,7 +1209,24 @@ export interface StudioToolIO {
     };
   };
   TASK_BOARD_ITEM_LIST: {
-    input: { [x: string]: never };
+    input: {
+      parentId?: string | undefined;
+      status?:
+        | (
+            | "done"
+            | "triage"
+            | "todo"
+            | "in_progress"
+            | "in_review"
+            | "qa"
+            | "customer_approval"
+            | "ready_for_deployment"
+            | "post_deploy_validation"
+            | "archived"
+          )[]
+        | undefined;
+      fields?: "full" | "compact" | undefined;
+    };
     output: {
       items: {
         harnessId: "claude-code" | "codex";
@@ -1282,6 +1304,28 @@ export interface StudioToolIO {
       repos: string[];
       columns: { key: string; title: string; position: number }[];
       demoFrozenItemIds: string[];
+      compactItems?:
+        | {
+            id: string;
+            key: string | null;
+            title: string;
+            status:
+              | "done"
+              | "triage"
+              | "todo"
+              | "in_progress"
+              | "in_review"
+              | "qa"
+              | "customer_approval"
+              | "ready_for_deployment"
+              | "post_deploy_validation"
+              | "archived";
+            assigneeId: string | null;
+            parentId: string | null;
+            isEpic: boolean;
+            updatedAt: string;
+          }[]
+        | undefined;
     };
   };
   TASK_BOARD_ITEM_UPDATE: {
@@ -5025,7 +5069,7 @@ export interface StudioToolIO {
         areas?: string[] | undefined;
         evidencia?: string | undefined;
         trecho?: string | null | undefined;
-        confiabilidade?: "alta" | "media" | "baixa" | undefined;
+        confiabilidade?: "media" | "alta" | "baixa" | undefined;
         limitacoes?: string | undefined;
         resultado?: "positivo" | "negativo" | "neutro" | null | undefined;
       };
@@ -10691,7 +10735,7 @@ export interface StudioToolIO {
     input: {
       query: string;
       limit?: number | undefined;
-      types?: ("connection" | "task" | "thread")[] | undefined;
+      types?: ("connection" | "thread" | "task")[] | undefined;
     };
     output: {
       items: (

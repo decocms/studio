@@ -2,42 +2,56 @@ import { describe, expect, test } from "bun:test";
 import {
   ingestBoundTo,
   ingestPlatform,
-  shopifyIngestUrl,
+  platformIngestUrl,
 } from "./order-platforms";
 
-describe("shopifyIngestUrl", () => {
+describe("platformIngestUrl", () => {
   test("replaces the configured URL's path, whatever it is", () => {
-    expect(shopifyIngestUrl("https://ingest.example.com/mcp")).toBe(
+    expect(platformIngestUrl("https://ingest.example.com/mcp", "shopify")).toBe(
       "https://ingest.example.com/shopify/mcp",
     );
-    expect(shopifyIngestUrl("https://ingest.example.com")).toBe(
+    expect(platformIngestUrl("https://ingest.example.com", "shopify")).toBe(
       "https://ingest.example.com/shopify/mcp",
     );
-    expect(shopifyIngestUrl("http://localhost:8787/v2/mcp/")).toBe(
+    expect(platformIngestUrl("http://localhost:8787/v2/mcp/", "shopify")).toBe(
       "http://localhost:8787/shopify/mcp",
     );
   });
 
   test("keeps the query, which is not part of the path", () => {
-    expect(shopifyIngestUrl("https://ingest.example.com/mcp?region=us")).toBe(
-      "https://ingest.example.com/shopify/mcp?region=us",
-    );
+    expect(
+      platformIngestUrl("https://ingest.example.com/mcp?region=us", "shopify"),
+    ).toBe("https://ingest.example.com/shopify/mcp?region=us");
   });
 
   test("is null for a URL that doesn't parse or isn't http(s)", () => {
-    expect(shopifyIngestUrl("")).toBeNull();
-    expect(shopifyIngestUrl("not a url")).toBeNull();
-    expect(shopifyIngestUrl("ingest.example.com/mcp")).toBeNull();
-    expect(shopifyIngestUrl("ftp://ingest.example.com/mcp")).toBeNull();
-    expect(shopifyIngestUrl("data:text/plain,mcp")).toBeNull();
+    expect(platformIngestUrl("", "shopify")).toBeNull();
+    expect(platformIngestUrl("not a url", "shopify")).toBeNull();
+    expect(platformIngestUrl("ingest.example.com/mcp", "shopify")).toBeNull();
+    expect(
+      platformIngestUrl("ftp://ingest.example.com/mcp", "shopify"),
+    ).toBeNull();
+    expect(platformIngestUrl("data:text/plain,mcp", "shopify")).toBeNull();
   });
 
-  test("is null when the configured URL already is the Shopify path", () => {
+  test("gives Wake its own path on the same origin", () => {
+    expect(platformIngestUrl("https://ingest.example.com/mcp", "wake")).toBe(
+      "https://ingest.example.com/wake/mcp",
+    );
+  });
+
+  test("is null when the configured URL already is a platform's path", () => {
     expect(
-      shopifyIngestUrl("https://ingest.example.com/shopify/mcp"),
+      platformIngestUrl("https://ingest.example.com/shopify/mcp", "shopify"),
     ).toBeNull();
     expect(
-      shopifyIngestUrl("https://ingest.example.com/shopify/mcp/"),
+      platformIngestUrl("https://ingest.example.com/shopify/mcp/", "shopify"),
+    ).toBeNull();
+    expect(
+      platformIngestUrl("https://ingest.example.com/shopify/mcp", "wake"),
+    ).toBeNull();
+    expect(
+      platformIngestUrl("https://ingest.example.com/wake/mcp", "shopify"),
     ).toBeNull();
   });
 });
@@ -46,11 +60,13 @@ describe("ingestPlatform", () => {
   const urls = {
     vtex: "https://ingest.example.com/mcp",
     shopify: "https://ingest.example.com/shopify/mcp",
+    wake: "https://ingest.example.com/wake/mcp",
   };
 
   test("tells an install's platform by its URL", () => {
     expect(ingestPlatform(urls, urls.vtex)).toBe("vtex");
     expect(ingestPlatform(urls, urls.shopify)).toBe("shopify");
+    expect(ingestPlatform(urls, urls.wake)).toBe("wake");
   });
 
   test("is null for any other URL, or none", () => {
@@ -62,7 +78,7 @@ describe("ingestPlatform", () => {
   });
 
   test("knows no Shopify install without a Shopify URL", () => {
-    const vtexOnly = { vtex: "not a url", shopify: null };
+    const vtexOnly = { vtex: "not a url", shopify: null, wake: null };
     expect(ingestPlatform(vtexOnly, "not a url")).toBe("vtex");
     expect(
       ingestPlatform(vtexOnly, "https://ingest.example.com/shopify/mcp"),

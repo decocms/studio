@@ -27,16 +27,16 @@ describe("ordersSourceState", () => {
 });
 
 describe("ordersPlatforms", () => {
-  const none = { vtex: 0, shopify: 0 };
+  const none = { vtex: 0, shopify: 0, wake: 0 };
 
   it("is VTEX without the Shopify monitor, whatever is connected", () => {
     expect(ordersPlatforms([], none, false)).toEqual(["vtex"]);
-    expect(ordersPlatforms([], { vtex: 0, shopify: 2 }, false)).toEqual([
-      "vtex",
-    ]);
-    expect(ordersPlatforms(["vtex"], { vtex: 1, shopify: 1 }, false)).toEqual([
-      "vtex",
-    ]);
+    expect(
+      ordersPlatforms([], { vtex: 0, shopify: 2, wake: 0 }, false),
+    ).toEqual(["vtex"]);
+    expect(
+      ordersPlatforms(["vtex"], { vtex: 1, shopify: 1, wake: 0 }, false),
+    ).toEqual(["vtex"]);
   });
 
   it("goes by the stores even without the monitor: another org's, looked into", () => {
@@ -44,22 +44,21 @@ describe("ordersPlatforms", () => {
   });
 
   it("is the stores' platforms once any is monitored, VTEX first", () => {
-    expect(ordersPlatforms(["shopify"], { vtex: 1, shopify: 1 }, true)).toEqual(
-      ["shopify"],
-    );
+    expect(
+      ordersPlatforms(["shopify"], { vtex: 1, shopify: 1, wake: 0 }, true),
+    ).toEqual(["shopify"]);
     expect(ordersPlatforms(["shopify", "vtex", "shopify"], none, true)).toEqual(
       ["vtex", "shopify"],
     );
   });
 
   it("is the store connections' platforms while no store is monitored", () => {
-    expect(ordersPlatforms([], { vtex: 0, shopify: 1 }, true)).toEqual([
-      "shopify",
-    ]);
-    expect(ordersPlatforms([], { vtex: 2, shopify: 1 }, true)).toEqual([
-      "vtex",
-      "shopify",
-    ]);
+    expect(ordersPlatforms([], { vtex: 0, shopify: 1, wake: 0 }, true)).toEqual(
+      ["shopify"],
+    );
+    expect(ordersPlatforms([], { vtex: 2, shopify: 1, wake: 0 }, true)).toEqual(
+      ["vtex", "shopify"],
+    );
   });
 
   it("is everything that can be connected, with nothing connected yet", () => {
@@ -69,7 +68,7 @@ describe("ordersPlatforms", () => {
 });
 
 describe("ordersByPlatform", () => {
-  const none = { vtex: 0, shopify: 0 };
+  const none = { vtex: 0, shopify: 0, wake: 0 };
   const states = (
     stores: Parameters<typeof ordersByPlatform>[0],
     connections = none,
@@ -100,22 +99,22 @@ describe("ordersByPlatform", () => {
       shopify: "live",
     });
     // A store connection with no store in the monitor yet still has to be finished.
-    expect(states([], { vtex: 1, shopify: 0 })).toEqual({
+    expect(states([], { vtex: 1, shopify: 0, wake: 0 })).toEqual({
       vtex: "partial",
       shopify: "off",
     });
-    expect(states([], { vtex: 0, shopify: 1 })).toEqual({
+    expect(states([], { vtex: 0, shopify: 1, wake: 0 })).toEqual({
       vtex: "off",
       shopify: "partial",
     });
-    expect(states(["vtex"], { vtex: 1, shopify: 1 })).toEqual({
+    expect(states(["vtex"], { vtex: 1, shopify: 1, wake: 0 })).toEqual({
       vtex: "live",
       shopify: "partial",
     });
   });
 
   it("doesn't nag a connected store while the store list hasn't answered", () => {
-    expect(states([], { vtex: 1, shopify: 1 }, false)).toEqual({
+    expect(states([], { vtex: 1, shopify: 1, wake: 0 }, false)).toEqual({
       vtex: "live",
       shopify: "live",
     });
