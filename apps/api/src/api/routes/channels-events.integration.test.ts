@@ -244,11 +244,13 @@ describe("the channel ingestion route", () => {
       const ingested = vi.spyOn(ChannelsStorage.prototype, "ingest");
       const results = async () =>
         Promise.all(ingested.mock.results.map((r) => r.value));
-      const at = (connectionId: string, id: string) => ({
+      const at = (connectionId: string, sender: string, id: string) => ({
         connectionId,
+        addressedConnectionId: sender,
         conversationId: "chat-1",
         externalId: id,
         ts: new Date(`2026-01-01T00:00:0${id.at(-1)}.000Z`),
+        inserted: true,
       });
 
       for (const [connection, events] of [
@@ -273,8 +275,9 @@ describe("the channel ingestion route", () => {
 
       expect(await results()).toEqual([
         { addressed: [] },
-        { addressed: [at(second.id, "m-2")] },
-        { addressed: [at(second.id, "m-3")] },
+        { addressed: [at(second.id, second.id, "m-2")] },
+        // Under the second, but addressed to the first's account.
+        { addressed: [at(second.id, first.id, "m-3")] },
       ]);
       const rows = await database.db
         .selectFrom("channels.messages")
@@ -304,11 +307,29 @@ describe("the channel ingestion route", () => {
       ]);
     });
 
-    it("refuses too many mentions, or one too long", async () => {
+    it("refuses too many mentions, or one too long; trims, drops blanks and repeats", async () => {
       const { id, token } = await connect("org_1", "bot-1");
       const mentions = (n: number, length = 8) =>
         Array.from({ length: n }, (_, i) => `${i}`.padStart(length, "u"));
-      for (const tooMany of [mentions(101), mentions(1, 513), [""]]) {
+      const tidied = await post(
+        "org_1",
+        id,
+        {
+          events: [
+            say("m-2", { mentions: [" u-1 ", "", "   ", "u-1", "u-2"] }),
+          ],
+        },
+        token,
+      );
+      expect(tidied.status).toBe(200);
+      const row = await database.db
+        .selectFrom("channels.messages")
+        .select("mentions")
+        .where("connection_id", "=", id)
+        .where("external_id", "=", "m-2")
+        .executeTakeFirstOrThrow();
+      expect(row.mentions).toEqual(["u-1", "u-2"]);
+      for (const tooMany of [mentions(101), mentions(1, 513)]) {
         const res = await post(
           "org_1",
           id,

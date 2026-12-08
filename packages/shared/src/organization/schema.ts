@@ -407,7 +407,7 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Channels: connect outside sources (WhatsApp, Discord, Slack…) whose workers push conversations into Studio, and read and search them. Off by default; with it off the CHANNELS_* tools refuse. Ingestion still answers for connections already created.",
     ),
-  channel_dispatcher: z
+  channels_dispatcher: z
     .boolean()
     .optional()
     .describe(

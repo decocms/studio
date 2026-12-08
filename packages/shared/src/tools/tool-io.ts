@@ -150,7 +150,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
-            channel_dispatcher?: boolean | undefined;
+            channels_dispatcher?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
             order_monitor_wake?: boolean | undefined;
@@ -253,7 +253,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
-            channel_dispatcher?: boolean | undefined;
+            channels_dispatcher?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
             order_monitor_wake?: boolean | undefined;
@@ -348,7 +348,7 @@ export interface StudioToolIO {
             plan_engine_native?: boolean | undefined;
             blog_view_enabled?: boolean | undefined;
             channels_enabled?: boolean | undefined;
-            channel_dispatcher?: boolean | undefined;
+            channels_dispatcher?: boolean | undefined;
             sandbox_snapshot_fallback?: boolean | undefined;
             order_monitor_shopify?: boolean | undefined;
             order_monitor_wake?: boolean | undefined;

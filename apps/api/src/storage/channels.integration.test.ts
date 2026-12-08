@@ -230,7 +230,13 @@ describe("ChannelsStorage", () => {
     const stored = async (connectionId: string) =>
       database.db
         .selectFrom("channels.messages")
-        .select(["external_id", "addressed", "mentions", "text"])
+        .select([
+          "external_id",
+          "addressed",
+          "addressed_connection_id",
+          "mentions",
+          "text",
+        ])
         .where("connection_id", "=", connectionId)
         .orderBy("external_id")
         .execute();
@@ -238,14 +244,18 @@ describe("ChannelsStorage", () => {
     test("a later copy that doesn't say keeps addressed and mentions", async () => {
       const { connection } = await connect();
       const ts = "2026-03-01T10:00:00.000Z";
-      const addressed = [
-        {
-          connectionId: connection.id,
-          conversationId: "chat-1",
-          externalId: "m-1",
-          ts: new Date(ts),
-        },
-      ];
+      const addressed = (inserted: boolean) => ({
+        addressed: [
+          {
+            connectionId: connection.id,
+            addressedConnectionId: connection.id,
+            conversationId: "chat-1",
+            externalId: "m-1",
+            ts: new Date(ts),
+            inserted,
+          },
+        ],
+      });
       expect(
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", ts, {
@@ -254,18 +264,19 @@ describe("ChannelsStorage", () => {
             mentions: ["bot"],
           }),
         ]),
-      ).toEqual({ addressed });
+      ).toEqual(addressed(true));
 
       // The hub's copy, a minute later: neither field.
       expect(
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", ts, { text: "@bot hi (edited)" }),
         ]),
-      ).toEqual({ addressed });
+      ).toEqual(addressed(false));
       expect(await stored(connection.id)).toEqual([
         {
           external_id: "m-1",
           addressed: true,
+          addressed_connection_id: connection.id,
           mentions: ["bot"],
           text: "@bot hi (edited)",
         },
@@ -278,7 +289,11 @@ describe("ChannelsStorage", () => {
         ]),
       ).toEqual({ addressed: [] });
       expect(await stored(connection.id)).toEqual([
-        expect.objectContaining({ addressed: false, mentions: [] }),
+        expect.objectContaining({
+          addressed: false,
+          addressed_connection_id: null,
+          mentions: [],
+        }),
       ]);
     });
 
@@ -301,6 +316,47 @@ describe("ChannelsStorage", () => {
           },
         ]),
       ).toEqual({ addressed: [] });
+    });
+
+    test("a deleted or withheld message is not reported, and a withheld one keeps no mentions", async () => {
+      const { connection } = await connect();
+      const at = "2026-03-01T10:00:00.000Z";
+      const said = { addressed: true, mentions: ["bot"] };
+      // Deleted further down the same batch.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", at, said),
+          {
+            type: "message.delete",
+            message: { id: "m-1", conversation_id: "chat-1" },
+          },
+        ]),
+      ).toEqual({ addressed: [] });
+      // Deleted before, upserted again.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", at, said),
+        ]),
+      ).toEqual({ addressed: [] });
+      // Withheld from the start, and withheld later.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-2", at, { ...said, raw: { withheld: true } }),
+          message("chat-1", "m-3", at, said),
+        ]),
+      ).toMatchObject({ addressed: [{ externalId: "m-3" }] });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-3", at, { raw: { withheld: true } }),
+        ]),
+      ).toEqual({ addressed: [] });
+      expect(
+        (await stored(connection.id)).map((m) => [m.external_id, m.mentions]),
+      ).toEqual([
+        ["m-1", ["bot"]],
+        ["m-2", null],
+        ["m-3", null],
+      ]);
     });
   });
 

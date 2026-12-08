@@ -157,14 +157,22 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       edited_at: stamp.optional(),
       raw: raw.optional(),
       /**
-       * Addressed to the connection's own account (the bot): a DM to it, a
-       * mention of it, or a reply to one of its messages. The worker decides.
-       * Omitted keeps what is stored, so a copy that doesn't know (the hub's)
-       * never clears it.
+       * Addressed to the sending connection's own account (the bot): a DM to
+       * it, a mention of it, or a reply to one of its messages. The worker
+       * decides. Omitted keeps what is stored, so a copy that doesn't know
+       * (the hub's) never clears it, and another connection's `false` never
+       * clears this one's `true`.
        */
       addressed: z.boolean().optional(),
-      /** The source ids the message mentions. Omitted keeps what is stored. */
-      mentions: z.array(id).max(MAX_MENTIONS).optional(),
+      /**
+       * The source ids the message mentions, trimmed, without blanks or
+       * repeats. Omitted keeps what is stored.
+       */
+      mentions: z
+        .array(z.string().trim().max(512))
+        .max(MAX_MENTIONS)
+        .transform((ids) => [...new Set(ids.filter((m) => m.length > 0))])
+        .optional(),
     }),
   }),
   z.object({
@@ -212,15 +220,20 @@ export interface ChannelVirtualConnection {
   originId: string;
 }
 
-/**
- * A message addressed to the connection's bot, under the connection that
- * holds its conversation (after a move, not always the one that sent it).
- */
+/** A message addressed to a connection's bot, neither deleted nor withheld. */
 export interface AddressedMessage {
+  /** The connection holding its conversation, where its rows are stored. */
   connectionId: string;
+  /**
+   * The connection whose account it was addressed to: the one that said so,
+   * which after a move need not be the holder.
+   */
+  addressedConnectionId: string;
   conversationId: string;
   externalId: string;
   ts: Date;
+  /** First stored by this batch, not an upsert of a stored message. */
+  inserted: boolean;
 }
 
 export interface IngestResult {
@@ -422,6 +435,30 @@ const keep = (table: string, column: string) =>
  * A message marked `raw: { withheld: true }` (sensitive at the source) clears
  * its content: an omitted field can't, since omitted keeps what was stored.
  */
+const WITHHELD_RAW = sql`'{"withheld": true}'::jsonb`;
+
+/**
+ * Who a message is addressed to, as its senders say. Each connection speaks
+ * for its own account: its `true` claims the message, its `false` clears only
+ * its own claim, and a claim stays while another connection holds it. Its
+ * mentions are taken from the claimer, or anyone while none claims, and
+ * dropped with the content of a withheld message.
+ */
+const addressedBy = (connectionId: string) => {
+  const keepStored = sql`excluded.addressed IS NULL OR (messages.addressed_connection_id IS NOT NULL
+    AND messages.addressed_connection_id <> ${connectionId})`;
+  return {
+    addressed: sql<never>`CASE WHEN ${keepStored} THEN messages.addressed ELSE excluded.addressed END`,
+    addressed_connection_id: sql<never>`CASE WHEN ${keepStored}
+      THEN messages.addressed_connection_id ELSE excluded.addressed_connection_id END`,
+    mentions: sql<never>`CASE
+      WHEN coalesce(excluded.raw, messages.raw) @> ${WITHHELD_RAW} THEN NULL
+      WHEN excluded.mentions IS NULL OR (messages.addressed_connection_id IS NOT NULL
+        AND messages.addressed_connection_id <> ${connectionId}) THEN messages.mentions
+      ELSE excluded.mentions END`,
+  };
+};
+
 const keepUnlessWithheld = (column: string) =>
   sql<never>`case when excluded.raw @> '{"withheld": true}'::jsonb then null else ${keep("messages", column)} end`;
 
@@ -1251,8 +1288,9 @@ export class ChannelsStorage {
    * source moves here, or the batch is applied to it where it is: the rule
    * is in `channels-moves.ts`. Either way no event is dropped.
    *
-   * Returns the batch's messages that are addressed to the bot as stored
-   * after it, including ones already stored as addressed and upserted again.
+   * Returns the batch's messages addressed to a connection's bot as stored
+   * after it, upserts of ones already stored as addressed included
+   * (`inserted: false`); never a deleted or withheld one.
    */
   async ingest(
     organizationId: string,
@@ -1452,7 +1490,8 @@ export class ChannelsStorage {
               raw: json(m.raw),
               updated_at: now,
               addressed: m.addressed ?? null,
-              mentions: json(m.mentions),
+              addressed_connection_id: m.addressed ? connectionId : null,
+              mentions: m.raw?.withheld === true ? null : json(m.mentions),
             })),
           )
           .onConflict((oc) =>
@@ -1473,8 +1512,7 @@ export class ChannelsStorage {
                 edited_at: keep("messages", "edited_at"),
                 raw: keep("messages", "raw"),
                 updated_at: now,
-                addressed: keep("messages", "addressed"),
-                mentions: keep("messages", "mentions"),
+                ...addressedBy(connectionId),
               }),
           )
           .returning([
@@ -1483,16 +1521,33 @@ export class ChannelsStorage {
             "external_id",
             "ts",
             "addressed",
+            "addressed_connection_id",
+            "deleted_at",
+            sql<boolean>`coalesce(raw @> ${WITHHELD_RAW}, false)`.as(
+              "withheld",
+            ),
+            sql<boolean>`xmax = 0`.as("inserted"),
           ])
           .execute();
+        // Deleted, withheld, or deleted further down this batch: nothing to
+        // answer.
+        const deleted = new Set(
+          deletes.map((d) => `${d.conversation_id}\u0000${d.id}`),
+        );
         addressed = stored.flatMap((m) =>
-          m.addressed
+          m.addressed &&
+          m.addressed_connection_id &&
+          !m.deleted_at &&
+          !m.withheld &&
+          !deleted.has(`${m.conversation_id}\u0000${m.external_id}`)
             ? [
                 {
                   connectionId: m.connection_id,
+                  addressedConnectionId: m.addressed_connection_id,
                   conversationId: m.conversation_id,
                   externalId: m.external_id,
                   ts: m.ts,
+                  inserted: m.inserted,
                 },
               ]
             : [],

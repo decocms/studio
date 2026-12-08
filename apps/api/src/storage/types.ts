@@ -485,11 +485,10 @@ export interface ChannelsConversationTable {
   /** Migration 285: the last move (or put-off move) and where it came from. */
   moved_at: ChannelsOptionalStamp;
   moved_from: ChannelsOptional<string>;
-  /** Migration 292: the dispatcher's switch, its position and its thread. */
+  /** Migration 292: the dispatcher's switch and its position. */
   dispatcher_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   dispatched_through_ts: ChannelsOptionalStamp;
   dispatched_through_id: ChannelsOptional<string>;
-  dispatcher_thread_id: ChannelsOptional<string>;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -551,6 +550,8 @@ export interface ChannelsMessageTable {
   updated_at: ChannelsStamp;
   /** Migration 292: addressed to the bot, as the worker said; null if it didn't. */
   addressed: ChannelsOptional<boolean>;
+  /** Migration 292: the connection whose account it was addressed to. */
+  addressed_connection_id: ChannelsOptional<string>;
   /** Migration 292: the source ids it mentions (a JSON array). */
   mentions: ChannelsJsonb;
 }
