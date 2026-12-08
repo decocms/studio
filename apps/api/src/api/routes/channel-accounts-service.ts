@@ -1,8 +1,14 @@
 import { Hono, type Context, type Next } from "hono";
 import { z } from "zod";
+import type { AuthOrganizationApi } from "@/auth/ensure-user-organization";
 import { CHANNELS_TOKEN_AUDIENCE, issueStudioToken } from "@/auth/jwt";
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_CLAIM_TTL_SECONDS } from "@/storage/channel-accounts";
+import {
+  ChannelAccountEmailTakenError,
+  DexUserMissingError,
+  provisionChannelAccount,
+} from "@/tools/channel-accounts/provision";
 import { bearerToken, safeEqual } from "./credential-vault";
 
 type Variables = {
@@ -56,6 +62,18 @@ export const channelAccountClaimBodySchema = z
     account_where: z.string().trim().max(200).optional(),
     account_email: z.email().max(320).optional(),
     return_url: z.url().max(2000),
+  })
+  .strict();
+
+export const channelAccountProvisionBodySchema = z
+  .object({
+    channel: account.channel,
+    // Part of the provisional user's email, so it must fit there as it is.
+    account_id: z
+      .string()
+      .trim()
+      .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+    account_name: z.string().trim().max(200).default(""),
   })
   .strict();
 
@@ -184,6 +202,49 @@ export const createChannelAccountServiceRoutes = () => {
         : { accountPrefix: input.account_prefix },
     );
     return c.json({ disconnected });
+  });
+
+  return app;
+};
+
+/**
+ * `POST /api/internal/channel-accounts/provision`: a user and an org for a
+ * channel account that has none (`provisionChannelAccount`). Instance-level,
+ * since there is no org yet. Only the HTTP shape lives here, so the route can
+ * go while the function stays.
+ */
+export const createChannelAccountProvisionRoutes = (
+  authApi: AuthOrganizationApi,
+) => {
+  const app = new Hono<{ Variables: Variables }>();
+
+  app.post("/provision", requireChannelsServiceToken, async (c) => {
+    const input = await body(c, channelAccountProvisionBodySchema);
+    if (!input) return c.json({ error: "Invalid request" }, 400);
+    try {
+      const provisioned = await provisionChannelAccount(
+        { db: c.get("studioContext").db, authApi },
+        {
+          channel: input.channel,
+          accountId: input.account_id,
+          accountName: input.account_name,
+        },
+      );
+      return c.json({
+        user_id: provisioned.userId,
+        org_id: provisioned.organizationId,
+        org_slug: provisioned.organizationSlug,
+        created: provisioned.created,
+      });
+    } catch (err) {
+      if (err instanceof DexUserMissingError) {
+        return c.json({ error: "dex_unavailable" }, 503);
+      }
+      if (err instanceof ChannelAccountEmailTakenError) {
+        return c.json({ error: "account_email_taken" }, 409);
+      }
+      throw err;
+    }
   });
 
   return app;
