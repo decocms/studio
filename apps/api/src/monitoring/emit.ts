@@ -18,7 +18,7 @@ import { SeverityNumber } from "@opentelemetry/api-logs";
 import { getMonitoringLogger } from "./logger";
 import { base64Replacer, RegexRedactor } from "./redactor";
 import { MONITORING_LOG_ATTR, MONITORING_LOG_TYPE_VALUE } from "./schema";
-import { truncateString } from "./truncate-string";
+import { stringifyTruncated, truncateString } from "./truncate-string";
 
 const redactor = new RegexRedactor();
 
@@ -78,22 +78,17 @@ export function emitMonitoringLog(
   try {
     if (!params.organizationId) return;
 
-    // Truncate BEFORE redacting so redaction cost is bounded by the storage
-    // cap (~64 KB) instead of the full object-graph size. Redacting the
-    // serialized + truncated string still covers both keys and values, since
-    // they all appear in the JSON text. Redacting the raw object first walked
-    // the entire (potentially multi-MB) result through 5 regexes synchronously,
-    // stalling the event loop before truncation threw most of it away.
+    // Serialize only up to the storage cap (~64 KB), then redact: the JSON
+    // text holds keys and values alike, and neither step scales with the
+    // size of the result.
     const redactedInput = redactor.redactString(
-      truncateString(
-        JSON.stringify(
-          withoutSecretArguments(params.toolName, params.toolArguments ?? {}),
-          base64Replacer,
-        ),
+      stringifyTruncated(
+        withoutSecretArguments(params.toolName, params.toolArguments ?? {}),
+        base64Replacer,
       ),
     );
     const redactedOutput = redactor.redactString(
-      truncateString(JSON.stringify(params.result ?? {}, base64Replacer)),
+      stringifyTruncated(params.result ?? {}, base64Replacer),
     );
     const redactedErrorMessage = params.errorMessage
       ? redactor.redactString(truncateString(params.errorMessage))
