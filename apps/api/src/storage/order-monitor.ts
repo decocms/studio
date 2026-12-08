@@ -1,9 +1,13 @@
-import type { OrderMonitorPlatform } from "@decocms/shared/order-monitor";
+import {
+  ORDER_MONITOR_PLATFORM_FLAG,
+  type OrderMonitorPlatform,
+} from "@decocms/shared/order-monitor";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { z } from "zod";
 import {
   ingestPlatform,
+  installUrls,
   type OrderIngestUrls,
 } from "@/monitoring/order-platforms";
 import type { Database } from "./types";
@@ -132,24 +136,21 @@ const RERUN_COLUMNS = [
   "computed_at",
 ] as const;
 
-/** The URLs an ingest install is found by: VTEX's, and Shopify's when there is one. */
-const installUrls = (urls: OrderIngestUrls) =>
-  urls.shopify === null ? [urls.vtex] : [urls.vtex, urls.shopify];
-
 /**
  * Order-monitor verdicts (migration 255) and model forecasts (migration 275).
  * `listIngestInstalls` spans every org and exists only for the sweep; the rest
  * take the org in the WHERE clause.
  *
  * An install is a store when it is active and sits at one of the ingest's
- * URLs; a Shopify one only while its org has `order_monitor_shopify` on.
+ * URLs; a Shopify or Wake one only while its org has that platform's flag on
+ * (`ORDER_MONITOR_PLATFORM_FLAG`).
  */
 export class OrderMonitorStorage {
   constructor(private readonly db: Kysely<Database>) {}
 
   /**
    * `rows` that are stores, each with its platform. The flags are read only
-   * when a Shopify install is among them.
+   * when an install of a flagged platform is among them.
    */
   private async stores<
     T extends { organization_id: string; connection_url: string | null },
@@ -161,26 +162,29 @@ export class OrderMonitorStorage {
       const platform = ingestPlatform(urls, row.connection_url);
       return platform ? [{ ...row, platform }] : [];
     });
-    const shopifyOrgs = [
+    const flaggedOrgs = [
       ...new Set(
         installs
-          .filter((i) => i.platform === "shopify")
+          .filter((i) => i.platform !== "vtex")
           .map((i) => i.organization_id),
       ),
     ];
-    if (shopifyOrgs.length === 0) return installs;
+    if (flaggedOrgs.length === 0) return installs;
     const settings = await this.db
       .selectFrom("organization_settings")
       .select(["organizationId", "flags"])
-      .where("organizationId", "in", shopifyOrgs)
+      .where("organizationId", "in", flaggedOrgs)
       .execute();
-    const enabled = new Set(
-      settings
-        .filter((row) => orgFlagEnabled(row.flags, "order_monitor_shopify"))
-        .map((row) => row.organizationId),
+    const flagsOf = new Map(
+      settings.map((row) => [row.organizationId, row.flags]),
     );
     return installs.filter(
-      (i) => i.platform !== "shopify" || enabled.has(i.organization_id),
+      (i) =>
+        i.platform === "vtex" ||
+        orgFlagEnabled(
+          flagsOf.get(i.organization_id),
+          ORDER_MONITOR_PLATFORM_FLAG[i.platform],
+        ),
     );
   }
 
