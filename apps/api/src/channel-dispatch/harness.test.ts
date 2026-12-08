@@ -204,6 +204,7 @@ describe("runChannelDispatcher", () => {
     ]);
     expect(steps).toEqual([
       "dispatcher-model-1",
+      "dispatcher-tool-1-0-reply-intent",
       "dispatcher-tool-1-0-reply",
       "dispatcher-model-2",
     ]);
@@ -389,6 +390,7 @@ describe("runChannelDispatcher", () => {
       TASK_BOARD_ITEM_LIST: () => ({
         items: [{ id: "card_1", parentId: EPIC, threads: [] }],
       }),
+      TASK_BOARD_COMMENT_LIST: () => ({ comments: [] }),
       TASK_BOARD_COMMENT_CREATE: () => ({ comment: { id: "c_mine" } }),
     });
 
@@ -396,9 +398,10 @@ describe("runChannelDispatcher", () => {
 
     expect(calls.map((c) => c.name)).toEqual([
       "TASK_BOARD_ITEM_LIST",
+      "TASK_BOARD_COMMENT_LIST",
       "TASK_BOARD_COMMENT_CREATE",
     ]);
-    expect(calls[1]!.input.parentId).toBeNull();
+    expect(calls[2]!.input.parentId).toBeNull();
   });
 
   it("refuses to follow up on a card outside the conversation's epic", async () => {
@@ -604,6 +607,7 @@ describe("runChannelDispatcher", () => {
       TASK_BOARD_ITEM_CREATE: (create: { title: string }) => ({
         item: { id: create.title, title: create.title, status: "in_progress" },
       }),
+      TASK_BOARD_COMMENT_LIST: () => ({ comments: [] }),
       TASK_BOARD_COMMENT_CREATE: () => ({ comment: { id: "c_1" } }),
     });
 
@@ -680,6 +684,209 @@ describe("runChannelDispatcher", () => {
     expect(second.activations).toEqual([]);
     expect(names[1]).toEqual(names[0]!);
     expect(secondResult).toEqual(firstResult);
+  });
+});
+describe("runChannelDispatcher at-most-once and limits", () => {
+  /** A `runStep` like DBOS's: a recorded step returns its record unrun. */
+  function recordingStep(recorded: Map<string, string>, names: string[]) {
+    return async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+      names.push(name);
+      const hit = recorded.get(name);
+      if (hit !== undefined) return JSON.parse(hit) as T;
+      const value = await fn();
+      recorded.set(name, JSON.stringify(value));
+      return JSON.parse(JSON.stringify(value)) as T;
+    };
+  }
+
+  it("skips a reply whose intent was recorded but whose send was not", async () => {
+    const script: Round[] = [[toolCall("reply", { text: "Oi" })]];
+    const recorded = new Map<string, string>();
+    const first = scriptedContext(script);
+    const firstTools = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+    await runChannelDispatcher(first.ctx, input, {
+      runStep: recordingStep(recorded, []),
+      callTool: firstTools.callTool,
+    });
+    // The process died after sending, before the send step was recorded.
+    recorded.delete("dispatcher-tool-1-0-reply");
+    recorded.delete("dispatcher-model-2");
+
+    const second = scriptedContext([]);
+    const secondTools = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+    const result = await runChannelDispatcher(second.ctx, input, {
+      runStep: recordingStep(recorded, []),
+      callTool: secondTools.callTool,
+    });
+
+    expect(firstTools.calls).toHaveLength(1);
+    expect(secondTools.calls).toEqual([]);
+    expect(result.toolCalls[0]!.output).toEqual({ skipped: "possibly_sent" });
+  });
+
+  it("lets a reply refused before sending be retried", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("reply", { text: "On it", reply_to: "171.0" }, "r1")],
+      [toolCall("reply", { text: "On it" }, "r2")],
+    ]);
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+
+    const result = await runChannelDispatcher(
+      ctx,
+      {
+        ...input,
+        source: "slack",
+        conversationId: "C123",
+        replyTo: { messageId: "171.2", authorId: null, threadId: "171.1" },
+      },
+      { runStep, callTool },
+    );
+
+    expect(calls.map((c) => c.name)).toEqual(["CHANNELS_ACTION_SEND"]);
+    expect(result.toolCalls.map((c) => c.error)).toEqual([
+      "This channel answers in the message's thread: leave reply_to out.",
+      null,
+    ]);
+  });
+
+  it("doesn't count card writes refused before writing", async () => {
+    const refused = [1, 2, 3, 4, 5].map((n) =>
+      toolCall("follow_up", { card_id: "elsewhere", message: "m" }, `f${n}`),
+    );
+    const { ctx } = scriptedContext([
+      [...refused, toolCall("open_card", { title: "T", brief: "B" })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({ items: [] }),
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_1", title: "T", status: "in_progress" },
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(
+      calls.filter((c) => c.name === "TASK_BOARD_ITEM_CREATE"),
+    ).toHaveLength(1);
+    expect(result.toolCalls.at(-1)!.error).toBeNull();
+  });
+
+  it("returns the follow-up a re-run step already posted instead of a second one", async () => {
+    const body = `[@Super Agent](mention:super-agent) Also on iOS.\n\n${formatOrigin(ORIGIN)}`;
+    const { ctx } = scriptedContext([
+      [toolCall("follow_up", { card_id: "card_1", message: "Also on iOS." })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [{ id: "card_1", parentId: EPIC, threads: [] }],
+      }),
+      TASK_BOARD_COMMENT_LIST: () => ({
+        comments: [{ ...root("c_posted", "run_1", "human"), body }],
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual([
+      "TASK_BOARD_ITEM_LIST",
+      "TASK_BOARD_COMMENT_LIST",
+    ]);
+    expect(result.toolCalls[0]!.output).toEqual({
+      comment_id: "c_posted",
+      card_id: "card_1",
+    });
+  });
+
+  it("runs at most eight tool calls per round", async () => {
+    const reads = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) =>
+      toolCall("list_cards", {}, `l${n}`),
+    );
+    const { ctx } = scriptedContext([reads]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({ items: [], compactItems: [] }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls).toHaveLength(8);
+    expect(result.toolCalls.at(-1)!.error).toBe(
+      "At most 8 tool calls run per round.",
+    );
+  });
+
+  it("gives a read's error to the model once its step throws", async () => {
+    const { ctx } = scriptedContext([[toolCall("read_feed", {})]]);
+    const { callTool } = fakeTools({
+      CHANNELS_MESSAGE_FEED: () => {
+        throw new Error("feed unavailable");
+      },
+    });
+    const thrown: string[] = [];
+    const throwingStep = async <T>(name: string, fn: () => Promise<T>) =>
+      fn().catch((err: Error) => {
+        thrown.push(name);
+        throw err;
+      });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep: throwingStep,
+      callTool,
+    });
+
+    expect(thrown).toEqual(["dispatcher-tool-1-0-read_feed"]);
+    expect(result.toolCalls[0]!.error).toBe("feed unavailable");
+  });
+
+  it("sends channel-wide pings as text that notifies no one", async () => {
+    const { ctx } = scriptedContext([
+      [
+        toolCall("reply", {
+          text: "@everyone look, @here too, <!channel> <!here|here> <!everyone>",
+        }),
+      ],
+    ]);
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    const sent = (calls[0]!.input.arguments as { text: string }).text;
+    expect(sent).toBe("@​everyone look, @​here too, @​channel @​here @​everyone");
+  });
+
+  it("keeps a neutralized title within the board's limit", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("open_card", { title: "<!-- deco:".repeat(50), brief: "B" })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({ items: [] }),
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_1", title: "t", status: "in_progress" },
+      }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    const title = calls.find((c) => c.name === "TASK_BOARD_ITEM_CREATE")!.input
+      .title as string;
+    expect(title).toHaveLength(500);
+    expect(title).not.toContain("<!--");
   });
 });
 /**

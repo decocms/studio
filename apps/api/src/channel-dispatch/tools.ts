@@ -11,7 +11,12 @@ import { tool } from "ai";
 import { z } from "zod";
 import type { Tool } from "@/core/define-tool";
 import type { StudioContext } from "@/core/studio-context";
-import { CHANNELS_ACTION_SEND, CHANNELS_MESSAGE_FEED } from "@/tools/channels";
+import {
+  CHANNELS_ACTION_SEND,
+  CHANNELS_MESSAGE_FEED,
+  NOT_ITS_CONVERSATION,
+  NOT_ITS_MESSAGE,
+} from "@/tools/channels";
 import { actionOf } from "@/tools/channels/action-binding";
 import {
   TASK_BOARD_COMMENT_CREATE,
@@ -156,6 +161,10 @@ function neutralizeWritten(text: string): string {
   }
 }
 
+function expectedOrigin(scope: DispatchScope) {
+  return { conn: scope.connectionId, conv: scope.conversationId };
+}
+
 function originOf(scope: DispatchScope): ChannelOrigin {
   return {
     conn: scope.connectionId,
@@ -166,18 +175,36 @@ function originOf(scope: DispatchScope): ChannelOrigin {
   };
 }
 
+/** Whether a write tool reached its write: the side effect a cap counts. */
+interface WriteAttempt {
+  wrote: boolean;
+}
+
+/** Channel-wide pings (Slack, Discord) as plain text that notifies no one. */
+function withoutChannelPings(text: string): string {
+  return text
+    .replace(/<!(channel|here|everyone)(?:\|[^>]*)?>/gi, "@​$1")
+    .replace(/@(everyone|here|channel)\b/gi, "@​$1");
+}
+
 async function reply(
   args: z.infer<typeof inputs.reply>,
   scope: DispatchScope,
   callTool: CallTool,
+  attempt: WriteAttempt,
 ) {
   const conversation = actionOf(scope.source, "send_message").conversation;
   if (!conversation) {
     throw new Error(`${scope.source} can't send into a conversation.`);
   }
+  if (conversation.shape && !conversation.shape.test(scope.conversationId)) {
+    throw new Error(
+      `${scope.source} can't send a reply into this conversation.`,
+    );
+  }
   const sendArgs: Record<string, unknown> = {
     [conversation.arg]: scope.conversationId,
-    text: args.text,
+    text: withoutChannelPings(args.text),
   };
   // A `thread` argument places the answer in the message's thread; any other
   // reply argument quotes one message.
@@ -191,11 +218,23 @@ async function reply(
   } else if (conversation.replyTo) {
     sendArgs[conversation.replyTo] = args.reply_to ?? scope.replyTo.messageId;
   }
-  await callTool(CHANNELS_ACTION_SEND, {
-    connection_id: scope.connectionId,
-    tool: "send_message",
-    arguments: sendArgs,
-  });
+  attempt.wrote = true;
+  try {
+    await callTool(CHANNELS_ACTION_SEND, {
+      connection_id: scope.connectionId,
+      tool: "send_message",
+      arguments: sendArgs,
+    });
+  } catch (err) {
+    // Refused before reaching the channel: nothing was sent.
+    if (
+      err instanceof Error &&
+      (err.message === NOT_ITS_CONVERSATION || err.message === NOT_ITS_MESSAGE)
+    ) {
+      attempt.wrote = false;
+    }
+    throw err;
+  }
   return { sent: true };
 }
 
@@ -203,8 +242,9 @@ async function openCard(
   args: z.infer<typeof inputs.open_card>,
   scope: DispatchScope,
   callTool: CallTool,
+  attempt: WriteAttempt,
 ) {
-  const title = neutralizeWritten(args.title);
+  const title = neutralizeWritten(args.title).slice(0, MAX_TASK_TITLE_LENGTH);
   const description = `${neutralizeWritten(args.brief)}\n\n${formatOrigin(originOf(scope))}`;
   // A step that ran but was not recorded runs again on replay: the card it
   // opened for this message, under this title, stands in for a second one.
@@ -215,11 +255,10 @@ async function openCard(
   const opened = items.find(
     (item) =>
       item.title === title &&
-      parseOrigin(item.description ?? "", {
-        conn: scope.connectionId,
-        conv: scope.conversationId,
-      })?.msg === scope.replyTo.messageId,
+      parseOrigin(item.description ?? "", expectedOrigin(scope))?.msg ===
+        scope.replyTo.messageId,
   );
+  attempt.wrote = true;
   const item =
     opened ??
     (
@@ -237,6 +276,7 @@ async function followUp(
   args: z.infer<typeof inputs.follow_up>,
   scope: DispatchScope,
   callTool: CallTool,
+  attempt: WriteAttempt,
 ) {
   const { items } = await callTool(TASK_BOARD_ITEM_LIST, {
     parentId: scope.epicId,
@@ -247,15 +287,24 @@ async function followUp(
       "That card isn't one of this conversation's cards: pick one from list_cards.",
     );
   }
+  const body = `${mentionMarkdown(SUPER_AGENT_ASSIGNEE_ID, "Super Agent")} ${neutralizeWritten(args.message)}\n\n${formatOrigin(originOf(scope))}`;
+  const { comments } = await callTool(TASK_BOARD_COMMENT_LIST, {
+    taskBoardItemId: card.id,
+  });
+  // As in open_card: the comment a re-run step already posted stands in.
+  const posted = comments.find(
+    (c) =>
+      c.body === body &&
+      parseOrigin(c.body, expectedOrigin(scope))?.msg ===
+        scope.replyTo.messageId,
+  );
+  attempt.wrote = true;
+  if (posted) return { comment_id: posted.id, card_id: card.id };
   // A reply under the root comment of the card's latest run resumes that run;
   // a top-level mention goes to a working run or starts a new one.
   const latest = [...card.threads].sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt),
   )[0];
-  const comments = latest
-    ? (await callTool(TASK_BOARD_COMMENT_LIST, { taskBoardItemId: card.id }))
-        .comments
-    : [];
   const root = latest
     ? runCommentParent(
         comments.map((c) => ({ ...c, threadId: c.threadId ?? null })),
@@ -264,7 +313,7 @@ async function followUp(
     : null;
   const { comment } = await callTool(TASK_BOARD_COMMENT_CREATE, {
     taskBoardItemId: card.id,
-    body: `${mentionMarkdown(SUPER_AGENT_ASSIGNEE_ID, "Super Agent")} ${neutralizeWritten(args.message)}\n\n${formatOrigin(originOf(scope))}`,
+    body,
     parentId: root?.id ?? null,
   });
   return { comment_id: comment.id, card_id: card.id };
@@ -298,19 +347,39 @@ async function readFeed(
   return { messages, next_cursor };
 }
 
-/** Run one model tool call in `scope`. Throws what the model should be told. */
+/** The tools that only read: safe to retry, and never capped. */
+export const READ_TOOLS: ReadonlySet<string> = new Set([
+  "list_cards",
+  "read_feed",
+]);
+
+/**
+ * Run one model tool call in `scope`. Throws what the model should be told; a
+ * write tool sets `attempt.wrote` once it reaches its write.
+ */
 export async function runDispatcherTool(
   call: { toolName: string; input: unknown },
   scope: DispatchScope,
   callTool: CallTool,
+  attempt: WriteAttempt,
 ): Promise<unknown> {
   switch (call.toolName) {
     case "reply":
-      return reply(inputs.reply.parse(call.input), scope, callTool);
+      return reply(inputs.reply.parse(call.input), scope, callTool, attempt);
     case "open_card":
-      return openCard(inputs.open_card.parse(call.input), scope, callTool);
+      return openCard(
+        inputs.open_card.parse(call.input),
+        scope,
+        callTool,
+        attempt,
+      );
     case "follow_up":
-      return followUp(inputs.follow_up.parse(call.input), scope, callTool);
+      return followUp(
+        inputs.follow_up.parse(call.input),
+        scope,
+        callTool,
+        attempt,
+      );
     case "list_cards":
       return listCards(inputs.list_cards.parse(call.input), scope, callTool);
     case "read_feed":

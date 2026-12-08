@@ -5,7 +5,10 @@
  *
  * Stateless and not a registered harness: no thread, run or projector. The
  * caller assembles the context and passes a `runStep` (DBOS's in a workflow)
- * that records each model call and each tool call, so a replay repeats none.
+ * that records each model call and each tool call; a replay reads recorded
+ * steps instead of running them. A step cut off before its record is saved
+ * runs again: card writes first look for what they already wrote, and a reply
+ * is sent at most once (see `sendOnce`), so it can be lost but never doubled.
  */
 
 import { generateText, type ModelMessage, type ToolResultPart } from "ai";
@@ -18,6 +21,7 @@ import {
   callToolAs,
   DISPATCHER_TOOLS,
   type DispatchScope,
+  READ_TOOLS,
   runDispatcherTool,
 } from "./tools";
 
@@ -58,13 +62,17 @@ interface ModelRound {
 }
 
 type ToolOutcome =
-  | { output: unknown; error: null }
-  | { output: null; error: string };
+  | { output: unknown; error: null; wrote: boolean }
+  | { output: null; error: string; wrote: boolean };
+
+/** Calls past this many in one round get an error and don't run. */
+const MAX_CALLS_PER_ROUND = 8;
 
 /**
  * Side effects one dispatch may have, so injected channel text can't make one
  * message spam the conversation or the board. Per dispatch only: parallel
- * dispatches in one conversation are not limited.
+ * dispatches in one conversation are not limited. A call counts once it
+ * reaches its write; one refused before that doesn't.
  */
 const CARD_LIMIT = {
   group: "card",
@@ -156,23 +164,33 @@ export async function runChannelDispatcher(
         });
         continue;
       }
-      const outcome = await runLimited(call.toolName, used, () =>
-        runStep(
-          `dispatcher-tool-${round}-${index}-${call.toolName}`,
-          (): Promise<ToolOutcome> =>
-            runDispatcherTool(call, input, callTool).then(
-              (output) => ({ output: output ?? null, error: null }),
-              (err: unknown) => ({
-                output: null,
-                error: err instanceof Error ? err.message : String(err),
-              }),
-            ),
-        ),
-      );
+      const limit = LIMITS[call.toolName];
+      const refusal =
+        index >= MAX_CALLS_PER_ROUND
+          ? `At most ${MAX_CALLS_PER_ROUND} tool calls run per round.`
+          : limit && (used.get(limit.group) ?? 0) >= limit.max
+            ? limit.error
+            : null;
+      const name = `dispatcher-tool-${round}-${index}-${call.toolName}`;
+      const outcome: ToolOutcome = refusal
+        ? { output: null, error: refusal, wrote: false }
+        : READ_TOOLS.has(call.toolName)
+          ? await runRead(runStep, name, () =>
+              runDispatcherTool(call, input, callTool, { wrote: false }),
+            )
+          : call.toolName === "reply"
+            ? await sendOnce(runStep, name, () =>
+                runWrite(call, input, callTool),
+              )
+            : await runStep(name, () => runWrite(call, input, callTool));
+      if (limit && outcome.wrote) {
+        used.set(limit.group, (used.get(limit.group) ?? 0) + 1);
+      }
       toolCalls.push({
         toolName: call.toolName,
         input: call.input,
-        ...outcome,
+        output: outcome.output,
+        error: outcome.error,
       });
       results.push({
         type: "tool-result",
@@ -193,18 +211,64 @@ export async function runChannelDispatcher(
   return { text, toolCalls, usage };
 }
 
-/** Run `run` unless its tool's group is spent; a call that runs counts. */
-async function runLimited(
-  toolName: string,
-  used: Map<string, number>,
-  run: () => Promise<ToolOutcome>,
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** A read throws inside its step, so the step's retries cover a blip; the
+ *  model gets the error once they are spent. */
+async function runRead(
+  runStep: RunStep,
+  name: string,
+  read: () => Promise<unknown>,
 ): Promise<ToolOutcome> {
-  const limit = LIMITS[toolName];
-  if (!limit) return run();
-  const count = used.get(limit.group) ?? 0;
-  if (count >= limit.max) return { output: null, error: limit.error };
-  used.set(limit.group, count + 1);
-  return run();
+  try {
+    const output = await runStep(name, read);
+    return { output: output ?? null, error: null, wrote: false };
+  } catch (err) {
+    return { output: null, error: errorText(err), wrote: false };
+  }
+}
+
+/** A write never throws out of its step: a retry could repeat it. */
+async function runWrite(
+  call: { toolName: string; input: unknown },
+  scope: DispatchScope,
+  callTool: CallTool,
+): Promise<ToolOutcome> {
+  const attempt = { wrote: false };
+  try {
+    const output = await runDispatcherTool(call, scope, callTool, attempt);
+    return { output: output ?? null, error: null, wrote: attempt.wrote };
+  } catch (err) {
+    return { output: null, error: errorText(err), wrote: attempt.wrote };
+  }
+}
+
+/**
+ * A reply is sent at most once. Its intent step is recorded first; finding it
+ * already recorded means an earlier process got past it and may have sent the
+ * reply before its own step was recorded, so the send is skipped instead.
+ */
+async function sendOnce(
+  runStep: RunStep,
+  name: string,
+  send: () => Promise<ToolOutcome>,
+): Promise<ToolOutcome> {
+  let fresh = false;
+  await runStep(`${name}-intent`, async () => {
+    fresh = true;
+    return {};
+  });
+  if (fresh) return runStep(name, send);
+  return runStep(
+    name,
+    async (): Promise<ToolOutcome> => ({
+      output: { skipped: "possibly_sent" },
+      error: null,
+      wrote: true,
+    }),
+  );
 }
 function answeredCallIds(messages: ModelMessage[]): Set<string> {
   const ids = new Set<string>();
