@@ -822,7 +822,8 @@ export class TaskBoardStorage {
    * The newest card on the board holding `externalKey`, in any lane. The key
    * is not unique (a done finding keeps it while a regression opens a new
    * card), so the newest wins. Dismissed cards and Jira run anchors are off
-   * the board and never match.
+   * the board and never match. Conversation epics (`channel:` keys) share
+   * these semantics: a dismissed or deleted one is not found again.
    */
   async findByExternalKey(
     organizationId: string,
@@ -845,9 +846,11 @@ export class TaskBoardStorage {
   }
 
   /**
-   * The epic holding `externalKey`, created in the triage lane when the newest
-   * card with that key is not one. Concurrent calls for one key wait on an
-   * advisory lock, so they all return the same card.
+   * The epic holding `externalKey` and owned by a member, created in the
+   * triage lane when the newest card with that key is not one. A board run
+   * claims an unowned card and runs a Super Agent one, so neither is reused
+   * and the owner may not be the Super Agent. Concurrent calls for one key
+   * wait on an advisory lock, so they all return the same card.
    */
   async ensureEpicByExternalKey(
     organizationId: string,
@@ -855,9 +858,12 @@ export class TaskBoardStorage {
       externalKey: string;
       title: string;
       createdBy: string;
-      assigneeId: string | null;
+      assigneeId: string;
     },
   ): Promise<TaskBoardItem> {
+    if (!params.assigneeId || params.assigneeId === SUPER_AGENT_ASSIGNEE_ID) {
+      throw new Error("a keyed epic must be owned by a member");
+    }
     return this.inTransaction(async (trx) => {
       const lockKey = `task-board-external-key:${organizationId}:${params.externalKey}`;
       await sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`.execute(
@@ -868,14 +874,20 @@ export class TaskBoardStorage {
         organizationId,
         params.externalKey,
       );
-      if (existing?.isEpic) return existing;
+      if (
+        existing?.isEpic &&
+        existing.assigneeId &&
+        existing.assigneeId !== SUPER_AGENT_ASSIGNEE_ID
+      ) {
+        return existing;
+      }
       return storage.create({
         organizationId,
         title: params.title,
         isEpic: true,
         externalKey: params.externalKey,
         assigneeId: params.assigneeId,
-        assignedBy: params.assigneeId ? params.createdBy : null,
+        assignedBy: params.createdBy,
         by: params.createdBy,
       });
     });
