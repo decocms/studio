@@ -234,6 +234,7 @@ describe("runChannelDispatcher", () => {
       },
     ]);
     expect(steps).toEqual([
+      "dispatcher-epic",
       "dispatcher-model-1",
       "dispatcher-tool-1-0-reply-intent",
       "dispatcher-tool-1-0-reply",
@@ -571,7 +572,7 @@ describe("runChannelDispatcher", () => {
     ).rejects.toMatchObject({ name: "AiBudgetExhaustedError" });
     expect(activations).toEqual([]);
     expect(prompts).toEqual([]);
-    expect(steps).toEqual(["dispatcher-model-1"]);
+    expect(steps).toEqual(["dispatcher-epic", "dispatcher-model-1"]);
   });
   it("refuses reply_to on a source that answers in threads", async () => {
     const { ctx } = scriptedContext([
@@ -641,6 +642,38 @@ describe("runChannelDispatcher", () => {
     // Cut off between create and set: the column is filled on the way.
     expect(origins.get("card_same_msg")).toEqual(ORIGIN);
     expect(origins.get("card_new")).toEqual(ORIGIN);
+  });
+
+  it("finds the card it opened by its column after the Super Agent retitled and reassigned it", async () => {
+    const { ctx, origins } = scriptedContext([
+      [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
+    ]);
+    origins.set("card_renamed", ORIGIN);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [
+          {
+            id: "card_renamed",
+            title: "Checkout fails on Safari",
+            status: "in_progress",
+            assigneeId: "user_1",
+            description: `Mobile.\n\n${formatOrigin(ORIGIN)}`,
+          },
+        ],
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual(["TASK_BOARD_ITEM_LIST"]);
+    expect(result.toolCalls[0]!.output).toEqual({
+      card_id: "card_renamed",
+      title: "Checkout fails on Safari",
+      status: "in_progress",
+    });
   });
 
   it("doesn't take a card someone reassigned away from the Super Agent", async () => {
@@ -804,6 +837,8 @@ describe("runChannelDispatcher", () => {
     });
 
     const second = scriptedContext(script);
+    // Replaced since: the replay keeps the answer the dispatch started with.
+    second.epics.set(conversationEpicKey(ORIGIN.conn, ORIGIN.conv), "epic_new");
     const secondTools = fakeTools({});
     const secondResult = await runChannelDispatcher(second.ctx, input, {
       runStep: memoizing(1),
@@ -814,6 +849,7 @@ describe("runChannelDispatcher", () => {
     expect(secondTools.calls).toEqual([]);
     expect(second.prompts).toEqual([]);
     expect(second.activations).toEqual([]);
+    expect(second.epicKeys).toEqual([]);
     expect(names[1]).toEqual(names[0]!);
     expect(secondResult).toEqual(firstResult);
   });
@@ -985,6 +1021,8 @@ describe("runChannelDispatcher at-most-once and limits", () => {
   });
 
   it.each([
+    ["a word starting with everyone", "@everyone_x", "@\u200Beveryone_x"],
+    ["a word starting with here", "@hereabouts", "@\u200Bhereabouts"],
     ["a Slack user group", "<!subteam^S01AB>", "@​subteam^S01AB"],
     ["a labeled Slack user group", "<!subteam^S01AB|devs>", "@​devs"],
     ["any other Slack token", "<!date^1700000000|now>", "@​now"],
@@ -1003,6 +1041,57 @@ describe("runChannelDispatcher at-most-once and limits", () => {
     await runChannelDispatcher(ctx, input, { runStep, callTool });
 
     expect((calls[0]!.input.arguments as { text: string }).text).toBe(sent);
+  });
+
+  it.each([
+    ["a phone", "hey @5511987654321 look", "hey @\u200B5511987654321 look"],
+    ["a 16-digit run", "@1234567890123456", "@1234567890123456"],
+    ["the author's phone", "@5511912345678 done", "@5511912345678 done"],
+  ])(
+    "on WhatsApp, sends %s mention as the worker would",
+    async (_, text, sent) => {
+      const { ctx } = scriptedContext([[toolCall("reply", { text })]]);
+      const { calls, callTool } = fakeTools({
+        CHANNELS_ACTION_SEND: () => ({ result: {} }),
+      });
+
+      await runChannelDispatcher(
+        ctx,
+        {
+          ...input,
+          replyTo: {
+            ...input.replyTo,
+            authorId: "5511912345678@s.whatsapp.net",
+          },
+        },
+        { runStep, callTool },
+      );
+
+      expect((calls[0]!.input.arguments as { text: string }).text).toBe(sent);
+    },
+  );
+
+  it("offers no reply tool where the send binding can't reach the conversation", async () => {
+    const { ctx, prompts } = scriptedContext([
+      [toolCall("reply", { text: "Oi" })],
+    ]);
+    const { calls, callTool } = fakeTools({});
+
+    const result = await runChannelDispatcher(
+      ctx,
+      { ...input, conversationId: "5511912345678@s.whatsapp.net" },
+      { runStep, callTool },
+    );
+
+    expect(prompts[0]!.tools?.map((t) => t.name)).toEqual([
+      "open_card",
+      "follow_up",
+      "list_cards",
+      "read_feed",
+    ]);
+    expect(prompts[0]!.prompt[0]!.content).toContain("no reply tool");
+    expect(calls).toEqual([]);
+    expect(result.toolCalls[0]!.error).not.toBeNull();
   });
 
   it("keeps a mention of the author the reply answers", async () => {

@@ -20,7 +20,7 @@ import { DISPATCHER_RULES } from "./prompt";
 import {
   type CallTool,
   callToolAs,
-  DISPATCHER_TOOLS,
+  dispatcherTools,
   type DispatchScope,
   READ_TOOLS,
   runDispatcherTool,
@@ -103,16 +103,24 @@ export async function runChannelDispatcher(
     throw new Error("The dispatcher runs in its conversation's organization");
   }
   // The epic bounds every card the tools touch, so it must be this
-  // conversation's.
-  const epic = await ctx.storage.taskBoard.findByExternalKey(
-    input.organizationId,
-    conversationEpicKey(input.connectionId, input.conversationId),
-  );
-  if (epic?.id !== input.epicId) {
-    throw new Error("The epic isn't this conversation's");
-  }
-  const system = `${input.system}\n\n${DISPATCHER_RULES}`;
+  // conversation's. Checked in a step: a recovery replays the answer the
+  // dispatch started with, even if the epic was replaced since.
+  const ownsEpic = await runStep("dispatcher-epic", async () => {
+    const epic = await ctx.storage.taskBoard.findByExternalKey(
+      input.organizationId,
+      conversationEpicKey(input.connectionId, input.conversationId),
+    );
+    return epic?.id === input.epicId;
+  });
+  if (!ownsEpic) throw new Error("The epic isn't this conversation's");
+  const tools = dispatcherTools(input);
+  const system =
+    "reply" in tools
+      ? `${input.system}\n\n${DISPATCHER_RULES}`
+      : `${input.system}\n\n${DISPATCHER_RULES}\n- This conversation can't take a reply yet, so there is no reply tool: delegate.`;
+  const opened: string[] = [];
   const deps: ToolDeps = {
+    opened,
     callTool,
     setOrigin: (cardId, origin) =>
       ctx.storage.taskBoard.setChannelOrigin(
@@ -152,7 +160,7 @@ export async function runChannelDispatcher(
           model: provider.aiSdk.languageModel(tier.modelId),
           system,
           messages,
-          tools: DISPATCHER_TOOLS,
+          tools,
         });
         return {
           text: result.text,
@@ -203,6 +211,10 @@ export async function runChannelDispatcher(
           : call.toolName === "reply"
             ? await sendOnce(runStep, name, () => runWrite(call, input, deps))
             : await runStep(name, () => runWrite(call, input, deps));
+      const card = (outcome.output as { card_id?: unknown } | null)?.card_id;
+      if (call.toolName === "open_card" && typeof card === "string") {
+        opened.push(card);
+      }
       if (limit && outcome.wrote) {
         used.set(limit.group, (used.get(limit.group) ?? 0) + 1);
       }

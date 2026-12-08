@@ -67,6 +67,9 @@ export interface ToolDeps {
     origin: ChannelOrigin,
   ) => Promise<ChannelOrigin | null>;
   getOrigin: (cardId: string) => Promise<ChannelOrigin | null>;
+  /** Cards earlier calls in this dispatch opened, so none stands in for
+   *  another call's card. */
+  opened: readonly string[];
 }
 
 export function callToolAs(ctx: StudioContext): CallTool {
@@ -127,7 +130,7 @@ const inputs = {
 };
 
 /** The tool set the model sees. No `execute`: the loop runs each call. */
-export const DISPATCHER_TOOLS = {
+const DISPATCHER_TOOLS = {
   reply: tool({
     description:
       "Send a message to this conversation, answering the message you were called for.",
@@ -154,6 +157,23 @@ export const DISPATCHER_TOOLS = {
     inputSchema: inputs.read_feed,
   }),
 };
+
+/** The send binding's conversation, or null when it can't reach this one:
+ *  WhatsApp DMs wait for send_message to take more than groups. */
+function replyTarget(scope: DispatchScope) {
+  const conversation = actionOf(scope.source, "send_message").conversation;
+  return conversation &&
+    (!conversation.shape || conversation.shape.test(scope.conversationId))
+    ? conversation
+    : null;
+}
+
+/** The tools for `scope`: no `reply` where it could only fail. */
+export function dispatcherTools(scope: DispatchScope) {
+  if (replyTarget(scope)) return DISPATCHER_TOOLS;
+  const { reply: _reply, ...tools } = DISPATCHER_TOOLS;
+  return tools;
+}
 
 const MENTION_RE = /\[@([^\]]+)\]\(mention:[^)\s]+\)/g;
 
@@ -191,22 +211,40 @@ interface WriteAttempt {
   wrote: boolean;
 }
 
+const ZWSP = "\u200b";
 // Slack `<!…>` (channel, here, user groups) and `<@U…>`; Discord `<@id>`,
 // `<@!id>` and `<@&role>`.
 const PING_TOKEN = /<([!@])([!&]?)([^>|]*)(?:\|([^>]*))?>/g;
+// What the WhatsApp worker turns into a mention (apps/whatsapp outbox.ts).
+const WHATSAPP_MENTION = /@(\d{8,15})(?!\d)/g;
 
-/** Pings (Slack, Discord) as plain text that notifies no one, except a direct
- *  mention of the author the reply answers. */
-function withoutPings(text: string, authorId: string | null): string {
+/** The phone in a WhatsApp user jid; a `@lid` jid has none. */
+function whatsappPhone(jid: string | null): string | null {
+  return (
+    jid?.match(/^(\d+)(?:[:_]\d+)?@(?:s\.whatsapp\.net|c\.us|hosted)$/)?.[1] ??
+    null
+  );
+}
+
+/** Pings as plain text that notifies no one, except a direct mention of the
+ *  author the reply answers. */
+function withoutPings(text: string, scope: DispatchScope): string {
+  const author = scope.replyTo.authorId;
+  const phone = scope.source === "whatsapp" ? whatsappPhone(author) : null;
   // A label can hold a token of its own: repeat until nothing changes.
   for (;;) {
-    const next = text
+    let next = text
       .replace(PING_TOKEN, (_, sigil, kind, id, label) =>
-        sigil === "@" && kind !== "&" && authorId !== null && id === authorId
+        sigil === "@" && kind !== "&" && author !== null && id === author
           ? `<@${id}>`
-          : `@​${label ?? id}`,
+          : `@${ZWSP}${label ?? id}`,
       )
-      .replace(/@(everyone|here|channel)\b/gi, "@​$1");
+      .replace(/@(everyone|here|channel)/gi, `@${ZWSP}$1`);
+    if (scope.source === "whatsapp") {
+      next = next.replace(WHATSAPP_MENTION, (mention, digits) =>
+        digits === phone ? mention : `@${ZWSP}${digits}`,
+      );
+    }
     if (next === text) return text;
     text = next;
   }
@@ -218,18 +256,15 @@ async function reply(
   callTool: CallTool,
   attempt: WriteAttempt,
 ) {
-  const conversation = actionOf(scope.source, "send_message").conversation;
+  const conversation = replyTarget(scope);
   if (!conversation) {
-    throw new Error(`${scope.source} can't send into a conversation.`);
-  }
-  if (conversation.shape && !conversation.shape.test(scope.conversationId)) {
     throw new Error(
       `${scope.source} can't send a reply into this conversation.`,
     );
   }
   const sendArgs: Record<string, unknown> = {
     [conversation.arg]: scope.conversationId,
-    text: withoutPings(args.text, scope.replyTo.authorId),
+    text: withoutPings(args.text, scope),
   };
   // A `thread` argument places the answer in the message's thread; any other
   // reply argument quotes one message.
@@ -266,37 +301,48 @@ async function reply(
 async function openCard(
   args: z.infer<typeof inputs.open_card>,
   scope: DispatchScope,
-  { callTool, setOrigin }: ToolDeps,
+  { callTool, setOrigin, getOrigin, opened }: ToolDeps,
   attempt: WriteAttempt,
 ) {
   const title = neutralizeWritten(args.title).slice(0, MAX_TASK_TITLE_LENGTH);
   const origin = originOf(scope);
   const description = `${neutralizeWritten(args.brief)}\n\n${formatOrigin(origin)}`;
-  // A step that ran but was not recorded runs again on replay: the card it
-  // opened for this message, under this title, stands in for a second one.
-  // The title tells apart two cards one message asked for. The marker only
-  // finds candidates; the card is ours when its origin column names this
-  // message, and a column still empty (cut off between create and set) is
+  // A step that ran but was not recorded runs again on replay, and the card
+  // it opened stands in for a second one. Steps run in order, so that is the
+  // one card from this message no earlier call opened: its column names this
+  // message even after a retitle or reassignment. A column still empty (cut
+  // off between create and set) falls back to the title and assignee, and is
   // set now. A card cut off before its run fired sits In Progress with no
   // run: a board gap, since stall recovery only looks at cards with threads.
+  // Candidates come from the marker, so a card whose description lost it is
+  // missed; a storage lookup by origin would close that.
   const { items } = await callTool(TASK_BOARD_ITEM_LIST, {
     parentId: scope.epicId,
   });
   const candidates = items.filter(
     (item) =>
-      item.title === title &&
-      item.assigneeId === SUPER_AGENT_ASSIGNEE_ID &&
+      !opened.includes(item.id) &&
       parseOrigin(item.description ?? "", expectedOrigin(scope))?.msg ===
         origin.msg,
   );
   attempt.wrote = true;
+  const ours = (card: { id: string; title: string; status: string }) => ({
+    card_id: card.id,
+    title: card.title,
+    status: card.status,
+  });
   for (const candidate of candidates) {
-    if (sameOrigin(await setOrigin(candidate.id, origin), origin)) {
-      return {
-        card_id: candidate.id,
-        title: candidate.title,
-        status: candidate.status,
-      };
+    if (sameOrigin(await getOrigin(candidate.id), origin)) {
+      return ours(candidate);
+    }
+  }
+  for (const candidate of candidates) {
+    if (
+      candidate.title === title &&
+      candidate.assigneeId === SUPER_AGENT_ASSIGNEE_ID &&
+      sameOrigin(await setOrigin(candidate.id, origin), origin)
+    ) {
+      return ours(candidate);
     }
   }
   const { item } = await callTool(TASK_BOARD_ITEM_CREATE, {
