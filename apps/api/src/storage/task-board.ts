@@ -818,6 +818,69 @@ export class TaskBoardStorage {
       .execute();
   }
 
+  /**
+   * The newest card on the board holding `externalKey`, in any lane. The key
+   * is not unique (a done finding keeps it while a regression opens a new
+   * card), so the newest wins. Dismissed cards and Jira run anchors are off
+   * the board and never match.
+   */
+  async findByExternalKey(
+    organizationId: string,
+    externalKey: string,
+  ): Promise<TaskBoardItem | null> {
+    const row = await this.db
+      .selectFrom("task_board_items")
+      .selectAll()
+      .where("organization_id", "=", organizationId)
+      .where("external_key", "=", externalKey)
+      .where("dismissed_at", "is", null)
+      .where("source", "is", null)
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .executeTakeFirst();
+    if (!row) return null;
+    const item = this.itemFromDbRow(row);
+    await this.attachRefs([item], organizationId);
+    return item;
+  }
+
+  /**
+   * The epic holding `externalKey`, created in the triage lane when the newest
+   * card with that key is not one. Concurrent calls for one key wait on an
+   * advisory lock, so they all return the same card.
+   */
+  async ensureEpicByExternalKey(
+    organizationId: string,
+    params: {
+      externalKey: string;
+      title: string;
+      createdBy: string;
+      assigneeId: string | null;
+    },
+  ): Promise<TaskBoardItem> {
+    return this.inTransaction(async (trx) => {
+      const lockKey = `task-board-external-key:${organizationId}:${params.externalKey}`;
+      await sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`.execute(
+        trx,
+      );
+      const storage = new TaskBoardStorage(trx);
+      const existing = await storage.findByExternalKey(
+        organizationId,
+        params.externalKey,
+      );
+      if (existing?.isEpic) return existing;
+      return storage.create({
+        organizationId,
+        title: params.title,
+        isEpic: true,
+        externalKey: params.externalKey,
+        assigneeId: params.assigneeId,
+        assignedBy: params.assigneeId ? params.createdBy : null,
+        by: params.createdBy,
+      });
+    });
+  }
+
   async listDismissedFindings(
     organizationId: string,
   ): Promise<DismissedFinding[]> {

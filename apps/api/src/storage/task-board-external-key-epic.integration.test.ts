@@ -1,0 +1,212 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { sql } from "kysely";
+import { sleep } from "@decocms/shared/std";
+import type { StudioDatabase } from "../database";
+import {
+  closeTestPgDatabase,
+  connectTestPgDatabase,
+  resetTestPgDatabase,
+} from "../database/test-db-pg";
+import { TaskBoardStorage } from "./task-board";
+
+/**
+ * `ensureEpicByExternalKey` against real Postgres: the `external_key` index is
+ * not unique, so only the advisory lock keeps concurrent callers from each
+ * inserting an epic.
+ */
+const ORG = "org_ext_key_epic_1";
+const OTHER_ORG = "org_ext_key_epic_2";
+const USER = "user_ext_key_epic";
+const ASSIGNEE = "user_ext_key_epic_assignee";
+
+/** How long to wait for the second call to reach its lock wait. */
+const BLOCKED_TIMEOUT_MS = 5_000;
+
+/** Resolve once a backend is parked waiting on a lock. */
+async function waitForBlockedBackend(database: StudioDatabase): Promise<void> {
+  const deadline = Date.now() + BLOCKED_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const { rows } = await sql<{ count: number }>`
+      SELECT count(*)::int AS count FROM pg_stat_activity
+      WHERE wait_event_type = 'Lock' AND state = 'active'
+    `.execute(database.db);
+    if ((rows[0]?.count ?? 0) > 0) return;
+    await sleep(10);
+  }
+  throw new Error(
+    `no backend blocked on a lock within ${BLOCKED_TIMEOUT_MS}ms — the second call never queued`,
+  );
+}
+
+describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
+  let database: StudioDatabase;
+  let storage: TaskBoardStorage;
+
+  beforeAll(async () => {
+    database = await connectTestPgDatabase();
+    await resetTestPgDatabase(database);
+    const createdAt = new Date().toISOString();
+    for (const id of [USER, ASSIGNEE]) {
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES (${id}, ${`${id}@test.com`}, false, ${id}, ${createdAt}, ${createdAt})
+      `.execute(database.db);
+    }
+    for (const [id, slug] of [
+      [ORG, "ext-key-epic-one"],
+      [OTHER_ORG, "ext-key-epic-two"],
+    ] as const) {
+      await database.db
+        .insertInto("organization")
+        .values({ id, name: id, slug, createdAt })
+        .execute();
+    }
+    storage = new TaskBoardStorage(database.db);
+  });
+
+  afterAll(async () => {
+    await closeTestPgDatabase(database);
+  });
+
+  const ensure = (organizationId: string, externalKey: string) =>
+    storage.ensureEpicByExternalKey(organizationId, {
+      externalKey,
+      title: "Conversation",
+      createdBy: USER,
+      assigneeId: ASSIGNEE,
+    });
+
+  const countByKey = async (organizationId: string, externalKey: string) => {
+    const row = await database.db
+      .selectFrom("task_board_items")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("organization_id", "=", organizationId)
+      .where("external_key", "=", externalKey)
+      .executeTakeFirstOrThrow();
+    return Number(row.n);
+  };
+
+  it("creates an epic owned by the assignee, then returns it again", async () => {
+    const key = "channel:conn_1:spaces/AAA";
+    expect(await storage.findByExternalKey(ORG, key)).toBeNull();
+
+    const first = await ensure(ORG, key);
+    expect(first.isEpic).toBe(true);
+    expect(first.assigneeId).toBe(ASSIGNEE);
+    expect(first.status).toBe("triage");
+
+    const second = await ensure(ORG, key);
+    expect(second.id).toBe(first.id);
+    expect((await storage.findByExternalKey(ORG, key))?.id).toBe(first.id);
+    expect(await countByKey(ORG, key)).toBe(1);
+  });
+
+  it("creates one row for concurrent calls on the same key", async () => {
+    const key = "channel:conn_1:1203@g.us";
+    const burst = 8;
+    const items = await Promise.all(
+      Array.from({ length: burst }, () => ensure(ORG, key)),
+    );
+    expect(new Set(items.map((item) => item.id)).size).toBe(1);
+    expect(await countByKey(ORG, key)).toBe(1);
+  });
+
+  /**
+   * A loopback burst rarely overlaps its round trips, so force the race: hold
+   * the first call's transaction open after its insert, and the second call
+   * provably runs while that row is still invisible to it.
+   */
+  it("serializes a call against an uncommitted one", async () => {
+    const key = "channel:conn_1:held";
+    let releaseFirst: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstInserted: () => void = () => {};
+    const inserted = new Promise<void>((resolve) => {
+      firstInserted = resolve;
+    });
+
+    const first = database.db.transaction().execute(async (trx) => {
+      const item = await new TaskBoardStorage(trx).ensureEpicByExternalKey(
+        ORG,
+        {
+          externalKey: key,
+          title: "Holds its transaction open",
+          createdBy: USER,
+          assigneeId: ASSIGNEE,
+        },
+      );
+      firstInserted();
+      await held;
+      return item;
+    });
+
+    await inserted;
+    const second = ensure(ORG, key);
+    await waitForBlockedBackend(database);
+    releaseFirst();
+
+    const [a, b] = await Promise.all([first, second]);
+    expect(b.id).toBe(a.id);
+    expect(await countByKey(ORG, key)).toBe(1);
+  });
+
+  it("files a new epic when the key's card is not an epic", async () => {
+    const key = "channel:conn_4:plain";
+    const plain = await storage.create({
+      organizationId: ORG,
+      title: "Plain card",
+      externalKey: key,
+      by: USER,
+    });
+    await sql`
+      UPDATE task_board_items SET created_at = now() - interval '1 minute'
+      WHERE id = ${plain.id}
+    `.execute(database.db);
+    const epic = await ensure(ORG, key);
+    expect(epic.id).not.toBe(plain.id);
+    expect(epic.isEpic).toBe(true);
+    expect((await ensure(ORG, key)).id).toBe(epic.id);
+  });
+
+  it("keeps keys apart across organizations", async () => {
+    const key = "channel:conn_2:shared";
+    const [a, b] = await Promise.all([
+      ensure(ORG, key),
+      ensure(OTHER_ORG, key),
+    ]);
+    expect(a.id).not.toBe(b.id);
+    expect(a.organizationId).toBe(ORG);
+    expect(b.organizationId).toBe(OTHER_ORG);
+  });
+
+  it("finds the newest card on the board, skipping dismissed ones", async () => {
+    const key = "channel:conn_3:dup";
+    const older = await storage.create({
+      organizationId: ORG,
+      title: "Older",
+      externalKey: key,
+      by: USER,
+    });
+    await sql`
+      UPDATE task_board_items SET created_at = now() - interval '1 minute'
+      WHERE id = ${older.id}
+    `.execute(database.db);
+    const newer = await storage.create({
+      organizationId: ORG,
+      title: "Newer",
+      externalKey: key,
+      by: USER,
+    });
+    expect((await storage.findByExternalKey(ORG, key))?.id).toBe(newer.id);
+
+    await database.db
+      .updateTable("task_board_items")
+      .set({ dismissed_at: new Date().toISOString() })
+      .where("id", "=", newer.id)
+      .execute();
+    expect((await storage.findByExternalKey(ORG, key))?.id).toBe(older.id);
+    expect(await storage.findByExternalKey(OTHER_ORG, key)).toBeNull();
+  });
+});
