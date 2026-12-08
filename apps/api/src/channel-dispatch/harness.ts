@@ -61,6 +61,26 @@ type ToolOutcome =
   | { output: unknown; error: null }
   | { output: null; error: string };
 
+/**
+ * Side effects one dispatch may have, so injected channel text can't make one
+ * message spam the conversation or the board. Per dispatch only: parallel
+ * dispatches in one conversation are not limited.
+ */
+const CARD_LIMIT = {
+  group: "card",
+  max: 5,
+  error: "This message already opened or followed up on 5 cards.",
+};
+const LIMITS: Record<string, { group: string; max: number; error: string }> = {
+  reply: {
+    group: "reply",
+    max: 1,
+    error: "You already replied to this message.",
+  },
+  open_card: CARD_LIMIT,
+  follow_up: CARD_LIMIT,
+};
+
 export async function runChannelDispatcher(
   ctx: StudioContext,
   input: ChannelDispatchInput,
@@ -72,13 +92,6 @@ export async function runChannelDispatcher(
   if (ctx.organization?.id !== input.organizationId) {
     throw new Error("The dispatcher runs in its conversation's organization");
   }
-  await assertAiBudget(ctx, input.organizationId, "the channel dispatcher");
-  const tier = await resolveTier(ctx, "smart");
-  const provider = await ctx.aiProviders.activate(
-    tier.credentialId,
-    input.organizationId,
-  );
-  const model = provider.aiSdk.languageModel(tier.modelId);
   const system = `${input.system}\n\n${DISPATCHER_RULES}`;
 
   const messages: ModelMessage[] = [
@@ -86,14 +99,27 @@ export async function runChannelDispatcher(
   ];
   const toolCalls: DispatchedToolCall[] = [];
   const usage = { inputTokens: 0, outputTokens: 0 };
+  const used = new Map<string, number>();
   let text = "";
 
   for (let round = 1; round <= MAX_ROUNDS; round++) {
+    // Budget and model inside the step: each round checks the budget, and a
+    // replay reads recorded rounds without asking again.
     const step = await runStep(
       `dispatcher-model-${round}`,
       async (): Promise<ModelRound> => {
+        await assertAiBudget(
+          ctx,
+          input.organizationId,
+          "the channel dispatcher",
+        );
+        const tier = await resolveTier(ctx, "smart");
+        const provider = await ctx.aiProviders.activate(
+          tier.credentialId,
+          input.organizationId,
+        );
         const result = await generateText({
-          model,
+          model: provider.aiSdk.languageModel(tier.modelId),
           system,
           messages,
           tools: DISPATCHER_TOOLS,
@@ -121,25 +147,33 @@ export async function runChannelDispatcher(
     const answered = answeredCallIds(step.messages);
     const results: ToolResultPart[] = [];
     for (const [index, call] of step.calls.entries()) {
-      const outcome: ToolOutcome = answered.has(call.toolCallId)
-        ? { output: null, error: "The tool input was invalid." }
-        : await runStep(
-            `dispatcher-tool-${round}-${index}-${call.toolName}`,
-            (): Promise<ToolOutcome> =>
-              runDispatcherTool(call, input, callTool).then(
-                (output) => ({ output: output ?? null, error: null }),
-                (err: unknown) => ({
-                  output: null,
-                  error: err instanceof Error ? err.message : String(err),
-                }),
-              ),
-          );
+      if (answered.has(call.toolCallId)) {
+        toolCalls.push({
+          toolName: call.toolName,
+          input: call.input,
+          output: null,
+          error: "The tool input was invalid.",
+        });
+        continue;
+      }
+      const outcome = await runLimited(call.toolName, used, () =>
+        runStep(
+          `dispatcher-tool-${round}-${index}-${call.toolName}`,
+          (): Promise<ToolOutcome> =>
+            runDispatcherTool(call, input, callTool).then(
+              (output) => ({ output: output ?? null, error: null }),
+              (err: unknown) => ({
+                output: null,
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            ),
+        ),
+      );
       toolCalls.push({
         toolName: call.toolName,
         input: call.input,
         ...outcome,
       });
-      if (answered.has(call.toolCallId)) continue;
       results.push({
         type: "tool-result",
         toolCallId: call.toolCallId,
@@ -159,6 +193,19 @@ export async function runChannelDispatcher(
   return { text, toolCalls, usage };
 }
 
+/** Run `run` unless its tool's group is spent; a call that runs counts. */
+async function runLimited(
+  toolName: string,
+  used: Map<string, number>,
+  run: () => Promise<ToolOutcome>,
+): Promise<ToolOutcome> {
+  const limit = LIMITS[toolName];
+  if (!limit) return run();
+  const count = used.get(limit.group) ?? 0;
+  if (count >= limit.max) return { output: null, error: limit.error };
+  used.set(limit.group, count + 1);
+  return run();
+}
 function answeredCallIds(messages: ModelMessage[]): Set<string> {
   const ids = new Set<string>();
   for (const message of messages) {

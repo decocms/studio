@@ -27,6 +27,7 @@ import {
 import {
   type ChannelOrigin,
   formatOrigin,
+  parseOrigin,
   stripMarkers,
 } from "./conversation-card";
 
@@ -54,7 +55,13 @@ export type CallTool = <TIn extends z.ZodType, TOut extends z.ZodType>(
 
 export function callToolAs(ctx: StudioContext): CallTool {
   // `execute` trusts its input as MCP-validated; parsing also fills defaults.
-  return (tool, input) => tool.execute(tool.inputSchema.parse(input), ctx);
+  // A fresh access control per call: a grant is sticky, so a shared one would
+  // let the first tool's check pass every later tool.
+  return (tool, input) =>
+    tool.execute(tool.inputSchema.parse(input), {
+      ...ctx,
+      access: ctx.access.fork(),
+    });
 }
 
 const MAX_WRITTEN_LENGTH = 20_000;
@@ -69,7 +76,7 @@ const inputs = {
       .max(512)
       .optional()
       .describe(
-        "Id of another message of this conversation to answer. Defaults to the message you were called for.",
+        "Id of another message of this conversation to answer. Defaults to the message you were called for. Refused on a channel that answers in threads (Slack).",
       ),
   }),
   open_card: z.object({
@@ -175,6 +182,11 @@ async function reply(
   // A `thread` argument places the answer in the message's thread; any other
   // reply argument quotes one message.
   if (conversation.replyTo === "thread") {
+    if (args.reply_to) {
+      throw new Error(
+        "This channel answers in the message's thread: leave reply_to out.",
+      );
+    }
     sendArgs.thread = scope.replyTo.threadId ?? scope.replyTo.messageId;
   } else if (conversation.replyTo) {
     sendArgs[conversation.replyTo] = args.reply_to ?? scope.replyTo.messageId;
@@ -192,12 +204,32 @@ async function openCard(
   scope: DispatchScope,
   callTool: CallTool,
 ) {
-  const { item } = await callTool(TASK_BOARD_ITEM_CREATE, {
-    title: args.title,
-    description: `${neutralizeWritten(args.brief)}\n\n${formatOrigin(originOf(scope))}`,
-    assigneeId: SUPER_AGENT_ASSIGNEE_ID,
+  const title = neutralizeWritten(args.title);
+  const description = `${neutralizeWritten(args.brief)}\n\n${formatOrigin(originOf(scope))}`;
+  // A step that ran but was not recorded runs again on replay: the card it
+  // opened for this message, under this title, stands in for a second one.
+  // The title tells apart two cards one message asked for.
+  const { items } = await callTool(TASK_BOARD_ITEM_LIST, {
     parentId: scope.epicId,
   });
+  const opened = items.find(
+    (item) =>
+      item.title === title &&
+      parseOrigin(item.description ?? "", {
+        conn: scope.connectionId,
+        conv: scope.conversationId,
+      })?.msg === scope.replyTo.messageId,
+  );
+  const item =
+    opened ??
+    (
+      await callTool(TASK_BOARD_ITEM_CREATE, {
+        title,
+        description,
+        assigneeId: SUPER_AGENT_ASSIGNEE_ID,
+        parentId: scope.epicId,
+      })
+    ).item;
   return { card_id: item.id, title: item.title, status: item.status };
 }
 
