@@ -41,13 +41,8 @@ const DISPATCHER_TOOL = "CHANNELS_CONVERSATION_DISPATCHER_SET";
 export async function up(db: Kysely<unknown>): Promise<void> {
   // Fail fast instead of queueing every writer behind a blocked ALTER.
   await sql`SET LOCAL lock_timeout = '5s'`.execute(db);
+  // Conversations before messages: the order ingestion takes their locks in.
   const ch = db.schema.withSchema("channels");
-  await ch
-    .alterTable("messages")
-    .addColumn("addressed", "boolean")
-    .addColumn("addressed_connection_id", "text")
-    .addColumn("mentions", "jsonb")
-    .execute();
   await ch
     .alterTable("conversations")
     .addColumn("dispatcher_enabled", "boolean", (col) =>
@@ -55,6 +50,12 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     )
     .addColumn("dispatched_through_ts", "timestamptz")
     .addColumn("dispatched_through_id", "text")
+    .execute();
+  await ch
+    .alterTable("messages")
+    .addColumn("addressed", "boolean")
+    .addColumn("addressed_connection_id", "text")
+    .addColumn("mentions", "jsonb")
     .execute();
   await sql`SET LOCAL lock_timeout = DEFAULT`.execute(db);
 

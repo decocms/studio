@@ -297,6 +297,60 @@ describe("ChannelsStorage", () => {
       ]);
     });
 
+    test("turning the dispatcher on skips what was said before; off, or on again, keeps its position", async () => {
+      const { connection } = await connect();
+      const toggle = (enabled: boolean) =>
+        channels.setConversationDispatcher(orgId, {
+          connectionId: connection.id,
+          conversationId: "chat-1",
+          enabled,
+        });
+      const position = async () =>
+        database.db
+          .selectFrom("channels.conversations")
+          .select([
+            "dispatcher_enabled",
+            "dispatched_through_ts",
+            "dispatched_through_id",
+          ])
+          .where("connection_id", "=", connection.id)
+          .where("external_id", "=", "chat-1")
+          .executeTakeFirstOrThrow();
+      const at = (enabled: boolean, ts: string | null, id: string | null) => ({
+        dispatcher_enabled: enabled,
+        dispatched_through_ts: ts ? new Date(ts) : null,
+        dispatched_through_id: id,
+      });
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-2", "2026-03-01T10:01:00.000Z"),
+        message("chat-1", "m-1", "2026-03-01T10:00:00.000Z"),
+      ]);
+      expect(await position()).toEqual(at(false, null, null));
+
+      expect(await toggle(true)).toBe(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-3", "2026-03-01T10:02:00.000Z"),
+      ]);
+      // On again while on: m-3 is still to be answered.
+      await toggle(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+      await toggle(false);
+      expect(await position()).toEqual(
+        at(false, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+      // Back on: what came while it was off is not answered.
+      await toggle(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:02:00.000Z", "m-3"),
+      );
+    });
+
     test("a batch with nothing addressed returns none", async () => {
       const { connection } = await connect();
       expect(

@@ -522,18 +522,23 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
     });
   });
 
-  test("merged copies keep the claim and mentions of whichever copy had them", async () => {
+  test("merged copies keep the claim, the claimer's mentions, and no mentions once withheld", async () => {
     const a = await connect();
     const b = await connect();
     const id = group();
     // Neither says what it is: each keeps its own copy.
     await channels.ingest(orgId, a, [
       message(id, "m-1", { addressed: true, mentions: ["a-bot"] }),
-      message(id, "m-2", { addressed: true }),
+      message(id, "m-2", { addressed: true, mentions: ["a-bot"] }),
+      message(id, "m-3", { addressed: true }),
+      message(id, "m-4", { mentions: ["a-bot"] }),
     ]);
     await channels.ingest(orgId, b, [
       message(id, "m-1"),
       message(id, "m-2", { addressed: false, mentions: ["x"] }),
+      message(id, "m-3", { addressed: false, mentions: ["y"] }),
+      // Withheld under the copy that stays.
+      message(id, "m-4", { raw: { withheld: true } }),
     ]);
 
     await channels.ingest(orgId, b, [conversation(id)]);
@@ -546,25 +551,30 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
         "addressed",
         "addressed_connection_id",
         "mentions",
+        "raw",
       ])
       .where("organization_id", "=", orgId)
       .where("conversation_id", "=", id)
       .orderBy("external_id")
       .execute();
+    const claim = (addressed: boolean | null, by: string | null) => ({
+      connection_id: b,
+      addressed,
+      addressed_connection_id: by,
+    });
     expect(rows).toEqual([
+      // The other copy's claim and mentions, where the staying one had none.
+      { ...claim(true, a), external_id: "m-1", mentions: ["a-bot"], raw: null },
+      // The claim moves to the other copy, and its mentions with it.
+      { ...claim(true, a), external_id: "m-2", mentions: ["a-bot"], raw: null },
+      // The claimer had no mentions: the staying copy's fill in.
+      { ...claim(true, a), external_id: "m-3", mentions: ["y"], raw: null },
+      // Withheld stays withheld, with no mentions from the other copy.
       {
-        connection_id: b,
-        external_id: "m-1",
-        addressed: true,
-        addressed_connection_id: a,
-        mentions: ["a-bot"],
-      },
-      {
-        connection_id: b,
-        external_id: "m-2",
-        addressed: true,
-        addressed_connection_id: a,
-        mentions: ["x"],
+        ...claim(null, null),
+        external_id: "m-4",
+        mentions: null,
+        raw: { withheld: true },
       },
     ]);
   });

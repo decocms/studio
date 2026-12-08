@@ -322,7 +322,8 @@ const laterCursor = sql`(conversations.dispatched_through_ts IS NULL
  *   again);
  * - messages: one per id, the row of the copy that stays, deleted or
  *   withheld if either copy had it so, addressed if either copy's sender
- *   said so, its mentions filled from the other where empty;
+ *   said so, its mentions the claimer's (filled from the other where empty)
+ *   and none once withheld;
  * - dispatcher: on if either copy had it on, dispatched through the later of
  *   the two positions;
  * - other fields: the copy that stays, filled from the other where empty.
@@ -418,13 +419,16 @@ async function moveConversations(
     // The other copy's claim, when the staying copy has none or a weaker one:
     // whoever said their account was addressed stays so.
     const theirClaim = sql`(b.addressed IS NULL OR (a.addressed AND NOT b.addressed))`;
+    const eitherWithheld = sql`(${withheld} OR coalesce(b.raw @> ${WITHHELD}, false))`;
     await sql`
       UPDATE channels.messages AS b
       SET deleted_at = coalesce(b.deleted_at, a.deleted_at),
         text = CASE WHEN ${withheld} THEN NULL ELSE b.text END,
         derived_text = CASE WHEN ${withheld} THEN NULL ELSE b.derived_text END,
         attachments = CASE WHEN ${withheld} THEN NULL ELSE b.attachments END,
-        mentions = CASE WHEN ${withheld} THEN NULL ELSE coalesce(b.mentions, a.mentions) END,
+        mentions = CASE WHEN ${eitherWithheld} THEN NULL
+          WHEN ${theirClaim} THEN coalesce(a.mentions, b.mentions)
+          ELSE coalesce(b.mentions, a.mentions) END,
         addressed = CASE WHEN ${theirClaim} THEN a.addressed ELSE b.addressed END,
         addressed_connection_id = CASE WHEN ${theirClaim}
           THEN a.addressed_connection_id ELSE b.addressed_connection_id END,
@@ -439,7 +443,7 @@ async function moveConversations(
         AND ((a.deleted_at IS NOT NULL AND b.deleted_at IS NULL)
           OR (${withheld} AND NOT coalesce(b.raw @> ${WITHHELD}, false))
           OR (a.addressed IS NOT NULL AND ${theirClaim})
-          OR (a.mentions IS NOT NULL AND b.mentions IS NULL))
+          OR (a.mentions IS NOT NULL AND b.mentions IS NULL AND NOT ${eitherWithheld}))
     `.execute(trx);
     await sql`
       DELETE FROM channels.messages a

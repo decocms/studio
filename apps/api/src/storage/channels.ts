@@ -2329,16 +2329,30 @@ export class ChannelsStorage {
   }
 
   /**
-   * Turn a conversation's dispatcher on or off. False when the organization
-   * holds no such conversation under that connection (or it just moved).
+   * Turn a conversation's dispatcher on or off. Turned on from off, it is
+   * dispatched through the conversation's newest message, so what was said
+   * before is never answered; turned off, or on again while on, its position
+   * stays. False when the organization holds no such conversation under that
+   * connection (or it just moved).
    */
   async setConversationDispatcher(
     organizationId: string,
     input: { connectionId: string; conversationId: string; enabled: boolean },
   ): Promise<boolean> {
+    const newest = (column: "ts" | "external_id") => sql<never>`CASE
+      WHEN conversations.dispatcher_enabled OR NOT ${input.enabled}
+        THEN ${sql.ref(column === "ts" ? "conversations.dispatched_through_ts" : "conversations.dispatched_through_id")}
+      ELSE (SELECT ${sql.ref(`m.${column}`)} FROM channels.messages m
+        WHERE m.connection_id = conversations.connection_id
+          AND m.conversation_id = conversations.external_id
+        ORDER BY m.ts DESC, m.external_id DESC LIMIT 1) END`;
     const res = await this.db
       .updateTable("channels.conversations")
-      .set({ dispatcher_enabled: input.enabled })
+      .set({
+        dispatcher_enabled: input.enabled,
+        dispatched_through_ts: newest("ts"),
+        dispatched_through_id: newest("external_id"),
+      })
       .where("organization_id", "=", organizationId)
       .where("connection_id", "=", input.connectionId)
       .where("external_id", "=", input.conversationId)
