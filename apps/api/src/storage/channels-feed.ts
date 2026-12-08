@@ -200,6 +200,23 @@ export const FEED_TEXT_LIMIT = 2000;
 /** How much of a thread's first message (or the one replied to) it carries. */
 export const FEED_CONTEXT_LIMIT = 280;
 
+/**
+ * How many of `items`, from the first, fit in `maxBytes` of JSON (each
+ * item's UTF-8 bytes, summed). Never fewer than one of a non-empty list, so a
+ * page always moves the cursor forward.
+ */
+export function countWithinBytes(
+  items: readonly unknown[],
+  maxBytes: number,
+): number {
+  let used = 0;
+  for (let i = 0; i < items.length; i++) {
+    used += Buffer.byteLength(JSON.stringify(items[i]));
+    if (used > maxBytes) return Math.max(i, 1);
+  }
+  return items.length;
+}
+
 /** `text` cut at `limit` characters, and whether it was. */
 export function cut(
   text: string | null,

@@ -18,6 +18,7 @@ import {
   LabelValueSchema,
 } from "@/storage/channels";
 import {
+  countWithinBytes,
   cut,
   decodeFeedCursor,
   encodeFeedCursor,
@@ -1091,12 +1092,14 @@ function conversationUrl(
   return `${ctx.baseUrl.replace(/\/+$/, "")}/${encodeURIComponent(orgSlug)}/library?${search}`;
 }
 
-const FEED_DESCRIPTION = `Read channel messages across conversations in one call, in time order: the way to ask "what was said, where, since when". Filters combine (AND): a time window (since inclusive, until exclusive, ISO 8601), label values (any of them, ids from CHANNELS_LABEL_LIST), connections, conversation ids, source, author (a piece of their name or id, any case), query (full-text over text and transcriptions, web-search syntax: quotes, OR, -word), message kinds, and replies_only. Oldest first by default (order: "asc"), so pages run forward from since; order "desc" reads back from now. Each message carries its conversation (id, title, source, connection_id); \`conversations\` counts this page's messages per conversation with a link to open it in Studio. Long texts are cut (truncated: true; read the whole message with CHANNELS_MESSAGE_LIST). Deleted messages are left out; withheld ones come with withheld: true and no content. When next_cursor is not null, call again with the same filters and cursor set to it. It reads exactly what CHANNELS_MESSAGE_LIST reads for you.
+const FEED_DESCRIPTION = `Read channel messages across conversations in one call, in time order: the way to ask "what was said, where, since when". Filters combine (AND): a time window (since inclusive, until exclusive, ISO 8601), label values (any of them, ids from CHANNELS_LABEL_LIST), connections, conversation ids, source, author (a piece of their name or id, any case), query (full-text over text and transcriptions, web-search syntax: quotes, OR, -word), message kinds, and replies_only. Oldest first by default (order: "asc"), so pages run forward from since; order "desc" reads back from now. Each message carries its conversation (id, title, source, connection_id); \`conversations\` counts this page's messages per conversation with a link to open it in Studio. Long texts are cut (truncated: true; read the whole message with CHANNELS_MESSAGE_LIST). Deleted messages are left out; withheld ones come with withheld: true and no content. When next_cursor is not null, call again with the same filters and cursor set to it. max_bytes bounds a page by size: messages stop before the one that would pass it (the first always comes), and max_bytes_reached: true says the page was cut there. It reads exactly what CHANNELS_MESSAGE_LIST reads for you.
 
 Examples:
 - New messages in the last hour for a label: {"since": "2026-12-07T14:00:00Z", "label_value_ids": ["chlv_..."]}
 - What a person said in a channel this week: {"since": "2026-12-01T00:00:00Z", "conversation_ids": ["120363...@g.us"], "author": "maria"}
 - Threads with new replies since T, with what each replies to: {"since": "2026-12-07T09:00:00Z", "replies_only": true, "include_thread_context": true}`;
+
+const FEED_MAX_BYTES = 1_000_000;
 
 export const CHANNELS_MESSAGE_FEED = defineTool({
   name: "CHANNELS_MESSAGE_FEED",
@@ -1170,9 +1173,20 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
     order: z.enum(["asc", "desc"]).default("asc"),
     limit: z.number().int().min(1).max(500).default(100),
     cursor: z.string().max(2000).optional(),
+    max_bytes: z
+      .number()
+      .int()
+      .min(1)
+      .max(FEED_MAX_BYTES)
+      .optional()
+      .describe(
+        "Most bytes of message JSON on this page; the first message comes even when larger.",
+      ),
   }),
   outputSchema: z.object({
     messages: z.array(FeedMessageSchema),
+    /** Present with `max_bytes`: whether it left messages for the next page. */
+    max_bytes_reached: z.boolean().optional(),
     conversations: z.array(
       FeedConversationSchema.extend({
         /** This page's messages in it. */
@@ -1319,10 +1333,9 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
       merged.push({ read, message });
       at[pick] = (at[pick] ?? 0) + 1;
     }
-    const more =
+    const moreRead =
       pages.some((p) => p.more) ||
       pages.reduce((n, p) => n + p.messages.length, 0) > merged.length;
-    const last = merged.at(-1)?.message;
 
     // Thread context for this page only, read where each message is stored.
     const contexts = new Map<string, ChannelThreadContext>();
@@ -1350,7 +1363,7 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
       }
     }
 
-    const messages = merged.map(({ message: m }) => {
+    const built = merged.map(({ message: m }) => {
       // Withheld at the source: no content, even what a first copy stored.
       const text = cut(m.withheld ? null : m.text, FEED_TEXT_LIMIT);
       const derived = cut(m.withheld ? null : m.derived_text, FEED_TEXT_LIMIT);
@@ -1382,6 +1395,14 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
           : {}),
       };
     });
+    const kept =
+      input.max_bytes === undefined
+        ? built.length
+        : countWithinBytes(built, input.max_bytes);
+    const messages = built.slice(0, kept);
+    const cutByBytes = kept < built.length;
+    const more = moreRead || cutByBytes;
+    const last = merged[kept - 1]?.message;
 
     const summary = new Map<
       string,
@@ -1410,6 +1431,9 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
 
     return {
       messages,
+      ...(input.max_bytes === undefined
+        ? {}
+        : { max_bytes_reached: cutByBytes }),
       conversations: [...summary.values()].map((c) => ({
         ...c,
         // A share key's caller is another org: it has no Studio page here.
