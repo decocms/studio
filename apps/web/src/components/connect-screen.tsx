@@ -2,7 +2,7 @@
  * The one screen of a connect link a bot sent (a channel today, an app such
  * as Webflow next): the thing's logo, "Conectando X" or "X conectado", who
  * it is for, and one way on. Nothing else, so it reads at a glance on a
- * phone, wherever the link opened.
+ * phone, wherever the link opened. deco's mark sits small at the bottom.
  */
 import { MessageChatCircle } from "@untitledui/icons";
 import type { ReactNode } from "react";
@@ -57,7 +57,7 @@ export function ConnectScreen({
   }
   const forWhom = [who, org].filter(Boolean).join(" · ");
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-background px-6">
+    <div className="relative flex min-h-dvh items-center justify-center bg-background px-6 pb-16">
       <div className="flex w-full max-w-sm flex-col items-center gap-6 text-center">
         <Logo src={logo} />
         <h1 className="font-display text-3xl">{title}</h1>
@@ -70,6 +70,18 @@ export function ConnectScreen({
           <div className="flex w-full flex-col gap-2">{children}</div>
         )}
         {footer && <div className="text-meta">{footer}</div>}
+      </div>
+      <div className="absolute inset-x-0 bottom-8 flex justify-center opacity-50">
+        <img
+          src="/logos/deco logo.svg"
+          alt="deco"
+          className="size-6 dark:hidden"
+        />
+        <img
+          src="/logos/deco logo negative.svg"
+          alt="deco"
+          className="hidden size-6 dark:block"
+        />
       </div>
     </div>
   );
