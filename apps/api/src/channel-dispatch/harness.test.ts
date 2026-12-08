@@ -311,6 +311,22 @@ describe("runChannelDispatcher", () => {
     expect(description).toContain("@Ana");
   });
 
+  it("returns an oversized origin as a tool error and writes nothing", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("open_card", { title: "Fix it", brief: "Please." })],
+    ]);
+    const { calls, callTool } = fakeTools({});
+
+    const result = await runChannelDispatcher(
+      ctx,
+      { ...input, conversationId: `${"9".repeat(2100)}@g.us` },
+      { runStep, callTool },
+    );
+
+    expect(calls).toEqual([]);
+    expect(result.toolCalls[0]!.error).toMatch(/origin marker/);
+  });
+
   it("follows up in the root comment of the card's latest run", async () => {
     const { ctx } = scriptedContext([
       [toolCall("follow_up", { card_id: "card_1", message: "Also on iOS." })],
