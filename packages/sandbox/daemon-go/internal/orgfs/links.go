@@ -162,7 +162,7 @@ const (
 	orgReadyPoll   = 500 * time.Millisecond
 	// How often the wait may RETRY the linking itself, as opposed to re-reading
 	// the cheap state. A repoint that has not yet linked the skills runs the
-	// mount's read probe (`setReads`, up to `skillReadBudget`) while holding
+	// mount's read probe (`setReads`, up to `mountOpBudget`) while holding
 	// `l.mu`, and a wedged backend answers none of them — so retrying it on the
 	// poll interval turns this wait into ~25 blocked probes that also stall
 	// every other org-fs caller for the whole window. Once every 15s is often
@@ -387,7 +387,14 @@ func (l *Links) ensureSkillsLinkLocked() {
 		return
 	}
 	target := filepath.Join(l.AppRoot, "org", "home", "skills")
-	if err := os.MkdirAll(target, 0o755); err != nil {
+	var names []string
+	if err := withinBudget(mountOpBudget, func() error {
+		if err := mkdirAll(target, 0o755); err != nil {
+			return err
+		}
+		names = skillDirNames(target)
+		return nil
+	}); err != nil {
 		slog.Warn("org-fs skills dir failed", "err", err)
 		return
 	}
@@ -401,7 +408,7 @@ func (l *Links) ensureSkillsLinkLocked() {
 	// skills dir has no file to hang on, and linking it is what gives the agent
 	// somewhere durable to write — skip the link there and the agent writes its
 	// skill into the checkout, which is the whole bug this exists to fix.
-	if names := skillDirNames(target); len(names) > 0 && !setReads(target, names) {
+	if len(names) > 0 && !setReads(target, names) {
 		return
 	}
 	link := filepath.Join(dir, "skills")
@@ -430,13 +437,33 @@ func (l *Links) ensureSkillsLinkLocked() {
 	l.skillsLinked = true
 }
 
-// How long a single org-fs read may take before the mount counts as unusable
-// for skills. Generous for a network filesystem, tiny next to a dead run.
-const skillReadBudget = 3 * time.Second
+// How long a single org-fs call may take before the mount counts as unusable.
+// Generous for a network filesystem, tiny next to a dead run. A var only so the
+// wedged-mount tests don't each wait it out.
+var mountOpBudget = 3 * time.Second
 
-// errReadTimeout marks the ONE probe failure that speaks for the whole mount: a
-// read that never answered. Every other error is one object's problem.
-var errReadTimeout = errors.New("read did not answer within budget")
+// errMountTimeout marks the ONE failure that speaks for the whole mount: a call
+// that never answered. Every other error is one object's problem.
+var errMountTimeout = errors.New("org-fs did not answer within budget")
+
+// mkdirAll is os.MkdirAll; a var so tests can stand in for a wedged mount.
+var mkdirAll = os.MkdirAll
+
+// withinBudget runs fn, which touches the mount, and stops waiting after d. A
+// wedged backend blocks even a stat for minutes, and these calls run under
+// `l.mu`: unbounded, one of them holds every org-fs caller — and
+// WaitHomeReady's clock — for as long as the backend hangs. On a timeout the
+// goroutine leaks, parked in the filesystem, without the lock.
+func withinBudget(d time.Duration, fn func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(d):
+		return fmt.Errorf("%w (%s)", errMountTimeout, d)
+	}
+}
 
 // setReads reports whether a skill set's mount serves reads, probing skills in
 // order until one answers.
@@ -450,11 +477,11 @@ var errReadTimeout = errors.New("read did not answer within budget")
 // first skill is how 84 good skills disappeared.
 func setReads(setDir string, names []string) bool {
 	for _, name := range names {
-		ok, err := readableWithin(filepath.Join(setDir, name, "SKILL.md"), skillReadBudget)
+		ok, err := readableWithin(filepath.Join(setDir, name, "SKILL.md"), mountOpBudget)
 		if ok {
 			return true
 		}
-		if errors.Is(err, errReadTimeout) {
+		if errors.Is(err, errMountTimeout) {
 			slog.Warn("org-fs skills skipped: mount does not read",
 				"dir", setDir, "probe", name, "skills", len(names), "err", err)
 			return false
@@ -482,26 +509,18 @@ func setReads(setDir string, names []string) bool {
 // the point: the blocked read is quarantined in the daemon, where it costs a
 // skill, instead of in the CLI, where it costs the run.
 func readableWithin(path string, d time.Duration) (bool, error) {
-	done := make(chan error, 1)
-	go func() {
+	err := withinBudget(d, func() error {
 		f, err := os.Open(path)
 		if err != nil {
-			done <- err
-			return
+			return err
 		}
 		defer f.Close()
 		if _, err := f.Read(make([]byte, 1)); err != nil && err != io.EOF {
-			done <- err
-			return
+			return err
 		}
-		done <- nil
-	}()
-	select {
-	case err := <-done:
-		return err == nil, err
-	case <-time.After(d):
-		return false, fmt.Errorf("%w (%s)", errReadTimeout, d)
-	}
+		return nil
+	})
+	return err == nil, err
 }
 
 // skillDirNames lists the subdirectories of dir that hold a SKILL.md. Listing
@@ -864,10 +883,13 @@ func (l *Links) removeIfEmpty(mountDir, threadId string) {
 		return
 	}
 	dir := filepath.Join(l.AppRoot, "org", mountDir, threadId)
-	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := withinBudget(mountOpBudget, func() error { return os.Remove(dir) }); err != nil &&
+		!errors.Is(err, os.ErrNotExist) {
 		slog.Debug("org-fs thread dir kept", "dir", dir, "err", err)
 	}
 }
+
+var errNotMounted = errors.New("volume not mounted")
 
 // repointThreadLink points `org/<linkName>` at `<mountDir>/<threadId>`, creating
 // the thread's subtree through the mount. Relative target so the tree survives
@@ -880,10 +902,14 @@ func (l *Links) repointThreadLink(threadId, mountDir, linkName string) bool {
 	orgRoot := filepath.Join(l.AppRoot, "org")
 	volumeMount := filepath.Join(orgRoot, mountDir)
 	// Without the mount, MkdirAll would create local dirs that later shadow it.
-	if st, err := os.Lstat(volumeMount); err != nil || !st.IsDir() {
+	if err := withinBudget(mountOpBudget, func() error {
+		if st, err := os.Lstat(volumeMount); err != nil || !st.IsDir() {
+			return errNotMounted
+		}
+		return mkdirAll(filepath.Join(volumeMount, threadId), 0o755)
+	}); errors.Is(err, errNotMounted) {
 		return false
-	}
-	if err := os.MkdirAll(filepath.Join(volumeMount, threadId), 0o755); err != nil {
+	} else if err != nil {
 		slog.Warn("org-fs link repoint failed", "link", linkName, "err", err)
 		return false
 	}
