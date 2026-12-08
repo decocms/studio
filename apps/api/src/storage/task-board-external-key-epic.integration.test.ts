@@ -233,6 +233,50 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
     }
   });
 
+  it("files a new epic instead of reusing a done, archived or orphaned one", async () => {
+    const LEAVER = "user_ext_key_epic_leaver";
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${LEAVER}, ${`${LEAVER}@test.com`}, false, ${LEAVER}, ${now}, ${now})
+    `.execute(database.db);
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('mem_leaver', ${LEAVER}, ${ORG}, 'member', ${now})
+    `.execute(database.db);
+
+    for (const [conv, status, assigneeId] of [
+      ["done", "done", ASSIGNEE],
+      ["archived", "archived", ASSIGNEE],
+      ["orphaned", "triage", LEAVER],
+    ] as const) {
+      const key = `channel:conn_7:${conv}`;
+      const stale = await storage.create({
+        organizationId: ORG,
+        title: "Stale epic",
+        isEpic: true,
+        status,
+        externalKey: key,
+        assigneeId,
+        by: USER,
+      });
+      await sql`
+        UPDATE task_board_items SET created_at = now() - interval '1 minute'
+        WHERE id = ${stale.id}
+      `.execute(database.db);
+      if (assigneeId === LEAVER) {
+        await sql`DELETE FROM "member" WHERE id = 'mem_leaver'`.execute(
+          database.db,
+        );
+      }
+      const epic = await ensure(ORG, key);
+      expect(epic.id).not.toBe(stale.id);
+      expect(epic.status).toBe("triage");
+      expect(epic.assigneeId).toBe(ASSIGNEE);
+      expect((await ensure(ORG, key)).id).toBe(epic.id);
+    }
+  });
+
   it("keeps keys apart across organizations", async () => {
     const key = "channel:conn_2:shared";
     const [a, b] = await Promise.all([
@@ -320,10 +364,23 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
         await storage.setChannelOrigin(OTHER_ORG, card.id, originA),
       ).toBeNull();
       expect(await storage.getChannelOrigin(ORG, card.id)).toBeNull();
-      await expect(
-        storage.setChannelOrigin(ORG, card.id, { ...originA, msg: "" }),
-      ).rejects.toThrow();
-      expect(await storage.getChannelOrigin(ORG, card.id)).toBeNull();
+      for (const bad of [
+        { ...originA, msg: "" },
+        { ...originA, author: "" },
+        { ...originA, msg: "m".repeat(1_000_000) },
+        // Fields under their own cap, too big as a whole.
+        { ...originA, msg: "m".repeat(1000), thread: "t".repeat(1000) },
+      ]) {
+        await expect(
+          storage.setChannelOrigin(ORG, card.id, bad),
+        ).rejects.toThrow();
+      }
+      const raw = await database.db
+        .selectFrom("task_board_items")
+        .select("channel_origin")
+        .where("id", "=", card.id)
+        .executeTakeFirstOrThrow();
+      expect(raw.channel_origin).toBeNull();
       await storage.setChannelOrigin(ORG, card.id, originA);
       expect(await storage.getChannelOrigin(OTHER_ORG, card.id)).toBeNull();
     });
