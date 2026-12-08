@@ -7,7 +7,6 @@ import {
   mergeThreadRows,
   type StreamItem,
   threadedChat,
-  threadRootId,
   threadStartedAt,
 } from "./threads.ts";
 import type { MessageRow } from "./to-chat.ts";
@@ -66,19 +65,6 @@ const shape = (stream: StreamItem[]) =>
         ? `${it.row.text} (${it.thread.replies.length})`
         : (it.row.text ?? ""),
   );
-
-describe("threadRootId", () => {
-  test("Google Chat names the first message after the thread twice", () => {
-    expect(threadRootId("spaces/S/threads/AbC-1_x")).toBe(
-      "spaces/S/messages/AbC-1_x.AbC-1_x",
-    );
-  });
-
-  test("Slack and Discord give the thread its first message's id", () => {
-    expect(threadRootId("C01/1795460765.489349")).toBe("C01/1795460765.489349");
-    expect(threadRootId("1570163067646382112")).toBe("1570163067646382112");
-  });
-});
 
 describe("threadStartedAt", () => {
   test("reads a Slack thread's timestamp", () => {

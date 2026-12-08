@@ -13,6 +13,7 @@
  * when that message is loaded, so are all of its replies (the list loads
  * from now backwards): a loaded first message's count is complete.
  */
+import { threadOf, threadRootId } from "@decocms/shared/channels/threads";
 import type {
   ChatAuthor,
   ChatMessage,
@@ -42,17 +43,6 @@ export type StreamItem =
   | { type: "stub"; thread: ThreadGroup };
 
 /**
- * The id of a thread's first message. Slack (`C/ts`) and Discord give the
- * thread the id of the message that started it; Google Chat names the
- * thread `spaces/S/threads/T` and its first message `spaces/S/messages/T.T`
- * (a reply is `spaces/S/messages/T.<other>`).
- */
-export function threadRootId(threadId: string): string {
-  const gchat = /^(spaces\/[^/]+)\/threads\/([^/]+)$/.exec(threadId);
-  return gchat ? `${gchat[1]}/messages/${gchat[2]}.${gchat[2]}` : threadId;
-}
-
-/**
  * When a thread started, when its id says so: a Slack thread's id ends in
  * its first message's timestamp (`C/1795460765.489349`). Null otherwise.
  */
@@ -60,14 +50,6 @@ export function threadStartedAt(threadId: string): string | null {
   const slack = /\/(\d{9,11})\.\d+$/.exec(threadId);
   return slack ? new Date(Number(slack[1]) * 1000).toISOString() : null;
 }
-
-/**
- * The thread a row belongs to. A thread that is the conversation itself (a
- * Discord thread: every message in it carries the conversation's id) is no
- * thread within it.
- */
-const threadOf = (m: MessageRow) =>
-  m.thread_id && m.thread_id !== m.conversation_id ? m.thread_id : null;
 
 /**
  * `rows` newest first, as CHANNELS_MESSAGE_LIST returns them → the stream,

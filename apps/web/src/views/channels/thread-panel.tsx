@@ -7,6 +7,7 @@
  */
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { XClose } from "@untitledui/icons";
+import { threadRootId } from "@decocms/shared/channels/threads";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { ChatView, type Skin } from "@/components/channel-skins/index.tsx";
@@ -15,7 +16,7 @@ import { useT } from "@/i18n/use-t.ts";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
-import { mergeThreadRows, threadRootId } from "./threads.ts";
+import { mergeThreadRows } from "./threads.ts";
 import { homeFileUrl, type MessageRow, toChat } from "./to-chat.ts";
 
 export function ThreadPanel({
