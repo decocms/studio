@@ -39,7 +39,7 @@ import { ORGANIZATION_SETTINGS_UPDATE } from "../organization";
 import * as fetchToolsModule from "./fetch-tools";
 import { getSettings, setGlobalSettings } from "../../settings";
 import {
-  installShopifyOrderIngests,
+  installOrderIngestsForFlagsTurnedOn,
   setOrderIngestBackfillRuntime,
 } from "../../monitoring/dbos-order-ingest-backfill";
 import { orderIngestId } from "../../monitoring/order-ingest-install";
@@ -2505,6 +2505,12 @@ describe("Connection Tools", () => {
     });
 
     it("installs for one org's Shopify connections only, whoever turned its flag on", async () => {
+      const installShopifyOrderIngests = (organizationId: string) =>
+        installOrderIngestsForFlagsTurnedOn(
+          organizationId,
+          {},
+          { order_monitor_shopify: true },
+        );
       await setFlag(true);
       const mine = await createShopify("conn_shopify_flag_on_mine", {
         configuration_state: store,

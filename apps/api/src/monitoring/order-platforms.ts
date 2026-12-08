@@ -2,27 +2,35 @@
  * The commerce platforms the order monitor reads, told apart by where their
  * ingest is installed: one ingest worker, an MCP path per platform. VTEX
  * installs at ORDER_MONITOR_INGEST_URL as configured; Shopify at
- * `/shopify/mcp` on the same worker.
+ * `/shopify/mcp` and Wake at `/wake/mcp` on the same worker.
  */
 
 import type { OrderMonitorPlatform } from "@decocms/shared/order-monitor";
 import { isCustomerLakeConfigured } from "@/customer-lake/client";
 import { getSettings } from "@/settings";
 
-const SHOPIFY_INGEST_PATH = "/shopify/mcp";
+/** The path each platform but VTEX installs at, on the VTEX ingest's origin. */
+const INGEST_PATH = {
+  shopify: "/shopify/mcp",
+  wake: "/wake/mcp",
+} as const satisfies Partial<Record<OrderMonitorPlatform, string>>;
 
-export interface OrderIngestUrls {
-  vtex: string;
-  /** Null when the configured URL gives no second one to tell Shopify by. */
-  shopify: string | null;
-}
+type PathPlatform = keyof typeof INGEST_PATH;
+
+export type OrderIngestUrls = { vtex: string } & {
+  /** Null when the configured URL gives no second one to tell the platform by. */
+  [P in PathPlatform]: string | null;
+};
 
 /**
- * The Shopify ingest's URL: `vtexIngestUrl` with its path replaced. Null when
- * that URL doesn't parse as http(s), or already is the Shopify path, where a
- * store's platform could not be told from its install.
+ * The ingest URL of `platform`: `vtexIngestUrl` with its path replaced. Null
+ * when that URL doesn't parse as http(s), or already is one of the platforms'
+ * paths, where a store's platform could not be told from its install.
  */
-export function shopifyIngestUrl(vtexIngestUrl: string): string | null {
+export function platformIngestUrl(
+  vtexIngestUrl: string,
+  platform: PathPlatform,
+): string | null {
   let url: URL;
   try {
     url = new URL(vtexIngestUrl);
@@ -30,8 +38,9 @@ export function shopifyIngestUrl(vtexIngestUrl: string): string | null {
     return null;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  if (url.pathname.replace(/\/+$/, "") === SHOPIFY_INGEST_PATH) return null;
-  url.pathname = SHOPIFY_INGEST_PATH;
+  const path = url.pathname.replace(/\/+$/, "");
+  if (Object.values(INGEST_PATH).some((p) => p === path)) return null;
+  url.pathname = INGEST_PATH[platform];
   return url.toString();
 }
 
@@ -39,16 +48,29 @@ export function shopifyIngestUrl(vtexIngestUrl: string): string | null {
 export function orderIngestUrls(): OrderIngestUrls | null {
   const vtex = getSettings().orderMonitorIngestUrl;
   if (!vtex || !isCustomerLakeConfigured()) return null;
-  return { vtex, shopify: shopifyIngestUrl(vtex) };
+  return {
+    vtex,
+    shopify: platformIngestUrl(vtex, "shopify"),
+    wake: platformIngestUrl(vtex, "wake"),
+  };
 }
 
-/** The platform an ingest install reads, by the URL it is installed at; null when it is neither. */
+/** Every URL an ingest install sits at, VTEX's first. */
+export function installUrls(urls: OrderIngestUrls): string[] {
+  return [urls.vtex, urls.shopify, urls.wake].filter(
+    (url): url is string => url !== null,
+  );
+}
+
+/** The platform an ingest install reads, by the URL it is installed at; null when it is none. */
 export function ingestPlatform(
   urls: OrderIngestUrls,
   connectionUrl: string | null,
 ): OrderMonitorPlatform | null {
+  if (connectionUrl === null) return null;
   if (connectionUrl === urls.vtex) return "vtex";
-  if (urls.shopify !== null && connectionUrl === urls.shopify) return "shopify";
+  if (connectionUrl === urls.shopify) return "shopify";
+  if (connectionUrl === urls.wake) return "wake";
   return null;
 }
 
@@ -59,6 +81,7 @@ export function ingestPlatform(
 export const INGEST_BINDING_KEY: Record<OrderMonitorPlatform, string> = {
   vtex: "VTEX",
   shopify: "SHOPIFY",
+  wake: "WAKE",
 };
 
 /** What an ingest is bound to, as its configuration saves it: the platform connection's id; undefined while unbound. */

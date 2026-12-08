@@ -8,7 +8,7 @@
 import { getSettings } from "../../settings";
 import { getBaseUrl, getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
-import { shopifyIngestUrl } from "@/monitoring/order-platforms";
+import { platformIngestUrl } from "@/monitoring/order-platforms";
 import { resolveReportsMcpUrl } from "@/tools/reports/auth-client";
 import {
   type ConnectionEntity,
@@ -70,7 +70,8 @@ function isTrustedMcpTarget(url: string): boolean {
       resolveReportsMcpUrl(),
       settings.planDiagnosisMcpUrl,
       ingestUrl,
-      ingestUrl && shopifyIngestUrl(ingestUrl),
+      ingestUrl && platformIngestUrl(ingestUrl, "shopify"),
+      ingestUrl && platformIngestUrl(ingestUrl, "wake"),
     ].some((operator) => sameUrl(operator, "href", target))
   );
 }

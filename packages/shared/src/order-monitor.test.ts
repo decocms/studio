@@ -20,6 +20,14 @@ describe("orderMonitorRules", () => {
     ]);
   });
 
+  test("a Wake store is judged by every rule but failed checkouts", () => {
+    expect(orderMonitorRules("wake")).toEqual([
+      "orders_drop",
+      "denied_spike",
+      "cancel_spike",
+    ]);
+  });
+
   test("a store with no platform, read from an older build, keeps every rule", () => {
     const none = undefined as unknown as OrderMonitorPlatform;
     expect(orderMonitorRules(none)).toEqual([...ORDER_MONITOR_RULES]);
@@ -52,6 +60,9 @@ describe("orderMonitorPlatformNames", () => {
     expect(orderMonitorPlatformNames(["shopify", "shopify"])).toBe("Shopify");
     expect(orderMonitorPlatformNames(["shopify", "vtex", "shopify"])).toBe(
       "VTEX + Shopify",
+    );
+    expect(orderMonitorPlatformNames(["wake", "vtex", "shopify"])).toBe(
+      "VTEX + Shopify + Wake",
     );
   });
 

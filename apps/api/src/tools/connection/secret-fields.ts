@@ -14,6 +14,13 @@ const FORM_SECRETS: readonly {
 }[] = [
   // The Shopify connection form's client credentials (shopify-config-form.tsx).
   { appId: "deco/shopify", appName: "shopify", fields: ["clientSecret"] },
+  // The Wake MCP's tokens, which its state schema doesn't mark secret: the
+  // admin token reads every order, and the order ingest leases it.
+  {
+    appId: "deco/wake",
+    appName: "wake",
+    fields: ["apiToken", "storefrontToken"],
+  },
 ];
 
 export function connectionSecretFields(

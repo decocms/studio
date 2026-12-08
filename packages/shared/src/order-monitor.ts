@@ -17,7 +17,7 @@ export type OrderMonitorRule = (typeof ORDER_MONITOR_RULES)[number];
 export type OrderMonitorStatus = "ok" | "warning" | "alert" | "low-volume";
 
 /** The commerce platform a store's orders are ingested from. */
-export type OrderMonitorPlatform = "vtex" | "shopify";
+export type OrderMonitorPlatform = "vtex" | "shopify" | "wake";
 
 /**
  * The rules a platform's stores are not judged by: what they count never
@@ -34,6 +34,8 @@ const RULES_NOT_JUDGED: Record<
   // judge, so the ingest writes none as a denial; an expired payment arrives
   // as a cancellation, which `cancel_spike` judges.
   shopify: ["checkout_failures", "denied_spike"],
+  // Wake's order list has no incomplete orders: a checkout that fails creates none.
+  wake: ["checkout_failures"],
 };
 
 const RULES_JUDGED = new Map(
@@ -66,22 +68,45 @@ export function orderMonitorRulesOfAny(
 export function orderMonitorPlatformName(
   platform: OrderMonitorPlatform,
 ): string {
-  return platform === "shopify" ? "Shopify" : "VTEX";
+  switch (platform) {
+    case "shopify":
+      return "Shopify";
+    case "wake":
+      return "Wake";
+    default:
+      return "VTEX";
+  }
 }
 
-/** The platforms among `platforms`, each named once, VTEX first: "VTEX", "Shopify", "VTEX + Shopify". */
+const PLATFORM_ORDER: readonly OrderMonitorPlatform[] = [
+  "vtex",
+  "shopify",
+  "wake",
+];
+
+/**
+ * The platforms among `platforms`, each named once, VTEX first: "VTEX",
+ * "Shopify", "VTEX + Shopify + Wake". A store with no platform comes from a
+ * build that knew only VTEX.
+ */
 export function orderMonitorPlatformNames(
   platforms: readonly OrderMonitorPlatform[],
 ): string {
-  const names: string[] = [];
-  if (platforms.some((p) => p !== "shopify")) {
-    names.push(orderMonitorPlatformName("vtex"));
-  }
-  if (platforms.includes("shopify")) {
-    names.push(orderMonitorPlatformName("shopify"));
-  }
-  return names.join(" + ");
+  return PLATFORM_ORDER.filter((platform) =>
+    platforms.some((p) => (p ?? "vtex") === platform),
+  )
+    .map(orderMonitorPlatformName)
+    .join(" + ");
 }
+
+/**
+ * The org flag a platform's monitor waits on; a platform with none (VTEX) is
+ * monitored wherever the plan includes it.
+ */
+export const ORDER_MONITOR_PLATFORM_FLAG = {
+  shopify: "order_monitor_shopify",
+  wake: "order_monitor_wake",
+} as const satisfies Partial<Record<OrderMonitorPlatform, string>>;
 
 /** `warnAt`/`alertAt` are below expected for a drop, above it for a spike. Buckets are 15 minutes of the store's local day; `from` is negative while the window reaches into the day before. */
 export interface OrderMonitorVerdict {

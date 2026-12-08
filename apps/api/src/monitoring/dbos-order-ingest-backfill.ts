@@ -8,14 +8,19 @@
  * reinstalled on the next boot; a VTEX connection saved again gets it from the
  * save itself. Bump the id to run it again.
  *
- * Shopify, when an org's `order_monitor_shopify` turns on
- * (`installShopifyOrderIngests`): the flag kept every save of its Shopify
+ * Shopify and Wake, when an org's platform flag turns on
+ * (`installOrderIngests`): the flag kept every save of the platform's
  * connections so far from installing one. Not a workflow and not at boot,
- * where the flag is off everywhere.
+ * where the flags are off everywhere.
  */
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
-import type { OrderMonitorPlatform } from "@decocms/shared/order-monitor";
+import {
+  ORDER_MONITOR_PLATFORM_FLAG,
+  orderMonitorPlatformName,
+  type OrderMonitorPlatform,
+} from "@decocms/shared/order-monitor";
+import { orgFlagTurnedOn } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import type { StudioContextFactory } from "@/automations/fire";
 import { requireOrganization } from "@/core/studio-context";
@@ -79,24 +84,45 @@ async function listStoreConnections(
 const listVtexConnections = () => listStoreConnections("vtex");
 
 /**
- * The org's Shopify connections get their ingest, each as its creator and one
- * after another: two installs at once could both take the same unbound ingest.
- * `provisionOrderIngest` skips a connection without its credentials or with an
- * ingest already. Never throws: the flag change that calls this has landed.
+ * The org's connections of `platform` get their ingest, each as its creator
+ * and one after another: two installs at once could both take the same
+ * unbound ingest. `provisionOrderIngest` skips a connection without its
+ * credentials or with an ingest already. Never throws: the flag change that
+ * calls this has landed.
  */
-export async function installShopifyOrderIngests(
+async function installOrderIngests(
+  platform: OrderMonitorPlatform,
   organizationId: string,
 ): Promise<void> {
   try {
-    for (const c of await listStoreConnections("shopify", organizationId)) {
+    for (const c of await listStoreConnections(platform, organizationId)) {
       await backfillOne(c);
     }
   } catch (error) {
     console.error(
-      "[order-ingest] installing the order ingest on the org's Shopify connections failed",
+      `[order-ingest] installing the order ingest on the org's ${orderMonitorPlatformName(platform)} connections failed`,
       { organizationId },
       error,
     );
+  }
+}
+
+/**
+ * Installs the ingest on the org's connections of each platform whose flag a
+ * settings change just turned on. Never throws.
+ */
+export async function installOrderIngestsForFlagsTurnedOn(
+  organizationId: string,
+  before: Record<string, unknown> | null | undefined,
+  after: Record<string, unknown> | null | undefined,
+): Promise<void> {
+  for (const [platform, flag] of Object.entries(ORDER_MONITOR_PLATFORM_FLAG)) {
+    if (orgFlagTurnedOn(before, after, flag)) {
+      await installOrderIngests(
+        platform as OrderMonitorPlatform,
+        organizationId,
+      );
+    }
   }
 }
 

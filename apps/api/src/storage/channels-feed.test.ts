@@ -9,6 +9,7 @@ import {
   sql,
 } from "kysely";
 import {
+  countWithinBytes,
   cut,
   decodeFeedCursor,
   encodeFeedCursor,
@@ -197,5 +198,33 @@ describe("cut", () => {
     expect(cut(null, 3)).toEqual({ text: null, cut: false });
     expect(cut("abc", 3)).toEqual({ text: "abc", cut: false });
     expect(cut("abcd", 3)).toEqual({ text: "abc", cut: true });
+  });
+});
+
+describe("countWithinBytes", () => {
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+  test("an empty list fits nothing", () => {
+    expect(countWithinBytes([], 100)).toBe(0);
+  });
+
+  test("stops before the item that would pass the budget", () => {
+    const items = [{ t: "aaaa" }, { t: "bbbb" }, { t: "cccc" }];
+    const two = bytes(items[0]) + bytes(items[1]);
+    expect(countWithinBytes(items, two)).toBe(2);
+    expect(countWithinBytes(items, two - 1)).toBe(1);
+    expect(countWithinBytes(items, two + bytes(items[2]))).toBe(3);
+  });
+
+  test("keeps the first item even when it alone is larger", () => {
+    expect(countWithinBytes([{ t: "x".repeat(500) }, { t: "y" }], 10)).toBe(1);
+    expect(countWithinBytes([{ t: "x".repeat(500) }], 1)).toBe(1);
+  });
+
+  test("counts UTF-8 bytes, not characters", () => {
+    const accented = { t: "é".repeat(10) };
+    const chars = JSON.stringify(accented).length;
+    expect(bytes(accented)).toBe(chars + 10);
+    expect(countWithinBytes([accented, accented], chars * 2)).toBe(1);
   });
 });
