@@ -614,6 +614,43 @@ describe("runChannelDispatcher", () => {
     },
   );
 
+  it("retries a failed origin-column write after create until it lands", async () => {
+    const { ctx, origins } = scriptedContext([
+      [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
+    ]);
+    const board = ctx.storage.taskBoard as unknown as {
+      setChannelOrigin: (
+        org: string,
+        cardId: string,
+        origin: ChannelOrigin,
+      ) => Promise<ChannelOrigin | null>;
+    };
+    const write = board.setChannelOrigin;
+    let attempts = 0;
+    board.setChannelOrigin = async (org, cardId, origin) => {
+      if (attempts++ === 0) throw new Error("db blip");
+      return write(org, cardId, origin);
+    };
+    const { callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({ items: [] }),
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_1", title: "Fix the checkout", status: "todo" },
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(attempts).toBe(2);
+    expect(origins.get("card_1")).toEqual(ORIGIN);
+    expect(result.toolCalls[0]).toMatchObject({
+      output: { card_id: "card_1" },
+      error: null,
+    });
+  });
+
   it("returns the card when its origin column can't be written", async () => {
     const { ctx } = scriptedContext([
       [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],

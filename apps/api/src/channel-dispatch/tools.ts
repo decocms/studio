@@ -6,6 +6,7 @@
  */
 
 import { mentionMarkdown } from "@decocms/shared/mentions";
+import { retry } from "@decocms/shared/std";
 import { SUPER_AGENT_ASSIGNEE_ID } from "@decocms/shared/task-board";
 import { tool } from "ai";
 import { z } from "zod";
@@ -352,12 +353,15 @@ async function openCard(
     assigneeId: SUPER_AGENT_ASSIGNEE_ID,
     parentId: scope.epicId,
   });
+  // The write is idempotent (only an empty column is set), so it is retried.
   // The card exists either way: until its column is set it posts nothing back.
-  await setOrigin(item.id, origin).catch((err) =>
+  await retry(() => setOrigin(item.id, origin), SET_ORIGIN_RETRY).catch((err) =>
     console.error("[channel-dispatch] setChannelOrigin failed", item.id, err),
   );
   return { card_id: item.id, title: item.title, status: item.status };
 }
+
+const SET_ORIGIN_RETRY = { maxAttempts: 3, minTimeout: 100, maxTimeout: 500 };
 
 function sameOrigin(a: ChannelOrigin | null, b: ChannelOrigin): boolean {
   return !!a && a.conn === b.conn && a.conv === b.conv && a.msg === b.msg;
