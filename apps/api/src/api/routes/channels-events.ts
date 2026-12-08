@@ -33,6 +33,14 @@
  *      "pending" } }: a file not there yet leaves its attachment `pending`.
  *
  * Studio builds every path and accepts no other (`channel-uploads.ts`).
+ *
+ * A `message.upsert` may say who it speaks to, as the worker sees it:
+ * `addressed: true` for a DM to the connection's own account (the bot), a
+ * mention of it, or a reply to one of its messages; `mentions` lists the
+ * source ids it mentions (at most 100; trimmed, blanks and repeats dropped).
+ * Both optional: omitted keeps what is stored, so the hub's later copy of the
+ * message never clears them. Each connection speaks for its own account: its
+ * `false` clears only its own `true`, never another connection's.
  * No route here is rate limited: a batch is bounded by its size, an upload by
  * the volume's quota. Under either address a blocked organization's writes
  * answer 403 `org_blocked`; an archived organization's token is refused.

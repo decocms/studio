@@ -97,8 +97,12 @@ describe("formatOrigin / parseOrigin", () => {
     ).toBe(false);
   });
 
-  test("rejects empty conn, conv and msg", () => {
-    for (const field of ["conn", "conv", "msg"] as const) {
+  test("rejects empty fields; author and thread may be null, not empty", () => {
+    expect(
+      ChannelOriginSchema.safeParse({ ...origin, author: null, thread: null })
+        .success,
+    ).toBe(true);
+    for (const field of ["conn", "conv", "msg", "author", "thread"] as const) {
       const empty = { ...origin, [field]: "" };
       expect(ChannelOriginSchema.safeParse(empty).success).toBe(false);
       expect(() => formatOrigin(empty)).toThrow();
@@ -132,19 +136,47 @@ describe("formatOrigin / parseOrigin", () => {
   });
 
   test("writes and reads a marker of exactly 2048 chars, not 2049", () => {
-    const withMsg = (msg: string) => ({ ...origin, msg });
-    const rawMarker = (msg: string) =>
-      `<!-- deco:origin ${JSON.stringify(withMsg(msg))} -->`;
-    const pad = 2048 - rawMarker("m").length;
-    const atCap = "m".repeat(1 + pad);
-    const overCap = "m".repeat(2 + pad);
+    // Padding spread over two fields, each under the per-field cap.
+    const padded = (extra: number): ChannelOrigin => ({
+      ...origin,
+      msg: "m".repeat(1 + Math.min(extra, 1000)),
+      thread: "t".repeat(1 + Math.max(extra - 1000, 0)),
+    });
+    const rawMarker = (o: ChannelOrigin) =>
+      `<!-- deco:origin ${JSON.stringify(o)} -->`;
+    const pad = 2048 - rawMarker(padded(0)).length;
+    const atCap = padded(pad);
+    const overCap = padded(pad + 1);
     expect(rawMarker(atCap)).toHaveLength(2048);
     expect(rawMarker(overCap)).toHaveLength(2049);
 
-    expect(formatOrigin(withMsg(atCap))).toBe(rawMarker(atCap));
-    expect(parseOrigin(rawMarker(atCap), expected)).toEqual(withMsg(atCap));
-    expect(() => formatOrigin(withMsg(overCap))).toThrow(RangeError);
+    expect(formatOrigin(atCap)).toBe(rawMarker(atCap));
+    expect(parseOrigin(rawMarker(atCap), expected)).toEqual(atCap);
+    expect(ChannelOriginSchema.safeParse(atCap).success).toBe(true);
+    expect(() => formatOrigin(overCap)).toThrow(RangeError);
     expect(parseOrigin(rawMarker(overCap), expected)).toBeNull();
+    // The column validates with the same schema, so the same limit holds.
+    expect(ChannelOriginSchema.safeParse(overCap).success).toBe(false);
+  });
+
+  test("caps every field and the origin as a whole", () => {
+    expect(
+      ChannelOriginSchema.safeParse({ ...origin, msg: "m".repeat(1_000_000) })
+        .success,
+    ).toBe(false);
+    expect(
+      ChannelOriginSchema.safeParse({ ...origin, author: "a".repeat(1025) })
+        .success,
+    ).toBe(false);
+    // Each field under its cap, the whole over the marker's: `<` counts as
+    // the six-char escape the marker writes.
+    expect(
+      ChannelOriginSchema.safeParse({
+        ...origin,
+        msg: "<".repeat(200),
+        thread: "x".repeat(900),
+      }).success,
+    ).toBe(false);
   });
 
   test("returns null for an oversized marker", () => {

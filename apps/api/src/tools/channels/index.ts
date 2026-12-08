@@ -125,6 +125,8 @@ const ConversationSchema = z.object({
   /** internal: only this org; external: also share keys for one of its labels. */
   visibility: VisibilitySchema,
   labels: z.array(ConversationLabelSchema),
+  /** Whether its dispatcher is on (CHANNELS_CONVERSATION_DISPATCHER_SET). */
+  dispatcher_enabled: z.boolean(),
   /**
    * What to call it. Its `title` when the source gave one; without one, a 1:1
    * conversation (a DM) is named after the other person in it and any other
@@ -2281,6 +2283,41 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
       );
     }
     return result;
+  },
+});
+
+export const CHANNELS_CONVERSATION_DISPATCHER_SET = defineTool({
+  name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
+  description:
+    "Turn a channel conversation's dispatcher on or off. With it on, and the organization's channel dispatcher enabled, messages addressed to the channel's bot in it (a DM, a mention, a reply to it) are handed to an agent. Turned on, it starts after the conversation's newest message: what was said before is not answered. Nothing dispatches yet; the switch is stored.",
+  annotations: {
+    title: "Set Channel Conversation Dispatcher",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    connection_id: z.string().min(1).max(100),
+    conversation_id: z.string().min(1).max(512),
+    enabled: z.boolean(),
+  }),
+  outputSchema: z.object({ dispatcher_enabled: z.boolean() }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(
+      ctx,
+      org.id,
+      input.connection_id,
+      "This channel's conversations are dispatched by the organization that shared them.",
+    );
+    const set = await ctx.storage.channels.setConversationDispatcher(org.id, {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+      enabled: input.enabled,
+    });
+    if (!set) throw new Error("Conversation not found");
+    return { dispatcher_enabled: input.enabled };
   },
 });
 

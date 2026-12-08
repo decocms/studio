@@ -44,36 +44,57 @@ export function parseConversationEpicKey(
   return { conn: rest.slice(0, sep), conv: rest.slice(sep + 1) };
 }
 
-export const ChannelOriginSchema = z.object({
-  conn: z.string().min(1),
-  conv: z.string().min(1),
-  msg: z.string().min(1),
-  author: z.string().nullable(),
-  thread: z.string().nullable(),
-});
-export type ChannelOrigin = z.infer<typeof ChannelOriginSchema>;
-
 const ORIGIN_OPEN = "<!-- deco:origin ";
 const ORIGIN_CLOSE = " -->";
-/** Longest origin marker written or read, whole. */
+/** Longest origin, as its marker, whether written into text or the column. */
 const MAX_ORIGIN_MARKER = 2048;
+const MAX_ORIGIN_FIELD = 1024;
 
-/**
- * `o` as a one-line HTML comment for the end of a card's description. `<` and
- * `>` are written as JSON escapes, so no value can close the comment early.
- * Throws when the marker would pass `MAX_ORIGIN_MARKER`: a truncated id would
- * route the answer to the wrong place.
- */
-export function formatOrigin(o: ChannelOrigin): string {
-  const json = JSON.stringify(ChannelOriginSchema.parse(o))
+const originField = z.string().min(1).max(MAX_ORIGIN_FIELD);
+
+/** `o`'s fields as the marker writes them. `<` and `>` are JSON escapes, so
+ *  no value can close the comment early. */
+function originMarker(o: {
+  conn: string;
+  conv: string;
+  msg: string;
+  author: string | null;
+  thread: string | null;
+}): string {
+  const { conn, conv, msg, author, thread } = o;
+  const json = JSON.stringify({ conn, conv, msg, author, thread })
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e");
-  const marker = `${ORIGIN_OPEN}${json}${ORIGIN_CLOSE}`;
+  return `${ORIGIN_OPEN}${json}${ORIGIN_CLOSE}`;
+}
+
+export const ChannelOriginSchema = z
+  .object({
+    conn: originField,
+    conv: originField,
+    msg: originField,
+    author: originField.nullable(),
+    thread: originField.nullable(),
+  })
+  .refine((o) => originMarker(o).length <= MAX_ORIGIN_MARKER, {
+    message: `origin is over ${MAX_ORIGIN_MARKER} chars as a marker`,
+  });
+export type ChannelOrigin = z.infer<typeof ChannelOriginSchema>;
+
+/**
+ * `o` as a one-line HTML comment for the end of a card's description. Throws
+ * a RangeError when the marker would pass `MAX_ORIGIN_MARKER` (a truncated id
+ * would route the answer to the wrong place), and otherwise on anything
+ * `ChannelOriginSchema` rejects.
+ */
+export function formatOrigin(o: ChannelOrigin): string {
+  const marker = originMarker(o);
   if (marker.length > MAX_ORIGIN_MARKER) {
     throw new RangeError(
       `origin marker is ${marker.length} chars, over ${MAX_ORIGIN_MARKER}`,
     );
   }
+  ChannelOriginSchema.parse(o);
   return marker;
 }
 

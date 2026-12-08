@@ -17,7 +17,10 @@ import {
   ChannelOriginSchema,
 } from "../channel-dispatch/conversation-card";
 import { isBoardRunThread } from "../tools/task-board/task-run-context";
-import { assertValidAssignee } from "../tools/task-board/validate-assignee";
+import {
+  assertValidAssignee,
+  isOrgMember,
+} from "../tools/task-board/validate-assignee";
 import { createAutomationsStorage } from "./automations";
 import type {
   Database,
@@ -851,11 +854,12 @@ export class TaskBoardStorage {
   }
 
   /**
-   * The epic holding `externalKey` and owned by a member, created in the
+   * The open epic holding `externalKey` and owned by a member, created in the
    * triage lane when the newest card with that key is not one. A board run
    * claims an unowned card and runs a Super Agent one, so neither is reused
-   * and the owner may not be the Super Agent. Concurrent calls for one key
-   * wait on an advisory lock, so they all return the same card.
+   * and the owner may not be the Super Agent; nor is an epic that is done,
+   * archived, or owned by someone who has left the org. Concurrent calls for
+   * one key wait on an advisory lock, so they all return the same card.
    */
   async ensureEpicByExternalKey(
     organizationId: string,
@@ -886,8 +890,11 @@ export class TaskBoardStorage {
       );
       if (
         existing?.isEpic &&
+        existing.status !== LANES.done &&
+        existing.status !== LANES.archive &&
         existing.assigneeId &&
-        existing.assigneeId !== SUPER_AGENT_ASSIGNEE_ID
+        existing.assigneeId !== SUPER_AGENT_ASSIGNEE_ID &&
+        (await isOrgMember(trx, organizationId, existing.assigneeId))
       ) {
         return existing;
       }
