@@ -5,6 +5,7 @@
  * workflows. Dispatch returns before the workflows finish.
  */
 
+import type { Alert } from "@/storage/alerts";
 import type { AutomationsStorage } from "@/storage/automations";
 import type { Automation, AutomationTrigger } from "@/storage/types";
 import type { ContextMessage } from "./dbos-workflow";
@@ -12,6 +13,19 @@ import {
   GITHUB_PULL_REQUEST_SOURCE,
   type GithubPullRequestDelivery,
 } from "./github-pull-request";
+
+/** What an `alert_opened` run is told about the alert. */
+export type OpenedAlert = Pick<
+  Alert,
+  | "id"
+  | "source"
+  | "subjectId"
+  | "rule"
+  | "title"
+  | "body"
+  | "link"
+  | "createdAt"
+> & { organizationId: string };
 
 // Resolves once the workflow is durably enqueued, not when it finishes.
 export type EventFireFn = (input: {
@@ -179,14 +193,40 @@ export class AutomationEventDispatcher {
   }
 
   /**
+   * Fire the org's `alert_opened` triggers whose params match the alert; the
+   * number enqueued. The alert id is the event id, so an alert fires each
+   * trigger once however often this is called for it. Rejects when an enqueue
+   * failed, once the others settled: the caller retries them all.
+   */
+  async dispatchAlertOpened(alert: OpenedAlert): Promise<number> {
+    const { organizationId, ...data } = alert;
+    const triggers = (
+      await this.storage.findActiveAlertOpenedTriggers(organizationId)
+    ).filter((trigger) => this.paramsMatch(trigger.params, data));
+    if (triggers.length === 0) return 0;
+    const failed = await this.fireTriggers(triggers, {
+      id: `alert:${alert.id}`,
+      source: "alerts",
+      type: "alert.opened",
+      data,
+    });
+    if (failed > 0) {
+      throw new Error(
+        `alert ${alert.id}: ${failed} of ${triggers.length} alert_opened runs not enqueued`,
+      );
+    }
+    return triggers.length;
+  }
+
+  /**
    * Enqueue a run of each trigger's automation with the event as its context
-   * message. Resolves once every enqueue settled, and logs the ones that
-   * failed instead of throwing.
+   * message. Resolves once every enqueue settled, to the number that failed,
+   * and logs those instead of throwing.
    */
   private async fireTriggers(
     triggers: (AutomationTrigger & { automation: Automation })[],
     event: { id?: string; source: string; type: string; data: unknown },
-  ): Promise<void> {
+  ): Promise<number> {
     const results = await Promise.allSettled(
       triggers.map((trigger) =>
         this.fire({
@@ -200,15 +240,18 @@ export class AutomationEventDispatcher {
       ),
     );
 
+    let failed = 0;
     for (const [i, result] of results.entries()) {
       const trigger = triggers[i]!;
       if (result.status === "rejected") {
+        failed++;
         console.error(
           `[AutomationDispatch] Trigger ${trigger.id} ("${trigger.automation.name}") REJECTED:`,
           result.reason,
         );
       }
     }
+    return failed;
   }
 
   /**

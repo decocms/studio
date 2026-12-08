@@ -119,6 +119,42 @@ export class AlertStorage {
   }
 
   /**
+   * The alert for the same source, subject and rule created at exactly
+   * `input.createdAt`, acked or not: what an opener that already ran for that
+   * time opened, so a re-run can still return it.
+   */
+  async openedAt(input: NewAlert & { createdAt: Date }): Promise<Alert | null> {
+    const row = await this.db
+      .selectFrom("alerts")
+      .select("id")
+      .where("organization_id", "=", input.organizationId)
+      .where("source", "=", input.source)
+      .where("subject_id", "=", input.subjectId ?? "")
+      .where("rule", "=", input.rule)
+      .where("created_at", "=", input.createdAt)
+      .orderBy("id")
+      .executeTakeFirst();
+    return row ? this.byId(input.organizationId, row.id) : null;
+  }
+
+  /** The alerts `source` opened on `subjectId` after `since`, still unacked. */
+  async openSince(
+    organizationId: string,
+    source: string,
+    subjectId: string,
+    since: Date,
+  ): Promise<Alert[]> {
+    const rows = await this.select(organizationId)
+      .where("a.source", "=", source)
+      .where("a.subject_id", "=", subjectId)
+      .where("a.created_at", ">", since)
+      .where("a.acked_at", "is", null)
+      .orderBy("a.id")
+      .execute();
+    return rows.map(toAlert);
+  }
+
+  /**
    * Newest first, `limit` at a time; `cursor` is the previous page's
    * `nextCursor`, null on the last page.
    */

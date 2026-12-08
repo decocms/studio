@@ -28,6 +28,7 @@ import {
   type OrderMonitorVerdict,
 } from "@decocms/shared/order-monitor";
 import { type Kysely, sql } from "kysely";
+import type { OpenedAlert } from "@/automations/automation-event-dispatcher";
 import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
 import { ORDER_FORECAST_QUEUE } from "@/dispatch-queue/queue-names";
 import { getSettings } from "@/settings";
@@ -37,7 +38,11 @@ import {
   OrderMonitorStorage,
 } from "@/storage/order-monitor";
 import type { Database } from "@/storage/types";
-import { emitAlertsUpdated } from "@/tools/alerts/events";
+import {
+  dispatchAlertsOpened,
+  emitAlertsUpdated,
+  openedAlert,
+} from "@/tools/alerts/events";
 import {
   alertBody,
   alertLink,
@@ -125,6 +130,9 @@ interface StoreResult {
   error?: string;
   /** What the forecast needs of the day read; absent when it wasn't read. */
   day?: SweptStore["day"];
+  /** The alerts this tick dispatches (`evaluateOneStore`), for the
+   *  `dispatchAlertsOpened` step. */
+  dispatch?: OpenedAlert[];
 }
 
 const storeLock = (trx: Kysely<Database>, connectionId: string) =>
@@ -245,7 +253,19 @@ async function evaluateOneStore(
       verdicts,
       day.timezone,
     );
-    if (!written) return { connectionId, day: read };
+    // Every tick dispatches the store's unacked alerts of the last hour, not
+    // only the ones it opened: a dispatch that ran out of retries, or a
+    // recovered tick that lost the race to a newer one, gets another go. The
+    // run's workflow id is the alert's, so none starts twice.
+    const dispatch = (
+      await new AlertStorage(requireDb()).openSince(
+        organizationId,
+        ORDER_MONITOR_ALERT_SOURCE,
+        connectionId,
+        new Date(at.getTime() - 60 * 60 * 1000),
+      )
+    ).map((alert) => openedAlert(organizationId, alert));
+    if (!written) return { connectionId, day: read, dispatch };
     const { prev, states, opened } = written;
 
     for (const s of states) {
@@ -268,7 +288,7 @@ async function evaluateOneStore(
       emitOrderMonitorEvaluated(organizationId, connectionId);
     }
     for (const id of opened) emitAlertsUpdated(organizationId, id);
-    return { connectionId, day: read };
+    return { connectionId, day: read, dispatch };
   } catch (err) {
     return {
       connectionId,
@@ -432,6 +452,24 @@ async function orderMonitorWorkflowFn(
       console.warn(
         `[order-monitor] connection ${result.connectionId} failed: ${result.error}`,
       );
+    }
+  }
+
+  // Its own step, after the steps that opened the alerts: a crash between
+  // them replays their recorded alerts into it.
+  const dispatch = results.flatMap((r) => r.dispatch ?? []);
+  if (dispatch.length > 0) {
+    try {
+      await DBOS.runStep(() => dispatchAlertsOpened(dispatch), {
+        name: "dispatchAlertsOpened",
+        retriesAllowed: true,
+        maxAttempts: 5,
+      });
+    } catch (err) {
+      console.error("[order-monitor] alert_opened dispatch failed", {
+        alerts: dispatch.map((a) => a.id),
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 

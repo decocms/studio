@@ -141,7 +141,13 @@ describe("writeStates opens an alert when a rule crosses into alert", () => {
   test("staying in alert opens nothing, acked or not", async () => {
     expect((await write(minute(18), "alert"))?.opened).toEqual([]);
     const [open] = (await alerts.list(ORG)).alerts;
+    // What a tick dispatches: the store's unacked alerts opened after `since`.
+    const openSince = (since: Date) =>
+      alerts.openSince(ORG, "order_monitor", STORE.connectionId, since);
+    expect((await openSince(minute(0))).map((a) => a.id)).toEqual([open!.id]);
+    expect(await openSince(minute(13))).toEqual([]);
     await alerts.ack(ORG, open!.id, USER);
+    expect(await openSince(minute(0))).toEqual([]);
     expect((await write(minute(23), "alert"))?.opened).toEqual([]);
     expect((await alerts.list(ORG)).alerts).toEqual([]);
   });

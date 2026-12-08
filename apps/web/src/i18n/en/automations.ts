@@ -187,6 +187,7 @@ export const automations = {
     "A new token will be generated and the current token will stop working. Any senders using the old token must be updated.",
   "automations.triggerCard.starterRemoved": "Starter removed",
   "automations.triggerCard.webhookPostToFire": "Webhook · POST to fire",
+  "automations.triggerCard.alertOpened": "A Monitor alert opens",
   "automations.builtin.badge": "Built-in",
   "automations.builtin.implementerDescription":
     "Picks up each unassigned card that lands in In Progress and works on it as the Super Agent. It is also what runs when someone clicks Run or Re-run on a card, delegates one to the agent, or the board retries a run. Turning it off stops it picking cards up on its own; Run on a card still works. The run follows the In Progress column's instructions and skills on the board; change them there.",
@@ -200,6 +201,8 @@ export const automations = {
     "When a chat with no card opens a pull request through a provider tool, puts it on the board: it picks the open card the work belongs to, or creates one, links the pull request and the chat, and hands the card to the Super Agent so the Reviewer picks it up. Off, the pull request stays off the board. A chat already linked to a card is never touched.",
   "automations.builtin.mentionsDescription":
     "Mention the Super Agent in a card's comments to run it there. With no run on the card, the comment starts one, and the agent answers in that comment's thread; with a run in progress, the comment goes to that run. A reply in a run's thread goes to that run, and picks a finished one up again. One run works a card at a time. Off, a mention is a plain comment.",
+  "automations.builtin.dexAlertsDescription":
+    "When a Monitor alert opens, Dex looks into what caused it with the organization's data, acknowledges it with a note on what it found, and posts it where the organization's alerts skill says. It runs as Dex, with Dex's role in this organization, and only while Dex is a member here. Off, alerts wait for someone to acknowledge them.",
   "automations.builtin.description":
     "Studio runs this automation for the board. It follows the board's column instructions and skills; change them there.",
   "automations.columnTransitionDialog.title": "When a card enters a column",

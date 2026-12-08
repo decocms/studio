@@ -2001,7 +2001,8 @@ export type AutomationTriggerType =
   | "chat_pr_opened"
   | "card_mention"
   | "jira_transition"
-  | "github_pull_request";
+  | "github_pull_request"
+  | "alert_opened";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks

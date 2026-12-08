@@ -136,7 +136,8 @@ export interface AutomationTrigger {
     | "chat_pr_opened"
     | "card_mention"
     | "jira_transition"
-    | "github_pull_request";
+    | "github_pull_request"
+    | "alert_opened";
   cron_expression: string | null;
   connection_id: string | null;
   event_type: string | null;

@@ -199,6 +199,7 @@ export const automations = {
     "Um novo token será gerado e o token atual deixará de funcionar. Quaisquer remetentes que usem o token antigo devem ser atualizados.",
   "automations.triggerCard.starterRemoved": "Disparador removido",
   "automations.triggerCard.webhookPostToFire": "Webhook · POST para disparar",
+  "automations.triggerCard.alertOpened": "Um alerta do Monitor abre",
   "automations.builtin.badge": "Nativa",
   "automations.builtin.implementerDescription":
     "Pega cada card sem dono que chega em In Progress e trabalha nele como o Super Agent. É também o que roda quando alguém clica em Run ou Re-run num card, delega um card ao agente, ou o board tenta uma run de novo. Desligar faz ele parar de pegar cards sozinho; o Run num card continua funcionando. A run segue as instruções e skills da coluna In Progress no board; mude lá.",
@@ -212,6 +213,8 @@ export const automations = {
     "Quando um chat sem card abre um pull request por uma tool do provedor, coloca ele no board: escolhe o card aberto a que o trabalho pertence, ou cria um, linka o pull request e o chat, e passa o card ao Super Agent para o Reviewer pegar. Desligada, o pull request fica fora do board. Um chat já linkado a um card nunca é tocado.",
   "automations.builtin.mentionsDescription":
     "Mencione o Super Agent nos comentários de um card para rodá-lo ali. Sem run no card, o comentário começa um, e o agente responde na thread desse comentário; com um run em andamento, o comentário vai para esse run. Uma resposta na thread de um run vai para esse run, e retoma um que já terminou. Um run por vez em cada card. Desligada, uma menção é um comentário comum.",
+  "automations.builtin.dexAlertsDescription":
+    "Quando um alerta do Monitor abre, o Dex investiga a causa com os dados da organização, dá o ack com uma nota do que encontrou e posta onde a skill de alertas da organização disser. Roda como o Dex, com o papel dele nesta organização, e só enquanto o Dex for membro dela. Desligada, os alertas esperam alguém dar o ack.",
   "automations.builtin.description":
     "O Studio roda esta automação para o board. Ela segue as instruções e skills das colunas do board; mude lá.",
   "automations.columnTransitionDialog.title":

@@ -256,5 +256,23 @@ describe("built-in automations (real Postgres)", () => {
     );
     expect(builtinOwningStarter("card_mention")).toBe("Super Agent mentions");
     expect(builtinOwningStarter("board_column_transition")).toBeUndefined();
+    expect(builtinOwningStarter("alert_opened")).toBeUndefined();
+  });
+
+  it("seeds Dex: alerts in every org, with its prompt", async () => {
+    await member("org_1", "user_1", "2026-01-01T00:00:00Z");
+    await member("org_test", "user_test", "2026-01-01T00:00:00Z");
+
+    await ensureBuiltinAutomations(database.db);
+
+    const { rows } = await sql<{ organization_id: string; messages: string }>`
+      select a.organization_id, a.messages
+        from automations a
+        join automation_triggers t on t.automation_id = a.id
+       where a.system_key = 'dex_alerts' and t.type = 'alert_opened'
+       order by a.organization_id
+    `.execute(database.db);
+    expect(rows.map((r) => r.organization_id)).toEqual(["org_1", "org_test"]);
+    expect(rows[0]!.messages).toContain("Alerts section of the `dex` skill");
   });
 });

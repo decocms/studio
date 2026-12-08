@@ -34,6 +34,10 @@
  * - Move cards from linked chats runs no agent: its starter is the board's run reactions, gated in `TaskBoardStorage.runMovesLinkedCards`.
  * - Ship merged pull requests and Track chat pull requests run no agent: their starter is code gated on `builtinActive`.
  * - Super Agent mentions: its starter is a comment (`tools/task-board/mention-runs.ts`), and its card step starts the run without claiming the card and ties it to the comment (`card-run.ts`).
+ * - Dex: alerts runs as Dex, not with the org's context, and only in an org
+ *   Dex is a member of; elsewhere its fires skip (`withRunner`,
+ *   `fireContext`). It is the one built-in with its own prompt, and its
+ *   starter, `alert_opened`, stays open to people.
  *
  * A new built-in adds its special case to this list. Its board run takes its
  * instructions from the board's column prompts, which is where an org
@@ -71,6 +75,14 @@ export const CHAT_PR_SYSTEM_KEY = "chat_pr";
 /** Runs the Super Agent on a card when a comment mentions it, and carries
  *  replies in a run's comment thread to that run. */
 export const MENTIONS_SYSTEM_KEY = "agent_mentions";
+
+/** Dex looks into each Monitor alert; what it does lives in the `dex`
+ *  skill's Alerts section. */
+export const DEX_ALERTS_SYSTEM_KEY = "dex_alerts";
+
+const DEX_ALERTS_PROMPT =
+  "A Monitor alert opened; it is in the event below. " +
+  "Follow the Alerts section of the `dex` skill.";
 
 const BUILTINS = [
   {
@@ -115,7 +127,21 @@ const BUILTINS = [
     columnKey: null,
     fromKind: null,
   },
+  {
+    key: DEX_ALERTS_SYSTEM_KEY,
+    name: "Dex: alerts",
+    triggerType: "alert_opened",
+    columnKey: null,
+    fromKind: null,
+    prompt: DEX_ALERTS_PROMPT,
+  },
 ] as const;
+
+/** Built-ins whose starter people's automations can use too. */
+const SHARED_STARTERS: string[] = [
+  IMPLEMENTER_SYSTEM_KEY,
+  DEX_ALERTS_SYSTEM_KEY,
+];
 
 /** The agent every built-in runs as: the org's Super Agent. */
 const SUPER_AGENT_PREFIX = getDecopilotId("");
@@ -137,13 +163,19 @@ export async function ensureBuiltinAutomations(
           from member m
          order by m."organizationId", m."createdAt" asc`;
   for (const builtin of BUILTINS) {
+    const messages =
+      "prompt" in builtin
+        ? JSON.stringify([
+            { role: "user", parts: [{ type: "text", text: builtin.prompt }] },
+          ])
+        : "[]";
     await sql`
       with owners as (${owners}), seeded as (
         insert into automations
           (id, organization_id, name, active, created_by, messages, models,
            virtual_mcp_id, system_key)
         select 'auto_' || ${builtin.key} || '_' || org_id, org_id,
-               ${builtin.name}, true, user_id, '[]', '{"tier":"smart"}',
+               ${builtin.name}, true, user_id, ${messages}, '{"tier":"smart"}',
                ${SUPER_AGENT_PREFIX} || org_id, ${builtin.key}
           from owners
         on conflict (organization_id, system_key)
@@ -162,7 +194,7 @@ export async function ensureBuiltinAutomations(
  *  can't use it. */
 export function builtinOwningStarter(type: string): string | undefined {
   return BUILTINS.find(
-    (b) => b.triggerType === type && b.key !== IMPLEMENTER_SYSTEM_KEY,
+    (b) => b.triggerType === type && !SHARED_STARTERS.includes(b.key),
   )?.name;
 }
 

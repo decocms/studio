@@ -124,5 +124,11 @@
  *
  * Version 18 adds `alertEmailWorkflow`. Like 14 and 16, a new workflow needs
  * the bump only because the source guard keys on the fileset.
+ *
+ * Version 19 adds a `dispatchAlertsOpened` step to `orderMonitorWorkflow`
+ * (before `planForecasts`) and to the end of `trafficMonitorWorkflow`, and
+ * widens what `evaluateStore:*` and `evaluateOrgTraffic:*` record with the
+ * alerts that step starts the `alert_opened` automations of. An in-flight v18
+ * tick strands; the next tick reads the same lake.
  */
-export const DBOS_WORKFLOW_VERSION = "18";
+export const DBOS_WORKFLOW_VERSION = "19";
