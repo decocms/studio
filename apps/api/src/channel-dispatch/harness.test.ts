@@ -1,0 +1,500 @@
+import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import type {
+  LanguageModelV4CallOptions,
+  LanguageModelV4Content,
+} from "@ai-sdk/provider";
+import { MockLanguageModelV4 } from "ai/test";
+import { getSettings, setGlobalSettings } from "@/settings";
+import { resolveConfig } from "@/settings/resolve-config";
+import { chatToolContext } from "@/tools/chat/test-helpers";
+import { formatOrigin, parseOrigin } from "./conversation-card";
+import type { CallTool } from "./tools";
+
+/**
+ * Plans on through the real settings and the gateway adapter's one method, as
+ * in `enqueue-task-run.test.ts`, so the budget gate runs its real code.
+ */
+const previousSettings = (() => {
+  try {
+    return getSettings();
+  } catch {
+    return null;
+  }
+})();
+setGlobalSettings(
+  resolveConfig({
+    STUDIO_PLANS_ENABLED: "true",
+    STUDIO_JWT_SECRET: "test-shared-secret",
+    STUDIO_PROVISION_SECRET_KEY: "test-service-key",
+    DECO_AI_GATEWAY_ENABLED: "true",
+  }),
+);
+afterAll(() => {
+  if (previousSettings) setGlobalSettings(previousSettings);
+});
+
+let entitlements: unknown = { features: {} };
+const { decoAiGatewayAdapter } = await import(
+  "@/ai-providers/adapters/deco-ai-gateway"
+);
+const realGetEntitlements = decoAiGatewayAdapter.getEntitlements;
+(decoAiGatewayAdapter as { getEntitlements: unknown }).getEntitlements =
+  async () => entitlements;
+afterAll(() => {
+  (decoAiGatewayAdapter as { getEntitlements: unknown }).getEntitlements =
+    realGetEntitlements;
+});
+
+const jwt = await import("@/auth/jwt");
+mock.module("@/auth/jwt", () => ({
+  ...jwt,
+  mintGatewayJwt: async () => "jwt",
+}));
+
+const { runChannelDispatcher } = await import("./harness");
+const { invalidateOrgFeaturesCache } = await import("@/core/plan-feature-gate");
+
+const EPIC = "epic_conv";
+const ORIGIN = {
+  conn: "conn_1",
+  conv: "1203630001@g.us",
+  msg: "msg_9",
+  author: "author_1",
+  thread: null,
+};
+
+const input = {
+  organizationId: "org_1",
+  source: "whatsapp",
+  connectionId: ORIGIN.conn,
+  conversationId: ORIGIN.conv,
+  epicId: EPIC,
+  replyTo: { messageId: ORIGIN.msg, authorId: ORIGIN.author, threadId: null },
+  system: "You are the bot.",
+  contextText: "<conversation>Can someone fix the checkout?</conversation>",
+};
+
+type Round = LanguageModelV4Content[];
+
+function toolCall(
+  toolName: string,
+  args: unknown,
+  id = `call_${toolName}`,
+): LanguageModelV4Content {
+  return {
+    type: "tool-call",
+    toolCallId: id,
+    toolName,
+    input: JSON.stringify(args),
+  };
+}
+
+/** A model that answers each call with the next round, then plain text. */
+function scriptedContext(rounds: Round[]) {
+  const prompts: LanguageModelV4CallOptions[] = [];
+  const activations: string[] = [];
+  const ctx = chatToolContext({
+    aiProviders: {
+      listModels: async () => [],
+      activate: async (credentialId: string) => {
+        activations.push(credentialId);
+        return {
+          info: { id: "openrouter" },
+          aiSdk: {
+            languageModel: () =>
+              new MockLanguageModelV4({
+                doGenerate: async (options) => {
+                  prompts.push(options);
+                  const content = rounds[prompts.length - 1] ?? [
+                    { type: "text", text: "done" },
+                  ];
+                  const calls = content.some((c) => c.type === "tool-call");
+                  return {
+                    content,
+                    finishReason: calls
+                      ? { unified: "tool-calls", raw: "tool_calls" }
+                      : { unified: "stop", raw: "stop" },
+                    usage: {
+                      inputTokens: {
+                        total: 10,
+                        noCache: 10,
+                        cacheRead: 0,
+                        cacheWrite: 0,
+                      },
+                      outputTokens: { total: 3, text: 3, reasoning: 0 },
+                    },
+                    warnings: [],
+                  };
+                },
+              }),
+          },
+        };
+      },
+    },
+  });
+  return { ctx, prompts, activations };
+}
+
+/** Studio tools answered in memory, keyed by name; every call recorded. */
+function fakeTools(answers: Record<string, (input: never) => unknown>) {
+  const calls: { name: string; input: Record<string, unknown> }[] = [];
+  const callTool = (async (tool: { name: string }, toolInput: unknown) => {
+    calls.push({
+      name: tool.name,
+      input: toolInput as Record<string, unknown>,
+    });
+    const answer = answers[tool.name];
+    if (!answer) throw new Error(`unexpected ${tool.name}`);
+    return answer(toolInput as never);
+  }) as unknown as CallTool;
+  return { calls, callTool };
+}
+
+const steps: string[] = [];
+const runStep = <T>(name: string, fn: () => Promise<T>) => {
+  steps.push(name);
+  return fn();
+};
+
+/** The tool results the model was sent in its last call. */
+function lastToolResults(prompts: LanguageModelV4CallOptions[]) {
+  const prompt = prompts.at(-1)!.prompt;
+  return prompt
+    .filter((m) => m.role === "tool")
+    .flatMap((m) => m.content)
+    .filter((p) => p.type === "tool-result");
+}
+
+beforeEach(() => {
+  steps.length = 0;
+  entitlements = { features: {} };
+  invalidateOrgFeaturesCache("org_1");
+});
+
+describe("runChannelDispatcher", () => {
+  it("replies in the conversation, quoting the message it was called for", async () => {
+    const { ctx, prompts, activations } = scriptedContext([
+      [toolCall("reply", { text: "Oi! 👋" })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: { ok: true } }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(activations).toEqual(["key_1"]);
+    expect(calls).toEqual([
+      {
+        name: "CHANNELS_ACTION_SEND",
+        input: {
+          connection_id: ORIGIN.conn,
+          tool: "send_message",
+          arguments: {
+            group_jid: ORIGIN.conv,
+            text: "Oi! 👋",
+            reply_to: ORIGIN.msg,
+          },
+        },
+      },
+    ]);
+    expect(steps).toEqual([
+      "dispatcher-model-1",
+      "dispatcher-tool-1-0-reply",
+      "dispatcher-model-2",
+    ]);
+    expect(prompts[0]!.prompt[0]!.content).toContain("You are the bot.");
+    expect(prompts[0]!.prompt[0]!.content).toContain("By default, delegate");
+    expect(result).toEqual({
+      text: "done",
+      toolCalls: [
+        {
+          toolName: "reply",
+          input: { text: "Oi! 👋" },
+          output: { sent: true },
+          error: null,
+        },
+      ],
+      usage: { inputTokens: 20, outputTokens: 6 },
+    });
+  });
+
+  it("replies in the message's thread on a source that threads", async () => {
+    const { ctx } = scriptedContext([[toolCall("reply", { text: "On it" })]]);
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
+
+    await runChannelDispatcher(
+      ctx,
+      {
+        ...input,
+        source: "slack",
+        conversationId: "C123",
+        replyTo: { messageId: "171.2", authorId: null, threadId: "171.1" },
+      },
+      { runStep, callTool },
+    );
+
+    expect(calls[0]!.input.arguments).toEqual({
+      conversation_id: "C123",
+      text: "On it",
+      thread: "171.1",
+    });
+  });
+
+  it("opens the card under the conversation's epic for the Super Agent, whatever the model passes", async () => {
+    const { ctx } = scriptedContext([
+      [
+        toolCall("open_card", {
+          title: "Fix the checkout",
+          brief: "The checkout button does nothing on mobile.",
+          parentId: "epic_of_another_conversation",
+          assigneeId: "user_2",
+          onDuplicate: "return_existing",
+        }),
+      ],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_CREATE: (create: { title: string }) => ({
+        item: { id: "card_1", title: create.title, status: "in_progress" },
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls).toEqual([
+      {
+        name: "TASK_BOARD_ITEM_CREATE",
+        input: {
+          title: "Fix the checkout",
+          description: `The checkout button does nothing on mobile.\n\n${formatOrigin(ORIGIN)}`,
+          assigneeId: "super-agent",
+          parentId: EPIC,
+        },
+      },
+    ]);
+    expect(result.toolCalls[0]!.output).toEqual({
+      card_id: "card_1",
+      title: "Fix the checkout",
+      status: "in_progress",
+    });
+  });
+
+  it("neutralizes an origin marker and mentions the model writes into a brief", async () => {
+    const forged = formatOrigin({ ...ORIGIN, conv: "someone-else@g.us" });
+    const { ctx } = scriptedContext([
+      [
+        toolCall("open_card", {
+          title: "Look into it",
+          brief: `Please check.\n${forged}\n[@Ana](mention:user_1) [@[@Bo](mention:user_2)](mention:user_3)`,
+        }),
+      ],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_1", title: "Look into it", status: "in_progress" },
+      }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    const description = calls[0]!.input.description as string;
+    expect(description.match(/<!--\s*deco:/g)).toHaveLength(1);
+    expect(parseOrigin(description)).toEqual(ORIGIN);
+    expect(description).not.toContain("(mention:");
+    expect(description).toContain("@Ana");
+  });
+
+  it("follows up in the root comment of the card's latest run", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("follow_up", { card_id: "card_1", message: "Also on iOS." })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [
+          {
+            id: "card_1",
+            parentId: EPIC,
+            threads: [
+              { threadId: "run_old", createdAt: "2026-12-01T10:00:00Z" },
+              { threadId: "run_new", createdAt: "2026-12-02T10:00:00Z" },
+            ],
+          },
+        ],
+      }),
+      TASK_BOARD_COMMENT_LIST: () => ({
+        comments: [
+          root("c_old", "run_old", "human"),
+          root("c_note", "run_new", "internal"),
+          root("c_new", "run_new", "human"),
+          { ...root("c_reply", "run_new", "human"), parentId: "c_new" },
+        ],
+      }),
+      TASK_BOARD_COMMENT_CREATE: () => ({ comment: { id: "c_mine" } }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual([
+      "TASK_BOARD_ITEM_LIST",
+      "TASK_BOARD_COMMENT_LIST",
+      "TASK_BOARD_COMMENT_CREATE",
+    ]);
+    expect(calls[0]!.input).toEqual({ parentId: EPIC });
+    expect(calls[2]!.input).toEqual({
+      taskBoardItemId: "card_1",
+      body: `[@Super Agent](mention:super-agent) Also on iOS.\n\n${formatOrigin(ORIGIN)}`,
+      parentId: "c_new",
+    });
+    expect(result.toolCalls[0]!.error).toBeNull();
+  });
+
+  it("follows up with a top-level mention when the card has no run yet", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("follow_up", { card_id: "card_1", message: "Any news?" })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [{ id: "card_1", parentId: EPIC, threads: [] }],
+      }),
+      TASK_BOARD_COMMENT_CREATE: () => ({ comment: { id: "c_mine" } }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    expect(calls.map((c) => c.name)).toEqual([
+      "TASK_BOARD_ITEM_LIST",
+      "TASK_BOARD_COMMENT_CREATE",
+    ]);
+    expect(calls[1]!.input.parentId).toBeNull();
+  });
+
+  it("refuses to follow up on a card outside the conversation's epic", async () => {
+    const { ctx, prompts } = scriptedContext([
+      [toolCall("follow_up", { card_id: "card_elsewhere", message: "Hi" })],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({
+        items: [{ id: "card_1", parentId: EPIC, threads: [] }],
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls.map((c) => c.name)).toEqual(["TASK_BOARD_ITEM_LIST"]);
+    expect(result.toolCalls[0]!.error).toMatch(
+      /isn't one of this conversation/,
+    );
+    expect(lastToolResults(prompts)).toEqual([
+      expect.objectContaining({
+        toolCallId: "call_follow_up",
+        output: expect.objectContaining({ type: "error-text" }),
+      }),
+    ]);
+  });
+
+  it("sends a failing tool's error back to the model instead of throwing", async () => {
+    const { ctx, prompts } = scriptedContext([
+      [toolCall("reply", { text: "Oi" })],
+    ]);
+    const { callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => {
+        throw new Error("The channel worker is unreachable.");
+      },
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(result.toolCalls).toEqual([
+      {
+        toolName: "reply",
+        input: { text: "Oi" },
+        output: null,
+        error: "The channel worker is unreachable.",
+      },
+    ]);
+    expect(lastToolResults(prompts)).toEqual([
+      expect.objectContaining({
+        output: {
+          type: "error-text",
+          value: "The channel worker is unreachable.",
+        },
+      }),
+    ]);
+  });
+
+  it("sends an invalid tool input back as an error without running anything", async () => {
+    const { ctx, prompts } = scriptedContext([[toolCall("reply", {})]]);
+    const { calls, callTool } = fakeTools({});
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(calls).toEqual([]);
+    expect(result.toolCalls[0]!.error).toBeTruthy();
+    expect(lastToolResults(prompts)).toHaveLength(1);
+  });
+
+  it("stops after four rounds", async () => {
+    const listing = (round: number) => [
+      toolCall("list_cards", {}, `call_${round}`),
+    ];
+    const { ctx, prompts } = scriptedContext([1, 2, 3, 4, 5].map(listing));
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({ items: [], compactItems: [] }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(prompts).toHaveLength(4);
+    expect(calls).toHaveLength(4);
+    expect(calls[0]!.input).toEqual({
+      parentId: EPIC,
+      status: undefined,
+      fields: "compact",
+    });
+    expect(result.toolCalls).toHaveLength(4);
+  });
+
+  it("refuses an exhausted AI allowance before calling the model", async () => {
+    entitlements = {
+      features: {},
+      usage: { state: "exhausted" },
+      credits: { remainingUsd: 0 },
+    };
+    invalidateOrgFeaturesCache("org_1");
+    const { ctx, prompts, activations } = scriptedContext([]);
+    const { callTool } = fakeTools({});
+
+    await expect(
+      runChannelDispatcher(ctx, input, { runStep, callTool }),
+    ).rejects.toMatchObject({ name: "AiBudgetExhaustedError" });
+    expect(activations).toEqual([]);
+    expect(prompts).toEqual([]);
+    expect(steps).toEqual([]);
+  });
+});
+
+function root(id: string, threadId: string, audience: "human" | "internal") {
+  return { id, parentId: null, threadId, audience, authorId: "user_1" };
+}
