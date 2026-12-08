@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { Kysely } from "kysely";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { fetchRolePermissions } from "../core/context-factory";
 import type { StudioDatabase } from "../database";
@@ -74,10 +75,10 @@ describe("ensureBotRole", () => {
       .where("role", "=", BOT_ROLE)
       .execute();
 
-    await addChannelsToBotRoles(database.db);
+    await addChannelsToBotRoles(database.db as unknown as Kysely<unknown>);
 
     const self = (await fetchRolePermissions(database.db, "org_1", BOT_ROLE))
-      .self;
+      ?.self;
     for (const tool of [
       "MONITORING_STATS",
       "AUTOMATION_LIST",
@@ -90,7 +91,7 @@ describe("ensureBotRole", () => {
     ).toEqual({ self: ["*"] });
     // What the migration adds is what a new bot role gets.
     expect(
-      (await fetchRolePermissions(database.db, "org_123", BOT_ROLE)).self,
+      (await fetchRolePermissions(database.db, "org_123", BOT_ROLE))?.self,
     ).toEqual(botRolePermission().self);
   });
 });
