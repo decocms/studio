@@ -88,15 +88,7 @@ const FEED_MAX_BYTES = 8_000;
 
 const inputs = {
   reply: z.object({
-    text: z.string().trim().min(1).max(4_000),
-    reply_to: z
-      .string()
-      .min(1)
-      .max(512)
-      .optional()
-      .describe(
-        "Id of another message of this conversation to answer. Defaults to the message you were called for. Refused on a channel that answers in threads (Slack).",
-      ),
+    text: z.string().trim().min(1).max(4_096),
   }),
   open_card: z.object({
     title: z.string().trim().min(1).max(MAX_TASK_TITLE_LENGTH),
@@ -161,7 +153,12 @@ const DISPATCHER_TOOLS = {
 /** The send binding's conversation, or null when it can't reach this one:
  *  WhatsApp DMs wait for send_message to take more than groups. */
 function replyTarget(scope: DispatchScope) {
-  const conversation = actionOf(scope.source, "send_message").conversation;
+  let conversation: ReturnType<typeof actionOf>["conversation"];
+  try {
+    conversation = actionOf(scope.source, "send_message").conversation;
+  } catch {
+    return null; // No send_message on this source.
+  }
   return conversation &&
     (!conversation.shape || conversation.shape.test(scope.conversationId))
     ? conversation
@@ -250,6 +247,13 @@ function withoutPings(text: string, scope: DispatchScope): string {
   }
 }
 
+/** The longest message each source's send takes. */
+const REPLY_LIMIT: Record<string, number> = {
+  discord: 2_000,
+  slack: 4_000,
+  whatsapp: 4_096,
+};
+
 async function reply(
   args: z.infer<typeof inputs.reply>,
   scope: DispatchScope,
@@ -262,21 +266,23 @@ async function reply(
       `${scope.source} can't send a reply into this conversation.`,
     );
   }
+  const text = withoutPings(args.text, scope);
+  const max = REPLY_LIMIT[scope.source] ?? 2_000;
+  if (text.length > max) {
+    throw new Error(
+      `The reply is ${text.length} characters and ${scope.source} takes ${max}: shorten it.`,
+    );
+  }
   const sendArgs: Record<string, unknown> = {
     [conversation.arg]: scope.conversationId,
-    text: withoutPings(args.text, scope),
+    text,
   };
-  // A `thread` argument places the answer in the message's thread; any other
-  // reply argument quotes one message.
+  // Only the message the dispatcher was called for is answered: a quote
+  // notifies its writer. A `thread` argument answers in its thread instead.
   if (conversation.replyTo === "thread") {
-    if (args.reply_to) {
-      throw new Error(
-        "This channel answers in the message's thread: leave reply_to out.",
-      );
-    }
     sendArgs.thread = scope.replyTo.threadId ?? scope.replyTo.messageId;
   } else if (conversation.replyTo) {
-    sendArgs[conversation.replyTo] = args.reply_to ?? scope.replyTo.messageId;
+    sendArgs[conversation.replyTo] = scope.replyTo.messageId;
   }
   attempt.wrote = true;
   try {
@@ -286,7 +292,8 @@ async function reply(
       arguments: sendArgs,
     });
   } catch (err) {
-    // Refused before reaching the channel: nothing was sent.
+    // Refused before reaching the channel, which happens while the message is
+    // not yet in Studio's copy of the conversation: nothing was sent.
     if (
       err instanceof Error &&
       (err.message === NOT_ITS_CONVERSATION || err.message === NOT_ITS_MESSAGE)
@@ -307,15 +314,9 @@ async function openCard(
   const title = neutralizeWritten(args.title).slice(0, MAX_TASK_TITLE_LENGTH);
   const origin = originOf(scope);
   const description = `${neutralizeWritten(args.brief)}\n\n${formatOrigin(origin)}`;
-  // A step that ran but was not recorded runs again on replay, and the card
-  // it opened stands in for a second one. Steps run in order, so that is the
-  // one card from this message no earlier call opened: its column names this
-  // message even after a retitle or reassignment. A column still empty (cut
-  // off between create and set) falls back to the title and assignee, and is
-  // set now. A card cut off before its run fired sits In Progress with no
-  // run: a board gap, since stall recovery only looks at cards with threads.
-  // Candidates come from the marker, so a card whose description lost it is
-  // missed; a storage lookup by origin would close that.
+  // On replay, the cut-off step's card (the one from this message no earlier
+  // call opened) stands in for a second: found by its column, or by title and
+  // assignee while the column is empty. It may sit In Progress with no run.
   const { items } = await callTool(TASK_BOARD_ITEM_LIST, {
     parentId: scope.epicId,
   });
@@ -351,7 +352,10 @@ async function openCard(
     assigneeId: SUPER_AGENT_ASSIGNEE_ID,
     parentId: scope.epicId,
   });
-  await setOrigin(item.id, origin);
+  // The card exists either way: until its column is set it posts nothing back.
+  await setOrigin(item.id, origin).catch((err) =>
+    console.error("[channel-dispatch] setChannelOrigin failed", item.id, err),
+  );
   return { card_id: item.id, title: item.title, status: item.status };
 }
 

@@ -1,4 +1,12 @@
-import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import {
+  afterAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
 import type {
   LanguageModelV4CallOptions,
   LanguageModelV4Content,
@@ -574,25 +582,70 @@ describe("runChannelDispatcher", () => {
     expect(prompts).toEqual([]);
     expect(steps).toEqual(["dispatcher-epic", "dispatcher-model-1"]);
   });
-  it("refuses reply_to on a source that answers in threads", async () => {
+  it("quotes only the message it was called for, whatever reply_to the model adds", async () => {
     const { ctx } = scriptedContext([
-      [toolCall("reply", { text: "On it", reply_to: "171.0" })],
+      [toolCall("reply", { text: "On it", reply_to: "msg_someone_else" })],
     ]);
-    const { calls, callTool } = fakeTools({});
+    const { calls, callTool } = fakeTools({
+      CHANNELS_ACTION_SEND: () => ({ result: {} }),
+    });
 
-    const result = await runChannelDispatcher(
-      ctx,
-      {
-        ...input,
-        source: "slack",
-        conversationId: "C123",
-        replyTo: { messageId: "171.2", authorId: null, threadId: "171.1" },
-      },
-      { runStep, callTool },
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    expect(calls[0]!.input.arguments).toEqual({
+      group_jid: ORIGIN.conv,
+      text: "On it",
+      reply_to: ORIGIN.msg,
+    });
+  });
+
+  it.each(["gchat", "teams", "fax"])(
+    "offers no reply tool on %s, which has no send_message",
+    async (source) => {
+      const { ctx, prompts } = scriptedContext([]);
+
+      await runChannelDispatcher(
+        ctx,
+        { ...input, source },
+        { runStep, callTool: fakeTools({}).callTool },
+      );
+
+      expect(prompts[0]!.tools?.map((t) => t.name)).not.toContain("reply");
+    },
+  );
+
+  it("returns the card when its origin column can't be written", async () => {
+    const { ctx } = scriptedContext([
+      [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
+    ]);
+    (
+      ctx.storage.taskBoard as unknown as { setChannelOrigin: () => unknown }
+    ).setChannelOrigin = async () => {
+      throw new Error("db down");
+    };
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const { callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({ items: [] }),
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_1", title: "Fix the checkout", status: "todo" },
+      }),
+    });
+
+    const result = await runChannelDispatcher(ctx, input, {
+      runStep,
+      callTool,
+    });
+
+    expect(result.toolCalls[0]).toMatchObject({
+      output: { card_id: "card_1" },
+      error: null,
+    });
+    expect(logged).toHaveBeenCalledWith(
+      "[channel-dispatch] setChannelOrigin failed",
+      "card_1",
+      expect.any(Error),
     );
-
-    expect(calls).toEqual([]);
-    expect(result.toolCalls[0]!.error).toMatch(/leave reply_to out/);
+    logged.mockRestore();
   });
 
   it("returns the card a re-run step already opened for this message instead of a second one", async () => {
@@ -896,9 +949,9 @@ describe("runChannelDispatcher at-most-once and limits", () => {
     expect(result.toolCalls[0]!.output).toEqual({ skipped: "possibly_sent" });
   });
 
-  it("lets a reply refused before sending be retried", async () => {
+  it("lets a reply refused as too long be retried shorter", async () => {
     const { ctx } = scriptedContext([
-      [toolCall("reply", { text: "On it", reply_to: "171.0" }, "r1")],
+      [toolCall("reply", { text: "a".repeat(2_001) }, "r1")],
       [toolCall("reply", { text: "On it" }, "r2")],
     ]);
     const { calls, callTool } = fakeTools({
@@ -907,21 +960,44 @@ describe("runChannelDispatcher at-most-once and limits", () => {
 
     const result = await runChannelDispatcher(
       ctx,
-      {
-        ...input,
-        source: "slack",
-        conversationId: "C123",
-        replyTo: { messageId: "171.2", authorId: null, threadId: "171.1" },
-      },
+      { ...input, source: "discord", conversationId: "123456" },
       { runStep, callTool },
     );
 
     expect(calls.map((c) => c.name)).toEqual(["CHANNELS_ACTION_SEND"]);
     expect(result.toolCalls.map((c) => c.error)).toEqual([
-      "This channel answers in the message's thread: leave reply_to out.",
+      "The reply is 2001 characters and discord takes 2000: shorten it.",
       null,
     ]);
   });
+
+  it.each([
+    ["slack", "C123", "a".repeat(4_001), 4_001],
+    // Neutralizing the ping adds a character past WhatsApp's 4096.
+    ["whatsapp", ORIGIN.conv, `@everyone ${"a".repeat(4_086)}`, 4_097],
+  ])(
+    "refuses a reply longer than %s takes",
+    async (source, conversationId, text, length) => {
+      const { ctx } = scriptedContext([[toolCall("reply", { text })]]);
+      const { calls, callTool } = fakeTools({});
+
+      const result = await runChannelDispatcher(
+        ctx,
+        {
+          ...input,
+          source,
+          conversationId,
+          replyTo: { messageId: "171.2", authorId: null, threadId: null },
+        },
+        { runStep, callTool },
+      );
+
+      expect(calls).toEqual([]);
+      expect(result.toolCalls[0]!.error).toContain(
+        `The reply is ${length} characters`,
+      );
+    },
+  );
 
   it("doesn't count card writes refused before writing", async () => {
     const refused = [1, 2, 3, 4, 5].map((n) =>
@@ -1129,7 +1205,7 @@ describe("runChannelDispatcher at-most-once and limits", () => {
 
   it("frees the reply slot when the send is refused as another message's", async () => {
     const { ctx } = scriptedContext([
-      [toolCall("reply", { text: "On it", reply_to: "msg_other" }, "r1")],
+      [toolCall("reply", { text: "On it" }, "r1")],
       [toolCall("reply", { text: "On it" }, "r2")],
     ]);
     let sends = 0;
