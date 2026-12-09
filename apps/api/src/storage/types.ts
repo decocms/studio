@@ -449,6 +449,17 @@ export interface ChannelAccountTakeoverCodeTable {
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
+/** Where to signal the end of a thread's current run (migration 295). */
+export interface ThreadRunNotifyTable {
+  thread_id: string;
+  organization_id: string;
+  message_id: string;
+  fence_token: string;
+  url: string;
+  encrypted_secret: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 // Channels (migration 276, schema `channels`).
 type ChannelsOptional<T> = ColumnType<T | null, T | null | undefined, T | null>;
 type ChannelsOptionalStamp = ColumnType<
@@ -3172,6 +3183,7 @@ export interface Database {
   threads: ThreadTable;
   thread_messages: ThreadMessageTable;
   thread_message_parts: ThreadMessagePartTable;
+  thread_run_notify: ThreadRunNotifyTable;
   async_research_jobs: AsyncResearchJobTable;
 
   // Member tags tables

@@ -108,6 +108,8 @@ export interface DeliverToThreadInput<M extends DeliverableMessage> {
    */
   workflowID?: string;
   source: ThreadGateContext["source"];
+  /** Where to signal the queued run's end. A live delivery joins a run already going and arms nothing. */
+  notify?: ThreadGateContext["notify"];
   /**
    * The dispatch request for the queued turn. Called after the message is
    * stored and only when it is queued.
@@ -192,7 +194,12 @@ export async function deliverToThread<M extends DeliverableMessage>(
 
   const request = await input.buildRequest(message);
   const enqueued = await enqueueThreadRun(
-    { threadId, request, source: input.source },
+    {
+      threadId,
+      request,
+      source: input.source,
+      ...(input.notify ? { notify: input.notify } : {}),
+    },
     { workflowID },
   );
   return { delivery: "queued", workflowID: enqueued.workflowID, message };

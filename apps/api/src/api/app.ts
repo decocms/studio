@@ -243,6 +243,8 @@ import { NatsStreamBuffer } from "./routes/decopilot/nats-stream-buffer";
 import { RunRegistry } from "./routes/decopilot/run-registry";
 import type { RunReactorDeps } from "./routes/decopilot/run-reactor";
 import { emitTerminalThreadStatus } from "./routes/decopilot/thread-status-events";
+import { createRunEndNotifier } from "./routes/decopilot/run-notify";
+import { CredentialVault } from "../encryption/credential-vault";
 import { SqlThreadStorage } from "../storage/threads";
 import { setBoardMoveListener, TaskBoardStorage } from "../storage/task-board";
 import { advanceTasksToReviewOnThreadFinish } from "../tools/task-board/run-reactions";
@@ -1227,6 +1229,10 @@ export async function createApp(options: CreateAppOptions = {}) {
   setConnectionCircuitStore(connectionCircuitStore);
 
   const threadStorage = new SqlThreadStorage(database.db);
+  const notifyRunEnd = createRunEndNotifier({
+    db: database.db,
+    vault: new CredentialVault(getSettings().encryptionKey),
+  });
 
   const cancelReactorDeps: RunReactorDeps = {
     storage: threadStorage,
@@ -1235,12 +1241,14 @@ export async function createApp(options: CreateAppOptions = {}) {
     // reaches the projector, so this reactor is its only terminal writer — and
     // owes the board the pass the projector's own terminals already run. Same
     // storages, built here because this wiring precedes theirs.
-    onThreadFinished: async (threadId, orgId) =>
-      advanceTasksToReviewOnThreadFinish(
+    onThreadFinished: async (threadId, orgId) => {
+      await notifyRunEnd(threadId, "failed");
+      await advanceTasksToReviewOnThreadFinish(
         new TaskBoardStorage(database.db),
         threadId,
         orgId,
-      ),
+      );
+    },
   };
 
   const runRegistry = new RunRegistry(cancelReactorDeps);
@@ -1909,6 +1917,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       // null on a no-op (already terminal) → no double-publish.
       emitTerminalThreadStatus(sseHub, orgId, runId, flipped);
       if (flipped) {
+        await notifyRunEnd(runId, "completed");
         await advanceTasksToReviewOnThreadFinish(
           projectorTaskBoard,
           runId,
@@ -1931,6 +1940,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         orgId,
       );
       emitTerminalThreadStatus(sseHub, orgId, runId, flipped);
+      if (flipped) await notifyRunEnd(runId, "requires_action");
       return flipped;
     },
     markRunFailed: async (runId, orgId, reason, kind) => {
@@ -1942,6 +1952,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       );
       emitTerminalThreadStatus(sseHub, orgId, runId, flipped);
       if (flipped) {
+        await notifyRunEnd(runId, "failed");
         await advanceTasksToReviewOnThreadFinish(
           projectorTaskBoard,
           runId,

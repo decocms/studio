@@ -35,6 +35,8 @@ import {
 } from "@/api/routes/decopilot/run-status-stage";
 import { mintRunFenceToken } from "@/api/routes/decopilot/dispatch-fence";
 import { consumeRunProjection } from "@/api/routes/decopilot/consume-run-projection";
+import type { ArmedRunNotify } from "@/api/routes/decopilot/run-notify";
+import { RunNotifyStorage } from "@/storage/run-notify";
 
 export { THREAD_GATE_QUEUE } from "./queue-names";
 import { THREAD_GATE_QUEUE } from "./queue-names";
@@ -89,6 +91,12 @@ export interface ThreadGateContext {
    * message-send analytics.
    */
   source: "user-message" | "automation" | "background-tool";
+  /**
+   * Where to signal this run's end (the messages POST's `notify`), secret
+   * encrypted. Armed when the run claims its fence; fired by whichever
+   * terminal writer settles the run (`createRunEndNotifier`).
+   */
+  notify?: ArmedRunNotify;
 }
 
 export type ThreadGateOutcome = { taskId: string };
@@ -209,6 +217,16 @@ async function dispatchRunAndWaitStep(
     claimRunFenceForDispatch(request);
   if (shouldPersistFence) {
     await studioCtx.storage.threads.setRunFence(fenceThreadId, runFenceToken);
+  }
+  if (ctx.notify && "messageId" in request) {
+    await new RunNotifyStorage(studioCtx.db).arm({
+      threadId: fenceThreadId,
+      organizationId: request.organizationId,
+      messageId: request.messageId,
+      fenceToken: runFenceToken,
+      url: ctx.notify.url,
+      encryptedSecret: ctx.notify.encryptedSecret,
+    });
   }
 
   // Hosted dispatch. Every run takes this path.
