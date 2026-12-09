@@ -8919,7 +8919,7 @@ export interface StudioToolIO {
         usedMicros: number | null;
         limitMicros: number | null;
       } | null;
-      credits: { remainingUsd: number } | null;
+      credits: { remainingUsd: number | null; available: boolean } | null;
       tasks: {
         allowed: boolean;
         remaining: number | null;
