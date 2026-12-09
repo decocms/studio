@@ -12,12 +12,7 @@ import {
   startTestMcpServer,
   type TestMcpServer,
 } from "../fixtures/test-mcp-server";
-import {
-  expect,
-  getE2EAppOrigin,
-  newApiContext,
-  test,
-} from "../fixtures/test";
+import { expect, getE2EAppOrigin, newApiContext, test } from "../fixtures/test";
 
 let mcpServer: TestMcpServer;
 
