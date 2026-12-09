@@ -61,7 +61,8 @@ function Pool({
 }: {
   label: string;
   badge?: ReactNode;
-  value: string;
+  /** Omitted: the pool has no figure to show, only what sits under it. */
+  value?: string;
   unit?: string;
   valueClassName: string;
   bar?: ReactNode;
@@ -73,17 +74,21 @@ function Pool({
         <span className="text-sm text-muted-foreground">{label}</span>
         {badge}
       </div>
-      <div className="flex items-baseline gap-2">
-        <span
-          className={cn(
-            "text-4xl font-semibold leading-none tracking-tight tabular-nums",
-            valueClassName,
+      {value !== undefined && (
+        <div className="flex items-baseline gap-2">
+          <span
+            className={cn(
+              "text-4xl font-semibold leading-none tracking-tight tabular-nums",
+              valueClassName,
+            )}
+          >
+            {value}
+          </span>
+          {unit && (
+            <span className="text-sm text-muted-foreground">{unit}</span>
           )}
-        >
-          {value}
-        </span>
-        {unit && <span className="text-sm text-muted-foreground">{unit}</span>}
-      </div>
+        </div>
+      )}
       <div className="flex flex-col gap-2">
         {bar}
         {footer}
@@ -234,6 +239,10 @@ export function PlanUsageCard() {
   // read as "you burned through it" on an org that never had any.
   const hasAiEnvelope = data.features.chat;
   const creditsUsd = data.credits?.remainingUsd ?? null;
+  // A contract org's credit is put there by deco and its amount is withheld:
+  // the pool keeps its Add credits button but shows no figure and no badge.
+  const creditsWithheld =
+    data.credits !== null && data.credits.remainingUsd === null;
   /** A gateway date as "16 Aug", or null for anything we can't honestly date. */
   const shortDate = (iso: string | null): string | null => {
     if (!iso) return null;
@@ -253,8 +262,7 @@ export function PlanUsageCard() {
       : null;
 
   // Credits are spent after the allowance, so a full bar with a balance is not a wall.
-  const onCredits =
-    state === "exhausted" && creditsUsd !== null && creditsUsd > 0;
+  const onCredits = state === "exhausted" && data.credits?.available === true;
   const allowanceState = onCredits ? "spent" : state;
 
   return (
@@ -331,19 +339,21 @@ export function PlanUsageCard() {
           <Pool
             label={t("settings.planUsage.credits")}
             badge={
-              onCredits ? (
+              onCredits && !creditsWithheld ? (
                 <Badge variant="success" size="sm">
                   {t("settings.planUsage.creditsInUse")}
                 </Badge>
               ) : null
             }
             value={
-              creditsUsd === null
-                ? "—"
-                : creditsUsd.toLocaleString(preferences.language, {
-                    style: "currency",
-                    currency: "USD",
-                  })
+              creditsWithheld
+                ? undefined
+                : creditsUsd === null
+                  ? "—"
+                  : creditsUsd.toLocaleString(preferences.language, {
+                      style: "currency",
+                      currency: "USD",
+                    })
             }
             valueClassName={
               creditsUsd !== null && creditsUsd > 0
