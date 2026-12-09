@@ -495,7 +495,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     const ctx = await asDex(founder.org_id);
     const listed = await CHANNELS_CONVERSATION_LIST.handler({ limit: 50 }, ctx);
     expect(listed.conversations.map((c) => [c.connection_id, c.id])).toEqual([
-      [channel?.id, DM],
+      [channel?.id ?? "", DM],
     ]);
 
     await ctx.orgFs?.write("home", "shots/plan.png", PNG, {
