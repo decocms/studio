@@ -6,7 +6,7 @@ import {
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { ensureBotRole } from "@/auth/bot-role";
-import { placeProvisionedOrgPlan } from "./starter-plan";
+import { placeProvisionedOrgPlan } from "./provisioned-plan";
 import {
   addMemberIdempotent,
   type AuthOrganizationApi,
@@ -76,8 +76,9 @@ export class ChannelAccountEmailTakenError extends Error {
  * deletes the provisional user (`takeOverProvisionalUser`).
  *
  * After the transaction, a provisional user's org that is still on no plan is
- * put on Starter (`placeProvisionedOrgPlan`), on the first call and on any
- * later one. A failure there is logged and the call still succeeds.
+ * put on the gateway's internal Channel plan (`placeProvisionedOrgPlan`), on
+ * the first call and on any later one. A failure there is logged and the call
+ * still succeeds.
  */
 export async function provisionChannelAccount(
   deps: {
