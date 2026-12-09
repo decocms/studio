@@ -132,6 +132,7 @@ describe("ensureBotRole", () => {
     await migrate();
 
     const org1 = await fetchRolePermissions(database.db, "org_1", BOT_ROLE);
+    const self = org1?.self ?? [];
     for (const tool of [
       "MONITORING_STATS",
       "SOMETHING_AN_ORG_ADDED",
@@ -139,10 +140,10 @@ describe("ensureBotRole", () => {
       "COLLECTION_REGISTRY_APP_LIST",
       "COLLECTION_CONNECTIONS_CREATE",
     ])
-      expect(org1?.self).toContain(tool);
-    expect(new Set(org1?.self).size).toBe(org1?.self?.length);
-    expect(org1?.self).not.toContain("COLLECTION_CONNECTIONS_UPDATE");
-    expect(org1?.self).not.toContain("COLLECTION_CONNECTIONS_DELETE");
+      expect(self).toContain(tool);
+    expect(new Set(self).size).toBe(self.length);
+    expect(self).not.toContain("COLLECTION_CONNECTIONS_UPDATE");
+    expect(self).not.toContain("COLLECTION_CONNECTIONS_DELETE");
     expect(org1?.conn_example).toEqual(["SOME_TOOL"]);
     expect(
       await fetchRolePermissions(database.db, "org_456", BOT_ROLE),
