@@ -6,6 +6,7 @@ import {
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { ensureBotRole } from "@/auth/bot-role";
+import { placeProvisionedOrgPlan } from "./starter-plan";
 import {
   addMemberIdempotent,
   type AuthOrganizationApi,
@@ -66,6 +67,10 @@ export class ChannelAccountEmailTakenError extends Error {
  * When the person signs in through a connect link, the claim moves the row to
  * their real user. Making them the org's owner and removing the provisional
  * user is not done here.
+ *
+ * After the transaction, a provisional user's org that is still on no plan is
+ * put on Starter (`placeProvisionedOrgPlan`), on the first call and on any
+ * later one. A failure there is logged and the call still succeeds.
  */
 export async function provisionChannelAccount(
   deps: {
@@ -83,7 +88,7 @@ export async function provisionChannelAccount(
   };
   const email = channelAccountEmail(input.channel, input.accountId);
 
-  return db.transaction().execute(async (trx) => {
+  const provisioned = await db.transaction().execute(async (trx) => {
     await sql`select pg_advisory_xact_lock(hashtext(${`channel-account:${input.channel}:${input.accountId}`})::bigint)`.execute(
       trx,
     );
@@ -137,6 +142,25 @@ export async function provisionChannelAccount(
       created: true,
     };
   });
+  if (
+    provisioned.created ||
+    (await emailOf(db, provisioned.userId)) === email
+  ) {
+    await placeProvisionedOrgPlan(provisioned.organizationId, dexId);
+  }
+  return provisioned;
+}
+
+async function emailOf(
+  db: Kysely<Database>,
+  userId: string,
+): Promise<string | null> {
+  const row = await db
+    .selectFrom("user")
+    .select("email")
+    .where("id", "=", userId)
+    .executeTakeFirst();
+  return row?.email ?? null;
 }
 
 /**
