@@ -312,7 +312,7 @@ async function openCard(
   { callTool, setOrigin, getOrigin, opened }: ToolDeps,
   attempt: WriteAttempt,
 ) {
-  const title = neutralizeWritten(args.title).slice(0, MAX_TASK_TITLE_LENGTH);
+  const title = cutTitle(neutralizeWritten(args.title));
   const origin = originOf(scope);
   const description = `${neutralizeWritten(args.brief)}\n\n${formatOrigin(origin)}`;
   // On replay, the cut-off step's card (the one from this message no earlier
@@ -362,6 +362,17 @@ async function openCard(
 }
 
 const SET_ORIGIN_RETRY = { maxAttempts: 3, minTimeout: 100, maxTimeout: 500 };
+
+/** `text` within the board's title limit (UTF-16 units, as its schema
+ *  counts), never splitting a character in two. */
+function cutTitle(text: string): string {
+  let title = "";
+  for (const char of text) {
+    if (title.length + char.length > MAX_TASK_TITLE_LENGTH) break;
+    title += char;
+  }
+  return title;
+}
 
 function sameOrigin(a: ChannelOrigin | null, b: ChannelOrigin): boolean {
   return !!a && a.conn === b.conn && a.conv === b.conv && a.msg === b.msg;

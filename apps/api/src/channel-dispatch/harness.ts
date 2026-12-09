@@ -211,9 +211,15 @@ export async function runChannelDispatcher(
           : call.toolName === "reply"
             ? await sendOnce(runStep, name, () => runWrite(call, input, deps))
             : await runStep(name, () => runWrite(call, input, deps));
-      const card = (outcome.output as { card_id?: unknown } | null)?.card_id;
-      if (call.toolName === "open_card" && typeof card === "string") {
-        opened.push(card);
+      const out = outcome.output;
+      if (
+        call.toolName === "open_card" &&
+        typeof out === "object" &&
+        out !== null &&
+        "card_id" in out &&
+        typeof out.card_id === "string"
+      ) {
+        opened.push(out.card_id);
       }
       if (limit && outcome.wrote) {
         used.set(limit.group, (used.get(limit.group) ?? 0) + 1);

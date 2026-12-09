@@ -110,6 +110,8 @@ function scriptedContext(rounds: Round[]) {
   const prompts: LanguageModelV4CallOptions[] = [];
   const activations: string[] = [];
   const origins = new Map<string, ChannelOrigin>();
+  /** How many origin-column writes fail before one lands. */
+  const originFailures = { left: 0 };
   const epicKeys: string[] = [];
   /** Epic ids by external key; any other key finds EPIC. */
   const epics = new Map<string, string | undefined>();
@@ -160,6 +162,10 @@ function scriptedContext(rounds: Round[]) {
           cardId: string,
           origin: ChannelOrigin,
         ) => {
+          if (originFailures.left > 0) {
+            originFailures.left--;
+            throw new Error("db down");
+          }
           if (!origins.has(cardId)) origins.set(cardId, origin);
           return origins.get(cardId) ?? null;
         },
@@ -173,7 +179,15 @@ function scriptedContext(rounds: Round[]) {
       },
     },
   });
-  return { ctx, prompts, activations, origins, epicKeys, epics };
+  return {
+    ctx,
+    prompts,
+    activations,
+    origins,
+    originFailures,
+    epicKeys,
+    epics,
+  };
 }
 
 /** Studio tools answered in memory, keyed by name; every call recorded. */
@@ -189,6 +203,13 @@ function fakeTools(answers: Record<string, (input: never) => unknown>) {
     return answer(toolInput as never);
   }) as unknown as CallTool;
   return { calls, callTool };
+}
+
+/** `value[key]` when `value` is an object holding `key`. */
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && key in value
+    ? Reflect.get(value, key)
+    : undefined;
 }
 
 const steps: string[] = [];
@@ -353,7 +374,7 @@ describe("runChannelDispatcher", () => {
 
     const created = calls.find((c) => c.name === "TASK_BOARD_ITEM_CREATE")!;
     expect(created.input.title).toBe("Ask @Ana &lt;!-- deco:origin");
-    const description = created.input.description as string;
+    const description = String(created.input.description);
     expect(description.match(/<!--\s*deco:/g)).toHaveLength(1);
     expect(parseOrigin(description, ORIGIN)).toEqual(ORIGIN);
     expect(description).not.toContain("(mention:");
@@ -615,22 +636,10 @@ describe("runChannelDispatcher", () => {
   );
 
   it("retries a failed origin-column write after create until it lands", async () => {
-    const { ctx, origins } = scriptedContext([
+    const { ctx, origins, originFailures } = scriptedContext([
       [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
     ]);
-    const board = ctx.storage.taskBoard as unknown as {
-      setChannelOrigin: (
-        org: string,
-        cardId: string,
-        origin: ChannelOrigin,
-      ) => Promise<ChannelOrigin | null>;
-    };
-    const write = board.setChannelOrigin;
-    let attempts = 0;
-    board.setChannelOrigin = async (org, cardId, origin) => {
-      if (attempts++ === 0) throw new Error("db blip");
-      return write(org, cardId, origin);
-    };
+    originFailures.left = 1;
     const { callTool } = fakeTools({
       TASK_BOARD_ITEM_LIST: () => ({ items: [] }),
       TASK_BOARD_ITEM_CREATE: () => ({
@@ -643,7 +652,7 @@ describe("runChannelDispatcher", () => {
       callTool,
     });
 
-    expect(attempts).toBe(2);
+    expect(originFailures.left).toBe(0);
     expect(origins.get("card_1")).toEqual(ORIGIN);
     expect(result.toolCalls[0]).toMatchObject({
       output: { card_id: "card_1" },
@@ -652,14 +661,10 @@ describe("runChannelDispatcher", () => {
   });
 
   it("returns the card when its origin column can't be written", async () => {
-    const { ctx } = scriptedContext([
+    const { ctx, origins, originFailures } = scriptedContext([
       [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
     ]);
-    (
-      ctx.storage.taskBoard as unknown as { setChannelOrigin: () => unknown }
-    ).setChannelOrigin = async () => {
-      throw new Error("db down");
-    };
+    originFailures.left = Number.POSITIVE_INFINITY;
     const logged = spyOn(console, "error").mockImplementation(() => {});
     const { callTool } = fakeTools({
       TASK_BOARD_ITEM_LIST: () => ({ items: [] }),
@@ -682,6 +687,7 @@ describe("runChannelDispatcher", () => {
       "card_1",
       expect.any(Error),
     );
+    expect(origins.has("card_1")).toBe(false);
     logged.mockRestore();
   });
 
@@ -726,9 +732,10 @@ describe("runChannelDispatcher", () => {
       "TASK_BOARD_ITEM_LIST",
       "TASK_BOARD_ITEM_CREATE",
     ]);
-    expect(
-      result.toolCalls.map((c) => (c.output as { card_id: string }).card_id),
-    ).toEqual(["card_same_msg", "card_new"]);
+    expect(result.toolCalls.map((c) => field(c.output, "card_id"))).toEqual([
+      "card_same_msg",
+      "card_new",
+    ]);
     // Cut off between create and set: the column is filled on the way.
     expect(origins.get("card_same_msg")).toEqual(ORIGIN);
     expect(origins.get("card_new")).toEqual(ORIGIN);
@@ -796,9 +803,7 @@ describe("runChannelDispatcher", () => {
       "TASK_BOARD_ITEM_LIST",
       "TASK_BOARD_ITEM_CREATE",
     ]);
-    expect((result.toolCalls[0]!.output as { card_id: string }).card_id).toBe(
-      "card_new",
-    );
+    expect(field(result.toolCalls[0]!.output, "card_id")).toBe("card_new");
     expect(origins.has("card_taken")).toBe(false);
   });
 
@@ -833,9 +838,7 @@ describe("runChannelDispatcher", () => {
       "TASK_BOARD_ITEM_LIST",
       "TASK_BOARD_ITEM_CREATE",
     ]);
-    expect((result.toolCalls[0]!.output as { card_id: string }).card_id).toBe(
-      "card_new",
-    );
+    expect(field(result.toolCalls[0]!.output, "card_id")).toBe("card_new");
     expect(origins.get("card_copied")!.msg).toBe("msg_1");
   });
 
@@ -907,10 +910,10 @@ describe("runChannelDispatcher", () => {
       async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
         names[run]!.push(name);
         const hit = recorded.get(name);
-        if (hit !== undefined) return JSON.parse(hit) as T;
+        if (hit !== undefined) return JSON.parse(hit);
         const value = await fn();
         recorded.set(name, JSON.stringify(value));
-        return JSON.parse(JSON.stringify(value)) as T;
+        return JSON.parse(JSON.stringify(value));
       };
 
     const first = scriptedContext(script);
@@ -950,10 +953,10 @@ describe("runChannelDispatcher at-most-once and limits", () => {
     return async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
       names.push(name);
       const hit = recorded.get(name);
-      if (hit !== undefined) return JSON.parse(hit) as T;
+      if (hit !== undefined) return JSON.parse(hit);
       const value = await fn();
       recorded.set(name, JSON.stringify(value));
-      return JSON.parse(JSON.stringify(value)) as T;
+      return JSON.parse(JSON.stringify(value));
     };
   }
 
@@ -1153,7 +1156,7 @@ describe("runChannelDispatcher at-most-once and limits", () => {
 
     await runChannelDispatcher(ctx, input, { runStep, callTool });
 
-    expect((calls[0]!.input.arguments as { text: string }).text).toBe(sent);
+    expect(field(calls[0]!.input.arguments, "text")).toBe(sent);
   });
 
   it.each([
@@ -1180,7 +1183,7 @@ describe("runChannelDispatcher at-most-once and limits", () => {
         { runStep, callTool },
       );
 
-      expect((calls[0]!.input.arguments as { text: string }).text).toBe(sent);
+      expect(field(calls[0]!.input.arguments, "text")).toBe(sent);
     },
   );
 
@@ -1217,7 +1220,7 @@ describe("runChannelDispatcher at-most-once and limits", () => {
 
     await runChannelDispatcher(ctx, input, { runStep, callTool });
 
-    expect((calls[0]!.input.arguments as { text: string }).text).toBe(
+    expect(field(calls[0]!.input.arguments, "text")).toBe(
       "<@author_1> <@author_1> <@author_1>",
     );
   });
@@ -1236,7 +1239,7 @@ describe("runChannelDispatcher at-most-once and limits", () => {
 
     await runChannelDispatcher(ctx, input, { runStep, callTool });
 
-    const sent = (calls[0]!.input.arguments as { text: string }).text;
+    const sent = field(calls[0]!.input.arguments, "text");
     expect(sent).toBe("@​@​channel <@author_1>>");
   });
 
@@ -1312,7 +1315,7 @@ describe("runChannelDispatcher at-most-once and limits", () => {
 
     await runChannelDispatcher(ctx, input, { runStep, callTool });
 
-    const sent = (calls[0]!.input.arguments as { text: string }).text;
+    const sent = field(calls[0]!.input.arguments, "text");
     expect(sent).toBe("@​everyone look, @​here too, @​channel @​here @​everyone");
   });
 
@@ -1329,10 +1332,35 @@ describe("runChannelDispatcher at-most-once and limits", () => {
 
     await runChannelDispatcher(ctx, input, { runStep, callTool });
 
-    const title = calls.find((c) => c.name === "TASK_BOARD_ITEM_CREATE")!.input
-      .title as string;
+    const title = String(
+      calls.find((c) => c.name === "TASK_BOARD_ITEM_CREATE")!.input.title,
+    );
     expect(title).toHaveLength(500);
     expect(title).not.toContain("<!--");
+  });
+
+  it("cuts a title before a character it would split", async () => {
+    // Neutralizing adds three units, so the emoji straddles the 500th.
+    const { ctx } = scriptedContext([
+      [
+        toolCall("open_card", {
+          title: `<!-- deco:${"a".repeat(486)}\u{1F600}`,
+          brief: "B",
+        }),
+      ],
+    ]);
+    const { calls, callTool } = fakeTools({
+      TASK_BOARD_ITEM_LIST: () => ({ items: [] }),
+      TASK_BOARD_ITEM_CREATE: () => ({
+        item: { id: "card_1", title: "t", status: "in_progress" },
+      }),
+    });
+
+    await runChannelDispatcher(ctx, input, { runStep, callTool });
+
+    expect(
+      calls.find((c) => c.name === "TASK_BOARD_ITEM_CREATE")!.input.title,
+    ).toBe(`&lt;!-- deco:${"a".repeat(486)}`);
   });
 });
 /**
