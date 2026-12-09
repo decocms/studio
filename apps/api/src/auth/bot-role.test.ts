@@ -40,13 +40,25 @@ describe("botRolePermission", () => {
       expect(self).toContain(tool);
   });
 
+  it("browses the registry and creates a connection to send its connect link", () => {
+    for (const tool of [
+      "REGISTRY_ITEM_SEARCH",
+      "REGISTRY_ITEM_GET",
+      "COLLECTION_REGISTRY_APP_LIST",
+      "COLLECTION_REGISTRY_APP_GET",
+      "COLLECTION_CONNECTIONS_CREATE",
+    ])
+      expect(self).toContain(tool);
+  });
+
   it("grants nothing that manages the org, its people or its secrets", () => {
     expect(self).not.toContain("*");
     for (const tool of [
       "ORGANIZATION_MEMBER_ADD",
       "ORGANIZATION_MEMBER_UPDATE_ROLE",
-      "COLLECTION_CONNECTIONS_CREATE",
+      "COLLECTION_CONNECTIONS_UPDATE",
       "COLLECTION_CONNECTIONS_DELETE",
+      "REPORTS_SETUP",
       "API_KEY_CREATE",
       "CHANGE_REQUEST_MERGE",
     ])

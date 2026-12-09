@@ -2970,10 +2970,10 @@ export const USER_ROLE_TOOLS: ReadonlySet<string> = new Set(
 
 /**
  * Gated capabilities of the platform-managed `bot` role (BOT_ROLE): read
- * monitoring and the data lake, manage automations, and read and post in the
+ * monitoring and the data lake, manage automations, read and post in the
  * org's channels (Dex posts what it found about an alert in the org's own
- * WhatsApp groups). Everything else a bot reads comes from basic-usage, which
- * AccessControl grants to every member.
+ * WhatsApp groups), and browse the registry. Everything else a bot reads
+ * comes from basic-usage, which AccessControl grants to every member.
  */
 const BOT_ROLE_CAPABILITY_IDS: string[] = [
   "monitoring:view",
@@ -2981,14 +2981,23 @@ const BOT_ROLE_CAPABILITY_IDS: string[] = [
   "automations:manage",
   "channels:read",
   "channels:send",
+  "registry:manage",
 ];
 
+/**
+ * Single tools the `bot` role holds without their whole capability. Dex
+ * creates a connection it found in the registry and sends the person a link
+ * to authorize it; updating or deleting connections stays out.
+ */
+const BOT_ROLE_EXTRA_TOOLS: string[] = ["COLLECTION_CONNECTIONS_CREATE"];
+
 /** Tools of the `bot` role's `self` statement. Specific names only, never `"*"`. */
-export const BOT_ROLE_TOOLS: ReadonlySet<string> = new Set(
-  PERMISSION_CAPABILITIES.filter((c) =>
+export const BOT_ROLE_TOOLS: ReadonlySet<string> = new Set([
+  ...PERMISSION_CAPABILITIES.filter((c) =>
     BOT_ROLE_CAPABILITY_IDS.includes(c.id),
   ).flatMap((c) => c.tools),
-);
+  ...BOT_ROLE_EXTRA_TOOLS,
+]);
 
 /**
  * Group gated capabilities by their UI section (e.g., "Organization", "Automations").
