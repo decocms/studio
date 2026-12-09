@@ -3,15 +3,32 @@ process.env.CHANNELS_SERVICE_TOKEN = "channels-secret";
 process.env.CHANNELS_SERVICE_URL = "https://channels.example";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { auth } from "../../auth";
+import { createBoundAuthClient } from "../../core/context-factory";
+import type { StudioContext } from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
 import {
   closeTestPgDatabase,
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../../database/test-db-pg";
+import { CredentialVault } from "../../encryption/credential-vault";
+import { OrgFs } from "../../file-storage/org-fs";
+import { DevObjectStorage } from "../../object-storage/dev-object-storage";
+import { getSettings, setGlobalSettings } from "../../settings";
+import { ChannelsStorage } from "../../storage/channels";
+import { OrgFsEntryStorage } from "../../storage/org-fs";
+import { OrganizationSettingsStorage } from "../../storage/organization-settings";
+import { UserStorage } from "../../storage/user";
+import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
+import {
+  CHANNELS_ACTION_SEND,
+  CHANNELS_CONVERSATION_LIST,
+} from "../../tools/channels";
+import { forgetOpenedShareKeys } from "../../tools/channels/virtual";
 import { createApp } from "../app";
 
 const DEX_ID = "user_dex";
@@ -254,5 +271,294 @@ describe("provisioning a channel account with no Studio user", () => {
     expect(res.status).toBe(409);
     expect(await count("organization")).toBe(0);
     expect(await count("channel_accounts")).toBe(0);
+  });
+});
+
+describe("provisioning gives the account's org its direct chat as a channel", () => {
+  const SOURCE_ORG = "org_example_source";
+  const NUMBER = "cloud-number-1";
+  const DM = `${PHONE}@s.whatsapp.net`;
+  const PNG = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+  ]);
+  const originalSettings = getSettings();
+
+  let database: StudioDatabase;
+  let app: Awaited<ReturnType<typeof createApp>>;
+  let channels: ChannelsStorage;
+  let source: string;
+  let worker: ReturnType<typeof Bun.serve>;
+  const calls: { name: string; arguments: Record<string, unknown> }[] = [];
+  const founderOrgs: string[] = [];
+
+  const provision = async () => {
+    const res = await app.fetch(
+      new Request("http://test/api/internal/channel-accounts/provision", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer channels-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          channel: "whatsapp",
+          account_id: PHONE,
+          account_name: "Ana Souza",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Provisioned;
+    founderOrgs.push(body.org_id);
+    return body;
+  };
+  const virtualConnections = (orgId: string) =>
+    database.db
+      .selectFrom("channels.connections")
+      .select(["id", "virtual_origin_id"])
+      .where("organization_id", "=", orgId)
+      .execute();
+  /** Keys Dex issued (an org's default connections get keys of their own). */
+  const dexKeys = async () =>
+    (
+      await sql<{ n: number }>`
+        SELECT count(*)::int AS n FROM apikey WHERE "userId" = ${DEX_ID}
+      `.execute(database.db)
+    ).rows[0]?.n;
+  const labelValues = async () =>
+    Number(
+      (
+        await database.db
+          .selectFrom("channels.label_values")
+          .select((eb) => eb.fn.countAll().as("n"))
+          .executeTakeFirstOrThrow()
+      ).n,
+    );
+
+  /** A request of Dex's in the account's org. */
+  const asDex = async (orgId: string): Promise<StudioContext> => {
+    const org = await database.db
+      .selectFrom("organization")
+      .select(["id", "slug", "name"])
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    return {
+      auth: { user: { id: DEX_ID, email: "dex@deco.bot" } },
+      organization: org,
+      // Dex's bot role holds channels:read and channels:send; the role is
+      // not what this checks.
+      access: { check: async () => {}, can: async () => true },
+      boundAuth: createBoundAuthClient({
+        auth,
+        headers: new Headers(),
+        role: BOT_ROLE,
+        userId: DEX_ID,
+        db: database.db,
+      }),
+      vault: new CredentialVault(getSettings().encryptionKey),
+      db: database.db,
+      storage: {
+        channels,
+        organizationSettings: new OrganizationSettingsStorage(database.db),
+        users: new UserStorage(database.db),
+      },
+      orgFs: new OrgFs(
+        new DevObjectStorage(orgId, "http://test"),
+        new OrgFsEntryStorage(database.db),
+        orgId,
+      ),
+    } as unknown as StudioContext;
+  };
+
+  beforeEach(async () => {
+    calls.length = 0;
+    worker = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as {
+          id: number;
+          params: { name?: string; arguments?: Record<string, unknown> };
+        };
+        calls.push({
+          name: body.params.name ?? "",
+          arguments: body.params.arguments ?? {},
+        });
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { structuredContent: { id: 7, status: "sent" } },
+        });
+      },
+    });
+    setGlobalSettings({
+      ...originalSettings,
+      channelsWorkers: {
+        whatsapp: { url: `http://127.0.0.1:${worker.port}`, token: "worker" },
+      },
+    });
+
+    database = await connectTestPgDatabase();
+    await resetTestPgDatabase(database);
+    vi.spyOn(auth.api, "getMcpSession").mockResolvedValue(null);
+    vi.spyOn(auth.api, "verifyApiKey").mockResolvedValue({
+      valid: false,
+      error: { message: "invalid api key" },
+      key: null,
+    } as never);
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${DEX_ID}, 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+    `.execute(database.db);
+    // The organization that holds the number's connection, with Dex in it.
+    await sql`
+      INSERT INTO "organization" (id, name, slug, "createdAt")
+      VALUES (${SOURCE_ORG}, 'Source', ${SOURCE_ORG}, ${now})
+    `.execute(database.db);
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('mem-dex-source', ${DEX_ID}, ${SOURCE_ORG}, 'bot', ${now})
+    `.execute(database.db);
+    await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
+      flags: { channels_enabled: true },
+    });
+    channels = new ChannelsStorage(database.db);
+    const created = await channels.createConnection({
+      organizationId: SOURCE_ORG,
+      source: "whatsapp",
+      externalId: NUMBER,
+      name: "Number",
+    });
+    if (!created) throw new Error("connection not created");
+    source = created.connection.id;
+    expect(await channels.setSourceLink(SOURCE_ORG, source, "admin")).toBe(
+      "done",
+    );
+    await channels.recordSourceAccount(source, {
+      kind: "cloud",
+      ownerEmail: null,
+    });
+    process.env[DM_SOURCE_CONNECTION_ENV] = source;
+    app = await createApp({ database, disableNats: true });
+  });
+
+  afterEach(async () => {
+    delete process.env[DM_SOURCE_CONNECTION_ENV];
+    vi.restoreAllMocks();
+    setGlobalSettings(originalSettings);
+    worker.stop(true);
+    if (app) await app.shutdown();
+    if (database) await closeTestPgDatabase(database);
+    for (const org of founderOrgs.splice(0)) {
+      await rm(`./data/assets/${org}`, { recursive: true, force: true });
+    }
+  });
+
+  it("adds nothing when no source connection is configured", async () => {
+    delete process.env[DM_SOURCE_CONNECTION_ENV];
+    const founder = await provision();
+    expect(await virtualConnections(founder.org_id)).toEqual([]);
+    expect(await dexKeys()).toBe(0);
+    expect(
+      await database.db
+        .selectFrom("channels.conversations")
+        .select("external_id")
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("adds one channel that lists the chat and sends an image there by path", async () => {
+    const founder = await provision();
+    const [channel, ...others] = await virtualConnections(founder.org_id);
+    expect(others).toEqual([]);
+    expect(channel?.virtual_origin_id).toBe(source);
+    const flags = (
+      await new OrganizationSettingsStorage(database.db).get(founder.org_id)
+    )?.flags;
+    expect(flags?.channels_enabled).toBe(true);
+
+    // The chat is stored, shared, and labeled for this account alone, before
+    // the source has sent it.
+    const chat = await database.db
+      .selectFrom("channels.conversations")
+      .select(["external_id", "kind", "visibility"])
+      .where("connection_id", "=", source)
+      .executeTakeFirstOrThrow();
+    expect(chat).toEqual({
+      external_id: DM,
+      kind: "direct",
+      visibility: "external",
+    });
+
+    // From here on, keys are opened for real.
+    vi.restoreAllMocks();
+    forgetOpenedShareKeys();
+    const ctx = await asDex(founder.org_id);
+    const listed = await CHANNELS_CONVERSATION_LIST.handler({ limit: 50 }, ctx);
+    expect(listed.conversations.map((c) => [c.connection_id, c.id])).toEqual([
+      [channel?.id ?? "", DM],
+    ]);
+
+    await ctx.orgFs?.write("home", "shots/plan.png", PNG, {
+      actor: "system:test",
+    });
+    forgetOpenedShareKeys();
+    const sent = await CHANNELS_ACTION_SEND.handler(
+      {
+        tool: "send_message",
+        arguments: {
+          group_jid: DM,
+          image_path: "/app/org/home/shots/plan.png",
+          text: "the plan",
+        },
+      },
+      ctx,
+    );
+    expect(sent).toEqual({ result: { id: 7, status: "sent" } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      name: "send_message",
+      arguments: {
+        group_jid: DM,
+        text: "the plan",
+        image: Buffer.from(PNG).toString("base64"),
+        mimetype: "image/png",
+        bot: NUMBER,
+        _viewer: "dex@deco.bot",
+      },
+    });
+  });
+
+  it("adds no second key or channel on a repeat call", async () => {
+    const first = await provision();
+    const again = await provision();
+    expect(again.org_id).toBe(first.org_id);
+    expect(await virtualConnections(first.org_id)).toHaveLength(1);
+    expect(await dexKeys()).toBe(1);
+    expect(await labelValues()).toBe(1);
+  });
+
+  it("gives an org provisioned before it was configured the channel on its next call", async () => {
+    delete process.env[DM_SOURCE_CONNECTION_ENV];
+    const first = await provision();
+    expect(await virtualConnections(first.org_id)).toEqual([]);
+
+    process.env[DM_SOURCE_CONNECTION_ENV] = source;
+    const again = await provision();
+    expect(again).toEqual({ ...first, created: false });
+    const [channel] = await virtualConnections(first.org_id);
+    expect(channel?.virtual_origin_id).toBe(source);
+  });
+
+  it("still provisions when the configured connection can't be shared", async () => {
+    process.env[DM_SOURCE_CONNECTION_ENV] = "chan_missing";
+    const missing = await provision();
+    expect(missing.created).toBe(true);
+    expect(await virtualConnections(missing.org_id)).toEqual([]);
+
+    await channels.setSourceLink(SOURCE_ORG, source, null);
+    process.env[DM_SOURCE_CONNECTION_ENV] = source;
+    await provision();
+    expect(await virtualConnections(missing.org_id)).toEqual([]);
+    expect(await dexKeys()).toBe(0);
   });
 });

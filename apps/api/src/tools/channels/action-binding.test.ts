@@ -209,14 +209,53 @@ describe("bindAction", () => {
   });
 
   test("refuses a WhatsApp chat the worker would send through another number", () => {
+    const direct = { group_jid: "5500000000000@s.whatsapp.net", text: "hi" };
+    for (const kind of [undefined, null, "bot", "indexer"]) {
+      expect(() =>
+        bindAction("whatsapp", "send_message", direct, ACCOUNT, { kind }),
+      ).toThrow("doesn't reach");
+    }
     expect(() =>
       bindAction(
         "whatsapp",
-        "send_message",
-        { group_jid: "5500000000000@s.whatsapp.net", text: "hi" },
+        "bot_say",
+        { chat: direct.group_jid, text: "hi" },
         ACCOUNT,
+        { kind: "cloud" },
       ),
     ).toThrow("doesn't reach");
+  });
+
+  test("sends to a Cloud API number's customer chat on that number's connection", () => {
+    for (const share of [false, true]) {
+      expect(
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid: "5500000000000@s.whatsapp.net", text: "hi" },
+          ACCOUNT,
+          { share, kind: "cloud" },
+        ),
+      ).toMatchObject({
+        conversationId: "5500000000000@s.whatsapp.net",
+        arguments: {
+          group_jid: "5500000000000@s.whatsapp.net",
+          text: "hi",
+          bot: ACCOUNT,
+        },
+      });
+    }
+    for (const group_jid of ["lid@lid", "+55 11@s.whatsapp.net"]) {
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid, text: "hi" },
+          ACCOUNT,
+          { kind: "cloud" },
+        ),
+      ).toThrow("doesn't reach");
+    }
   });
 
   test("the bot says and reacts as the connection's account, in a group, on a message of it", () => {

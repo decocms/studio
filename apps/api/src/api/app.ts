@@ -2455,7 +2455,9 @@ export async function createApp(options: CreateAppOptions = {}) {
   // so it wins over an org whose slug is `internal`.
   app.route(
     "/api/internal/channel-accounts",
-    createChannelAccountProvisionRoutes(authOrganizationApi),
+    createChannelAccountProvisionRoutes(authOrganizationApi, {
+      createApiKey: (input) => auth.api.createApiKey(input),
+    }),
   );
 
   // New canonical org-scoped API surface — all routes that depend on org context

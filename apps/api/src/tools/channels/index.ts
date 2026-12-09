@@ -51,7 +51,11 @@ import {
   openShareKey,
   originFiles,
   resolveVirtual,
+  SHARE_KEY_FEED_TOOL,
+  SHARE_KEY_SEND_TOOL,
+  SHARE_KEY_TOOLS,
   type ShareScope,
+  shareKeyMetadata,
   type VirtualOrigin,
   VIRTUAL_FAN_OUT,
   virtualConversation,
@@ -193,25 +197,6 @@ const MessageSchema = z.object({
 const limit = (max: number) => z.number().int().min(1).max(max).default(50);
 
 const LabelValueIds = z.array(z.string().min(1).max(100)).min(1).max(50);
-
-/** The read-only tools every share key gets. */
-const SHARE_KEY_TOOLS = [
-  "CHANNELS_CONNECTION_LIST",
-  "CHANNELS_CONNECTION_GET",
-  "CHANNELS_CONVERSATION_LIST",
-  "CHANNELS_MESSAGE_LIST",
-  "CHANNELS_MESSAGE_SEARCH",
-  "CHANNELS_LABEL_LIST",
-];
-
-/**
- * Also given to a share key when its creator may grant it. A creator whose
- * own allowlist predates the feed still creates a key, without it.
- */
-const SHARE_KEY_FEED_TOOL = "CHANNELS_MESSAGE_FEED";
-
-/** The one tool a share key created with `can_send` gets besides those. */
-const SHARE_KEY_SEND_TOOL = "CHANNELS_ACTION_SEND";
 
 /**
  * The narrowing a share key carries (`metadata.channelsScope`), or null for a
@@ -1671,6 +1656,7 @@ async function runAction(
     input.tool,
     input.arguments,
     target.account,
+    { kind: target.kind },
   );
   if (bound.conversationId !== null) {
     const conversation = {
@@ -1759,7 +1745,7 @@ async function sendThroughShareKey(
     input.tool,
     input.arguments,
     target.account,
-    { share: true, who: key.who },
+    { share: true, who: key.who, kind: target.kind },
   );
   const conversation = {
     connectionId: key.connectionId,
@@ -2094,7 +2080,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection of this organization, as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us): send_message {group_jid, text, reply_to?, and an image as image_path or image}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file.",
+    "Send, edit or cancel a message through a channel connection of this organization, as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us; on a Cloud API number also its customer chats, <digits>@s.whatsapp.net, for send_message): send_message {group_jid, text, reply_to?, and an image as image_path or image}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -2385,14 +2371,11 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       expiresIn: input.expires_in_days
         ? input.expires_in_days * 24 * 60 * 60
         : undefined,
-      metadata: {
-        channelsScope: {
-          labelValueIds,
-          visibility: "external",
-          ...(input.can_send ? { canSend: true } : {}),
-        },
-        organization: ctx.organization,
-      },
+      metadata: shareKeyMetadata(
+        ctx.organization,
+        labelValueIds,
+        input.can_send === true,
+      ),
     });
     const expiresAt = created.expiresAt
       ? new Date(created.expiresAt).toISOString()

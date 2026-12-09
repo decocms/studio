@@ -4,6 +4,7 @@ import type { AuthOrganizationApi } from "@/auth/ensure-user-organization";
 import { CHANNELS_TOKEN_AUDIENCE, issueStudioToken } from "@/auth/jwt";
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_CLAIM_TTL_SECONDS } from "@/storage/channel-accounts";
+import type { ShareKeyIssuer } from "@/tools/channel-accounts/dm-channel";
 import {
   ChannelAccountEmailTakenError,
   DexUserMissingError,
@@ -217,15 +218,17 @@ export const createChannelAccountServiceRoutes = () => {
  */
 export const createChannelAccountProvisionRoutes = (
   authApi: AuthOrganizationApi,
+  issuer: ShareKeyIssuer,
 ) => {
   const app = new Hono<{ Variables: Variables }>();
 
   app.post("/provision", requireChannelsServiceToken, async (c) => {
     const input = await body(c, channelAccountProvisionBodySchema);
     if (!input) return c.json({ error: "Invalid request" }, 400);
+    const ctx = c.get("studioContext");
     try {
       const provisioned = await provisionChannelAccount(
-        { db: c.get("studioContext").db, authApi },
+        { db: ctx.db, authApi, dm: { vault: ctx.vault, issuer } },
         {
           channel: input.channel,
           accountId: input.account_id,
