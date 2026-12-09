@@ -1581,14 +1581,14 @@ const SendInput = ActionInput.extend({
 
 const ActionOutput = z.object({ result: z.unknown() });
 
-const NOT_ITS_CONVERSATION =
+export const NOT_ITS_CONVERSATION =
   "That conversation isn't one of this connection's.";
 
 /**
  * A message an action names must be in Studio's copy of the conversation,
  * which the hub forwarder fills about a minute behind the channel.
  */
-const NOT_ITS_MESSAGE =
+export const NOT_ITS_MESSAGE =
   "That message isn't in that conversation, or hasn't reached Studio yet: try again in a minute.";
 
 /**
