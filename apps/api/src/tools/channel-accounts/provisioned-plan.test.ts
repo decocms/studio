@@ -3,7 +3,7 @@ import { getSettings, setGlobalSettings } from "@/settings";
 import {
   PROVISIONED_ORG_PLAN_ID,
   placeProvisionedOrgPlan,
-} from "./starter-plan";
+} from "./provisioned-plan";
 
 const GATEWAY = "https://gateway.test";
 const ORG = "org_example";
@@ -69,12 +69,12 @@ describe("placeProvisionedOrgPlan", () => {
     setGlobalSettings(original);
   });
 
-  it("puts an org with no plan on Starter through the admin route", async () => {
+  it("puts an org with no plan on Channel through the admin route", async () => {
     gateway("free");
     expect(await placeProvisionedOrgPlan(ORG, DEX)).toEqual({
       status: "placed",
     });
-    expect(PROVISIONED_ORG_PLAN_ID).toBe("starter");
+    expect(PROVISIONED_ORG_PLAN_ID).toBe("channel");
     const [[url, init]] = writes() as [[string, RequestInit]];
     expect(url).toBe(`${GATEWAY}/api/admin/plans`);
     expect(new Headers(init.headers).get("authorization")).toBe(
@@ -82,7 +82,7 @@ describe("placeProvisionedOrgPlan", () => {
     );
     expect(JSON.parse(String(init.body))).toEqual({
       orgId: ORG,
-      planId: "starter",
+      planId: "channel",
       note: "channel account provision",
     });
   });
@@ -98,9 +98,9 @@ describe("placeProvisionedOrgPlan", () => {
     expect(headers.get("authorization")).toMatch(/^Bearer ey/);
   });
 
-  // The admin route upserts: writing Starter over a plan would replace it.
+  // The admin route upserts: writing Channel over a plan would replace it.
   it("leaves an org that already has a plan alone", async () => {
-    for (const planId of ["starter", "business", "custom"]) {
+    for (const planId of ["channel", "starter", "business", "custom"]) {
       fetchSpy.mockReset();
       gateway(planId);
       expect(await placeProvisionedOrgPlan(ORG, DEX)).toEqual({

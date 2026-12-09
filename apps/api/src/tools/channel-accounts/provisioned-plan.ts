@@ -5,7 +5,7 @@ import { invalidateOrgFeaturesEverywhere } from "@/billing/plan-cache-broadcast"
 import { getSettings } from "@/settings";
 
 /** The plan a provisioned account's org is put on. */
-export const PROVISIONED_ORG_PLAN_ID = "starter";
+export const PROVISIONED_ORG_PLAN_ID = "channel";
 
 /** What the gateway answers for an org with no plan row. */
 const NO_PLAN_ID = "free";
@@ -16,13 +16,14 @@ export type ProvisionedOrgPlanResult =
   | { status: "failed"; error: string };
 
 /**
- * Puts a provisioned account's org on Starter. There is no free tier: an org
- * with no plan row reads as `free`, which grants no features, so chat with Dex
- * is refused until someone subscribes. Nobody can sign in to a provisioned org
- * to subscribe, so provisioning places the plan.
+ * Puts a provisioned account's org on the gateway's internal `channel` plan:
+ * chat only, with a small allowance. There is no free tier: an org with no
+ * plan row reads as `free`, which grants no features, so chat with Dex is
+ * refused until someone subscribes. Nobody can sign in to a provisioned org to
+ * subscribe, so provisioning places the plan.
  *
  * Only an org still on `free` is moved. The gateway's admin route upserts, and
- * placing Starter on an org that already has a plan would overwrite it. The
+ * placing the plan on an org that already has one would overwrite it. The
  * read and the write are two calls; the gap is one request long, on an org
  * nobody can sign in to yet.
  *

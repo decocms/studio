@@ -63,6 +63,11 @@ function invoicePlanId(id: string): "starter" | "business" | null {
 
 const INVOICE_RANK: Record<string, number> = { starter: 1, business: 2 };
 
+/** Plans an org holds without paying for one. `free` is the absence of a
+ *  plan; `channel` is the chat-only plan Studio places on an org it provisions
+ *  for a channel account. An org on either subscribes, with Starter's trial. */
+const UNPAID_PLAN_IDS: ReadonlySet<string> = new Set(["free", "channel"]);
+
 function invoiceRank(id: string | null): number {
   return (id && INVOICE_RANK[id]) || 0;
 }
@@ -161,11 +166,10 @@ export function PlanCatalog() {
   // An org already paying for a tier does not "Subscribe" to another one — it
   // moves the subscription it has, on Stripe's own confirm screen. Same
   // button, and the word is the only thing that says which of the two it is.
-  // `free` is the absence of a plan, not one.
   // A contract org has no plan Stripe knows about; ask Stripe instead.
   const subscribed = onContract
     ? billingAccount?.subscribed === true
-    : currentId !== null && currentId !== "free";
+    : currentId !== null && !UNPAID_PLAN_IDS.has(currentId);
 
   return (
     <SettingsSection title={t("settings.plans.title")}>
