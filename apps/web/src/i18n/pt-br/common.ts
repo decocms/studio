@@ -244,18 +244,17 @@ export const common = {
   "common.permissionRequestScreen.day": "1 dia",
   "common.permissionRequestScreen.hours": "{count} horas",
   "common.permissionRequestScreen.days": "{count} dias",
-  "common.connectChannelScreen.title": "Conectar {channel} ao Studio",
-  "common.connectChannelScreen.description":
-    "Os bots do {channel} vão falar com o Studio como você ({email}), com as suas permissões, quando esta conta escrever para eles.",
-  "common.connectChannelScreen.warning":
-    "Só continue se esta conta for sua. Se alguém te mandou este link, feche esta página.",
+  "common.connectScreen.connecting": "Conectando {name}",
+  "common.connectScreen.connected": "{name} conectado",
+  "common.connectScreen.for": "Para {who}",
+  "common.connectChannelScreen.anyChannel": "seu canal",
+  "common.connectChannelScreen.continue": "Continuar",
   "common.connectChannelScreen.connectButton": "Conectar",
   "common.connectChannelScreen.connecting": "Conectando…",
   "common.connectChannelScreen.notMine": "Esta conta não é minha",
-  "common.connectChannelScreen.signInTitle": "Conectar um canal ao Studio",
-  "common.connectChannelScreen.signInDescription":
-    "Entre para ver qual conta quer falar com o Studio como você.",
-  "common.connectChannelScreen.signInButton": "Entrar para continuar",
+  "common.connectChannelScreen.signedInAs": "Você entrou como {email}.",
+  "common.connectChannelScreen.personalLink":
+    "Link pessoal, vale por 15 minutos.",
   "common.connectChannelScreen.invalidTitle": "Link indisponível",
   "common.connectChannelScreen.invalidDescription":
     "Este link já foi usado ou expirou. Escreva para o bot de novo para receber outro.",

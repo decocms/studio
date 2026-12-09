@@ -56,11 +56,11 @@ test("a channel account is connected by the person, used by the service, and dis
 
   const link = await openLink(request, orgSlug, accountId);
   await page.goto(link);
-  await expect(page.getByText("Ana Example")).toBeVisible();
-  await expect(page.getByText("Slack · Example Workspace")).toBeVisible();
   await expect(
-    page.getByText("Only continue if this account is yours"),
+    page.getByRole("heading", { name: "Connecting Slack" }),
   ).toBeVisible();
+  await expect(page.getByText(/^For Ana Example · /)).toBeVisible();
+  await expect(page.getByText(`Signed in as ${user.email}.`)).toBeVisible();
   // The home route redirects on, so the return URL is only there for a moment.
   await Promise.all([
     page.waitForURL(/connected=1/, { waitUntil: "commit" }),

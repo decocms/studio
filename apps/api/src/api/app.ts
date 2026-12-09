@@ -165,6 +165,10 @@ import {
   createOrganizationNoticeSiteResolutionRoutes,
 } from "./routes/organization-notices-service";
 import publicConfigRoutes from "./routes/public-config";
+import {
+  createChannelClaimPreviewRoutes,
+  createConnectChannelPagesRoutes,
+} from "./routes/connect-channel-pages";
 import { createReportPagesRoutes } from "./routes/report-pages";
 import { createFileLinkRoutes } from "./routes/file-links";
 import { createShortLinkResolveRoutes } from "./routes/short-links";
@@ -1572,6 +1576,16 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Auth-gated report page + domain-derived metadata. API-only/test apps safely
   // return 404 for the HTML shell when no built client directory is supplied.
   app.route("/report", createReportPagesRoutes(options.clientDir));
+  // A channel connect link: its unfurl card, and the channel + masked account
+  // its page shows before sign-in. Instance-level, before the /api/:org catch-all.
+  app.route(
+    "/connect-channel",
+    createConnectChannelPagesRoutes(options.clientDir, database.db),
+  );
+  app.route(
+    "/api/_channel-claims",
+    createChannelClaimPreviewRoutes(database.db),
+  );
   app.route("/f", createFileLinkRoutes());
   app.route("/s", createShortLinkResolveRoutes(database.db));
 

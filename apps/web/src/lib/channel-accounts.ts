@@ -13,3 +13,17 @@ export function channelName(channel: string): string {
     CHANNEL_NAMES[channel] ?? channel.charAt(0).toUpperCase() + channel.slice(1)
   );
 }
+
+/** Channels with a logo tile of their own (public/channels/<channel>.svg). */
+const CHANNEL_LOGOS = new Set([
+  "whatsapp",
+  "slack",
+  "discord",
+  "gchat",
+  "teams",
+]);
+
+/** A channel's logo tile, or null for one without a mark yet. */
+export function channelLogo(channel: string): string | null {
+  return CHANNEL_LOGOS.has(channel) ? `/channels/${channel}.svg` : null;
+}

@@ -1,23 +1,22 @@
 /**
- * A bot in an outside channel (Slack, Discord…) sent the person this link so
- * it can talk to Studio as them. They check the account it names and click
- * Connect, signed in; then they go back to the channel, where their message
- * gets answered. Nothing is connected by opening the page.
+ * A bot in an outside channel (WhatsApp, Slack, Discord…) sent the person this
+ * link so it can talk to Studio as them. Signed out: "Conectando WhatsApp,
+ * para •••• 1234" and one way on, sign in. Signed in: the same screen names
+ * the account and the org, and Connect; then they go back to the channel,
+ * where their message gets answered. Nothing is connected by opening the page.
  */
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import {
-  AlertTriangle,
-  LinkBroken01,
-  MessageChatSquare,
-} from "@untitledui/icons";
+import { AlertTriangle, LinkBroken01 } from "@untitledui/icons";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { toast } from "sonner";
+import { z } from "zod";
 import { AccessScreenLayout } from "@/components/access-screen-layout";
+import { ConnectScreen } from "@/components/connect-screen";
 import { useT } from "@/i18n/use-t.ts";
-import { authClient } from "@/lib/auth-client";
-import { channelName } from "@/lib/channel-accounts";
+import { authClient, useActiveOrganizations } from "@/lib/auth-client";
+import { channelLogo, channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
 
@@ -27,6 +26,21 @@ function goBack(url: string) {
   if (target?.protocol === "https:" || target?.protocol === "http:") {
     window.location.href = target.href;
   }
+}
+
+const ClaimPreviewSchema = z.object({
+  channel: z.string(),
+  account: z.string().nullable(),
+});
+
+/** What the link shows anyone holding it; null once it was used or expired. */
+async function fetchClaimPreview(claimId: string) {
+  const res = await fetch(
+    `/api/_channel-claims/${encodeURIComponent(claimId)}`,
+  );
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Claim preview failed (${res.status})`);
+  return ClaimPreviewSchema.parse(await res.json());
 }
 
 function CenteredSpinner() {
@@ -73,12 +87,21 @@ export default function ConnectChannelRoute() {
   });
   const session = authClient.useSession();
   const user = session.data?.user ?? null;
+  const orgs = useActiveOrganizations();
 
   const claim = useQuery({
     queryKey: KEYS.channelAccountClaim(org, claimId, user?.id ?? null),
     queryFn: () =>
       callStudioTool(org, "CHANNEL_ACCOUNT_CLAIM_GET", { id: claimId }),
     enabled: !!user,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+
+  const preview = useQuery({
+    queryKey: KEYS.channelAccountClaimPreview(claimId),
+    queryFn: () => fetchClaimPreview(claimId),
+    enabled: !session.isPending && !user,
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -93,21 +116,26 @@ export default function ConnectChannelRoute() {
   if (session.isPending) return <CenteredSpinner />;
 
   if (!user) {
+    if (preview.isPending) return <CenteredSpinner />;
+    if (!preview.isError && !preview.data) {
+      return <Unavailable notMember={false} />;
+    }
+    // A failed preview still lets them sign in: the signed-in page reads the claim.
+    const shown = preview.data ?? null;
     return (
-      <AccessScreenLayout>
-        <div className="rounded-full bg-primary/10 p-3">
-          <MessageChatSquare className="h-6 w-6 text-primary" />
-        </div>
-        <div className="space-y-2">
-          <h3 className="text-lg font-medium">
-            {t("common.connectChannelScreen.signInTitle")}
-          </h3>
-          <p className="text-sm text-muted-foreground">
-            {t("common.connectChannelScreen.signInDescription")}
-          </p>
-        </div>
+      <ConnectScreen
+        stage="connecting"
+        logo={shown ? channelLogo(shown.channel) : null}
+        name={
+          shown
+            ? channelName(shown.channel)
+            : t("common.connectChannelScreen.anyChannel")
+        }
+        who={shown?.account ?? null}
+        org={null}
+        footer={t("common.connectChannelScreen.personalLink")}
+      >
         <Button
-          className="w-full"
           onClick={() =>
             navigate({
               to: "/login",
@@ -115,9 +143,9 @@ export default function ConnectChannelRoute() {
             })
           }
         >
-          {t("common.connectChannelScreen.signInButton")}
+          {t("common.connectChannelScreen.continue")}
         </Button>
-      </AccessScreenLayout>
+      </ConnectScreen>
     );
   }
 
@@ -144,49 +172,34 @@ export default function ConnectChannelRoute() {
   }
   if (!claim.data.claim) return <Unavailable notMember={false} />;
 
-  const { channel, accountName, accountWhere } = claim.data.claim;
-  const name = channelName(channel);
+  const { channel, accountName } = claim.data.claim;
+  const orgName =
+    orgs.data?.find((o: { slug: string; name: string }) => o.slug === org)
+      ?.name ?? org;
 
   return (
-    <AccessScreenLayout>
-      <div className="rounded-full bg-primary/10 p-3">
-        <MessageChatSquare className="h-6 w-6 text-primary" />
-      </div>
-      <div className="space-y-2">
-        <h3 className="text-lg font-medium">
-          {t("common.connectChannelScreen.title", { channel: name })}
-        </h3>
-        <p className="text-sm text-muted-foreground">
-          {t("common.connectChannelScreen.description", {
-            channel: name,
-            email: user.email,
-          })}
-        </p>
-      </div>
-      <div className="w-full rounded-lg border border-border bg-card px-4 py-3 text-left">
-        <p className="text-sm font-medium text-foreground">{accountName}</p>
-        <p className="text-xs text-muted-foreground">
-          {accountWhere ? `${name} · ${accountWhere}` : name}
-        </p>
-      </div>
-      <p className="flex items-start gap-2 text-left text-sm text-warning">
-        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-        {t("common.connectChannelScreen.warning")}
-      </p>
-      <div className="flex w-full flex-col gap-2">
-        <Button onClick={() => connect.mutate()} disabled={connect.isPending}>
-          {connect.isPending
-            ? t("common.connectChannelScreen.connecting")
-            : t("common.connectChannelScreen.connectButton")}
-        </Button>
-        <Button
-          variant="ghost"
-          disabled={connect.isPending}
-          onClick={() => (window.location.href = "/")}
-        >
-          {t("common.connectChannelScreen.notMine")}
-        </Button>
-      </div>
-    </AccessScreenLayout>
+    <ConnectScreen
+      stage="connecting"
+      logo={channelLogo(channel)}
+      name={channelName(channel)}
+      who={accountName}
+      org={orgName}
+      footer={t("common.connectChannelScreen.signedInAs", {
+        email: user.email,
+      })}
+    >
+      <Button onClick={() => connect.mutate()} disabled={connect.isPending}>
+        {connect.isPending
+          ? t("common.connectChannelScreen.connecting")
+          : t("common.connectChannelScreen.connectButton")}
+      </Button>
+      <Button
+        variant="ghost"
+        disabled={connect.isPending}
+        onClick={() => (window.location.href = "/")}
+      >
+        {t("common.connectChannelScreen.notMine")}
+      </Button>
+    </ConnectScreen>
   );
 }

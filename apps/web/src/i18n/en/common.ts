@@ -234,18 +234,17 @@ export const common = {
   "common.permissionRequestScreen.day": "1 day",
   "common.permissionRequestScreen.hours": "{count} hours",
   "common.permissionRequestScreen.days": "{count} days",
-  "common.connectChannelScreen.title": "Connect {channel} to Studio",
-  "common.connectChannelScreen.description":
-    "Bots in {channel} will talk to Studio as you ({email}), with your permissions, when this account writes to them.",
-  "common.connectChannelScreen.warning":
-    "Only continue if this account is yours. If someone sent you this link, close this page.",
+  "common.connectScreen.connecting": "Connecting {name}",
+  "common.connectScreen.connected": "{name} connected",
+  "common.connectScreen.for": "For {who}",
+  "common.connectChannelScreen.anyChannel": "your channel",
+  "common.connectChannelScreen.continue": "Continue",
   "common.connectChannelScreen.connectButton": "Connect",
   "common.connectChannelScreen.connecting": "Connecting…",
   "common.connectChannelScreen.notMine": "This isn't my account",
-  "common.connectChannelScreen.signInTitle": "Connect a channel to Studio",
-  "common.connectChannelScreen.signInDescription":
-    "Sign in to see which account wants to talk to Studio as you.",
-  "common.connectChannelScreen.signInButton": "Sign in to continue",
+  "common.connectChannelScreen.signedInAs": "Signed in as {email}.",
+  "common.connectChannelScreen.personalLink":
+    "Personal link, valid for 15 minutes.",
   "common.connectChannelScreen.invalidTitle": "Link unavailable",
   "common.connectChannelScreen.invalidDescription":
     "This link was already used or has expired. Write to the bot again for a new one.",
