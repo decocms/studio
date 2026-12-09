@@ -202,10 +202,33 @@ describe("withSentFile", () => {
   test("answers a missing file, a folder and a vanished object alike", async () => {
     const { ctx } = filesOf({ shots: "dir", "gone.png": "vanished" });
     for (const image_path of ["missing.png", "shots", "gone.png"]) {
-      await expect(withSentFile(sendWith({ image_path }), ctx)).rejects.toThrow(
-        "File not found: /app/org/home/",
-      );
+      await expect(
+        withSentFile(sendWith({ image_path }), ctx, 0),
+      ).rejects.toThrow("File not found: /app/org/home/");
     }
+  });
+
+  test("waits a bounded time for a file the sandbox is still syncing", async () => {
+    const png = bytesOf(PNG);
+    const files: Record<string, Uint8Array> = {};
+    const { ctx } = filesOf(files);
+    setTimeout(() => {
+      files["late.png"] = png;
+    }, 100);
+    const sent = await withSentFile(
+      sendWith({ image_path: "late.png" }),
+      ctx,
+      2_000,
+    );
+    expect(sent.arguments.mimetype).toBe("image/png");
+
+    const start = performance.now();
+    await expect(
+      withSentFile(sendWith({ image_path: "never.png" }), ctx, 500),
+    ).rejects.toThrow(
+      "File not found: /app/org/home/never.png. Save it in the home folder first.",
+    );
+    expect(performance.now() - start).toBeGreaterThanOrEqual(450);
   });
 
   test("refuses a file of the wrong type or past the limit before sending", async () => {

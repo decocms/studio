@@ -1377,7 +1377,8 @@ describe("a channel added with a share key", () => {
           }),
         ).rejects.toThrow("must be a file in the organization's home folder");
         expect(calls).toEqual([]);
-      });
+        // The missing file is waited for, in case the sandbox is still writing it.
+      }, 15_000);
 
       it("refuses an image to a conversation the key doesn't read", async () => {
         await expect(
