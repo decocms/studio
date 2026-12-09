@@ -431,6 +431,108 @@ describe("pauseIdle", () => {
   });
 });
 
+describe("a VM started from a long pause", () => {
+  const TOKEN = "vm-token";
+  /** Its daemon reports idle since the last bearer call, 2h ago before this. */
+  function longPausedVm({ running = false, edge502s = 0 } = {}) {
+    let lastUse = Date.now() - 2 * 60 * 60_000;
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === "/_sandbox/idle") {
+          return Response.json({ idleMs: Date.now() - lastUse });
+        }
+        if (pathname.startsWith("/_sandbox") && edge502s > 0) {
+          edge502s--;
+          return new Response("bad gateway", { status: 502 });
+        }
+        const auth = new Headers(init?.headers).get("authorization");
+        if (pathname.startsWith("/_sandbox") && auth === `Bearer ${TOKEN}`) {
+          lastUse = Date.now();
+        }
+        return Response.json({});
+      },
+      { preconnect: realFetch.preconnect },
+    );
+    const pauses: string[] = [];
+    const client = {
+      vms: {
+        get: async (slug: string) => ({
+          id: `id-${slug}`,
+          metadata: { "studio-daemon-token": TOKEN },
+        }),
+        ref: (id: string) => ({
+          data: async () => ({
+            state: running ? "running" : "paused",
+            metadata: {},
+          }),
+          start: async () => {
+            running = true;
+            return {};
+          },
+          pause: async () => {
+            pauses.push(id);
+            running = false;
+          },
+        }),
+        list: async () => ({
+          vms: running
+            ? [
+                {
+                  id: "id-feature-x",
+                  slug: "feature-x",
+                  state: "running",
+                  metadata: { "studio-daemon-token": TOKEN },
+                  createdAt: new Date(
+                    Date.now() - 24 * 60 * 60_000,
+                  ).toISOString(),
+                },
+              ]
+            : [],
+        }),
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client,
+      idlePauseMs: 10 * 60_000,
+    });
+    return { provider, pauses };
+  }
+
+  test("is not paused by the idle sweep before ensure's caller uses it", async () => {
+    const { provider, pauses } = longPausedVm();
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("is not paused by the idle sweep right after a wake", async () => {
+    const { provider, pauses } = longPausedVm();
+    await provider.wake("feature-x");
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("still restarts the clock when the edge first answers 502", async () => {
+    const { provider, pauses } = longPausedVm({ edge502s: 1 });
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("restarts the clock of one domain traffic already resumed", async () => {
+    const { provider, pauses } = longPausedVm({ running: true });
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+});
+
 describe("releaseAfter", () => {
   test("pauses only a daemon that stayed unused through the grace", async () => {
     const idle: Record<string, number> = { quiet: 60_000, busy: 10 };

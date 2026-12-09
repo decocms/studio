@@ -149,6 +149,8 @@ const HEALTH_POLL_MS = 500;
 const CLAIM_RETRY_MS = 100;
 /** Each probe crosses the public edge, not a cluster hop. */
 const HEALTH_PROBE_TIMEOUT_MS = 5_000;
+/** Per attempt: a daemon that just answered /health answers this fast. */
+const MARK_IN_USE_TIMEOUT_MS = 2_000;
 /** Pulling the image into a fresh VM took ~50s in testing. */
 const IMAGE_PULL_TIMEOUT_MS = 300_000;
 const LOOKUP_TTL_MS = 5 * 60_000;
@@ -1014,6 +1016,10 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         .catch(() => {});
       await this.waitForDaemon(found.daemon.url);
     });
+    // Running isn't proof of a fresh clock: domain traffic resumes a paused VM
+    // without counting as use. Only a VM this call started waits for it.
+    if (state !== "running") await markInUse(found.daemon);
+    else void markInUse(found.daemon);
     // A repo snapshot's daemon still holds its base's sentinel.
     const sentinelSlug = metadata[BASE_KEY] ?? sourceSnapshotSlugAtCreate;
     if (sentinelSlug) {
@@ -1530,6 +1536,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       if (state === "running") return;
       await found.vm.start();
       await this.waitForDaemon(found.daemon.url);
+      await markInUse(found.daemon);
       console.log(`[${LOG_LABEL}] woke ${handle} (was ${state})`);
     });
   }
@@ -2069,6 +2076,37 @@ function snapshotSpanAttributes(
     attrs["sandbox.snapshot.downgraded_by"] = extra.downgradedBy;
   }
   return attrs;
+}
+
+/**
+ * Restarts a resumed daemon's idle clock. It still holds the last use before
+ * the pause, so until the caller's first request lands, any replica's idle
+ * sweep reads hours of idle and pauses the VM again. Any bearer call counts as
+ * use; never throws.
+ */
+async function markInUse({ url, token }: DaemonAddress): Promise<void> {
+  // A 502 is the edge not routing the just-started VM yet, as in the org-fs relay.
+  await retry(
+    async () => {
+      const res = await fetch(`${url}/_sandbox/tasks`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(MARK_IN_USE_TIMEOUT_MS),
+      });
+      await res.body?.cancel();
+      if (!res.ok) {
+        throw new ConfigRequestError(res.status, "", "/_sandbox/tasks");
+      }
+    },
+    {
+      maxAttempts: 8,
+      minTimeout: 250,
+      maxTimeout: 4_000,
+      isRetriable: (err) =>
+        err instanceof ConfigRequestError && err.status === 502,
+    },
+  ).catch((err) =>
+    console.warn(`[${LOG_LABEL}] ${url}: idle clock reset failed`, err),
+  );
 }
 
 /** The daemon's `/idle` doesn't count as use; null when it won't say. */
