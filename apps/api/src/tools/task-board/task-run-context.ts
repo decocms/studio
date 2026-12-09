@@ -179,6 +179,20 @@ export function resolveRunCmsKeys(thread: SurfaceThread): readonly string[] {
 }
 
 /**
+ * The org filesystem resource keys a run's key asks for: read and write on
+ * the chat surface, so the `decocms` CLI reaches `/api/<org>/fs` and a file
+ * the run names by its home path (a channel send's `image_path`) as its
+ * dispatcher would. The run's sandbox already mounts the home folder with a
+ * key that holds both. Not tools, so never served by the endpoint. Reviewer
+ * and Jira runs get none.
+ */
+export function resolveRunOrgFsKeys(thread: SurfaceThread): readonly string[] {
+  return resolveThreadToolNames(thread) === THREAD_TOOL_NAMES
+    ? ["ORG_FS_READ", "ORG_FS_WRITE"]
+    : [];
+}
+
+/**
  * Which tool surface a thread's MCP session gets, from the thread.
  *
  * A Jira-triggered run is stamped in its metadata at dispatch. A reviewer is

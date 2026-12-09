@@ -8,12 +8,16 @@
  * lists are distinguished by the thread title the board itself assigned.
  */
 import { describe, expect, test } from "bun:test";
+import { checkApiKeyPermission } from "@/auth/api-key-permissions";
+import { botRolePermission } from "@/auth/bot-role";
+import { selfToolGrantsFor } from "@/harnesses/org-mcp-grants";
 import { runKeyPermissions } from "@/mcp-clients/virtual-mcp/mint-endpoint";
 import { TOOL_BY_NAME } from "..";
 import {
   REVIEW_RUN_TOOL_NAMES,
   JIRA_RUN_TOOL_NAMES,
   resolveRunCmsKeys,
+  resolveRunOrgFsKeys,
   resolveRunScopedToolNames,
   resolveThreadToolNames,
   TASK_RUN_TOOL_NAMES,
@@ -258,5 +262,62 @@ describe("resolveRunCmsKeys", () => {
     for (const key of ["CMS_READ", "CMS_WRITE", "CMS_PUBLISH"]) {
       expect(THREAD_TOOL_NAMES as readonly string[]).not.toContain(key);
     }
+  });
+});
+
+describe("resolveRunOrgFsKeys", () => {
+  test("a chat or Super Agent run asks for org-fs read and write", () => {
+    for (const thread of [
+      { title: "Some chat" },
+      { title: "Super Agent: Add an H1" },
+      null,
+    ]) {
+      expect(resolveRunOrgFsKeys(thread)).toEqual([
+        "ORG_FS_READ",
+        "ORG_FS_WRITE",
+      ]);
+    }
+  });
+
+  test("reviewer and Jira runs ask for none", () => {
+    expect(resolveRunOrgFsKeys({ title: "Reviewer: Add an H1" })).toEqual([]);
+    expect(
+      resolveRunOrgFsKeys({
+        title: "Jira ABC-1: x",
+        metadata: { source: "jira" },
+      }),
+    ).toEqual([]);
+  });
+
+  test("the org-fs keys are not on any served surface", () => {
+    for (const key of ["ORG_FS_READ", "ORG_FS_WRITE"]) {
+      expect(THREAD_TOOL_NAMES as readonly string[]).not.toContain(key);
+    }
+  });
+
+  // The bug: a bot's chat run (Dex answering on WhatsApp) sent an image by
+  // its home path and got "needs permission to read the organization's files
+  // (ORG_FS_READ)". The run's key is an API key, so its allowlist is the whole
+  // decision and the members' basic-usage grant never reached it.
+  test("a bot member's chat run key may read and write the org's files", () => {
+    const authority = { role: "bot", roleStatements: [botRolePermission()] };
+    const thread = { title: "WhatsApp" };
+    const key = runKeyPermissions({
+      toolNames: [
+        ...selfToolGrantsFor({
+          ...authority,
+          toolNames: resolveThreadToolNames(thread),
+          runScoped: resolveRunScopedToolNames(thread),
+        }),
+        ...selfToolGrantsFor({
+          ...authority,
+          toolNames: resolveRunOrgFsKeys(thread),
+          runScoped: new Set(),
+        }),
+      ],
+      grants: {},
+    });
+    expect(checkApiKeyPermission(key, { self: ["ORG_FS_READ"] })).toBe(true);
+    expect(checkApiKeyPermission(key, { self: ["ORG_FS_WRITE"] })).toBe(true);
   });
 });
