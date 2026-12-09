@@ -13,7 +13,7 @@ const withRunContext = (chunks: AsyncIterable<UIMessageChunk>) =>
   withCheckedRunContext(chunks, harnessRunContextRejection);
 
 const context = {
-  runner: { version: "0.18.0", image: "1.108.1", cli: "2.1.280" },
+  runner: { version: "0.18.0", image: "1.108.1", cli: "2.1.339" },
   model: "claude-sonnet-5-5",
   effort: "medium",
   permissionMode: "bypassPermissions",
@@ -83,7 +83,7 @@ describe("withRunContext", () => {
     const newer = {
       ...context,
       sessions: 2,
-      runner: { ...context.runner, sdk: "0.3.280" },
+      runner: { ...context.runner, sdk: "0.3.339" },
     };
     const out = await collect(withRunContext(turn(finish({ context: newer }))));
     expect(metadataOf(out.at(-1))?.context).toEqual(newer);
