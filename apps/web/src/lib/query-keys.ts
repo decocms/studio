@@ -804,6 +804,9 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-account-claim", orgSlug, claimId, userId] as const,
+  // A non-member entering an org with a connect link's claim: one try per page
+  channelClaimJoin: (orgSlug: string, claimId: string, userId: string | null) =>
+    ["channel-claim-join", orgSlug, claimId, userId] as const,
   // A connect link's connection (outside the shell, so not the collection cache)
   connectLinkConnection: (orgSlug: string, connectionId: string) =>
     ["connect-link-connection", orgSlug, connectionId] as const,

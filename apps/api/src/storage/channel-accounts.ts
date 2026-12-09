@@ -1,6 +1,11 @@
 import { activeOrganizations } from "@decocms/shared/organization/org-archived";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import type { Kysely } from "kysely";
+import {
+  isProvisionalUser,
+  lockChannelAccount,
+  takeOverProvisionalUser,
+} from "./channel-account-takeover";
 import type { Database } from "./types";
 
 export interface ChannelAccountRef {
@@ -33,6 +38,17 @@ export interface NewChannelAccountClaim extends ChannelAccountRef {
   accountWhere?: string | null;
   accountEmail?: string | null;
   returnUrl: string;
+}
+
+/**
+ * A claim spent with `onlyTakeover` whose account isn't held by its
+ * provisional user in the claim's org. Nothing was spent.
+ */
+export class ChannelClaimNotProvisionalError extends Error {
+  constructor() {
+    super("This link doesn't hand over an organization.");
+    this.name = "ChannelClaimNotProvisionalError";
+  }
 }
 
 /** How long a connect link lives. */
@@ -93,12 +109,23 @@ export class ChannelAccountStorage {
    * Spend a claim: the account becomes `userId`'s. The claim is marked used
    * first and only once, so two clicks, or a click after it expired, link
    * nothing. A link someone else had to this account is replaced.
+   *
+   * When the account is still held by the provisional user Studio made for
+   * it, in this same org, `userId` also takes over that org
+   * (`takeOverProvisionalUser`): `tookOver` is true. With `onlyTakeover`, any
+   * other case throws `ChannelClaimNotProvisionalError` and spends nothing;
+   * that is how someone who isn't a member yet spends a claim.
    */
   async connect(
     organizationId: string,
     claimId: string,
     userId: string,
-  ): Promise<{ account: ChannelAccount; returnUrl: string } | null> {
+    options: { onlyTakeover?: boolean } = {},
+  ): Promise<{
+    account: ChannelAccount;
+    returnUrl: string;
+    tookOver: boolean;
+  } | null> {
     return this.db.transaction().execute(async (trx) => {
       const claim = await trx
         .updateTable("channel_account_claims")
@@ -110,6 +137,17 @@ export class ChannelAccountStorage {
         .returningAll()
         .executeTakeFirst();
       if (!claim) return null;
+      const ref = { channel: claim.channel, accountId: claim.account_id };
+      await lockChannelAccount(trx, ref);
+      const current = await new ChannelAccountStorage(trx).get(ref);
+      const tookOver =
+        !!current &&
+        current.organizationId === organizationId &&
+        current.userId !== userId &&
+        (await isProvisionalUser(trx, current.userId, ref));
+      if (options.onlyTakeover && !tookOver) {
+        throw new ChannelClaimNotProvisionalError();
+      }
       const row = await trx
         .insertInto("channel_accounts")
         .values({
@@ -132,7 +170,14 @@ export class ChannelAccountStorage {
         )
         .returningAll()
         .executeTakeFirstOrThrow();
-      return { account: accountOf(row), returnUrl: claim.return_url };
+      if (current && tookOver) {
+        await takeOverProvisionalUser(trx, {
+          organizationId,
+          provisionalUserId: current.userId,
+          userId,
+        });
+      }
+      return { account: accountOf(row), returnUrl: claim.return_url, tookOver };
     });
   }
 

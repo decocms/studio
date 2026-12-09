@@ -2,9 +2,11 @@
  * What both connect links share: the standard login first, the org the link
  * names (the visitor must be a member), and an optional channel claim
  * (`?claim=`) that links the bot's account (a WhatsApp number) to the person.
+ * A claim for an org Studio made for that account, before anyone signed in,
+ * also makes the visitor its owner.
  */
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
@@ -44,22 +46,59 @@ export function LinkUnavailable({ notMember }: { notMember: boolean }) {
   );
 }
 
+/**
+ * Enter the org with the link's claim. The server only allows it for an org
+ * Studio made for the claim's channel account, still held by its provisional
+ * user; any other answer leaves the visitor outside.
+ */
+async function acceptChannelClaim(org: string, claimId: string): Promise<void> {
+  const res = await fetch(
+    `/api/_me/channel-claims/${encodeURIComponent(claimId)}/accept`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ org }),
+    },
+  );
+  if (!res.ok) throw new Error(`Connect link refused (${res.status})`);
+}
+
 /** Signed out: the standard login, which comes back to `next`. Then the org. */
 export function ConnectOrgGate({
   org,
+  claim,
   next,
   children,
 }: {
   org: string;
+  /** The link's `?claim=`, which may make a non-member the org's owner. */
+  claim: string | undefined;
   /** This link, as login should return to it. */
   next: string;
   children: ReactNode;
 }) {
+  const queryClient = useQueryClient();
   const session = authClient.useSession();
   const userId = session.data?.user.id;
   const organization = useQuery({
     ...activeOrganizationQueryOptions(org, userId),
     enabled: !!userId,
+  });
+  const outside = !organization.isPending && !organization.data;
+  const joined = useQuery({
+    queryKey: KEYS.channelClaimJoin(org, claim ?? "", userId ?? null),
+    queryFn: async () => {
+      await acceptChannelClaim(org, claim ?? "");
+      await queryClient.refetchQueries({
+        queryKey: KEYS.activeOrganization(org),
+      });
+      return true;
+    },
+    enabled: !!userId && !!claim && outside,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnWindowFocus: false,
   });
 
   if (session.isPending) return <CenteredSpinner />;
@@ -68,7 +107,10 @@ export function ConnectOrgGate({
   }
   if (organization.isPending) return <CenteredSpinner />;
   const data = organization.data;
-  if (!data) return <LinkUnavailable notMember />;
+  if (!data) {
+    if (claim && joined.isPending) return <CenteredSpinner />;
+    return <LinkUnavailable notMember />;
+  }
 
   return (
     <ProjectContextProvider

@@ -1,13 +1,18 @@
 /**
- * User-scoped API — the caller's data across every org they belong to.
+ * User-scoped API — the caller's data across every org they belong to, and
+ * the connect links that make them a member of one.
  */
 
 import { Hono } from "hono";
+import { z } from "zod";
 import { isDecopilot, isStudioPackAgent } from "@decocms/shared/sdk";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { getApiKeyOrganizationBinding } from "../middleware/resolve-org-from-path";
+import { ForbiddenError } from "@/core/access-control";
 import { getUserId, type StudioContext } from "@/core/studio-context";
+import { ChannelClaimNotProvisionalError } from "@/storage/channel-accounts";
 import type { CrossOrgProjectMatch } from "@/storage/virtual";
+import { checkClaimant, USED } from "@/tools/channel-accounts";
 
 export const ME_API_PREFIX = "/api/_me";
 
@@ -98,6 +103,10 @@ const FILTER_HEADROOM = 10;
  *  full — bounded, so a term matching mostly hidden rows costs a fixed number
  *  of queries rather than a scan. */
 const MAX_PAGES = 5;
+
+const channelClaimAcceptBodySchema = z.object({
+  org: z.string().trim().min(1).max(200),
+});
 
 export const createMeRoutes = () => {
   const app = new Hono<MeEnv>();
@@ -286,6 +295,65 @@ export const createMeRoutes = () => {
         ...org,
       })),
     });
+  });
+
+  /**
+   * `POST /api/_me/channel-claims/:id/accept` `{ org }` Spend a channel
+   * connect link (the `?claim=` of a connect-app or connect-repo link) for an
+   * org the caller isn't a member of yet. Only an org Studio made for the
+   * link's channel account, still held by its provisional user, can be
+   * entered this way: the caller becomes its owner. Anything else is refused
+   * and leaves the link unspent; a member spends it with
+   * CHANNEL_ACCOUNT_CONNECT.
+   */
+  app.post("/channel-claims/:id/accept", async (c) => {
+    const ctx = c.get("studioContext");
+    c.header("Cache-Control", "private, no-store");
+
+    const userId = ctx.auth.user?.id;
+    if (!userId) return c.json({ error: "Unauthorized" }, 401);
+    // As CHANNEL_ACCOUNT_CONNECT: the person in their browser, never a key.
+    if (ctx.auth.method !== "session") {
+      return c.json({ error: "Open the link signed in to Studio." }, 403);
+    }
+    const claimId = c.req.param("id");
+    const input = channelClaimAcceptBodySchema.safeParse(
+      await c.req.json().catch(() => null),
+    );
+    if (!input.success || claimId.length > 100) {
+      return c.json({ error: "Invalid request" }, 400);
+    }
+
+    const org = await ctx.db
+      .selectFrom("organization")
+      .select(["id", "slug"])
+      .where("slug", "=", input.data.org)
+      .executeTakeFirst();
+    // The claim must be of the org the link names.
+    const claim =
+      org && (await ctx.storage.channelAccounts.getClaim(org.id, claimId));
+    if (!org || !claim) return c.json({ error: USED }, 409);
+
+    try {
+      await checkClaimant(ctx.storage.channelAccounts, claim, userId);
+      const connected = await ctx.storage.channelAccounts.connect(
+        org.id,
+        claimId,
+        userId,
+        { onlyTakeover: true },
+      );
+      if (!connected) return c.json({ error: USED }, 409);
+    } catch (error) {
+      if (
+        error instanceof ForbiddenError ||
+        error instanceof ChannelClaimNotProvisionalError
+      ) {
+        return c.json({ error: error.message }, 403);
+      }
+      throw error;
+    }
+    ctx.invalidateMemberRole?.(userId, org.id);
+    return c.json({ organization: { id: org.id, slug: org.slug } });
   });
 
   return app;

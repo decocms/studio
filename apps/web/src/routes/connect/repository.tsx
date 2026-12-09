@@ -79,7 +79,11 @@ export default function ConnectRepositoryRoute() {
   const { claim } = useSearch({ from: ROUTE });
   if (!isProvider(provider)) return <LinkUnavailable notMember={false} />;
   return (
-    <ConnectOrgGate org={org} next={linkPath(org, provider, claim)}>
+    <ConnectOrgGate
+      org={org}
+      claim={claim}
+      next={linkPath(org, provider, claim)}
+    >
       <ConnectRepository provider={provider} />
     </ConnectOrgGate>
   );

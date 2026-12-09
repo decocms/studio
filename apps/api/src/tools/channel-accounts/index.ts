@@ -8,7 +8,11 @@ import {
   requireOrganization,
   type StudioContext,
 } from "@/core/studio-context";
-import type { ChannelAccount } from "@/storage/channel-accounts";
+import type {
+  ChannelAccount,
+  ChannelAccountClaim,
+  ChannelAccountStorage,
+} from "@/storage/channel-accounts";
 
 const ChannelAccountSchema = z.object({
   channel: z.string(),
@@ -30,7 +34,7 @@ const accountView = (a: ChannelAccount) => ({
   lastUsedAt: a.lastUsedAt,
 });
 
-const USED = "This link was already used or has expired.";
+export const USED = "This link was already used or has expired.";
 
 async function caller(ctx: StudioContext) {
   requireAuth(ctx);
@@ -50,6 +54,27 @@ function requireOwnSession(ctx: StudioContext) {
   if (ctx.auth.method !== "session") {
     throw new ForbiddenError(
       "Connect a channel account from Studio, signed in.",
+    );
+  }
+}
+
+/**
+ * The channel says whose account it is: a link passed to someone else stops
+ * here. An address the person never proved is nobody's.
+ */
+export async function checkClaimant(
+  storage: ChannelAccountStorage,
+  claim: ChannelAccountClaim,
+  userId: string,
+): Promise<void> {
+  if (!claim.accountEmail) return;
+  const user = await storage.person(userId);
+  if (user?.email.trim().toLowerCase() !== claim.accountEmail) {
+    throw new ForbiddenError("This channel account belongs to another email.");
+  }
+  if (!user.emailVerified) {
+    throw new ForbiddenError(
+      "Verify your email in Studio before connecting this account.",
     );
   }
 }
@@ -95,7 +120,7 @@ export const CHANNEL_ACCOUNT_CLAIM_GET = defineTool({
 export const CHANNEL_ACCOUNT_CONNECT = defineTool({
   name: "CHANNEL_ACCOUNT_CONNECT",
   description:
-    "Connect the channel account of a connect link to the caller: bots in that channel then act as the caller when that account writes to them. Only from the caller's own Studio session.",
+    "Connect the channel account of a connect link to the caller: bots in that channel then act as the caller when that account writes to them. When the account is still held by the provisional user Studio made for it in this org, the caller also becomes the org's owner and the provisional user is deleted. Only from the caller's own Studio session.",
   annotations: {
     title: "Connect Channel Account",
     readOnlyHint: false,
@@ -113,27 +138,14 @@ export const CHANNEL_ACCOUNT_CONNECT = defineTool({
     requireOwnSession(ctx);
     const claim = await ctx.storage.channelAccounts.getClaim(org.id, input.id);
     if (!claim) throw new ConflictError(USED);
-    if (claim.accountEmail) {
-      // The channel says whose account it is: a link passed to someone else
-      // stops here. An address the person never proved is nobody's.
-      const user = await ctx.storage.channelAccounts.person(userId);
-      if (user?.email.trim().toLowerCase() !== claim.accountEmail) {
-        throw new ForbiddenError(
-          "This channel account belongs to another email.",
-        );
-      }
-      if (!user.emailVerified) {
-        throw new ForbiddenError(
-          "Verify your email in Studio before connecting this account.",
-        );
-      }
-    }
+    await checkClaimant(ctx.storage.channelAccounts, claim, userId);
     const connected = await ctx.storage.channelAccounts.connect(
       org.id,
       input.id,
       userId,
     );
     if (!connected) throw new ConflictError(USED);
+    if (connected.tookOver) ctx.invalidateMemberRole?.(userId, org.id);
     return {
       account: accountView(connected.account),
       returnUrl: connected.returnUrl,

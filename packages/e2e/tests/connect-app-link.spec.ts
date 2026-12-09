@@ -12,7 +12,12 @@ import {
   startTestMcpServer,
   type TestMcpServer,
 } from "../fixtures/test-mcp-server";
-import { expect, newApiContext, test } from "../fixtures/test";
+import {
+  expect,
+  getE2EAppOrigin,
+  newApiContext,
+  test,
+} from "../fixtures/test";
 
 let mcpServer: TestMcpServer;
 
@@ -98,6 +103,45 @@ test("someone outside the org gets an unavailable link, not the connection", asy
     page.getByText("You aren't a member of the organization this link is for."),
   ).toBeVisible();
   await expect(page.getByText("Example App")).toHaveCount(0);
+  await owner.dispose();
+});
+
+test("a claim that hands no org over leaves someone outside the org outside", async ({
+  authedPage: { page },
+  playwright,
+}) => {
+  const owner = await newApiContext(playwright);
+  const other = await signUpViaApi(owner);
+  const connectionId = await registryConnection(owner, other.orgSlug);
+  // An account nobody provisioned an org for: the claim is only the org's.
+  const opened = await owner.post(
+    `/api/${other.orgSlug}/internal/channel-accounts/claims`,
+    {
+      headers: { Authorization: "Bearer e2e-channels-service-token" },
+      data: {
+        channel: "whatsapp",
+        account_id: `e2e-${crypto.randomUUID()}`,
+        account_name: "Ana Example",
+        return_url: `${getE2EAppOrigin()}/?connected=1`,
+      },
+    },
+  );
+  expect(opened.ok()).toBe(true);
+  const { id } = (await opened.json()) as { id: string };
+
+  await page.goto(`/connect-app/${other.orgSlug}/${connectionId}?claim=${id}`);
+  await expect(
+    page.getByRole("heading", { name: "Link unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByText("Example App")).toHaveCount(0);
+  // Refused without being spent: the org's members can still use it.
+  const { claim } = await callSelfMcpTool<{ claim: unknown }>(
+    owner,
+    other.orgSlug,
+    "CHANNEL_ACCOUNT_CLAIM_GET",
+    { id },
+  );
+  expect(claim).not.toBeNull();
   await owner.dispose();
 });
 
