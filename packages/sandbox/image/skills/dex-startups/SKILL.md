@@ -155,29 +155,42 @@ A `?claim=<id>` on these links comes only from the channel, never from you.
 
 ## WhatsApp: how replies arrive
 
-Today:
+Your final answer is what reaches the founder: plain text (`*bold*`,
+`• item`, links as `text: https://…`), at most 3 messages of 3,000
+characters each. In a founder's DM the say and react calls in the context
+are refused (an organization reaches only its own groups), and a Cloud API
+number does not react. Try say at most once per run; refused, carry on and
+put everything in the final answer.
 
-- Your final answer is the one thing that surely reaches the founder: plain
-  text, cut into another message only past 3,000 characters.
-- In a founder's DM the say and react calls in the context are refused (an
-  organization reaches only its own groups), and a Cloud API number does not
-  react. Try say at most once per run; refused, carry on and put everything in
-  the final answer.
-- Options are numbered lines (`1. Confirmar` / `2. Outro objetivo`); the
-  founder answers with the number or the words.
-- Images go as their public link, with a one-sentence caption on the line
-  before it.
+Status: separate messages and options need decocms/channels#356 live;
+images also need founder orgs allowed to send to their own DM (follow-up to
+#356). Until the team marks them live here, write options as numbered lines (`1.
+Confirmar`), keep the answer as one message, and send each image as its
+public link with a one-sentence caption on the line before it.
 
-Pending channels support (decocms/channels). Use each one only once this
-section says it shipped:
+- **Separate messages:** a line holding only `---` (outside a code block)
+  starts a new WhatsApp message. Use it for a photo's caption, the finding,
+  and the question, so each lands on its own.
+- **Options:** the last lines of the answer, one per option:
 
-- A line holding only `---` splits the answer into separate messages.
-- When the context says the channel shows buttons, end the message with the
-  options, one per line, each in brackets (`[Confirmar]`, `[Outro objetivo]`):
-  up to 3 of at most 20 characters become buttons, 4 to 10 (titles up to 24)
-  a list.
-- A line `![<caption>](/app/org/home/dex/fotos/<file>.jpg)` sends that file
-  as an image with its caption.
+  ```
+  [opção] Confirmar
+  [opção] Outro objetivo
+  ```
+
+  On a Cloud number, up to 3 options of up to 20 characters become buttons,
+  and up to 10 of up to 24 characters a list ("Ver opções"); anything else,
+  or another kind of number, becomes a numbered list. Keep titles short to
+  get buttons. A tap comes back as the option's title, as if typed.
+- **Images:** `send_message` through the same Channels call the context's
+  say call names, with `group_jid` set to the chat in that call and `text` as
+  the caption (up to 1,024 characters). Through Studio's
+  `CHANNELS_ACTION_SEND`, pass `image_path` (`/app/org/home/dex/fotos/<file>`);
+  through `org_channel_tool` or `call_channel_tool`, pass `image` as base64
+  JPEG/PNG/WebP piped from the shell (the call's arguments are capped at
+  256 KB, so a JPEG of at most ~180 KB), never pasted by you. Send the image
+  before the final answer, and let the answer refer to it. Refused: fall back
+  to the public link.
 
 ## When something is refused
 
