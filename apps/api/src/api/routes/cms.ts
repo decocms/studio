@@ -43,7 +43,6 @@ import {
 import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-url";
 import { type Context, Hono } from "hono";
 import { createMiddleware } from "hono/factory";
-import { routePath } from "hono/route";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { resolveCallerProjectScope } from "@/core/project-scope";
@@ -245,30 +244,19 @@ async function admitToOrganization(
 }
 
 const SITE_TOKENS_ROUTE = "/:site/site-tokens";
-const PUBLISH_ROUTES = [
-  "/:site/drafts/:name/publish",
-  "/:site/releases/:revision/rollback",
-];
-
-/**
- * The permission a request needs, from the route pattern that answers it
- * (not the raw path, which a draft named `site-tokens` could end in).
- */
-export function cmsPermission(write: boolean, route: string): CmsPermission {
-  if (!write) return CMS_PERMISSIONS.read;
-  if (route.endsWith(SITE_TOKENS_ROUTE)) return CMS_PERMISSIONS.issueSiteToken;
-  return PUBLISH_ROUTES.some((pattern) => route.endsWith(pattern))
-    ? CMS_PERMISSIONS.publish
-    : CMS_PERMISSIONS.write;
-}
 
 /**
  * §4.1, in order: 401; 404 `site_not_found` (unknown, or not the caller's to
  * reach); 403 `project_not_allowed` (outside the caller's project scope);
- * 403 `forbidden` (no `CMS_*` permission); 403 `feature_not_in_plan`;
+ * 403 `forbidden` (no `permission`); 403 `feature_not_in_plan`;
  * 403 `org_blocked` (writes); 503.
+ *
+ * Each route passes its own `permission`. It is not derived from the matched
+ * route pattern: in the full app, routes mounted after `/api/cms` (the
+ * `/api/:org/*` middleware) also match these paths, so the last matched
+ * pattern is not the CMS handler's.
  */
-function gates(options: CmsRoutesOptions) {
+function gates(options: CmsRoutesOptions, permission: CmsPermission) {
   return createMiddleware<CmsEnv>(async (c, next) => {
     const ctx = c.var.studioContext;
     const userId = ctx.auth?.user?.id;
@@ -324,8 +312,7 @@ function gates(options: CmsRoutesOptions) {
     // Admission is membership only; the permission is what bounds an API
     // key to its allowlist (members hold every CMS key as basic usage).
     try {
-      // The last matched route is the handler (middlewares register first).
-      await ctx.access.check(cmsPermission(write, routePath(c, -1)));
+      await ctx.access.check(permission);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         return c.json({ error: err.message }, 401);
@@ -455,10 +442,13 @@ async function tokenOf(c: Context<CmsEnv>, state: DraftState) {
 
 export function createCmsRoutes(options: CmsRoutesOptions = {}) {
   const app = new Hono<CmsEnv>();
-  app.use("/:site", gates(options));
-  app.use("/:site/*", gates(options));
+  // The gates run per route, each with the permission its handler needs.
+  const read = gates(options, CMS_PERMISSIONS.read);
+  const write = gates(options, CMS_PERMISSIONS.write);
+  const publish = gates(options, CMS_PERMISSIONS.publish);
+  const issueSiteToken = gates(options, CMS_PERMISSIONS.issueSiteToken);
 
-  app.get("/:site/drafts", async (c) => {
+  app.get("/:site/drafts", read, async (c) => {
     try {
       const drafts = await c.get("drafts").list(c.get("cmsSite").site);
       return c.json({ drafts }, 200, { "Cache-Control": "no-store" });
@@ -467,7 +457,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.post("/:site/drafts", async (c) => {
+  app.post("/:site/drafts", write, async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
     if (!isValidDraftName(body.name)) {
       return fail(c, 400, "invalid_draft_name", "Invalid draft name");
@@ -493,7 +483,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.get("/:site/drafts/:name", async (c) => {
+  app.get("/:site/drafts/:name", read, async (c) => {
     const name = draftNameParam(c);
     const site = c.get("cmsSite");
     if (!name) return fail(c, 404, "draft_not_found", "Draft not found");
@@ -518,7 +508,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.delete("/:site/drafts/:name", async (c) => {
+  app.delete("/:site/drafts/:name", write, async (c) => {
     const name = draftNameParam(c);
     if (!name) return fail(c, 404, "draft_not_found", "Draft not found");
     try {
@@ -532,7 +522,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.post("/:site/drafts/:name/rpc", async (c) => {
+  app.post("/:site/drafts/:name/rpc", write, async (c) => {
     const name = draftNameParam(c);
     const site = c.get("cmsSite");
     if (!name) return fail(c, 404, "draft_not_found", "Draft not found");
@@ -583,7 +573,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     return dispatchCmsRpc(storage, handler, request, body, onError, draftOf);
   });
 
-  app.post("/:site/drafts/:name/publish", async (c) => {
+  app.post("/:site/drafts/:name/publish", publish, async (c) => {
     const name = draftNameParam(c);
     const site = c.get("cmsSite");
     if (!name) return fail(c, 404, "draft_not_found", "Draft not found");
@@ -601,7 +591,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.get("/:site/releases", async (c) => {
+  app.get("/:site/releases", read, async (c) => {
     try {
       const page = await listCmsReleases(
         c.get("buckets").store,
@@ -614,7 +604,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.post("/:site/releases/:revision/rollback", async (c) => {
+  app.post("/:site/releases/:revision/rollback", publish, async (c) => {
     const revision = c.req.param("revision");
     if (!isRevisionId(revision)) {
       return fail(c, 404, "revision_not_found", "Revision not found");
@@ -632,7 +622,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.put("/:site/schema", async (c) => {
+  app.put("/:site/schema", write, async (c) => {
     const site = c.get("cmsSite");
     // Only a project an org admin made a Blocks v8 site takes a schema push,
     // and the push never makes one (`isBlocksV8Project`).
@@ -691,7 +681,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
   });
 
-  app.get(SITE_TOKENS_ROUTE, async (c) => {
+  app.get(SITE_TOKENS_ROUTE, read, async (c) => {
     const site = c.get("cmsSite");
     const tokens = siteTokens(c);
     if (!tokens) {
@@ -708,7 +698,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     });
   });
 
-  app.post(SITE_TOKENS_ROUTE, async (c) => {
+  app.post(SITE_TOKENS_ROUTE, issueSiteToken, async (c) => {
     const site = c.get("cmsSite");
     const tokens = siteTokens(c);
     if (!tokens) {
