@@ -4,11 +4,65 @@
  * it is for, and one way on. Nothing else, so it reads at a glance on a
  * phone, wherever the link opened. deco's mark sits small at the bottom.
  */
-import { Check, MessageChatCircle } from "@untitledui/icons";
+import { cn } from "@decocms/ui/lib/utils.ts";
+import {
+  AlertTriangle,
+  Check,
+  Hourglass03,
+  LinkBroken01,
+  MessageChatCircle,
+  XCircle,
+} from "@untitledui/icons";
 import type { ReactNode } from "react";
 import { useT } from "@/i18n/use-t.ts";
 
 export type ConnectStage = "connecting" | "connected";
+
+/** Why the link can't go on; its icon stands where the logo would. */
+export type ConnectProblem =
+  | "expired"
+  | "used"
+  | "notFound"
+  | "declined"
+  | "failed";
+
+function ProblemMark({ problem }: { problem: ConnectProblem }) {
+  let icon: ReactNode;
+  let tone: string;
+  switch (problem) {
+    case "expired":
+      icon = <Hourglass03 className="size-7" />;
+      tone = "bg-muted text-muted-foreground";
+      break;
+    case "used":
+    case "notFound":
+      icon = <LinkBroken01 className="size-7" />;
+      tone = "bg-muted text-muted-foreground";
+      break;
+    case "declined":
+      icon = <XCircle className="size-7" />;
+      tone = "bg-muted text-muted-foreground";
+      break;
+    case "failed":
+      icon = <AlertTriangle className="size-7" />;
+      tone = "bg-warning/10 text-warning";
+      break;
+    default: {
+      const unknown: never = problem;
+      throw new Error(`Unknown problem: ${String(unknown)}`);
+    }
+  }
+  return (
+    <div
+      className={cn(
+        "flex size-14 items-center justify-center rounded-2xl",
+        tone,
+      )}
+    >
+      {icon}
+    </div>
+  );
+}
 
 /**
  * Once connected, a green check lands on the logo's corner: the one success
@@ -38,6 +92,7 @@ function Logo({ src }: { src: string | null }) {
 export function ConnectScreen({
   stage,
   title: titleOverride,
+  problem,
   logo,
   name,
   who,
@@ -48,6 +103,8 @@ export function ConnectScreen({
   stage: ConnectStage;
   /** Replaces the stage's title, for a screen before or beside the stages. */
   title?: string;
+  /** Shows the problem's icon in place of the logo. */
+  problem?: ConnectProblem;
   /** The thing's logo (an image URL), or null for a neutral mark. */
   logo: string | null;
   /** What is being connected: "WhatsApp", "Webflow". */
@@ -80,8 +137,8 @@ export function ConnectScreen({
     <div className="relative flex min-h-dvh items-center justify-center bg-background px-6 pb-16">
       <div className="flex w-full max-w-sm flex-col items-center gap-6 text-center">
         <div className="relative">
-          <Logo src={logo} />
-          {stage === "connected" && <ConnectedCheck />}
+          {problem ? <ProblemMark problem={problem} /> : <Logo src={logo} />}
+          {stage === "connected" && !problem && <ConnectedCheck />}
         </div>
         <h1 className="font-display text-3xl">{title}</h1>
         {forWhom && (

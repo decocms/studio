@@ -11,7 +11,10 @@ import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useParams, useSearch } from "@tanstack/react-router";
 import { z } from "zod";
-import { ConnectScreen } from "@/components/connect-screen";
+import {
+  type ConnectProblem,
+  ConnectScreen,
+} from "@/components/connect-screen";
 import { useT } from "@/i18n/use-t.ts";
 import { connectAppScreen, whatsAppLink } from "@/lib/connect-app";
 import { KEYS } from "@/lib/query-keys";
@@ -119,6 +122,7 @@ export default function ConnectAppRoute() {
             ? t("common.connectChannelScreen.loadError")
             : t("common.connectAppScreen.notFoundTitle")
         }
+        problem={claim.isError ? "failed" : "notFound"}
         logo={null}
         name=""
         who={null}
@@ -168,6 +172,7 @@ export default function ConnectAppRoute() {
         <ConnectScreen
           {...common}
           stage="connecting"
+          problem={screen}
           title={
             screen === "used"
               ? t("common.connectAppScreen.usedTitle")
@@ -197,10 +202,15 @@ export default function ConnectAppRoute() {
       } else if (screen === "failed") {
         note = t("common.connectAppScreen.failed", { app: app.name });
       }
+      // Once leaving, the app's logo again: the page goes to it.
+      let problem: ConnectProblem | undefined;
+      if (!leaving && (startError || screen === "failed")) problem = "failed";
+      else if (!leaving && screen === "declined") problem = "declined";
       return (
         <ConnectScreen
           {...common}
           stage="connecting"
+          problem={problem}
           title={
             leaving
               ? undefined
