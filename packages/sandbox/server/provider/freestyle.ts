@@ -1014,6 +1014,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         .catch(() => {});
       await this.waitForDaemon(found.daemon.url);
     });
+    if (state !== "running") await markInUse(found.daemon);
     // A repo snapshot's daemon still holds its base's sentinel.
     const sentinelSlug = metadata[BASE_KEY] ?? sourceSnapshotSlugAtCreate;
     if (sentinelSlug) {
@@ -1530,6 +1531,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       if (state === "running") return;
       await found.vm.start();
       await this.waitForDaemon(found.daemon.url);
+      await markInUse(found.daemon);
       console.log(`[${LOG_LABEL}] woke ${handle} (was ${state})`);
     });
   }
@@ -2069,6 +2071,22 @@ function snapshotSpanAttributes(
     attrs["sandbox.snapshot.downgraded_by"] = extra.downgradedBy;
   }
   return attrs;
+}
+
+/**
+ * Restarts a resumed daemon's idle clock. It still holds the last use before
+ * the pause, so until the caller's first request lands, any replica's idle
+ * sweep reads hours of idle and pauses the VM again. Any bearer call counts as
+ * use; never throws.
+ */
+async function markInUse({ url, token }: DaemonAddress): Promise<void> {
+  try {
+    const res = await fetch(`${url}/_sandbox/tasks`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(HEALTH_PROBE_TIMEOUT_MS),
+    });
+    await res.body?.cancel();
+  } catch {}
 }
 
 /** The daemon's `/idle` doesn't count as use; null when it won't say. */
