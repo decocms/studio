@@ -9,7 +9,7 @@ import {
   SHARE_KEY_SEND_TOOL,
   SHARE_KEY_TOOLS,
   shareKeyMetadata,
-  virtualExternalId,
+  virtualOriginExternalId,
 } from "@/tools/channels/virtual";
 
 /**
@@ -167,16 +167,21 @@ export async function shareDmChannel(
       metadata: shareKeyMetadata(sourceOrg, [labelValueId], true),
     },
   });
+  const revoke = () => sql`DELETE FROM apikey WHERE id = ${key.id}`.execute(db);
   try {
     const created = await channels.createVirtualConnection({
       organizationId: input.organizationId,
       source: source.source,
-      externalId: virtualExternalId(key.id, source.id),
+      // One per origin, whatever key it holds: a second can't be stored.
+      externalId: virtualOriginExternalId(source.id),
       createdBy: input.issuerUserId,
       encryptedKey: await deps.vault.encrypt(key.key),
       originId: source.id,
     });
-    if (!created) throw new Error("The channel was not created.");
+    if (!created) {
+      await revoke();
+      return { status: "present" };
+    }
     // Channels are off by default; one turned off on purpose stays off.
     const flags = (await settings.get(input.organizationId))?.flags;
     if (flags?.channels_enabled === undefined) {
@@ -187,7 +192,7 @@ export async function shareDmChannel(
     return { status: "added", connectionId: created.id };
   } catch (err) {
     // Nothing holds the key: it must not stay valid.
-    await sql`DELETE FROM apikey WHERE id = ${key.id}`.execute(db);
+    await revoke();
     throw err;
   }
 }

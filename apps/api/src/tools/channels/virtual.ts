@@ -195,6 +195,14 @@ export const virtualExternalId = (keyId: string, originId: string) =>
   `key_${createHash("sha256").update(`${keyId}\u0000${originId}`).digest("hex").slice(0, 24)}`;
 
 /**
+ * The account id of a virtual connection Studio adds on its own (a
+ * provisioned account's direct chat): one per origin in an organization,
+ * whichever key it holds, and it names neither.
+ */
+export const virtualOriginExternalId = (originId: string) =>
+  `origin_${createHash("sha256").update(originId).digest("hex").slice(0, 24)}`;
+
+/**
  * A conversation of a virtual connection as its organization sees it. Labels
  * and visibility are the issuing organization's own sharing rules, so none
  * are shown: here it is a conversation nobody else reads. Nor is its
