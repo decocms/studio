@@ -54,6 +54,9 @@ const OTHER_ORG_ID = "org_456";
 const USER_ID = "user_1";
 const WORKER_TOKEN = "worker-token-test";
 const ACCOUNT = "account-1";
+/** What Studio adds to whatsapp send_message's description. */
+const SEND_IMAGE_NOTE =
+  "Through Studio, send a JPEG, PNG or WebP image by its path in the organization's home folder as 'image_path'; 'image' in base64 isn't taken.";
 const OTHER_ORG_ACCOUNT = "account-2";
 
 /** The worker's whole queue: one message of each account. */
@@ -459,7 +462,7 @@ describe("CHANNELS_ACTION tools", () => {
         },
         {
           name: "send_message",
-          description: "Send a message",
+          description: `Send a message ${SEND_IMAGE_NOTE}`,
           scope: "channels:send",
           owner_only: false,
           input_schema: null,
@@ -1519,23 +1522,15 @@ describe("CHANNELS_ACTION tools", () => {
           { ...base, image_path: "/app/org/home/shots/pic.png" },
           shareKey(),
         ),
-      ).rejects.toThrow("sends a file only in base64");
+      ).rejects.toThrow("A shared channels key can't send a file");
+      await expect(
+        send(
+          "send_message",
+          { ...base, image: Buffer.from(picture).toString("base64") },
+          shareKey(),
+        ),
+      ).rejects.toThrow("Studio doesn't take 'image' in base64");
       expect(calls).toEqual([]);
-      await send(
-        "send_message",
-        { ...base, image: Buffer.from(picture).toString("base64") },
-        shareKey(),
-      );
-      expect(calls.map((c) => c.arguments)).toEqual([
-        {
-          ...base,
-          image: Buffer.from(picture).toString("base64"),
-          mimetype: "image/png",
-          bot: ACCOUNT,
-          source: "share:key_share",
-          _viewer: `${USER_ID}@test.com`,
-        },
-      ]);
     });
 
     it("refuses a path out of the home folder", async () => {
@@ -1573,14 +1568,21 @@ describe("CHANNELS_ACTION tools", () => {
       expect(calls).toEqual([]);
     });
 
-    it("refuses the path together with the bytes", async () => {
-      await expect(
-        send("send_message", {
-          ...base,
+    it("refuses the bytes, with the path or without it", async () => {
+      for (const extra of [
+        { image: Buffer.from(picture).toString("base64") },
+        {
           image_path: "shots/pic.png",
           image: Buffer.from(picture).toString("base64"),
-        }),
-      ).rejects.toThrow("not both");
+        },
+        { mimetype: "image/png" },
+      ]) {
+        await expect(
+          send("send_message", { ...base, ...extra }),
+        ).rejects.toThrow(
+          "Studio doesn't take 'image' in base64: save the file in the organization's home folder and pass its path as 'image_path'.",
+        );
+      }
       expect(calls).toEqual([]);
     });
 
@@ -1609,16 +1611,6 @@ describe("CHANNELS_ACTION tools", () => {
         },
       );
       expect(calls).toHaveLength(1);
-    });
-
-    it("checks base64 a member sends as it checks a file", async () => {
-      await expect(
-        send("send_message", { ...base, image: "aGVsbG8=" }),
-      ).rejects.toThrow("'image' is not a JPEG, PNG or WebP image.");
-      await expect(
-        send("send_message", { ...base, image: "data:image/png;base64,AAAA" }),
-      ).rejects.toThrow("'image' must be base64.");
-      expect(calls).toEqual([]);
     });
   });
 

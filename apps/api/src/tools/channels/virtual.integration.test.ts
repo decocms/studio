@@ -1156,8 +1156,7 @@ describe("a channel added with a share key", () => {
       await expect(
         send(whatsapp, "send_message", {
           group_jid: "client@g.us",
-          image: Buffer.from(JPEG).toString("base64"),
-          mimetype: "image/jpeg",
+          image_path: "/app/org/home/shots/plan.png",
         }),
       ).rejects.toThrow("This channel can't send messages.");
       await expect(
@@ -1322,31 +1321,16 @@ describe("a channel added with a share key", () => {
         ]);
       });
 
-      it("sends an image to a WhatsApp group the key reads", async () => {
-        const image = Buffer.from(JPEG).toString("base64");
-        expect(
-          await send(sending, "send_message", {
+      it("refuses an image sent in base64", async () => {
+        await expect(
+          send(sending, "send_message", {
             group_jid: "client@g.us",
-            image,
+            image: Buffer.from(JPEG).toString("base64"),
             mimetype: "image/jpeg",
             text: "the plan",
           }),
-        ).toEqual({ result: { id: 7, status: "queued" } });
-        expect(calls).toEqual([
-          {
-            name: "send_message",
-            arguments: {
-              group_jid: "client@g.us",
-              image,
-              mimetype: "image/jpeg",
-              text: "the plan",
-              bot: "+5500000009001",
-              source: `share:${SEND_KEY_ID}`,
-              _viewer: `${OWNER_USER}@test.com`,
-              _on_behalf_of: ASKED_BY,
-            },
-          },
-        ]);
+        ).rejects.toThrow("Studio doesn't take 'image' in base64");
+        expect(calls).toEqual([]);
       });
 
       it("sends an image by its path in the receiving org's files, never the issuer's", async () => {
@@ -1399,8 +1383,7 @@ describe("a channel added with a share key", () => {
         await expect(
           send(sending, "send_message", {
             group_jid: "internal@g.us",
-            image: Buffer.from(JPEG).toString("base64"),
-            mimetype: "image/jpeg",
+            image_path: "/app/org/home/shots/plan.png",
           }),
         ).rejects.toThrow("That conversation isn't in this channel.");
         expect(calls).toEqual([]);

@@ -1,9 +1,9 @@
 /**
  * A send's file (`FileArg`), checked against what the worker sends before
- * it is called. Named by its path, Studio reads it from the calling
- * organization's home folder as the caller and hands the worker the base64
- * it takes: the path never reaches the worker, and no other organization's
- * files are read. Sent as base64, it is checked the same way.
+ * it is called. The caller names it by its path; Studio reads it from the
+ * calling organization's home folder as the caller and hands the worker the
+ * base64 it takes: the path never reaches the worker, and no other
+ * organization's files are read.
  */
 
 import {
@@ -75,58 +75,22 @@ export function fileArguments(
   };
 }
 
-const BASE64 = /^[A-Za-z0-9+/=\s]+$/;
-
 /**
- * The worker's arguments for base64 the caller sent, checked as a file read
- * by path is, or throws. The type is the one the bytes have, whatever
- * `file.type` the caller sent.
- */
-export function base64Arguments(
-  value: unknown,
-  file: FileArg,
-): Record<string, string> {
-  const arg = file.data;
-  if (typeof value !== "string" || !BASE64.test(value)) {
-    throw new Error(`'${arg}' must be base64.`);
-  }
-  const clean = value.replace(/\s/g, "");
-  // The worker's own measure of the bytes.
-  if (Math.floor((clean.length * 3) / 4) > file.maxBytes) {
-    throw tooLargeError(file, arg);
-  }
-  return {
-    [file.data]: clean,
-    [file.type]: typeOf(Buffer.from(clean, "base64"), file, arg),
-  };
-}
-
-/**
- * `bound` with its file checked: the bytes the caller sent, or the file it
- * names read in. `files` is the context of the organization the caller acts
- * in, whose home folder is read with the caller's own permission; null when
- * Studio can't tell that organization (a share key, whose own organization
- * is the one that issued it), which then sends no file by path. Run it last,
- * once everything else is checked.
+ * `bound` with the file it names read in and checked. `files` is the context
+ * of the organization the caller acts in, whose home folder is read with the
+ * caller's own permission; null when Studio can't tell that organization (a
+ * share key, whose own organization is the one that issued it), which then
+ * sends no file. Run it last, once everything else is checked.
  */
 export async function withSentFile(
   bound: BoundAction,
   files: StudioContext | null,
 ): Promise<BoundAction> {
   const file = bound.spec.file;
-  if (!file) return bound;
-  if (bound.filePath === null) {
-    const data = bound.arguments[file.data];
-    // The worker reads an empty one as no file.
-    if (data === undefined || data === "") return bound;
-    return {
-      ...bound,
-      arguments: { ...bound.arguments, ...base64Arguments(data, file) },
-    };
-  }
+  if (!file || bound.filePath === null) return bound;
   if (!files) {
     throw new Error(
-      `A shared channels key sends a file only in base64 ('${file.data}', '${file.type}'), not by path.`,
+      `A shared channels key can't send a file: add the channel to your organization with the key and send '${file.path}' from there.`,
     );
   }
   const path = homeFilePath(bound.filePath, file.path);

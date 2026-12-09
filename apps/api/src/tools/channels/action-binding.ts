@@ -16,9 +16,9 @@ import {
 export type ActionScope = "channels:send" | "channels:manage";
 
 /**
- * A file the caller names by its path in its own organization's files
- * instead of sending its bytes: Studio reads it and fills the worker's
- * arguments (`send-file.ts`). The path itself never reaches the worker.
+ * A file the caller names by its path in its own organization's files:
+ * Studio reads it and fills the worker's arguments (`send-file.ts`). The
+ * path never reaches the worker, and a caller can't send the bytes itself.
  */
 export interface FileArg {
   /** The argument naming the file. */
@@ -70,7 +70,7 @@ export interface ActionSpec {
     key: string;
     from: readonly { tool: string; list: string; key: string }[];
   };
-  /** A file the caller may name by path for one of `args`. */
+  /** A file the caller may name by path; its worker arguments stay Studio's. */
   file?: FileArg;
   /** What else a caller may set. */
   args: readonly string[];
@@ -195,8 +195,8 @@ const INVENTORY: Record<string, Inventory> = {
       // Discord's embed takes only a public URL and Slack only text: no
       // other worker sends a file's bytes.
       file: WHATSAPP_IMAGE,
-      args: ["text", "image", "mimetype", "source"],
-      share: ["text", "image", "mimetype"],
+      args: ["text", "source"],
+      share: ["text"],
     },
     // The bot's agent: a short line right away, mid-task. The worker also
     // refuses a chat where nobody wrote to the account in the last day.
@@ -600,7 +600,7 @@ function settable(spec: ActionSpec, share: boolean): string[] {
     ...(spec.outbox ? [spec.outbox] : []),
     ...(spec.picks ? [spec.picks.arg] : []),
     ...args,
-    ...(spec.file && args.includes(spec.file.data) ? [spec.file.path] : []),
+    ...(spec.file ? [spec.file.path] : []),
   ];
 }
 
@@ -658,6 +658,15 @@ export function bindAction(
     );
   }
   const spec = actionOf(source, tool);
+  const file = spec.file;
+  if (
+    file &&
+    (args[file.data] !== undefined || args[file.type] !== undefined)
+  ) {
+    throw new Error(
+      `Studio doesn't take '${file.data}' in base64: save the file in the organization's home folder and pass its path as '${file.path}'.`,
+    );
+  }
   const allowed = settable(spec, share);
   const ignored = share ? [] : [...STAMPED, spec.account];
   const extra = Object.keys(args).filter(
@@ -680,14 +689,8 @@ export function bindAction(
   if (spec.account) forward[spec.account] = account;
 
   let filePath: string | null = null;
-  const file = spec.file;
-  if (file && allowed.includes(file.path) && args[file.path] !== undefined) {
+  if (file && args[file.path] !== undefined) {
     const named = args[file.path];
-    if (forward[file.data] !== undefined || forward[file.type] !== undefined) {
-      throw new Error(
-        `Send '${file.data}' (with '${file.type}') or '${file.path}', not both.`,
-      );
-    }
     if (typeof named !== "string" || named.length === 0) {
       throw new Error(`'${file.path}' must be a file's path.`);
     }
@@ -868,8 +871,21 @@ export function boundResult(
 function filePathSchema(file: FileArg) {
   return {
     type: "string",
-    description: `Instead of '${file.data}': ${file.kinds} of at most ${file.maxBytes / (1024 * 1024)} MB in the organization's home folder, as '${SANDBOX_ORG_ROOT}/${HOME_MOUNT_PATH}/<path>' or <path> inside it. Studio reads it as you and sends its bytes.`,
+    description: `The file to send: ${file.kinds} of at most ${file.maxBytes / (1024 * 1024)} MB in the organization's home folder, as '${SANDBOX_ORG_ROOT}/${HOME_MOUNT_PATH}/<path>' or <path> inside it. Studio reads it as you and sends its bytes.`,
   };
+}
+
+/**
+ * A worker tool's description, with how Studio takes its file: the worker
+ * describes the base64 it is handed, which a caller can't send here.
+ */
+function listedDescription(
+  description: string | undefined,
+  file: FileArg | undefined,
+): string | null {
+  if (!file) return description ?? null;
+  const note = `Through Studio, send ${file.kinds} by its path in the organization's home folder as '${file.path}'; '${file.data}' in base64 isn't taken.`;
+  return description ? `${description} ${note}` : note;
 }
 
 /** A tool's input schema with only what a caller may set. */
@@ -921,7 +937,7 @@ export function listedActions(
     return [
       {
         name: tool.name,
-        description: tool.description ?? null,
+        description: listedDescription(tool.description, spec.file),
         scope: spec.scope,
         owner_only: ownerOnly(spec, kind),
         input_schema: listedSchema(

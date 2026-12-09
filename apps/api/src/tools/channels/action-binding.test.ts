@@ -16,6 +16,9 @@ import {
 } from "./action-binding";
 
 const ACCOUNT = "account-1";
+/** What Studio adds to whatsapp send_message's description. */
+const SEND_IMAGE_NOTE =
+  "Through Studio, send a JPEG, PNG or WebP image by its path in the organization's home folder as 'image_path'; 'image' in base64 isn't taken.";
 
 describe("the inventory", () => {
   test("covers exactly the sources Studio reads a worker for", () => {
@@ -380,8 +383,7 @@ describe("bindAction", () => {
           {
             group_jid: "g1@g.us",
             text: "hello",
-            image: "aGk=",
-            mimetype: "image/png",
+            image_path: "shots/a.png",
             reply_to: "m1",
           },
           ACCOUNT,
@@ -390,11 +392,10 @@ describe("bindAction", () => {
       ).toMatchObject({
         conversationId: "g1@g.us",
         messageId: "m1",
+        filePath: "shots/a.png",
         arguments: {
           group_jid: "g1@g.us",
           text: "hello",
-          image: "aGk=",
-          mimetype: "image/png",
           reply_to: "m1",
           bot: ACCOUNT,
         },
@@ -637,7 +638,7 @@ describe("listedActions", () => {
     ).toEqual([
       {
         name: "send_message",
-        description: "Send a message",
+        description: `Send a message ${SEND_IMAGE_NOTE}`,
         scope: "channels:send",
         owner_only: false,
         input_schema: {
@@ -786,10 +787,11 @@ describe("owner-only actions", () => {
 });
 
 describe("a file named by path", () => {
-  test("whatsapp's send takes an image path, listed next to the image", () => {
+  test("whatsapp's send lists the image path in place of the image", () => {
     const [send] = listedActions("whatsapp", [
       {
         name: "send_message",
+        description: "Queue a message, or an `image` in base64.",
         inputSchema: {
           type: "object",
           properties: {
@@ -800,12 +802,11 @@ describe("a file named by path", () => {
         },
       },
     ]);
+    expect(send?.description).toContain("'image' in base64 isn't taken");
     expect(send?.input_schema).toEqual({
       type: "object",
       properties: {
         group_jid: { type: "string" },
-        image: { type: "string" },
-        mimetype: { type: "string" },
         image_path: {
           type: "string",
           description: expect.stringContaining("/app/org/home/<path>"),
@@ -843,20 +844,27 @@ describe("a file named by path", () => {
     ).toBeNull();
   });
 
-  test("refuses the path together with the bytes or their type", () => {
+  test("refuses the image's bytes or their type, with or without a path", () => {
     for (const extra of [
       { image: "aGk=" },
       { mimetype: "image/png" },
       { image: "aGk=", mimetype: "image/png" },
+      { image: "aGk=", image_path: "a.png" },
+      { image: "" },
     ]) {
-      expect(() =>
-        bindAction(
-          "whatsapp",
-          "send_message",
-          { group_jid: "g1@g.us", image_path: "a.png", ...extra },
-          ACCOUNT,
-        ),
-      ).toThrow("Send 'image' (with 'mimetype') or 'image_path', not both.");
+      for (const share of [false, true]) {
+        expect(() =>
+          bindAction(
+            "whatsapp",
+            "send_message",
+            { group_jid: "g1@g.us", text: "hi", ...extra },
+            ACCOUNT,
+            { share },
+          ),
+        ).toThrow(
+          "Studio doesn't take 'image' in base64: save the file in the organization's home folder and pass its path as 'image_path'.",
+        );
+      }
     }
     for (const image_path of ["", 42, ["a.png"]]) {
       expect(() =>
