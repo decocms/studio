@@ -213,8 +213,8 @@ export async function projectFromJetStreamStep(
 }
 
 /**
- * True when the run already reached a terminal state for THIS fence — i.e. a
- * prior attempt of the same fence finished it. A silent or gapped subject on a
+ * The terminal status when the run already reached one for THIS fence — i.e.
+ * a prior attempt of the same fence (or a force-fail of it) finished it. A silent or gapped subject on a
  * settled run is benign (the subject was legitimately purged after the run
  * ended, not truncated mid-flight), so the caller returns clean instead of
  * re-failing an already-terminal run.
@@ -223,13 +223,14 @@ async function runSettledForFence(
   rt: ProjectorWorkflowRuntime,
   runId: string,
   fenceToken: string,
-): Promise<boolean> {
+): Promise<"completed" | "failed" | "requires_action" | null> {
   const row = await rt.resolveRun(runId).catch(() => null);
-  return (
-    row !== null &&
-    row.runFenceToken === fenceToken &&
-    ["completed", "failed", "requires_action"].includes(row.status)
-  );
+  if (row === null || row.runFenceToken !== fenceToken) return null;
+  return row.status === "completed" ||
+    row.status === "failed" ||
+    row.status === "requires_action"
+    ? row.status
+    : null;
 }
 
 /**
@@ -347,8 +348,14 @@ export async function runProjectorWorkflowBody(
       // purged after the run finished. Drop the spurious "missing seq" bubble the
       // fold just persisted (deterministic id, same as the settled-completion
       // path) and return clean instead of stamping a failure over a settled run.
-      if (await runSettledForFence(rt, input.runId, input.fenceToken)) {
+      const settled = await runSettledForFence(
+        rt,
+        input.runId,
+        input.fenceToken,
+      );
+      if (settled) {
         await rt.clearSynthesizedError(input.runId, input.fenceToken);
+        await rt.onRunEnded?.({ ...ended, status: settled });
         await rt.purgeRun(input.runId, input.fenceToken);
         return;
       }
@@ -390,10 +397,11 @@ export async function runProjectorWorkflowBody(
     // Return cleanly instead of re-failing a settled run and rethrowing into
     // retries that would idle-wait the full window again each time.
     const isLivenessBreach = error instanceof StreamIdleTimeoutError;
-    if (
-      isLivenessBreach &&
-      (await runSettledForFence(rt, input.runId, input.fenceToken))
-    ) {
+    const settled = isLivenessBreach
+      ? await runSettledForFence(rt, input.runId, input.fenceToken)
+      : null;
+    if (settled) {
+      await rt.onRunEnded?.({ ...ended, status: settled });
       await rt.purgeRun(input.runId, input.fenceToken);
       return;
     }

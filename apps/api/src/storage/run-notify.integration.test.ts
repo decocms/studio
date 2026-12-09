@@ -119,6 +119,18 @@ describe("run-end notify", () => {
     });
   }
 
+  it("sends the thread's own end when a cancel's force-fail settled this run first", async () => {
+    const id = await newThread();
+    await database.db
+      .updateTable("threads")
+      .set({ status: "failed", run_fence_token: "fence-1" })
+      .where("id", "=", id)
+      .execute();
+    await arm(id, "fence-1", "msg-1");
+    await runEnded({ runId: id, fenceToken: "fence-1", status: "completed" });
+    expect(sent.map((s) => s.payload.status)).toEqual(["failed"]);
+  });
+
   it("fires nothing for a run posted without notify", async () => {
     const id = await newThread();
     await runEnded({ runId: id, fenceToken: "fence-1", status: "completed" });
@@ -141,12 +153,12 @@ describe("run-end notify", () => {
     ]);
   });
 
-  it("a target whose run never ended is swept after a day", async () => {
+  it("a target whose run never ended is swept after a week", async () => {
     const id = await newThread();
     await arm(id, "fence-old", "msg-old");
     await database.db
       .updateTable("thread_run_notify")
-      .set({ created_at: new Date(Date.now() - 25 * 60 * 60_000) })
+      .set({ created_at: new Date(Date.now() - 8 * 24 * 60 * 60_000) })
       .where("thread_id", "=", id)
       .execute();
     await arm(await newThread(), "fence-new", "msg-new");

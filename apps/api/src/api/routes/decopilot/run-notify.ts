@@ -119,9 +119,9 @@ export async function sendRunNotify(
 /**
  * The projector's hook when a run ends. Claims that run's notify target (once,
  * by its fence, across retries and pods) and delivers it in the background:
- * the run's end never waits on the receiver. Delivery is best-effort and may
- * repeat (a retry after a slow answer): the receiver deduplicates on
- * `message_id` and keeps a slow poll for an end it never hears of.
+ * the run's end never waits on the receiver. At most once: a pod that dies
+ * mid-delivery loses it, so the receiver keeps a slow poll. The status is the
+ * thread's when it is still this run's (a cancel's force-fail lands first).
  */
 export function createRunEndNotifier(deps: {
   db: Kysely<Database>;
@@ -138,13 +138,20 @@ export function createRunEndNotifier(deps: {
     try {
       const target = await storage.claim(threadId, fenceToken);
       if (!target) return;
+      const settled = target.threadStatus;
+      const sent: RunEndStatus =
+        settled === "completed" ||
+        settled === "failed" ||
+        settled === "requires_action"
+          ? settled
+          : status;
       const secret = await deps.vault.decrypt(target.encryptedSecret);
       send(
         { url: target.url, secret },
         {
           thread_id: target.threadId,
           message_id: target.messageId,
-          status,
+          status: sent,
           org: target.organizationId,
         },
       ).catch((err: unknown) => {

@@ -17,7 +17,7 @@ export interface RunNotifyTarget {
 }
 
 /** A target whose run never ended (its gate cancelled before the run started) is dropped after this. */
-const RUN_NOTIFY_TTL_MS = 24 * 60 * 60_000;
+const RUN_NOTIFY_TTL_MS = 7 * 24 * 60 * 60_000;
 
 export class RunNotifyStorage {
   constructor(private db: Kysely<Database>) {}
@@ -47,16 +47,30 @@ export class RunNotifyStorage {
       .execute();
   }
 
-  /** Delete the target of this run (thread and fence) and return it: once, whoever asks. */
+  /**
+   * Delete the target of this run (thread and fence) and return it: once,
+   * whoever asks. With the thread's status when it is still this run's.
+   */
   async claim(
     threadId: string,
     fenceToken: string,
-  ): Promise<RunNotifyTarget | null> {
+  ): Promise<(RunNotifyTarget & { threadStatus: string | null }) | null> {
     const row = await this.db
       .deleteFrom("thread_run_notify")
-      .where("thread_id", "=", threadId)
-      .where("fence_token", "=", fenceToken)
-      .returningAll()
+      .using("threads")
+      .whereRef("threads.id", "=", "thread_run_notify.thread_id")
+      .where("thread_run_notify.thread_id", "=", threadId)
+      .where("thread_run_notify.fence_token", "=", fenceToken)
+      .returning([
+        "thread_run_notify.thread_id",
+        "thread_run_notify.organization_id",
+        "thread_run_notify.message_id",
+        "thread_run_notify.fence_token",
+        "thread_run_notify.url",
+        "thread_run_notify.encrypted_secret",
+        "threads.status",
+        "threads.run_fence_token",
+      ])
       .executeTakeFirst();
     return row
       ? {
@@ -66,6 +80,7 @@ export class RunNotifyStorage {
           fenceToken: row.fence_token,
           url: row.url,
           encryptedSecret: row.encrypted_secret,
+          threadStatus: row.run_fence_token === fenceToken ? row.status : null,
         }
       : null;
   }

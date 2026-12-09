@@ -9,7 +9,7 @@ import type {
   ProjectorWorkflowRuntime,
   ProjectorWorkflowInput,
 } from "./projector-workflow";
-import { StreamIdleTimeoutError } from "./nats-chunk-source";
+import { StreamGapError, StreamIdleTimeoutError } from "./nats-chunk-source";
 
 describe("projector workflow helpers", () => {
   test("does not skip terminal runs for the same fence", () => {
@@ -566,6 +566,37 @@ describe("runProjectorWorkflowBody", () => {
         name: o.name,
         ended: [{ runId: "run_1", fenceToken: "fence_a", status: o.expected }],
       });
+    }
+  });
+
+  test("onRunEnded fires with the settled status when a gapped or silent stream finds this fence already ended", async () => {
+    const failures: Parameters<typeof runProjectorWorkflowBody>[2][] = [
+      async () => {
+        throw new StreamGapError(1, 3);
+      },
+      async () => {
+        throw new StreamIdleTimeoutError(60_000);
+      },
+    ];
+    for (const projectFn of failures) {
+      const { rt, calls } = makeRuntime();
+      const ended: unknown[] = [];
+      rt.onRunEnded = async (run) => {
+        ended.push(run);
+      };
+      // In progress when the projection starts; force-failed (same fence) by
+      // the time the stream breaks.
+      const first = rt.resolveRun;
+      let reads = 0;
+      rt.resolveRun = async (runId) => {
+        const row = await first(runId);
+        return row && reads++ > 0 ? { ...row, status: "failed" } : row;
+      };
+      await runProjectorWorkflowBody(input, rt, projectFn);
+      expect(ended).toEqual([
+        { runId: "run_1", fenceToken: "fence_a", status: "failed" },
+      ]);
+      expect(calls.filter((c) => c.kind === "fail")).toHaveLength(0);
     }
   });
 
