@@ -6,6 +6,8 @@
  * through `@aws-sdk/lib-storage` `Upload` to the configured bucket using
  * the server-side decrypted credentials.
  * `?replace=<key>` overwrites that existing object in place (see `assertReplaceable`).
+ * The object is stored with the type its bytes prove, under a key whose
+ * extension matches it (see `sniff-content-type.ts`).
  *
  * Why raw body and not multipart? Hono's `c.req.formData()` materializes
  * the entire multipart body before yielding the file, which defeats the
@@ -37,6 +39,11 @@ import {
   assertReplaceable,
   buildObjectKey,
 } from "@/file-storage/upload-policy";
+import {
+  filenameWithExtension,
+  peekStream,
+  resolveContentType,
+} from "@/file-storage/sniff-content-type";
 
 type Variables = { studioContext: StudioContext };
 
@@ -76,7 +83,7 @@ export const createFileUploadRoutes = () => {
       });
     }
 
-    const contentType =
+    const declaredType =
       c.req.header("content-type") || "application/octet-stream";
     const contentLengthHeader = c.req.header("content-length");
     const contentLength = contentLengthHeader
@@ -88,15 +95,10 @@ export const createFileUploadRoutes = () => {
       });
     }
 
-    try {
-      assertAllowed(contentType, contentLength);
-    } catch (err) {
-      if (err instanceof UploadRejected) {
-        throw new HTTPException(contentLength > MAX_UPLOAD_BYTES ? 413 : 400, {
-          message: err.message,
-        });
-      }
-      throw err;
+    if (contentLength > MAX_UPLOAD_BYTES) {
+      throw new HTTPException(413, {
+        message: `File too large: ${contentLength} bytes (max ${MAX_UPLOAD_BYTES}).`,
+      });
     }
 
     const body = c.req.raw.body;
@@ -129,6 +131,25 @@ export const createFileUploadRoutes = () => {
         },
       }),
     );
+
+    // The stored type comes from the bytes, not the header: a browser sends
+    // an empty or generic type for a file it does not recognise, and the asset
+    // host serves whatever type the object was stored with.
+    const peeked = await peekStream(guarded);
+    const contentType = resolveContentType(declaredType, peeked.head);
+    if (!contentType) {
+      throw new HTTPException(400, {
+        message: `File content does not match its type "${declaredType}".`,
+      });
+    }
+    try {
+      assertAllowed(contentType, contentLength);
+    } catch (err) {
+      if (err instanceof UploadRejected) {
+        throw new HTTPException(400, { message: err.message });
+      }
+      throw err;
+    }
 
     let fileCfg;
     try {
@@ -171,7 +192,8 @@ export const createFileUploadRoutes = () => {
     } else {
       key = buildObjectKey({
         prefix: fileCfg.info.prefix,
-        filename: filename!,
+        // The image optimizer infers the format from the key's extension.
+        filename: filenameWithExtension(filename!, contentType),
       });
     }
 
@@ -183,7 +205,7 @@ export const createFileUploadRoutes = () => {
         params: {
           Bucket: fileCfg.info.bucket,
           Key: key,
-          Body: guarded,
+          Body: peeked.stream,
           ContentType: contentType,
           // Intentionally omit ContentLength: when the client lies in
           // the header, lib-storage doesn't enforce the stream against
