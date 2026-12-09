@@ -317,9 +317,9 @@ describe("provisioning a channel account with no Studio user", () => {
 
     afterEach(() => setGlobalSettings(original));
 
-    it("puts a new org on Starter, once", async () => {
+    it("puts a new org on Channel, once", async () => {
       const first = (await (await provision()).json()) as Provisioned;
-      expect(placed).toEqual([{ orgId: first.org_id, planId: "starter" }]);
+      expect(placed).toEqual([{ orgId: first.org_id, planId: "channel" }]);
 
       await provision();
       expect(placed).toHaveLength(1);
@@ -338,7 +338,7 @@ describe("provisioning a channel account with no Studio user", () => {
         aiGatewayAdminToken: "admin-token",
       });
       await provision();
-      expect(placed).toEqual([{ orgId: first.org_id, planId: "starter" }]);
+      expect(placed).toEqual([{ orgId: first.org_id, planId: "channel" }]);
     });
 
     it("doesn't touch the plan of an org mapped to a real person", async () => {
