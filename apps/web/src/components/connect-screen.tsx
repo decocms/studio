@@ -4,11 +4,27 @@
  * it is for, and one way on. Nothing else, so it reads at a glance on a
  * phone, wherever the link opened. deco's mark sits small at the bottom.
  */
-import { MessageChatCircle } from "@untitledui/icons";
+import { Check, MessageChatCircle } from "@untitledui/icons";
 import type { ReactNode } from "react";
 import { useT } from "@/i18n/use-t.ts";
 
 export type ConnectStage = "connecting" | "connected";
+
+/**
+ * Once connected, a green check lands on the logo's corner: the one success
+ * signal, read before the title. It pops in after the page settles, and
+ * simply is there when the person asked for less motion.
+ */
+function ConnectedCheck() {
+  return (
+    <span
+      aria-hidden
+      className="absolute -right-1.5 -bottom-1.5 flex size-6 items-center justify-center rounded-full bg-success text-success-foreground ring-[3px] ring-background motion-safe:animate-in motion-safe:fade-in motion-safe:zoom-in-50 motion-safe:duration-300 motion-safe:delay-150 motion-safe:fill-mode-both motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)]"
+    >
+      <Check className="size-4" strokeWidth={3} />
+    </span>
+  );
+}
 
 function Logo({ src }: { src: string | null }) {
   if (src) return <img src={src} alt="" className="size-14 rounded-2xl" />;
@@ -59,7 +75,10 @@ export function ConnectScreen({
   return (
     <div className="relative flex min-h-dvh items-center justify-center bg-background px-6 pb-16">
       <div className="flex w-full max-w-sm flex-col items-center gap-6 text-center">
-        <Logo src={logo} />
+        <div className="relative">
+          <Logo src={logo} />
+          {stage === "connected" && <ConnectedCheck />}
+        </div>
         <h1 className="font-display text-3xl">{title}</h1>
         {forWhom && (
           <p className="text-sm text-muted-foreground tnum">
