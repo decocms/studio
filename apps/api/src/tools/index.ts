@@ -84,6 +84,7 @@ export const CORE_TOOLS = [
   PlanGoalTools.PLAN_GOAL_CASES,
   PlanGoalTools.PLAN_GOAL_SUGGEST,
   OrganizationTools.ORGANIZATION_HAS_SITE,
+  OrganizationTools.SITE_SLUG_CHECK,
   NotificationTools.NOTIFICATION_LIST,
   NotificationTools.NOTIFICATION_MARK_READ,
   NotificationTools.NOTIFICATION_SUBSCRIPTION_SET,

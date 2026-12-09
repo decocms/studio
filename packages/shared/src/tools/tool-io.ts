@@ -470,6 +470,14 @@ export interface StudioToolIO {
     input: { [x: string]: never };
     output: { hasSite: boolean };
   };
+  SITE_SLUG_CHECK: {
+    input: { slug: string };
+    output: {
+      slug: string;
+      available: boolean;
+      reason?: "taken" | "reserved" | undefined;
+    };
+  };
   NOTIFICATION_LIST: {
     input: { cursor?: string | undefined; limit?: number | undefined };
     output: {
@@ -8986,7 +8994,7 @@ export interface StudioToolIO {
   SUBSCRIPTION_USAGE_GET: {
     input: { provider: "codex" | "claude" };
     output: {
-      status: "unavailable" | "disconnected" | "available";
+      status: "unavailable" | "available" | "disconnected";
       reason:
         | "permission"
         | "authorization"

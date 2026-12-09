@@ -11,6 +11,7 @@ export { ORGANIZATION_UPDATE } from "./update";
 export { ORGANIZATION_DELETE } from "./delete";
 export { ORGANIZATION_SETTINGS_GET } from "./settings-get";
 export { ORGANIZATION_HAS_SITE } from "./has-site";
+export { SITE_SLUG_CHECK } from "./site-slug-check";
 export { ORGANIZATION_SETTINGS_UPDATE } from "./settings-update";
 export { ORGANIZATION_BLOCKS_EDITOR_SET } from "./blocks-editor-set";
 export { ORGANIZATION_PLAN_OBJECTIVE_SET } from "./plan-objective-set";

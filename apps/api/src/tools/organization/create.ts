@@ -6,7 +6,11 @@
 
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
-import { getUserId, requireAuth } from "../../core/studio-context";
+import {
+  getUserId,
+  requireAuth,
+  type StudioContext,
+} from "../../core/studio-context";
 import { isReservedOrganizationSlug } from "@decocms/shared/organization-slugs";
 
 export const ORGANIZATION_CREATE = defineTool({
@@ -48,14 +52,8 @@ export const ORGANIZATION_CREATE = defineTool({
     // Require authentication
     requireAuth(ctx);
 
-    // Check authorization
-    await ctx.access.check();
-
-    // Get user ID
-    const userId = getUserId(ctx);
-    if (!userId) {
-      throw new Error("User ID required to create organization");
-    }
+    // Check authorization (see authorizeOrganizationCreate)
+    const userId = await authorizeOrganizationCreate(ctx);
 
     // Create organization via bound auth client
     const result = await ctx.boundAuth.organization.create({
@@ -81,3 +79,29 @@ export const ORGANIZATION_CREATE = defineTool({
     };
   },
 });
+
+/**
+ * Any signed-in person may create an organization (Better Auth's
+ * `allowUserToCreateOrganization`), so the role in the path's org (or having
+ * none at all) doesn't decide. An API key keeps its stored allowlist, and an
+ * OAuth token scoped to `self:` tools still needs this tool among its scopes:
+ * both go through the regular check. Answers the creator's user id.
+ */
+export async function authorizeOrganizationCreate(
+  ctx: StudioContext,
+): Promise<string> {
+  const userId = getUserId(ctx);
+  if (!userId) {
+    throw new Error("User ID required to create organization");
+  }
+  const scopes = ctx.boundAuth?.oauthToolScopes;
+  if (
+    ctx.boundAuth?.isApiKeyPrincipal ||
+    (scopes && !scopes.has("ORGANIZATION_CREATE"))
+  ) {
+    await ctx.access.check();
+    return userId;
+  }
+  ctx.access.grant();
+  return userId;
+}
