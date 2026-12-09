@@ -279,7 +279,7 @@ describe("getGatewayTopUpFeePercent", () => {
 
 /**
  * AI credits "on my invoice": the gateway credits now and records the charge
- * finance bills on the next monthly invoice. One pending purchase per org.
+ * finance bills on the next monthly invoice. Purchases stack until billed.
  */
 describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => {
   const original = getSettings();
@@ -357,7 +357,7 @@ describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => 
     }
   });
 
-  it("reads the org's pending credit, or null", async () => {
+  it("sums the org's pending credits, or null", async () => {
     configure();
     const fetchSpy = spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
@@ -380,6 +380,15 @@ describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => 
                 feePercent: 15,
                 createdAt: "2026-12-04T12:00:00.000Z",
               },
+              {
+                id: "c_2",
+                kind: "credits",
+                orgId: "org_1",
+                usdCents: 2300,
+                creditCents: 2000,
+                feePercent: 15,
+                createdAt: "2026-12-05T09:00:00.000Z",
+              },
             ],
           }),
         ),
@@ -388,8 +397,9 @@ describe("requestGatewayInvoiceCredits / getGatewayPendingInvoiceCredit", () => 
     try {
       const now = new Date("2026-12-04T15:00:00Z");
       expect(await getGatewayPendingInvoiceCredit("org_1", now)).toEqual({
-        priceCents: 5750,
-        createdAt: "2026-12-04T12:00:00.000Z",
+        priceCents: 8050,
+        creditCents: 7000,
+        createdAt: "2026-12-05T09:00:00.000Z",
       });
       const [url] = fetchSpy.mock.calls[0] ?? [];
       expect(String(url)).toBe(

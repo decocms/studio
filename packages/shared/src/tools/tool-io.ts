@@ -8969,6 +8969,7 @@ export interface StudioToolIO {
       available: boolean;
       feePercent: number;
       pending: { priceCents: number; createdAt: string } | null;
+      roomCents: number;
     };
   };
   AI_CREDITS_INVOICE_TOPUP: {

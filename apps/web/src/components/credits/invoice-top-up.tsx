@@ -18,8 +18,9 @@ const usd = (cents: number) => (cents / 100).toFixed(2);
 /**
  * AI credits "on my invoice", for contract orgs deco enabled for invoice
  * billing: the credit lands now and the price (credit + fee) goes on the org's
- * next deco invoice. Renders nothing for every other org, and locks itself
- * while a purchase is still waiting for its invoice.
+ * next deco invoice. Renders nothing for every other org. Purchases stack until
+ * finance bills them, so it shows what is waiting and offers only the amounts
+ * that still fit under the cap.
  */
 export function InvoiceTopUp({ onDone }: { onDone?: () => void }) {
   const t = useT();
@@ -68,6 +69,7 @@ export function InvoiceTopUp({ onDone }: { onDone?: () => void }) {
   if (!data?.available) return null;
   const fee = data.feePercent;
   const total = (credit: number) => Math.round(credit * (1 + fee / 100));
+  const fitting = PRESETS_CENTS.filter((cents) => cents <= data.roomCents);
 
   return (
     <div className="mt-5 border-t border-border pt-4">
@@ -75,11 +77,16 @@ export function InvoiceTopUp({ onDone }: { onDone?: () => void }) {
         {t("credits.invoice.title")}
       </div>
 
-      {data.pending ? (
-        <p className="text-sm text-muted-foreground">
+      {data.pending && (
+        <p className="mb-2 text-sm text-muted-foreground">
           {t("credits.invoice.pending", {
             total: usd(data.pending.priceCents),
           })}
+        </p>
+      )}
+      {fitting.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {t("credits.invoice.full")}
         </p>
       ) : (
         <>
@@ -87,7 +94,7 @@ export function InvoiceTopUp({ onDone }: { onDone?: () => void }) {
             {t("credits.invoice.hint")}
           </p>
           <div className="grid grid-cols-4 gap-2">
-            {PRESETS_CENTS.map((cents) => (
+            {fitting.map((cents) => (
               <button
                 key={cents}
                 type="button"
