@@ -244,6 +244,35 @@ export const common = {
   "common.permissionRequestScreen.day": "1 dia",
   "common.permissionRequestScreen.hours": "{count} horas",
   "common.permissionRequestScreen.days": "{count} dias",
+  "common.connectScreen.for": "Para {who}",
+  "common.connectLink.title": "Conectar {name}",
+  "common.connectLink.connect": "Conectar {name}",
+  "common.connectLink.connected": "{name} conectado",
+  "common.connectLink.connectedNote":
+    "Você pode fechar esta página e voltar para a conversa.",
+  "common.connectLink.opening": "Abrindo {name}…",
+  "common.connectLink.finishing": "Finalizando…",
+  "common.connectLink.tryAgain": "Tentar de novo",
+  "common.connectLink.failed": "Não funcionou: {error}",
+  "common.connectLink.noToken": "Nenhum token foi recebido.",
+  "common.connectLink.notOAuthTitle": "{name} não pode ser conectado aqui",
+  "common.connectLink.notOAuth":
+    "Esta conexão não usa login OAuth. Configure-a no Studio.",
+  "common.connectLink.openInStudio": "Abrir no Studio",
+  "common.connectLink.claimNote":
+    "Ao conectar, {account} no {channel} também fica vinculado à sua conta.",
+  "common.connectLink.unavailableTitle": "Link indisponível",
+  "common.connectLink.unavailable":
+    "Este link não aponta para nada que você possa conectar. Peça um novo ao bot.",
+  "common.connectLink.notMember":
+    "Você não é membro da organização deste link.",
+  "common.connectLink.chooseRepository": "Escolha um repositório do {name}",
+  "common.connectLink.chooseAccount": "Contas",
+  "common.connectLink.anotherAccount": "Usar outra conta do {name}",
+  "common.connectLink.gitUnavailable":
+    "O login com {name} não está configurado neste Studio.",
+  "common.connectLink.gitFailed":
+    "O {name} não terminou de conectar. Tente de novo.",
   "common.connectChannelScreen.title": "Conectar {channel} ao Studio",
   "common.connectChannelScreen.description":
     "Os bots do {channel} vão falar com o Studio como você ({email}), com as suas permissões, quando esta conta escrever para eles.",

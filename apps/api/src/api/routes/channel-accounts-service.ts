@@ -105,7 +105,8 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T | null> {
 
 /**
  * Service-to-service routes for the channels service (bots in Slack,
- * Discord…). It can open a link for a channel account to be connected, ask
+ * Discord…). It can open a link for a channel account to be connected (or
+ * pass the claim `id` as `?claim=` on a connect-app or connect-repo link), ask
  * for a token that acts as the person behind a connected account, and
  * disconnect accounts of this organization. It can never connect an account
  * to a user: only that user does, signed in (CHANNEL_ACCOUNT_CONNECT).
@@ -138,6 +139,7 @@ export const createChannelAccountServiceRoutes = () => {
       returnUrl: new URL(input.return_url).href,
     });
     return c.json({
+      id: claim.id,
       url: `${ctx.baseUrl}/connect-channel/${org.slug}/${claim.id}`,
       expires_in: CHANNEL_CLAIM_TTL_SECONDS,
     });

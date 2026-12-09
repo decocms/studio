@@ -102,8 +102,13 @@ describe("the channels service's routes", () => {
   it("opens a link to Studio's connect page, back only to the service", async () => {
     const res = await call("org_1/internal/channel-accounts/claims", claim());
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { url: string; expires_in: number };
+    const body = (await res.json()) as {
+      id: string;
+      url: string;
+      expires_in: number;
+    };
     expect(body.url).toMatch(/\/connect-channel\/org_1\/chc_[\w-]+$/);
+    expect(body.url.endsWith(`/${body.id}`)).toBe(true);
     expect(body.expires_in).toBe(900);
 
     const elsewhere = await call(

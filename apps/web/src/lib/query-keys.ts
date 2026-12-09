@@ -804,6 +804,11 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-account-claim", orgSlug, claimId, userId] as const,
+  // A connect link's connection (outside the shell, so not the collection cache)
+  connectLinkConnection: (orgSlug: string, connectionId: string) =>
+    ["connect-link-connection", orgSlug, connectionId] as const,
+  // A connect link back from OAuth: its one code exchange, by OAuth state
+  connectLinkOAuth: (state: string) => ["connect-link-oauth", state] as const,
   // Permission requests in Settings: the viewer's own, or the ones waiting for them
   permissionRequestList: (orgId: string, scope: "mine" | "to_decide") =>
     ["permission-request-list", orgId, scope] as const,

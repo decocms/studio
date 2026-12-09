@@ -21,6 +21,7 @@ import type {
   OAuthClientInformationFull,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { z } from "zod";
 import { resolveStudioUrl } from "./studio-url";
 
 function getOAuthRedirectOrigin(): string {
@@ -53,8 +54,68 @@ const OAUTH_CALLBACK_STORAGE_KEY = "mcp:oauth:callback:";
  * Window mode for OAuth flow
  * - "popup": Opens in a popup window (default, may be blocked on some devices)
  * - "tab": Opens in a new tab (works on all devices, uses localStorage for communication)
+ * - "redirect": Leaves this page for the provider and comes back to `returnTo`,
+ *   which finishes with `completeMcpOAuthRedirect`. For in-app browsers
+ *   (WhatsApp, Instagram) that block popups and may open a tab elsewhere.
  */
-export type OAuthWindowMode = "popup" | "tab";
+export type OAuthWindowMode = "popup" | "tab" | "redirect";
+
+/** Where a redirect-mode flow waits while the page is at the provider. */
+const OAUTH_REDIRECT_STORAGE_KEY = "mcp:oauth:redirect:";
+
+/** Same path the router accepts after login: one leading slash, no scheme. */
+function isSameOriginPath(path: string): boolean {
+  return (
+    path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\")
+  );
+}
+
+/** What a redirect-mode flow keeps in localStorage until it comes back. */
+const redirectFlowSchema = z.object({
+  serverUrl: z.string(),
+  redirectUrl: z.string(),
+  returnTo: z.string().refine(isSameOriginPath),
+  codeVerifier: z.string(),
+  clientInfo: z.looseObject({
+    client_id: z.string(),
+    client_secret: z.string().optional(),
+  }),
+  createdAt: z.number(),
+  callback: z
+    .object({ code: z.string().optional(), error: z.string().optional() })
+    .optional(),
+});
+
+type RedirectFlow = z.infer<typeof redirectFlowSchema>;
+
+function readRedirectFlow(state: string): RedirectFlow | null {
+  try {
+    const raw = localStorage.getItem(`${OAUTH_REDIRECT_STORAGE_KEY}${state}`);
+    const parsed = redirectFlowSchema.safeParse(raw ? JSON.parse(raw) : null);
+    if (!parsed.success) return null;
+    return Date.now() - parsed.data.createdAt < DEFAULT_OAUTH_TIMEOUT_MS
+      ? parsed.data
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRedirectFlow(state: string, flow: RedirectFlow): void {
+  // Abandoned flows would otherwise stay forever.
+  for (const key of Object.keys(localStorage)) {
+    if (
+      key.startsWith(OAUTH_REDIRECT_STORAGE_KEY) &&
+      !readRedirectFlow(key.slice(OAUTH_REDIRECT_STORAGE_KEY.length))
+    ) {
+      localStorage.removeItem(key);
+    }
+  }
+  localStorage.setItem(
+    `${OAUTH_REDIRECT_STORAGE_KEY}${state}`,
+    JSON.stringify(flow),
+  );
+}
 
 /** How often to read the localStorage callback key directly. The `storage`
  * event is not delivered reliably everywhere (observed lost in Edge after
@@ -96,16 +157,20 @@ export interface McpOAuthProviderOptions {
   scope?: string | string[];
   /** Window mode: "popup" (default) or "tab" (for devices that block popups) */
   windowMode?: OAuthWindowMode;
+  /** Redirect mode only: the same-origin path the provider sends the person back to. */
+  returnTo?: string;
 }
 
 /**
- * MCP OAuth client provider using in-memory storage only.
- * No localStorage or sessionStorage - everything is ephemeral.
+ * MCP OAuth client provider using in-memory storage, except in redirect mode,
+ * where the page unloads: the flow then waits in localStorage under its state.
  */
 class McpOAuthProvider implements OAuthClientProvider {
   private _clientMetadata: OAuthClientMetadata;
   private _redirectUrl: string;
   private _windowMode: OAuthWindowMode;
+  private _serverUrl: string;
+  private _returnTo: string | undefined;
 
   // In-memory storage for OAuth flow data
   private _state: string | null = null;
@@ -117,6 +182,8 @@ class McpOAuthProvider implements OAuthClientProvider {
     this._redirectUrl =
       options.callbackUrl ?? `${getOAuthRedirectOrigin()}/oauth/callback`;
     this._windowMode = options.windowMode ?? "popup";
+    this._serverUrl = options.serverUrl;
+    this._returnTo = options.returnTo;
 
     // Build scope string if provided
     const scopeStr = options.scope
@@ -171,8 +238,31 @@ class McpOAuthProvider implements OAuthClientProvider {
     this._tokens = tokens;
   }
 
+  /** Pick a redirect-mode flow back up, to exchange its code. */
+  restore(state: string, flow: RedirectFlow): void {
+    this._state = state;
+    this._codeVerifier = flow.codeVerifier;
+    this._clientInfo = flow.clientInfo;
+  }
+
   redirectToAuthorization(authorizationUrl: URL): void {
-    if (this._windowMode === "tab") {
+    if (this._windowMode === "redirect") {
+      if (!this._returnTo || !isSameOriginPath(this._returnTo)) {
+        throw new Error("Redirect mode needs a same-origin returnTo path");
+      }
+      if (!this._clientInfo || !this._codeVerifier) {
+        throw new Error("OAuth client information not found");
+      }
+      writeRedirectFlow(this.state(), {
+        serverUrl: this._serverUrl,
+        redirectUrl: this._redirectUrl,
+        returnTo: this._returnTo,
+        codeVerifier: this._codeVerifier,
+        clientInfo: this._clientInfo,
+        createdAt: Date.now(),
+      });
+      window.location.assign(authorizationUrl.toString());
+    } else if (this._windowMode === "tab") {
       // Open in new tab - uses localStorage for cross-tab communication
       const tab = window.open(authorizationUrl.toString(), "_blank");
       if (!tab) {
@@ -246,6 +336,8 @@ export interface AuthenticateMcpResult {
   /** Full token info for persistence (includes refresh token) */
   tokenInfo: OAuthTokenInfo | null;
   error: string | null;
+  /** Redirect mode: the page is leaving for the provider. */
+  redirecting?: boolean;
 }
 
 /**
@@ -259,6 +351,92 @@ interface FullTokenResult {
   userinfoEndpoint: string | null;
 }
 
+/** Trade an authorization code for tokens, with what a refresh will need. */
+async function exchangeCode(
+  serverUrl: URL,
+  provider: McpOAuthProvider,
+  code: string,
+): Promise<FullTokenResult> {
+  const resourceMetadata =
+    await discoverOAuthProtectedResourceMetadata(serverUrl);
+  const authServerUrl =
+    resourceMetadata?.authorization_servers?.[0] || serverUrl;
+  const authServerMetadata =
+    await discoverAuthorizationServerMetadata(authServerUrl);
+
+  const clientInfo = provider.clientInformation();
+  if (!clientInfo) throw new Error("Client information not found");
+
+  const tokens = await exchangeAuthorization(authServerUrl, {
+    metadata: authServerMetadata,
+    clientInformation: clientInfo,
+    authorizationCode: code,
+    codeVerifier: provider.codeVerifier(),
+    redirectUri: provider.redirectUrl,
+    resource: new URL(serverUrl),
+  });
+
+  return {
+    tokens,
+    clientId: clientInfo.client_id ?? null,
+    clientSecret: clientInfo.client_secret ?? null,
+    tokenEndpoint: authServerMetadata?.token_endpoint ?? null,
+    userinfoEndpoint:
+      (authServerMetadata?.userinfo_endpoint as string | null | undefined) ??
+      null,
+  };
+}
+
+function tokenInfoOf(result: FullTokenResult): OAuthTokenInfo {
+  return {
+    accessToken: result.tokens.access_token,
+    refreshToken: result.tokens.refresh_token ?? null,
+    expiresIn: result.tokens.expires_in ?? null,
+    scope: result.tokens.scope ?? null,
+    clientId: result.clientId,
+    clientSecret: result.clientSecret,
+    tokenEndpoint: result.tokenEndpoint,
+    userinfoEndpoint: result.userinfoEndpoint,
+    idToken: result.tokens.id_token ?? null,
+  };
+}
+
+/** Tokens the provider already holds, when `auth()` needed no redirect. */
+function heldTokens(provider: McpOAuthProvider): AuthenticateMcpResult {
+  const tokens = provider.tokens();
+  const clientInfo = provider.clientInformation();
+  return {
+    token: tokens?.access_token || null,
+    tokenInfo: tokens
+      ? {
+          accessToken: tokens.access_token,
+          refreshToken: tokens.refresh_token ?? null,
+          expiresIn: tokens.expires_in ?? null,
+          scope: tokens.scope ?? null,
+          clientId: clientInfo?.client_id ?? null,
+          clientSecret: clientInfo?.client_secret ?? null,
+          tokenEndpoint: null, // Would need to be passed through
+          userinfoEndpoint: null,
+          idToken: tokens.id_token ?? null,
+        }
+      : null,
+    error: null,
+  };
+}
+
+function mcpServerUrl(params: {
+  connectionId: string;
+  orgSlug?: string;
+  studioUrl?: string;
+  meshUrl?: string;
+}): URL {
+  const baseUrl = resolveStudioUrl(params, window.location.origin);
+  const path = params.orgSlug
+    ? `/api/${encodeURIComponent(params.orgSlug)}/mcp/${params.connectionId}`
+    : `/mcp/${params.connectionId}`;
+  return new URL(path, baseUrl);
+}
+
 /**
  * Authenticate with an MCP server using OAuth
  * @param params.connectionId - The connection ID to authenticate
@@ -268,7 +446,8 @@ interface FullTokenResult {
  * @param params.callbackUrl - OAuth callback URL (defaults to current origin + /oauth/callback)
  * @param params.timeout - Timeout in ms (default 600000 — see DEFAULT_OAUTH_TIMEOUT_MS)
  * @param params.scope - OAuth scopes to request
- * @param params.windowMode - "popup" (default) or "tab" (for devices that block popups)
+ * @param params.windowMode - "popup" (default), "tab" (for devices that block popups) or "redirect" (same tab)
+ * @param params.returnTo - Redirect mode: same-origin path to come back to
  */
 export async function authenticateMcp(params: {
   connectionId: string;
@@ -284,14 +463,12 @@ export async function authenticateMcp(params: {
   timeout?: number;
   /** OAuth scopes to request. If not provided, no scope is requested (server decides) */
   scope?: string | string[];
-  /** Window mode: "popup" (default) or "tab" (for devices that block popups). Tab mode uses localStorage for cross-tab communication. */
+  /** Window mode: "popup" (default), "tab" (for devices that block popups) or "redirect". Tab mode uses localStorage for cross-tab communication. */
   windowMode?: OAuthWindowMode;
+  /** Redirect mode: the same-origin path the provider sends the person back to. */
+  returnTo?: string;
 }): Promise<AuthenticateMcpResult> {
-  const baseUrl = resolveStudioUrl(params, window.location.origin);
-  const path = params.orgSlug
-    ? `/api/${encodeURIComponent(params.orgSlug)}/mcp/${params.connectionId}`
-    : `/mcp/${params.connectionId}`;
-  const serverUrl = new URL(path, baseUrl);
+  const serverUrl = mcpServerUrl(params);
   const provider = new McpOAuthProvider({
     serverUrl: serverUrl.href,
     clientName: params.clientName,
@@ -299,7 +476,23 @@ export async function authenticateMcp(params: {
     callbackUrl: params.callbackUrl,
     scope: params.scope,
     windowMode: params.windowMode,
+    returnTo: params.returnTo,
   });
+
+  if (params.windowMode === "redirect") {
+    try {
+      const result = await auth(provider, { serverUrl });
+      return result === "REDIRECT"
+        ? { token: null, tokenInfo: null, error: null, redirecting: true }
+        : heldTokens(provider);
+    } catch (error) {
+      return {
+        token: null,
+        tokenInfo: null,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
 
   // Object to hold the abort function - using an object wrapper so TypeScript
   // properly tracks mutations inside closures
@@ -376,45 +569,10 @@ export async function authenticateMcp(params: {
 
           try {
             // Do token exchange in parent window (we have provider in memory)
-            const resourceMetadata =
-              await discoverOAuthProtectedResourceMetadata(serverUrl);
-            const authServerUrl =
-              resourceMetadata?.authorization_servers?.[0] || serverUrl;
-            const authServerMetadata =
-              await discoverAuthorizationServerMetadata(authServerUrl);
-
-            const clientInfo = provider.clientInformation();
-            if (!clientInfo) {
-              cleanup();
-              reject(new Error("Client information not found"));
-              return;
-            }
-
-            const codeVerifier = provider.codeVerifier();
-
-            const tokens = await exchangeAuthorization(authServerUrl, {
-              metadata: authServerMetadata,
-              clientInformation: clientInfo,
-              authorizationCode: code,
-              codeVerifier,
-              redirectUri: provider.redirectUrl,
-              resource: new URL(serverUrl),
-            });
-
+            const result = await exchangeCode(serverUrl, provider, code);
             cleanup();
-
             // Resolve with full result including client info for token refresh
-            resolve({
-              tokens,
-              clientId: clientInfo.client_id ?? null,
-              clientSecret: clientInfo.client_secret ?? null,
-              tokenEndpoint: authServerMetadata?.token_endpoint ?? null,
-              userinfoEndpoint:
-                (authServerMetadata?.userinfo_endpoint as
-                  | string
-                  | null
-                  | undefined) ?? null,
-            });
+            resolve(result);
           } catch (err) {
             cleanup();
             reject(err);
@@ -484,41 +642,13 @@ export async function authenticateMcp(params: {
       const fullResult = await oauthCompletePromise;
       return {
         token: fullResult.tokens.access_token,
-        tokenInfo: {
-          accessToken: fullResult.tokens.access_token,
-          refreshToken: fullResult.tokens.refresh_token ?? null,
-          expiresIn: fullResult.tokens.expires_in ?? null,
-          scope: fullResult.tokens.scope ?? null,
-          clientId: fullResult.clientId,
-          clientSecret: fullResult.clientSecret,
-          tokenEndpoint: fullResult.tokenEndpoint,
-          userinfoEndpoint: fullResult.userinfoEndpoint,
-          idToken: fullResult.tokens.id_token ?? null,
-        },
+        tokenInfo: tokenInfoOf(fullResult),
         error: null,
       };
     }
 
     // If we got here without redirect, check for tokens
-    const tokens = provider.tokens();
-    const clientInfo = provider.clientInformation();
-    return {
-      token: tokens?.access_token || null,
-      tokenInfo: tokens
-        ? {
-            accessToken: tokens.access_token,
-            refreshToken: tokens.refresh_token ?? null,
-            expiresIn: tokens.expires_in ?? null,
-            scope: tokens.scope ?? null,
-            clientId: clientInfo?.client_id ?? null,
-            clientSecret: clientInfo?.client_secret ?? null,
-            tokenEndpoint: null, // Would need to be passed through
-            userinfoEndpoint: null,
-            idToken: tokens.id_token ?? null,
-          }
-        : null,
-      error: null,
-    };
+    return heldTokens(provider);
   } catch (error) {
     // Abort the OAuth promise to trigger cleanup (clear timeout, remove event listeners)
     // This prevents unhandled promise rejections and lingering listeners
@@ -583,6 +713,8 @@ function sendCallbackData(
 export async function handleOAuthCallback(): Promise<{
   success: boolean;
   error?: string;
+  /** Redirect mode: where to send this page now, to finish the flow there. */
+  returnTo?: string;
 }> {
   const params = new URLSearchParams(window.location.search);
   const code = params.get("code");
@@ -602,6 +734,28 @@ export async function handleOAuthCallback(): Promise<{
     } catch {
       // Use state as-is
     }
+  }
+
+  // A redirect-mode flow started in this browser: hand the outcome back to
+  // the page it left, which exchanges the code.
+  const flow = decodedState ? readRedirectFlow(decodedState) : null;
+  if (decodedState && flow) {
+    const error = errorParam
+      ? errorDescription || errorParam
+      : code
+        ? undefined
+        : "Missing code parameter";
+    writeRedirectFlow(decodedState, {
+      ...flow,
+      callback: error ? { error } : { code: code ?? undefined },
+    });
+    const returnTo = new URL(flow.returnTo, window.location.origin);
+    returnTo.searchParams.set("oauth_state", decodedState);
+    return {
+      success: !error,
+      error,
+      returnTo: `${returnTo.pathname}${returnTo.search}`,
+    };
   }
 
   if (errorParam) {
@@ -658,6 +812,52 @@ export async function handleOAuthCallback(): Promise<{
     success: false,
     error: "Parent window not available",
   };
+}
+
+/**
+ * Finish a redirect-mode flow on the page it came back to: exchange the code
+ * the callback left for `state`. Only a flow this browser started for this
+ * connection is accepted, and only once.
+ */
+export async function completeMcpOAuthRedirect(params: {
+  state: string;
+  connectionId: string;
+  orgSlug?: string;
+  studioUrl?: string;
+}): Promise<AuthenticateMcpResult> {
+  const failed = (error: string): AuthenticateMcpResult => ({
+    token: null,
+    tokenInfo: null,
+    error,
+  });
+  const flow = readRedirectFlow(params.state);
+  try {
+    localStorage.removeItem(`${OAUTH_REDIRECT_STORAGE_KEY}${params.state}`);
+  } catch {
+    // Ignore storage errors
+  }
+  const serverUrl = mcpServerUrl(params);
+  if (!flow?.callback || flow.serverUrl !== serverUrl.href) {
+    return failed("OAuth sign-in expired. Try again.");
+  }
+  if (flow.callback.error || !flow.callback.code) {
+    return failed(flow.callback.error ?? "Missing authorization code");
+  }
+  const provider = new McpOAuthProvider({
+    serverUrl: flow.serverUrl,
+    callbackUrl: flow.redirectUrl,
+  });
+  provider.restore(params.state, flow);
+  try {
+    const result = await exchangeCode(serverUrl, provider, flow.callback.code);
+    return {
+      token: result.tokens.access_token,
+      tokenInfo: tokenInfoOf(result),
+      error: null,
+    };
+  } catch (error) {
+    return failed(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /**

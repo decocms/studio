@@ -103,15 +103,19 @@ export function GithubConnectDialog({
   flowId,
   initialInstallationId,
   returning,
+  returnPath,
   onClose,
 }: {
   flowId: string;
   initialInstallationId?: number;
   returning: boolean;
+  /** Where GitHub sends the person back to; Settings → Repositories by default. */
+  returnPath?: string;
   onClose: () => void;
 }) {
   const t = useT();
   const { org } = useProjectContext();
+  const backTo = returnPath ?? `/${org.slug}/settings/repositories`;
   const queryClient = useQueryClient();
   const [chosenInstallation, setSelectedInstallation] = useState<
     number | null | undefined
@@ -203,14 +207,14 @@ export function GithubConnectDialog({
     onSuccess: onClose,
     onError: () => toast.error(t("settings.repositories.failed")),
   });
-  const returnTo = `/${org.slug}/settings/repositories?git_flow=${flowId}&git_return=true`;
+  const returnTo = `${backTo}?git_flow=${flowId}&git_return=true`;
   const installPath = capabilities.data?.github.installPath;
   const installUrl = installPath
     ? `${installPath}?returnTo=${encodeURIComponent(returnTo)}`
     : undefined;
   const connectPath = capabilities.data?.github.connectPath;
   const restartUrl = connectPath
-    ? `${connectPath}?returnTo=${encodeURIComponent(`/${org.slug}/settings/repositories${initialInstallationId ? `?git_installation=${initialInstallationId}` : ""}`)}`
+    ? `${connectPath}?returnTo=${encodeURIComponent(`${backTo}${initialInstallationId ? `?git_installation=${initialInstallationId}` : ""}`)}`
     : undefined;
   const expired = flow.error instanceof FlowError && flow.error.status === 410;
   const busy = connect.isPending || cancel.isPending;

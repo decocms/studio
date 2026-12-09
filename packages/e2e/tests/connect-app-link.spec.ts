@@ -1,0 +1,147 @@
+/**
+ * A bot's link to one connection (`/connect-app/:org/:connectionId`): the
+ * standard login first, then a screen with only that connection, named as
+ * the org stored it. The provider's consent can't run here (the OAuth proxy
+ * refuses local origins), so the same-tab OAuth return is checked at the
+ * callback handoff.
+ */
+import type { Page } from "@playwright/test";
+import { signUpViaApi, TEST_PASSWORD } from "../fixtures/auth-api";
+import { callSelfMcpTool } from "../fixtures/mcp-tools";
+import {
+  startTestMcpServer,
+  type TestMcpServer,
+} from "../fixtures/test-mcp-server";
+import { expect, newApiContext, test } from "../fixtures/test";
+
+let mcpServer: TestMcpServer;
+
+test.beforeAll(async () => {
+  mcpServer = await startTestMcpServer();
+});
+
+test.afterAll(async () => {
+  await mcpServer?.stop();
+});
+
+/** A connection as installing it from the registry leaves it. */
+async function registryConnection(
+  request: Parameters<typeof callSelfMcpTool>[0],
+  orgSlug: string,
+) {
+  const { item } = await callSelfMcpTool<{ item: { id: string } }>(
+    request,
+    orgSlug,
+    "COLLECTION_CONNECTIONS_CREATE",
+    {
+      data: {
+        title: "Example App",
+        icon: "https://example.com/icon.png",
+        app_name: "example/app",
+        connection_type: "HTTP",
+        connection_url: mcpServer.url,
+      },
+    },
+  );
+  return item.id;
+}
+
+async function signIn(page: Page, email: string) {
+  await page.getByPlaceholder("you@example.com").waitFor();
+  if (await page.getByPlaceholder("Your name").isVisible()) {
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  }
+  await page.getByPlaceholder("you@example.com").fill(email);
+  await page.getByPlaceholder("••••••••").fill(TEST_PASSWORD);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+}
+
+test("a signed-out person signs in with the standard login and comes back to the link", async ({
+  page,
+  playwright,
+}) => {
+  const owner = await newApiContext(playwright);
+  const user = await signUpViaApi(owner);
+  const connectionId = await registryConnection(owner, user.orgSlug);
+  const link = `/connect-app/${user.orgSlug}/${connectionId}`;
+
+  await page.goto(link);
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/login" && url.searchParams.get("next") === link,
+  );
+  await signIn(page, user.email);
+
+  await expect(page).toHaveURL((url) => url.pathname === link);
+  // The test server answers without asking for a token: already connected.
+  await expect(
+    page.getByRole("heading", { name: "Example App connected" }),
+  ).toBeVisible();
+  await expect(page.getByText(user.email)).toBeVisible();
+  // Nothing of the Studio shell around it.
+  await expect(page.getByRole("navigation")).toHaveCount(0);
+  await owner.dispose();
+});
+
+test("someone outside the org gets an unavailable link, not the connection", async ({
+  authedPage: { page },
+  playwright,
+}) => {
+  const owner = await newApiContext(playwright);
+  const other = await signUpViaApi(owner);
+  const connectionId = await registryConnection(owner, other.orgSlug);
+
+  await page.goto(`/connect-app/${other.orgSlug}/${connectionId}`);
+  await expect(
+    page.getByRole("heading", { name: "Link unavailable" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("You aren't a member of the organization this link is for."),
+  ).toBeVisible();
+  await expect(page.getByText("Example App")).toHaveCount(0);
+  await owner.dispose();
+});
+
+test("the OAuth callback sends a same-tab flow back to its link, which spends it", async ({
+  authedPage: { page, orgSlug },
+}) => {
+  const request = page.context().request;
+  const connectionId = await registryConnection(request, orgSlug);
+  const link = `/connect-app/${orgSlug}/${connectionId}`;
+  const state = crypto.randomUUID();
+
+  await page.goto(link);
+  await expect(
+    page.getByRole("heading", { name: "Example App connected" }),
+  ).toBeVisible();
+  // What redirect mode leaves behind before the page goes to the provider.
+  await page.evaluate(
+    ({ state, link, connectionId, orgSlug }) => {
+      localStorage.setItem(
+        `mcp:oauth:redirect:${state}`,
+        JSON.stringify({
+          serverUrl: `${location.origin}/api/${orgSlug}/mcp/${connectionId}`,
+          redirectUrl: `${location.origin}/oauth/callback`,
+          returnTo: link,
+          codeVerifier: "verifier",
+          clientInfo: { client_id: "client" },
+          createdAt: Date.now(),
+        }),
+      );
+    },
+    { state, link, connectionId, orgSlug },
+  );
+
+  await page.goto(`/oauth/callback?code=provider-code&state=${state}`);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === link && url.searchParams.get("oauth_state") === state,
+  );
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => localStorage.getItem(key),
+        `mcp:oauth:redirect:${state}`,
+      ),
+    )
+    .toBeNull();
+});

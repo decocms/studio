@@ -391,6 +391,45 @@ const connectChannelRoute = createRoute({
   component: lazyRouteComponent(() => import("./routes/connect-channel.tsx")),
 });
 
+// A bot's link to authorize one connection of an org, without the Studio shell.
+const connectAppRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-app/$org/$connectionId",
+  component: lazyRouteComponent(
+    () => import("./routes/connect/connection.tsx"),
+  ),
+  validateSearch: z.lazy(() =>
+    z.object({
+      claim: z.string().max(100).optional().catch(undefined),
+      oauth_state: z.string().max(200).optional().catch(undefined),
+    }),
+  ),
+});
+
+// A bot's link to connect a git account and pick a repository for an org.
+const connectRepoRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-repo/$org/$provider",
+  component: lazyRouteComponent(
+    () => import("./routes/connect/repository.tsx"),
+  ),
+  validateSearch: z.lazy(() =>
+    z.object({
+      claim: z.string().max(100).optional().catch(undefined),
+      git_error: z.string().optional().catch(undefined),
+      git_flow: z.string().uuid().optional().catch(undefined),
+      git_installation: z
+        .number()
+        .int()
+        .positive()
+        .safe()
+        .optional()
+        .catch(undefined),
+      git_return: z.boolean().optional().catch(undefined),
+    }),
+  ),
+});
+
 // A bot's permission request: the signed-in person approves or denies it.
 const permissionRequestRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -1992,6 +2031,8 @@ const routeTree = rootRoute.addChildren([
   reportRoute,
   inviteLinkRoute,
   connectChannelRoute,
+  connectAppRoute,
+  connectRepoRoute,
   permissionRequestRoute,
   loginRoute,
   cliAuthSuccessRoute,

@@ -234,6 +234,34 @@ export const common = {
   "common.permissionRequestScreen.day": "1 day",
   "common.permissionRequestScreen.hours": "{count} hours",
   "common.permissionRequestScreen.days": "{count} days",
+  "common.connectScreen.for": "For {who}",
+  "common.connectLink.title": "Connect {name}",
+  "common.connectLink.connect": "Connect {name}",
+  "common.connectLink.connected": "{name} connected",
+  "common.connectLink.connectedNote":
+    "You can close this page and go back to the chat.",
+  "common.connectLink.opening": "Opening {name}…",
+  "common.connectLink.finishing": "Finishing…",
+  "common.connectLink.tryAgain": "Try again",
+  "common.connectLink.failed": "It didn't work: {error}",
+  "common.connectLink.noToken": "No token was received.",
+  "common.connectLink.notOAuthTitle": "{name} can't be connected here",
+  "common.connectLink.notOAuth":
+    "This connection doesn't sign in with OAuth. Set it up in Studio.",
+  "common.connectLink.openInStudio": "Open in Studio",
+  "common.connectLink.claimNote":
+    "Connecting also links {account} on {channel} to your account.",
+  "common.connectLink.unavailableTitle": "Link unavailable",
+  "common.connectLink.unavailable":
+    "This link doesn't point to anything you can connect. Ask the bot for a new one.",
+  "common.connectLink.notMember":
+    "You aren't a member of the organization this link is for.",
+  "common.connectLink.chooseRepository": "Choose a {name} repository",
+  "common.connectLink.chooseAccount": "Accounts",
+  "common.connectLink.anotherAccount": "Use another {name} account",
+  "common.connectLink.gitUnavailable":
+    "{name} sign-in isn't set up on this Studio.",
+  "common.connectLink.gitFailed": "{name} didn't finish connecting. Try again.",
   "common.connectChannelScreen.title": "Connect {channel} to Studio",
   "common.connectChannelScreen.description":
     "Bots in {channel} will talk to Studio as you ({email}), with your permissions, when this account writes to them.",
