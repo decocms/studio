@@ -79,7 +79,7 @@ import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { endTime, startTime, timing } from "hono/timing";
-import { auth } from "../auth";
+import { auth, authOrganizationApi } from "../auth";
 import { deleteExpiredApiKeys } from "../auth/expired-api-keys";
 import { createMemberRoleCache } from "../auth/member-role-cache";
 import {
@@ -107,6 +107,7 @@ import mcpConsentRoutes from "./routes/mcp-consent";
 import mcpUserinfoRoutes from "./routes/mcp-userinfo";
 import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
 import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
+import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
 import { createChannelIngestRoutes } from "./routes/channels-events";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
@@ -2448,6 +2449,14 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Instance-level because the worker holds nothing else; registered before
   // the `:org` catch-all, so it wins over an org whose slug is `channels`.
   app.route("/api/channels/ingest", createChannelIngestRoutes());
+
+  // Provisioning a channel account that has no user: the org doesn't exist
+  // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
+  // so it wins over an org whose slug is `internal`.
+  app.route(
+    "/api/internal/channel-accounts",
+    createChannelAccountProvisionRoutes(authOrganizationApi),
+  );
 
   // New canonical org-scoped API surface — all routes that depend on org context
   // live here. Old routes still work (with deprecation logs) until the cleanup

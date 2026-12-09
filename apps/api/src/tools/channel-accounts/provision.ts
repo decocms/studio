@@ -1,0 +1,213 @@
+import { type Kysely, sql } from "kysely";
+import {
+  channelAccountEmail,
+  DEX_EMAIL,
+} from "@decocms/shared/auth/bot-account";
+import { BOT_ROLE } from "@decocms/shared/auth/roles";
+import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { ensureBotRole } from "@/auth/bot-role";
+import {
+  addMemberIdempotent,
+  type AuthOrganizationApi,
+  createNamedOrganization,
+} from "@/auth/ensure-user-organization";
+import {
+  type ChannelAccountRef,
+  ChannelAccountStorage,
+} from "@/storage/channel-accounts";
+import type { Database } from "@/storage/types";
+
+export interface ProvisionChannelAccountInput extends ChannelAccountRef {
+  accountName: string;
+}
+
+export interface ProvisionedChannelAccount {
+  userId: string;
+  organizationId: string;
+  organizationSlug: string;
+  /** False when the account was already mapped before this call. */
+  created: boolean;
+}
+
+/** No verified Dex user on this deployment: nobody could answer in the org. */
+export class DexUserMissingError extends Error {
+  constructor() {
+    super(`No verified user ${DEX_EMAIL}`);
+    this.name = "DexUserMissingError";
+  }
+}
+
+/** The provisional address belongs to someone who can sign in with it. */
+export class ChannelAccountEmailTakenError extends Error {
+  constructor(email: string) {
+    super(`${email} is a user that can sign in`);
+    this.name = "ChannelAccountEmailTakenError";
+  }
+}
+
+/**
+ * Gives a channel account that has no Studio user one: a provisional user
+ * (an identity only, with no login), a new organization it owns, Dex as a
+ * member there with the bot role, and the `channel_accounts` row. Runs in that
+ * org act as Dex; the provisional user never runs anything.
+ *
+ * Idempotent per account. A second call returns the existing mapping with
+ * `created: false`, and restores Dex's membership when the mapping is still a
+ * provisional user's. A mapping to a real user is returned as it is. Calls for
+ * one account are serialized by an advisory lock, and each step finds what an
+ * interrupted earlier call left before creating anything.
+ *
+ * When the person signs in through a connect link, the claim moves the row to
+ * their real user. Making them the org's owner and removing the provisional
+ * user is not done here.
+ */
+export async function provisionChannelAccount(
+  deps: { db: Kysely<Database>; authApi: AuthOrganizationApi },
+  input: ProvisionChannelAccountInput,
+): Promise<ProvisionedChannelAccount> {
+  const { db, authApi } = deps;
+  const dexId = await dexUserId(db);
+  if (!dexId) throw new DexUserMissingError();
+  const email = channelAccountEmail(input.channel, input.accountId);
+
+  return db.transaction().execute(async (trx) => {
+    await sql`select pg_advisory_xact_lock(hashtext(${`channel-account:${input.channel}:${input.accountId}`})::bigint)`.execute(
+      trx,
+    );
+
+    // Better Auth writes on its own connections, which can't see rows
+    // uncommitted in `trx`; the lock is what keeps concurrent calls apart.
+    const existing = await new ChannelAccountStorage(trx).get(input);
+    if (existing) {
+      const owner = await trx
+        .selectFrom("user")
+        .select("email")
+        .where("id", "=", existing.userId)
+        .executeTakeFirst();
+      if (owner?.email === email) {
+        await addDex(db, authApi, dexId, existing.organizationId);
+      }
+      return {
+        userId: existing.userId,
+        organizationId: existing.organizationId,
+        organizationSlug: await slugOf(trx, existing.organizationId),
+        created: false,
+      };
+    }
+
+    const userId = await provisionalUser(db, email, input);
+    const organizationId =
+      (await ownedOrganization(db, userId)) ??
+      (
+        await createNamedOrganization(authApi, {
+          baseName: orgBaseName(input.accountName),
+          userId,
+        })
+      ).id;
+    await addDex(db, authApi, dexId, organizationId);
+    await trx
+      .insertInto("channel_accounts")
+      .values({
+        channel: input.channel,
+        account_id: input.accountId,
+        account_name: input.accountName,
+        user_id: userId,
+        organization_id: organizationId,
+      })
+      .execute();
+    return {
+      userId,
+      organizationId,
+      organizationSlug: await slugOf(trx, organizationId),
+      created: true,
+    };
+  });
+}
+
+/** Same rule as built-in automations: an unverified address names nobody. */
+async function dexUserId(db: Kysely<Database>): Promise<string | null> {
+  const row = await db
+    .selectFrom("user")
+    .select("id")
+    .where(sql<boolean>`lower(email) = ${DEX_EMAIL}`)
+    .where(sql<boolean>`"emailVerified" is true`)
+    .executeTakeFirst();
+  return row?.id ?? null;
+}
+
+/**
+ * The account's provisional user, made on first use. Written directly rather
+ * than through Better Auth, whose user-create hook would also make the user a
+ * personal org (and spend the user's AI trial credit on it).
+ */
+async function provisionalUser(
+  db: Kysely<Database>,
+  email: string,
+  input: ProvisionChannelAccountInput,
+): Promise<string> {
+  const found = await db
+    .selectFrom("user")
+    .select("id")
+    .where("email", "=", email)
+    .executeTakeFirst();
+  if (found) {
+    // One this function made has no login method. Anything else is a person
+    // who registered the address, and must not be handed the org.
+    const login = await sql<{ one: number }>`
+      select 1 as one from account where "userId" = ${found.id} limit 1
+    `.execute(db);
+    if (login.rows.length > 0) throw new ChannelAccountEmailTakenError(email);
+    return found.id;
+  }
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await sql`
+    insert into "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+    values (${id}, ${email}, false, ${input.accountName || input.accountId}, ${now}, ${now})
+  `.execute(db);
+  return id;
+}
+
+/** The org an earlier, interrupted call made for this user, if any. */
+async function ownedOrganization(
+  db: Kysely<Database>,
+  userId: string,
+): Promise<string | null> {
+  const rows = await db
+    .selectFrom("member")
+    .innerJoin("organization", "organization.id", "member.organizationId")
+    .select(["organization.id", "organization.metadata"])
+    .where("member.userId", "=", userId)
+    .where("member.role", "=", "owner")
+    .orderBy("member.createdAt", "asc")
+    .execute();
+  return rows.find((org) => !isOrgArchived(org))?.id ?? null;
+}
+
+/** The first word of the name, unless it has no letters (a phone number). */
+function orgBaseName(accountName: string): string {
+  const first = accountName.trim().split(/\s+/)[0] ?? "";
+  return /\p{L}/u.test(first) ? first : "Workspace";
+}
+
+async function addDex(
+  db: Kysely<Database>,
+  authApi: AuthOrganizationApi,
+  dexId: string,
+  organizationId: string,
+): Promise<void> {
+  await ensureBotRole(db, organizationId);
+  await addMemberIdempotent(authApi, dexId, organizationId, BOT_ROLE);
+}
+
+async function slugOf(
+  db: Kysely<Database>,
+  organizationId: string,
+): Promise<string> {
+  const org = await db
+    .selectFrom("organization")
+    .select("slug")
+    .where("id", "=", organizationId)
+    .executeTakeFirstOrThrow();
+  return org.slug;
+}

@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { isBotEmail } from "./bot-account";
+import { channelAccountEmail, isBotEmail } from "./bot-account";
+
+describe("channelAccountEmail", () => {
+  test("names one address per channel account, outside the bot domain", () => {
+    const email = channelAccountEmail("whatsapp", "5511999999999");
+    expect(email).toBe("whatsapp.5511999999999@channels.deco.bot");
+    expect(isBotEmail(email)).toBe(false);
+    expect(channelAccountEmail("slack", "5511999999999")).not.toBe(email);
+  });
+});
 
 describe("isBotEmail", () => {
   test("matches the bot domain, ignoring case and surrounding space", () => {
