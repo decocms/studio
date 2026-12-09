@@ -159,7 +159,8 @@ test("a claim for an org Studio provisioned shows what it hands over and spends 
     await db.end();
   }
   const service = await newApiContext(playwright);
-  const phone = `55${String(Math.floor(Math.random() * 1e11)).padStart(11, "0")}`;
+  const digits = crypto.getRandomValues(new Uint8Array(11));
+  const phone = `55${Array.from(digits, (d) => d % 10).join("")}`;
   const provisioned = await service.post(
     "/api/internal/channel-accounts/provision",
     {
