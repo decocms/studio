@@ -16,6 +16,7 @@ import {
   hasLogin,
   isProvisionalUser,
   lockChannelAccount,
+  markProvisionalUser,
 } from "@/storage/channel-account-takeover";
 import {
   type ChannelAccountRef,
@@ -69,9 +70,10 @@ export class ChannelAccountEmailTakenError extends Error {
  * first call and on any later one while it has none. A real user's org
  * doesn't: their chat with the number may be about any of their orgs.
  *
- * When the person signs in through a connect link, spending the claim makes
- * them the org's owner and deletes the provisional user
- * (`takeOverProvisionalUser`).
+ * The provisional user is recorded in `channel_account_provisional_users`.
+ * When the person signs in through a connect link and types the code Studio
+ * sends to the account, spending the claim makes them the org's owner and
+ * deletes the provisional user (`takeOverProvisionalUser`).
  *
  * After the transaction, a provisional user's org that is still on no plan is
  * put on Starter (`placeProvisionedOrgPlan`), on the first call and on any
@@ -100,7 +102,7 @@ export async function provisionChannelAccount(
     // uncommitted in `trx`; the lock is what keeps concurrent calls apart.
     const existing = await new ChannelAccountStorage(trx).get(input);
     if (existing) {
-      if (await isProvisionalUser(trx, existing.userId, input)) {
+      if (await adoptedProvisionalUser(trx, existing.userId, email, input)) {
         await addDex(db, authApi, dexId, existing.organizationId);
         await shareDm(existing.organizationId);
       }
@@ -229,11 +231,12 @@ async function provisionalUser(
     .where("email", "=", email)
     .executeTakeFirst();
   if (found) {
-    // One this function made has no login method. Anything else is a person
+    // One this function made has never signed in. Anything else is a person
     // who registered the address, and must not be handed the org.
     if (await hasLogin(db, found.id)) {
       throw new ChannelAccountEmailTakenError(email);
     }
+    await markProvisionalUser(db, found.id, input);
     return found.id;
   }
   const id = crypto.randomUUID();
@@ -242,7 +245,34 @@ async function provisionalUser(
     insert into "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
     values (${id}, ${email}, false, ${input.accountName || input.accountId}, ${now}, ${now})
   `.execute(db);
+  await markProvisionalUser(db, id, input);
   return id;
+}
+
+/**
+ * Whether the mapped user is this account's provisional user. One made
+ * before provisioning recorded its users (the account's address, never
+ * signed in) is recorded now.
+ */
+async function adoptedProvisionalUser(
+  db: Kysely<Database>,
+  userId: string,
+  email: string,
+  ref: ChannelAccountRef,
+): Promise<boolean> {
+  if (await isProvisionalUser(db, userId, ref)) return true;
+  if ((await emailOf(db, userId)) !== email || (await hasLogin(db, userId))) {
+    return false;
+  }
+  const recorded = await db
+    .selectFrom("channel_account_provisional_users")
+    .select("user_id")
+    .where("channel", "=", ref.channel)
+    .where("account_id", "=", ref.accountId)
+    .executeTakeFirst();
+  if (recorded) return false;
+  await markProvisionalUser(db, userId, ref);
+  return true;
 }
 
 /** The org an earlier, interrupted call made for this user, if any. */

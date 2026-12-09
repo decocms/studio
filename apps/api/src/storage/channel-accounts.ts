@@ -1,6 +1,7 @@
 import { activeOrganizations } from "@decocms/shared/organization/org-archived";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import type { Kysely } from "kysely";
+import { ChannelTakeoverCodeStorage } from "./channel-account-codes";
 import {
   isProvisionalUser,
   lockChannelAccount,
@@ -41,13 +42,26 @@ export interface NewChannelAccountClaim extends ChannelAccountRef {
 }
 
 /**
- * A claim spent with `onlyTakeover` whose account isn't held by its
+ * A claim spent with a takeover code whose account isn't held by its
  * provisional user in the claim's org. Nothing was spent.
  */
 export class ChannelClaimNotProvisionalError extends Error {
   constructor() {
     super("This link doesn't hand over an organization.");
     this.name = "ChannelClaimNotProvisionalError";
+  }
+}
+
+/**
+ * A claim that would hand its org over, spent without a takeover code.
+ * Nothing was spent.
+ */
+export class ChannelClaimNeedsCodeError extends Error {
+  constructor() {
+    super(
+      "This link hands over the organization Studio made for this account. Open it in your browser and confirm with the code sent to the account.",
+    );
+    this.name = "ChannelClaimNeedsCodeError";
   }
 }
 
@@ -58,9 +72,14 @@ export const CHANNEL_CLAIM_TTL_SECONDS = 15 * 60;
 const likePrefix = (prefix: string) =>
   `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 
-/** Channel accounts and the claims that create them (migration 271). */
+/** Channel accounts and the claims that create them (migrations 271, 294). */
 export class ChannelAccountStorage {
-  constructor(private readonly db: Kysely<Database>) {}
+  /** The codes that confirm a claim handing an org over. */
+  readonly takeoverCodes: ChannelTakeoverCodeStorage;
+
+  constructor(private readonly db: Kysely<Database>) {
+    this.takeoverCodes = new ChannelTakeoverCodeStorage(db);
+  }
 
   /** A link for this account, replacing any it had: one live link at a time. */
   async createClaim(
@@ -106,27 +125,55 @@ export class ChannelAccountStorage {
   }
 
   /**
+   * Whether spending `claim` would hand its org to `userId`: the account is
+   * still held by the provisional user Studio made for it, in the claim's
+   * org.
+   */
+  async handsOverOrg(
+    claim: ChannelAccountClaim,
+    userId: string,
+  ): Promise<boolean> {
+    const current = await this.get(claim);
+    return (
+      !!current &&
+      current.organizationId === claim.organizationId &&
+      current.userId !== userId &&
+      (await isProvisionalUser(this.db, current.userId, claim))
+    );
+  }
+
+  /**
    * Spend a claim: the account becomes `userId`'s. The claim is marked used
    * first and only once, so two clicks, or a click after it expired, link
    * nothing. A link someone else had to this account is replaced.
    *
    * When the account is still held by the provisional user Studio made for
-   * it, in this same org, `userId` also takes over that org
-   * (`takeOverProvisionalUser`): `tookOver` is true. With `onlyTakeover`, any
-   * other case throws `ChannelClaimNotProvisionalError` and spends nothing;
-   * that is how someone who isn't a member yet spends a claim.
+   * it, in this same org, spending it also hands that org to `userId`
+   * (`takeOverProvisionalUser`), and only with `takeoverCode`: the id of the
+   * code Studio sent to the account for this claim and this user, already
+   * compared. That code is used up in the same transaction. Without it the
+   * claim throws `ChannelClaimNeedsCodeError`; with it, a claim that hands
+   * nothing over throws `ChannelClaimNotProvisionalError`. Either way
+   * nothing is spent. Null when the claim or the code is no longer live.
    */
   async connect(
     organizationId: string,
     claimId: string,
     userId: string,
-    options: { onlyTakeover?: boolean } = {},
+    options: { takeoverCode?: string } = {},
   ): Promise<{
     account: ChannelAccount;
     returnUrl: string;
     tookOver: boolean;
   } | null> {
     return this.db.transaction().execute(async (trx) => {
+      const code = options.takeoverCode
+        ? await new ChannelTakeoverCodeStorage(trx).consume(
+            options.takeoverCode,
+            { claimId, userId, organizationId },
+          )
+        : null;
+      if (options.takeoverCode && !code) return null;
       const claim = await trx
         .updateTable("channel_account_claims")
         .set({ used_at: new Date() })
@@ -138,6 +185,12 @@ export class ChannelAccountStorage {
         .executeTakeFirst();
       if (!claim) return null;
       const ref = { channel: claim.channel, accountId: claim.account_id };
+      if (
+        code &&
+        (code.channel !== ref.channel || code.accountId !== ref.accountId)
+      ) {
+        throw new ChannelClaimNotProvisionalError();
+      }
       await lockChannelAccount(trx, ref);
       const current = await new ChannelAccountStorage(trx).get(ref);
       const tookOver =
@@ -145,9 +198,8 @@ export class ChannelAccountStorage {
         current.organizationId === organizationId &&
         current.userId !== userId &&
         (await isProvisionalUser(trx, current.userId, ref));
-      if (options.onlyTakeover && !tookOver) {
-        throw new ChannelClaimNotProvisionalError();
-      }
+      if (code && !tookOver) throw new ChannelClaimNotProvisionalError();
+      if (!code && tookOver) throw new ChannelClaimNeedsCodeError();
       const row = await trx
         .insertInto("channel_accounts")
         .values({

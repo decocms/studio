@@ -50,6 +50,7 @@ import { seedOrgDb } from "./org";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
 import { ADMIN_ROLES, type BuiltinRole } from "@decocms/shared/auth/roles";
+import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
@@ -558,6 +559,14 @@ export const auth = betterAuth({
         // "Unknown" with a "?" avatar. Social/SSO logins already carry a
         // provider name and are left untouched.
         before: async (user) => {
+          // Provisional users of channel accounts are written by Studio
+          // itself; no sign-up method may create one, or a user it would
+          // take for one.
+          if (isReservedBotEmail(user.email)) {
+            throw new APIError("FORBIDDEN", {
+              message: "This address can't be used to sign up.",
+            });
+          }
           const name = (user as { name?: unknown }).name;
           if (typeof name === "string" && name.trim().length > 0) {
             return;
@@ -691,6 +700,20 @@ export const auth = betterAuth({
     },
     session: {
       create: {
+        // Nobody signs in as a provisional user, whatever the method
+        // (password, email OTP, magic link, SSO, impersonation).
+        before: async (session) => {
+          const row = await getDb()
+            .db.selectFrom("user")
+            .select("email")
+            .where("id", "=", session.userId)
+            .executeTakeFirst();
+          if (isReservedBotEmail(row?.email)) {
+            throw new APIError("FORBIDDEN", {
+              message: "This account can't sign in.",
+            });
+          }
+        },
         // Re-identify on every successful login (email/password, OTP,
         // magic link, SSO). PostHog merges person properties server-side,
         // so this is idempotent and provides automatic backfill for

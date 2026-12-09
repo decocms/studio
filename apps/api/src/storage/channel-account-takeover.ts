@@ -16,52 +16,121 @@ export async function lockChannelAccount(
   );
 }
 
-/** Whether the user has any way to sign in (an `account` row). */
+/** Whether the user has signed in or can: an `account` or a `session` row. */
 export async function hasLogin(
   db: Kysely<Database>,
   userId: string,
 ): Promise<boolean> {
   const rows = await sql<{ one: number }>`
-    select 1 as one from account where "userId" = ${userId} limit 1
+    select 1 as one from account where "userId" = ${userId}
+    union all
+    select 1 from session where "userId" = ${userId}
+    limit 1
   `.execute(db);
   return rows.rows.length > 0;
 }
 
 /**
+ * Record that `provisionChannelAccount` made `userId` for this account. A
+ * user it made before the record existed (no login, the account's address)
+ * is recorded on the next call for the account.
+ */
+export async function markProvisionalUser(
+  db: Kysely<Database>,
+  userId: string,
+  ref: ChannelAccountRef,
+): Promise<void> {
+  await db
+    .insertInto("channel_account_provisional_users")
+    .values({
+      user_id: userId,
+      channel: ref.channel,
+      account_id: ref.accountId,
+    })
+    .onConflict((oc) => oc.doNothing())
+    .execute();
+}
+
+/**
  * Whether `userId` is the provisional user Studio made for this channel
- * account: it has the account's address and no way to sign in. Someone who
- * registered that address themselves is a person, not a placeholder.
+ * account: provisioning recorded it, it still has the account's address, and
+ * it has never signed in. Anyone else is a person, not a placeholder.
  */
 export async function isProvisionalUser(
   db: Kysely<Database>,
   userId: string,
   ref: ChannelAccountRef,
 ): Promise<boolean> {
-  const user = await db
-    .selectFrom("user")
-    .select("email")
-    .where("id", "=", userId)
+  const row = await db
+    .selectFrom("channel_account_provisional_users as p")
+    .innerJoin("user as u", "u.id", "p.user_id")
+    .select("u.email")
+    .where("p.user_id", "=", userId)
+    .where("p.channel", "=", ref.channel)
+    .where("p.account_id", "=", ref.accountId)
     .executeTakeFirst();
-  if (user?.email !== channelAccountEmail(ref.channel, ref.accountId)) {
+  if (row?.email !== channelAccountEmail(ref.channel, ref.accountId)) {
     return false;
   }
   return !(await hasLogin(db, userId));
 }
 
-/** Rows that are the user's identity rather than something made in the org. */
-const IDENTITY_TABLES = new Set([
+/**
+ * The takeover stopped before deleting anything: deleting the provisional
+ * user would have taken rows with it that the move left behind. The whole
+ * transaction rolls back, the claim included.
+ */
+export class ChannelTakeoverBlockedError extends Error {
+  constructor(
+    readonly reason: "member_elsewhere" | "duplicate" | "still_referenced",
+    readonly where?: string,
+  ) {
+    super(
+      "This organization can't be handed over automatically. Nothing was changed; contact support.",
+    );
+    this.name = "ChannelTakeoverBlockedError";
+  }
+}
+
+/**
+ * Not moved to the claimant. Sign-in rows must not exist for a provisional
+ * user, and the check after the move refuses any; memberships are handled on
+ * their own; the provisional record goes with the user.
+ */
+const NOT_MOVED = new Set([
   "public.session",
   "public.account",
   "public.passkey",
   "public.twoFactor",
   "public.member",
   "public.channel_accounts",
+  "public.channel_account_takeover_codes",
+  "public.channel_account_provisional_users",
+]);
+
+/**
+ * Credentials the provisional user holds are revoked rather than moved: they
+ * would act as the claimant. Its API keys bound to this org are the
+ * exception (`isBoundTo`): Studio minted them for the org's own connections,
+ * they keep working only in this org, and the org's owner already holds
+ * that much.
+ */
+const REVOKED = new Set([
+  "public.oauthAccessToken",
+  "public.oauthConsent",
+  "public.oauthApplication",
+]);
+
+/** Left in place when the user is deleted, and deleted with it. */
+const DELETED_WITH_USER = new Set([
+  "public.member",
+  "public.channel_account_provisional_users",
 ]);
 
 /**
  * Columns that name who made or changed a row without a foreign key to the
  * user (automations, AI provider keys, task cards…). Only read in tables
- * with an `organization_id`, and only that org's rows are touched.
+ * with an `organization_id`.
  */
 const AUTHOR_COLUMNS = [
   "created_by",
@@ -78,6 +147,8 @@ interface UserReference {
   column: string;
   org_column: string | null;
 }
+
+const nameOf = (ref: UserReference) => `${ref.schema}.${ref.table}`;
 
 /**
  * Every column that can hold a user id: foreign keys to `user`, and the
@@ -121,44 +192,170 @@ async function userReferences(
     join pg_namespace n on n.oid = c.relnamespace
     order by 1, 2, 3
   `.execute(trx);
-  return rows.filter((r) => !IDENTITY_TABLES.has(`${r.schema}.${r.table}`));
+  return rows;
 }
 
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "23505";
 }
 
+interface Move {
+  organizationId: string;
+  from: string;
+  to: string;
+}
+
+/** Tables some foreign key points at: deleting one of their rows can cascade. */
+async function referencedTables(
+  trx: Transaction<Database>,
+): Promise<Set<string>> {
+  const { rows } = await sql<{ name: string }>`
+    select distinct n.nspname::text || '.' || c.relname::text as name
+    from pg_constraint k
+    join pg_class c on c.oid = k.confrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where k.contype = 'f'
+  `.execute(trx);
+  return new Set(rows.map((r) => r.name));
+}
+
 /**
- * Point one column's rows from `from` to `to`. A row the move would make a
- * duplicate (a per-user setting `to` already has) stays behind and goes with
- * the provisional user.
+ * Point one column's rows from `from` to `to`, only this org's where the
+ * table has an org column. When the move would duplicate a row `to` already
+ * has (a per-user setting), the rows are moved one by one: the provisional
+ * user's duplicate is deleted when nothing references its table, so the
+ * delete reaches nothing else; otherwise the takeover stops. Each drop is
+ * logged.
  */
 async function reassign(
   trx: Transaction<Database>,
   ref: UserReference,
-  move: { organizationId: string; from: string; to: string },
+  move: Move,
+  referenced: Set<string>,
 ): Promise<void> {
+  const table = sql.id(ref.schema, ref.table);
   const column = sql.id(ref.column);
   const inOrg = ref.org_column
     ? sql`and ${sql.id(ref.org_column)} = ${move.organizationId}`
     : sql``;
-  await sql`savepoint channel_takeover`.execute(trx);
-  try {
-    await sql`
-      update ${sql.id(ref.schema, ref.table)} set ${column} = ${move.to}
-      where ${column} = ${move.from} ${inOrg}
-    `.execute(trx);
-  } catch (error) {
-    if (!isUniqueViolation(error)) throw error;
-    await sql`rollback to savepoint channel_takeover`.execute(trx);
+  const attempt = async (run: () => Promise<unknown>): Promise<boolean> => {
+    await sql`savepoint channel_takeover`.execute(trx);
+    try {
+      await run();
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      await sql`rollback to savepoint channel_takeover`.execute(trx);
+      return false;
+    }
+    await sql`release savepoint channel_takeover`.execute(trx);
+    return true;
+  };
+
+  const moved = await attempt(() =>
+    sql`update ${table} set ${column} = ${move.to} where ${column} = ${move.from} ${inOrg}`.execute(
+      trx,
+    ),
+  );
+  if (moved) return;
+
+  const where = `${nameOf(ref)}.${ref.column}`;
+  if (referenced.has(nameOf(ref))) {
+    throw new ChannelTakeoverBlockedError("duplicate", where);
   }
-  await sql`release savepoint channel_takeover`.execute(trx);
+  const { rows } = await sql<{ row: string }>`
+    select ctid::text as row from ${table} where ${column} = ${move.from} ${inOrg}
+  `.execute(trx);
+  let dropped = 0;
+  for (const { row } of rows) {
+    // The user column too: on a partitioned table a ctid repeats across
+    // partitions.
+    const one = sql`ctid = ${row}::tid and ${column} = ${move.from} ${inOrg}`;
+    const ok = await attempt(() =>
+      sql`update ${table} set ${column} = ${move.to} where ${one}`.execute(trx),
+    );
+    if (ok) continue;
+    await sql`delete from ${table} where ${one}`.execute(trx);
+    dropped++;
+  }
+  console.info(
+    JSON.stringify({
+      event: "channel_takeover_duplicates_dropped",
+      where,
+      dropped,
+      organizationId: move.organizationId,
+    }),
+  );
+}
+
+/**
+ * Whether an API key's metadata binds it to `organizationId`. Better Auth
+ * stores it as JSON text, stringified twice on older rows.
+ */
+function isBoundTo(metadata: unknown, organizationId: string): boolean {
+  let parsed: unknown = metadata;
+  for (let depth = 0; depth < 2 && typeof parsed === "string"; depth++) {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return false;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || !("organization" in parsed)) {
+    return false;
+  }
+  const org = parsed.organization;
+  return (
+    !!org && typeof org === "object" && "id" in org && org.id === organizationId
+  );
+}
+
+/** The provisional user's credentials, except its keys bound to this org. */
+async function revokeCredentials(
+  trx: Transaction<Database>,
+  refs: UserReference[],
+  move: Move,
+): Promise<void> {
+  for (const ref of refs) {
+    if (!REVOKED.has(nameOf(ref))) continue;
+    await sql`
+      delete from ${sql.id(ref.schema, ref.table)}
+      where ${sql.id(ref.column)} = ${move.from}
+    `.execute(trx);
+  }
+  const { rows: keys } = await sql<{ id: string; metadata: unknown }>`
+    select id, metadata from apikey where "userId" = ${move.from}
+  `.execute(trx);
+  const revoked = keys
+    .filter((key) => !isBoundTo(key.metadata, move.organizationId))
+    .map((key) => key.id);
+  if (revoked.length > 0) {
+    await sql`delete from apikey where id = any(${revoked}::text[])`.execute(
+      trx,
+    );
+  }
+}
+
+/** A reference to `from` still left anywhere the user's deletion would reach. */
+async function leftover(
+  trx: Transaction<Database>,
+  refs: UserReference[],
+  from: string,
+): Promise<string | null> {
+  for (const ref of refs) {
+    if (DELETED_WITH_USER.has(nameOf(ref))) continue;
+    const { rows } = await sql<{ one: number }>`
+      select 1 as one from ${sql.id(ref.schema, ref.table)}
+      where ${sql.id(ref.column)} = ${from} limit 1
+    `.execute(trx);
+    if (rows.length > 0) return `${nameOf(ref)}.${ref.column}`;
+  }
+  return null;
 }
 
 /** `to` owns the org: their membership promoted, or the provisional one's moved to them. */
 async function makeOwner(
   trx: Transaction<Database>,
-  move: { organizationId: string; from: string; to: string },
+  move: Move,
 ): Promise<void> {
   const promoted = await trx
     .updateTable("member")
@@ -188,10 +385,17 @@ async function makeOwner(
 
 /**
  * The person who claimed a channel account takes over the org Studio made
- * for it: they become its owner, everything the provisional user made or
- * holds in the org (the self connection and its API key, agents,
- * automations, AI provider key, chats…) becomes theirs, and the provisional
- * user is deleted. Other members, Dex among them, are left as they are.
+ * for it: they become its owner, what the provisional user made or holds in
+ * the org (the self connection and its API key, agents, automations, AI
+ * provider key, chats…) becomes theirs, its other credentials are revoked,
+ * and the provisional user is deleted. Other members, Dex among them, are
+ * left as they are.
+ *
+ * Fails closed: a provisional user that is a member elsewhere, a duplicate
+ * the move can't drop safely (`reassign`), or any reference still left
+ * after the move (another org's rows, a sign-in) throws
+ * `ChannelTakeoverBlockedError` before the user is deleted, so its deletion
+ * can't cascade into data nobody moved.
  *
  * Runs inside the claim's transaction, so a failure here leaves the claim
  * unspent and the org as it was.
@@ -205,10 +409,26 @@ export async function takeOverProvisionalUser(
     from: input.provisionalUserId,
     to: input.userId,
   };
+  const elsewhere = await trx
+    .selectFrom("member")
+    .select("id")
+    .where("userId", "=", move.from)
+    .where("organizationId", "<>", move.organizationId)
+    .executeTakeFirst();
+  if (elsewhere) throw new ChannelTakeoverBlockedError("member_elsewhere");
+
   await makeOwner(trx, move);
-  for (const ref of await userReferences(trx)) {
-    await reassign(trx, ref, move);
+  const refs = await userReferences(trx);
+  const referenced = await referencedTables(trx);
+  await revokeCredentials(trx, refs, move);
+  for (const ref of refs) {
+    const name = nameOf(ref);
+    if (NOT_MOVED.has(name) || REVOKED.has(name)) continue;
+    await reassign(trx, ref, move, referenced);
   }
+  const left = await leftover(trx, refs, move.from);
+  if (left) throw new ChannelTakeoverBlockedError("still_referenced", left);
+
   await trx.deleteFrom("member").where("userId", "=", move.from).execute();
   await trx.deleteFrom("user").where("id", "=", move.from).execute();
 }

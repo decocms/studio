@@ -8,10 +8,11 @@ import {
   requireOrganization,
   type StudioContext,
 } from "@/core/studio-context";
-import type {
-  ChannelAccount,
-  ChannelAccountClaim,
-  ChannelAccountStorage,
+import {
+  type ChannelAccount,
+  type ChannelAccountClaim,
+  type ChannelAccountStorage,
+  ChannelClaimNeedsCodeError,
 } from "@/storage/channel-accounts";
 
 const ChannelAccountSchema = z.object({
@@ -120,7 +121,7 @@ export const CHANNEL_ACCOUNT_CLAIM_GET = defineTool({
 export const CHANNEL_ACCOUNT_CONNECT = defineTool({
   name: "CHANNEL_ACCOUNT_CONNECT",
   description:
-    "Connect the channel account of a connect link to the caller: bots in that channel then act as the caller when that account writes to them. When the account is still held by the provisional user Studio made for it in this org, the caller also becomes the org's owner and the provisional user is deleted. Only from the caller's own Studio session.",
+    "Connect the channel account of a connect link to the caller: bots in that channel then act as the caller when that account writes to them. Only from the caller's own Studio session. A link for an account still held by the provisional user Studio made for it in this org hands the org over instead, which only the link's page does, with a code sent to the account: this tool refuses it and leaves it unspent.",
   annotations: {
     title: "Connect Channel Account",
     readOnlyHint: false,
@@ -139,13 +140,15 @@ export const CHANNEL_ACCOUNT_CONNECT = defineTool({
     const claim = await ctx.storage.channelAccounts.getClaim(org.id, input.id);
     if (!claim) throw new ConflictError(USED);
     await checkClaimant(ctx.storage.channelAccounts, claim, userId);
-    const connected = await ctx.storage.channelAccounts.connect(
-      org.id,
-      input.id,
-      userId,
-    );
+    const connected = await ctx.storage.channelAccounts
+      .connect(org.id, input.id, userId)
+      .catch((error: unknown) => {
+        if (error instanceof ChannelClaimNeedsCodeError) {
+          throw new ForbiddenError(error.message);
+        }
+        throw error;
+      });
     if (!connected) throw new ConflictError(USED);
-    if (connected.tookOver) ctx.invalidateMemberRole?.(userId, org.id);
     return {
       account: accountView(connected.account),
       returnUrl: connected.returnUrl,

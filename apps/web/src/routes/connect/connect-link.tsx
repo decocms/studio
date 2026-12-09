@@ -3,7 +3,8 @@
  * names (the visitor must be a member), and an optional channel claim
  * (`?claim=`) that links the bot's account (a WhatsApp number) to the person.
  * A claim for an org Studio made for that account, before anyone signed in,
- * also makes the visitor its owner.
+ * hands that org over once the person confirms with a code sent to the
+ * account (`ChannelTakeoverScreen`).
  */
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,6 +18,7 @@ import { channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
 import { ProjectContextProvider } from "@/sdk";
+import { ChannelTakeoverScreen, useChannelTakeover } from "./channel-takeover";
 
 export function CenteredSpinner() {
   const t = useT();
@@ -47,23 +49,10 @@ export function LinkUnavailable({ notMember }: { notMember: boolean }) {
 }
 
 /**
- * Enter the org with the link's claim. The server only allows it for an org
- * Studio made for the claim's channel account, still held by its provisional
- * user; any other answer leaves the visitor outside.
+ * Signed out: the standard login, which comes back to `next`. Then the org.
+ * A claim that hands the org over shows its confirmation first, to members
+ * and non-members alike; anything else needs membership.
  */
-async function acceptChannelClaim(org: string, claimId: string): Promise<void> {
-  const res = await fetch(
-    `/api/_me/channel-claims/${encodeURIComponent(claimId)}/accept`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ org }),
-    },
-  );
-  if (!res.ok) throw new Error(`Connect link refused (${res.status})`);
-}
-
-/** Signed out: the standard login, which comes back to `next`. Then the org. */
 export function ConnectOrgGate({
   org,
   claim,
@@ -71,7 +60,7 @@ export function ConnectOrgGate({
   children,
 }: {
   org: string;
-  /** The link's `?claim=`, which may make a non-member the org's owner. */
+  /** The link's `?claim=`, which may hand the org over. */
   claim: string | undefined;
   /** This link, as login should return to it. */
   next: string;
@@ -84,33 +73,35 @@ export function ConnectOrgGate({
     ...activeOrganizationQueryOptions(org, userId),
     enabled: !!userId,
   });
-  const outside = !organization.isPending && !organization.data;
-  const joined = useQuery({
-    queryKey: KEYS.channelClaimJoin(org, claim ?? "", userId ?? null),
-    queryFn: async () => {
-      await acceptChannelClaim(org, claim ?? "");
-      await queryClient.refetchQueries({
-        queryKey: KEYS.activeOrganization(org),
-      });
-      return true;
-    },
-    enabled: !!userId && !!claim && outside,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: Infinity,
-    refetchOnWindowFocus: false,
-  });
+  const takeover = useChannelTakeover(org, claim);
 
   if (session.isPending) return <CenteredSpinner />;
   if (!session.data) {
     return <Navigate to="/login" search={{ next }} replace />;
   }
-  if (organization.isPending) return <CenteredSpinner />;
-  const data = organization.data;
-  if (!data) {
-    if (claim && joined.isPending) return <CenteredSpinner />;
-    return <LinkUnavailable notMember />;
+  if (organization.isPending || (claim && takeover.isPending)) {
+    return <CenteredSpinner />;
   }
+  if (claim && takeover.data?.takeover) {
+    return (
+      <ChannelTakeoverScreen
+        org={org}
+        claimId={claim}
+        takeover={takeover.data}
+        onDone={async () => {
+          await queryClient.refetchQueries({
+            queryKey: KEYS.activeOrganization(org),
+          });
+          queryClient.setQueryData(
+            KEYS.channelClaimTakeover(org, claim, userId ?? null),
+            { takeover: false },
+          );
+        }}
+      />
+    );
+  }
+  const data = organization.data;
+  if (!data) return <LinkUnavailable notMember />;
 
   return (
     <ProjectContextProvider

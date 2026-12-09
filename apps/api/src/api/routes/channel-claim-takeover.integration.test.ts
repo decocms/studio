@@ -3,6 +3,7 @@ process.env.CHANNELS_SERVICE_TOKEN = "channels-secret";
 process.env.CHANNELS_SERVICE_URL = "https://channels.example";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { auth } from "../../auth";
@@ -12,7 +13,14 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../../database/test-db-pg";
-import { ChannelAccountStorage } from "../../storage/channel-accounts";
+import { getSettings, setGlobalSettings } from "../../settings";
+import {
+  ChannelAccountStorage,
+  ChannelClaimNeedsCodeError,
+} from "../../storage/channel-accounts";
+import { ChannelsStorage } from "../../storage/channels";
+import { OrganizationSettingsStorage } from "../../storage/organization-settings";
+import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
 import { createApp } from "../app";
 
 const DEX_ID = "user_dex";
@@ -20,6 +28,9 @@ const FOUNDER = "user_founder";
 const STRANGER = "user_stranger";
 const PHONE = "5511999999999";
 const ACCOUNT = { channel: "whatsapp", accountId: PHONE };
+const SOURCE_ORG = "org_source";
+/** The deployment's WhatsApp number: the source connection's account. */
+const NUMBER = "5511000000000";
 
 interface Provisioned {
   user_id: string;
@@ -27,12 +38,29 @@ interface Provisioned {
   org_slug: string;
 }
 
+type Sent = { name: string; arguments: Record<string, unknown> };
+
+/**
+ * A connect link for an org Studio provisioned for a WhatsApp number, against
+ * the real app, Postgres and Better Auth. The channel worker is a real HTTP
+ * server on a random port that records what Studio asks it to send, the way
+ * the channels tests fake one.
+ */
 describe("a connect link for an org Studio provisioned for a channel account", () => {
   let database: StudioDatabase;
   let app: Awaited<ReturnType<typeof createApp>>;
   let accounts: ChannelAccountStorage;
+  let worker: ReturnType<typeof Bun.serve>;
+  /** What the worker was asked to send. */
+  const sent: Sent[] = [];
+  /** The worker refuses sends while true. */
+  let workerDown = false;
   /** Who the browser session belongs to; requests send a cookie to use it. */
   let signedIn: string | null = null;
+  /** An admin's id when the session is an impersonation. */
+  let impersonatedBy: string | null = null;
+  const orgsMade: string[] = [];
+  const originalSettings = getSettings();
 
   const service = (path: string, body: unknown) =>
     app.fetch(
@@ -51,7 +79,10 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       account_id: PHONE,
       account_name: "Ana Souza",
     });
-    return (await res.json()) as Provisioned;
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Provisioned;
+    orgsMade.push(body.org_id);
+    return body;
   };
   const openClaim = async (
     orgId: string,
@@ -67,17 +98,49 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(res.status).toBe(200);
     return ((await res.json()) as { id: string }).id;
   };
-  const accept = (claimId: string, org: string, cookie = true) =>
+
+  const claimUrl = (claimId: string, rest = "") =>
+    `http://test/api/_me/channel-claims/${claimId}${rest}`;
+  const post = (url: string, body: unknown, cookie = true) =>
     app.fetch(
-      new Request(`http://test/api/_me/channel-claims/${claimId}/accept`, {
+      new Request(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           ...(cookie ? { cookie: "test-session=1" } : {}),
         },
-        body: JSON.stringify({ org }),
+        body: JSON.stringify(body),
       }),
     );
+  const look = (claimId: string, org: string) =>
+    app.fetch(
+      new Request(claimUrl(claimId, `?org=${org}`), {
+        headers: { cookie: "test-session=1" },
+      }),
+    );
+  const askCode = (claimId: string, org: string, cookie = true) =>
+    post(claimUrl(claimId, "/code"), { org }, cookie);
+  const accept = (claimId: string, org: string, code?: string, cookie = true) =>
+    post(
+      claimUrl(claimId, "/accept"),
+      code === undefined ? { org } : { org, code },
+      cookie,
+    );
+
+  /** The code in the last message the worker was asked to send. */
+  const lastCode = () => {
+    const text = String(sent.at(-1)?.arguments.text ?? "");
+    const code = text.match(/: (\d{6})\b/)?.[1];
+    if (!code) throw new Error("no code was sent");
+    return code;
+  };
+  const wrongCode = (code: string) => (code === "000000" ? "111111" : "000000");
+  /** Ask for a code as the signed-in person and read it off the phone. */
+  const receiveCode = async (claimId: string, org: string) => {
+    const res = await askCode(claimId, org);
+    expect(res.status).toBe(200);
+    return lastCode();
+  };
 
   const membersOf = (orgId: string) =>
     database.db
@@ -129,12 +192,61 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
       VALUES (${id}, ${email}, true, ${id}, ${new Date().toISOString()}, ${new Date().toISOString()})
     `.execute(database.db);
+  const addMember = (userId: string, orgId: string, role: string) =>
+    database.db
+      .insertInto("member")
+      .values({
+        id: `mem_${userId}_${orgId}`,
+        userId,
+        organizationId: orgId,
+        role,
+        createdAt: new Date().toISOString(),
+      })
+      .execute();
 
   beforeEach(async () => {
+    sent.length = 0;
+    workerDown = false;
+    worker = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as {
+          id: number;
+          params: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (workerDown) {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "outside the 24h window" }],
+            },
+          });
+        }
+        sent.push({
+          name: body.params.name ?? "",
+          arguments: body.params.arguments ?? {},
+        });
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { structuredContent: { id: 7, status: "sent" } },
+        });
+      },
+    });
+    setGlobalSettings({
+      ...originalSettings,
+      channelsWorkers: {
+        whatsapp: { url: `http://127.0.0.1:${worker.port}`, token: "worker" },
+      },
+    });
+
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     accounts = new ChannelAccountStorage(database.db);
     signedIn = null;
+    impersonatedBy = null;
     vi.spyOn(auth.api, "getMcpSession").mockResolvedValue(null);
     vi.spyOn(auth.api, "verifyApiKey").mockResolvedValue({
       valid: false,
@@ -150,27 +262,61 @@ describe("a connect link for an org Studio provisioned for a channel account", (
         .executeTakeFirstOrThrow();
       return {
         user: { ...user, emailVerified: !!user.emailVerified },
-        session: { activeOrganizationId: null },
+        session: { activeOrganizationId: null, impersonatedBy },
       };
     };
     vi.spyOn(auth.api, "getSession").mockImplementation(session as never);
     await insertUser(DEX_ID, "dex@deco.bot");
     await insertUser(FOUNDER, "founder@example.com");
     await insertUser(STRANGER, "stranger@example.com");
-    await sql`
-      INSERT INTO "organization" (id, name, slug, "createdAt")
-      VALUES ('org_example', 'Example', 'org_example', ${new Date().toISOString()})
-    `.execute(database.db);
+    const now = new Date().toISOString();
+    for (const id of ["org_example", SOURCE_ORG]) {
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES (${id}, ${id}, ${id}, ${now})
+      `.execute(database.db);
+    }
+
+    // The organization that holds the number's Cloud API connection, with
+    // Dex in it: where the provisioned org's DM channel comes from, and
+    // what codes are sent through.
+    await addMember(DEX_ID, SOURCE_ORG, BOT_ROLE);
+    await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
+      flags: { channels_enabled: true },
+    });
+    const channels = new ChannelsStorage(database.db);
+    const created = await channels.createConnection({
+      organizationId: SOURCE_ORG,
+      source: "whatsapp",
+      externalId: NUMBER,
+      name: "Number",
+    });
+    if (!created) throw new Error("connection not created");
+    const source = created.connection.id;
+    expect(await channels.setSourceLink(SOURCE_ORG, source, "admin")).toBe(
+      "done",
+    );
+    await channels.recordSourceAccount(source, {
+      kind: "cloud",
+      ownerEmail: null,
+    });
+    process.env[DM_SOURCE_CONNECTION_ENV] = source;
     app = await createApp({ database, disableNats: true });
   });
 
   afterEach(async () => {
+    delete process.env[DM_SOURCE_CONNECTION_ENV];
     vi.restoreAllMocks();
+    setGlobalSettings(originalSettings);
+    worker.stop(true);
     if (app) await app.shutdown();
     if (database) await closeTestPgDatabase(database);
+    for (const org of orgsMade.splice(0)) {
+      await rm(`./data/assets/${org}`, { recursive: true, force: true });
+    }
   });
 
-  it("makes the person who opens it the owner and removes the provisional user", async () => {
+  it("hands the org over only once the code sent to the account is typed", async () => {
     const p = await provision();
     await seedOrgData(p);
     const connectionsBefore = await database.db
@@ -182,13 +328,63 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     const { rows: keysBefore } = await sql<{ id: string }>`
       SELECT id FROM apikey WHERE "userId" = ${p.user_id} ORDER BY id
     `.execute(database.db);
+    // The org's DM channel from provisioning (#8874) is Dex's, untouched.
+    const dmChannels = await database.db
+      .selectFrom("channels.connections")
+      .select("id")
+      .where("organization_id", "=", p.org_id)
+      .where("virtual_origin_id", "is not", null)
+      .execute();
+    expect(dmChannels).toHaveLength(1);
 
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const res = await accept(claimId, p.org_slug);
+
+    // Opening the link says what it does and changes nothing.
+    const looked = await look(claimId, p.org_slug);
+    expect(looked.status).toBe(200);
+    expect(await looked.json()).toEqual({
+      takeover: true,
+      channel: "whatsapp",
+      account: "+55 ••• 9999",
+      organization: { slug: p.org_slug, name: expect.any(String) },
+      delivery: true,
+    });
+    // No code, or no code sent yet: refused, nothing spent.
+    expect((await accept(claimId, p.org_slug)).status).toBe(400);
+    const none = await accept(claimId, p.org_slug, "123456");
+    expect(none.status).toBe(403);
+    expect(((await none.json()) as { code: string }).code).toBe("code_expired");
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
+
+    const asked = await askCode(claimId, p.org_slug);
+    expect(asked.status).toBe(200);
+    const code = lastCode();
+    // The code reaches only the account's direct chat, from the number.
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      name: "send_message",
+      arguments: {
+        group_jid: `${PHONE}@s.whatsapp.net`,
+        bot: NUMBER,
+        _viewer: "dex@deco.bot",
+      },
+    });
+    expect(String(sent[0]?.arguments.text)).toContain("founder@example.com");
+    // Never in an answer, never stored as it is.
+    expect(JSON.stringify(await asked.json())).not.toContain(code);
+    const stored = await database.db
+      .selectFrom("channel_account_takeover_codes")
+      .select("code_hash")
+      .executeTakeFirstOrThrow();
+    expect(stored.code_hash).not.toContain(code);
+
+    const res = await accept(claimId, p.org_slug, code);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       organization: { id: p.org_id, slug: p.org_slug },
+      returnUrl: "https://channels.example/connected",
     });
 
     expect(await membersOf(p.org_id)).toEqual([
@@ -211,9 +407,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(connectionsAfter.map((c) => c.id)).toEqual(
       connectionsBefore.map((c) => c.id),
     );
-    expect(connectionsAfter.map((c) => c.id)).toContain(
-      "conn_takeover_example",
-    );
     expect(connectionsAfter.every((c) => c.created_by === FOUNDER)).toBe(true);
     const key = await database.db
       .selectFrom("ai_provider_keys")
@@ -221,24 +414,149 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       .where("id", "=", "aik_takeover_example")
       .executeTakeFirstOrThrow();
     expect(key.created_by).toBe(FOUNDER);
-    // The self connection's API key keeps working, as the founder.
+    // The self connection's API keys are bound to the org: they keep
+    // working there, as the founder.
     const { rows: keysAfter } = await sql<{ id: string }>`
       SELECT id FROM apikey WHERE "userId" = ${FOUNDER} ORDER BY id
     `.execute(database.db);
     expect(keysAfter).toEqual(keysBefore);
+    expect(
+      await database.db
+        .selectFrom("channels.connections")
+        .select("id")
+        .where("organization_id", "=", p.org_id)
+        .where("virtual_origin_id", "is not", null)
+        .execute(),
+    ).toEqual(dmChannels);
+  });
+
+  it("counts every try of a code and ends it after five", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+
+    for (const left of [4, 3, 2, 1, 0]) {
+      const res = await accept(claimId, p.org_slug, wrongCode(code));
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({
+        code: "code_wrong",
+        attemptsLeft: left,
+      });
+    }
+    // Out of tries: even the right code is refused now.
+    const late = await accept(claimId, p.org_slug, code);
+    expect(late.status).toBe(403);
+    expect(((await late.json()) as { code: string }).code).toBe("code_expired");
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
+  });
+
+  it("only takes the code of the person who asked for it", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+
+    signedIn = STRANGER;
+    const res = await accept(claimId, p.org_slug, code);
+    expect(res.status).toBe(403);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await membersOf(p.org_id)).not.toContainEqual(
+      expect.objectContaining({ userId: STRANGER }),
+    );
+
+    signedIn = FOUNDER;
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+  });
+
+  it("refuses a code that expired", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+    await database.db
+      .updateTable("channel_account_takeover_codes")
+      .set({ expires_at: new Date(Date.now() - 1000) })
+      .execute();
+
+    const res = await accept(claimId, p.org_slug, code);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code: string }).code).toBe("code_expired");
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
+  });
+
+  it("refuses to hand the org over when no code can reach the account", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+
+    // The send fails at the channel: the code it stored stops working.
+    workerDown = true;
+    expect((await askCode(claimId, p.org_slug)).status).toBe(502);
+    const discarded = await database.db
+      .selectFrom("channel_account_takeover_codes")
+      .select("expires_at")
+      .executeTakeFirstOrThrow();
+    expect(new Date(discarded.expires_at).getTime()).toBeLessThanOrEqual(
+      Date.now(),
+    );
+
+    // No source connection on this deployment: no code, no takeover.
+    delete process.env[DM_SOURCE_CONNECTION_ENV];
+    const looked = await look(claimId, p.org_slug);
+    expect(await looked.json()).toMatchObject({
+      takeover: true,
+      delivery: false,
+    });
+    expect((await askCode(claimId, p.org_slug)).status).toBe(503);
+    expect(sent).toEqual([]);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
+  });
+
+  it("limits how often codes are sent for a link", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const rewind = () =>
+      database.db
+        .updateTable("channel_account_takeover_codes")
+        .set({ sent_at: new Date(Date.now() - 60_000) })
+        .execute();
+
+    expect((await askCode(claimId, p.org_slug)).status).toBe(200);
+    // Right after one was sent.
+    expect((await askCode(claimId, p.org_slug)).status).toBe(429);
+    await rewind();
+    expect((await askCode(claimId, p.org_slug)).status).toBe(200);
+    await rewind();
+    expect((await askCode(claimId, p.org_slug)).status).toBe(200);
+    await rewind();
+    // Three per person and link.
+    expect((await askCode(claimId, p.org_slug)).status).toBe(429);
+    expect(sent).toHaveLength(3);
+    // A new code replaces the last one.
+    const code = lastCode();
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
   });
 
   it("can't be spent twice, and a later link no longer hands the org over", async () => {
     const p = await provision();
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    expect((await accept(claimId, p.org_slug)).status).toBe(200);
-    expect((await accept(claimId, p.org_slug)).status).toBe(409);
+    const code = await receiveCode(claimId, p.org_slug);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(409);
 
     // The account is the founder's now: someone else's fresh link is refused.
     const next = await openClaim(p.org_id);
     signedIn = STRANGER;
-    expect((await accept(next, p.org_slug)).status).toBe(403);
+    expect(await (await look(next, p.org_slug)).json()).toEqual({
+      takeover: false,
+    });
+    expect((await askCode(next, p.org_slug)).status).toBe(403);
     expect(await unspent(p.org_id, next)).toBe(true);
     expect(await membersOf(p.org_id)).toEqual([
       { userId: DEX_ID, role: BOT_ROLE },
@@ -251,16 +569,17 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
     // Another org in the URL: the claim isn't found there.
-    expect((await accept(claimId, "org_example")).status).toBe(409);
+    expect((await askCode(claimId, "org_example")).status).toBe(409);
     expect(await unspent(p.org_id, claimId)).toBe(true);
 
     // A claim opened in another org doesn't reach the provisioned one.
     const elsewhere = await openClaim("org_example");
-    expect((await accept(elsewhere, "org_example")).status).toBe(403);
+    expect((await askCode(elsewhere, "org_example")).status).toBe(403);
     expect(await unspent("org_example", elsewhere)).toBe(true);
     expect(await membersOf("org_example")).toEqual([]);
     expect(await userExists(p.user_id)).toBe(true);
     expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: p.user_id });
+    expect(sent).toEqual([]);
   });
 
   it("leaves an account mapped to a real person, and their org, alone", async () => {
@@ -275,7 +594,8 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       .execute();
     const claimId = await openClaim("org_example");
     signedIn = FOUNDER;
-    expect((await accept(claimId, "org_example")).status).toBe(403);
+    expect((await askCode(claimId, "org_example")).status).toBe(403);
+    expect((await accept(claimId, "org_example", "123456")).status).toBe(403);
     expect(await unspent("org_example", claimId)).toBe(true);
     expect(await membersOf("org_example")).toEqual([]);
     expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: STRANGER });
@@ -287,32 +607,230 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       account_email: "someone@example.com",
     });
     signedIn = FOUNDER;
-    expect((await accept(bound, p.org_slug)).status).toBe(403);
-    expect((await accept(bound, p.org_slug, false)).status).toBe(401);
+    expect(await (await look(bound, p.org_slug)).json()).toMatchObject({
+      takeover: true,
+      refused: "This channel account belongs to another email.",
+    });
+    expect((await askCode(bound, p.org_slug)).status).toBe(403);
+    expect((await askCode(bound, p.org_slug, false)).status).toBe(401);
+    expect((await accept(bound, p.org_slug, "123456", false)).status).toBe(401);
     expect(await unspent(p.org_id, bound)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses an impersonated session", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    impersonatedBy = STRANGER;
+    expect((await look(claimId, p.org_slug)).status).toBe(403);
+    expect((await askCode(claimId, p.org_slug)).status).toBe(403);
+    expect((await accept(claimId, p.org_slug, "123456")).status).toBe(403);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses an archived org", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+    await database.db
+      .updateTable("organization")
+      .set({ metadata: JSON.stringify({ archived: true }) })
+      .where("id", "=", p.org_id)
+      .execute();
+    expect((await askCode(claimId, p.org_slug)).status).toBe(409);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(409);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(await userExists(p.user_id)).toBe(true);
   });
 
-  it("promotes a member who spends the claim the usual way", async () => {
+  it("refuses a request that isn't a JSON body from this origin", async () => {
     const p = await provision();
-    await database.db
-      .insertInto("member")
-      .values({
-        id: "mem_takeover_founder",
-        userId: FOUNDER,
-        organizationId: p.org_id,
-        role: "user",
-        createdAt: new Date().toISOString(),
-      })
-      .execute();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const form = await app.fetch(
+      new Request(claimUrl(claimId, "/code"), {
+        method: "POST",
+        headers: {
+          "content-type": "text/plain",
+          cookie: "test-session=1",
+        },
+        body: JSON.stringify({ org: p.org_slug }),
+      }),
+    );
+    expect(form.status).toBe(415);
+    const crossSite = await app.fetch(
+      new Request(claimUrl(claimId, "/code"), {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "cross-site",
+          cookie: "test-session=1",
+        },
+        body: JSON.stringify({ org: p.org_slug }),
+      }),
+    );
+    expect(crossSite.status).toBe(403);
+    expect(sent).toEqual([]);
+  });
+
+  it("stops, changing nothing, when the provisional user is a member elsewhere", async () => {
+    const p = await provision();
+    await addMember(p.user_id, "org_example", "user");
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+
+    const res = await accept(claimId, p.org_slug, code);
+    expect(res.status).toBe(409);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
+    expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: p.user_id });
+    expect(await membersOf(p.org_id)).not.toContainEqual(
+      expect.objectContaining({ userId: FOUNDER }),
+    );
+    expect(await membersOf("org_example")).toEqual([
+      { userId: p.user_id, role: "user" },
+    ]);
+  });
+
+  it("stops, changing nothing, when the provisional user made rows in another org", async () => {
+    const p = await provision();
+    await sql`
+      INSERT INTO ai_provider_keys (id, organization_id, provider_id, label, encrypted_api_key, created_by)
+      VALUES ('aik_other_org', 'org_example', 'deco', 'Other', 'x', ${p.user_id})
+    `.execute(database.db);
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(409);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
+    const other = await database.db
+      .selectFrom("ai_provider_keys")
+      .select("created_by")
+      .where("id", "=", "aik_other_org")
+      .executeTakeFirstOrThrow();
+    expect(other.created_by).toBe(p.user_id);
+  });
+
+  it("drops the provisional user's duplicate of a row the claimant already has", async () => {
+    const p = await provision();
+    await addMember(FOUNDER, p.org_id, "user");
+    for (const userId of [FOUNDER, p.user_id]) {
+      await sql`
+        INSERT INTO alert_email_subscriptions (organization_id, user_id)
+        VALUES (${p.org_id}, ${userId})
+      `.execute(database.db);
+    }
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect(await membersOf(p.org_id)).toEqual([
+      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: FOUNDER, role: "owner" },
+    ]);
+    const { rows } = await sql<{ user_id: string }>`
+      SELECT user_id FROM alert_email_subscriptions WHERE organization_id = ${p.org_id}
+    `.execute(database.db);
+    expect(rows).toEqual([{ user_id: FOUNDER }]);
+    expect(await userExists(p.user_id)).toBe(false);
+  });
+
+  it("revokes the provisional user's credentials that aren't bound to the org", async () => {
+    const p = await provision();
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO apikey (id, key, "userId", "createdAt", "updatedAt", metadata)
+      VALUES ('key_unbound', 'hash-unbound', ${p.user_id}, ${now}, ${now}, ${JSON.stringify({ purpose: "test" })})
+    `.execute(database.db);
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM apikey WHERE id = 'key_unbound'
+    `.execute(database.db);
+    expect(rows).toEqual([]);
+  });
+
+  it("doesn't hand the org over through CHANNEL_ACCOUNT_CONNECT's path, but does to a member with the code", async () => {
+    const p = await provision();
+    await addMember(FOUNDER, p.org_id, "user");
     const claimId = await openClaim(p.org_id);
 
-    const connected = await accounts.connect(p.org_id, claimId, FOUNDER);
-    expect(connected?.tookOver).toBe(true);
+    // The tool's path spends with no code: refused, nothing spent.
+    await expect(
+      accounts.connect(p.org_id, claimId, FOUNDER),
+    ).rejects.toBeInstanceOf(ChannelClaimNeedsCodeError);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
     expect(await membersOf(p.org_id)).toEqual([
       { userId: DEX_ID, role: BOT_ROLE },
       { userId: FOUNDER, role: "owner" },
     ]);
     expect(await userExists(p.user_id)).toBe(false);
+  });
+});
+
+describe("addresses of provisional users", () => {
+  it("can't sign up", async () => {
+    const database = await connectTestPgDatabase();
+    try {
+      const email = `whatsapp.5511${Date.now() % 1_000_000_000}@channels.deco.bot`;
+      await expect(
+        auth.api.signUpEmail({
+          body: { email, password: "password-123", name: "Someone" },
+        }),
+      ).rejects.toThrow("This address can't be used to sign up.");
+      const row = await database.db
+        .selectFrom("user")
+        .select("id")
+        .where("email", "=", email)
+        .executeTakeFirst();
+      expect(row).toBeUndefined();
+    } finally {
+      await closeTestPgDatabase(database);
+    }
+  });
+
+  it("can't sign in, whatever the method", async () => {
+    const database = await connectTestPgDatabase();
+    try {
+      await resetTestPgDatabase(database);
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_provisional', 'whatsapp.5511999999999@channels.deco.bot', false, 'Ana', ${now}, ${now})
+      `.execute(database.db);
+      // Every sign-in method ends in Better Auth's session create hook.
+      const before = auth.options.databaseHooks?.session?.create?.before;
+      if (!before) throw new Error("no session create hook");
+      await expect(
+        before(
+          {
+            id: "session_example",
+            userId: "user_provisional",
+            token: "token",
+            expiresAt: new Date(),
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          } as never,
+          null as never,
+        ),
+      ).rejects.toThrow("This account can't sign in.");
+    } finally {
+      await closeTestPgDatabase(database);
+    }
   });
 });
