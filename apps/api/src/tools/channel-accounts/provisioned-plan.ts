@@ -17,7 +17,7 @@ export type ProvisionedOrgPlanResult =
 
 /**
  * Puts a provisioned account's org on the gateway's internal `channel` plan:
- * chat only, with a small allowance. There is no free tier: an org with no
+ * chat and Kanban, with a small allowance. There is no free tier: an org with no
  * plan row reads as `free`, which grants no features, so chat with Dex is
  * refused until someone subscribes. Nobody can sign in to a provisioned org to
  * subscribe, so provisioning places the plan.

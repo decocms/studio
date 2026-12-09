@@ -64,7 +64,7 @@ function invoicePlanId(id: string): "starter" | "business" | null {
 const INVOICE_RANK: Record<string, number> = { starter: 1, business: 2 };
 
 /** Plans an org holds without paying for one. `free` is the absence of a
- *  plan; `channel` is the chat-only plan Studio places on an org it provisions
+ *  plan; `channel` is the internal plan Studio places on an org it provisions
  *  for a channel account. An org on either subscribes, with Starter's trial. */
 const UNPAID_PLAN_IDS: ReadonlySet<string> = new Set(["free", "channel"]);
 
