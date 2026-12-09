@@ -779,6 +779,64 @@ export class ChannelsStorage {
   }
 
   /**
+   * A connection found by its id alone, with its organization: for code
+   * that runs outside any organization and is given the id by deployment
+   * configuration, never by a caller.
+   */
+  async connectionById(connectionId: string): Promise<{
+    id: string;
+    organizationId: string;
+    source: string;
+    linked: boolean;
+    virtual: boolean;
+  } | null> {
+    const row = await this.db
+      .selectFrom("channels.connections")
+      .select([
+        "id",
+        "organization_id",
+        "source",
+        "source_linked_at",
+        "virtual_origin_id",
+      ])
+      .where("id", "=", connectionId)
+      .executeTakeFirst();
+    return row
+      ? {
+          id: row.id,
+          organizationId: row.organization_id,
+          source: row.source,
+          linked: row.source_linked_at !== null,
+          virtual: row.virtual_origin_id !== null,
+        }
+      : null;
+  }
+
+  /**
+   * A conversation the source hasn't sent yet, stored empty so it can be
+   * labeled now. The source's first event for it fills it in (an upsert
+   * keeps visibility and labels). One already stored is left as it is.
+   */
+  async ensureConversation(
+    organizationId: string,
+    connectionId: string,
+    conversation: { id: string; kind: string },
+  ): Promise<void> {
+    await this.db
+      .insertInto("channels.conversations")
+      .values({
+        connection_id: connectionId,
+        organization_id: organizationId,
+        external_id: conversation.id,
+        kind: conversation.kind,
+      })
+      .onConflict((oc) =>
+        oc.columns(["connection_id", "external_id"]).doNothing(),
+      )
+      .execute();
+  }
+
+  /**
    * The org's member whose verified email is `email`: who a connection's
    * account belongs to, in Studio's terms. An unverified email names nobody,
    * so no one can claim an account by signing up with its owner's address.

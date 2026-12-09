@@ -16,6 +16,7 @@ import {
   ChannelAccountStorage,
 } from "@/storage/channel-accounts";
 import type { Database } from "@/storage/types";
+import { type DmChannelDeps, shareDmChannel } from "./dm-channel";
 
 export interface ProvisionChannelAccountInput extends ChannelAccountRef {
   accountName: string;
@@ -57,17 +58,29 @@ export class ChannelAccountEmailTakenError extends Error {
  * one account are serialized by an advisory lock, and each step finds what an
  * interrupted earlier call left before creating anything.
  *
+ * With `dm` given, a provisional user's org also gets the account's direct
+ * chat with the deployment's number as a channel (`shareDmChannel`), on the
+ * first call and on any later one while it has none. A real user's org
+ * doesn't: their chat with the number may be about any of their orgs.
+ *
  * When the person signs in through a connect link, the claim moves the row to
  * their real user. Making them the org's owner and removing the provisional
  * user is not done here.
  */
 export async function provisionChannelAccount(
-  deps: { db: Kysely<Database>; authApi: AuthOrganizationApi },
+  deps: {
+    db: Kysely<Database>;
+    authApi: AuthOrganizationApi;
+    dm?: Omit<DmChannelDeps, "db">;
+  },
   input: ProvisionChannelAccountInput,
 ): Promise<ProvisionedChannelAccount> {
-  const { db, authApi } = deps;
+  const { db, authApi, dm } = deps;
   const dexId = await dexUserId(db);
   if (!dexId) throw new DexUserMissingError();
+  const shareDm = async (organizationId: string) => {
+    if (dm) await addDmChannel({ ...dm, db }, input, organizationId, dexId);
+  };
   const email = channelAccountEmail(input.channel, input.accountId);
 
   return db.transaction().execute(async (trx) => {
@@ -86,6 +99,7 @@ export async function provisionChannelAccount(
         .executeTakeFirst();
       if (owner?.email === email) {
         await addDex(db, authApi, dexId, existing.organizationId);
+        await shareDm(existing.organizationId);
       }
       return {
         userId: existing.userId,
@@ -115,6 +129,7 @@ export async function provisionChannelAccount(
         organization_id: organizationId,
       })
       .execute();
+    await shareDm(organizationId);
     return {
       userId,
       organizationId,
@@ -122,6 +137,47 @@ export async function provisionChannelAccount(
       created: true,
     };
   });
+}
+
+/**
+ * The direct chat's channel is extra to the org: whatever stops it is
+ * logged, and the account still gets its org now and the channel on a later
+ * call.
+ */
+async function addDmChannel(
+  deps: DmChannelDeps,
+  account: ChannelAccountRef,
+  organizationId: string,
+  dexId: string,
+): Promise<void> {
+  try {
+    const result = await shareDmChannel(deps, {
+      account,
+      organizationId,
+      issuerUserId: dexId,
+    });
+    if (result.status === "added" || result.status === "skipped") {
+      console.info(
+        JSON.stringify({
+          event: `channel_account_dm_${result.status}`,
+          channel: account.channel,
+          organizationId,
+          ...(result.status === "added"
+            ? { connectionId: result.connectionId }
+            : { reason: result.reason }),
+        }),
+      );
+    }
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "channel_account_dm_failed",
+        channel: account.channel,
+        organizationId,
+        error: String(err).slice(0, 300),
+      }),
+    );
+  }
 }
 
 /** Same rule as built-in automations: an unverified address names nobody. */

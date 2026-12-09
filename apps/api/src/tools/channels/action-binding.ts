@@ -43,13 +43,15 @@ export interface ActionSpec {
    * The argument naming a conversation, which must be one the connection
    * holds. `replyTo` optionally names a message of it to answer; `message`
    * names the message of it the action is about, and must be given. `shape`
-   * leaves out ids the worker would send through some other account.
+   * leaves out ids the worker would send through some other account;
+   * `shapeOn` lets more through on an account of the hub's kind it names.
    */
   conversation?: {
     arg: string;
     replyTo?: string;
     message?: string;
     shape?: RegExp;
+    shapeOn?: Record<string, RegExp>;
   };
   /**
    * The argument naming a queued message, which must be one the account
@@ -179,9 +181,17 @@ const INVENTORY: Record<string, Inventory> = {
     send_message: {
       scope: "channels:send",
       account: "bot",
-      // A customer chat (`…@s.whatsapp.net`) goes out through whichever Cloud
-      // API number talks to it: the worker ignores `bot` there.
-      conversation: { arg: "group_jid", replyTo: "reply_to", shape: /@g\.us$/ },
+      // A customer chat (`<digits>@s.whatsapp.net`) goes out through the
+      // first Cloud API number that talks to it: the worker ignores `bot`
+      // there. So it is reached only on a Cloud number's connection, where
+      // that is its own account unless the customer talks to two of the
+      // deployment's Cloud numbers.
+      conversation: {
+        arg: "group_jid",
+        replyTo: "reply_to",
+        shape: /@g\.us$/,
+        shapeOn: { cloud: /^\d+@s\.whatsapp\.net$/ },
+      },
       // Discord's embed takes only a public URL and Slack only text: no
       // other worker sends a file's bytes.
       file: WHATSAPP_IMAGE,
@@ -631,10 +641,13 @@ export function bindAction(
   {
     share = false,
     who = "A shared channels key",
+    kind = null,
   }: {
     share?: boolean;
     /** Who a share refusal names: a key, or the channel that stores one. */
     who?: string;
+    /** The account's kind at the hub (`ActionTarget.kind`). */
+    kind?: string | null;
   } = {},
 ): BoundAction {
   if (share && !shareable(source, tool)) {
@@ -689,12 +702,14 @@ export function bindAction(
       replyTo: replyArg,
       message: messageArg,
       shape,
+      shapeOn,
     } = spec.conversation;
     const named = forward[arg];
     if (typeof named !== "string" || named.length === 0) {
       throw new Error(`'${arg}' must name the conversation.`);
     }
-    if (shape && !shape.test(named)) {
+    const alsoOn = kind && shapeOn ? shapeOn[kind] : undefined;
+    if (shape && !shape.test(named) && !alsoOn?.test(named)) {
       throw new Error(
         `'${tool}' through Studio doesn't reach '${arg}' of that kind.`,
       );

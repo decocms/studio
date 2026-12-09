@@ -410,6 +410,11 @@ configMap:
     # SLACK, GCHAT, TEAMS, GRAIN), for the CHANNELS_ACTION_* tools. A source is
     # on only with its secret.CHANNELS_WORKER_<SOURCE>_TOKEN too.
     # CHANNELS_WORKER_WHATSAPP_URL: "https://…"
+    # The channel connection (its id, `chan_…`) of the number accounts are
+    # provisioned from. Each provisioned account's org gets the account's
+    # direct chat with that number as a channel, shared by Dex with a share
+    # key. Leave unset to provision without it.
+    # CHANNELS_PROVISION_DM_CONNECTION_ID: ""
     # DECO_AI_GATEWAY_URL: ""      # the gateway's base url
     # Tiered plans. OFF by default, and turning it on is a fleet-wide
     # entitlement cutover, not a progressive rollout: with plans on, an org with
