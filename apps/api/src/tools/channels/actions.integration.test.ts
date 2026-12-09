@@ -1556,7 +1556,8 @@ describe("CHANNELS_ACTION tools", () => {
         ).rejects.toThrow("File not found");
       }
       expect(calls).toEqual([]);
-    });
+      // Each missing file is waited for, in case the sandbox is still writing it.
+    }, 20_000);
 
     it("refuses a file that isn't a JPEG, PNG or WebP, or is past 5 MB", async () => {
       await expect(

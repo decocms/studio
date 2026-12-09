@@ -15,6 +15,7 @@ import { OrgFsNotFoundError } from "@/file-storage/org-fs";
 import { normalizeFsPath } from "@/file-storage/org-fs-path";
 import { canReadPersonal } from "@/file-storage/personal-home";
 import { sniffAvatarType } from "@/file-storage/user-fs";
+import { waitForEntry } from "@/file-storage/wait-for-entry";
 import type { BoundAction, FileArg } from "./action-binding";
 
 const HOME_VOLUME = "home";
@@ -80,11 +81,13 @@ export function fileArguments(
  * of the organization the caller acts in, whose home folder is read with the
  * caller's own permission; null when Studio can't tell that organization (a
  * share key, whose own organization is the one that issued it), which then
- * sends no file. Run it last, once everything else is checked.
+ * sends no file. Run it last, once everything else is checked. A file that
+ * isn't there yet is waited for up to `waitMs` (see `waitForEntry`).
  */
 export async function withSentFile(
   bound: BoundAction,
   files: StudioContext | null,
+  waitMs?: number,
 ): Promise<BoundAction> {
   const file = bound.spec.file;
   if (!file || bound.filePath === null) return bound;
@@ -108,7 +111,9 @@ export async function withSentFile(
   const notFound = new Error(
     `File not found: ${HOME_ROOT}${path}. Save it in the home folder first.`,
   );
-  const entry = await files.orgFs.stat(HOME_VOLUME, path);
+  const entry = await waitForEntry(files.orgFs, HOME_VOLUME, path, {
+    timeoutMs: waitMs,
+  });
   if (!entry || entry.kind !== "file") throw notFound;
   if (tooLarge(entry.size, file)) throw tooLargeError(file, file.path);
   let bytes: Uint8Array;
