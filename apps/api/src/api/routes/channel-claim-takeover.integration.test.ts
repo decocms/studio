@@ -817,17 +817,14 @@ describe("addresses of provisional users", () => {
       const before = auth.options.databaseHooks?.session?.create?.before;
       if (!before) throw new Error("no session create hook");
       await expect(
-        before(
-          {
-            id: "session_example",
-            userId: "user_provisional",
-            token: "token",
-            expiresAt: new Date(),
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          } as never,
-          null as never,
-        ),
+        before({
+          id: "session_example",
+          userId: "user_provisional",
+          token: "token",
+          expiresAt: new Date(),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as never),
       ).rejects.toThrow("This account can't sign in.");
     } finally {
       await closeTestPgDatabase(database);
