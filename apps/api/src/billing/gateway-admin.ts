@@ -270,20 +270,25 @@ const pendingChargesSchema = z.object({
     z.object({
       kind: z.string(),
       usdCents: z.number(),
+      creditCents: z.number().optional(),
       createdAt: z.string().optional(),
     }),
   ),
 });
 
 /**
- * The org's credit purchase still waiting for its invoice, or null. Throws
+ * The org's credit purchases still waiting for its invoice, summed, or null. Throws
  * when the gateway cannot answer: the caller must not offer the option on a
  * guess.
  */
 export async function getGatewayPendingInvoiceCredit(
   organizationId: string,
   now = new Date(),
-): Promise<{ priceCents: number; createdAt: string } | null> {
+): Promise<{
+  priceCents: number;
+  creditCents: number;
+  createdAt: string;
+} | null> {
   if (!gatewayAdminConfigured()) {
     throw new Error("gateway admin not configured");
   }
@@ -305,10 +310,16 @@ export async function getGatewayPendingInvoiceCredit(
   const parsed = pendingChargesSchema.safeParse(body);
   if (!parsed.success)
     throw new Error("gateway invoice charges: unexpected answer");
-  const credit = parsed.data.charges.find((c) => c.kind === "credits");
-  return credit
-    ? { priceCents: credit.usdCents, createdAt: credit.createdAt ?? "" }
-    : null;
+  // Purchases stack until finance bills them, so the org may have several.
+  const credits = parsed.data.charges.filter((c) => c.kind === "credits");
+  if (credits.length === 0) return null;
+  return {
+    priceCents: credits.reduce((sum, c) => sum + c.usdCents, 0),
+    creditCents: credits.reduce((sum, c) => sum + (c.creditCents ?? 0), 0),
+    createdAt: credits
+      .map((c) => c.createdAt ?? "")
+      .reduce((a, b) => (b > a ? b : a), ""),
+  };
 }
 
 const TOPUP_FEE_TTL_MS = 60_000;

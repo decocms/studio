@@ -17,8 +17,14 @@ import {
 import { getSettings } from "../../settings";
 import { captureOrgEvent } from "@/posthog";
 
-/** US$ 20, 50, 100 and 250 — the gateway caps one purchase at US$ 250. */
+/** US$ 20, 50, 100 and 250. */
 export const INVOICE_CREDIT_PRESETS_CENTS = [2000, 5000, 10000, 25000] as const;
+
+/**
+ * The most an org may have waiting for its invoice from its own purchases.
+ * Purchases stack until finance bills them; the gateway enforces the total.
+ */
+const INVOICE_CREDIT_WAITING_MAX_CENTS = 25000;
 
 /**
  * Why AI credits on invoice must be refused, or null when they may go ahead.
@@ -29,7 +35,6 @@ export function invoiceCreditsRefusal(input: {
   plansEnabled: boolean;
   entitlements: { features: Record<string, boolean> } | null;
   subscriptionBound: boolean;
-  hasPending: boolean;
 }): string | null {
   if (!input.plansEnabled) return "Plans are not enabled on this deployment.";
   if (!input.entitlements) return "Could not read this organization's plan.";
@@ -38,9 +43,6 @@ export function invoiceCreditsRefusal(input: {
   }
   if (input.subscriptionBound) {
     return "This organization pays by card — top up with a card instead.";
-  }
-  if (input.hasPending) {
-    return "A credit purchase is already waiting for the next invoice.";
   }
   return null;
 }
@@ -92,26 +94,37 @@ export const AI_CREDITS_INVOICE_STATUS = defineTool({
   outputSchema: z.object({
     available: z.boolean(),
     feePercent: z.number(),
+    // Every purchase still waiting, summed: they stack until billed.
     pending: z
       .object({ priceCents: z.number(), createdAt: z.string() })
       .nullable(),
+    // How much more credit the org may add before those are billed.
+    roomCents: z.number(),
   }),
   handler: async (_input, ctx) => {
     const state = await readOrgState(ctx);
-    const base = invoiceCreditsRefusal({ ...state, hasPending: false });
-    if (base) return { available: false, feePercent: 0, pending: null };
+    if (invoiceCreditsRefusal(state)) {
+      return { available: false, feePercent: 0, pending: null, roomCents: 0 };
+    }
+    const pending = await getGatewayPendingInvoiceCredit(state.org.id);
     return {
       available: true,
       feePercent: await feePercent(),
-      pending: await getGatewayPendingInvoiceCredit(state.org.id),
+      pending: pending
+        ? { priceCents: pending.priceCents, createdAt: pending.createdAt }
+        : null,
+      roomCents: Math.max(
+        0,
+        INVOICE_CREDIT_WAITING_MAX_CENTS - (pending?.creditCents ?? 0),
+      ),
     };
   },
 });
 
 /**
  * Give the org AI credits now and put the price (credit + fee) on its next
- * deco invoice. The gateway re-checks the flag, the cap and the one-pending
- * rule and records the charge finance bills from in the same call.
+ * deco invoice. The gateway re-checks the flag and the cap on what is waiting
+ * and records the charge finance bills from in the same call; purchases stack.
  */
 export const AI_CREDITS_INVOICE_TOPUP = defineTool({
   name: "AI_CREDITS_INVOICE_TOPUP",
@@ -132,10 +145,7 @@ export const AI_CREDITS_INVOICE_TOPUP = defineTool({
   }),
   handler: async (input, ctx) => {
     const state = await readOrgState(ctx);
-    const refusal = invoiceCreditsRefusal({
-      ...state,
-      hasPending: (await getGatewayPendingInvoiceCredit(state.org.id)) !== null,
-    });
+    const refusal = invoiceCreditsRefusal(state);
     if (refusal) throw new Error(refusal);
 
     const fee = await feePercent();
