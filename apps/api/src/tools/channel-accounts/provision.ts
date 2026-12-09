@@ -13,6 +13,12 @@ import {
   createNamedOrganization,
 } from "@/auth/ensure-user-organization";
 import {
+  hasLogin,
+  isProvisionalUser,
+  lockChannelAccount,
+  markProvisionalUser,
+} from "@/storage/channel-account-takeover";
+import {
   type ChannelAccountRef,
   ChannelAccountStorage,
 } from "@/storage/channel-accounts";
@@ -64,9 +70,10 @@ export class ChannelAccountEmailTakenError extends Error {
  * first call and on any later one while it has none. A real user's org
  * doesn't: their chat with the number may be about any of their orgs.
  *
- * When the person signs in through a connect link, the claim moves the row to
- * their real user. Making them the org's owner and removing the provisional
- * user is not done here.
+ * The provisional user is recorded in `channel_account_provisional_users`.
+ * When the person signs in through a connect link and types the code Studio
+ * sends to the account, spending the claim makes them the org's owner and
+ * deletes the provisional user (`takeOverProvisionalUser`).
  *
  * After the transaction, a provisional user's org that is still on no plan is
  * put on Starter (`placeProvisionedOrgPlan`), on the first call and on any
@@ -89,20 +96,13 @@ export async function provisionChannelAccount(
   const email = channelAccountEmail(input.channel, input.accountId);
 
   const provisioned = await db.transaction().execute(async (trx) => {
-    await sql`select pg_advisory_xact_lock(hashtext(${`channel-account:${input.channel}:${input.accountId}`})::bigint)`.execute(
-      trx,
-    );
+    await lockChannelAccount(trx, input);
 
     // Better Auth writes on its own connections, which can't see rows
     // uncommitted in `trx`; the lock is what keeps concurrent calls apart.
     const existing = await new ChannelAccountStorage(trx).get(input);
     if (existing) {
-      const owner = await trx
-        .selectFrom("user")
-        .select("email")
-        .where("id", "=", existing.userId)
-        .executeTakeFirst();
-      if (owner?.email === email) {
+      if (await adoptedProvisionalUser(trx, existing.userId, email, input)) {
         await addDex(db, authApi, dexId, existing.organizationId);
         await shareDm(existing.organizationId);
       }
@@ -231,12 +231,12 @@ async function provisionalUser(
     .where("email", "=", email)
     .executeTakeFirst();
   if (found) {
-    // One this function made has no login method. Anything else is a person
+    // One this function made has never signed in. Anything else is a person
     // who registered the address, and must not be handed the org.
-    const login = await sql<{ one: number }>`
-      select 1 as one from account where "userId" = ${found.id} limit 1
-    `.execute(db);
-    if (login.rows.length > 0) throw new ChannelAccountEmailTakenError(email);
+    if (await hasLogin(db, found.id)) {
+      throw new ChannelAccountEmailTakenError(email);
+    }
+    await markProvisionalUser(db, found.id, input);
     return found.id;
   }
   const id = crypto.randomUUID();
@@ -245,7 +245,34 @@ async function provisionalUser(
     insert into "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
     values (${id}, ${email}, false, ${input.accountName || input.accountId}, ${now}, ${now})
   `.execute(db);
+  await markProvisionalUser(db, id, input);
   return id;
+}
+
+/**
+ * Whether the mapped user is this account's provisional user. One made
+ * before provisioning recorded its users (the account's address, never
+ * signed in) is recorded now.
+ */
+async function adoptedProvisionalUser(
+  db: Kysely<Database>,
+  userId: string,
+  email: string,
+  ref: ChannelAccountRef,
+): Promise<boolean> {
+  if (await isProvisionalUser(db, userId, ref)) return true;
+  if ((await emailOf(db, userId)) !== email || (await hasLogin(db, userId))) {
+    return false;
+  }
+  const recorded = await db
+    .selectFrom("channel_account_provisional_users")
+    .select("user_id")
+    .where("channel", "=", ref.channel)
+    .where("account_id", "=", ref.accountId)
+    .executeTakeFirst();
+  if (recorded) return false;
+  await markProvisionalUser(db, userId, ref);
+  return true;
 }
 
 /** The org an earlier, interrupted call made for this user, if any. */

@@ -804,6 +804,12 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-account-claim", orgSlug, claimId, userId] as const,
+  // Whether a connect link's claim hands its org over, for this person
+  channelClaimTakeover: (
+    orgSlug: string,
+    claimId: string,
+    userId: string | null,
+  ) => ["channel-claim-takeover", orgSlug, claimId, userId] as const,
   // A connect link's connection (outside the shell, so not the collection cache)
   connectLinkConnection: (orgSlug: string, connectionId: string) =>
     ["connect-link-connection", orgSlug, connectionId] as const,

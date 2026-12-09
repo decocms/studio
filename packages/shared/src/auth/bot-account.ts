@@ -25,3 +25,18 @@ export function isBotEmail(email: string | null | undefined): boolean {
   const parts = email.trim().toLowerCase().split("@");
   return parts.length === 2 && !!parts[0] && parts[1] === BOT_EMAIL_DOMAIN;
 }
+
+/**
+ * True for an address under a subdomain of the bot domain, such as a
+ * provisional user's (`channels.deco.bot`). Studio writes those users
+ * itself; nobody signs up or signs in as one. Dex's own address is not one.
+ */
+export function isReservedBotEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const parts = email.trim().toLowerCase().split("@");
+  return (
+    parts.length === 2 &&
+    !!parts[0] &&
+    !!parts[1]?.endsWith(`.${BOT_EMAIL_DOMAIN}`)
+  );
+}

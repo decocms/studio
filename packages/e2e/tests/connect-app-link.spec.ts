@@ -7,12 +7,13 @@
  */
 import type { Page } from "@playwright/test";
 import { signUpViaApi, TEST_PASSWORD } from "../fixtures/auth-api";
+import { connectDevDb } from "../fixtures/db";
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import {
   startTestMcpServer,
   type TestMcpServer,
 } from "../fixtures/test-mcp-server";
-import { expect, newApiContext, test } from "../fixtures/test";
+import { expect, getE2EAppOrigin, newApiContext, test } from "../fixtures/test";
 
 let mcpServer: TestMcpServer;
 
@@ -99,6 +100,130 @@ test("someone outside the org gets an unavailable link, not the connection", asy
   ).toBeVisible();
   await expect(page.getByText("Example App")).toHaveCount(0);
   await owner.dispose();
+});
+
+test("a claim that hands no org over leaves someone outside the org outside", async ({
+  authedPage: { page },
+  playwright,
+}) => {
+  const owner = await newApiContext(playwright);
+  const other = await signUpViaApi(owner);
+  const connectionId = await registryConnection(owner, other.orgSlug);
+  // An account nobody provisioned an org for: the claim is only the org's.
+  const opened = await owner.post(
+    `/api/${other.orgSlug}/internal/channel-accounts/claims`,
+    {
+      headers: { Authorization: "Bearer e2e-channels-service-token" },
+      data: {
+        channel: "whatsapp",
+        account_id: `e2e-${crypto.randomUUID()}`,
+        account_name: "Ana Example",
+        return_url: `${getE2EAppOrigin()}/?connected=1`,
+      },
+    },
+  );
+  expect(opened.ok()).toBe(true);
+  const { id } = (await opened.json()) as { id: string };
+
+  await page.goto(`/connect-app/${other.orgSlug}/${connectionId}?claim=${id}`);
+  await expect(
+    page.getByRole("heading", { name: "Link unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByText("Example App")).toHaveCount(0);
+  // Refused without being spent: the org's members can still use it.
+  const { claim } = await callSelfMcpTool<{ claim: unknown }>(
+    owner,
+    other.orgSlug,
+    "CHANNEL_ACCOUNT_CLAIM_GET",
+    { id },
+  );
+  expect(claim).not.toBeNull();
+  await owner.dispose();
+});
+
+test("a claim for an org Studio provisioned shows what it hands over and spends nothing by itself", async ({
+  authedPage: { page, user },
+  playwright,
+}) => {
+  const SERVICE = { Authorization: "Bearer e2e-channels-service-token" };
+  // Provisioning needs a verified Dex user; the stack seeds none.
+  const db = await connectDevDb();
+  try {
+    const now = new Date().toISOString();
+    await db.query(
+      `INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+       VALUES ($1, 'dex@deco.bot', true, 'Dex', $2, $2) ON CONFLICT DO NOTHING`,
+      [`user_dex_${crypto.randomUUID()}`, now],
+    );
+  } finally {
+    await db.end();
+  }
+  const service = await newApiContext(playwright);
+  const digits = crypto.getRandomValues(new Uint8Array(11));
+  const phone = `55${Array.from(digits, (d) => d % 10).join("")}`;
+  const provisioned = await service.post(
+    "/api/internal/channel-accounts/provision",
+    {
+      headers: SERVICE,
+      data: { channel: "whatsapp", account_id: phone, account_name: "Ana" },
+    },
+  );
+  expect(provisioned.ok(), await provisioned.text()).toBe(true);
+  const org = (await provisioned.json()) as {
+    user_id: string;
+    org_id: string;
+    org_slug: string;
+  };
+  const opened = await service.post(
+    `/api/${org.org_slug}/internal/channel-accounts/claims`,
+    {
+      headers: SERVICE,
+      data: {
+        channel: "whatsapp",
+        account_id: phone,
+        account_name: "Ana",
+        return_url: `${getE2EAppOrigin()}/?connected=1`,
+      },
+    },
+  );
+  expect(opened.ok()).toBe(true);
+  const { id } = (await opened.json()) as { id: string };
+
+  await page.goto(`/connect-app/${org.org_slug}/conn_example?claim=${id}`);
+  const masked = `+55 ••• ${phone.slice(-4)}`;
+  await expect(
+    page.getByRole("heading", { name: `Link ${masked} to your account` }),
+  ).toBeVisible();
+  // This stack has no channel connection to send a code through: the page
+  // says so and offers no way to take the org.
+  await expect(
+    page.getByText("Studio can't send a code to this number"),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Send a code/ })).toHaveCount(
+    0,
+  );
+
+  const check = await connectDevDb();
+  try {
+    const { rows: claims } = await check.query(
+      "SELECT used_at FROM channel_account_claims WHERE id = $1",
+      [id],
+    );
+    expect(claims).toEqual([{ used_at: null }]);
+    const { rows: members } = await check.query(
+      `SELECT "userId" AS user_id, role FROM member WHERE "organizationId" = $1 AND role = 'owner'`,
+      [org.org_id],
+    );
+    expect(members).toEqual([{ user_id: org.user_id, role: "owner" }]);
+    const { rows: mine } = await check.query(
+      `SELECT 1 FROM member WHERE "organizationId" = $1 AND "userId" = $2`,
+      [org.org_id, user.userId],
+    );
+    expect(mine).toEqual([]);
+  } finally {
+    await check.end();
+  }
+  await service.dispose();
 });
 
 test("the OAuth callback sends a same-tab flow back to its link, which spends it", async ({

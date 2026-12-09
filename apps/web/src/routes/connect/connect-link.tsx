@@ -2,9 +2,12 @@
  * What both connect links share: the standard login first, the org the link
  * names (the visitor must be a member), and an optional channel claim
  * (`?claim=`) that links the bot's account (a WhatsApp number) to the person.
+ * A claim for an org Studio made for that account, before anyone signed in,
+ * hands that org over once the person confirms with a code sent to the
+ * account (`ChannelTakeoverScreen`).
  */
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
@@ -15,6 +18,7 @@ import { channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
 import { ProjectContextProvider } from "@/sdk";
+import { ChannelTakeoverScreen, useChannelTakeover } from "./channel-takeover";
 
 export function CenteredSpinner() {
   const t = useT();
@@ -44,29 +48,58 @@ export function LinkUnavailable({ notMember }: { notMember: boolean }) {
   );
 }
 
-/** Signed out: the standard login, which comes back to `next`. Then the org. */
+/**
+ * Signed out: the standard login, which comes back to `next`. Then the org.
+ * A claim that hands the org over shows its confirmation first, to members
+ * and non-members alike; anything else needs membership.
+ */
 export function ConnectOrgGate({
   org,
+  claim,
   next,
   children,
 }: {
   org: string;
+  /** The link's `?claim=`, which may hand the org over. */
+  claim: string | undefined;
   /** This link, as login should return to it. */
   next: string;
   children: ReactNode;
 }) {
+  const queryClient = useQueryClient();
   const session = authClient.useSession();
   const userId = session.data?.user.id;
   const organization = useQuery({
     ...activeOrganizationQueryOptions(org, userId),
     enabled: !!userId,
   });
+  const takeover = useChannelTakeover(org, claim);
 
   if (session.isPending) return <CenteredSpinner />;
   if (!session.data) {
     return <Navigate to="/login" search={{ next }} replace />;
   }
-  if (organization.isPending) return <CenteredSpinner />;
+  if (organization.isPending || (claim && takeover.isPending)) {
+    return <CenteredSpinner />;
+  }
+  if (claim && takeover.data?.takeover) {
+    return (
+      <ChannelTakeoverScreen
+        org={org}
+        claimId={claim}
+        takeover={takeover.data}
+        onDone={async () => {
+          await queryClient.refetchQueries({
+            queryKey: KEYS.activeOrganization(org),
+          });
+          queryClient.setQueryData(
+            KEYS.channelClaimTakeover(org, claim, userId ?? null),
+            { takeover: false },
+          );
+        }}
+      />
+    );
+  }
   const data = organization.data;
   if (!data) return <LinkUnavailable notMember />;
 

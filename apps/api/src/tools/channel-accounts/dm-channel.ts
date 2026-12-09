@@ -50,7 +50,7 @@ type DmChannelResult =
  * The conversation id the source gives an account's direct chat with the
  * connection's number. Only WhatsApp: a phone's chat is `<digits>@s.whatsapp.net`.
  */
-function dmConversationId(account: ChannelAccountRef): string | null {
+export function dmConversationId(account: ChannelAccountRef): string | null {
   if (account.channel !== "whatsapp") return null;
   return /^\d+$/.test(account.accountId)
     ? `${account.accountId}@s.whatsapp.net`

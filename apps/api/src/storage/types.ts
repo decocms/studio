@@ -421,6 +421,34 @@ export interface ChannelAccountClaimTable {
   used_at: ColumnType<Date | null, never, Date | string | null>;
 }
 
+/** A user `provisionChannelAccount` made for a channel account (migration 294). */
+export interface ChannelAccountProvisionalUserTable {
+  user_id: string;
+  channel: string;
+  account_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/**
+ * The hash of a code sent to a channel account before a claim hands its org
+ * over (migration 294).
+ */
+export interface ChannelAccountTakeoverCodeTable {
+  id: string;
+  claim_id: string;
+  channel: string;
+  account_id: string;
+  user_id: string;
+  organization_id: string;
+  code_hash: string;
+  attempts: ColumnType<number, number | undefined, number>;
+  sends: ColumnType<number, number | undefined, number>;
+  sent_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  consumed_at: ColumnType<Date | null, never, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
 // Channels (migration 276, schema `channels`).
 type ChannelsOptional<T> = ColumnType<T | null, T | null | undefined, T | null>;
 type ChannelsOptionalStamp = ColumnType<
@@ -3186,6 +3214,8 @@ export interface Database {
   alerts: AlertTable;
   channel_accounts: ChannelAccountTable;
   channel_account_claims: ChannelAccountClaimTable;
+  channel_account_provisional_users: ChannelAccountProvisionalUserTable;
+  channel_account_takeover_codes: ChannelAccountTakeoverCodeTable;
   "channels.connections": ChannelsConnectionTable;
   "channels.conversations": ChannelsConversationTable;
   "channels.people": ChannelsPersonTable;

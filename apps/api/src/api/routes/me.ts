@@ -1,5 +1,6 @@
 /**
- * User-scoped API — the caller's data across every org they belong to.
+ * User-scoped API — the caller's data across every org they belong to, and
+ * the connect links that hand them one (`/channel-claims`).
  */
 
 import { Hono } from "hono";
@@ -7,6 +8,7 @@ import { isDecopilot, isStudioPackAgent } from "@decocms/shared/sdk";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { getApiKeyOrganizationBinding } from "../middleware/resolve-org-from-path";
 import { getUserId, type StudioContext } from "@/core/studio-context";
+import { createChannelClaimRoutes } from "./channel-claims";
 import type { CrossOrgProjectMatch } from "@/storage/virtual";
 
 export const ME_API_PREFIX = "/api/_me";
@@ -287,6 +289,8 @@ export const createMeRoutes = () => {
       })),
     });
   });
+
+  app.route("/channel-claims", createChannelClaimRoutes());
 
   return app;
 };

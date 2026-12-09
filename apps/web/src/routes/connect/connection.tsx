@@ -43,7 +43,11 @@ export default function ConnectConnectionRoute() {
   const { org, connectionId } = useParams({ from: ROUTE });
   const { claim } = useSearch({ from: ROUTE });
   return (
-    <ConnectOrgGate org={org} next={linkPath(org, connectionId, claim)}>
+    <ConnectOrgGate
+      org={org}
+      claim={claim}
+      next={linkPath(org, connectionId, claim)}
+    >
       <ConnectConnection />
     </ConnectOrgGate>
   );

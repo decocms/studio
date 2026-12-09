@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { channelAccountEmail, isBotEmail } from "./bot-account";
+import {
+  channelAccountEmail,
+  isBotEmail,
+  isReservedBotEmail,
+} from "./bot-account";
 
 describe("channelAccountEmail", () => {
   test("names one address per channel account, outside the bot domain", () => {
@@ -31,5 +35,23 @@ describe("isBotEmail", () => {
     expect(isBotEmail("")).toBe(false);
     expect(isBotEmail(null)).toBe(false);
     expect(isBotEmail(undefined)).toBe(false);
+  });
+});
+
+describe("isReservedBotEmail", () => {
+  test("matches provisional addresses and any other bot subdomain", () => {
+    expect(
+      isReservedBotEmail(channelAccountEmail("whatsapp", "5511999999999")),
+    ).toBe(true);
+    expect(isReservedBotEmail("  X@Channels.Deco.BOT ")).toBe(true);
+    expect(isReservedBotEmail("x@other.deco.bot")).toBe(true);
+  });
+
+  test("leaves Dex, other domains and look-alikes alone", () => {
+    expect(isReservedBotEmail("dex@deco.bot")).toBe(false);
+    expect(isReservedBotEmail("x@notdeco.bot")).toBe(false);
+    expect(isReservedBotEmail("x@channels.deco.bot.example.test")).toBe(false);
+    expect(isReservedBotEmail("@channels.deco.bot")).toBe(false);
+    expect(isReservedBotEmail(null)).toBe(false);
   });
 });

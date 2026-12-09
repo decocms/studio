@@ -262,6 +262,22 @@ export const common = {
   "common.connectLink.gitUnavailable":
     "{name} sign-in isn't set up on this Studio.",
   "common.connectLink.gitFailed": "{name} didn't finish connecting. Try again.",
+  "common.channelTakeover.title": "Link {account} to your account",
+  "common.channelTakeover.actsAsYou":
+    "When {account} writes to the bot on {channel}, it acts as you ({email}) in all your organizations.",
+  "common.channelTakeover.becomeOwner":
+    "You become the owner of {org}, the organization Studio created for this number.",
+  "common.channelTakeover.warning":
+    "Only continue if this number is yours. If someone sent you this link, close this page.",
+  "common.channelTakeover.sendCode": "Send a code to {account}",
+  "common.channelTakeover.codeSent":
+    "Enter the code we sent to {account} on {channel}.",
+  "common.channelTakeover.codeLabel": "Code",
+  "common.channelTakeover.confirm": "Confirm",
+  "common.channelTakeover.resend": "Send a new code",
+  "common.channelTakeover.notMine": "This isn't my number",
+  "common.channelTakeover.noDelivery":
+    "Studio can't send a code to this number, so this link can't hand the organization over. Ask the bot for help.",
   "common.connectChannelScreen.title": "Connect {channel} to Studio",
   "common.connectChannelScreen.description":
     "Bots in {channel} will talk to Studio as you ({email}), with your permissions, when this account writes to them.",
