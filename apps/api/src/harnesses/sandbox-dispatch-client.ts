@@ -98,6 +98,7 @@ import {
 } from "@/harnesses/org-mcp-grants";
 import {
   resolveRunCmsKeys,
+  resolveRunOrgFsKeys,
   resolveRunScopedToolNames,
   resolveThreadToolNames,
 } from "@/tools/task-board/task-run-context";
@@ -429,6 +430,11 @@ export class SandboxDispatchClient {
       ...authority,
       keys: resolveRunCmsKeys(thread),
     });
+    const orgFsKeys = selfToolGrantsFor({
+      ...authority,
+      toolNames: resolveRunOrgFsKeys(thread),
+      runScoped: new Set(),
+    });
     const mcp = await mintMcpEndpoint(
       this.ctx,
       this.virtualMcpId,
@@ -442,9 +448,13 @@ export class SandboxDispatchClient {
        * the endpoint uses, so key and server never name different surfaces —
        * a Jira run once served `JIRA_COMMENT_ADD` its key did not authorize —
        * then narrowed to what the dispatcher may call themselves. The CMS
-       * keys are HTTP resource keys, not tools, so they go on the key only.
+       * and org-fs keys are HTTP resource keys, not tools, so they go on the
+       * key only.
        */
-      runKeyPermissions({ toolNames: [...selfTools, ...cmsKeys], grants }),
+      runKeyPermissions({
+        toolNames: [...selfTools, ...cmsKeys, ...orgFsKeys],
+        grants,
+      }),
       orgFlagEnabled(settings?.flags, "sandbox_run_metadata")
         ? this.ctx.metadata?.runMetadata
         : undefined,
