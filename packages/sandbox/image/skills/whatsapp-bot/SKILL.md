@@ -37,25 +37,27 @@ draw it: a PNG chart, or a table rendered as an image. Post it in the chat
 (the context says how), then answer in text with only the takeaway.
 
 Generate an image with your own `generate_image` tool, not an image tool of
-one of the org's connections. It saves the image in `output/`. Never paste
-an image's base64 into a tool call: pipe it from the shell, so the bytes
-never pass through you. `<call>` is the Channels call the context names
-(`call_channel_tool` or `org_channel_tool`), `<channels>` its connection's id
-(`CONNECTION_TOOLS_SEARCH` for it):
-
-The call's arguments are capped at 256 KB, so send a JPEG of at most
-~180 KB:
+one of the org's connections. It saves the image in `output/`. Copy it into
+the organization's home folder and post it with the send call the context
+gives (Studio's `CHANNELS_ACTION_SEND` `send_message`), adding its path as
+`image_path` and the caption as `text`. Studio reads the file as you and
+sends it if it is a JPEG, PNG or WebP of at most 5 MB:
 
 ```bash
-python3 -c "from PIL import Image; im = Image.open('output/chart.png').convert('RGB'); im.thumbnail((1024, 1024)); im.save('output/chart.jpg', quality=80)"
-base64 -w0 output/chart.jpg | jq -Rs '{connectionId: "<channels>",
-  toolName: "<call>", arguments: {source: "whatsapp",
-  tool: "send_message", arguments: {group_jid: "<group>", bot: "<bot>",
-  text: "<caption>", image: .}}}' \
-  | decocms tools call CONNECTION_TOOL_CALL --org <org> -d @-
+mkdir -p /app/org/home/charts && cp output/chart.png /app/org/home/charts/<name>.png
 ```
 
-A group takes images; a DM takes text only.
+```json
+{"connection_id": "<connection>", "tool": "send_message",
+ "arguments": {"group_jid": "<group>", "text": "<caption>",
+  "image_path": "/app/org/home/charts/<name>.png"}}
+```
+
+Never put an image's base64 in a tool call: Studio refuses it. If the
+context's send call isn't `CHANNELS_ACTION_SEND`, you can't post an image
+there: answer with the takeaway in text and the file's link.
+
+A DM takes an image only when the context gives a send call for it.
 
 Every image carries a caption saying what it is. A preview says it is a
 preview of what was asked ("Prévia do gráfico de vendas diárias, últimos 7
