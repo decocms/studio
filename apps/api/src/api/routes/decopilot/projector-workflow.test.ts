@@ -9,7 +9,7 @@ import type {
   ProjectorWorkflowRuntime,
   ProjectorWorkflowInput,
 } from "./projector-workflow";
-import { StreamIdleTimeoutError } from "./nats-chunk-source";
+import { StreamGapError, StreamIdleTimeoutError } from "./nats-chunk-source";
 
 describe("projector workflow helpers", () => {
   test("does not skip terminal runs for the same fence", () => {
@@ -477,6 +477,127 @@ describe("runProjectorWorkflowBody", () => {
 
     expect(calls.filter((c) => c.kind === "fail")).toHaveLength(1);
     expect(calls.filter((c) => c.kind === "record-fail")).toHaveLength(0);
+  });
+
+  test("onRunEnded fires with the run's own fence and status on every terminal path, flipped or not", async () => {
+    const outcomes: Array<{
+      name: string;
+      expected: "completed" | "requires_action" | "failed";
+      projectFn: Parameters<typeof runProjectorWorkflowBody>[2];
+      noOpFlip?: boolean;
+    }> = [
+      {
+        name: "completed",
+        expected: "completed",
+        projectFn: makeProjectFn({
+          outcome: {
+            failed: false,
+            finishReason: "stop",
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            finalParts: [],
+          },
+        }),
+      },
+      {
+        // A cancel's force-fail settled the thread first: the run still ended.
+        name: "completed, already settled by another writer",
+        expected: "completed",
+        noOpFlip: true,
+        projectFn: makeProjectFn({
+          outcome: {
+            failed: false,
+            finishReason: "stop",
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            finalParts: [],
+          },
+        }),
+      },
+      {
+        name: "requires_action",
+        expected: "requires_action",
+        projectFn: makeProjectFn({
+          outcome: {
+            failed: false,
+            finishReason: "tool-calls",
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            finalParts: [
+              { type: "tool-invocation", state: "approval-requested" },
+            ],
+          },
+        }),
+      },
+      {
+        name: "harness failed",
+        expected: "failed",
+        projectFn: makeProjectFn({
+          outcome: {
+            failed: true,
+            finishReason: undefined,
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            finalParts: [],
+          },
+        }),
+      },
+      {
+        name: "projection threw",
+        expected: "failed",
+        projectFn: makeProjectFn({ throws: "boom" }),
+      },
+      {
+        name: "stream went silent",
+        expected: "failed",
+        projectFn: async () => {
+          throw new StreamIdleTimeoutError(60_000);
+        },
+      },
+    ];
+    for (const o of outcomes) {
+      const { rt } = makeRuntime();
+      const ended: unknown[] = [];
+      rt.onRunEnded = async (run) => {
+        ended.push(run);
+      };
+      if (o.noOpFlip) {
+        rt.completeRunIfNotCompleted = async () => null;
+        rt.markRunFailed = async () => null;
+      }
+      await runProjectorWorkflowBody(input, rt, o.projectFn).catch(() => {});
+      expect({ name: o.name, ended }).toEqual({
+        name: o.name,
+        ended: [{ runId: "run_1", fenceToken: "fence_a", status: o.expected }],
+      });
+    }
+  });
+
+  test("onRunEnded fires with the settled status when a gapped or silent stream finds this fence already ended", async () => {
+    const failures: Parameters<typeof runProjectorWorkflowBody>[2][] = [
+      async () => {
+        throw new StreamGapError(1, 3);
+      },
+      async () => {
+        throw new StreamIdleTimeoutError(60_000);
+      },
+    ];
+    for (const projectFn of failures) {
+      const { rt, calls } = makeRuntime();
+      const ended: unknown[] = [];
+      rt.onRunEnded = async (run) => {
+        ended.push(run);
+      };
+      // In progress when the projection starts; force-failed (same fence) by
+      // the time the stream breaks.
+      const first = rt.resolveRun;
+      let reads = 0;
+      rt.resolveRun = async (runId) => {
+        const row = await first(runId);
+        return row && reads++ > 0 ? { ...row, status: "failed" } : row;
+      };
+      await runProjectorWorkflowBody(input, rt, projectFn);
+      expect(ended).toEqual([
+        { runId: "run_1", fenceToken: "fence_a", status: "failed" },
+      ]);
+      expect(calls.filter((c) => c.kind === "fail")).toHaveLength(0);
+    }
   });
 
   test("purge (cleanup) runs on ALL terminal paths (completed, harness-failed, requires_action)", async () => {

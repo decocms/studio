@@ -22,7 +22,10 @@ import {
 } from "@/tools/thread/test-helpers";
 import { deliverToThread } from "./deliver-to-thread";
 import { THREAD_GATE_QUEUE } from "./queue-names";
-import type { SerializableDispatchRunInput } from "./thread-gate-workflow";
+import type {
+  SerializableDispatchRunInput,
+  ThreadGateContext,
+} from "./thread-gate-workflow";
 
 type Message = {
   id: string;
@@ -166,6 +169,22 @@ describe("deliverToThread (real Postgres, real DBOS)", () => {
       `thread-run:${thread.id}:${message.id}`,
     ]);
     expect(gates[0]?.queueName).toBe(THREAD_GATE_QUEUE);
+  });
+
+  test("a notify target rides the queued turn's gate workflow input", async () => {
+    const thread = await newThread();
+    const notify = {
+      url: "https://hooks.example.com/run-done",
+      encryptedSecret: "encrypted-example",
+    };
+
+    await deliver(thread, userMessage("ping me when done"), { notify });
+    await deliver(thread, userMessage("no ping"));
+
+    const inputs = (await gateWorkflows(thread.id)).map(
+      (w) => (w.input as [ThreadGateContext] | undefined)?.[0]?.notify,
+    );
+    expect(inputs).toEqual([notify, undefined]);
   });
 
   test("a resent user turn keeps what was stored first and collapses onto the same gate workflow", async () => {

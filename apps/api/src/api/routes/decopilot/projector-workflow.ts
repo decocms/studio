@@ -106,6 +106,16 @@ export interface ProjectorWorkflowRuntime {
    * part IS the run's content and must stay.
    */
   clearSynthesizedError(runId: string, fenceToken: string): Promise<void>;
+  /**
+   * This fence's run ended so, whichever writer settled the thread's status
+   * (a cancel's force-fail can land first). Keyed by the fence, so a later
+   * run on the thread is never taken for this one.
+   */
+  onRunEnded?(input: {
+    runId: string;
+    fenceToken: string;
+    status: "completed" | "requires_action" | "failed";
+  }): Promise<void>;
 }
 
 let runtime: ProjectorWorkflowRuntime | null = null;
@@ -203,8 +213,8 @@ export async function projectFromJetStreamStep(
 }
 
 /**
- * True when the run already reached a terminal state for THIS fence — i.e. a
- * prior attempt of the same fence finished it. A silent or gapped subject on a
+ * The terminal status when the run already reached one for THIS fence — i.e.
+ * a prior attempt of the same fence (or a force-fail of it) finished it. A silent or gapped subject on a
  * settled run is benign (the subject was legitimately purged after the run
  * ended, not truncated mid-flight), so the caller returns clean instead of
  * re-failing an already-terminal run.
@@ -213,13 +223,14 @@ async function runSettledForFence(
   rt: ProjectorWorkflowRuntime,
   runId: string,
   fenceToken: string,
-): Promise<boolean> {
+): Promise<"completed" | "failed" | "requires_action" | null> {
   const row = await rt.resolveRun(runId).catch(() => null);
-  return (
-    row !== null &&
-    row.runFenceToken === fenceToken &&
-    ["completed", "failed", "requires_action"].includes(row.status)
-  );
+  if (row === null || row.runFenceToken !== fenceToken) return null;
+  return row.status === "completed" ||
+    row.status === "failed" ||
+    row.status === "requires_action"
+    ? row.status
+    : null;
 }
 
 /**
@@ -250,6 +261,7 @@ export async function runProjectorWorkflowBody(
   const orgId = resolved.row.orgId;
   const distinctId = resolved.row.createdBy ?? input.runId;
   const currentThreadTitle = resolved.row.title;
+  const ended = { runId: input.runId, fenceToken: input.fenceToken };
   try {
     const { outcome } = await projectFn(input, orgId, currentThreadTitle);
     // Map the harness finish-reason → terminal status. `failed` = in-band
@@ -283,11 +295,13 @@ export async function runProjectorWorkflowBody(
           kind: "harness",
         });
       }
+      await rt.onRunEnded?.({ ...ended, status: "failed" });
     } else if (mapped === "requires_action") {
       // Tool-approval pause: flip to requires_action so the client can
       // re-engage. No completion analytics for a pause.
       await rt.markRunRequiresAction(input.runId, orgId);
       await rt.clearSynthesizedError(input.runId, input.fenceToken);
+      await rt.onRunEnded?.({ ...ended, status: "requires_action" });
     } else {
       // completed
       const flipped = await rt.completeRunIfNotCompleted(input.runId, orgId);
@@ -309,6 +323,7 @@ export async function runProjectorWorkflowBody(
       // sit above the successful reply forever (redelivery repro,
       // projector-redelivery.test.ts).
       await rt.clearSynthesizedError(input.runId, input.fenceToken);
+      await rt.onRunEnded?.({ ...ended, status: "completed" });
     }
     // Purge JetStream subject on ALL terminal outcomes (completed + harness-failed
     // + requires_action). The run is terminal — no re-projection is expected — so
@@ -333,8 +348,14 @@ export async function runProjectorWorkflowBody(
       // purged after the run finished. Drop the spurious "missing seq" bubble the
       // fold just persisted (deterministic id, same as the settled-completion
       // path) and return clean instead of stamping a failure over a settled run.
-      if (await runSettledForFence(rt, input.runId, input.fenceToken)) {
+      const settled = await runSettledForFence(
+        rt,
+        input.runId,
+        input.fenceToken,
+      );
+      if (settled) {
         await rt.clearSynthesizedError(input.runId, input.fenceToken);
+        await rt.onRunEnded?.({ ...ended, status: settled });
         await rt.purgeRun(input.runId, input.fenceToken);
         return;
       }
@@ -355,6 +376,7 @@ export async function runProjectorWorkflowBody(
           kind: "projection",
         });
       }
+      await rt.onRunEnded?.({ ...ended, status: "failed" });
       // Terminal — no re-projection is expected (and the subject is already
       // partially discarded), so purging matches the try-path's policy.
       await rt.purgeRun(input.runId, input.fenceToken);
@@ -375,10 +397,11 @@ export async function runProjectorWorkflowBody(
     // Return cleanly instead of re-failing a settled run and rethrowing into
     // retries that would idle-wait the full window again each time.
     const isLivenessBreach = error instanceof StreamIdleTimeoutError;
-    if (
-      isLivenessBreach &&
-      (await runSettledForFence(rt, input.runId, input.fenceToken))
-    ) {
+    const settled = isLivenessBreach
+      ? await runSettledForFence(rt, input.runId, input.fenceToken)
+      : null;
+    if (settled) {
+      await rt.onRunEnded?.({ ...ended, status: settled });
       await rt.purgeRun(input.runId, input.fenceToken);
       return;
     }
@@ -404,6 +427,7 @@ export async function runProjectorWorkflowBody(
         kind,
       });
     }
+    await rt.onRunEnded?.({ ...ended, status: "failed" });
     // On a liveness breach the fold's error part came from OUR OWN stream
     // error, so the thread rendered the assistant saying "Error: producer
     // produced no output before timeout" — a projector implementation detail,

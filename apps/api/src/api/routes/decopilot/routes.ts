@@ -54,7 +54,8 @@ import {
   filterToolTiersByPermission,
   parseModelsToMap,
 } from "./model-permissions";
-import { StreamRequestSchema } from "./schemas";
+import { StreamRequestSchema, type RunNotifyRequest } from "./schemas";
+import { type ArmedRunNotify, refuseNotifyUrl } from "./run-notify";
 import type { ChatMessage, ModelsConfig } from "./types";
 import { type DispatchRunInput, type HostedHarnessId } from "./dispatch-run";
 import {
@@ -433,7 +434,7 @@ async function validate(
   c: Context<{ Variables: { studioContext: StudioContext } }>,
   threadIdParam: string | undefined,
   sandboxOnlyChats: boolean,
-): Promise<DispatchRunInput> {
+): Promise<DispatchRunInput & { notify?: RunNotifyRequest }> {
   const ctx = c.get("studioContext");
 
   const {
@@ -450,6 +451,7 @@ async function validate(
     mode,
     voiceMode,
     voiceTranscript,
+    notify,
   } = await validateRequest(c);
 
   if (voiceTranscript && voiceMode !== true) {
@@ -616,6 +618,7 @@ async function validate(
     windowSize: memoryConfig?.windowSize ?? DEFAULT_WINDOW_SIZE,
     branch: effectiveBranch ?? null,
     harnessId: chatHarness,
+    ...(notify ? { notify } : {}),
   };
 }
 
@@ -717,7 +720,8 @@ export function createDecopilotRoutes(deps: DecopilotDeps) {
       await assertAiBudget(ctx, organizationId, "Chat");
 
       const sandboxOnlyChats = agentSandboxEnabled();
-      const input = await validate(
+      // `notify` carries a plaintext secret: kept apart from the dispatch input.
+      const { notify: notifyRequest, ...input } = await validate(
         c,
         c.req.param("threadId"),
         sandboxOnlyChats,
@@ -729,6 +733,15 @@ export function createDecopilotRoutes(deps: DecopilotDeps) {
         throw new HTTPException(400, { message: "threadId is required" });
       }
       startTurnClock(taskId);
+      let notify: ArmedRunNotify | undefined;
+      if (notifyRequest) {
+        const refused = await refuseNotifyUrl(notifyRequest.url);
+        if (refused) throw new HTTPException(400, { message: refused });
+        notify = {
+          url: notifyRequest.url,
+          encryptedSecret: await ctx.vault.encrypt(notifyRequest.secret),
+        };
+      }
       // Checked before any write, so a refused send leaves nothing behind.
       if (
         input.harnessId === "codex" &&
@@ -885,6 +898,7 @@ export function createDecopilotRoutes(deps: DecopilotDeps) {
         },
         persist: "once",
         source: "user-message",
+        ...(notify ? { notify } : {}),
         buildRequest: async () => {
           // Only the send that wins the move carries history: there is no session to resume.
           let historyPrefix: string | undefined;
