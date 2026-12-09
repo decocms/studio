@@ -272,6 +272,99 @@ describe("provisioning a channel account with no Studio user", () => {
     expect(await count("organization")).toBe(0);
     expect(await count("channel_accounts")).toBe(0);
   });
+
+  describe("the org's plan", () => {
+    const original = getSettings();
+    /** The plan the fake gateway holds per org; absent reads as `free`. */
+    let plans: Map<string, string>;
+    let placed: { orgId: string; planId: string }[];
+
+    beforeEach(() => {
+      setGlobalSettings({
+        ...original,
+        plansEnabled: true,
+        aiGatewayEnabled: true,
+        aiGatewayUrl: "https://gateway.test",
+        aiGatewayAdminToken: "admin-token",
+        studioJwtSecret: "jwt-secret",
+        studioProvisionSecretKey: "provision-key",
+      });
+      plans = new Map();
+      placed = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation((async (
+        url: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const path = new URL(String(url)).pathname;
+        const read = path.match(/^\/api\/teams\/([^/]+)\/entitlements$/);
+        if (read?.[1]) {
+          const id = plans.get(read[1]) ?? "free";
+          return Response.json({
+            plan: { id, name: id },
+            features: {},
+            usage: null,
+          });
+        }
+        if (path === "/api/admin/plans") {
+          const body = JSON.parse(String(init?.body));
+          placed.push({ orgId: body.orgId, planId: body.planId });
+          plans.set(body.orgId, body.planId);
+          return Response.json({ ok: true });
+        }
+        return new Response("not found", { status: 404 });
+      }) as unknown as typeof fetch);
+    });
+
+    afterEach(() => setGlobalSettings(original));
+
+    it("puts a new org on Starter, once", async () => {
+      const first = (await (await provision()).json()) as Provisioned;
+      expect(placed).toEqual([{ orgId: first.org_id, planId: "starter" }]);
+
+      await provision();
+      expect(placed).toHaveLength(1);
+    });
+
+    it("places it on a later call when the first one couldn't", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      setGlobalSettings({ ...getSettings(), aiGatewayAdminToken: undefined });
+      const res = await provision();
+      expect(res.status).toBe(200);
+      const first = (await res.json()) as Provisioned;
+      expect(placed).toEqual([]);
+
+      setGlobalSettings({
+        ...getSettings(),
+        aiGatewayAdminToken: "admin-token",
+      });
+      await provision();
+      expect(placed).toEqual([{ orgId: first.org_id, planId: "starter" }]);
+    });
+
+    it("doesn't touch the plan of an org mapped to a real person", async () => {
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_real', 'person@example.com', true, 'Person', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES ('org_example', 'Example', 'org_example', ${now})
+      `.execute(database.db);
+      await database.db
+        .insertInto("channel_accounts")
+        .values({
+          channel: "whatsapp",
+          account_id: PHONE,
+          user_id: "user_real",
+          organization_id: "org_example",
+        })
+        .execute();
+
+      expect((await provision()).status).toBe(200);
+      expect(placed).toEqual([]);
+    });
+  });
 });
 
 describe("provisioning gives the account's org its direct chat as a channel", () => {
