@@ -73,6 +73,7 @@ const ALL_TOOL_NAMES = [
   "PLAN_GOAL_CASES",
   "PLAN_GOAL_SUGGEST",
   "ORGANIZATION_HAS_SITE",
+  "SITE_SLUG_CHECK",
   "BLOG_SITE_GROUND",
   "BLOG_SITE_CATALOGUE",
   "BLOG_BRAND_EXTRACT",
@@ -759,6 +760,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "ORGANIZATION_HAS_SITE",
     description:
       "Whether this organization owns at least one legacy deco.cx site",
+    category: "Organizations",
+  },
+  {
+    name: "SITE_SLUG_CHECK",
+    description: "Whether a site slug is free for a new site (read-only)",
     category: "Organizations",
   },
   // Connection tools
@@ -2371,6 +2377,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "USER_GET",
       // Boolean "org owns a legacy site" (no slugs) — gates the home's CMS-training card.
       "ORGANIZATION_HAS_SITE",
+      // Is a site slug free (slugs are global)? Yes/no and a coarse reason only.
+      "SITE_SLUG_CHECK",
       // Any member picks the org's blocks editor; writes only that one flag.
       "ORGANIZATION_BLOCKS_EDITOR_SET",
       // Any member states the store goal on the Plan page; writes only that.
