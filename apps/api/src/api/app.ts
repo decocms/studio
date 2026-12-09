@@ -1229,10 +1229,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   setConnectionCircuitStore(connectionCircuitStore);
 
   const threadStorage = new SqlThreadStorage(database.db);
-  const notifyRunEnd = createRunEndNotifier({
-    db: database.db,
-    vault: new CredentialVault(getSettings().encryptionKey),
-  });
 
   const cancelReactorDeps: RunReactorDeps = {
     storage: threadStorage,
@@ -1241,14 +1237,12 @@ export async function createApp(options: CreateAppOptions = {}) {
     // reaches the projector, so this reactor is its only terminal writer — and
     // owes the board the pass the projector's own terminals already run. Same
     // storages, built here because this wiring precedes theirs.
-    onThreadFinished: async (threadId, orgId) => {
-      await notifyRunEnd(threadId, "failed");
-      await advanceTasksToReviewOnThreadFinish(
+    onThreadFinished: async (threadId, orgId) =>
+      advanceTasksToReviewOnThreadFinish(
         new TaskBoardStorage(database.db),
         threadId,
         orgId,
-      );
-    },
+      ),
   };
 
   const runRegistry = new RunRegistry(cancelReactorDeps);
@@ -1917,7 +1911,6 @@ export async function createApp(options: CreateAppOptions = {}) {
       // null on a no-op (already terminal) → no double-publish.
       emitTerminalThreadStatus(sseHub, orgId, runId, flipped);
       if (flipped) {
-        await notifyRunEnd(runId, "completed");
         await advanceTasksToReviewOnThreadFinish(
           projectorTaskBoard,
           runId,
@@ -1940,7 +1933,6 @@ export async function createApp(options: CreateAppOptions = {}) {
         orgId,
       );
       emitTerminalThreadStatus(sseHub, orgId, runId, flipped);
-      if (flipped) await notifyRunEnd(runId, "requires_action");
       return flipped;
     },
     markRunFailed: async (runId, orgId, reason, kind) => {
@@ -1952,7 +1944,6 @@ export async function createApp(options: CreateAppOptions = {}) {
       );
       emitTerminalThreadStatus(sseHub, orgId, runId, flipped);
       if (flipped) {
-        await notifyRunEnd(runId, "failed");
         await advanceTasksToReviewOnThreadFinish(
           projectorTaskBoard,
           runId,
@@ -2032,6 +2023,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     purgeRun: async (runId) => {
       streamBuffer.purge(runId);
     },
+    // The messages POST's `notify`, armed by the thread gate for this fence.
+    onRunEnded: createRunEndNotifier({
+      db: database.db,
+      vault: new CredentialVault(getSettings().encryptionKey),
+    }),
   });
 
   // Background-tool jobs reuse the same studio-context factory to rebuild the

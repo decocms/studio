@@ -93,8 +93,8 @@ export interface ThreadGateContext {
   source: "user-message" | "automation" | "background-tool";
   /**
    * Where to signal this run's end (the messages POST's `notify`), secret
-   * encrypted. Armed when the run claims its fence; fired by whichever
-   * terminal writer settles the run (`createRunEndNotifier`).
+   * encrypted. Armed when the run claims its fence; fired by the run's
+   * projector, by that fence (`createRunEndNotifier`).
    */
   notify?: ArmedRunNotify;
 }

@@ -117,21 +117,26 @@ export async function sendRunNotify(
 }
 
 /**
- * The hook every terminal writer calls after it flips a thread. Claims the
- * thread's notify target (once, across writers and pods) and delivers it in
- * the background: the run's end never waits on the receiver. Delivery is
- * best-effort; a receiver that must not miss an end keeps a slow poll.
+ * The projector's hook when a run ends. Claims that run's notify target (once,
+ * by its fence, across retries and pods) and delivers it in the background:
+ * the run's end never waits on the receiver. Delivery is best-effort and may
+ * repeat (a retry after a slow answer): the receiver deduplicates on
+ * `message_id` and keeps a slow poll for an end it never hears of.
  */
 export function createRunEndNotifier(deps: {
   db: Kysely<Database>;
   vault: { decrypt(ciphertext: string): Promise<string> };
   send?: typeof sendRunNotify;
-}): (threadId: string, status: RunEndStatus) => Promise<void> {
+}): (run: {
+  runId: string;
+  fenceToken: string;
+  status: RunEndStatus;
+}) => Promise<void> {
   const storage = new RunNotifyStorage(deps.db);
   const send = deps.send ?? sendRunNotify;
-  return async (threadId, status) => {
+  return async ({ runId: threadId, fenceToken, status }) => {
     try {
-      const target = await storage.claim(threadId);
+      const target = await storage.claim(threadId, fenceToken);
       if (!target) return;
       const secret = await deps.vault.decrypt(target.encryptedSecret);
       send(
@@ -143,10 +148,11 @@ export function createRunEndNotifier(deps: {
           org: target.organizationId,
         },
       ).catch((err: unknown) => {
+        const last = err instanceof Error && err.cause ? err.cause : err;
         console.warn("[decopilot:run-notify] delivery failed", {
           threadId,
           status,
-          error: err instanceof Error ? err.message : String(err),
+          error: last instanceof Error ? last.message : String(last),
         });
       });
     } catch (err) {

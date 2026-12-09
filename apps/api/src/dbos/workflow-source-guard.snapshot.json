@@ -4,7 +4,7 @@
   "automations/dbos-workflow.ts": "62a069cdf6fde037785ab4e7062905043eff0da2f5115e8137d4f7259eb47d8d",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
   "dispatch-queue/hosted-harness-workflow.ts": "5cabf3f03759e55c1264eb78e50fa1047b6e67b5a62eb582f60dc6848dd54f01",
-  "dispatch-queue/thread-gate-workflow.ts": "2d778d4f178f8fc0517c6f7fb3bf145f765de3d1c8bae66e63d533fbfd840698",
+  "dispatch-queue/thread-gate-workflow.ts": "59794e5a413fffc2148381a8ba85b99eed1a56ca8d4c1b0a11d2f04959a8b5e1",
   "file-storage/dbos-org-repo-sync.ts": "60e34fb4d43f48e35f5a91c573546d15a7a9776e4dbed4e0bd8597c6a1f5b3d1",
   "file-storage/dbos-public-sets-sync.ts": "816e1ae7d1d3a12f9e1213f1a1e5efdcc5e46efbcc203ce42a91c15ed0b59760",
   "harnesses/decopilot/background-tool-workflow.ts": "0bd9c7e8a0f07b6a8dfad7b9d93eb24574994ff308139a3d0f581df0e1fc6711",
