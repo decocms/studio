@@ -1,6 +1,7 @@
 import { isV8Schema } from "@decocms/shared/blocks-major";
 import { type ReactNode, useEffect } from "react";
 import { useNewBlocksEditor } from "@/hooks/use-new-blocks-editor";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useT } from "@/i18n/use-t.ts";
 import { applySchemaDefaults } from "./schema-defaults";
 import type { LiveMeta, SchemaProperty } from "./resolve-schema";
@@ -697,8 +698,6 @@ function SchemaFormBody({
     (k) => !HIDDEN_PROPS.has(k) && properties[k]?.hidden !== true,
   );
 
-  const requiredKeys = new Set(schema.required ?? []);
-
   if (keys.length === 0) {
     return (
       <div className="px-3 py-6 text-center text-xs text-muted-foreground">
@@ -707,14 +706,69 @@ function SchemaFormBody({
     );
   }
 
-  const updateField = (key: string, fieldValue: unknown) => {
-    if (fieldValue === undefined) {
-      const { [key]: _removed, ...rest } = objValue;
-      onChange(rest);
-      return;
-    }
-    onChange({ ...objValue, [key]: fieldValue });
-  };
+  return (
+    <SchemaFormFields
+      schema={schema}
+      properties={properties}
+      keys={keys}
+      objValue={objValue}
+      onChange={onChange}
+      basePath={basePath}
+      breadcrumbPath={breadcrumbPath}
+      onBreadcrumbChange={onBreadcrumbChange}
+      meta={meta}
+      decofile={decofile}
+      onSaveReferencedBlock={onSaveReferencedBlock}
+      previewBaseUrl={previewBaseUrl}
+      onAddSectionItem={onAddSectionItem}
+      onRequestAddSection={onRequestAddSection}
+      sandbox={sandbox}
+      editor={editor}
+    />
+  );
+}
+
+/** `obj` without `key`. */
+function withoutKey(
+  obj: Record<string, unknown>,
+  key: string,
+): Record<string, unknown> {
+  const rest = { ...obj };
+  delete rest[key];
+  return rest;
+}
+
+/**
+ * An object's fields, one {@link SchemaFormField} each. Every field gets the
+ * same change and breadcrumb handlers (stable, reading the latest value), so
+ * typing into one field re-renders the fields on its path and leaves the rest
+ * of a long form, its array rows included, as they were.
+ */
+function SchemaFormFields({
+  schema,
+  properties,
+  keys,
+  objValue,
+  onChange,
+  basePath,
+  breadcrumbPath,
+  onBreadcrumbChange,
+  meta,
+  decofile,
+  onSaveReferencedBlock,
+  previewBaseUrl,
+  onAddSectionItem,
+  onRequestAddSection,
+  sandbox,
+  editor,
+}: Omit<SchemaFormProps, "value" | "breadcrumbPath"> & {
+  properties: Record<string, SchemaProperty>;
+  keys: string[];
+  objValue: Record<string, unknown>;
+  breadcrumbPath: Crumb[];
+  editor: "new" | "classic";
+}) {
+  const requiredKeys = new Set(schema.required ?? []);
 
   const containerResolveType =
     typeof objValue.__resolveType === "string"
@@ -775,10 +829,21 @@ function SchemaFormBody({
     breadcrumbPath,
     fieldBreadcrumbPath,
   );
-  const fieldOnBreadcrumbChange =
-    consumedPrefix.length > 0 && onBreadcrumbChange
-      ? (next: Crumb[]) => onBreadcrumbChange([...consumedPrefix, ...next])
-      : onBreadcrumbChange;
+
+  const updateField = useStableCallback((key: string, fieldValue: unknown) => {
+    onChange(
+      fieldValue === undefined
+        ? withoutKey(objValue, key)
+        : { ...objValue, [key]: fieldValue },
+    );
+  });
+  const reportBreadcrumb = useStableCallback(
+    onBreadcrumbChange &&
+      ((next: Crumb[]) =>
+        onBreadcrumbChange(
+          consumedPrefix.length > 0 ? [...consumedPrefix, ...next] : next,
+        )),
+  );
   return (
     <div className="min-w-0 space-y-6" data-blocks-editor={editor}>
       {visibleKeys.map((key) => {
@@ -813,59 +878,108 @@ function SchemaFormBody({
         const needsAncestorCrumb =
           collidesWithSibling ||
           (consumedPrefix.length === 0 && ancestorCrumbSiblings.has(key));
-        // A block-ref container records ownership structurally on the item crumb (invisible, no back-through stop); object siblings keep the visible label crumb.
-        const fieldOnBreadcrumbChangeForKey =
-          needsAncestorCrumb && fieldOnBreadcrumbChange
-            ? propSchema.type === "block-ref"
-              ? (next: Crumb[]) =>
-                  fieldOnBreadcrumbChange(recordContainerOwner(key, next))
-              : (next: Crumb[]) =>
-                  fieldOnBreadcrumbChange(prependCrumbIfAbsent(label, next))
-            : fieldOnBreadcrumbChange;
-
         const isRequired = requiredKeys.has(key);
-        const field = renderField({
-          schema: propSchema,
-          value: objValue[key],
-          onChange: (val) => updateField(key, val),
-          path: fieldPath,
-          label,
-          required: isRequired,
-          breadcrumbPath: fieldBreadcrumbPath,
-          onBreadcrumbChange: fieldOnBreadcrumbChangeForKey,
-          hasSiblingDrillDownFields,
-          // When the trail narrows to a single field, the form is drilled into
-          // it — object fields then render flat (no wrapper header) so a deep
-          // drill shows just the leaf item's fields, not a stack of headers.
-          focused: activeKey === key,
-          meta,
-          decofile,
-          onSaveReferencedBlock,
-          containerResolveType,
-          previewBaseUrl,
-          onAddSectionItem,
-          onRequestAddSection,
-          sandbox,
-        });
-        if (field === null) return null;
-        // Only real object properties get the marker (see RequiredFieldProvider).
         return (
-          <RequiredFieldProvider
+          <SchemaFormField
             key={fieldPath}
+            fieldKey={key}
+            schema={propSchema}
+            value={objValue[key]}
+            updateField={updateField}
+            path={fieldPath}
+            label={label}
             required={isRequired}
             invalid={isRequired && isEmptyFieldValue(objValue[key])}
-          >
-            {/* Addressable by path: content links reveal it, and its gutter button copies one. */}
-            <div
-              data-field-path={fieldPath}
-              className="relative min-w-0 scroll-my-6 [&:hover:not(:has([data-field-path]:hover))>[data-field-link]]:opacity-100 [&:not(:has(>:not([data-field-link])))]:hidden"
-            >
-              <CopyFieldLinkButton path={fieldPath} />
-              {field}
-            </div>
-          </RequiredFieldProvider>
+            breadcrumbPath={fieldBreadcrumbPath}
+            onBreadcrumbChange={reportBreadcrumb}
+            ancestorCrumb={needsAncestorCrumb}
+            hasSiblingDrillDownFields={hasSiblingDrillDownFields}
+            focused={activeKey === key}
+            meta={meta}
+            decofile={decofile}
+            onSaveReferencedBlock={onSaveReferencedBlock}
+            containerResolveType={containerResolveType}
+            previewBaseUrl={previewBaseUrl}
+            onAddSectionItem={onAddSectionItem}
+            onRequestAddSection={onRequestAddSection}
+            sandbox={sandbox}
+          />
         );
       })}
     </div>
+  );
+}
+
+function SchemaFormField({
+  fieldKey,
+  updateField,
+  invalid,
+  ancestorCrumb,
+  schema,
+  value,
+  path,
+  label,
+  required = false,
+  breadcrumbPath,
+  onBreadcrumbChange,
+  hasSiblingDrillDownFields,
+  focused,
+  meta,
+  decofile,
+  onSaveReferencedBlock,
+  containerResolveType,
+  previewBaseUrl,
+  onAddSectionItem,
+  onRequestAddSection,
+  sandbox,
+}: Omit<FieldProps, "onChange"> & {
+  fieldKey: string;
+  updateField: (key: string, value: unknown) => void;
+  invalid: boolean;
+  /** Stamp this field on its descendants' trail (see SchemaFormFields). */
+  ancestorCrumb: boolean;
+}) {
+  // A block-ref container records ownership structurally on the item crumb (invisible, no back-through stop); object siblings keep the visible label crumb.
+  const fieldOnBreadcrumbChange =
+    ancestorCrumb && onBreadcrumbChange
+      ? schema.type === "block-ref"
+        ? (next: Crumb[]) =>
+            onBreadcrumbChange(recordContainerOwner(fieldKey, next))
+        : (next: Crumb[]) =>
+            onBreadcrumbChange(prependCrumbIfAbsent(label, next))
+      : onBreadcrumbChange;
+  const field = renderField({
+    schema,
+    value,
+    onChange: (val) => updateField(fieldKey, val),
+    path,
+    label,
+    required,
+    breadcrumbPath,
+    onBreadcrumbChange: fieldOnBreadcrumbChange,
+    hasSiblingDrillDownFields,
+    focused,
+    meta,
+    decofile,
+    onSaveReferencedBlock,
+    containerResolveType,
+    previewBaseUrl,
+    onAddSectionItem,
+    onRequestAddSection,
+    sandbox,
+  });
+  if (field === null) return null;
+  // Only real object properties get the marker (see RequiredFieldProvider).
+  return (
+    <RequiredFieldProvider required={required} invalid={invalid}>
+      {/* Addressable by path: content links reveal it, and its gutter button copies one. */}
+      <div
+        data-field-path={path}
+        className="relative min-w-0 scroll-my-6 [&:hover:not(:has([data-field-path]:hover))>[data-field-link]]:opacity-100 [&:not(:has(>:not([data-field-link])))]:hidden"
+      >
+        <CopyFieldLinkButton path={path} />
+        {field}
+      </div>
+    </RequiredFieldProvider>
   );
 }

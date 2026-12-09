@@ -47,6 +47,7 @@ import { parsePageVariants, type PageVariant } from "./page-variants";
 import { matcherFormatter } from "./format-matcher";
 import { validatePagePath } from "./page-path-utils";
 import { useNewBlocksEditor } from "@/hooks/use-new-blocks-editor";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useT } from "@/i18n/use-t.ts";
 
 /**
@@ -152,6 +153,29 @@ export function SchemaFormPanel({
   /** The form's open groups, kept across its remounts (see SchemaForm). */
   expansion?: ObjectFieldExpansionStore;
 }) {
+  // The sections editor hands these over new on each of its renders (every
+  // keystroke); stable ones let each field of a long form keep its render.
+  const onChange = useStableCallback(onFormChange);
+  const saveReferencedBlock = useStableCallback(onSaveReferencedBlock);
+  const requestAddSection = useStableCallback(onRequestAddSection);
+  // Read field by field so the object is rebuilt only when a value moves.
+  const hasSandbox = sandbox != null;
+  const sandboxOrgSlug = sandbox?.orgSlug ?? "";
+  const sandboxVirtualMcpId = sandbox?.virtualMcpId ?? "";
+  const sandboxBranch = sandbox?.branch ?? "";
+  const sandboxThreadId = sandbox?.threadId ?? null;
+  const sandboxPreviewUrl = sandbox?.previewUrl;
+  const sandboxSiteSlug = sandbox?.siteSlug;
+  const formSandbox: SandboxConfig | null = hasSandbox
+    ? ({
+        orgSlug: sandboxOrgSlug,
+        virtualMcpId: sandboxVirtualMcpId,
+        branch: sandboxBranch,
+        threadId: sandboxThreadId,
+        previewUrl: sandboxPreviewUrl,
+        siteSlug: sandboxSiteSlug,
+      } satisfies Record<keyof SandboxConfig, unknown>)
+    : null;
   const formBody =
     activeSchema && formValue ? (
       seoResolveType ? (
@@ -169,16 +193,16 @@ export function SchemaFormPanel({
           key={formResetKey}
           schema={activeSchema}
           value={formValue}
-          onChange={onFormChange}
+          onChange={onChange}
           basePath=""
           breadcrumbPath={breadcrumbPath}
           onBreadcrumbChange={onBreadcrumbChange}
           meta={meta}
           decofile={decofile}
-          onSaveReferencedBlock={onSaveReferencedBlock}
-          sandbox={sandbox}
+          onSaveReferencedBlock={saveReferencedBlock}
+          sandbox={formSandbox}
           previewBaseUrl={previewBaseUrl}
-          onRequestAddSection={onRequestAddSection}
+          onRequestAddSection={requestAddSection}
           onVariantMatcherOp={onVariantMatcherOp}
           expansion={expansion}
         />
