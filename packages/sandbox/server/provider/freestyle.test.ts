@@ -434,14 +434,17 @@ describe("pauseIdle", () => {
 describe("a VM started from a long pause", () => {
   const TOKEN = "vm-token";
   /** Its daemon reports idle since the last bearer call, 2h ago before this. */
-  function longPausedVm() {
-    let running = false;
+  function longPausedVm({ running = false, edge502s = 0 } = {}) {
     let lastUse = Date.now() - 2 * 60 * 60_000;
     globalThis.fetch = Object.assign(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input));
         if (pathname === "/_sandbox/idle") {
           return Response.json({ idleMs: Date.now() - lastUse });
+        }
+        if (pathname.startsWith("/_sandbox") && edge502s > 0) {
+          edge502s--;
+          return new Response("bad gateway", { status: 502 });
         }
         const auth = new Headers(init?.headers).get("authorization");
         if (pathname.startsWith("/_sandbox") && auth === `Bearer ${TOKEN}`) {
@@ -508,6 +511,22 @@ describe("a VM started from a long pause", () => {
   test("is not paused by the idle sweep right after a wake", async () => {
     const { provider, pauses } = longPausedVm();
     await provider.wake("feature-x");
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("still restarts the clock when the edge first answers 502", async () => {
+    const { provider, pauses } = longPausedVm({ edge502s: 1 });
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("restarts the clock of one domain traffic already resumed", async () => {
+    const { provider, pauses } = longPausedVm({ running: true });
+    await provider.ensure(ID);
     expect(await provider.pauseIdle()).toEqual([]);
     expect(pauses).toEqual([]);
     provider.close();
