@@ -565,7 +565,7 @@ export function conversationsNamed(
   });
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
+export const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Fields only Studio or a worker's gate writes; a caller's are dropped. */

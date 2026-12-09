@@ -15,6 +15,7 @@ import {
   REVALIDATE_MIN_INTERVAL_MS,
 } from "@/mcp-clients/mcp-list-cache";
 import type { ConnectionEntity } from "@/tools/connection/schema";
+import { withHubSentFile } from "@/tools/channels/hub-send-file";
 import { AccessControl, ForbiddenError } from "@/core/access-control";
 import type {
   JSONRPCMessage,
@@ -132,6 +133,10 @@ export class AuthTransport extends WrapperTransport {
     if (request.method === "tools/call") {
       await this.authorizeToolCall(request);
       this.stripMetaFromArguments(request);
+      request.params = await withHubSentFile(
+        request.params as CallToolRequest["params"],
+        this.options.ctx,
+      );
     }
 
     return this.innerTransport.send(message);
