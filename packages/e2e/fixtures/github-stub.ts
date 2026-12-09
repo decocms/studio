@@ -40,6 +40,7 @@
  *   GET   /user/installations                          -> { installations }
  *   GET   /user/installations/{id}/repositories        -> { repositories }
  *   POST  /app/installations/{id}/access_tokens        -> { token, expires_at }
+ *   GET   /installation/repositories                   -> { repositories } (installation token)
  *
  * A minted token carries its own scope (`ghs-inst-{id}-all` or
  * `ghs-inst-{id}-ids-{a}.{b}`), and `/repos/{o}/{r}` answers 404 for a
@@ -1112,7 +1113,11 @@ interface UserInstallation {
    * What `GET /user/installations/{id}/repositories` answers for this user.
    * `admin` is GitHub's "can this person install the App here" signal.
    */
-  repositories?: Array<{ id: number; permissions?: { admin?: boolean } }>;
+  repositories?: Array<{
+    id: number;
+    full_name?: string;
+    permissions?: { admin?: boolean };
+  }>;
 }
 
 export function createGithubStubServer(): Server {
@@ -1297,6 +1302,43 @@ export function createGithubStubServer(): Server {
           token: `ghs-inst-${installationId}-${scope}`,
           expires_at: new Date(Date.now() + 3_600_000).toISOString(),
           permissions: body.permissions ?? {},
+        });
+        return;
+      }
+      if (
+        req.method === "GET" &&
+        url.pathname === "/installation/repositories"
+      ) {
+        // The installation token minted above names its installation and scope.
+        const [, installationId, scope] =
+          /^ghs-inst-(\d+)-(.+)$/.exec(userToken) ?? [];
+        const installation = [...users.values()]
+          .flatMap((user) => user.installations)
+          .find((item) => String(item.id) === installationId);
+        if (!installation) {
+          json(res, 401, { message: "Bad credentials" });
+          return;
+        }
+        const granted =
+          scope === "all"
+            ? null
+            : (scope?.slice(4).split(".").map(Number) ?? []);
+        const repositories = (installation.repositories ?? [])
+          .filter((repo) => !granted || granted.includes(repo.id))
+          .map((repo) => {
+            const fullName =
+              repo.full_name ?? `${installation.account.login}/repo-${repo.id}`;
+            return {
+              id: repo.id,
+              full_name: fullName,
+              private: false,
+              default_branch: "main",
+              html_url: `https://github.com/${fullName}`,
+            };
+          });
+        json(res, 200, {
+          repositories,
+          total_count: repositories.length,
         });
         return;
       }

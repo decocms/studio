@@ -9,6 +9,7 @@ import { signInFromSandbox } from "@/components/connections/sandbox-sign-in-dial
 import { authenticateMcp as authenticateThroughProxy } from "@/sdk";
 
 export {
+  completeMcpOAuthRedirect,
   handleOAuthCallback,
   isConnectionAuthenticated,
   type McpOAuthProviderOptions,
