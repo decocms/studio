@@ -47,6 +47,7 @@ const tick = (drop: Verdict["status"]): Record<Rule, Verdict> => ({
   denied_spike: verdict("low-volume"),
   cancel_spike: verdict("low-volume"),
   checkout_failures: verdict("low-volume"),
+  card_failures: verdict("low-volume"),
 });
 const minute = (m: number) => new Date(Date.UTC(2026, 9, 19, 18, m));
 
@@ -200,6 +201,7 @@ describe("writeStates judges a store by its platform's rules", () => {
     denied_spike: verdict("alert", 60),
     cancel_spike: verdict("alert", 60),
     checkout_failures: verdict("alert", 60),
+    card_failures: verdict("alert", 0),
   };
   const rulesOf = async (store: MonitoredStore) =>
     (
@@ -277,20 +279,97 @@ describe("writeStates judges a store by its platform's rules", () => {
         allAlert,
         "America/Sao_Paulo",
       );
-      expect(written?.opened).toHaveLength(4);
+      expect(written?.opened).toHaveLength(5);
       expect(await rulesOf(store)).toEqual([
         "cancel_spike",
+        "card_failures",
         "checkout_failures",
         "denied_spike",
         "orders_drop",
       ]);
       expect(await alertRules(store)).toEqual([
         "cancel_spike",
+        "card_failures",
         "checkout_failures",
         "denied_spike",
         "orders_drop",
       ]);
     }
+  });
+});
+
+describe("writeStates keeps the state of a rule whose read failed", () => {
+  let database: StudioDatabase;
+  let alerts: AlertStorage;
+  const ORG_U = "org_sweep_unread";
+  const store: MonitoredStore = {
+    organizationId: ORG_U,
+    connectionId: "conn_sweep_unread",
+    platform: "vtex",
+    createdBy: "user_sweep_unread",
+    title: "Store",
+    orgSlug: "sweep-unread",
+  };
+  const cards = (status: Verdict["status"]): Record<Rule, Verdict> => ({
+    ...tick("ok"),
+    card_failures: verdict(status, 0),
+  });
+  const cardState = async () =>
+    (
+      await new OrderMonitorStorage(database.db).listStates(
+        ORG_U,
+        store.connectionId,
+      )
+    ).find((s) => s.rule === "card_failures");
+  const cardAlerts = async () =>
+    (await alerts.list(ORG_U, { status: "all" })).alerts.filter(
+      (a) => a.rule === "card_failures",
+    );
+
+  beforeAll(async () => {
+    database = await connectTestPgDatabase();
+    await resetTestPgDatabase(database);
+    alerts = new AlertStorage(database.db);
+    await insertStore(database, store, "user_sweep_unread");
+  });
+
+  afterAll(async () => {
+    await closeTestPgDatabase(database);
+  });
+
+  test("an outage acked, then a failed card read, opens no second alert", async () => {
+    const tz = "America/Sao_Paulo";
+    const first = await writeStates(
+      database.db,
+      store,
+      minute(3),
+      cards("alert"),
+      tz,
+    );
+    expect(first?.opened).toHaveLength(1);
+    await alerts.ack(ORG_U, first!.opened[0]!, "user_sweep_unread");
+
+    const unread = await writeStates(
+      database.db,
+      store,
+      minute(8),
+      cards("low-volume"),
+      tz,
+      ["card_failures"],
+    );
+    expect(unread?.states.map((s) => s.rule)).not.toContain("card_failures");
+    expect((await cardState())?.status).toBe("alert");
+    expect((await cardState())?.evaluatedAt).toEqual(minute(3));
+
+    const next = await writeStates(
+      database.db,
+      store,
+      minute(13),
+      cards("alert"),
+      tz,
+    );
+    expect(next?.opened).toHaveLength(0);
+    expect(await cardAlerts()).toHaveLength(1);
   });
 });
 

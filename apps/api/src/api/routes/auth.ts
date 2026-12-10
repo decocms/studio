@@ -28,7 +28,8 @@ import {
   findEmailProvider,
 } from "../../auth/email-providers";
 import { emailButton, emailTemplate } from "../../auth/email-template";
-import { ADMIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
+import { ADMIN_ROLES, hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
+import { fetchRolePermissions } from "../../core/context-factory";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { getBaseUrl } from "../../core/server-constants";
 import { OrganizationDomainStorage } from "../../storage/organization-domains";
@@ -230,39 +231,29 @@ app.get("/my-capabilities/:slug", async (c) => {
   // The built-in "user" role has no organizationRole row; its gated grants are
   // baked into code (USER_ROLE_TOOLS, empty by default), NOT stored in the DB.
   // Resolve from that set so UI gating matches the role's `self` grant in the
-  // auth config. Empty set → no gated capabilities, same as before.
-  if (role === "user") {
-    return c.json({
-      role,
-      capabilities: resolveCapabilities({ self: [...USER_ROLE_TOOLS] }),
-    });
-  }
-
-  // A custom role is resolved from its stored permission.
-  const customRole = await db
-    .selectFrom("organizationRole")
-    .select(["permission"])
-    .where("role", "=", role)
-    .where("organizationId", "=", org.id)
-    .executeTakeFirst();
-
-  let permission: Record<string, string[]> = {};
-  const raw = customRole?.permission;
-  if (typeof raw === "string") {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      // Stored permission must be a JSON object map. Anything else (array,
-      // primitive, null) is treated as no permissions rather than trusted —
-      // resolveCapabilities is also defensive, but we don't pass it garbage.
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        permission = parsed as Record<string, string[]>;
-      }
-    } catch {
-      permission = {};
+  // auth config. Empty set → no gated capabilities, same as before. Other
+  // roles (`bot` from code, custom ones from their row) go through
+  // fetchRolePermissions; a multi-role member holds what any one role grants.
+  const capabilities: Record<string, boolean> = {};
+  for (const one of rolesOf(role)) {
+    const stored =
+      one === "user"
+        ? { self: [...USER_ROLE_TOOLS] }
+        : await fetchRolePermissions(db, org.id, one);
+    // Stored permission must be a JSON object map. Anything else (array,
+    // primitive, null) is treated as no permissions rather than trusted.
+    const permission =
+      stored && typeof stored === "object" && !Array.isArray(stored)
+        ? stored
+        : {};
+    for (const [id, granted] of Object.entries(
+      resolveCapabilities(permission),
+    )) {
+      capabilities[id] = capabilities[id] || granted;
     }
   }
 
-  return c.json({ role, capabilities: resolveCapabilities(permission) });
+  return c.json({ role, capabilities });
 });
 
 /**

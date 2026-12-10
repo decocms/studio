@@ -15,12 +15,14 @@
  */
 
 import {
+  BOT_EXTRAS_ROLE,
   BOT_ROLE,
-  BUILTIN_ROLES,
   hasAdminRole,
+  isStaticRole,
   rolesOf,
 } from "@decocms/shared/auth/roles";
 import { z } from "zod";
+import { ensureBotExtrasRole } from "@/auth/bot-role";
 import { ForbiddenError } from "@/core/access-control";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -34,6 +36,7 @@ import { posthog } from "@/posthog";
 import { isProvisionalUserId } from "@/storage/channel-account-takeover";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { PermissionRequestView } from "@/storage/permission-requests";
+import { grantConnectionToBot } from "./grant-to-bot";
 
 /** How long a request can be decided. */
 const REQUEST_TTL_MS = 7 * 24 * 60 * 60_000;
@@ -195,7 +198,7 @@ function audit(event: string, props: Record<string, unknown>) {
 export const PERMISSION_REQUEST_CREATE = defineTool({
   name: "PERMISSION_REQUEST_CREATE",
   description:
-    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel), or to the person you act for, who can approve a temporary_grant for permissions they hold. Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. The hosted CMS\'s keys go under "self" too: {"self": ["CMS_PUBLISH"]} to publish a draft or roll a site back. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added to your own custom role for good. Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve. For a connection you created and sent its connect link for, look in PERMISSION_REQUEST_LIST `mine` first: whoever connected it may already have approved every tool of it for you.',
+    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel), or to the person you act for, who can approve a temporary_grant for permissions they hold. Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. The hosted CMS\'s keys go under "self" too: {"self": ["CMS_PUBLISH"]} to publish a draft or roll a site back. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added for good to the one custom role among your roles (for a bot, its bot-extras role). Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve. For a connection you created and sent its connect link for, check first whether you can already use it: an owner or admin who connected it may have added it to your bot-extras role.',
   annotations: {
     title: "Request Permissions",
     readOnlyHint: false,
@@ -215,15 +218,19 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
     let targetRole: string | null = null;
     if (input.kind === "role_grant") {
       // The caller's role in this org (the URL's), not the session's active one.
-      const role = ctx.access.getRole() ?? null;
-      const single = role && !role.includes(",") ? role.trim() : null;
+      const roles = rolesOf(ctx.access.getRole());
+      const custom = roles.filter((one) => !isStaticRole(one));
+      const single = custom.length === 1 ? custom[0] : null;
+      // A bot added before its org had `bot-extras` lacks the row: make it.
+      if (single === BOT_EXTRAS_ROLE && roles.includes(BOT_ROLE)) {
+        await ensureBotExtrasRole(ctx.db, org.id);
+      }
       if (
         !single ||
-        BUILTIN_ROLES.includes(single as (typeof BUILTIN_ROLES)[number]) ||
         !(await ctx.storage.permissionRequests.customRoleExists(org.id, single))
       ) {
         throw new Error(
-          "Only a member with one custom role can ask to extend it. Ask for a temporary_grant instead.",
+          "Only a member with exactly one custom role can ask to extend it. Ask for a temporary_grant instead.",
         );
       }
       targetRole = single;
@@ -309,7 +316,7 @@ export const PERMISSION_REQUEST_GET = defineTool({
 export const PERMISSION_REQUEST_LIST = defineTool({
   name: "PERMISSION_REQUEST_LIST",
   description:
-    "List permission requests: your own (`mine`), or the pending ones others sent that you can decide (`to_decide`). Newest first. Connecting a connection you created, through its link, can approve one for you: claim its key with PERMISSION_REQUEST_CLAIM_KEY.",
+    "List permission requests: your own (`mine`), or the pending ones others sent that you can decide (`to_decide`). Newest first.",
   annotations: {
     title: "List Permission Requests",
     readOnlyHint: true,
@@ -413,10 +420,12 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
     if (
       input.decision === "approve" &&
       request.kind === "role_grant" &&
-      (await ctx.storage.permissionRequests.memberRole(
-        org.id,
-        request.requester.id,
-      )) !== request.target_role
+      !rolesOf(
+        await ctx.storage.permissionRequests.memberRole(
+          org.id,
+          request.requester.id,
+        ),
+      ).includes(request.target_role ?? "")
     ) {
       throw new ConflictError(
         "The requester no longer has the role this request would extend. Ask for a new link.",
@@ -477,12 +486,12 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
   },
 });
 
-const NOT_GRANTED = { granted: false, request_id: null, grantee: null };
+const NOT_GRANTED = { granted: false, grantee: null };
 
 export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   name: "PERMISSION_REQUEST_GRANT_CONNECTION",
   description:
-    "Right after you connect a connection a bot created (through the link it sent you), give that bot every tool of it for 7 days, as approving its permission request would. A pending request of the bot for that connection alone is approved (for the whole connection, 7 days) instead of making another, and a grant with more than a day left is kept. Never for a connection to this Studio itself. Only from your own Studio session, and only if you could approve that request; otherwise nothing is granted.",
+    "Right after you connect a connection a bot created (through the link it sent you), give that bot every tool of it for good, in its bot-extras role, as approving its role_grant would. Never for a connection to this Studio itself. Only from your own Studio session, and only for an owner or admin; otherwise nothing is granted and the bot asks with a permission request.",
   annotations: {
     title: "Grant Connection To Its Creator",
     readOnlyHint: false,
@@ -493,7 +502,6 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   inputSchema: z.object({ connection_id: z.string().regex(CONNECTION_ID) }),
   outputSchema: z.object({
     granted: z.boolean(),
-    request_id: z.string().nullable(),
     grantee: z
       .object({ id: z.string(), name: z.string().nullable() })
       .nullable(),
@@ -532,47 +540,23 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
     ) {
       return NOT_GRANTED;
     }
-    const permissions = { [input.connection_id]: ["*"] };
-    // What approving the bot's request for it needs (see mayApprove).
-    if (!(await ctx.access.canGrant(permissions))) return NOT_GRANTED;
-
-    const { id, mint, undo } =
-      await ctx.storage.permissionRequests.approveConnectionGrant({
-        organizationId: org.id,
-        requesterUserId: botId,
-        connectionId: input.connection_id,
-        decidedBy: userId,
-        reason: "Connected through the link sent for it.",
-        durationSeconds: DURATION_MINUTES_MAX * 60,
-        expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
-      });
-    const request = await ctx.storage.permissionRequests.get(org.id, id);
-    if (!request) throw new Error(NOT_FOUND);
-    if (mint) {
-      try {
-        await mintKey(ctx, org, request);
-      } catch (err) {
-        await ctx.storage.permissionRequests.undoConnectionGrant(
-          org.id,
-          id,
-          undo,
-        );
-        throw err;
-      }
-      audit("approved", {
-        organization_id: org.id,
-        actor_user_id: userId,
-        request_id: id,
-        requester_user_id: botId,
-        kind: request.kind,
-        permissions: request.permissions,
-        via: "connect",
-      });
+    if (
+      !(await grantConnectionToBot(ctx, org.id, botId, input.connection_id))
+    ) {
+      return NOT_GRANTED;
     }
+    audit("approved", {
+      organization_id: org.id,
+      actor_user_id: userId,
+      requester_user_id: botId,
+      kind: "role_grant",
+      permissions: { [input.connection_id]: ["*"] },
+      target_role: BOT_EXTRAS_ROLE,
+      via: "connect",
+    });
     return {
       granted: true,
-      request_id: id,
-      grantee: { id: botId, name: request.requester.name },
+      grantee: { id: botId, name: connection.creatorName },
     };
   },
 });

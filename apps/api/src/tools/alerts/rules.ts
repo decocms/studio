@@ -24,7 +24,7 @@ const isTraffic = (rule: AlertRuleName) =>
   (SITE_TRAFFIC_RULES as readonly string[]).includes(rule);
 /** Rules whose threshold is a share of expected; the rest are multiples of it. */
 const isDrop = (rule: AlertRuleName) =>
-  rule === "orders_drop" || isTraffic(rule);
+  rule === "orders_drop" || rule === "card_failures" || isTraffic(rule);
 
 const ThresholdSchema = z.object({
   threshold: z.number(),
@@ -34,7 +34,7 @@ const ThresholdSchema = z.object({
 export const ALERT_RULES_LIST = defineTool({
   name: "ALERT_RULES_LIST",
   description:
-    "List the alert rules and the thresholds the organization alerts at. orders_drop: alerts when an hour brings less than `threshold` % of the expected orders, once at least `minVolume` orders were expected. cancel_spike / denied_spike: alerts at `threshold` times the expected cancellations or payment denials in an hour, and at least `minVolume` of them. checkout_failures: the same, for orders the store's VTEX left incomplete (checkouts that failed at creation or never finished). visitors_drop / pageviews_drop: alerts when a site's hour brings less than `threshold` % of its expected visitors or pageviews, once at least `minVolume` were expected.",
+    "List the alert rules and the thresholds the organization alerts at. orders_drop: alerts when an hour brings less than `threshold` % of the expected orders, once at least `minVolume` orders were expected. cancel_spike / denied_spike: alerts at `threshold` times the expected cancellations or payment denials in an hour, and at least `minVolume` of them. checkout_failures: the same, for orders the store's VTEX left incomplete (checkouts that failed at creation or never finished). card_failures: alerts when, of the customers who paid by card in 45 minutes, less than `threshold` % had an order not declined (canceled within 15 minutes), once at least `minVolume` customers tried; VTEX stores only. visitors_drop / pageviews_drop: alerts when a site's hour brings less than `threshold` % of its expected visitors or pageviews, once at least `minVolume` were expected.",
   annotations: {
     title: "List Alert Rules",
     readOnlyHint: true,
@@ -82,7 +82,7 @@ export const ALERT_RULES_LIST = defineTool({
 export const ALERT_RULE_UPDATE = defineTool({
   name: "ALERT_RULE_UPDATE",
   description:
-    "Set the thresholds an alert rule alerts at for the organization (see ALERT_RULES_LIST for what each means). A drop rule's `threshold` (orders_drop, visitors_drop, pageviews_drop) is a percentage of expected (1–99); a spike's is a multiple of expected (above 1). The monitor applies them from its next check, every 5 minutes.",
+    "Set the thresholds an alert rule alerts at for the organization (see ALERT_RULES_LIST for what each means). A drop rule's `threshold` (orders_drop, card_failures, visitors_drop, pageviews_drop) is a percentage of expected (1–99); a spike's is a multiple of expected (above 1). The monitor applies them from its next check, every 5 minutes.",
   annotations: {
     title: "Update Alert Rule",
     readOnlyHint: false,

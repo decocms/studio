@@ -164,6 +164,7 @@ function AlertRow({
 /** Rules whose threshold is a share of expected; the rest are multiples of it. */
 const isDrop = (rule: AlertRule["rule"]) =>
   rule === "orders_drop" ||
+  rule === "card_failures" ||
   rule === "visitors_drop" ||
   rule === "pageviews_drop";
 
@@ -192,6 +193,12 @@ function ruleMeta(rule: AlertRule["rule"], t: TFunction) {
         label: ruleLabel(rule, t),
         help: t("monitor.alerts.rules.spikeHelp"),
         unit: t("monitor.alerts.rules.unitCheckoutFailures"),
+      };
+    case "card_failures":
+      return {
+        label: ruleLabel(rule, t),
+        help: t("monitor.alerts.rules.cardFailuresHelp"),
+        unit: t("monitor.alerts.rules.unitCardCustomers"),
       };
     case "visitors_drop":
       return {

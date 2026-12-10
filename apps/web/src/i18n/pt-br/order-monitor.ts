@@ -28,6 +28,10 @@ export const orderMonitor = {
   "orderMonitor.observedVsExpected":
     "{observed} vs {expected} esperados, {from}–{to}",
   "orderMonitor.observedOfExpected": "{observed} de {expected} esperados",
+  "orderMonitor.cardsThrough":
+    "{observed} de {tried} clientes no cartão aprovados, {from}–{to}",
+  "orderMonitor.cardsThroughShort":
+    "{observed} de {tried} clientes no cartão aprovados",
   "orderMonitor.since": "desde {ago}",
   "orderMonitor.pushAt": "Push em {repo} às {time}",
   "orderMonitor.series.today": "Hoje",
@@ -43,6 +47,7 @@ export const orderMonitor = {
   "orderMonitor.rule.deniedSpike": "Pagamentos negados",
   "orderMonitor.rule.cancelSpike": "Cancelamentos",
   "orderMonitor.rule.checkoutFailures": "Checkouts com falha",
+  "orderMonitor.rule.cardFailures": "Pagamentos no cartão",
   "orderMonitor.status.ok": "OK",
   "orderMonitor.status.warning": "Atenção",
   "orderMonitor.status.alert": "Alerta",

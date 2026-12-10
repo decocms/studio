@@ -5,7 +5,7 @@ process.env.CHANNELS_SERVICE_URL = "https://channels.example";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
-import { BOT_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { auth } from "../../auth";
 import { createBoundAuthClient } from "../../core/context-factory";
 import type { StudioContext } from "../../core/studio-context";
@@ -145,15 +145,22 @@ describe("provisioning a channel account with no Studio user", () => {
       { organizationId: body.org_id },
     ]);
     expect(await membersOf(body.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: body.user_id, role: "owner" },
     ]);
     const botRole = await database.db
       .selectFrom("organizationRole")
-      .select("role")
+      .select(["role", "permission"])
       .where("organizationId", "=", body.org_id)
       .execute();
-    expect(botRole).toEqual([{ role: BOT_ROLE }]);
+    expect(botRole).toEqual([{ role: BOT_EXTRAS_ROLE, permission: "{}" }]);
+    const alerts = await database.db
+      .selectFrom("automations")
+      .select("active")
+      .where("organization_id", "=", body.org_id)
+      .where("system_key", "=", "dex_alerts")
+      .execute();
+    expect(alerts).toEqual([{ active: true }]);
 
     const row = await database.db
       .selectFrom("channel_accounts")
@@ -187,7 +194,7 @@ describe("provisioning a channel account with no Studio user", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ...first, created: false });
     expect(await membersOf(first.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: first.user_id, role: "owner" },
     ]);
     expect(await count("organization")).toBe(1);
@@ -443,7 +450,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       boundAuth: createBoundAuthClient({
         auth,
         headers: new Headers(),
-        role: BOT_ROLE,
+        role: BOT_MEMBER_ROLE,
         userId: DEX_ID,
         db: database.db,
       }),
@@ -509,7 +516,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     `.execute(database.db);
     await sql`
       INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
-      VALUES ('mem-dex-source', ${DEX_ID}, ${SOURCE_ORG}, 'bot', ${now})
+      VALUES ('mem-dex-source', ${DEX_ID}, ${SOURCE_ORG}, ${BOT_MEMBER_ROLE}, ${now})
     `.execute(database.db);
     await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
       flags: { channels_enabled: true },

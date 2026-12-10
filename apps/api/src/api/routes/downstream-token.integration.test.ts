@@ -9,6 +9,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import type { StudioDatabase } from "../../database";
+import { getSettings, setGlobalSettings } from "../../settings";
 import { createDownstreamTokenRoutes } from "./downstream-token";
 
 describe("Downstream Token Routes", () => {
@@ -134,5 +135,94 @@ describe("Downstream Token Routes", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe("expiresIn must be a finite number");
+  });
+
+  describe("the channel worker is told once the token is saved", () => {
+    const original = getSettings();
+    let received: { auth: string | null; body: unknown; saved: number }[];
+    let answer: () => Promise<Response>;
+    let worker: ReturnType<typeof Bun.serve>;
+
+    beforeEach(() => {
+      received = [];
+      answer = async () => new Response(null, { status: 202 });
+      worker = Bun.serve({
+        port: 0,
+        fetch: async (req) => {
+          const { sql } = await import("kysely");
+          const rows = await sql<{ n: number }>`
+            SELECT count(*)::int AS n FROM downstream_tokens WHERE "connectionId" = 'conn_1'
+          `.execute(database.db);
+          received.push({
+            auth: req.headers.get("authorization"),
+            body: await req.json(),
+            saved: rows.rows[0]?.n ?? 0,
+          });
+          return answer();
+        },
+      });
+      setGlobalSettings({
+        ...original,
+        channelsWorkers: {
+          whatsapp: { url: worker.url.origin, token: "wa-token" },
+        },
+      });
+    });
+
+    afterEach(() => {
+      setGlobalSettings(original);
+      worker.stop(true);
+    });
+
+    const save = () =>
+      app.request("/connections/conn_1/oauth-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken: "at", expiresIn: 3600 }),
+      });
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 100 && !done(); i++) await Bun.sleep(20);
+    };
+
+    it("names the org and the connection, after the token is stored", async () => {
+      const res = await save();
+      expect(res.status).toBe(200);
+      await until(() => received.length > 0);
+      expect(received).toEqual([
+        {
+          auth: "Bearer wa-token",
+          body: {
+            org_id: "org_1",
+            connection_id: "conn_1",
+            token_at: expect.any(String),
+          },
+          saved: 1,
+        },
+      ]);
+    });
+
+    it("answers without waiting for the worker, and the same when it fails", async () => {
+      let release = () => {};
+      answer = () =>
+        new Promise((resolve) => {
+          release = () => resolve(new Response(null, { status: 500 }));
+        });
+      const started = Date.now();
+      const res = await save();
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { success: boolean }).success).toBe(true);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      await until(() => received.length > 0);
+      expect(received).toHaveLength(1);
+      release();
+    });
+
+    it("tells nobody when this Studio has no WhatsApp worker", async () => {
+      setGlobalSettings({ ...original, channelsWorkers: {} });
+      const res = await save();
+      expect(res.status).toBe(200);
+      await Bun.sleep(100);
+      expect(received).toEqual([]);
+    });
   });
 });

@@ -9,7 +9,8 @@
  * one too many; silently unioning them is how the third appears.
  */
 
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
+import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { getSettings } from "@/settings";
 import type { Database } from "@/storage/types";
 
@@ -24,7 +25,8 @@ export function isAdminOrgId(orgId: string | undefined): boolean {
  * Is this user a member of ANY admin org? Empty `STUDIO_ADMIN_ORG_IDS` = nobody.
  *
  * The org in the URL is the org being *acted on*, so membership of the admin
- * org has to be looked up separately — it is never the path org.
+ * org has to be looked up separately — it is never the path org. A
+ * membership holding the bot role doesn't count: the bot joins every org.
  */
 export async function isTaskBoardAdminUser(
   db: Kysely<Database>,
@@ -37,6 +39,7 @@ export async function isTaskBoardAdminUser(
     .select(["id"])
     .where("userId", "=", userId)
     .where("organizationId", "in", adminOrgIds)
+    .where(sql<boolean>`not (${BOT_ROLE} = any(string_to_array(role, ',')))`)
     .executeTakeFirst();
   return !!row;
 }

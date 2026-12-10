@@ -35,7 +35,14 @@ export function CenteredSpinner() {
   );
 }
 
-export function LinkUnavailable({ notMember }: { notMember: boolean }) {
+export function LinkUnavailable({
+  notMember,
+  expired = false,
+}: {
+  notMember: boolean;
+  /** The link's claim was used or expired: ask the bot for a new link. */
+  expired?: boolean;
+}) {
   const t = useT();
   return (
     <ConnectScreen
@@ -43,16 +50,19 @@ export function LinkUnavailable({ notMember }: { notMember: boolean }) {
       logo={null}
       title={t("common.connectLink.unavailableTitle")}
       footer={t(
-        notMember
-          ? "common.connectLink.notMember"
-          : "common.connectLink.unavailable",
+        expired
+          ? "common.connectLink.expired"
+          : notMember
+            ? "common.connectLink.notMember"
+            : "common.connectLink.unavailable",
       )}
     />
   );
 }
 
 type ClaimSignIn =
-  | { signIn: false }
+  /** `spent`: the claim was used or expired (or replaced by a newer link). */
+  | { signIn: false; spent?: boolean }
   | {
       signIn: true;
       channel: string;
@@ -81,6 +91,7 @@ function useClaimSignIn(
       const res = await fetch(
         `/api/_me/channel-claims/${encodeURIComponent(claim ?? "")}/sign-in?${query}`,
       );
+      if (res.status === 409) return { signIn: false, spent: true };
       return res.ok ? ((await res.json()) as ClaimSignIn) : { signIn: false };
     },
     enabled: !!claim,
@@ -293,7 +304,13 @@ export function ConnectOrgGate({
   }
   if (organization.isPending) return <CenteredSpinner />;
   const data = organization.data;
-  if (!data) return <LinkUnavailable notMember />;
+  if (!data) {
+    // Someone who came from the bot's link, too late for it: not a
+    // membership problem, a new link fixes it.
+    const expired =
+      !!claim && claimSignIn.data?.signIn === false && !!claimSignIn.data.spent;
+    return <LinkUnavailable notMember={!expired} expired={expired} />;
+  }
 
   return (
     <ProjectContextProvider

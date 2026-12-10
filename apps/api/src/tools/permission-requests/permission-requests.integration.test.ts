@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sql } from "kysely";
+import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import {
   getCachedBuiltinRoleStatements,
   resolveBuiltinRolePermission,
@@ -39,7 +40,6 @@ const OWNER = "user_1";
 const BOT = "user_bot";
 const MEMBER = "user_member";
 const ADMIN = "user_admin";
-const BOT_ROLE = "bot";
 
 type Caller = {
   userId: string;
@@ -113,7 +113,7 @@ describe("permission requests", () => {
             return {
               id,
               key: `sk_secret_${minted.length}`,
-              expiresAt: new Date(Date.now() + Number(body.expiresIn) * 1000),
+              expiresAt: new Date(Date.now() + 3600_000),
             };
           },
         },
@@ -125,7 +125,7 @@ describe("permission requests", () => {
 
   const bot: Caller = {
     userId: BOT,
-    role: BOT_ROLE,
+    role: BOT_MEMBER_ROLE,
     method: "apiKey",
     grants: {
       self: [
@@ -170,7 +170,7 @@ describe("permission requests", () => {
       .selectFrom("organizationRole")
       .select("permission")
       .where("organizationId", "=", ORG_ID)
-      .where("role", "=", BOT_ROLE)
+      .where("role", "=", BOT_EXTRAS_ROLE)
       .executeTakeFirstOrThrow();
     return JSON.parse(row.permission) as Permission;
   };
@@ -183,7 +183,7 @@ describe("permission requests", () => {
     const now = new Date().toISOString();
     for (const [id, role] of [
       [OWNER, "owner"],
-      [BOT, BOT_ROLE],
+      [BOT, BOT_MEMBER_ROLE],
       [MEMBER, "user"],
       [ADMIN, "admin"],
     ] as const) {
@@ -199,7 +199,7 @@ describe("permission requests", () => {
     }
     await sql`
       INSERT INTO "organizationRole" (id, "organizationId", role, permission, "createdAt")
-      VALUES ('role-bot', ${ORG_ID}, ${BOT_ROLE},
+      VALUES ('role-bot-extras', ${ORG_ID}, ${BOT_EXTRAS_ROLE},
         ${JSON.stringify({ self: ["CHANNELS_CONVERSATION_LIST"] })}, ${now})
     `.execute(database.db);
   });
@@ -398,7 +398,7 @@ describe("permission requests", () => {
     );
   });
 
-  it("a role grant adds to the requester's custom role, and only an admin approves it", async () => {
+  it("a role grant adds to the bot's bot-extras role, and only an admin approves it", async () => {
     const { id } = await create({
       kind: "role_grant",
       permissions: {
@@ -406,7 +406,7 @@ describe("permission requests", () => {
       },
       reason: "Asked for this every day",
     });
-    expect((await get(id, owner)).request.target_role).toBe(BOT_ROLE);
+    expect((await get(id, owner)).request.target_role).toBe(BOT_EXTRAS_ROLE);
     // Before/after: an admin sees what the role grants today, others don't.
     expect((await get(id, admin)).target_role_permissions).toEqual({
       self: ["CHANNELS_CONVERSATION_LIST"],
@@ -445,6 +445,21 @@ describe("permission requests", () => {
         member,
       ),
     ).rejects.toThrow("custom role");
+  });
+
+  it("a member with two custom roles can't ask to extend either", async () => {
+    await expect(
+      create(
+        {
+          kind: "role_grant",
+          permissions: { self: ["CHANNELS_MESSAGE_SEARCH"] },
+          reason: "x",
+        },
+        { ...bot, role: `${BOT_EXTRAS_ROLE},billing-manager` },
+      ),
+    ).rejects.toThrow(
+      "Only a member with exactly one custom role can ask to extend it. Ask for a temporary_grant instead.",
+    );
   });
 
   it("a decided or expired request can't be decided again", async () => {
@@ -533,7 +548,7 @@ describe("permission requests", () => {
         "no longer has the role",
       );
     } finally {
-      await sql`UPDATE member SET role = ${BOT_ROLE} WHERE "userId" = ${BOT}`.execute(
+      await sql`UPDATE member SET role = ${BOT_MEMBER_ROLE} WHERE "userId" = ${BOT}`.execute(
         database.db,
       );
     }
@@ -566,9 +581,24 @@ describe("permission requests", () => {
     ).not.toContain(id);
   });
 
-  describe("connecting a connection a bot created grants it to the bot", () => {
-    const SEVEN_DAYS = 7 * 24 * 60 * 60;
+  it("a bot whose org has no bot-extras row gets one rather than a refusal", async () => {
+    await database.db
+      .deleteFrom("organizationRole")
+      .where("organizationId", "=", ORG_ID)
+      .where("role", "=", BOT_EXTRAS_ROLE)
+      .execute();
+    const { id } = await create({
+      kind: "role_grant",
+      permissions: { self: ["CHANNELS_LABEL_LIST"] },
+      reason: "Labels",
+    });
+    expect((await get(id, owner)).request.target_role).toBe(BOT_EXTRAS_ROLE);
+    expect(await rolePermissions()).toEqual({});
+    await decide(id, "approve", admin);
+    expect(await rolePermissions()).toEqual({ self: ["CHANNELS_LABEL_LIST"] });
+  });
 
+  describe("connecting a connection a bot created grants it to the bot", () => {
     async function connection(
       id: string,
       opts: {
@@ -615,179 +645,48 @@ describe("permission requests", () => {
         { connection_id: connectionId },
         makeCtx("PERMISSION_REQUEST_GRANT_CONNECTION", caller),
       );
-    const requestsFor = async (connectionId: string) =>
-      (
-        await database.db
-          .selectFrom("permission_requests")
-          .select(["id", "status", "permissions"])
-          .where("requester_user_id", "=", BOT)
-          .execute()
-      ).filter((r) => connectionId in r.permissions);
+    const notGranted = { granted: false, grantee: null };
 
-    it("approves every tool of it for 7 days, and the bot claims the key", async () => {
+    it("adds every tool of it to the bot's bot-extras role, keeping what it had", async () => {
+      const before = await rolePermissions();
+      const keys = minted.length;
       const id = await connection("conn_grant_new");
-      const before = minted.length;
-      const result = await grant(id);
-      expect(result).toMatchObject({
+      expect(await grant(id)).toEqual({
         granted: true,
         grantee: { id: BOT, name: BOT },
       });
-      expect(minted.length).toBe(before + 1);
-      expect(minted.at(-1)).toMatchObject({
-        userId: BOT,
-        permissions: { [id]: ["*"] },
-        expiresIn: SEVEN_DAYS,
-        metadata: { permissionRequestId: result.request_id },
-      });
-      const { request } = await get(result.request_id ?? "", owner);
-      expect(request).toMatchObject({
-        status: "approved",
-        kind: "temporary_grant",
-        permissions: { [id]: ["*"] },
-        duration_seconds: SEVEN_DAYS,
-        decided_by: { id: OWNER },
-      });
-      // The bot finds it among its own and claims it.
-      const mine = await PERMISSION_REQUEST_LIST.handler(
-        { scope: "mine", limit: 50 },
-        makeCtx("PERMISSION_REQUEST_LIST", bot),
+      expect(await rolePermissions()).toEqual(
+        mergePermissions(before, { [id]: ["*"] }),
       );
-      expect(mine.requests.map((r) => r.id)).toContain(result.request_id ?? "");
-      expect((await claim(result.request_id ?? "")).api_key).toMatch(
-        /^sk_secret_/,
-      );
-    });
-
-    it("connecting again keeps the grant in force instead of stacking another", async () => {
-      const id = await connection("conn_grant_twice");
-      const first = await grant(id);
-      const count = minted.length;
-      const second = await grant(id, admin);
-      expect(second).toMatchObject({
-        granted: true,
-        request_id: first.request_id,
-      });
-      expect(minted.length).toBe(count);
-      // Claimed or not, it is the same grant.
-      await claim(first.request_id ?? "");
-      expect((await grant(id)).request_id).toBe(first.request_id);
-      expect(minted.length).toBe(count);
-      expect(await requestsFor(id)).toHaveLength(1);
-    });
-
-    it("two connects at once mint one key", async () => {
-      const id = await connection("conn_grant_race");
-      const count = minted.length;
-      const [a, b] = await Promise.all([grant(id), grant(id, admin)]);
-      expect(a.request_id).toBe(b.request_id);
-      expect(minted.length).toBe(count + 1);
-    });
-
-    it("grants again once the key expired or was revoked", async () => {
-      const id = await connection("conn_grant_renew");
-      const first = await grant(id);
-      await database.db
-        .updateTable("permission_requests")
-        .set({ granted_key_expires_at: new Date(Date.now() - 1000) })
-        .where("id", "=", first.request_id ?? "")
+      // No key and no request: the bot's own credential now reaches it.
+      expect(minted.length).toBe(keys);
+      const requests = await database.db
+        .selectFrom("permission_requests")
+        .select("permissions")
+        .where("requester_user_id", "=", BOT)
         .execute();
-      const second = await grant(id);
-      expect(second.granted).toBe(true);
-      expect(second.request_id).not.toBe(first.request_id);
-
-      const { request } = await get(second.request_id ?? "", owner);
-      await sql`DELETE FROM apikey WHERE id = ${request.granted_key?.id ?? ""}`.execute(
-        database.db,
-      );
-      const third = await grant(id);
-      expect(third.request_id).not.toBe(second.request_id);
+      expect(requests.filter((r) => id in r.permissions)).toHaveLength(0);
     });
 
-    it("approves the bot's pending request for that connection alone", async () => {
-      const id = await connection("conn_grant_pending");
-      const { id: pendingId } = await create({
-        kind: "temporary_grant",
-        whole_connections: [id],
-        reason: "Publish the site",
-        duration_minutes: 7 * 24 * 60,
-      });
-      // Asks for more than this connection: not what connecting it approves.
-      const { id: widerId } = await create({
-        kind: "temporary_grant",
-        permissions: { self: ["CHANNELS_MESSAGE_SEARCH"] },
-        whole_connections: [id],
-        reason: "More than the connection",
-      });
-      const result = await grant(id);
-      expect(result.request_id).toBe(pendingId);
-      expect((await get(pendingId, owner)).request).toMatchObject({
-        status: "approved",
-        decided_by: { id: OWNER },
-      });
-      expect((await get(widerId, owner)).request.status).toBe("pending");
-      expect(minted.at(-1)).toMatchObject({
-        userId: BOT,
-        permissions: { [id]: ["*"] },
-        metadata: { permissionRequestId: pendingId },
-      });
+    it("connecting again, or two connects at once, add it once", async () => {
+      const a = await connection("conn_grant_a");
+      const b = await connection("conn_grant_b");
+      await Promise.all([grant(a), grant(b, admin), grant(a, admin)]);
+      await grant(a);
+      const role = await rolePermissions();
+      expect(role[a]).toEqual(["*"]);
+      expect(role[b]).toEqual(["*"]);
     });
 
-    it("a failed mint leaves nothing behind, or the pending request as it was asked", async () => {
-      const id = await connection("conn_grant_retry");
-      failMint = true;
-      await expect(grant(id)).rejects.toThrow("mint failed");
-      expect(await requestsFor(id)).toHaveLength(0);
-
-      const { id: pendingId } = await create({
-        kind: "temporary_grant",
-        permissions: { [id]: ["ONE_TOOL"] },
-        reason: "One tool",
-      });
-      await expect(grant(id)).rejects.toThrow("mint failed");
-      failMint = false;
-      expect((await get(pendingId, owner)).request).toMatchObject({
-        status: "pending",
-        permissions: { [id]: ["ONE_TOOL"] },
-        duration_seconds: 3600,
-        decided_by: null,
-      });
-      expect((await grant(id)).request_id).toBe(pendingId);
-      expect(await requestsFor(id)).toHaveLength(1);
-    });
-
-    it("a pending request for part of the connection is widened, not stacked on", async () => {
-      const id = await connection("conn_grant_narrow");
-      const { id: pendingId } = await create({
-        kind: "temporary_grant",
-        permissions: { [id]: ["ONE_TOOL"] },
-        reason: "One tool",
-      });
-      const count = minted.length;
-      expect((await grant(id)).request_id).toBe(pendingId);
-      expect((await get(pendingId, owner)).request).toMatchObject({
-        status: "approved",
-        permissions: { [id]: ["*"] },
-        duration_seconds: SEVEN_DAYS,
-      });
-      expect(minted.at(-1)).toMatchObject({
-        permissions: { [id]: ["*"] },
-        expiresIn: SEVEN_DAYS,
-      });
-      expect((await grant(id)).request_id).toBe(pendingId);
-      expect(minted.length).toBe(count + 1);
-    });
-
-    it("a grant about to end is renewed", async () => {
-      const id = await connection("conn_grant_short");
-      const first = await grant(id);
+    it("makes the org's bot-extras role when it has none", async () => {
       await database.db
-        .updateTable("permission_requests")
-        .set({ granted_key_expires_at: new Date(Date.now() + 5 * 60_000) })
-        .where("id", "=", first.request_id ?? "")
+        .deleteFrom("organizationRole")
+        .where("organizationId", "=", ORG_ID)
+        .where("role", "=", BOT_EXTRAS_ROLE)
         .execute();
-      const second = await grant(id);
-      expect(second.granted).toBe(true);
-      expect(second.request_id).not.toBe(first.request_id);
+      const id = await connection("conn_grant_no_role");
+      expect((await grant(id)).granted).toBe(true);
+      expect(await rolePermissions()).toEqual({ [id]: ["*"] });
     });
 
     it("never grants a connection holding a token this Studio issued", async () => {
@@ -801,25 +700,44 @@ describe("permission requests", () => {
         INSERT INTO "oauthAccessToken" (id, "accessToken", "refreshToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "clientId", "userId", scopes, "createdAt", "updatedAt")
         VALUES ('oat_1', ${`provider_token_${id}`}, 'refresh_1', ${now}, ${now}, 'client_1', ${OWNER}, 'openid', ${now}, ${now})
       `.execute(database.db);
-      const count = minted.length;
-      expect(await grant(id)).toEqual({
-        granted: false,
-        request_id: null,
-        grantee: null,
-      });
-      expect(minted.length).toBe(count);
+      expect(await grant(id)).toEqual(notGranted);
+      expect((await rolePermissions())[id]).toBeUndefined();
     });
 
-    it("grants nothing when it isn't the bot's or the caller couldn't approve it", async () => {
-      const notGranted = { granted: false, request_id: null, grantee: null };
-      const count = minted.length;
+    it("grants nothing when it isn't a bot's or the caller isn't an owner or admin", async () => {
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_bare_bot', 'user_bare_bot@test.com', true, 'user_bare_bot', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem-user_bare_bot', 'user_bare_bot', ${ORG_ID}, 'bot', ${now})
+      `.execute(database.db);
+      const before = await rolePermissions();
       // Created by a person, not a bot.
       expect(
         await grant(await connection("conn_by_member", { createdBy: MEMBER })),
       ).toEqual(notGranted);
+      // A bot without the bot-extras role.
+      expect(
+        await grant(
+          await connection("conn_by_bare_bot", { createdBy: "user_bare_bot" }),
+        ),
+      ).toEqual(notGranted);
       const id = await connection("conn_grant_refused");
-      // A member who doesn't hold the connection's tools.
+      // A member, even one holding every tool of the connection.
       expect(await grant(id, member)).toEqual(notGranted);
+      expect(
+        await grant(id, {
+          userId: MEMBER,
+          role: "editor",
+          grants: {
+            self: ["PERMISSION_REQUEST_GRANT_CONNECTION"],
+            [id]: ["*"],
+          },
+        }),
+      ).toEqual(notGranted);
       // The bot itself, even in a session.
       expect(await grant(id, { ...bot, method: "session" })).toEqual(
         notGranted,
@@ -839,8 +757,7 @@ describe("permission requests", () => {
         await grant(await connection("conn_agent", { type: "VIRTUAL" })),
       ).toEqual(notGranted);
       await expect(grant("conn_missing")).rejects.toThrow("not found");
-      expect(minted.length).toBe(count);
-      expect(await requestsFor(id)).toHaveLength(0);
+      expect(await rolePermissions()).toEqual(before);
     });
 
     it("only a connection id is accepted", () => {
