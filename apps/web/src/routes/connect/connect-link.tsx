@@ -40,7 +40,7 @@ export function LinkUnavailable({
   expired = false,
 }: {
   notMember: boolean;
-  /** The link's claim was used or expired: ask the bot for a new link. */
+  /** The link's claim was used or expired: ask for a new link in the chat. */
   expired?: boolean;
 }) {
   const t = useT();

@@ -259,9 +259,9 @@ export const common = {
   "common.connectLink.signedInAs": "You're signed in as {account}.",
   "common.connectLink.unavailableTitle": "Link unavailable",
   "common.connectLink.unavailable":
-    "This link doesn't point to anything you can connect. Ask the bot for a new one.",
+    "This link doesn't point to anything you can connect. Ask for a new one in the chat.",
   "common.connectLink.expired":
-    "This link has expired or was already used. Ask the bot for a new one.",
+    "This link has expired or was already used. Ask for a new one in the chat.",
   "common.connectLink.notMember":
     "You aren't a member of the organization this link is for.",
   "common.connectLink.chooseRepository": "Choose a {name} repository",
@@ -285,7 +285,7 @@ export const common = {
   "common.channelTakeover.resend": "Send a new code",
   "common.channelTakeover.notMine": "This isn't my number",
   "common.channelTakeover.noDelivery":
-    "Studio can't send a code to this number, so this link can't hand the organization over. Ask the bot for help.",
+    "Studio can't send a code to this number, so this link can't hand the organization over. Ask for help in the chat.",
   "common.connectChannelScreen.title": "Connect {channel} to Studio",
   "common.connectChannelScreen.description":
     "Bots in {channel} will talk to Studio as you ({email}), with your permissions, when this account writes to them.",
@@ -300,7 +300,7 @@ export const common = {
   "common.connectChannelScreen.signInButton": "Sign in to continue",
   "common.connectChannelScreen.invalidTitle": "Link unavailable",
   "common.connectChannelScreen.invalidDescription":
-    "This link was already used or has expired. Write to the bot again for a new one.",
+    "This link was already used or has expired. Send a message again for a new one.",
   "common.connectChannelScreen.notMemberDescription":
     "You aren't a member of the organization this link is for.",
   "common.connectChannelScreen.goHome": "Go home",
