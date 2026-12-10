@@ -1,16 +1,19 @@
 /**
- * What both connect links share: the standard login first, the org the link
- * names (the visitor must be a member), and an optional channel claim
- * (`?claim=`) that links the bot's account (a WhatsApp number) to the person.
- * A claim for an org Studio made for that account, before anyone signed in,
- * hands that org over once the person confirms with a code sent to the
- * account (`ChannelTakeoverScreen`).
+ * What both connect links share: the org the link names (the visitor must be
+ * a member), and an optional channel claim (`?claim=`) that links the bot's
+ * account (a WhatsApp number) to the person. A claim for an org Studio made
+ * for that account signs the browser in as the account's own user, with one
+ * tap (`ClaimSignInScreen`), or, for a person signed in, hands them that org
+ * once they confirm with a code sent to the account
+ * (`ChannelTakeoverScreen`). Otherwise the standard login comes first.
  */
+import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
+import { IntegrationIcon } from "@/components/integration-icon";
 import { useT } from "@/i18n/use-t.ts";
 import { activeOrganizationQueryOptions } from "@/lib/active-organization";
 import { authClient } from "@/lib/auth-client";
@@ -48,22 +51,184 @@ export function LinkUnavailable({ notMember }: { notMember: boolean }) {
   );
 }
 
+type ClaimSignIn =
+  | { signIn: false }
+  | {
+      signIn: true;
+      channel: string;
+      /** Masked: a phone's country code and last four digits. */
+      account: string;
+      organization: { slug: string; name: string };
+      /** The connection the link is for, when it is a connect-app link. */
+      connection: { title: string; icon: string | null } | null;
+    };
+
 /**
- * Signed out: the standard login, which comes back to `next`. Then the org.
- * A claim that hands the org over shows its confirmation first, to members
- * and non-members alike; anything else needs membership.
+ * Whether the link's claim signs in as the account's own user. Reading it
+ * spends nothing; a claim that can't be read signs nobody in.
+ */
+function useClaimSignIn(
+  org: string,
+  claim: string | undefined,
+  connectionId: string | undefined,
+) {
+  const userId = authClient.useSession().data?.user.id ?? null;
+  return useQuery({
+    queryKey: KEYS.channelClaimSignIn(org, claim ?? "", userId),
+    queryFn: async (): Promise<ClaimSignIn> => {
+      const query = new URLSearchParams({ org });
+      if (connectionId) query.set("connection", connectionId);
+      const res = await fetch(
+        `/api/_me/channel-claims/${encodeURIComponent(claim ?? "")}/sign-in?${query}`,
+      );
+      return res.ok ? ((await res.json()) as ClaimSignIn) : { signIn: false };
+    },
+    enabled: !!claim,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** What the link connects, as its page shows it. */
+export interface LinkApp {
+  name: string;
+  logo: ReactNode;
+}
+
+/**
+ * The link's button: spend the claim and sign in as the account's own
+ * user, replacing any session. A browser with no session goes on to
+ * `onSignedIn` (the connection's OAuth); one that had a session lands on
+ * the link's page again, without the spent claim, so the person sees who
+ * they are now before connecting anything. A person signed in can link the
+ * account to themselves instead, with a code (`onLinkToMe`).
+ */
+function ClaimSignInScreen({
+  org,
+  claim,
+  info,
+  app,
+  next,
+  onSignedIn,
+  onLinkToMe,
+}: {
+  org: string;
+  claim: string;
+  info: Extract<ClaimSignIn, { signIn: true }>;
+  app: LinkApp | undefined;
+  next: string;
+  onSignedIn?: () => Promise<boolean>;
+  onLinkToMe?: () => void;
+}) {
+  const t = useT();
+  const email = authClient.useSession().data?.user.email;
+  const name = info.connection?.title ?? app?.name;
+  const signIn = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/auth/channel-claim/sign-in", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ org, claim }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          message?: string;
+        } | null;
+        throw new Error(data?.message ?? `Request failed (${res.status})`);
+      }
+      if (!(!email && (await onSignedIn?.().catch(() => false)))) {
+        const url = new URL(next, window.location.origin);
+        url.searchParams.delete("claim");
+        window.location.replace(url.pathname + url.search);
+      }
+      // The page is leaving: stay pending, so the spent link can't be
+      // tapped again.
+      await new Promise(() => {});
+    },
+  });
+  return (
+    <ConnectScreen
+      problem={signIn.error ? "failed" : undefined}
+      logo={
+        info.connection ? (
+          <IntegrationIcon
+            icon={info.connection.icon}
+            name={info.connection.title}
+            size="xl"
+          />
+        ) : (
+          (app?.logo ?? null)
+        )
+      }
+      title={
+        name
+          ? t("common.connectLink.title", { name })
+          : t("common.connectLink.signInTitle", { account: info.account })
+      }
+      who={`${info.account} · ${info.organization.name}`}
+      footer={
+        signIn.error
+          ? t("common.connectLink.failed", { error: signIn.error.message })
+          : email
+            ? t("common.connectLink.signInReplaces", { email })
+            : undefined
+      }
+    >
+      <p className="text-sm text-muted-foreground">
+        {t("common.connectLink.signInNote", {
+          account: info.account,
+          channel: channelName(info.channel),
+        })}
+      </p>
+      <Button
+        size="lg"
+        disabled={signIn.isPending}
+        onClick={() => signIn.mutate()}
+      >
+        {signIn.isPending && <Spinner className="size-4" />}
+        {t("common.connectLink.signInTitle", { account: info.account })}
+      </Button>
+      {email && !provisionalAccount(email) && onLinkToMe && (
+        <Button
+          size="lg"
+          variant="outline"
+          disabled={signIn.isPending}
+          onClick={onLinkToMe}
+        >
+          {t("common.connectLink.linkToMe", { email })}
+        </Button>
+      )}
+    </ConnectScreen>
+  );
+}
+
+/**
+ * A claim that signs in as the account's own user offers that first, signed
+ * in or not; a person signed in may take the org with a code instead
+ * (`ChannelTakeoverScreen`). Otherwise, signed out: the standard login,
+ * which comes back to `next`. Then the org, which needs membership.
  */
 export function ConnectOrgGate({
   org,
   claim,
   next,
+  app,
+  connectionId,
+  onSignedIn,
   children,
 }: {
   org: string;
-  /** The link's `?claim=`, which may hand the org over. */
+  /** The link's `?claim=`, which may sign in as the account's user. */
   claim: string | undefined;
   /** This link, as login should return to it. */
   next: string;
+  /** What the link connects, when it isn't a connection (`connectionId`). */
+  app?: LinkApp;
+  /** The connection a connect-app link is for. */
+  connectionId?: string;
+  /** After signing in with the claim, from no session; true when leaving. */
+  onSignedIn?: () => Promise<boolean>;
   children: ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -73,16 +238,20 @@ export function ConnectOrgGate({
     ...activeOrganizationQueryOptions(org, userId),
     enabled: !!userId,
   });
+  const claimSignIn = useClaimSignIn(org, claim, connectionId);
   const takeover = useChannelTakeover(org, claim);
+  const [linkToMe, setLinkToMe] = useState(false);
 
-  if (session.isPending) return <CenteredSpinner />;
-  if (!session.data) {
-    return <Navigate to="/login" search={{ next }} replace />;
-  }
-  if (organization.isPending || (claim && takeover.isPending)) {
+  if (
+    session.isPending ||
+    (claim && (claimSignIn.isPending || takeover.isLoading))
+  ) {
     return <CenteredSpinner />;
   }
-  if (claim && takeover.data?.takeover) {
+  // The link can't sign in (another channel, say): the code takeover, as
+  // before links could sign in.
+  const takeoverOnly = claim && !claimSignIn.data?.signIn;
+  if (claim && (linkToMe || takeoverOnly) && takeover.data?.takeover) {
     return (
       <ChannelTakeoverScreen
         org={org}
@@ -96,10 +265,33 @@ export function ConnectOrgGate({
             KEYS.channelClaimTakeover(org, claim, userId ?? null),
             { takeover: false },
           );
+          queryClient.setQueryData(
+            KEYS.channelClaimSignIn(org, claim, userId ?? null),
+            { signIn: false },
+          );
+          setLinkToMe(false);
         }}
       />
     );
   }
+  if (claim && claimSignIn.data?.signIn) {
+    const canTakeOver = takeover.data?.takeover && !takeover.data.refused;
+    return (
+      <ClaimSignInScreen
+        org={org}
+        claim={claim}
+        info={claimSignIn.data}
+        app={app}
+        next={next}
+        onSignedIn={onSignedIn}
+        onLinkToMe={canTakeOver ? () => setLinkToMe(true) : undefined}
+      />
+    );
+  }
+  if (!session.data) {
+    return <Navigate to="/login" search={{ next }} replace />;
+  }
+  if (organization.isPending) return <CenteredSpinner />;
   const data = organization.data;
   if (!data) return <LinkUnavailable notMember />;
 
@@ -156,6 +348,29 @@ export async function spendChannelClaim(
     if (error instanceof StudioToolError && error.status === 409) return;
     throw error;
   }
+}
+
+/**
+ * The account a channel account's provisional user stands for, masked as
+ * the link's page shows it ("+55 ••• 1234"), or null for anyone else.
+ */
+export function provisionalAccount(email: string | null): string | null {
+  const id = email?.match(/^[a-z0-9_-]+\.(.+)@channels\.deco\.bot$/i)?.[1];
+  if (!id) return null;
+  if (/^\d{8,}$/.test(id)) return `+${id.slice(0, 2)} ••• ${id.slice(-4)}`;
+  return id.length <= 4 ? "•••" : `${id.slice(0, 2)}•••${id.slice(-2)}`;
+}
+
+/** Who the page acts as: a provisional user by its account, not its address. */
+export function SignedInAsNote({ email }: { email: string | null }) {
+  const t = useT();
+  const account = provisionalAccount(email);
+  if (!account) return null;
+  return (
+    <p className="text-sm text-muted-foreground">
+      {t("common.connectLink.signedInAs", { account })}
+    </p>
+  );
 }
 
 export function ChannelClaimNote({

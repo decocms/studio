@@ -47,6 +47,21 @@ const durationHistogram = (): Histogram =>
   ));
 
 /**
+ * The URL with a connect link's claim token taken out: it signs a browser
+ * in (`auth/channel-claim-sign-in.ts`), so spans must not carry it. It
+ * rides in `?claim=` on the link's page and in the claim API's path.
+ */
+export function withoutClaimToken(raw: string): URL {
+  const url = new URL(raw);
+  url.pathname = url.pathname.replace(
+    /^(\/api\/_me\/channel-claims\/|\/connect-channel\/[^/]+\/)[^/]+/,
+    "$1:claim",
+  );
+  if (url.searchParams.has("claim")) url.searchParams.set("claim", ":claim");
+  return url;
+}
+
+/**
  * Tracing middleware that creates a span for each request
  * with common HTTP attributes and studio-specific context.
  */
@@ -56,7 +71,7 @@ export const tracingMiddleware: MiddlewareHandler<Env> = async (c, next) => {
   }
 
   const req = c.req.raw;
-  const url = new URL(req.url);
+  const url = withoutClaimToken(req.url);
   const start = performance.now();
 
   // Create context with request for sampling decisions
@@ -65,7 +80,7 @@ export const tracingMiddleware: MiddlewareHandler<Env> = async (c, next) => {
   // Check for debug correlation ID
   const correlationId = reqCorrelationId(req);
   const attributes = {
-    "http.request.url": req.url,
+    "http.request.url": url.href,
     "http.request.method": req.method,
     "http.request.body.size": req.headers.get("content-length") ?? undefined,
     "url.scheme": url.protocol.replace(":", ""),

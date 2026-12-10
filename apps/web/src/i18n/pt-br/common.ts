@@ -261,6 +261,12 @@ export const common = {
   "common.connectLink.openInStudio": "Abrir no Studio",
   "common.connectLink.claimNote":
     "Ao conectar, {account} no {channel} também fica vinculado à sua conta.",
+  "common.connectLink.signInTitle": "Continuar como {account}",
+  "common.connectLink.signInNote":
+    "Você vai usar o Studio como {account}, o número que conversa com o bot no {channel}.",
+  "common.connectLink.signInReplaces": "Isso encerra a sessão de {email}.",
+  "common.connectLink.linkToMe": "Vincular à minha conta ({email})",
+  "common.connectLink.signedInAs": "Você está conectado como {account}.",
   "common.connectLink.unavailableTitle": "Link indisponível",
   "common.connectLink.unavailable":
     "Este link não aponta para nada que você possa conectar. Peça um novo ao bot.",

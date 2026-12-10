@@ -37,6 +37,8 @@ import {
   ChannelClaimNote,
   ConnectOrgGate,
   LinkUnavailable,
+  provisionalAccount,
+  SignedInAsNote,
   spendChannelClaim,
   useChannelClaim,
 } from "./connect-link";
@@ -75,6 +77,7 @@ function linkPath(org: string, provider: string, claim?: string) {
 }
 
 export default function ConnectRepositoryRoute() {
+  const t = useT();
   const { org, provider } = useParams({ from: ROUTE });
   const { claim } = useSearch({ from: ROUTE });
   if (!isProvider(provider)) return <LinkUnavailable notMember={false} />;
@@ -83,9 +86,21 @@ export default function ConnectRepositoryRoute() {
       org={org}
       claim={claim}
       next={linkPath(org, provider, claim)}
+      app={{
+        name: t(PROVIDER_NAMES[provider]),
+        logo: <ProviderLogo provider={provider} />,
+      }}
     >
       <ConnectRepository provider={provider} />
     </ConnectOrgGate>
+  );
+}
+
+function ProviderLogo({ provider }: { provider: GitProviderKind }) {
+  return (
+    <div className="flex size-14 items-center justify-center rounded-2xl border border-border bg-card">
+      <GitProviderIcon provider={provider} size={28} />
+    </div>
   );
 }
 
@@ -122,12 +137,10 @@ function ConnectRepository({ provider }: { provider: GitProviderKind }) {
   });
 
   const name = t(PROVIDER_NAMES[provider]);
-  const who = [email, org.name].filter(Boolean).join(" · ");
-  const logo = (
-    <div className="flex size-14 items-center justify-center rounded-2xl border border-border bg-card">
-      <GitProviderIcon provider={provider} size={28} />
-    </div>
-  );
+  const who = [provisionalAccount(email) ?? email, org.name]
+    .filter(Boolean)
+    .join(" · ");
+  const logo = <ProviderLogo provider={provider} />;
 
   if (capabilities.isPending || accounts.isPending) return <CenteredSpinner />;
 
@@ -175,6 +188,7 @@ function ConnectRepository({ provider }: { provider: GitProviderKind }) {
               : undefined
           }
         >
+          <SignedInAsNote email={email} />
           <ChannelClaimNote claim={claim.data} />
           <div className="overflow-hidden rounded-xl border border-border bg-card text-left">
             {account ? (
@@ -232,6 +246,7 @@ function ConnectRepository({ provider }: { provider: GitProviderKind }) {
                   : undefined
         }
       >
+        {!leaving && <SignedInAsNote email={email} />}
         {!leaving && <ChannelClaimNote claim={claim.data} />}
         {href && (
           <Button

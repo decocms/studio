@@ -64,7 +64,8 @@ import { ExperimentStorage } from "../storage/experiments";
 import { OrganizationBillingStorage } from "../storage/organization-billing";
 import type { Database, Permission } from "../storage/types";
 import { UserStorage } from "../storage/user";
-import { AccessControl } from "./access-control";
+import { isProvisionalUserId } from "../storage/channel-account-takeover";
+import { AccessControl, ForbiddenError } from "./access-control";
 import {
   getFullOrganizationForUser,
   listOrganizationsForUser,
@@ -584,6 +585,12 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
     apiKey: {
       create: async (data) => {
+        // Every key minted for the caller comes through here. A channel
+        // account's provisional user (signed in from a connect link, or its
+        // MCP OAuth token) gets none: a key would outlive the org's takeover.
+        if (db && userId && (await isProvisionalUserId(db, userId))) {
+          throw new ForbiddenError("This account can't create API keys.");
+        }
         // Don't pass headers - Better Auth treats requests with headers as "client" requests
         // and blocks server-only properties like `permissions`. By not passing headers and
         // providing userId in the body, Better Auth treats this as a server-side call.

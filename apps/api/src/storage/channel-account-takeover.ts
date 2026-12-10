@@ -1,7 +1,33 @@
-import { channelAccountEmail } from "@decocms/shared/auth/bot-account";
+import { createHash } from "node:crypto";
+import {
+  channelAccountEmail,
+  DEX_EMAIL,
+} from "@decocms/shared/auth/bot-account";
+import { getWellKnownSelfConnection } from "@decocms/shared/sdk";
 import { type Kysely, sql, type Transaction } from "kysely";
+import { getBaseUrl } from "../core/server-constants";
 import type { ChannelAccountRef } from "./channel-accounts";
 import type { Database } from "./types";
+
+/**
+ * How a connect link's token is stored (migration 297): it signs a person
+ * in, so the database never holds it as it is.
+ */
+export function claimTokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+/**
+ * The stored ids a link's token matches: its hash, and, while pods from
+ * before migration 297 may still write them, the token itself. A token
+ * always starts `chc_`, which a hash never does, so a hash sent as a token
+ * matches nothing.
+ */
+// ponytail: drop the plaintext match one release after 297 is everywhere.
+export function claimIdsOf(token: string): string[] {
+  const hash = claimTokenHash(token);
+  return token.startsWith("chc_") ? [hash, token] : [hash];
+}
 
 /**
  * Serializes work on one channel account across transactions: provisioning
@@ -16,7 +42,13 @@ export async function lockChannelAccount(
   );
 }
 
-/** Whether the user has signed in or can: an `account` or a `session` row. */
+/**
+ * Whether the user has a login of its own: an `account` row (password,
+ * social, SSO) or a passkey. A session alone isn't one: a provisional user
+ * signs in by following a connect link sent to its channel account
+ * (`auth/channel-claim-sign-in.ts`), which only proves it holds the
+ * account.
+ */
 export async function hasLogin(
   db: Kysely<Database>,
   userId: string,
@@ -24,7 +56,7 @@ export async function hasLogin(
   const rows = await sql<{ one: number }>`
     select 1 as one from account where "userId" = ${userId}
     union all
-    select 1 from session where "userId" = ${userId}
+    select 1 from passkey where "userId" = ${userId}
     limit 1
   `.execute(db);
   return rows.rows.length > 0;
@@ -54,7 +86,7 @@ export async function markProvisionalUser(
 /**
  * Whether `userId` is the provisional user Studio made for this channel
  * account: provisioning recorded it, it still has the account's address, and
- * it has never signed in. Anyone else is a person, not a placeholder.
+ * it has no login of its own. Anyone else is a person, not a placeholder.
  */
 export async function isProvisionalUser(
   db: Kysely<Database>,
@@ -93,12 +125,11 @@ export class ChannelTakeoverBlockedError extends Error {
 }
 
 /**
- * Not moved to the claimant. Sign-in rows must not exist for a provisional
+ * Not moved to the claimant. Login rows must not exist for a provisional
  * user, and the check after the move refuses any; memberships are handled on
  * their own; the provisional record goes with the user.
  */
 const NOT_MOVED = new Set([
-  "public.session",
   "public.account",
   "public.passkey",
   "public.twoFactor",
@@ -110,12 +141,12 @@ const NOT_MOVED = new Set([
 
 /**
  * Credentials the provisional user holds are revoked rather than moved: they
- * would act as the claimant. Its API keys bound to this org are the
- * exception (`isBoundTo`): Studio minted them for the org's own connections,
- * they keep working only in this org, and the org's owner already holds
- * that much.
+ * would act as the claimant. That includes its sessions, from following
+ * a connect link sent to the account. Its API keys bound to this org from
+ * before it ever signed in are the exception (`keptKeys`).
  */
 const REVOKED = new Set([
+  "public.session",
   "public.oauthAccessToken",
   "public.oauthConsent",
   "public.oauthApplication",
@@ -309,11 +340,145 @@ function isBoundTo(metadata: unknown, organizationId: string): boolean {
   );
 }
 
-/** The provisional user's credentials, except its keys bound to this org. */
+/**
+ * The provisional user's API keys that go to the claimant: those bound to
+ * this org (`isBoundTo`), which Studio minted for the org's own connections.
+ * They keep working only in this org, and its owner already holds that
+ * much. None once anyone signed in as the user (`cleanSlate`).
+ */
+async function keptKeys(
+  trx: Transaction<Database>,
+  move: Move,
+  signedIn: boolean,
+): Promise<Set<string>> {
+  if (signedIn) return new Set();
+  const { rows } = await sql<{ id: string; metadata: unknown }>`
+    select id, metadata from apikey where "userId" = ${move.from}
+  `.execute(trx);
+  return new Set(
+    rows
+      .filter((key) => isBoundTo(key.metadata, move.organizationId))
+      .map((key) => key.id),
+  );
+}
+
+/** Whether `userId` is a channel account's provisional user. */
+export async function isProvisionalUserId(
+  db: Kysely<Database>,
+  userId: string,
+): Promise<boolean> {
+  const row = await db
+    .selectFrom("channel_account_provisional_users")
+    .select("user_id")
+    .where("user_id", "=", userId)
+    .executeTakeFirst();
+  return !!row;
+}
+
+/**
+ * Whoever followed a link sent to the account held a session as the
+ * provisional user, the org's owner, and could plant what would act for
+ * the claimant later. Once anyone has, the org is handed over clean: only
+ * Dex and the claimant stay members, invitations and invite links go, the
+ * automations and connections the user made are turned off, its model keys
+ * and the org's SSO go, the self connection is put back as provisioning
+ * made it, and none of its keys are kept (`keptKeys`; the caller mints the
+ * self connection a new one: `reissueSelfConnection`).
+ */
+async function cleanSlate(
+  trx: Transaction<Database>,
+  move: Move,
+): Promise<string[]> {
+  const { rows: removed } = await sql<{ userId: string }>`
+    delete from member m
+    where m."organizationId" = ${move.organizationId}
+      and m."userId" not in (${move.from}, ${move.to})
+      and not exists (
+        select 1 from "user" u where u.id = m."userId" and u.email = ${DEX_EMAIL}
+      )
+    returning m."userId"
+  `.execute(trx);
+  await sql`
+    delete from invitation where "organizationId" = ${move.organizationId}
+  `.execute(trx);
+  await trx
+    .updateTable("organization_invite_links")
+    .set({ revoked_at: new Date() })
+    .where("organization_id", "=", move.organizationId)
+    .where("revoked_at", "is", null)
+    .execute();
+  const made = trx
+    .selectFrom("automations")
+    .select("id")
+    .where("organization_id", "=", move.organizationId)
+    .where("created_by", "=", move.from)
+    // Built-ins can't be edited, and run as the org, not as their creator.
+    .where("system_key", "is", null);
+  await trx
+    .deleteFrom("automation_triggers")
+    .where("automation_id", "in", made)
+    .execute();
+  await trx
+    .updateTable("automations")
+    .set({ active: false })
+    .where("id", "in", made)
+    .execute();
+  // Its connections would get the claimant's x-studio-token on the next
+  // call; the claimant turns each back on. Agents (VIRTUAL) send nothing.
+  const self = `${move.organizationId}_self`;
+  const planted = trx
+    .selectFrom("connections")
+    .select("id")
+    .where("organization_id", "=", move.organizationId)
+    .where("created_by", "=", move.from);
+  await trx
+    .deleteFrom("downstream_tokens")
+    .where("connectionId", "in", planted)
+    .execute();
+  await trx
+    .updateTable("connections")
+    .set({ status: "inactive" })
+    .where("id", "in", planted)
+    .where("id", "!=", self)
+    .where("connection_type", "!=", "VIRTUAL")
+    .execute();
+  // The self connection as provisioning made it; the caller mints its key
+  // (`reissueSelfConnection`). Until then it has none.
+  await trx
+    .updateTable("connections")
+    .set({
+      connection_url: getWellKnownSelfConnection(
+        getBaseUrl(),
+        move.organizationId,
+      ).connection_url,
+      connection_headers: null,
+      oauth_config: null,
+      connection_token: null,
+    })
+    .where("id", "=", self)
+    .execute();
+  // Model keys it added could send the claimant's chats to its own
+  // endpoint or account; the org's provisioned Deco key stays.
+  await trx
+    .deleteFrom("ai_provider_keys")
+    .where("organization_id", "=", move.organizationId)
+    .where("created_by", "=", move.from)
+    .where("provider_id", "!=", "deco")
+    .execute();
+  // Only an owner sets SSO, and it was the only one.
+  await trx
+    .deleteFrom("org_sso_config")
+    .where("organization_id", "=", move.organizationId)
+    .execute();
+  return removed.map((row) => row.userId);
+}
+
+/** The provisional user's credentials, except the keys it hands over. */
 async function revokeCredentials(
   trx: Transaction<Database>,
   refs: UserReference[],
   move: Move,
+  signedIn: boolean,
 ): Promise<void> {
   for (const ref of refs) {
     if (!REVOKED.has(nameOf(ref))) continue;
@@ -322,12 +487,11 @@ async function revokeCredentials(
       where ${sql.id(ref.column)} = ${move.from}
     `.execute(trx);
   }
-  const { rows: keys } = await sql<{ id: string; metadata: unknown }>`
-    select id, metadata from apikey where "userId" = ${move.from}
+  const kept = await keptKeys(trx, move, signedIn);
+  const { rows: keys } = await sql<{ id: string }>`
+    select id from apikey where "userId" = ${move.from}
   `.execute(trx);
-  const revoked = keys
-    .filter((key) => !isBoundTo(key.metadata, move.organizationId))
-    .map((key) => key.id);
+  const revoked = keys.filter((key) => !kept.has(key.id)).map((key) => key.id);
   if (revoked.length > 0) {
     await sql`delete from apikey where id = any(${revoked}::text[])`.execute(
       trx,
@@ -389,7 +553,7 @@ async function makeOwner(
  * the org (the self connection and its API key, agents, automations, AI
  * provider key, chats…) becomes theirs, its other credentials are revoked,
  * and the provisional user is deleted. Other members, Dex among them, are
- * left as they are.
+ * left as they are, unless someone signed in as the user (`cleanSlate`).
  *
  * Fails closed: a provisional user that is a member elsewhere, a duplicate
  * the move can't drop safely (`reassign`), or any reference still left
@@ -403,7 +567,7 @@ async function makeOwner(
 export async function takeOverProvisionalUser(
   trx: Transaction<Database>,
   input: { organizationId: string; provisionalUserId: string; userId: string },
-): Promise<void> {
+): Promise<{ cleanSlate: boolean; removedMembers: string[] }> {
   const move = {
     organizationId: input.organizationId,
     from: input.provisionalUserId,
@@ -417,10 +581,18 @@ export async function takeOverProvisionalUser(
     .executeTakeFirst();
   if (elsewhere) throw new ChannelTakeoverBlockedError("member_elsewhere");
 
+  const record = await trx
+    .selectFrom("channel_account_provisional_users")
+    .select("verified_at")
+    .where("user_id", "=", move.from)
+    .executeTakeFirst();
+  const signedIn = !!record?.verified_at;
+  const removedMembers = signedIn ? await cleanSlate(trx, move) : [];
+
   await makeOwner(trx, move);
   const refs = await userReferences(trx);
   const referenced = await referencedTables(trx);
-  await revokeCredentials(trx, refs, move);
+  await revokeCredentials(trx, refs, move, signedIn);
   for (const ref of refs) {
     const name = nameOf(ref);
     if (NOT_MOVED.has(name) || REVOKED.has(name)) continue;
@@ -431,4 +603,8 @@ export async function takeOverProvisionalUser(
 
   await trx.deleteFrom("member").where("userId", "=", move.from).execute();
   await trx.deleteFrom("user").where("id", "=", move.from).execute();
+  return {
+    cleanSlate: signedIn,
+    removedMembers: [move.from, ...removedMembers],
+  };
 }

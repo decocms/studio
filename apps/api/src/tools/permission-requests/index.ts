@@ -26,6 +26,7 @@ import {
   type StudioContext,
 } from "@/core/studio-context";
 import { posthog } from "@/posthog";
+import { isProvisionalUserId } from "@/storage/channel-account-takeover";
 import type { PermissionRequestView } from "@/storage/permission-requests";
 
 /** How long a request can be decided. */
@@ -474,6 +475,10 @@ async function mintKey(
   org: { id: string; slug?: string; name?: string },
   request: PermissionRequestView,
 ): Promise<void> {
+  // What `boundAuth.apiKey.create` refuses: this key isn't the caller's.
+  if (await isProvisionalUserId(ctx.db, request.requester.id)) {
+    throw new ForbiddenError("This account can't create API keys.");
+  }
   const created = await ctx.authInstance.api.createApiKey({
     body: {
       name: `Permission request ${request.id}`,
