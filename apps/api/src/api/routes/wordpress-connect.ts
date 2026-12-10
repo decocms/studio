@@ -22,14 +22,9 @@
 
 import { createHash } from "node:crypto";
 import type { ConnectionEntity } from "@decocms/shared/sdk";
-import {
-  BOT_EXTRAS_ROLE,
-  hasAdminRole,
-  rolesOf,
-} from "@decocms/shared/auth/roles";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { dexUserId, ensureBotExtrasRole } from "@/auth/bot-role";
+import { dexUserId } from "@/auth/bot-role";
 import { ForbiddenError } from "@/core/access-control";
 import { getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
@@ -46,6 +41,7 @@ import {
   WordpressConnectStateStorage,
 } from "@/storage/wordpress-connect-states";
 import { notifyConnected } from "@/tools/channels/worker";
+import { grantConnectionToBot } from "@/tools/permission-requests/grant-to-bot";
 import { connectionSecretFields } from "@/tools/connection/secret-fields";
 import type { Env } from "../hono-env";
 
@@ -370,33 +366,19 @@ async function saveConnection(
 }
 
 /**
- * Lets Dex use the connection now, as an approved permission request would:
- * the whole connection, added to the org's `bot-extras` role. Only when the
- * person connecting may edit roles (owner or admin) and Dex is a member with
- * that role; otherwise Dex asks for it with a permission request. Whether
- * Dex has it.
+ * Lets Dex use the connection now, as an approved permission request would
+ * (`grantConnectionToBot`): only when the person connecting is an owner or
+ * admin and Dex is a member with the `bot-extras` role; otherwise Dex asks
+ * for it with a permission request. Whether Dex has it.
  */
 async function grantToDex(
   ctx: StudioContext,
   organizationId: string,
   connectionId: string,
 ): Promise<boolean> {
-  if (!hasAdminRole(ctx.organization?.role)) return false;
   const dexId = await dexUserId(ctx.db);
   if (!dexId) return false;
-  const member = await ctx.db
-    .selectFrom("member")
-    .select("role")
-    .where("organizationId", "=", organizationId)
-    .where("userId", "=", dexId)
-    .executeTakeFirst();
-  if (!rolesOf(member?.role).includes(BOT_EXTRAS_ROLE)) return false;
-  await ensureBotExtrasRole(ctx.db, organizationId);
-  return ctx.storage.permissionRequests.addToRole(
-    organizationId,
-    BOT_EXTRAS_ROLE,
-    { [connectionId]: ["*"] },
-  );
+  return grantConnectionToBot(ctx, organizationId, dexId, connectionId);
 }
 
 /** A browser session of a member who may create connections, or why not. */
