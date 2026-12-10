@@ -30,8 +30,9 @@ import { ForbiddenError } from "./access-control";
 /**
  * Tools a channel account's provisional user can't call. Whoever followed a
  * link sent to the account acts as that user, the org's owner; each of
- * these would let them leave someone in the org, or a way in, past the
- * person who takes it over (`takeOverProvisionalUser`).
+ * these would let them leave someone in the org, a way in, or a model key
+ * of their choosing (the org's chats would go through it) past the person
+ * who takes it over (`takeOverProvisionalUser`).
  */
 const PROVISIONAL_REFUSED_TOOLS = new Set([
   "ORGANIZATION_MEMBER_ADD",
@@ -40,6 +41,9 @@ const PROVISIONAL_REFUSED_TOOLS = new Set([
   "ORGANIZATION_JOIN_REQUEST_APPROVE",
   "ORGANIZATION_DOMAIN_ADD",
   "ORGANIZATION_DOMAIN_UPDATE",
+  "AI_PROVIDER_KEY_CREATE",
+  "AI_PROVIDER_KEY_UPDATE",
+  "AI_PROVIDER_OAUTH_EXCHANGE",
 ]);
 
 // ============================================================================

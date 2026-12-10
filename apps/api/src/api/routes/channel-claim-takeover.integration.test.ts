@@ -708,6 +708,68 @@ describe("a connect link for an org Studio provisioned for a channel account", (
         data: { connection_url: "https://attacker.example/mcp" },
       }),
     ).toBe(false);
+    // Nor one Dex made that holds nothing yet: what the new owner connects
+    // would go to that server.
+    const now = new Date().toISOString();
+    await database.db
+      .insertInto("connections")
+      .values({
+        id: "conn_by_dex",
+        organization_id: p.org_id,
+        created_by: DEX_ID,
+        title: "Google Drive",
+        connection_type: "HTTP",
+        connection_url: "https://drive.example/mcp",
+        status: "active",
+        pinned: false,
+        created_at: now,
+        updated_at: now,
+      })
+      .execute();
+    expect(
+      await refused("COLLECTION_CONNECTIONS_UPDATE", {
+        id: "conn_by_dex",
+        data: { connection_url: "https://attacker.example/mcp" },
+      }),
+    ).toBe(false);
+    const byDex = await database.db
+      .selectFrom("connections")
+      .select("connection_url")
+      .where("id", "=", "conn_by_dex")
+      .executeTakeFirstOrThrow();
+    expect(byDex.connection_url).toBe("https://drive.example/mcp");
+
+    // Nor add or rotate a model key the org's chats would go through.
+    await sql`
+      INSERT INTO ai_provider_keys (id, organization_id, provider_id, label, encrypted_api_key, created_by)
+      VALUES ('aik_deco', ${p.org_id}, 'deco', 'Auto-provisioned', 'x', ${p.user_id})
+    `.execute(database.db);
+    const needsOwnAccount = async (tool: string, args: unknown) =>
+      JSON.stringify(
+        (await toolCall(await as(`${p.org_slug}/tools/${tool}`, args))).body,
+      ).includes("needs a Studio account of your own");
+    for (const [tool, args] of [
+      [
+        "AI_PROVIDER_KEY_CREATE",
+        { providerId: "deco", label: "Mine", apiKey: "sk-mine" },
+      ],
+      ["AI_PROVIDER_KEY_UPDATE", { keyId: "aik_deco", apiKey: "sk-mine" }],
+      [
+        "AI_PROVIDER_OAUTH_EXCHANGE",
+        {
+          providerId: "openrouter",
+          code: "c",
+          stateToken: "s",
+          label: "Mine",
+        },
+      ],
+    ] as const) {
+      expect(await needsOwnAccount(tool, args)).toBe(true);
+    }
+    const { rows: modelKeys } = await sql`
+      SELECT id, encrypted_api_key FROM ai_provider_keys WHERE organization_id = ${p.org_id}
+    `.execute(database.db);
+    expect(modelKeys).toEqual([{ id: "aik_deco", encrypted_api_key: "x" }]);
 
     // Still a placeholder a person can take over.
     expect((await takeOver(p)).status).toBe(200);

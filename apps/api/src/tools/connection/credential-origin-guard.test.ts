@@ -94,14 +94,12 @@ describe("assertMayMoveCredentials", () => {
     );
   });
 
-  test("a channel account's provisional user can't, owner or not", async () => {
-    await expect(
-      assertMayMoveCredentials(
-        ctx("owner", false, true),
-        connection({ connection_token: "t" }),
-        elsewhere,
-      ),
-    ).rejects.toThrow(/owners and admins/);
+  test("a channel account's provisional user can't, owner or not, credentials or not", async () => {
+    for (const conn of [connection({ connection_token: "t" }), connection()]) {
+      await expect(
+        assertMayMoveCredentials(ctx("owner", false, true), conn, elsewhere),
+      ).rejects.toThrow(/This account can't/);
+    }
   });
 
   test("owners and admins can move it", async () => {

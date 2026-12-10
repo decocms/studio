@@ -58,11 +58,15 @@ export async function assertMayMoveCredentials(
 ): Promise<void> {
   if (!changesCredentialOrigin(existing.connection_url, finalUrl)) return;
   // A channel account's provisional user owns its org, but whoever followed
-  // a link sent to the account acts as it: not even an owner of that kind
-  // may send the org's saved credentials elsewhere.
+  // a link sent to the account acts as it: it moves no connection, even one
+  // with nothing stored yet (what the new owner connects would follow it).
   const actorId = ctx.auth.user?.id ?? ctx.auth.apiKey?.userId;
-  const provisional = actorId && (await isProvisionalUserId(ctx.db, actorId));
-  if (!provisional && hasAdminRole(ctx.access.getRole())) return;
+  if (actorId && (await isProvisionalUserId(ctx.db, actorId))) {
+    throw new ForbiddenError(
+      "This account can't point a connection at another server",
+    );
+  }
+  if (hasAdminRole(ctx.access.getRole())) return;
   if (!(await hasStoredCredentials(ctx, existing))) return;
   throw new ForbiddenError(
     "Only organization owners and admins can point a connection with saved credentials at another server",
