@@ -24,6 +24,23 @@ import {
   type PlanFeature,
 } from "./plan-feature-gate";
 import { recordGenericToolExecutionMetrics } from "@/monitoring/record-generic-tool-metrics";
+import { isProvisionalUserId } from "@/storage/channel-account-takeover";
+import { ForbiddenError } from "./access-control";
+
+/**
+ * Tools a channel account's provisional user can't call. Whoever followed a
+ * link sent to the account acts as that user, the org's owner; each of
+ * these would let them leave someone in the org, or a way in, past the
+ * person who takes it over (`takeOverProvisionalUser`).
+ */
+const PROVISIONAL_REFUSED_TOOLS = new Set([
+  "ORGANIZATION_MEMBER_ADD",
+  "ORGANIZATION_MEMBER_UPDATE_ROLE",
+  "ORGANIZATION_INVITE_LINK_CREATE",
+  "ORGANIZATION_JOIN_REQUEST_APPROVE",
+  "ORGANIZATION_DOMAIN_ADD",
+  "ORGANIZATION_DOMAIN_UPDATE",
+]);
 
 // ============================================================================
 // Tool Definition Types
@@ -224,6 +241,17 @@ export function defineTool<
                 ) {
                   throw new OrgBlockedError(
                     `This organization is blocked: ${definition.name} is unavailable until the block is resolved`,
+                  );
+                }
+
+                const actorId = ctx.auth.user?.id ?? ctx.auth.apiKey?.userId;
+                if (
+                  PROVISIONAL_REFUSED_TOOLS.has(definition.name) &&
+                  actorId &&
+                  (await isProvisionalUserId(ctx.db, actorId))
+                ) {
+                  throw new ForbiddenError(
+                    `${definition.name} needs a Studio account of your own`,
                   );
                 }
 

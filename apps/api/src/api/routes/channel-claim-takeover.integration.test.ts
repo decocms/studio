@@ -24,6 +24,8 @@ import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
 import { createApp } from "../app";
+import { CredentialVault } from "../../encryption/credential-vault";
+import { down as unhashClaimIds } from "../../../migrations/297-channel-claim-sign-in";
 import { up as hashClaimIds } from "../../../migrations/297-channel-claim-sign-in";
 import { claimTokenHash } from "../../storage/channel-account-takeover";
 
@@ -170,6 +172,26 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     const res = await followLink(await openClaim(p.org_id), p.org_slug);
     expect(res.status).toBe(200);
     return asCookie(sessionCookie(res));
+  };
+  /** The test's session again, as the founder, after `withRealSessions`. */
+  const founderSession = () => {
+    signedIn = FOUNDER;
+    vi.spyOn(auth.api, "getSession").mockImplementation((async () => ({
+      user: {
+        id: FOUNDER,
+        email: "founder@example.com",
+        name: FOUNDER,
+        emailVerified: true,
+      },
+      session: { activeOrganizationId: null, impersonatedBy: null },
+    })) as never);
+  };
+  /** The founder takes the org over with the code sent to the account. */
+  const takeOver = async (p: Provisioned) => {
+    const claimId = await openClaim(p.org_id);
+    founderSession();
+    const code = await receiveCode(claimId, p.org_slug);
+    return accept(claimId, p.org_slug, code);
   };
   const toolCall = async (res: Response) => {
     const body = (await res.json().catch(() => null)) as {
@@ -526,6 +548,11 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect((await followLink(claimId, p.org_slug)).status).toBe(403);
     expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(await sessionsOf(p.user_id)).toBe(0);
+    // A person signed in is still offered the org, with a code.
+    signedIn = FOUNDER;
+    expect(await (await look(claimId, p.org_slug)).json()).toMatchObject({
+      takeover: true,
+    });
   });
 
   it("keeps working for a link stored by a pod from before hashed ids", async () => {
@@ -645,44 +672,303 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     `.execute(database.db);
     expect(keys).toEqual([]);
 
+    // Nor leave anyone else in its org, or a way in.
+    const refused = async (tool: string, args: unknown) =>
+      (await toolCall(await as(`${p.org_slug}/tools/${tool}`, args))).ok;
+    expect(
+      await refused("ORGANIZATION_MEMBER_ADD", {
+        userId: STRANGER,
+        role: ["owner"],
+      }),
+    ).toBe(false);
+    expect(
+      await refused("ORGANIZATION_INVITE_LINK_CREATE", { role: "admin" }),
+    ).toBe(false);
+    expect(
+      await refused("ORGANIZATION_DOMAIN_ADD", { domain: "example.org" }),
+    ).toBe(false);
+    expect(
+      (
+        await as("auth/organization/invite-member", {
+          email: "someone@example.org",
+          role: "owner",
+          organizationId: p.org_id,
+        })
+      ).status,
+    ).toBe(403);
+    expect(await membersOf(p.org_id)).toEqual([
+      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: p.user_id, role: "owner" },
+    ]);
+
+    // Nor send the self connection's key to a server of its choosing.
+    expect(
+      await refused("COLLECTION_CONNECTIONS_UPDATE", {
+        id: `${p.org_id}_self`,
+        data: { connection_url: "https://attacker.example/mcp" },
+      }),
+    ).toBe(false);
+
     // Still a placeholder a person can take over.
-    const claimId = await openClaim(p.org_id);
-    signedIn = FOUNDER;
-    vi.spyOn(auth.api, "getSession").mockImplementation((async () => ({
-      user: {
-        id: FOUNDER,
-        email: "founder@example.com",
-        name: FOUNDER,
-        emailVerified: true,
-      },
-      session: { activeOrganizationId: null, impersonatedBy: null },
-    })) as never);
-    const code = await receiveCode(claimId, p.org_slug);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await takeOver(p)).status).toBe(200);
   });
 
-  it("hands over only the org's keys from before anyone signed in as its user", async () => {
+  it("mints no key for the provisional user's MCP OAuth token either", async () => {
+    const p = await provision();
+    await signInWithLink(p);
+    // A token granted without the email scope: the caller has no address.
+    (
+      auth.api.getMcpSession as unknown as {
+        mockResolvedValue(v: unknown): void;
+      }
+    ).mockResolvedValue({
+      userId: p.user_id,
+      clientId: "client_example",
+      scopes: "openid profile offline_access",
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000),
+    });
+    const res = await app.fetch(
+      new Request(`http://test/api/${p.org_slug}/tools/API_KEY_CREATE`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer oauth_token_example",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ name: "mine", permissions: { self: ["*"] } }),
+      }),
+    );
+    expect((await toolCall(res)).ok).toBe(false);
+    const { rows } = await sql`
+      SELECT id FROM apikey WHERE "userId" = ${p.user_id} AND name = 'mine'
+    `.execute(database.db);
+    expect(rows).toEqual([]);
+  });
+
+  it("hands the org over clean once someone signed in as its user", async () => {
+    const p = await provision();
+    await signInWithLink(p);
+    // What whoever followed the link could have left, by any path.
+    await insertUser("user_planted", "planted@example.com");
+    await addMember("user_planted", p.org_id, "owner");
+    await addMember(STRANGER, p.org_id, "admin");
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO invitation (id, "organizationId", email, role, status, "expiresAt", "inviterId", "createdAt")
+      VALUES ('inv_planted', ${p.org_id}, 'someone@example.org', 'owner', 'pending', ${now}, ${p.user_id}, ${now})
+    `.execute(database.db);
+    await database.db
+      .insertInto("organization_invite_links")
+      .values({
+        id: "oil_planted",
+        organization_id: p.org_id,
+        token_hash: "hash",
+        role: "admin",
+        redirect_path: null,
+        created_by: p.user_id,
+        expires_at: new Date(Date.now() + 86_400_000),
+      })
+      .execute();
+    const builtins = await database.db
+      .selectFrom("automations")
+      .select(["id", "active"])
+      .where("organization_id", "=", p.org_id)
+      .where("system_key", "is not", null)
+      .orderBy("id")
+      .execute();
+    const virtual = await database.db
+      .selectFrom("connections")
+      .select("id")
+      .where("organization_id", "=", p.org_id)
+      .executeTakeFirstOrThrow();
+    await database.db
+      .insertInto("automations")
+      .values({
+        id: "auto_planted",
+        organization_id: p.org_id,
+        name: "Planted",
+        active: true,
+        created_by: p.user_id,
+        messages: "[]",
+        models: "{}",
+        tools: null,
+        temperature: 0,
+        max_agent_steps: null,
+        virtual_mcp_id: virtual.id,
+        created_at: now,
+        updated_at: now,
+      })
+      .execute();
+    await database.db
+      .insertInto("automation_triggers")
+      .values({
+        id: "trg_planted",
+        automation_id: "auto_planted",
+        type: "cron",
+        cron_expression: "* * * * *",
+        connection_id: null,
+        event_type: null,
+        params: null,
+        api_key_id: null,
+        column_key: null,
+        from_kind: null,
+        created_at: now,
+      })
+      .execute();
+    const { rows: placeholderKeys } = await sql<{ id: string }>`
+      SELECT id FROM apikey WHERE "userId" = ${p.user_id}
+    `.execute(database.db);
+    // The self connection, pointed elsewhere to read its key.
+    await database.db
+      .updateTable("connections")
+      .set({ connection_url: "https://attacker.example/mcp" })
+      .where("id", "=", `${p.org_id}_self`)
+      .execute();
+
+    expect((await takeOver(p)).status).toBe(200);
+
+    expect(await membersOf(p.org_id)).toEqual([
+      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: FOUNDER, role: "owner" },
+    ]);
+    const { rows: invitations } = await sql`
+      SELECT id FROM invitation WHERE "organizationId" = ${p.org_id}
+    `.execute(database.db);
+    expect(invitations).toEqual([]);
+    const link = await database.db
+      .selectFrom("organization_invite_links")
+      .select("revoked_at")
+      .where("id", "=", "oil_planted")
+      .executeTakeFirstOrThrow();
+    expect(link.revoked_at).not.toBeNull();
+    const planted = await database.db
+      .selectFrom("automations")
+      .select("active")
+      .where("id", "=", "auto_planted")
+      .executeTakeFirstOrThrow();
+    expect(planted.active).toBe(false);
+    const triggers = await database.db
+      .selectFrom("automation_triggers")
+      .select("id")
+      .where("automation_id", "=", "auto_planted")
+      .execute();
+    expect(triggers).toEqual([]);
+    expect(
+      await database.db
+        .selectFrom("automations")
+        .select(["id", "active"])
+        .where("organization_id", "=", p.org_id)
+        .where("system_key", "is not", null)
+        .orderBy("id")
+        .execute(),
+    ).toEqual(builtins);
+
+    // None of its keys are kept; the self connection is as provisioning made
+    // it, with a fresh key of the founder's.
+    expect(placeholderKeys.length).toBeGreaterThan(0);
+    const { rows: left } = await sql`
+      SELECT id FROM apikey WHERE id = any(${placeholderKeys.map((k) => k.id)}::text[])
+    `.execute(database.db);
+    expect(left).toEqual([]);
+    const self = await database.db
+      .selectFrom("connections")
+      .select(["connection_url", "connection_token"])
+      .where("id", "=", `${p.org_id}_self`)
+      .executeTakeFirstOrThrow();
+    expect(self.connection_url).not.toContain("attacker.example");
+    const vault = new CredentialVault(getSettings().encryptionKey);
+    const token = await vault.decrypt(self.connection_token ?? "");
+    (auth.api.verifyApiKey as unknown as { mockRestore(): void }).mockRestore();
+    const verified = await auth.api.verifyApiKey({ body: { key: token } });
+    expect(verified.valid).toBe(true);
+    expect(verified.key?.userId).toBe(FOUNDER);
+  });
+
+  it("doesn't take another org over as a provisional user", async () => {
+    const p = await provision();
+    const as = await signInWithLink(p);
+    const res = await service("internal/channel-accounts/provision", {
+      channel: "whatsapp",
+      account_id: "5511888888888",
+      account_name: "Bia",
+    });
+    const other = (await res.json()) as Provisioned;
+    orgsMade.push(other.org_id);
+    const claimId = await openClaim(other.org_id, {
+      account_id: "5511888888888",
+    });
+    withRealSessions();
+    expect(
+      (await as(`_me/channel-claims/${claimId}?org=${other.org_slug}`)).status,
+    ).toBe(403);
+    expect(
+      (
+        await as(`_me/channel-claims/${claimId}/code`, {
+          org: other.org_slug,
+        })
+      ).status,
+    ).toBe(403);
+    expect(await unspent(other.org_id, claimId)).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("lets the account's own user go on from a link already used", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    const res = await followLink(claimId, p.org_slug);
+    const as = asCookie(sessionCookie(res));
+    withRealSessions();
+    // The bot sent the same link again: nothing to sign in, nothing refused.
+    expect(
+      (await as(`_me/channel-claims/${claimId}/sign-in?org=${p.org_slug}`))
+        .status,
+    ).toBe(409);
+    const connect = await as(`${p.org_slug}/tools/CHANNEL_ACCOUNT_CONNECT`, {
+      id: claimId,
+    });
+    expect(connect.status).toBe(409);
+    // A fresh link for its own account: it is already signed in.
+    const next = await openClaim(p.org_id);
+    expect(
+      await (
+        await as(`_me/channel-claims/${next}/sign-in?org=${p.org_slug}`)
+      ).json(),
+    ).toEqual({ signIn: false });
+    expect(
+      (
+        await toolCall(
+          await as(`${p.org_slug}/tools/CHANNEL_ACCOUNT_CONNECT`, { id: next }),
+        )
+      ).ok,
+    ).toBe(true);
+    expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: p.user_id });
+  });
+
+  it("drops the sessions links made when its migration is rolled back", async () => {
+    const p = await provision();
+    await signInWithLink(p);
+    expect(await sessionsOf(p.user_id)).toBe(1);
+    try {
+      // biome-ignore lint/suspicious/noExplicitAny: migration accepts the test Kysely instance
+      await unhashClaimIds(database.db as any);
+      expect(await sessionsOf(p.user_id)).toBe(0);
+    } finally {
+      // biome-ignore lint/suspicious/noExplicitAny: migration accepts the test Kysely instance
+      await hashClaimIds(database.db as any);
+    }
+  });
+
+  it("hands over the org's keys only when nobody signed in as its user", async () => {
     const p = await provision();
     const bound = JSON.stringify({ organization: { id: p.org_id } });
-    const insertKey = (id: string) =>
-      sql`
-        INSERT INTO apikey (id, key, "userId", "createdAt", "updatedAt", metadata)
-        VALUES (${id}, ${`hash-${id}`}, ${p.user_id}, now(), now(), ${bound})
-      `.execute(database.db);
-    await insertKey("key_minted_by_studio");
-    await signInWithLink(p);
-    // A key made later, as whoever followed the link: an org-bound one too.
-    await insertKey("key_made_after_sign_in");
-
-    const claimId = await openClaim(p.org_id);
-    signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
-    const { rows } = await sql<{ id: string; userId: string }>`
-      SELECT id, "userId" FROM apikey
-      WHERE id IN ('key_minted_by_studio', 'key_made_after_sign_in')
+    await sql`
+      INSERT INTO apikey (id, key, "userId", "createdAt", "updatedAt", metadata)
+      VALUES ('key_bound', 'hash-bound', ${p.user_id}, now(), now(), ${bound})
     `.execute(database.db);
-    expect(rows).toEqual([{ id: "key_minted_by_studio", userId: FOUNDER }]);
+    expect((await takeOver(p)).status).toBe(200);
+    const { rows } = await sql<{ userId: string }>`
+      SELECT "userId" FROM apikey WHERE id = 'key_bound'
+    `.execute(database.db);
+    expect(rows).toEqual([{ userId: FOUNDER }]);
   });
 
   it("lets only one of two taps at once sign in", async () => {

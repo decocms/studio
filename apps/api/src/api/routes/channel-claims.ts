@@ -19,7 +19,11 @@ import { z } from "zod";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { ForbiddenError } from "@/core/access-control";
 import type { StudioContext } from "@/core/studio-context";
-import { ChannelTakeoverBlockedError } from "@/storage/channel-account-takeover";
+import { reissueSelfConnection } from "@/auth/org";
+import {
+  ChannelTakeoverBlockedError,
+  isProvisionalUserId,
+} from "@/storage/channel-account-takeover";
 import { TAKEOVER_CODE_MAX_ATTEMPTS } from "@/storage/channel-account-codes";
 import {
   signsIn,
@@ -81,6 +85,14 @@ async function prepare(
     return {
       status: 403,
       error: "An impersonated session can't take over an organization.",
+    };
+  }
+  // Signed in from a connect link: a channel account's placeholder, not a
+  // person who can own another account's org.
+  if (await isProvisionalUserId(ctx.db, user.id)) {
+    return {
+      status: 403,
+      error: "Sign in with your own Studio account to take this over.",
     };
   }
   if (write) {
@@ -346,12 +358,16 @@ export const createChannelClaimRoutes = () => {
     }
 
     let returnUrl: string;
+    let cleanSlate = false;
+    let removedMembers: string[] = [];
     try {
       const connected = await accounts.connect(p.org.id, p.claim.id, p.userId, {
         takeoverCode: attempt.id,
       });
       if (!connected) return c.json({ error: USED }, 409);
       returnUrl = connected.returnUrl;
+      cleanSlate = connected.cleanSlate;
+      removedMembers = connected.removedMembers;
     } catch (error) {
       if (error instanceof ChannelClaimNotProvisionalError) {
         return c.json({ error: error.message }, 403);
@@ -369,7 +385,21 @@ export const createChannelClaimRoutes = () => {
       }
       throw error;
     }
-    p.ctx.invalidateMemberRole?.(p.userId, p.org.id);
+    for (const userId of [p.userId, ...removedMembers]) {
+      p.ctx.invalidateMemberRole?.(userId, p.org.id);
+    }
+    if (cleanSlate) {
+      // Handed over already; without this the self connection has no key.
+      await reissueSelfConnection(p.org.id, p.userId).catch((error) =>
+        console.error(
+          JSON.stringify({
+            event: "channel_takeover_self_connection_failed",
+            organizationId: p.org.id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        ),
+      );
+    }
     return c.json({
       organization: { id: p.org.id, slug: p.org.slug },
       returnUrl,

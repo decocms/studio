@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { channelAccountEmail } from "@decocms/shared/auth/bot-account";
+import {
+  channelAccountEmail,
+  DEX_EMAIL,
+} from "@decocms/shared/auth/bot-account";
 import { type Kysely, sql, type Transaction } from "kysely";
 import type { ChannelAccountRef } from "./channel-accounts";
 import type { Database } from "./types";
@@ -337,20 +340,18 @@ function isBoundTo(metadata: unknown, organizationId: string): boolean {
 
 /**
  * The provisional user's API keys that go to the claimant: those bound to
- * this org (`isBoundTo`) that Studio minted for the org's own connections,
- * before anyone held a session as the user (`verified_at`). They keep
- * working only in this org, and its owner already holds that much. A key
- * made later was made by whoever followed a link, who must not keep one.
+ * this org (`isBoundTo`), which Studio minted for the org's own connections.
+ * They keep working only in this org, and its owner already holds that
+ * much. None once anyone signed in as the user (`cleanSlate`).
  */
 async function keptKeys(
   trx: Transaction<Database>,
   move: Move,
+  signedIn: boolean,
 ): Promise<Set<string>> {
+  if (signedIn) return new Set();
   const { rows } = await sql<{ id: string; metadata: unknown }>`
-    select k.id, k.metadata from apikey k
-    left join channel_account_provisional_users p on p.user_id = k."userId"
-    where k."userId" = ${move.from}
-      and (p.verified_at is null or k."createdAt" < p.verified_at)
+    select id, metadata from apikey where "userId" = ${move.from}
   `.execute(trx);
   return new Set(
     rows
@@ -359,11 +360,75 @@ async function keptKeys(
   );
 }
 
+/** Whether `userId` is a channel account's provisional user. */
+export async function isProvisionalUserId(
+  db: Kysely<Database>,
+  userId: string,
+): Promise<boolean> {
+  const row = await db
+    .selectFrom("channel_account_provisional_users")
+    .select("user_id")
+    .where("user_id", "=", userId)
+    .executeTakeFirst();
+  return !!row;
+}
+
+/**
+ * Whoever followed a link sent to the account held a session as the
+ * provisional user, the org's owner, and could plant what would act for
+ * the claimant later. Once anyone has, the org is handed over clean: only
+ * Dex and the claimant stay members, invitations and invite links go, the
+ * automations the user made are turned off and their triggers removed, and
+ * none of its keys are kept (`keptKeys`; the caller mints the self
+ * connection a new one: `reissueSelfConnection`).
+ */
+async function cleanSlate(
+  trx: Transaction<Database>,
+  move: Move,
+): Promise<string[]> {
+  const { rows: removed } = await sql<{ userId: string }>`
+    delete from member m
+    where m."organizationId" = ${move.organizationId}
+      and m."userId" not in (${move.from}, ${move.to})
+      and not exists (
+        select 1 from "user" u where u.id = m."userId" and u.email = ${DEX_EMAIL}
+      )
+    returning m."userId"
+  `.execute(trx);
+  await sql`
+    delete from invitation where "organizationId" = ${move.organizationId}
+  `.execute(trx);
+  await trx
+    .updateTable("organization_invite_links")
+    .set({ revoked_at: new Date() })
+    .where("organization_id", "=", move.organizationId)
+    .where("revoked_at", "is", null)
+    .execute();
+  const made = trx
+    .selectFrom("automations")
+    .select("id")
+    .where("organization_id", "=", move.organizationId)
+    .where("created_by", "=", move.from)
+    // Built-ins can't be edited, and run as the org, not as their creator.
+    .where("system_key", "is", null);
+  await trx
+    .deleteFrom("automation_triggers")
+    .where("automation_id", "in", made)
+    .execute();
+  await trx
+    .updateTable("automations")
+    .set({ active: false })
+    .where("id", "in", made)
+    .execute();
+  return removed.map((row) => row.userId);
+}
+
 /** The provisional user's credentials, except the keys it hands over. */
 async function revokeCredentials(
   trx: Transaction<Database>,
   refs: UserReference[],
   move: Move,
+  signedIn: boolean,
 ): Promise<void> {
   for (const ref of refs) {
     if (!REVOKED.has(nameOf(ref))) continue;
@@ -372,7 +437,7 @@ async function revokeCredentials(
       where ${sql.id(ref.column)} = ${move.from}
     `.execute(trx);
   }
-  const kept = await keptKeys(trx, move);
+  const kept = await keptKeys(trx, move, signedIn);
   const { rows: keys } = await sql<{ id: string }>`
     select id from apikey where "userId" = ${move.from}
   `.execute(trx);
@@ -438,7 +503,7 @@ async function makeOwner(
  * the org (the self connection and its API key, agents, automations, AI
  * provider key, chats…) becomes theirs, its other credentials are revoked,
  * and the provisional user is deleted. Other members, Dex among them, are
- * left as they are.
+ * left as they are, unless someone signed in as the user (`cleanSlate`).
  *
  * Fails closed: a provisional user that is a member elsewhere, a duplicate
  * the move can't drop safely (`reassign`), or any reference still left
@@ -452,7 +517,7 @@ async function makeOwner(
 export async function takeOverProvisionalUser(
   trx: Transaction<Database>,
   input: { organizationId: string; provisionalUserId: string; userId: string },
-): Promise<void> {
+): Promise<{ cleanSlate: boolean; removedMembers: string[] }> {
   const move = {
     organizationId: input.organizationId,
     from: input.provisionalUserId,
@@ -466,10 +531,18 @@ export async function takeOverProvisionalUser(
     .executeTakeFirst();
   if (elsewhere) throw new ChannelTakeoverBlockedError("member_elsewhere");
 
+  const record = await trx
+    .selectFrom("channel_account_provisional_users")
+    .select("verified_at")
+    .where("user_id", "=", move.from)
+    .executeTakeFirst();
+  const signedIn = !!record?.verified_at;
+  const removedMembers = signedIn ? await cleanSlate(trx, move) : [];
+
   await makeOwner(trx, move);
   const refs = await userReferences(trx);
   const referenced = await referencedTables(trx);
-  await revokeCredentials(trx, refs, move);
+  await revokeCredentials(trx, refs, move, signedIn);
   for (const ref of refs) {
     const name = nameOf(ref);
     if (NOT_MOVED.has(name) || REVOKED.has(name)) continue;
@@ -480,4 +553,5 @@ export async function takeOverProvisionalUser(
 
   await trx.deleteFrom("member").where("userId", "=", move.from).execute();
   await trx.deleteFrom("user").where("id", "=", move.from).execute();
+  return { cleanSlate: signedIn, removedMembers };
 }

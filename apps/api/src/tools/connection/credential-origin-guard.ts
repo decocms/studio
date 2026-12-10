@@ -10,6 +10,7 @@
 
 import { hasAdminRole } from "@decocms/shared/auth/roles";
 import { ForbiddenError } from "../../core/access-control";
+import { isProvisionalUserId } from "../../storage/channel-account-takeover";
 import type { StudioContext } from "../../core/studio-context";
 import { isStdioParameters, type ConnectionEntity } from "./schema";
 
@@ -56,7 +57,12 @@ export async function assertMayMoveCredentials(
   finalUrl: string | null,
 ): Promise<void> {
   if (!changesCredentialOrigin(existing.connection_url, finalUrl)) return;
-  if (hasAdminRole(ctx.access.getRole())) return;
+  // A channel account's provisional user owns its org, but whoever followed
+  // a link sent to the account acts as it: not even an owner of that kind
+  // may send the org's saved credentials elsewhere.
+  const actorId = ctx.auth.user?.id ?? ctx.auth.apiKey?.userId;
+  const provisional = actorId && (await isProvisionalUserId(ctx.db, actorId));
+  if (!provisional && hasAdminRole(ctx.access.getRole())) return;
   if (!(await hasStoredCredentials(ctx, existing))) return;
   throw new ForbiddenError(
     "Only organization owners and admins can point a connection with saved credentials at another server",

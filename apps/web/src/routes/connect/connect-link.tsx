@@ -137,11 +137,13 @@ function ClaimSignInScreen({
         } | null;
         throw new Error(data?.message ?? `Request failed (${res.status})`);
       }
-      if (!email && (await onSignedIn?.().catch(() => false))) return;
-      const url = new URL(next, window.location.origin);
-      url.searchParams.delete("claim");
-      window.location.replace(url.pathname + url.search);
-      // The page is leaving: stay pending.
+      if (!(!email && (await onSignedIn?.().catch(() => false)))) {
+        const url = new URL(next, window.location.origin);
+        url.searchParams.delete("claim");
+        window.location.replace(url.pathname + url.search);
+      }
+      // The page is leaving: stay pending, so the spent link can't be
+      // tapped again.
       await new Promise(() => {});
     },
   });
@@ -187,7 +189,7 @@ function ClaimSignInScreen({
         {signIn.isPending && <Spinner className="size-4" />}
         {t("common.connectLink.signInTitle", { account: info.account })}
       </Button>
-      {email && onLinkToMe && (
+      {email && !provisionalAccount(email) && onLinkToMe && (
         <Button
           size="lg"
           variant="outline"
@@ -240,10 +242,16 @@ export function ConnectOrgGate({
   const takeover = useChannelTakeover(org, claim);
   const [linkToMe, setLinkToMe] = useState(false);
 
-  if (session.isPending || (claim && claimSignIn.isPending)) {
+  if (
+    session.isPending ||
+    (claim && (claimSignIn.isPending || takeover.isLoading))
+  ) {
     return <CenteredSpinner />;
   }
-  if (claim && linkToMe && takeover.data?.takeover) {
+  // The link can't sign in (another channel, say): the code takeover, as
+  // before links could sign in.
+  const takeoverOnly = claim && !claimSignIn.data?.signIn;
+  if (claim && (linkToMe || takeoverOnly) && takeover.data?.takeover) {
     return (
       <ChannelTakeoverScreen
         org={org}

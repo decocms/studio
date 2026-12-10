@@ -243,6 +243,10 @@ export class ChannelAccountStorage {
     account: ChannelAccount;
     returnUrl: string;
     tookOver: boolean;
+    /** The org was handed over clean (`takeOverProvisionalUser`)… */
+    cleanSlate: boolean;
+    /** …without these members. */
+    removedMembers: string[];
   } | null> {
     return this.db.transaction().execute(async (trx) => {
       const code = options.takeoverCode
@@ -300,14 +304,21 @@ export class ChannelAccountStorage {
         )
         .returningAll()
         .executeTakeFirstOrThrow();
-      if (current && tookOver) {
-        await takeOverProvisionalUser(trx, {
-          organizationId,
-          provisionalUserId: current.userId,
-          userId,
-        });
-      }
-      return { account: accountOf(row), returnUrl: claim.return_url, tookOver };
+      const taken =
+        current && tookOver
+          ? await takeOverProvisionalUser(trx, {
+              organizationId,
+              provisionalUserId: current.userId,
+              userId,
+            })
+          : null;
+      return {
+        account: accountOf(row),
+        returnUrl: claim.return_url,
+        tookOver,
+        cleanSlate: !!taken?.cleanSlate,
+        removedMembers: taken?.removedMembers ?? [],
+      };
     });
   }
 

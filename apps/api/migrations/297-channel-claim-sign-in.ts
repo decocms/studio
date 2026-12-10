@@ -29,6 +29,12 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
+  // Code from before this refuses every provisional user's session, but only
+  // when one is made: drop the ones a connect link made.
+  await sql`
+    delete from session
+    where "userId" in (select user_id from channel_account_provisional_users)
+  `.execute(db);
   await db.schema
     .alterTable("channel_account_provisional_users")
     .dropColumn("verified_at")

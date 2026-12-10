@@ -27,8 +27,8 @@ import {
 } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
-import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { isProvisionalUserId } from "@/storage/channel-account-takeover";
 import {
   ChannelAccountStorage,
   ChannelClaimNotProvisionalError,
@@ -42,10 +42,14 @@ const USED = "This link was already used or has expired.";
 /**
  * Better Auth endpoints a provisional user's session may not call: each
  * would give it a login (passkey, social account, another address), a key
- * that outlives a takeover, or another org, which stops a takeover.
+ * that outlives a takeover, another org, which stops a takeover, or someone
+ * else in its org past a takeover. Tools have their own list
+ * (`core/define-tool.ts`).
  */
 const PROVISIONAL_REFUSED = new Set([
   "/api-key/create",
+  "/organization/invite-member",
+  "/organization/update-member-role",
   "/passkey/generate-register-options",
   "/passkey/verify-registration",
   "/link-social",
@@ -66,7 +70,10 @@ export const channelClaimSignIn = () =>
           matcher: (ctx) => PROVISIONAL_REFUSED.has(ctx.path ?? ""),
           handler: createAuthMiddleware(async (ctx) => {
             const session = await getSessionFromCtx(ctx);
-            if (isReservedBotEmail(session?.user.email)) {
+            if (
+              session &&
+              (await isProvisionalUserId(getDb().db, session.user.id))
+            ) {
               throw new APIError("FORBIDDEN", {
                 message: "This account can't do that.",
               });
