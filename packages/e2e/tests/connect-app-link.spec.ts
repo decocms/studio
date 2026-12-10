@@ -47,6 +47,38 @@ async function registryConnection(
   return item.id;
 }
 
+/** A claim for an account of `orgSlug`, past its expiry. */
+async function expiredClaim(
+  request: Parameters<typeof callSelfMcpTool>[0],
+  orgSlug: string,
+): Promise<string> {
+  const opened = await request.post(
+    `/api/${orgSlug}/internal/channel-accounts/claims`,
+    {
+      headers: { Authorization: "Bearer e2e-channels-service-token" },
+      data: {
+        channel: "whatsapp",
+        account_id: `e2e-${crypto.randomUUID()}`,
+        account_name: "Ana Example",
+        return_url: `${getE2EAppOrigin()}/?connected=1`,
+      },
+    },
+  );
+  expect(opened.ok()).toBe(true);
+  const { id } = (await opened.json()) as { id: string };
+  const db = await connectDevDb();
+  try {
+    const expired = await db.query(
+      "UPDATE channel_account_claims SET expires_at = now() - interval '1 minute' WHERE id = encode(sha256(convert_to($1, 'UTF8')), 'hex')",
+      [id],
+    );
+    expect(expired.rowCount).toBe(1);
+  } finally {
+    await db.end();
+  }
+  return id;
+}
+
 async function signIn(page: Page, email: string) {
   await page.getByPlaceholder("you@example.com").waitFor();
   if (await page.getByPlaceholder("Your name").isVisible()) {
@@ -152,30 +184,7 @@ test("a claim that expired tells someone outside the org to ask for a new link",
   const owner = await newApiContext(playwright);
   const other = await signUpViaApi(owner);
   const connectionId = await registryConnection(owner, other.orgSlug);
-  const opened = await owner.post(
-    `/api/${other.orgSlug}/internal/channel-accounts/claims`,
-    {
-      headers: { Authorization: "Bearer e2e-channels-service-token" },
-      data: {
-        channel: "whatsapp",
-        account_id: `e2e-${crypto.randomUUID()}`,
-        account_name: "Ana Example",
-        return_url: `${getE2EAppOrigin()}/?connected=1`,
-      },
-    },
-  );
-  expect(opened.ok()).toBe(true);
-  const { id } = (await opened.json()) as { id: string };
-  const db = await connectDevDb();
-  try {
-    const expired = await db.query(
-      "UPDATE channel_account_claims SET expires_at = now() - interval '1 minute' WHERE id = encode(sha256(convert_to($1, 'UTF8')), 'hex')",
-      [id],
-    );
-    expect(expired.rowCount).toBe(1);
-  } finally {
-    await db.end();
-  }
+  const id = await expiredClaim(owner, other.orgSlug);
 
   for (const link of [
     `/connect-app/${other.orgSlug}/${connectionId}?claim=${id}`,
@@ -192,6 +201,39 @@ test("a claim that expired tells someone outside the org to ask for a new link",
     ).toBeVisible();
     await expect(page.getByText("You aren't a member")).toHaveCount(0);
   }
+  await owner.dispose();
+});
+
+test("a claim that expired tells someone signed out so, and a member can still sign in", async ({
+  page,
+  playwright,
+}) => {
+  const owner = await newApiContext(playwright);
+  const other = await signUpViaApi(owner);
+  const id = await expiredClaim(owner, other.orgSlug);
+
+  const link = `/connect-repo/${other.orgSlug}/github?claim=${id}`;
+  await page.goto(link);
+  await expect(
+    page.getByRole("heading", { name: "Link unavailable" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "This link has expired or was already used. Ask for a new one in the chat, or sign in if you're a member of this organization.",
+    ),
+  ).toBeVisible();
+
+  await page.getByRole("link", { name: "Sign in to Studio" }).click();
+  await expect(page).toHaveURL(
+    (url) => url.pathname === "/login" && url.searchParams.get("next") === link,
+  );
+  await signIn(page, other.email);
+  await expect(page).toHaveURL(
+    (url) => url.pathname === `/connect-repo/${other.orgSlug}/github`,
+  );
+  await expect(
+    page.getByRole("heading", { name: "Connect GitHub" }),
+  ).toBeVisible();
   await owner.dispose();
 });
 

@@ -264,6 +264,9 @@ export const common = {
     "This link doesn't point to anything you can connect. Ask for a new one in the chat.",
   "common.connectLink.expired":
     "This link has expired or was already used. Ask for a new one in the chat.",
+  "common.connectLink.expiredSignedOut":
+    "This link has expired or was already used. Ask for a new one in the chat, or sign in if you're a member of this organization.",
+  "common.connectLink.signInInstead": "Sign in to Studio",
   "common.connectLink.notMember":
     "You aren't a member of the organization this link is for.",
   "common.connectLink.chooseRepository": "Choose a {name} repository",

@@ -5,12 +5,13 @@
  * for that account signs the browser in as the account's own user, with one
  * tap (`ClaimSignInScreen`), or, for a person signed in, hands them that org
  * once they confirm with a code sent to the account
- * (`ChannelTakeoverScreen`). Otherwise the standard login comes first.
+ * (`ChannelTakeoverScreen`). Otherwise the standard login comes first,
+ * unless the claim is spent: then the link says so, with login second.
  */
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Navigate } from "@tanstack/react-router";
+import { Link, Navigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
 import { IntegrationIcon } from "@/components/integration-icon";
@@ -38,10 +39,13 @@ export function CenteredSpinner() {
 export function LinkUnavailable({
   notMember,
   expired = false,
+  signInNext,
 }: {
   notMember: boolean;
   /** The link's claim was used or expired: ask for a new link in the chat. */
   expired?: boolean;
+  /** Signed out: members of the org may still sign in and come back here. */
+  signInNext?: string;
 }) {
   const t = useT();
   return (
@@ -51,12 +55,22 @@ export function LinkUnavailable({
       title={t("common.connectLink.unavailableTitle")}
       footer={t(
         expired
-          ? "common.connectLink.expired"
+          ? signInNext
+            ? "common.connectLink.expiredSignedOut"
+            : "common.connectLink.expired"
           : notMember
             ? "common.connectLink.notMember"
             : "common.connectLink.unavailable",
       )}
-    />
+    >
+      {signInNext && (
+        <Button variant="outline" asChild>
+          <Link to="/login" search={{ next: signInNext }}>
+            {t("common.connectLink.signInInstead")}
+          </Link>
+        </Button>
+      )}
+    </ConnectScreen>
   );
 }
 
@@ -218,7 +232,8 @@ function ClaimSignInScreen({
  * A claim that signs in as the account's own user offers that first, signed
  * in or not; a person signed in may take the org with a code instead
  * (`ChannelTakeoverScreen`). Otherwise, signed out: the standard login,
- * which comes back to `next`. Then the org, which needs membership.
+ * which comes back to `next` (behind a "link expired" screen when the claim
+ * is spent). Then the org, which needs membership.
  */
 export function ConnectOrgGate({
   org,
@@ -300,6 +315,12 @@ export function ConnectOrgGate({
     );
   }
   if (!session.data) {
+    // Whoever a bot sent a claim to may have no login of their own (the
+    // org Studio made for a number): a login wall would only lead them into
+    // some other account. Members can still sign in from there.
+    if (claimSignIn.data?.signIn === false && claimSignIn.data.spent) {
+      return <LinkUnavailable notMember={false} expired signInNext={next} />;
+    }
     return <Navigate to="/login" search={{ next }} replace />;
   }
   if (organization.isPending) return <CenteredSpinner />;
