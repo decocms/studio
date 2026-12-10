@@ -187,7 +187,7 @@ test("a claim that expired tells someone outside the org to ask for a new link",
     ).toBeVisible();
     await expect(
       page.getByText(
-        "This link has expired or was already used. Ask the bot for a new one.",
+        "This link has expired or was already used. Ask for a new one in the chat.",
       ),
     ).toBeVisible();
     await expect(page.getByText("You aren't a member")).toHaveCount(0);

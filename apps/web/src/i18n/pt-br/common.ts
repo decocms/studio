@@ -263,15 +263,15 @@ export const common = {
     "Ao conectar, {account} no {channel} também fica vinculado à sua conta.",
   "common.connectLink.signInTitle": "Continuar como {account}",
   "common.connectLink.signInNote":
-    "Você vai usar o Studio como {account}, o número que conversa com o bot no {channel}.",
+    "Você vai usar o Studio como {account}, o seu número no {channel}.",
   "common.connectLink.signInReplaces": "Isso encerra a sessão de {email}.",
   "common.connectLink.linkToMe": "Vincular à minha conta ({email})",
   "common.connectLink.signedInAs": "Você está conectado como {account}.",
   "common.connectLink.unavailableTitle": "Link indisponível",
   "common.connectLink.unavailable":
-    "Este link não aponta para nada que você possa conectar. Peça um novo ao bot.",
+    "Este link não aponta para nada que você possa conectar. Peça um novo na conversa.",
   "common.connectLink.expired":
-    "Este link expirou ou já foi usado. Peça um novo ao bot.",
+    "Este link expirou ou já foi usado. Peça um novo na conversa.",
   "common.connectLink.notMember":
     "Você não é membro da organização deste link.",
   "common.connectLink.chooseRepository": "Escolha um repositório do {name}",
@@ -296,7 +296,7 @@ export const common = {
   "common.channelTakeover.resend": "Enviar outro código",
   "common.channelTakeover.notMine": "Este número não é meu",
   "common.channelTakeover.noDelivery":
-    "O Studio não consegue enviar um código para este número, então este link não pode passar a organização para você. Peça ajuda ao bot.",
+    "O Studio não consegue enviar um código para este número, então este link não pode passar a organização para você. Peça ajuda na conversa.",
   "common.connectChannelScreen.title": "Conectar {channel} ao Studio",
   "common.connectChannelScreen.description":
     "Os bots do {channel} vão falar com o Studio como você ({email}), com as suas permissões, quando esta conta escrever para eles.",
@@ -311,7 +311,7 @@ export const common = {
   "common.connectChannelScreen.signInButton": "Entrar para continuar",
   "common.connectChannelScreen.invalidTitle": "Link indisponível",
   "common.connectChannelScreen.invalidDescription":
-    "Este link já foi usado ou expirou. Escreva para o bot de novo para receber outro.",
+    "Este link já foi usado ou expirou. Mande uma mensagem de novo para receber outro.",
   "common.connectChannelScreen.notMemberDescription":
     "Você não é membro da organização deste link.",
   "common.connectChannelScreen.goHome": "Ir para o início",
