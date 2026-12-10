@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { canAssignRole, hasAdminRole, rolesOf } from "./roles.ts";
+import { canAssignRole, hasAdminRole, hasBotRole, rolesOf } from "./roles.ts";
 
 describe("canAssignRole", () => {
   it("owner can assign any role", () => {
@@ -102,5 +102,19 @@ describe("rolesOf", () => {
   it("is empty for a member with no role", () => {
     expect(rolesOf(undefined)).toEqual([]);
     expect(rolesOf("")).toEqual([]);
+  });
+});
+
+describe("hasBotRole", () => {
+  it("finds bot in a single or comma-joined role", () => {
+    expect(hasBotRole("bot")).toBe(true);
+    expect(hasBotRole("bot,bot-extras")).toBe(true);
+    expect(hasBotRole("admin, bot")).toBe(true);
+  });
+
+  it("doesn't match bot-extras alone, other roles or nothing", () => {
+    for (const role of ["bot-extras", "robot", "user", "", null, undefined]) {
+      expect(hasBotRole(role)).toBe(false);
+    }
   });
 });

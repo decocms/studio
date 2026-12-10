@@ -87,6 +87,17 @@ describe("automation context for a bot member", () => {
     expect(await ctx.access.can("COLLECTION_CONNECTIONS_DELETE")).toBe(false);
   });
 
+  // The runs Dex answers in a founder's org with: the thread gate and the
+  // hosted harness build their context with this factory, as the run's user.
+  it("grants a founder org's Dex its bot tools with an empty bot-extras, and no more", async () => {
+    await setExtras({});
+    const ctx = await contextFor();
+
+    expect(await ctx.access.can("CHANNELS_CONVERSATION_LIST")).toBe(true);
+    expect(await ctx.access.can("CHANNELS_ACTION_SEND")).toBe(true);
+    expect(await ctx.access.can("ORGANIZATION_MEMBER_ADD")).toBe(false);
+  });
+
   // Documents current behaviour, not a feature: each role's statement is
   // checked on its own and the results are OR-ed, so a `!TOOL` in bot-extras
   // does not take away a tool that `bot` grants.

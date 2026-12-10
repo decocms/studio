@@ -44,6 +44,12 @@ export function isStaticRole(role: string): boolean {
   return (STATIC_ROLES as readonly string[]).includes(role);
 }
 
+/** True if `role` (single or comma-joined) includes `BOT_ROLE`: a bot member,
+ *  whose roles Studio sets and people don't pick. */
+export function hasBotRole(role: string | null | undefined): boolean {
+  return rolesOf(role).includes(BOT_ROLE);
+}
+
 /**
  * Roles with full org access — they bypass all permission checks at runtime.
  */

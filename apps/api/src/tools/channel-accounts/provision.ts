@@ -5,7 +5,12 @@ import {
 } from "@decocms/shared/auth/bot-account";
 import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
-import { ensureBotExtrasRole } from "@/auth/bot-role";
+import {
+  clearDexRemoved,
+  dexUserId,
+  ensureBotExtrasRole,
+} from "@/auth/bot-role";
+import { turnOnDexAlerts } from "@/automations/builtin";
 import { placeProvisionedOrgPlan } from "./provisioned-plan";
 import {
   addMemberIdempotent,
@@ -104,7 +109,10 @@ export async function provisionChannelAccount(
     const existing = await new ChannelAccountStorage(trx).get(input);
     if (existing) {
       if (await adoptedProvisionalUser(trx, existing.userId, email, input)) {
-        await addDex(db, authApi, dexId, existing.organizationId);
+        await addDex(db, authApi, dexId, {
+          id: existing.organizationId,
+          createdBy: existing.userId,
+        });
         await shareDm(existing.organizationId);
       }
       return {
@@ -124,7 +132,7 @@ export async function provisionChannelAccount(
           userId,
         })
       ).id;
-    await addDex(db, authApi, dexId, organizationId);
+    await addDex(db, authApi, dexId, { id: organizationId, createdBy: userId });
     await trx
       .insertInto("channel_accounts")
       .values({
@@ -203,17 +211,6 @@ async function addDmChannel(
       }),
     );
   }
-}
-
-/** Same rule as built-in automations: an unverified address names nobody. */
-async function dexUserId(db: Kysely<Database>): Promise<string | null> {
-  const row = await db
-    .selectFrom("user")
-    .select("id")
-    .where(sql<boolean>`lower(email) = ${DEX_EMAIL}`)
-    .where(sql<boolean>`"emailVerified" is true`)
-    .executeTakeFirst();
-  return row?.id ?? null;
 }
 
 /**
@@ -298,14 +295,21 @@ function orgBaseName(accountName: string): string {
   return /\p{L}/u.test(first) ? first : "Workspace";
 }
 
+/**
+ * Dex in a founder's org, answering its alerts: the org was made for the
+ * channel Dex talks in. Every other org gets Dex with alerts off.
+ */
 async function addDex(
   db: Kysely<Database>,
   authApi: AuthOrganizationApi,
   dexId: string,
-  organizationId: string,
+  org: { id: string; createdBy: string },
 ): Promise<void> {
-  await ensureBotExtrasRole(db, organizationId);
-  await addMemberIdempotent(authApi, dexId, organizationId, BOT_MEMBER_ROLE);
+  await ensureBotExtrasRole(db, org.id);
+  await addMemberIdempotent(authApi, dexId, org.id, BOT_MEMBER_ROLE);
+  // Provisioning puts Dex in on purpose, even where a person removed it.
+  await clearDexRemoved(db, org.id);
+  await turnOnDexAlerts(db, org);
 }
 
 async function slugOf(

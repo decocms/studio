@@ -1,4 +1,10 @@
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { StudioDatabase } from "../database";
+import {
+  closeTestPgDatabase,
+  connectTestPgDatabase,
+  resetTestPgDatabase,
+} from "../database/test-db-pg";
 import { auth } from "./index";
 
 /**
@@ -22,7 +28,12 @@ describe("custom role names", () => {
   let headers: Headers;
   let organizationId: string;
 
+  let database: StudioDatabase;
+
   beforeAll(async () => {
+    // No Dex user, so org creation adds no bot-extras of its own.
+    database = await connectTestPgDatabase();
+    await resetTestPgDatabase(database);
     const signedUp = await auth.api.signUpEmail({
       body: {
         email: `owner-${crypto.randomUUID()}@example.com`,
@@ -42,6 +53,10 @@ describe("custom role names", () => {
     });
     if (!org) throw new Error("expected an organization");
     organizationId = org.id;
+  });
+
+  afterAll(async () => {
+    await closeTestPgDatabase(database);
   });
 
   it("refuses a custom role named bot, in any case", async () => {

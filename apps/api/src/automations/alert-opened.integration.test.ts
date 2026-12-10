@@ -292,6 +292,11 @@ describe("dispatchAlertsOpened in a DBOS step (real Postgres, real DBOS)", () =>
         })
       ).getResult();
     };
+    // Seeded off; an org turns it on.
+    expect(await fire("org_1")).toEqual({ skipped: "inactive" });
+    await sql`update automations set active = true where system_key = 'dex_alerts'`.execute(
+      database.db,
+    );
     expect(await fire("org_test")).toEqual({ skipped: "dex_not_member" });
     // An unverified dex@ address names nobody.
     await sql`update "user" set "emailVerified" = false where id = 'user_dex'`.execute(

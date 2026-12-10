@@ -125,6 +125,8 @@ export const orgs = {
   "orgs.connections.workingDirectoryPlaceholder": "/path/to/project (optional)",
   "orgs.members.allConnections": "All connections",
   "orgs.members.allTools": "all tools",
+  "orgs.members.botRole": "Bot",
+  "orgs.members.botRoleManaged": "Bot roles are managed by Studio",
   "orgs.members.cancel": "Cancel",
   "orgs.members.cancelInvitation": "Cancel Invitation",
   "orgs.members.cancelInvitationDescription":

@@ -38,6 +38,7 @@ import * as migration295threadrunnotify from "./295-thread-run-notify";
 import * as migration296botroleregistry from "./296-bot-role-registry";
 import * as migration297channelclaimsignin from "./297-channel-claim-sign-in";
 import * as migration298botrolestatic from "./298-bot-role-static";
+import * as migration299dexeveryorg from "./299-dex-every-org";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -637,6 +638,7 @@ const migrations: Record<string, Migration> = {
   "296-bot-role-registry": migration296botroleregistry,
   "297-channel-claim-sign-in": migration297channelclaimsignin,
   "298-bot-role-static": migration298botrolestatic,
+  "299-dex-every-org": migration299dexeveryorg,
 };
 
 export default migrations;

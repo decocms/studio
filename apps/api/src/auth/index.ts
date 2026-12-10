@@ -57,8 +57,13 @@ import {
   ADMIN_ROLES,
   BOT_ROLE,
   type BuiltinRole,
+  hasBotRole,
 } from "@decocms/shared/auth/roles";
-import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
+import {
+  DEX_EMAIL,
+  isReservedBotEmail,
+} from "@decocms/shared/auth/bot-account";
+import { addDexToNewOrg, markDexRemoved } from "./bot-role";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
@@ -292,12 +297,36 @@ const plugins = [
     organizationCreation: {
       afterCreate: async (data) => {
         await seedOrgDb(data.organization.id, data.member.userId);
+        await addDexToNewOrg(
+          getDb().db,
+          authOrganizationApi,
+          data.organization.id,
+          data.member.userId,
+        );
       },
     },
     organizationHooks: {
       // However it's added (a tool, an invitation, a join request).
       beforeAddMember: async ({ member, user }) => {
         await refuseSecondOrg(user, member.organizationId);
+      },
+      // Setting a role replaces all of a member's roles; a bot's are Studio's
+      // to set, and losing `bot` would quietly strip its grants.
+      beforeUpdateMemberRole: async ({ member, newRole }) => {
+        if (hasBotRole(member.role) && !hasBotRole(newRole)) {
+          throw new APIError("BAD_REQUEST", {
+            message: "A bot member keeps its bot role; Studio manages it.",
+          });
+        }
+      },
+      // A person took Dex out: don't put it back on our own.
+      afterRemoveMember: async ({ member, user }) => {
+        if (user.email?.toLowerCase() !== DEX_EMAIL) return;
+        try {
+          await markDexRemoved(getDb().db, member.organizationId);
+        } catch (err) {
+          console.error("Failed to record Dex's removal:", err);
+        }
       },
       beforeAcceptInvitation: async ({ invitation, user }) => {
         await refuseSecondOrg(user, invitation.organizationId);
