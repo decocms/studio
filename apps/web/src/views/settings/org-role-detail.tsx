@@ -38,6 +38,7 @@ import {
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { Badge } from "@decocms/ui/components/badge.tsx";
 import { BotBadge } from "@/components/user/bot-badge.tsx";
+import { hasBotRole, rolesOf } from "@decocms/shared/auth/roles";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import {
@@ -1057,7 +1058,8 @@ function AddMemberDialog({
             ) : (
               <div className="px-6 py-2 space-y-1">
                 {filteredMembers.map((member: Member) => {
-                  const eligible = member.role !== "owner";
+                  const eligible =
+                    member.role !== "owner" && !hasBotRole(member.role);
                   const alreadyInRole = selectedMemberIds.includes(member.id);
                   const isSelected = pendingMemberIds.includes(member.id);
                   return (
@@ -1220,7 +1222,7 @@ function MembersTabContent({
                     {member.user?.email}
                   </p>
                 </div>
-                {readOnly ? (
+                {readOnly || hasBotRole(member.role) ? (
                   <TooltipProvider>
                     <Tooltip>
                       <TooltipTrigger asChild>
@@ -1243,7 +1245,11 @@ function MembersTabContent({
                         </div>
                       </TooltipTrigger>
                       <TooltipContent>
-                        <p>{displayReadOnlyMessage}</p>
+                        <p>
+                          {readOnly
+                            ? displayReadOnlyMessage
+                            : t("orgs.members.botRoleManaged")}
+                        </p>
                       </TooltipContent>
                     </Tooltip>
                   </TooltipProvider>
@@ -1350,7 +1356,9 @@ function loadBuiltinRoleIntoForm(
     projectExceptions: [],
     allowAllConnections: isOwnerOrAdmin,
     connectionExceptions: [],
-    memberIds: members.filter((m) => m.role === role).map((m) => m.id),
+    memberIds: members
+      .filter((m) => rolesOf(m.role).includes(role))
+      .map((m) => m.id),
   };
 }
 
@@ -1425,7 +1433,9 @@ function convertRoleToFormData(
     allowAllConnections: connectionFilter.kind !== "only",
     connectionExceptions:
       connectionFilter.kind === "except" ? connectionFilter.names : [],
-    memberIds: members.filter((m) => m.role === role.role).map((m) => m.id),
+    memberIds: members
+      .filter((m) => rolesOf(m.role).includes(role.role))
+      .map((m) => m.id),
   };
 }
 
@@ -1638,13 +1648,17 @@ function RoleDetailPageInner({
 
       const syncMembers = async (currentSlug: string, lookupSlug?: string) => {
         const currentIds = members
-          .filter((m) => m.role === (lookupSlug ?? currentSlug))
+          .filter((m) => rolesOf(m.role).includes(lookupSlug ?? currentSlug))
           .map((m) => m.id);
+        // Setting a role replaces all of a member's roles: leave a bot's alone.
+        const botIds = new Set(
+          members.filter((m) => hasBotRole(m.role)).map((m) => m.id),
+        );
         const toAdd = formData.memberIds.filter(
-          (id) => !currentIds.includes(id),
+          (id) => !currentIds.includes(id) && !botIds.has(id),
         );
         const toRemove = currentIds.filter(
-          (id: string) => !formData.memberIds.includes(id),
+          (id: string) => !formData.memberIds.includes(id) && !botIds.has(id),
         );
         for (const memberId of toAdd) {
           const r = await orgAuth.organization.updateMemberRole({

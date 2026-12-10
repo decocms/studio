@@ -9,8 +9,11 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
   getBuiltinRoleStatements,
+  getCachedBuiltinRoleStatements,
   matchStatement,
   resolveBuiltinRolePermission,
 } from "./builtin-role-permission";
@@ -179,7 +182,12 @@ describe("resolveBuiltinRolePermission", () => {
 describe("getBuiltinRoleStatements", () => {
   it("builds user/admin/owner with the expected shape and no '*' in user.self", () => {
     const stmts = getBuiltinRoleStatements(["TOOL_X", "TOOL_Y"]);
-    expect(Object.keys(stmts).sort()).toEqual(["admin", "owner", "user"]);
+    expect(Object.keys(stmts).sort()).toEqual([
+      "admin",
+      "bot",
+      "owner",
+      "user",
+    ]);
     const userStmt = stmts.user;
     const adminStmt = stmts.admin;
     const ownerStmt = stmts.owner;
@@ -196,5 +204,42 @@ describe("getBuiltinRoleStatements", () => {
     // user carries the org-plugin memberAc keys (organization/member/.../ac).
     expect(userStmt.ac).toEqual(["read"]);
     expect(userStmt).toHaveProperty("member");
+  });
+});
+
+describe("static bot role", () => {
+  const statements = getCachedBuiltinRoleStatements();
+
+  it("is BOT_ROLE_TOOLS on self and nothing else", () => {
+    expect(getBuiltinRoleStatements(["TOOL_X"]).bot).toEqual({
+      self: [...BOT_ROLE_TOOLS].sort(),
+    });
+  });
+
+  it("resolves a single bot role in memory", () => {
+    expect(
+      resolveBuiltinRolePermission(
+        "bot",
+        { self: ["CHANNELS_ACTION_SEND"] },
+        statements,
+      ),
+    ).toBe("grant");
+    expect(
+      resolveBuiltinRolePermission(
+        "bot",
+        { self: ["ORGANIZATION_MEMBER_ADD"] },
+        statements,
+      ),
+    ).toBe("deny");
+  });
+
+  it("falls back for the bot's member role, which includes bot-extras", () => {
+    expect(
+      resolveBuiltinRolePermission(
+        BOT_MEMBER_ROLE,
+        { self: ["CHANNELS_ACTION_SEND"] },
+        statements,
+      ),
+    ).toBe("fallback");
   });
 });

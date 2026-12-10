@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sql } from "kysely";
+import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import {
   getCachedBuiltinRoleStatements,
   resolveBuiltinRolePermission,
@@ -37,7 +38,6 @@ const OWNER = "user_1";
 const BOT = "user_bot";
 const MEMBER = "user_member";
 const ADMIN = "user_admin";
-const BOT_ROLE = "bot";
 
 type Caller = {
   userId: string;
@@ -123,7 +123,7 @@ describe("permission requests", () => {
 
   const bot: Caller = {
     userId: BOT,
-    role: BOT_ROLE,
+    role: BOT_MEMBER_ROLE,
     method: "apiKey",
     grants: {
       self: [
@@ -168,7 +168,7 @@ describe("permission requests", () => {
       .selectFrom("organizationRole")
       .select("permission")
       .where("organizationId", "=", ORG_ID)
-      .where("role", "=", BOT_ROLE)
+      .where("role", "=", BOT_EXTRAS_ROLE)
       .executeTakeFirstOrThrow();
     return JSON.parse(row.permission) as Permission;
   };
@@ -181,7 +181,7 @@ describe("permission requests", () => {
     const now = new Date().toISOString();
     for (const [id, role] of [
       [OWNER, "owner"],
-      [BOT, BOT_ROLE],
+      [BOT, BOT_MEMBER_ROLE],
       [MEMBER, "user"],
       [ADMIN, "admin"],
     ] as const) {
@@ -197,7 +197,7 @@ describe("permission requests", () => {
     }
     await sql`
       INSERT INTO "organizationRole" (id, "organizationId", role, permission, "createdAt")
-      VALUES ('role-bot', ${ORG_ID}, ${BOT_ROLE},
+      VALUES ('role-bot-extras', ${ORG_ID}, ${BOT_EXTRAS_ROLE},
         ${JSON.stringify({ self: ["CHANNELS_CONVERSATION_LIST"] })}, ${now})
     `.execute(database.db);
   });
@@ -396,7 +396,7 @@ describe("permission requests", () => {
     );
   });
 
-  it("a role grant adds to the requester's custom role, and only an admin approves it", async () => {
+  it("a role grant adds to the bot's bot-extras role, and only an admin approves it", async () => {
     const { id } = await create({
       kind: "role_grant",
       permissions: {
@@ -404,7 +404,7 @@ describe("permission requests", () => {
       },
       reason: "Asked for this every day",
     });
-    expect((await get(id, owner)).request.target_role).toBe(BOT_ROLE);
+    expect((await get(id, owner)).request.target_role).toBe(BOT_EXTRAS_ROLE);
     // Before/after: an admin sees what the role grants today, others don't.
     expect((await get(id, admin)).target_role_permissions).toEqual({
       self: ["CHANNELS_CONVERSATION_LIST"],
@@ -443,6 +443,21 @@ describe("permission requests", () => {
         member,
       ),
     ).rejects.toThrow("custom role");
+  });
+
+  it("a member with two custom roles can't ask to extend either", async () => {
+    await expect(
+      create(
+        {
+          kind: "role_grant",
+          permissions: { self: ["CHANNELS_MESSAGE_SEARCH"] },
+          reason: "x",
+        },
+        { ...bot, role: `${BOT_EXTRAS_ROLE},billing-manager` },
+      ),
+    ).rejects.toThrow(
+      "Only a member with exactly one custom role can ask to extend it. Ask for a temporary_grant instead.",
+    );
   });
 
   it("a decided or expired request can't be decided again", async () => {
@@ -531,7 +546,7 @@ describe("permission requests", () => {
         "no longer has the role",
       );
     } finally {
-      await sql`UPDATE member SET role = ${BOT_ROLE} WHERE "userId" = ${BOT}`.execute(
+      await sql`UPDATE member SET role = ${BOT_MEMBER_ROLE} WHERE "userId" = ${BOT}`.execute(
         database.db,
       );
     }
@@ -562,5 +577,22 @@ describe("permission requests", () => {
         (r) => r.id,
       ),
     ).not.toContain(id);
+  });
+
+  it("a bot whose org has no bot-extras row gets one rather than a refusal", async () => {
+    await database.db
+      .deleteFrom("organizationRole")
+      .where("organizationId", "=", ORG_ID)
+      .where("role", "=", BOT_EXTRAS_ROLE)
+      .execute();
+    const { id } = await create({
+      kind: "role_grant",
+      permissions: { self: ["CHANNELS_LABEL_LIST"] },
+      reason: "Labels",
+    });
+    expect((await get(id, owner)).request.target_role).toBe(BOT_EXTRAS_ROLE);
+    expect(await rolePermissions()).toEqual({});
+    await decide(id, "approve", admin);
+    expect(await rolePermissions()).toEqual({ self: ["CHANNELS_LABEL_LIST"] });
   });
 });

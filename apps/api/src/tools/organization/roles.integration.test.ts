@@ -45,7 +45,7 @@ const CHANNELS_READ = [
   "CHANNELS_MESSAGE_LIST",
   "CHANNELS_MESSAGE_SEARCH",
 ];
-const BOT_START: Permission = { self: ["MONITORING_STATS"], conn_a: ["X"] };
+const EXTRAS_START: Permission = { self: ["MONITORING_STATS"], conn_a: ["X"] };
 const MEMBERS_MANAGE_ROLE = "people-ops";
 
 type Caller = {
@@ -127,7 +127,7 @@ describe("custom roles through the tools", () => {
       makeCtx("ORGANIZATION_ROLE_UPDATE", caller),
     );
 
-  const stored = async (organizationId = ORG_ID, role = "bot") => {
+  const stored = async (organizationId = ORG_ID, role = "bot-extras") => {
     const row = await database.db
       .selectFrom("organizationRole")
       .select("permission")
@@ -161,8 +161,8 @@ describe("custom roles through the tools", () => {
   });
 
   beforeEach(async () => {
-    await setRole(ORG_ID, "bot", BOT_START);
-    await setRole(OTHER_ORG_ID, "bot", BOT_START);
+    await setRole(ORG_ID, "bot-extras", EXTRAS_START);
+    await setRole(OTHER_ORG_ID, "bot-extras", EXTRAS_START);
     await setRole(ORG_ID, MEMBERS_MANAGE_ROLE, {
       self: [
         "ORGANIZATION_MEMBER_LIST",
@@ -179,7 +179,10 @@ describe("custom roles through the tools", () => {
 
   it("an owner on the CLI adds channel capabilities to a custom role", async () => {
     const { role } = await update(
-      { role: "bot", add_capabilities: ["channels:read", "channels:send"] },
+      {
+        role: "bot-extras",
+        add_capabilities: ["channels:read", "channels:send"],
+      },
       cliOwner,
     );
     const expected = {
@@ -196,10 +199,10 @@ describe("custom roles through the tools", () => {
       expect.arrayContaining(["channels:read", "channels:send"]),
     );
     // Another organization's role of the same name is not touched.
-    expect(await stored(OTHER_ORG_ID)).toEqual(BOT_START);
+    expect(await stored(OTHER_ORG_ID)).toEqual(EXTRAS_START);
 
     const read = await ORGANIZATION_ROLE_GET.handler(
-      { role: "bot" },
+      { role: "bot-extras" },
       makeCtx("ORGANIZATION_ROLE_GET", cliAdmin),
     );
     expect(read.role.permission).toEqual(expected);
@@ -208,7 +211,7 @@ describe("custom roles through the tools", () => {
   it("adds and removes tools by name", async () => {
     await update(
       {
-        role: "bot",
+        role: "bot-extras",
         add_tools: { self: ["CHANNELS_ACTION_SEND"], conn_b: ["Y"] },
         remove_tools: { conn_a: ["X"] },
       },
@@ -219,16 +222,18 @@ describe("custom roles through the tools", () => {
       conn_b: ["Y"],
     });
     await update(
-      { role: "bot", remove_capabilities: ["channels:send"] },
+      { role: "bot-extras", remove_capabilities: ["channels:send"] },
       cliAdmin,
     );
     expect((await stored()).self).toEqual(["MONITORING_STATS"]);
   });
 
   it("takes off a tool name Studio no longer has", async () => {
-    await setRole(ORG_ID, "bot", { self: ["MONITORING_STATS", "OLD_TOOL"] });
+    await setRole(ORG_ID, "bot-extras", {
+      self: ["MONITORING_STATS", "OLD_TOOL"],
+    });
     await update(
-      { role: "bot", remove_tools: { self: ["OLD_TOOL"] } },
+      { role: "bot-extras", remove_tools: { self: ["OLD_TOOL"] } },
       cliAdmin,
     );
     expect(await stored()).toEqual({ self: ["MONITORING_STATS"] });
@@ -239,18 +244,21 @@ describe("custom roles through the tools", () => {
       self: ["ORGANIZATION_ROLE_UPDATE", ...CHANNELS_READ],
     });
     await expect(
-      update({ role: "bot", add_capabilities: ["channels:send"] }, key),
+      update({ role: "bot-extras", add_capabilities: ["channels:send"] }, key),
     ).rejects.toThrow("Insufficient privileges");
-    expect(await stored()).toEqual(BOT_START);
+    expect(await stored()).toEqual(EXTRAS_START);
 
-    await update({ role: "bot", add_capabilities: ["channels:read"] }, key);
+    await update(
+      { role: "bot-extras", add_capabilities: ["channels:read"] },
+      key,
+    );
     expect((await stored()).self).toContain("CHANNELS_MESSAGE_LIST");
   });
 
   it("an API key needs the tool in its allowlist", async () => {
     await expect(
       update(
-        { role: "bot", add_capabilities: ["channels:read"] },
+        { role: "bot-extras", add_capabilities: ["channels:read"] },
         ownerKey({ self: CHANNELS_READ }),
       ),
     ).rejects.toThrow("Access denied");
@@ -259,28 +267,39 @@ describe("custom roles through the tools", () => {
   it("refuses anyone but an owner or admin, even with the tool granted", async () => {
     await expect(
       update(
-        { role: "bot", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
+        { role: "bot-extras", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
         peopleOps,
       ),
     ).rejects.toThrow("Only an owner or admin");
     await expect(
       update(
-        { role: "bot", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
+        { role: "bot-extras", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
         { ...ownerKey({ "*": ["*"] }), role: "user", userId: "user_test" },
       ),
     ).rejects.toThrow("Only an owner or admin");
     await expect(
       update(
-        { role: "bot", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
+        { role: "bot-extras", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
         member,
       ),
     ).rejects.toThrow("Access denied");
-    expect(await stored()).toEqual(BOT_START);
+    expect(await stored()).toEqual(EXTRAS_START);
   });
 
   it("refuses built-in roles, unknown roles, capabilities and tools", async () => {
     await expect(
       update({ role: "admin", add_capabilities: ["channels:read"] }, cliOwner),
+    ).rejects.toThrow("built-in role");
+    // `bot` is static even with a leftover row; its extras role is not.
+    await setRole(ORG_ID, "bot", EXTRAS_START);
+    await expect(
+      update({ role: "bot", add_capabilities: ["channels:read"] }, cliOwner),
+    ).rejects.toThrow("built-in role");
+    await expect(
+      ORGANIZATION_ROLE_GET.handler(
+        { role: "bot" },
+        makeCtx("ORGANIZATION_ROLE_GET", cliOwner),
+      ),
     ).rejects.toThrow("built-in role");
     await expect(
       update(
@@ -290,24 +309,27 @@ describe("custom roles through the tools", () => {
     ).rejects.toThrow('Role "missing" not found');
     await expect(
       update(
-        { role: "bot", add_capabilities: ["channels:everything"] },
+        { role: "bot-extras", add_capabilities: ["channels:everything"] },
         cliOwner,
       ),
     ).rejects.toThrow("Unknown capability");
     await expect(
-      update({ role: "bot", add_tools: { self: ["NOT_A_TOOL"] } }, cliOwner),
+      update(
+        { role: "bot-extras", add_tools: { self: ["NOT_A_TOOL"] } },
+        cliOwner,
+      ),
     ).rejects.toThrow("Unknown Studio tool");
     await expect(
       update(
         {
-          role: "bot",
+          role: "bot-extras",
           add_tools: { self: ["CHANNELS_ACTION_SEND"] },
           remove_capabilities: ["channels:send"],
         },
         cliOwner,
       ),
     ).rejects.toThrow("Both added and removed");
-    expect(await stored()).toEqual(BOT_START);
+    expect(await stored()).toEqual(EXTRAS_START);
   });
 
   it("an owner's scoped OAuth token grants only tools within its scopes", async () => {
@@ -316,15 +338,18 @@ describe("custom roles through the tools", () => {
       scopes: ["ORGANIZATION_ROLE_UPDATE", "CHANNELS_ACTION_SEND"],
     };
     await expect(
-      update({ role: "bot", add_capabilities: ["channels:read"] }, scopedOwner),
+      update(
+        { role: "bot-extras", add_capabilities: ["channels:read"] },
+        scopedOwner,
+      ),
     ).rejects.toThrow("Insufficient privileges");
     await expect(
-      update({ role: "bot", add_tools: { conn_b: ["Y"] } }, scopedOwner),
+      update({ role: "bot-extras", add_tools: { conn_b: ["Y"] } }, scopedOwner),
     ).rejects.toThrow("Insufficient privileges");
-    expect(await stored()).toEqual(BOT_START);
+    expect(await stored()).toEqual(EXTRAS_START);
 
     await update(
-      { role: "bot", add_tools: { self: ["CHANNELS_ACTION_SEND"] } },
+      { role: "bot-extras", add_tools: { self: ["CHANNELS_ACTION_SEND"] } },
       scopedOwner,
     );
     expect((await stored()).self).toEqual([
@@ -348,29 +373,32 @@ describe("custom roles through the tools", () => {
   it("refuses a Studio JWT", async () => {
     await expect(
       update(
-        { role: "bot", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
+        { role: "bot-extras", add_tools: { self: ["MONITORING_LOGS_LIST"] } },
         { ...cliOwner, method: "studioJwt" },
       ),
     ).rejects.toThrow("Studio-issued connection token");
-    expect(await stored()).toEqual(BOT_START);
+    expect(await stored()).toEqual(EXTRAS_START);
   });
 
   it("refuses to take a tool off a connection the role grants whole", async () => {
-    await setRole(ORG_ID, "bot", { conn_a: ["X"], connections: ["conn_a"] });
+    await setRole(ORG_ID, "bot-extras", {
+      conn_a: ["X"],
+      connections: ["conn_a"],
+    });
     await expect(
-      update({ role: "bot", remove_tools: { conn_a: ["X"] } }, cliOwner),
+      update({ role: "bot-extras", remove_tools: { conn_a: ["X"] } }, cliOwner),
     ).rejects.toThrow("grants every tool");
     expect(await stored()).toEqual({ conn_a: ["X"], connections: ["conn_a"] });
   });
 
   it("keeps empty project and model scopes", async () => {
-    await setRole(ORG_ID, "bot", {
+    await setRole(ORG_ID, "bot-extras", {
       self: ["MONITORING_STATS"],
       projects: [],
       models: [],
     });
     await update(
-      { role: "bot", remove_tools: { self: ["MONITORING_STATS"] } },
+      { role: "bot-extras", remove_tools: { self: ["MONITORING_STATS"] } },
       cliOwner,
     );
     expect(await stored()).toEqual({ projects: [], models: [] });
@@ -380,7 +408,7 @@ describe("custom roles through the tools", () => {
     const info = spyOn(console, "info").mockImplementation(() => {});
     try {
       await update(
-        { role: "bot", add_tools: { self: ["CHANNELS_ACTION_SEND"] } },
+        { role: "bot-extras", add_tools: { self: ["CHANNELS_ACTION_SEND"] } },
         cliOwner,
       );
       const entry = info.mock.calls
@@ -388,8 +416,8 @@ describe("custom roles through the tools", () => {
         .filter((line) => line.includes('"organization_role_updated"'))
         .map((line) => JSON.parse(line))[0];
       expect(entry).toMatchObject({
-        role: "bot",
-        permission_before: BOT_START,
+        role: "bot-extras",
+        permission_before: EXTRAS_START,
         permission_after: {
           self: ["CHANNELS_ACTION_SEND", "MONITORING_STATS"],
           conn_a: ["X"],
@@ -403,12 +431,18 @@ describe("custom roles through the tools", () => {
   it("rejects wildcards, denials and an empty change in the input", () => {
     const parse = (input: unknown) =>
       ORGANIZATION_ROLE_UPDATE.inputSchema.safeParse(input).success;
-    expect(parse({ role: "bot", add_tools: { self: ["*"] } })).toBe(false);
-    expect(parse({ role: "bot", add_tools: { self: ["!X"] } })).toBe(false);
-    expect(parse({ role: "bot", add_tools: { "*": ["X"] } })).toBe(false);
-    expect(parse({ role: "bot" })).toBe(false);
-    expect(parse({ role: "bot", add_capabilities: ["channels:read"] })).toBe(
-      true,
+    expect(parse({ role: "bot-extras", add_tools: { self: ["*"] } })).toBe(
+      false,
     );
+    expect(parse({ role: "bot-extras", add_tools: { self: ["!X"] } })).toBe(
+      false,
+    );
+    expect(parse({ role: "bot-extras", add_tools: { "*": ["X"] } })).toBe(
+      false,
+    );
+    expect(parse({ role: "bot-extras" })).toBe(false);
+    expect(
+      parse({ role: "bot-extras", add_capabilities: ["channels:read"] }),
+    ).toBe(true);
   });
 });

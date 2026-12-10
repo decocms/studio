@@ -53,8 +53,14 @@ import {
 import { seedOrgDb } from "./org";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
-import { ADMIN_ROLES, type BuiltinRole } from "@decocms/shared/auth/roles";
+import {
+  ADMIN_ROLES,
+  BOT_ROLE,
+  type BuiltinRole,
+  hasBotRole,
+} from "@decocms/shared/auth/roles";
 import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
+import { addDexToNewOrg } from "./bot-role";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
@@ -111,7 +117,7 @@ const builtinRoleStatements = getBuiltinRoleStatements(allTools);
 // management; spreading it here would let a plain member manage the org via those
 // endpoints. `memberAc` grants only `ac: ["read"]` (read roles for the UI).
 //
-// All three statements come from `getBuiltinRoleStatements` so the runtime
+// All four statements come from `getBuiltinRoleStatements` so the runtime
 // org-plugin roles and the in-memory Flow 2 matcher share one definition.
 // `getBuiltinRoleStatements` returns the loose `Permission` shape
 // (Record<string,string[]>); `newRole` wants the statement's literal `Subset`
@@ -125,6 +131,10 @@ const user = ac.newRole(builtinRoleStatements.user as NewRoleArg) as Role;
 const admin = ac.newRole(builtinRoleStatements.admin as NewRoleArg) as Role;
 
 const owner = ac.newRole(builtinRoleStatements.owner as NewRoleArg) as Role;
+
+// Static so every org's bot gets the same grant from code; listing it here also
+// makes Better Auth refuse a custom role named `bot` and ignore a stale row.
+const bot = ac.newRole(builtinRoleStatements[BOT_ROLE] as NewRoleArg) as Role;
 
 const scopes = Object.values(getToolsByCategory())
   .map((tool) => tool.map((t) => `self:${t.name}`))
@@ -284,12 +294,35 @@ const plugins = [
     organizationCreation: {
       afterCreate: async (data) => {
         await seedOrgDb(data.organization.id, data.member.userId);
+        await addDexToNewOrg(
+          getDb().db,
+          authOrganizationApi,
+          data.organization.id,
+          data.member.userId,
+        );
       },
     },
     organizationHooks: {
       // However it's added (a tool, an invitation, a join request).
       beforeAddMember: async ({ member, user }) => {
         await refuseSecondOrg(user, member.organizationId);
+      },
+      // Setting a role replaces all of a member's roles; a bot's are Studio's
+      // to set, and losing `bot` would quietly strip its grants.
+      beforeUpdateMemberRole: async ({ member, newRole }) => {
+        if (hasBotRole(member.role) && !hasBotRole(newRole)) {
+          throw new APIError("BAD_REQUEST", {
+            message: "A bot member keeps its bot role; Studio manages it.",
+          });
+        }
+      },
+      // Studio adds a bot to every org and keeps it there.
+      beforeRemoveMember: async ({ member }) => {
+        if (hasBotRole(member.role)) {
+          throw new APIError("BAD_REQUEST", {
+            message: "Bot members can't be removed; Studio manages them.",
+          });
+        }
       },
       beforeAcceptInvitation: async ({ invitation, user }) => {
         await refuseSecondOrg(user, invitation.organizationId);
@@ -359,6 +392,7 @@ const plugins = [
       user,
       admin,
       owner,
+      [BOT_ROLE]: bot,
     },
     sendInvitationEmail,
     invitationExpiresIn: 7 * 24 * 60 * 60, // 7 days (Better Auth default is 48h)

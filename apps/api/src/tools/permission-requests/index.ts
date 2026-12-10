@@ -14,8 +14,15 @@
  * a key they could have created themselves.
  */
 
-import { BUILTIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
+import {
+  BOT_EXTRAS_ROLE,
+  BOT_ROLE,
+  hasAdminRole,
+  isStaticRole,
+  rolesOf,
+} from "@decocms/shared/auth/roles";
 import { z } from "zod";
+import { ensureBotExtrasRole } from "@/auth/bot-role";
 import { ForbiddenError } from "@/core/access-control";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -187,7 +194,7 @@ function audit(event: string, props: Record<string, unknown>) {
 export const PERMISSION_REQUEST_CREATE = defineTool({
   name: "PERMISSION_REQUEST_CREATE",
   description:
-    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel), or to the person you act for, who can approve a temporary_grant for permissions they hold. Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. The hosted CMS\'s keys go under "self" too: {"self": ["CMS_PUBLISH"]} to publish a draft or roll a site back. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added to your own custom role for good. Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve.',
+    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel), or to the person you act for, who can approve a temporary_grant for permissions they hold. Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. The hosted CMS\'s keys go under "self" too: {"self": ["CMS_PUBLISH"]} to publish a draft or roll a site back. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added for good to the one custom role among your roles (for a bot, its bot-extras role). Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve.',
   annotations: {
     title: "Request Permissions",
     readOnlyHint: false,
@@ -207,15 +214,19 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
     let targetRole: string | null = null;
     if (input.kind === "role_grant") {
       // The caller's role in this org (the URL's), not the session's active one.
-      const role = ctx.access.getRole() ?? null;
-      const single = role && !role.includes(",") ? role.trim() : null;
+      const roles = rolesOf(ctx.access.getRole());
+      const custom = roles.filter((one) => !isStaticRole(one));
+      const single = custom.length === 1 ? custom[0] : null;
+      // A bot added before its org had `bot-extras` lacks the row: make it.
+      if (single === BOT_EXTRAS_ROLE && roles.includes(BOT_ROLE)) {
+        await ensureBotExtrasRole(ctx.db, org.id);
+      }
       if (
         !single ||
-        BUILTIN_ROLES.includes(single as (typeof BUILTIN_ROLES)[number]) ||
         !(await ctx.storage.permissionRequests.customRoleExists(org.id, single))
       ) {
         throw new Error(
-          "Only a member with one custom role can ask to extend it. Ask for a temporary_grant instead.",
+          "Only a member with exactly one custom role can ask to extend it. Ask for a temporary_grant instead.",
         );
       }
       targetRole = single;
@@ -405,10 +416,12 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
     if (
       input.decision === "approve" &&
       request.kind === "role_grant" &&
-      (await ctx.storage.permissionRequests.memberRole(
-        org.id,
-        request.requester.id,
-      )) !== request.target_role
+      !rolesOf(
+        await ctx.storage.permissionRequests.memberRole(
+          org.id,
+          request.requester.id,
+        ),
+      ).includes(request.target_role ?? "")
     ) {
       throw new ConflictError(
         "The requester no longer has the role this request would extend. Ask for a new link.",

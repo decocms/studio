@@ -1,7 +1,7 @@
 /**
  * Real-Postgres coverage for seeding the built-in automations: every org gets
- * the implementer once, on In Progress, as its Super Agent, and an org that
- * turned it off keeps it off.
+ * the implementer once, on In Progress, as its Super Agent, and seeding again
+ * never changes what an org turned on or off.
  */
 
 import {
@@ -259,7 +259,7 @@ describe("built-in automations (real Postgres)", () => {
     expect(builtinOwningStarter("alert_opened")).toBeUndefined();
   });
 
-  it("seeds Dex: alerts in every org, with its prompt", async () => {
+  it("seeds Dex: alerts in every org, with its prompt, and every built-in on", async () => {
     await member("org_1", "user_1", "2026-01-01T00:00:00Z");
     await member("org_test", "user_test", "2026-01-01T00:00:00Z");
 
@@ -274,5 +274,48 @@ describe("built-in automations (real Postgres)", () => {
     `.execute(database.db);
     expect(rows.map((r) => r.organization_id)).toEqual(["org_1", "org_test"]);
     expect(rows[0]!.messages).toContain("Alerts section of the `dex` skill");
+    const all = await sql<{ active: boolean }>`
+      select active from automations
+    `.execute(database.db);
+    expect(all.rows.length).toBeGreaterThan(rows.length);
+    expect(all.rows.every((r) => r.active)).toBe(true);
+  });
+
+  const dexAlertsActive = async () =>
+    Object.fromEntries(
+      (
+        await sql<{ organization_id: string; active: boolean }>`
+          select organization_id, active from automations
+           where system_key = 'dex_alerts'
+        `.execute(database.db)
+      ).rows.map((r) => [r.organization_id, r.active]),
+    );
+
+  it("keeps the on/off an org chose for Dex: alerts when seeding again", async () => {
+    await member("org_1", "user_1", "2026-01-01T00:00:00Z");
+    await member("org_test", "user_test", "2026-01-01T00:00:00Z");
+    await ensureBuiltinAutomations(database.db);
+    await sql`update automations set active = false
+               where system_key = 'dex_alerts' and organization_id = 'org_1'`.execute(
+      database.db,
+    );
+
+    await ensureBuiltinAutomations(database.db);
+    await ensureBuiltinAutomations(database.db, {
+      id: "org_1",
+      createdBy: "user_1",
+    });
+    expect(await dexAlertsActive()).toEqual({ org_1: false, org_test: true });
+
+    await sql`update automations set active = true
+               where system_key = 'dex_alerts' and organization_id = 'org_1'`.execute(
+      database.db,
+    );
+    await ensureBuiltinAutomations(database.db, {
+      id: "org_1",
+      createdBy: "user_1",
+    });
+    await ensureBuiltinAutomations(database.db);
+    expect(await dexAlertsActive()).toEqual({ org_1: true, org_test: true });
   });
 });
