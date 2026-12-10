@@ -49,20 +49,31 @@ const server = Bun.serve({
 afterAll(() => server.stop(true));
 
 const warned: Array<{ message: string; fields: Record<string, unknown> }> = [];
-const store = createS3DeliveryStore({
-  endpoint: `http://127.0.0.1:${server.port}`,
-  bucket: "b",
-  accessKeyId: "k",
-  secretAccessKey: "s",
-  conditionalTimeoutMs: 300,
-  slowMs: 100,
-  warn: (message, fields) => warned.push({ message, fields }),
-});
+const storeWith = (timing: { conditionalTimeoutMs: number; slowMs: number }) =>
+  createS3DeliveryStore({
+    endpoint: `http://127.0.0.1:${server.port}`,
+    bucket: "b",
+    accessKeyId: "k",
+    secretAccessKey: "s",
+    ...timing,
+    warn: (message, fields) => warned.push({ message, fields }),
+  });
+const store = storeWith({ conditionalTimeoutMs: 300, slowMs: 100 });
+/**
+ * For "not logged" checks: a quick PUT to the fake S3 has taken over 200 ms
+ * on a loaded CI runner (the parallel suite), so 100 ms isn't "quick" there.
+ */
+const roomyStore = storeWith({ conditionalTimeoutMs: 5_000, slowMs: 1_000 });
 
-async function putWith(status: number, code: string, conditional: boolean) {
+async function putWith(
+  status: number,
+  code: string,
+  conditional: boolean,
+  target = store,
+) {
   answer = { status, code };
   seen.length = 0;
-  return store
+  return target
     .putJson(
       "sites/acme/latest.json",
       {},
@@ -166,8 +177,8 @@ describe("createS3DeliveryStore conditional PUTs", () => {
 describe("createS3DeliveryStore conditional PUT timeout", () => {
   const slug = "AAAAAAAAAAAAAAAAAAAAAA";
   const draftKey = `sites/acme/drafts/${slug}/home.json`;
-  const putDraft = () =>
-    store.putJson(draftKey, { a: 1 }, "", { ifMatch: '"e0"' }).then(
+  const putDraft = (target = store) =>
+    target.putJson(draftKey, { a: 1 }, "", { ifMatch: '"e0"' }).then(
       (res) => res,
       (error: unknown) => error,
     );
@@ -201,17 +212,19 @@ describe("createS3DeliveryStore conditional PUT timeout", () => {
   it("a slow PUT that lands is logged; a quick one isn't", async () => {
     answer = { status: 200, code: "" };
     warned.length = 0;
-    expect(await putDraft()).toEqual({ etag: '"e1"' });
+    expect(await putDraft(roomyStore)).toEqual({ etag: '"e1"' });
     expect(warned).toHaveLength(0);
-    delayMs = 150;
+    delayMs = 1_200;
     try {
-      expect(await putDraft()).toEqual({ etag: '"e1"' });
+      expect(await putDraft(roomyStore)).toEqual({ etag: '"e1"' });
     } finally {
       delayMs = 0;
     }
     expect(warned).toHaveLength(1);
     expect(warned[0]!.fields.outcome).toBe("ok");
-    expect(warned[0]!.fields.durationMs as number).toBeGreaterThanOrEqual(100);
+    expect(warned[0]!.fields.durationMs as number).toBeGreaterThanOrEqual(
+      1_000,
+    );
   });
 
   it("a publish PUT (not a draft key) is never cut off, only logged when slow", async () => {
@@ -237,13 +250,13 @@ describe("createS3DeliveryStore conditional PUT timeout", () => {
 
   it("a 503 is logged as unavailable; a lost race isn't logged", async () => {
     warned.length = 0;
-    expect(await putWith(412, "PreconditionFailed", true)).toBeInstanceOf(
-      ObjectChangedError,
-    );
+    expect(
+      await putWith(412, "PreconditionFailed", true, roomyStore),
+    ).toBeInstanceOf(ObjectChangedError);
     expect(warned).toHaveLength(0);
-    expect(await putWith(503, "ServiceUnavailable", true)).toBeInstanceOf(
-      DeliveryUnavailableError,
-    );
+    expect(
+      await putWith(503, "ServiceUnavailable", true, roomyStore),
+    ).toBeInstanceOf(DeliveryUnavailableError);
     expect(warned.map((w) => w.fields.outcome)).toEqual(["unavailable"]);
     answer = { status: 200, code: "" };
   });
