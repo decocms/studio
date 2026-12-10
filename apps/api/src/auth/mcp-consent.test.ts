@@ -3,6 +3,7 @@ import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import { mcp } from "better-auth/plugins";
 import {
+  canonicalHost,
   consentCovers,
   isAllowedMcpRedirectUri,
   mcpOAuthBeforeHook,
@@ -47,6 +48,84 @@ describe("isAllowedMcpRedirectUri", () => {
     ]) {
       expect(isAllowedMcpRedirectUri(uri, HOSTS)).toBe(false);
     }
+  });
+});
+
+describe("Studio host aliases", () => {
+  const studio = new Set(["studio.example.com"]);
+  const share = "/api/acme/fs/workspace/read?path=/x.html";
+
+  it("canonicalizes case, trailing dots, and default ports", () => {
+    expect(canonicalHost("Studio.Example.com.")).toBe("studio.example.com");
+    expect(canonicalHost("studio.example.com..")).toBe("studio.example.com");
+    expect(canonicalHost("studio.example.com:443")).toBe("studio.example.com");
+    expect(canonicalHost("studio.example.com:80")).toBe("studio.example.com");
+    expect(canonicalHost("studio.example.com.:8443")).toBe(
+      "studio.example.com:8443",
+    );
+    expect(canonicalHost("[::1]:3000")).toBe("[::1]:3000");
+    expect(canonicalHost("[::1]")).toBe("[::1]");
+  });
+
+  it("treats every spelling of Studio's host as Studio", () => {
+    for (const host of [
+      "studio.example.com.",
+      "studio.example.com..",
+      "studio.example.com%2E",
+      "studio.example.com\u3002",
+      "STUDIO.Example.COM",
+      "studio.example.com:443",
+      "studio.example.com:80",
+    ]) {
+      expect(isAllowedMcpRedirectUri(`https://${host}${share}`, studio)).toBe(
+        false,
+      );
+    }
+  });
+
+  it("still allows the callback on Studio's canonical host", () => {
+    for (const uri of [
+      "https://studio.example.com/oauth/callback",
+      "https://STUDIO.example.com:443/oauth/callback",
+    ]) {
+      expect(isAllowedMcpRedirectUri(uri, studio)).toBe(true);
+    }
+  });
+
+  it("rejects any fully qualified (trailing-dot) host, even the callback", () => {
+    for (const uri of [
+      "https://studio.example.com./oauth/callback",
+      "https://client.example./cb",
+    ]) {
+      expect(isAllowedMcpRedirectUri(uri, studio)).toBe(false);
+    }
+  });
+
+  it("matches Studio hosts given with a default port or trailing dot", () => {
+    for (const forwarded of [
+      "studio.example.com:443",
+      "studio.example.com.",
+      "Studio.Example.com",
+    ]) {
+      const hosts = studioHostsOf(
+        "http://localhost:3000",
+        new Request("http://localhost:3000/api/auth/mcp/register", {
+          headers: { "x-forwarded-host": forwarded },
+        }),
+      );
+      expect(
+        isAllowedMcpRedirectUri(`https://studio.example.com${share}`, hosts),
+      ).toBe(false);
+    }
+  });
+
+  it("rejects a comma, which would split into a second stored URI", () => {
+    expect(
+      isAllowedMcpRedirectUri(
+        `https://client.example/cb,https://studio.example.com${share}`,
+        studio,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -116,11 +195,16 @@ async function signUp(auth: ReturnType<typeof createAuth>["auth"]) {
 async function register(
   auth: ReturnType<typeof createAuth>["auth"],
   redirectUri: string,
+  headers: Record<string, string> = {},
 ) {
   return auth.handler(
     new Request(`${STUDIO}/api/auth/mcp/register`, {
       method: "POST",
-      headers: { "content-type": "application/json", origin: STUDIO },
+      headers: {
+        "content-type": "application/json",
+        origin: STUDIO,
+        ...headers,
+      },
       body: JSON.stringify({
         client_name: "probe",
         redirect_uris: [redirectUri],
@@ -163,6 +247,18 @@ describe("MCP OAuth consent gate", () => {
       `${STUDIO}/api/acme/fs/workspace/read?path=/x.html`,
     );
     expect(res.status).toBe(400);
+  });
+
+  it("refuses to register a trailing-dot alias of Studio's host", async () => {
+    const { auth } = createAuth();
+    for (const host of ["studio.example.com.", "studio.example.com.."]) {
+      const res = await register(
+        auth,
+        `https://${host}/api/acme/fs/workspace/read?path=/x.html`,
+        { "x-forwarded-host": "studio.example.com" },
+      );
+      expect(res.status).toBe(400);
+    }
   });
 
   it("sends a signed-in user to consent instead of issuing a code", async () => {
@@ -211,6 +307,11 @@ describe("MCP OAuth consent gate", () => {
     for (const [clientId, uri] of [
       ["legacy-script", "javascript:alert(1)"],
       ["legacy-page", studioPage],
+      ["legacy-dot", studioPage.replace("localhost:3000", "localhost.:3000")],
+      [
+        "legacy-dot-https",
+        "https://studio.example.com./api/acme/fs/workspace/read?path=/x.html",
+      ],
     ] as const) {
       db.oauthApplication.push({
         id: clientId,
