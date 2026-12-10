@@ -742,6 +742,7 @@ describe("channels share keys", () => {
 
     type Caller =
       | { method: "mcpOAuth" }
+      | { method: "studioJwt" }
       | { method: "apiKey"; id: string; key: string; allowlist: Permission };
 
     function realCtx(
@@ -932,6 +933,15 @@ describe("channels share keys", () => {
         expect(await revoke(other.id, cli)).toEqual({ revoked: false });
         expect(await exists(other.id)).toBe(true);
       }
+    });
+
+    it("a Studio JWT can't list or revoke share keys", async () => {
+      const studioJwt: Caller = { method: "studioJwt" };
+      const theirs = await mintShareKey(colleague);
+      await expect(listPage(studioJwt)).rejects.toThrow("Studio JWT");
+      await expect(revoke(theirs.id, studioJwt)).rejects.toThrow("Studio JWT");
+      expect(await exists(theirs.id)).toBe(true);
+      expect(await revoke(theirs.id, cli)).toEqual({ revoked: true });
     });
 
     it("an API key with the tools in its allowlist lists and revokes its owner's share key", async () => {

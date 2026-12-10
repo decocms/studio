@@ -2441,6 +2441,20 @@ function asShareKey(key: ApiKeyRecord, orgId: string) {
 }
 
 /**
+ * The organization for a share key list or revoke. These read the key table
+ * directly, so they refuse Studio JWTs here: those are minted for downstream
+ * MCP servers, which must not read or revoke keys (the bound auth client
+ * refuses them the same way).
+ */
+async function shareKeyAdmin(ctx: StudioContext) {
+  const org = await channelsWrite(ctx);
+  if (ctx.auth.method === "studioJwt") {
+    throw new Error("Share keys can't be listed or revoked with a Studio JWT.");
+  }
+  return org;
+}
+
+/**
  * One page of this organization's share keys, whoever created them. Anyone
  * who may share manages every share key, so a member who left doesn't strand
  * the conversations their keys expose.
@@ -2498,7 +2512,7 @@ export const CHANNELS_SHARE_KEY_LIST = defineTool({
       ),
   }),
   handler: async (input, ctx) => {
-    const org = await channelsWrite(ctx);
+    const org = await shareKeyAdmin(ctx);
     return orgShareKeys(ctx, org.id, input);
   },
 });
@@ -2517,7 +2531,7 @@ export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
   inputSchema: z.object({ id: z.string().min(1).max(100) }),
   outputSchema: z.object({ revoked: z.boolean() }),
   handler: async (input, ctx) => {
-    const org = await channelsWrite(ctx);
+    const org = await shareKeyAdmin(ctx);
     // Only a share key of this organization: other API keys stay with their
     // owner and have their own tool.
     const key = await getApiKeyForOrganization(
