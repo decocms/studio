@@ -162,7 +162,7 @@ describe.each(["mcpOAuth"] as const)(
  */
 describe("a user with more API keys than one adapter page", () => {
   const ORG_KEYS = 150;
-  // Seeding 165 keys one at a time takes ~3-5s on a CI runner, past bun's 5s default.
+  // Seeding 165 keys one at a time takes about as long as bun's 5s default on CI.
   const SEEDED_MS = 30_000;
 
   async function seed() {
