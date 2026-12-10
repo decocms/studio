@@ -9,6 +9,7 @@ import { signsInFromSandbox } from "@decocms/shared/sdk";
 import { Hono } from "hono";
 import type { StudioContext } from "../../core/studio-context";
 import { canRefresh } from "../../oauth/token-refresh";
+import { guardTokenEndpoint } from "../../oauth/refresh-access-token";
 import { resolveOriginTokenEndpoint } from "../../oauth/resolve-token-endpoint";
 import {
   DownstreamTokenStorage,
@@ -79,6 +80,11 @@ export const createDownstreamTokenRoutes = () => {
 
       if (url.protocol !== "http:" && url.protocol !== "https:") {
         return c.json({ error: "tokenEndpoint must be an http(s) URL" }, 400);
+      }
+
+      const blocked = await guardTokenEndpoint(url.href);
+      if (blocked) {
+        return c.json({ error: `tokenEndpoint not allowed: ${blocked}` }, 400);
       }
     }
 

@@ -8,7 +8,35 @@
  * `mock.module` cannot intercept.
  */
 
+import { getBaseUrl, getPublicUrl } from "../core/server-constants";
+import {
+  createGuardedRedirectFetch,
+  guardAgainstPrivateUrl,
+} from "../mcp-clients/url-security";
+import { getSettings } from "../settings";
 import type { DownstreamToken } from "../storage/types";
+
+type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Why the refresh may not call `url`, or null. The stored endpoint is
+ * caller-supplied, so it gets the same private-network check as an MCP URL;
+ * Studio's own origin (the OAuth proxy fallback) and deployments that allow
+ * private targets are exempt.
+ */
+export async function guardTokenEndpoint(url: string): Promise<string | null> {
+  const settings = getSettings();
+  if (settings.localMode || settings.mcpAllowPrivateUrls) return null;
+  const origin = new URL(url).origin;
+  if (
+    [getBaseUrl(), getPublicUrl()].some(
+      (own) => URL.canParse(own) && new URL(own).origin === origin,
+    )
+  ) {
+    return null;
+  }
+  return guardAgainstPrivateUrl(url);
+}
 
 /**
  * 400 error codes that mean the refresh_token itself is permanently dead, so
@@ -69,6 +97,10 @@ export interface TokenRefreshResult {
 
 export async function refreshAccessToken(
   token: DownstreamToken,
+  deps: {
+    guard?: (url: string) => Promise<string | null>;
+    fetch?: FetchLike;
+  } = {},
 ): Promise<TokenRefreshResult> {
   if (!token.refreshToken) {
     return {
@@ -109,7 +141,14 @@ export async function refreshAccessToken(
       params.set("scope", token.scope);
     }
 
-    const response = await fetch(token.tokenEndpoint, {
+    const guard = deps.guard ?? guardTokenEndpoint;
+    const blocked = await guard(token.tokenEndpoint);
+    if (blocked) throw new Error(`Token endpoint refused: ${blocked}`);
+    const guardedFetch = createGuardedRedirectFetch(
+      guard,
+      deps.fetch ?? ((url, init) => fetch(url, init)),
+    );
+    const response = await guardedFetch(token.tokenEndpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
