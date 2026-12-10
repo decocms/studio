@@ -10,14 +10,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@decocms/ui/components/popover.tsx";
-import {
-  Command,
-  CommandInput,
-  CommandList,
-  CommandGroup,
-  CommandItem,
-  CommandEmpty,
-} from "@decocms/ui/components/command.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { useState, useRef, useEffect, useEffectEvent } from "react";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
@@ -29,12 +21,14 @@ import { resolvePreviewDisplay } from "./preview-display";
 import { PullRequestPreviewPill } from "./pull-request-preview-pill";
 import { useIframeLoadRecovery } from "./preview-iframe-recovery";
 import { PreviewProgressBar } from "./preview-progress-bar";
+import { PagePickerList } from "./page-picker-list";
 import { OtherChatNotice } from "./other-chat-notice";
 import { watchServeContentReload } from "./serve-content-reload";
 import { guardFrameFocus } from "./preview-focus-guard";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { useLocalStorage } from "@/hooks/use-local-storage";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { resolveCmsMode } from "@decocms/shared/sdk/types";
 import { useIsMobile } from "@decocms/ui/hooks/use-mobile.ts";
@@ -373,34 +367,6 @@ export function shouldInPlaceRender(
 }
 
 /**
- * Relevance score for a page-picker hit against a lowercased query `q`.
- * Higher is better; `0` means no match. Ranks closer/more-specific matches
- * first so `/masculino` beats `/joias/colares/masculino` for the query
- * "masculino", instead of falling back to alphabetical order by title.
- */
-function pageMatchScore(name: string, path: string, q: string): number {
-  const n = name.toLowerCase();
-  const p = path.toLowerCase();
-  const segments = p.split("/").filter(Boolean);
-  const textScore = (text: string): number => {
-    if (text === q) return 100;
-    const idx = text.indexOf(q);
-    if (idx === -1) return 0;
-    let s = 40;
-    if (idx === 0)
-      s += 30; // starts with the query
-    else if (/[\s/-]/.test(text[idx - 1] ?? "")) s += 20; // segment boundary
-    s += Math.round((q.length / text.length) * 20); // query covers more = closer
-    return s;
-  };
-  let score = Math.max(textScore(n), textScore(p));
-  if (segments.at(-1) === q)
-    score = Math.max(score, 95); // query is the path's leaf segment
-  else if (segments.includes(q)) score = Math.max(score, 90); // whole segment
-  return score;
-}
-
-/**
  * Reload the iframe in place; falls back to reassigning `src` when the
  * iframe's live location is cross-origin (sandbox preview domain) and
  * `.reload()` throws.
@@ -511,8 +477,6 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const [pagesOpen, setPagesOpen] = useState(false);
   // "Preview as": a moment and forced A/B tests, for this preview only.
   const [previewOptions, setPreviewOptions] = useState<PreviewOptions>({});
-  const [pagesSearch, setPagesSearch] = useState("");
-  const pagesListRef = useRef<HTMLDivElement>(null);
   const [createPageDialogOpen, setCreatePageDialogOpen] = useState(false);
   const [createPageError, setCreatePageError] = useState<string | undefined>();
   const [activeGlobalSection, setActiveGlobalSection] =
@@ -650,42 +614,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     runsSiteCode && decofile && meta
       ? listSavedRunnables(meta, decofile, "loaders")
       : [];
-  const filteredPages = !pagesSearch
-    ? pages
-    : (() => {
-        const q = pagesSearch.toLowerCase();
-        // Stable sort keeps `pages`' alpha order as tie-break; shorter path wins.
-        return pages
-          .map((page) => ({
-            page,
-            score: pageMatchScore(page.name, page.path, q),
-          }))
-          .filter(({ score }) => score > 0)
-          .sort(
-            (a, b) =>
-              b.score - a.score || a.page.path.length - b.page.path.length,
-          )
-          .map(({ page }) => page);
-      })();
-  const filteredGlobalSections = globalSections.filter((section) => {
-    if (!pagesSearch) return true;
-    const q = pagesSearch.toLowerCase();
-    return (
-      section.name.toLowerCase().includes(q) ||
-      section.key.toLowerCase().includes(q) ||
-      section.resolveType.toLowerCase().includes(q)
-    );
-  });
   const visibleGlobalLoaders = blocksEditingEnabled ? globalLoaders : [];
-  const filteredGlobalLoaders = visibleGlobalLoaders.filter((loader) => {
-    if (!pagesSearch) return true;
-    const q = pagesSearch.toLowerCase();
-    return (
-      loader.title.toLowerCase().includes(q) ||
-      loader.key.toLowerCase().includes(q) ||
-      loader.resolveType.toLowerCase().includes(q)
-    );
-  });
   const activeLoader = activeLoaderKey
     ? (globalLoaders.find((loader) => loader.key === activeLoaderKey) ?? null)
     : null;
@@ -1419,11 +1348,6 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const visibleFrameworkRoutes = showsFrameworkRoutes
     ? frameworkRoutes.filter((route) => !pagePaths.has(normPath(route)))
     : [];
-  const filteredFrameworkRoutes = !pagesSearch
-    ? visibleFrameworkRoutes
-    : visibleFrameworkRoutes.filter((route) =>
-        route.toLowerCase().includes(pagesSearch.toLowerCase()),
-      );
 
   // Visual mode requires the live sandbox iframe — the production fallback is a
   // different origin we can't inject into. Blocks can stay open while the
@@ -1569,6 +1493,10 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       sectionIndex,
     });
   };
+  // Stable for the Blocks panel: this component is not compiled, and a new
+  // handler on each of its renders re-rendered the whole Blocks editor.
+  const onBlocksSectionPicked = useStableCallback(scrollToSection);
+  const onBlocksViewJson = useStableCallback(toggleJsonPanel);
 
   // Parent-driven clear: the cross-origin iframe can't self-detect a frame exit.
   const clearEditorHover = () => {
@@ -2028,15 +1956,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     contentEditingEnabled,
     hasFrameworkRoutes: visibleFrameworkRoutes.length > 0,
   });
-  const pickerPages = contentEditingEnabled ? filteredPages : [];
-  const pickerGlobalSections = contentEditingEnabled
-    ? filteredGlobalSections
-    : [];
-
-  const closePagePicker = () => {
-    setPagesOpen(false);
-    setPagesSearch("");
-  };
+  const closePagePicker = () => setPagesOpen(false);
   const pageName = contentEditingEnabled
     ? (activeGlobalSection?.name ?? activeLoader?.title ?? currentPage?.name)
     : undefined;
@@ -2082,13 +2002,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
           </TooltipTrigger>
           <TooltipContent>{deviceLabel}</TooltipContent>
         </Tooltip>
-        <Popover
-          open={pagesOpen}
-          onOpenChange={(open) => {
-            setPagesOpen(open);
-            if (!open) setPagesSearch("");
-          }}
-        >
+        <Popover open={pagesOpen} onOpenChange={setPagesOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -2153,118 +2067,31 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
             align="center"
             sideOffset={8}
           >
-            <Command shouldFilter={false} defaultValue={currentPickerValue}>
-              <CommandInput
-                value={pagesSearch}
-                onValueChange={(value) => {
-                  setPagesSearch(value);
-                  // cmdk skips scrolling when the highlighted item is unchanged.
-                  pagesListRef.current?.scrollTo({ top: 0 });
-                }}
-                placeholder={t("sandbox.preview.searchPagesAndComponents")}
-              />
-              <CommandList ref={pagesListRef} className="max-h-80">
-                <CommandEmpty>
-                  {(!contentEditingEnabled || pages.length === 0) &&
-                  visibleFrameworkRoutes.length === 0 &&
-                  (!contentEditingEnabled || globalSections.length === 0) &&
-                  visibleGlobalLoaders.length === 0
-                    ? t("sandbox.preview.noPagesFound")
-                    : t("sandbox.preview.noSearchResults")}
-                </CommandEmpty>
-                {pickerPages.length > 0 && (
-                  <CommandGroup>
-                    {pickerPages.map((page) => (
-                      <CommandItem
-                        key={page.key}
-                        value={`page:${page.key}`}
-                        aria-current={
-                          currentPickerValue === `page:${page.key}` || undefined
-                        }
-                        title={`${page.name} · ${page.path}`}
-                        onSelect={() => {
-                          closePagePicker();
-                          navigatePreviewToPage(page);
-                        }}
-                        className="gap-3 px-3 py-2.5 aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
-                      >
-                        <span className="min-w-0 flex-1 truncate text-sm">
-                          {page.name}
-                        </span>
-                        <span className="min-w-0 max-w-1/2 truncate text-right font-mono text-xs text-muted-foreground">
-                          {page.path}
-                        </span>
-                      </CommandItem>
-                    ))}
-                  </CommandGroup>
-                )}
-                {filteredFrameworkRoutes.length > 0 && (
-                  <CommandGroup heading={t("sandbox.preview.siteRoutes")}>
-                    {filteredFrameworkRoutes.map((route) => (
-                      <CommandItem
-                        key={route}
-                        value={`route:${route}`}
-                        aria-current={
-                          currentPickerValue === `route:${route}` || undefined
-                        }
-                        title={route}
-                        onSelect={() => {
-                          closePagePicker();
-                          navigatePreviewToAgentPath(route);
-                        }}
-                        className="px-3 py-2.5 aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
-                      >
-                        <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                          {route}
-                        </span>
-                      </CommandItem>
-                    ))}
-                  </CommandGroup>
-                )}
-                {pickerGlobalSections.length > 0 && (
-                  <CommandGroup heading={t("sandbox.preview.globalComponents")}>
-                    {pickerGlobalSections.map((section) => (
-                      <CommandItem
-                        key={section.key}
-                        value={`section:${section.key}`}
-                        aria-current={
-                          currentPickerValue === `section:${section.key}` ||
-                          undefined
-                        }
-                        className="aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
-                        onSelect={() => {
-                          closePagePicker();
-                          navigatePreviewToGlobalSection(section);
-                        }}
-                      >
-                        <span className="truncate">{section.name}</span>
-                      </CommandItem>
-                    ))}
-                  </CommandGroup>
-                )}
-                {filteredGlobalLoaders.length > 0 && (
-                  <CommandGroup heading={t("sandbox.preview.globalLoaders")}>
-                    {filteredGlobalLoaders.map((loader) => (
-                      <CommandItem
-                        key={loader.key}
-                        value={`loader:${loader.key}`}
-                        aria-current={
-                          currentPickerValue === `loader:${loader.key}` ||
-                          undefined
-                        }
-                        className="aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
-                        onSelect={() => {
-                          closePagePicker();
-                          navigatePreviewToLoader(loader);
-                        }}
-                      >
-                        <span className="truncate">{loader.title}</span>
-                      </CommandItem>
-                    ))}
-                  </CommandGroup>
-                )}
-              </CommandList>
-            </Command>
+            <PagePickerList
+              entries={{
+                pages: contentEditingEnabled ? pages : [],
+                routes: visibleFrameworkRoutes,
+                globalSections: contentEditingEnabled ? globalSections : [],
+                globalLoaders: visibleGlobalLoaders,
+              }}
+              currentValue={currentPickerValue}
+              onSelectPage={(page) => {
+                closePagePicker();
+                navigatePreviewToPage(page);
+              }}
+              onSelectRoute={(route) => {
+                closePagePicker();
+                navigatePreviewToAgentPath(route);
+              }}
+              onSelectSection={(section) => {
+                closePagePicker();
+                navigatePreviewToGlobalSection(section);
+              }}
+              onSelectLoader={(loader) => {
+                closePagePicker();
+                navigatePreviewToLoader(loader);
+              }}
+            />
             {contentEditingEnabled &&
               !activeGlobalSection &&
               !activeLoaderKey &&
@@ -2521,8 +2348,8 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
             <BlocksPanel
               virtualMcpId={virtualMcpId}
               externalSelection={cmsSelectedSection}
-              onSectionPicked={scrollToSection}
-              onViewJsonFile={toggleJsonPanel}
+              onSectionPicked={onBlocksSectionPicked}
+              onViewJsonFile={onBlocksViewJson}
             />
             {jsonPanelOpen && jsonBlockKey && (
               <div className="absolute inset-0 z-10">
@@ -2559,8 +2386,8 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                 <BlocksPanel
                   virtualMcpId={virtualMcpId}
                   externalSelection={cmsSelectedSection}
-                  onSectionPicked={scrollToSection}
-                  onViewJsonFile={toggleJsonPanel}
+                  onSectionPicked={onBlocksSectionPicked}
+                  onViewJsonFile={onBlocksViewJson}
                 />
               )}
             </ResizablePanel>
