@@ -52,7 +52,7 @@ const acceptBodySchema = z.object({
 
 const NOT_HANDED_OVER = new ChannelClaimNotProvisionalError().message;
 const NO_DELIVERY =
-  "Studio can't send a code to this account, so this link can't hand the organization over. Ask the bot for help.";
+  "Studio can't send a code to this account, so this link can't hand the organization over. Ask for help in the chat.";
 
 interface Prepared {
   ctx: StudioContext;
@@ -265,7 +265,7 @@ export const createChannelClaimRoutes = () => {
           error:
             issued.refused === "too_soon"
               ? "A code was just sent. Wait a few seconds before asking for another."
-              : "Too many codes were sent for this link. Ask the bot for a new link.",
+              : "Too many codes were sent for this link. Ask for a new link in the chat.",
         },
         429,
       );
