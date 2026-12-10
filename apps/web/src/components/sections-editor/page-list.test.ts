@@ -530,3 +530,104 @@ describe("parsePageName (a page's name before its content is read)", () => {
     expect(parsePageName("pages-Sale-2026")).toBe("Sale-2026");
   });
 });
+
+describe("lists read from a decofile", () => {
+  describe("extractPages over decofiles that share bodies", () => {
+    const page = (path: string, name?: string) => ({
+      __resolveType: "website/pages/Page.tsx",
+      path,
+      ...(name ? { name } : {}),
+    });
+    const base = {
+      "pages-home-abc123456789": page("/", "Home"),
+      "pages-about-abc123456789": page("/about"),
+      Header: { __resolveType: "site/sections/Header.tsx" },
+    };
+
+    it("keeps the entry of each page whose body is the same", () => {
+      const first = extractPages(base);
+      const next = extractPages({ ...base, Header: { __resolveType: "x" } });
+      expect(next).toEqual(first);
+      expect(next[0]).toBe(first[0]!);
+      expect(next[1]).toBe(first[1]!);
+    });
+
+    it("reads a renamed page, a moved path and an added page again", () => {
+      const first = extractPages(base);
+      const next = extractPages({
+        ...base,
+        "pages-home-abc123456789": page("/", "Start"),
+        "pages-about-abc123456789": page("/about-us"),
+        "pages-blog-abc123456789": page("/blog"),
+      });
+      expect(next).toEqual([
+        { key: "pages-home-abc123456789", name: "Start", path: "/" },
+        { key: "pages-about-abc123456789", name: "about", path: "/about-us" },
+        { key: "pages-blog-abc123456789", name: "blog", path: "/blog" },
+      ]);
+      expect(next[0]).not.toBe(first[0]!);
+      expect(next[1]).not.toBe(first[1]!);
+    });
+
+    it("a body under another key is that key's page", () => {
+      const body = page("/same");
+      const [a] = extractPages({ "pages-a-abc123456789": body });
+      const [b] = extractPages({ "pages-b-abc123456789": body });
+      expect(a!.key).toBe("pages-a-abc123456789");
+      expect(b!.key).toBe("pages-b-abc123456789");
+      expect(b!.name).toBe("b");
+    });
+
+    it("answers each caller its own list, which it may sort", () => {
+      const decofile = { ...base };
+      const sorted = extractPages(decofile).sort((x, y) =>
+        y.key.localeCompare(x.key),
+      );
+      expect(sorted[0]!.key).toBe("pages-home-abc123456789");
+      expect(extractPages(decofile).map((p) => p.key)).toEqual([
+        "pages-home-abc123456789",
+        "pages-about-abc123456789",
+      ]);
+    });
+
+    it("follows another meta over the same decofile", () => {
+      const decofile = {
+        legacy: { __resolveType: "website/pages/Page.tsx", path: "/" },
+        next: { __resolveType: "page", path: "/n" },
+      };
+      expect(extractPages(decofile).map((p) => p.key)).toEqual(["legacy"]);
+      const meta = {
+        manifest: { blocks: { pages: { page: {} } } },
+        schema: {},
+      } as unknown as LiveMeta;
+      expect(extractPages(decofile, meta).map((p) => p.key)).toEqual([
+        "legacy",
+        "next",
+      ]);
+    });
+  });
+
+  it("extractGlobalSections reads a decofile once, and another one again", () => {
+    const meta: LiveMeta = {
+      manifest: {
+        blocks: {
+          sections: {
+            "site/sections/Header.tsx": { $ref: "#/definitions/Header" },
+          },
+        },
+      },
+      schema: {},
+    };
+    const decofile = {
+      Header: { __resolveType: "site/sections/Header.tsx", name: "Top" },
+    };
+    const first = extractGlobalSections(decofile, meta);
+    expect(extractGlobalSections(decofile, meta)).toBe(first);
+    const renamed = {
+      Header: { __resolveType: "site/sections/Header.tsx", name: "Bar" },
+    };
+    expect(extractGlobalSections(renamed, meta).map((s) => s.name)).toEqual([
+      "Bar",
+    ]);
+  });
+});

@@ -376,6 +376,106 @@ describe("useSaveBlock on the content protocol (v8)", () => {
   });
 });
 
+describe("a save renders and writes no more than it changes", () => {
+  const guard: SaveGuard = {
+    ifMatch: (key) => ({ [key]: "h2" }),
+    reloadOnConflict: true,
+  };
+
+  it("the stored value the cache already holds isn't written again", async () => {
+    const { queryClient, result } = setup();
+    const writes: unknown[] = [];
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        event.query.queryHash === JSON.stringify(KEYS.decofile(CACHE_KEY))
+      ) {
+        writes.push(event.query.state.data);
+      }
+    });
+    await act(async () => {
+      await result.current.mutateAsync({
+        blockKey: "Hero",
+        data: { title: "mine" },
+        guard,
+      });
+    });
+    unsubscribe();
+    // `onMutate` showed the edit; the confirmed save stored the same value.
+    expect(writes).toHaveLength(1);
+    expect(queryClient.getQueryData(KEYS.decofile(CACHE_KEY)) as unknown).toBe(
+      writes[0],
+    );
+    expect(heroInCache(queryClient)).toEqual({ title: "mine" });
+  });
+
+  it("without statusRenders the editor renders on none of a save's steps, and reads the status it has when it renders", async () => {
+    setup();
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(KEYS.decofile(CACHE_KEY), {
+      Hero: { title: "loaded" },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    let renders = 0;
+    const { result, rerender } = renderHook(
+      () => {
+        renders++;
+        return useSaveBlock(params, { statusRenders: false });
+      },
+      { wrapper },
+    );
+    const before = renders;
+    await act(async () => {
+      await result.current.mutateAsync({
+        blockKey: "Hero",
+        data: { title: "mine" },
+        guard,
+      });
+      // The status reaches its observers on a later tick.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(renders).toBe(before);
+    rerender();
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.isSuccess).toBe(true);
+  });
+
+  it("by default the status renders: pending while the save runs, then success", async () => {
+    const { result } = setup();
+    const seen: boolean[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowGuard: SaveGuard = {
+      ...guard,
+      ifMatch: async (key) => {
+        await gate;
+        return { [key]: "h2" };
+      },
+    };
+    let saved: Promise<unknown> = Promise.resolve();
+    act(() => {
+      saved = result.current.mutateAsync({
+        blockKey: "Hero",
+        data: { title: "mine" },
+        guard: slowGuard,
+      });
+    });
+    await waitFor(() => expect(result.current.isPending).toBe(true));
+    seen.push(result.current.isPending);
+    release();
+    await act(async () => {
+      await saved;
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(seen).toEqual([true]);
+  });
+});
+
 describe("saved JSON carries no editor metadata", () => {
   it("a save sends the block exactly as the form holds it: no __meta, no user id", async () => {
     const { queryClient, result } = setup();

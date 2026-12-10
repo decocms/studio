@@ -179,6 +179,16 @@ export function hasEditableDecoContent(
   return extractApps(decofile, meta).length > 0;
 }
 
+/**
+ * The last classification of each block body, while its key and the meta
+ * it was classified with are the same: a decofile that changed one block
+ * classifies only that block again.
+ */
+const pageEntries = new WeakMap<
+  object,
+  { key: string; meta: LiveMeta | null | undefined; page: PageEntry | null }
+>();
+
 /** Classify one decofile entry as a page; null for any other block shape. */
 export function pageEntryFromBlock(
   key: string,
@@ -186,7 +196,18 @@ export function pageEntryFromBlock(
   meta?: LiveMeta | null,
 ): PageEntry | null {
   if (!val || typeof val !== "object" || Array.isArray(val)) return null;
-  const obj = val as Record<string, unknown>;
+  const known = pageEntries.get(val);
+  if (known && known.key === key && known.meta === meta) return known.page;
+  const page = classifyPage(key, val as Record<string, unknown>, meta);
+  pageEntries.set(val, { key, meta, page });
+  return page;
+}
+
+function classifyPage(
+  key: string,
+  obj: Record<string, unknown>,
+  meta: LiveMeta | null | undefined,
+): PageEntry | null {
   if (
     typeof obj.__resolveType !== "string" ||
     !isPageResolveType(obj.__resolveType, meta) ||
@@ -205,13 +226,23 @@ export function extractPages(
   decofile: Record<string, unknown>,
   meta?: LiveMeta | null,
 ): PageEntry[] {
+  const known = pageLists.get(decofile);
+  if (known && known.meta === meta) return known.pages.slice();
   const pages: PageEntry[] = [];
   for (const [key, val] of Object.entries(decofile)) {
     const page = pageEntryFromBlock(key, val, meta);
     if (page) pages.push(page);
   }
-  return pages;
+  pageLists.set(decofile, { meta, pages });
+  // A copy: callers sort theirs.
+  return pages.slice();
 }
+
+/** The last page list of each decofile (and the meta it was read with). */
+const pageLists = new WeakMap<
+  Record<string, unknown>,
+  { meta: LiveMeta | null | undefined; pages: PageEntry[] }
+>();
 
 /** Whether `value` holds `{ "__resolveType": <one of keys> }` at any depth. */
 function referencesAny(
@@ -411,6 +442,23 @@ export function extractApps(
 
 /** Saved section blocks from the decofile (same filters as the section catalog). */
 export function extractGlobalSections(
+  decofile: Record<string, unknown>,
+  meta: LiveMeta,
+): GlobalSectionEntry[] {
+  const known = globalSections.get(decofile);
+  if (known?.meta === meta) return known.sections;
+  const sections = buildGlobalSections(decofile, meta);
+  globalSections.set(decofile, { meta, sections });
+  return sections;
+}
+
+/** The last list of each decofile (and the meta it was built with). */
+const globalSections = new WeakMap<
+  Record<string, unknown>,
+  { meta: LiveMeta; sections: GlobalSectionEntry[] }
+>();
+
+function buildGlobalSections(
   decofile: Record<string, unknown>,
   meta: LiveMeta,
 ): GlobalSectionEntry[] {

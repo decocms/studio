@@ -155,6 +155,29 @@ export function createHostedRpc(
 }
 
 /**
+ * Each index entry's stub, the same object while the entry is (a save or a
+ * poll replaces only the entries that changed): the views that derive from
+ * a listing per block redo only the blocks that changed.
+ */
+const stubsByEntry = new WeakMap<HostedIndexEntry, Record<string, unknown>>();
+
+function stubOf(entry: HostedIndexEntry): Record<string, unknown> {
+  let stub = stubsByEntry.get(entry);
+  if (!stub) {
+    stub = {
+      [INDEX_STUB]: true,
+      ...(entry.meta?.type ? { __resolveType: entry.meta.type } : {}),
+      ...(entry.meta?.path !== undefined ? { path: entry.meta.path } : {}),
+      ...(entry.meta?.refs?.length
+        ? { [INDEX_STUB_REFS]: entry.meta.refs }
+        : {}),
+    };
+    stubsByEntry.set(entry, stub);
+  }
+  return stub;
+}
+
+/**
  * Every name of the index, for list views: a loaded body as it is, any
  * other as a stub with its raw type, path and direct references. Index
  * order.
@@ -170,20 +193,37 @@ export function listingOf(
       out[name] = loaded[name];
       continue;
     }
-    out[name] = {
-      [INDEX_STUB]: true,
-      ...(entry.meta?.type ? { __resolveType: entry.meta.type } : {}),
-      ...(entry.meta?.path !== undefined ? { path: entry.meta.path } : {}),
-      ...(entry.meta?.refs?.length
-        ? { [INDEX_STUB_REFS]: entry.meta.refs }
-        : {}),
-    };
+    out[name] = stubOf(entry);
   }
   // A block saved here and not yet in a polled index.
   for (const [name, body] of Object.entries(loaded ?? {})) {
     if (!Object.hasOwn(out, name)) out[name] = body;
   }
+  if (!loaded) return out;
+  // An index that moved only versions (a save's answer, a poll) lists the
+  // same blocks: the listing stays the same object, so its readers don't
+  // render again.
+  const last = listings.get(loaded);
+  if (last && sameEntries(last, out)) return last;
+  listings.set(loaded, out);
   return out;
+}
+
+/** The last listing of each loaded set of bodies (see {@link listingOf}). */
+const listings = new WeakMap<
+  Record<string, unknown>,
+  Record<string, unknown>
+>();
+
+/** The same names in the same order, each with the same value. */
+function sameEntries(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key, i) => key === bKeys[i] && a[key] === b[key]);
 }
 
 /** The names `name`'s body references directly, as the index says. */

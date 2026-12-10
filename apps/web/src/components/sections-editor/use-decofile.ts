@@ -28,6 +28,7 @@ import { readCommittedJson } from "./read-committed-file";
 import { decofileErrorStatus } from "./decofile-read-status";
 import { usePackagePath } from "./use-package-path";
 import { useContentBackend } from "@/cms/use-content-backend";
+import type { ContentBackend } from "./content-backend";
 import {
   pollProtocolContent,
   protocolUnavailableError,
@@ -55,6 +56,20 @@ export function useDecofileCacheKey(
 ): string {
   const { url: localPreviewUrl } = useLocalPreviewUrl(params?.virtualMcpId);
   const backend = useContentBackend(params?.virtualMcpId, params?.branch);
+  return decofileCacheKeyFor(params, backend, localPreviewUrl, options);
+}
+
+/**
+ * {@link useDecofileCacheKey}'s key, for a hook that already read the
+ * project's backend and Local tunnel: reading the backend again costs as
+ * much as the rest of such a hook, on every render.
+ */
+export function decofileCacheKeyFor(
+  params: { orgSlug: string; virtualMcpId: string; branch: string } | null,
+  backend: ContentBackend,
+  localPreviewUrl: string | null,
+  options?: { tunnel?: boolean },
+): string {
   if (!params) return "";
   return backend.kind !== "legacy" && backend.cacheKeySuffix !== undefined
     ? decofileCacheKey({ ...params, protocolSuffix: backend.cacheKeySuffix })
@@ -88,7 +103,7 @@ export function useDecofile(
   // Next-major Blocks sites: the content protocol, polled (see content-backend).
   const backend = useContentBackend(params?.virtualMcpId, params?.branch);
   const protocol = backend.kind === "protocol" ? backend : null;
-  const key = useDecofileCacheKey(params);
+  const key = decofileCacheKeyFor(params ?? null, backend, localPreviewUrl);
   // `fetchEnabled` means the dev server is up, so the live `/.decofile` route is
   // worth hitting. When it's down we read `.deco/blocks.gen.json` straight from
   // the working tree — and if that artifact is absent (it's commonly gitignored)
@@ -296,8 +311,9 @@ export function useLoadDecofileBlock(
   params: { orgSlug: string; virtualMcpId: string; branch: string } | null,
 ) {
   const queryClient = useQueryClient();
+  const { url: localPreviewUrl } = useLocalPreviewUrl(params?.virtualMcpId);
   const backend = useContentBackend(params?.virtualMcpId, params?.branch);
-  const key = useDecofileCacheKey(params);
+  const key = decofileCacheKeyFor(params, backend, localPreviewUrl);
   const rpc = backend.kind === "protocol" ? backend.hosted : undefined;
   return (listed: Record<string, unknown> | undefined, name: string) =>
     loadBlockBody(queryClient, rpc, key, listed, name);
@@ -311,8 +327,9 @@ export function useIndexNamesOfType(
   params: { orgSlug: string; virtualMcpId: string; branch: string } | null,
   matches: (type: string) => boolean,
 ): string[] {
+  const { url: localPreviewUrl } = useLocalPreviewUrl(params?.virtualMcpId);
   const backend = useContentBackend(params?.virtualMcpId, params?.branch);
-  const key = useDecofileCacheKey(params);
+  const key = decofileCacheKeyFor(params, backend, localPreviewUrl);
   const index = useContentIndex(
     backend.kind === "protocol" && backend.hosted ? key : "",
   );

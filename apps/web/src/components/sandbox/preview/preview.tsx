@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, RefObject } from "react";
 import type { TranslationKey } from "@/i18n/use-t.ts";
 import type { PageEntry } from "@/components/sections-editor/page-list";
 import type { LastPreviewPage } from "./last-preview-page";
@@ -99,7 +99,7 @@ import {
   contentSyncScope,
   registerContentPreview,
   useContentSyncBusy,
-  useContentSyncState,
+  useContentSyncReload,
 } from "@/components/sections-editor/content-sync";
 import { toast } from "sonner";
 import {
@@ -387,6 +387,70 @@ function reloadIframeOrFallback(
   }
 }
 
+/**
+ * Answers the reloads content changes ask a hosted v8 frame for (see
+ * `confirmsContentReloads`). Its own component: a request renders only
+ * this, not the whole preview.
+ */
+function ContentReloadRequests({
+  orgSlug,
+  virtualMcpId,
+  confirms,
+  loadedSrcRef,
+  iframeSrcRef,
+  refresh,
+}: {
+  orgSlug: string;
+  virtualMcpId: string;
+  confirms: boolean;
+  /** The `iframeSrc` the frame last finished loading. */
+  loadedSrcRef: RefObject<string | null>;
+  /** The `iframeSrc` the frame is given. */
+  iframeSrcRef: RefObject<string | null>;
+  refresh: () => void;
+}) {
+  const contentReload = useContentSyncReload(orgSlug, virtualMcpId);
+  const handledReloadRef = useRef(contentReload.seq);
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- imperative iframe reload when a content change asks for one
+  useEffect(() => {
+    if (handledReloadRef.current === contentReload.seq) return;
+    handledReloadRef.current = contentReload.seq;
+    if (!confirms) return;
+    // A load of the new URL is under way: its onLoad confirms.
+    if (loadedSrcRef.current !== iframeSrcRef.current) return;
+    // The frame already shows the moved pointer.
+    if (contentReload.navigates) {
+      confirmPreviewReloaded(contentSyncScope(orgSlug, virtualMcpId));
+      return;
+    }
+    refresh();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- runs once per reload request; the reload reads refs
+  }, [contentReload.seq]);
+  return null;
+}
+
+/**
+ * The frame's top bar while it navigates or a content change (content-sync.ts)
+ * saves and then, on hosted v8, until the frame has loaded the change. Its own
+ * component: a save's steps render only the bar, not the whole preview.
+ */
+function PreviewPendingBar({
+  orgSlug,
+  virtualMcpId,
+  navigating,
+  shown,
+}: {
+  orgSlug: string;
+  virtualMcpId: string;
+  navigating: boolean;
+  shown: boolean;
+}) {
+  const contentSyncBusy = useContentSyncBusy(orgSlug, virtualMcpId);
+  return (navigating || contentSyncBusy) && shown ? (
+    <PreviewProgressBar />
+  ) : null;
+}
+
 export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const t = useT();
   const isMobile = useIsMobile();
@@ -472,6 +536,24 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     });
   // Live canvas size, used to scale the fixed-width frame to fit.
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
+  // One identity: an inline ref callback is detached and attached again on
+  // every render, measuring (a forced layout) and observing anew each time.
+  const measureCanvas = useStableCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const measure = () =>
+      setCanvasSize((prev) =>
+        prev.width === node.clientWidth && prev.height === node.clientHeight
+          ? prev
+          : {
+              width: node.clientWidth,
+              height: node.clientHeight,
+            },
+      );
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  });
 
   // Pages dropdown in URL bar
   const [pagesOpen, setPagesOpen] = useState(false);
@@ -741,9 +823,6 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   // bumped by every save). No sandbox, no SSE — a new version after a save is
   // still what re-navigates the frame.
   //
-  // Content changes (content-sync.ts) share navigation's top bar: saving,
-  // then (hosted v8) until this frame has loaded the change.
-  const contentSyncBusy = useContentSyncBusy(org.slug, virtualMcpId ?? "");
   // Computed BEFORE `display`: it is an input to that decision, so it must not
   // depend on `display.mode` in turn.
   const { url: draftPreviewUrl } = useFastPreviewDraftUrl(
@@ -1706,27 +1785,6 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     if (!confirmsContentReloads) return;
     return registerContentPreview(contentScope);
   }, [confirmsContentReloads, contentScope]);
-  const { reload: contentReload } = useContentSyncState(
-    org.slug,
-    virtualMcpId ?? "",
-  );
-  const handledReloadRef = useRef(contentReload.seq);
-  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- imperative iframe reload when a content change asks for one
-  useEffect(() => {
-    if (handledReloadRef.current === contentReload.seq) return;
-    handledReloadRef.current = contentReload.seq;
-    if (!confirmsContentReloads) return;
-    // A load of the new URL is under way: its onLoad confirms.
-    if (loadedSrcRef.current !== iframeSrcRef.current) return;
-    // The frame already shows the moved pointer.
-    if (contentReload.navigates) {
-      confirmPreviewReloaded(contentScope);
-      return;
-    }
-    refreshPreviewContent();
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- runs once per reload request; the reload reads refs
-  }, [contentReload.seq]);
-
   // A connected `deco serve` is the exception: a save rewrites the site's
   // content module, which only the server imports, so the dev server may
   // swap it without reloading the page in the frame. A new content revision
@@ -2310,6 +2368,14 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
 
   return (
     <div className="flex flex-col w-full h-full">
+      <ContentReloadRequests
+        orgSlug={org.slug}
+        virtualMcpId={virtualMcpId ?? ""}
+        confirms={confirmsContentReloads}
+        loadedSrcRef={loadedSrcRef}
+        iframeSrcRef={iframeSrcRef}
+        refresh={refreshPreviewContent}
+      />
       {/* Auto-select the first entity for a picker param with no value yet, so
           navigating to a bare dynamic-route template lands on a real page.
           Each helper renders nothing and unmounts once its param is filled. */}
@@ -2410,31 +2476,19 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                   className="min-w-0 overflow-hidden"
                 >
                   <div
-                    ref={(node) => {
-                      if (!node) return;
-                      const measure = () =>
-                        setCanvasSize((prev) =>
-                          prev.width === node.clientWidth &&
-                          prev.height === node.clientHeight
-                            ? prev
-                            : {
-                                width: node.clientWidth,
-                                height: node.clientHeight,
-                              },
-                        );
-                      measure();
-                      const observer = new ResizeObserver(measure);
-                      observer.observe(node);
-                      return () => observer.disconnect();
-                    }}
+                    ref={measureCanvas}
                     className={cn(
                       // `overflow-clip`, not `hidden`: the scaled frame's layout box outgrows this container, and a scroll port would let the browser scroll it to reveal a focused descendant (section select), jumping the preview up.
                       "h-full relative overflow-clip flex justify-center",
                       previewSurfaceActive && !previewFluid && "bg-muted/30",
                     )}
                   >
-                    {(navigating || contentSyncBusy) &&
-                      previewSurfaceActive && <PreviewProgressBar />}
+                    <PreviewPendingBar
+                      orgSlug={org.slug}
+                      virtualMcpId={virtualMcpId ?? ""}
+                      navigating={navigating}
+                      shown={previewSurfaceActive}
+                    />
 
                     {display.showDecidingLoader && (
                       <div
