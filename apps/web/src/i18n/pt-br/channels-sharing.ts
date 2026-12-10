@@ -24,8 +24,8 @@ export const channelsSharing = {
     "Mantido pela origem do canal. Remova lá: removido aqui, ele volta.",
   "channelsSharing.needShare":
     'Você precisa da permissão "Share channels" para alterar isto.',
-  "channelsSharing.readBy": "Suas chaves que leem",
-  "channelsSharing.readByNone": "Nenhuma chave sua lê esta conversa.",
+  "channelsSharing.readBy": "Chaves que leem",
+  "channelsSharing.readByNone": "Nenhuma chave de compartilhamento lê esta conversa.",
   "channelsSharing.panel": "Compartilhamento",
   "channelsSharing.closePanel": "Fechar",
   "channelsSharing.saved": "Salvo",
@@ -72,7 +72,7 @@ export const channelsSharing = {
   "channelsSharing.deleteValueTitle": "Excluir o rótulo {label}?",
   "channelsSharing.deleteConsequence":
     "Todas as conversas perdem o rótulo, e as chaves de compartilhamento deixam de ler por ele. Não dá para desfazer: um rótulo criado de novo com o mesmo nome é um rótulo novo, e as chaves feitas para o antigo não leem por ele. Se a origem do canal ainda enviar o rótulo, ele volta desse jeito.",
-  "channelsSharing.deleteAffectsKeys": "Suas chaves que leem por ele: {names}.",
+  "channelsSharing.deleteAffectsKeys": "Chaves que leem por ele: {names}.",
   "channelsSharing.delete": "Excluir",
   "channelsSharing.cancel": "Cancelar",
   "channelsSharing.labelDeleted": "Rótulo excluído",
@@ -80,9 +80,9 @@ export const channelsSharing = {
   "channelsSharing.keysDescription":
     "Uma chave de compartilhamento permite que outra organização leia as conversas externas que têm um dos rótulos dela, e nada mais. Com envio ligado, ela também publica nessas conversas.",
   "channelsSharing.keysOwnOnly":
-    "Só as chaves que você criou aparecem. Chaves criadas por outros membros não são mostradas aqui.",
+    "Aqui aparecem todas as chaves de compartilhamento da organização, não importa quem criou. Quem tem permissão para compartilhar canais pode revogá-las.",
   "channelsSharing.keysEmpty":
-    "Você ainda não criou uma chave de compartilhamento.",
+    "Esta organização ainda não tem chaves de compartilhamento.",
   "channelsSharing.keysNeedShare":
     'Você precisa da permissão "Share channels" para ver e criar chaves de compartilhamento.',
   "channelsSharing.newShareKey": "Nova chave de compartilhamento",
@@ -94,7 +94,8 @@ export const channelsSharing = {
   "channelsSharing.neverExpires": "Não expira",
   "channelsSharing.expires": "Expira {time}",
   "channelsSharing.expired": "Expirou {time}",
-  "channelsSharing.created": "Criada {time}",
+  "channelsSharing.createdBy": "Criada por {name}",
+  "channelsSharing.unknownMember": "um membro desconhecido",
   "channelsSharing.revoke": "Revogar",
   "channelsSharing.revokeTitle": "Revogar a chave {name}?",
   "channelsSharing.revokeDescription":
