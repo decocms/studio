@@ -274,14 +274,15 @@ export const createMeRoutes = () => {
     }
 
     // A fenced caller reads one membership directly: filtering the full list
-    // misses the org when it falls past the list's page.
+    // misses the org when it falls past the list's page. An API key answers
+    // for its owner, as `list()` does, even when acting on behalf of someone.
     const memberships =
       fence === null
         ? await ctx.boundAuth.organization.list()
         : activeOrganizations(
             [
               await ctx.storage.users.findMembershipOrganization({
-                userId,
+                userId: ctx.auth.apiKey?.userId ?? userId,
                 organizationId: fence,
               }),
             ].filter((org) => org !== null),

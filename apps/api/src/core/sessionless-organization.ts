@@ -27,10 +27,16 @@ export async function listOrganizationsForUser(
   const { adapter } = await auth.$context;
   const organizations: ListOrganizationsResult = [];
   let after: string | undefined;
-  while (organizations.length < MAX_LISTED_MEMBERSHIPS) {
-    const rows = await adapter.findMany<{
+  for (let read = 0; ; ) {
+    if (read >= MAX_LISTED_MEMBERSHIPS) {
+      console.warn(
+        `[auth] organization list for user ${userId} stopped at ${MAX_LISTED_MEMBERSHIPS} memberships`,
+      );
+      break;
+    }
+    const members = await adapter.findMany<{
       id: string;
-      organization: ListOrganizationsResult[number];
+      organizationId: string;
     }>({
       model: "member",
       where: [
@@ -39,13 +45,33 @@ export async function listOrganizationsForUser(
           ? [{ field: "id", operator: "gt" as const, value: after }]
           : []),
       ],
-      join: { organization: true },
       sortBy: { field: "id", direction: "asc" },
       limit: MEMBERSHIP_PAGE_SIZE,
     });
-    organizations.push(...rows.map((row) => row.organization));
-    if (rows.length < MEMBERSHIP_PAGE_SIZE) break;
-    after = rows[rows.length - 1]?.id;
+    // One `in` query per page: the adapter's `join` falls back to a lookup
+    // per row.
+    const orgs =
+      members.length > 0
+        ? await adapter.findMany<ListOrganizationsResult[number]>({
+            model: "organization",
+            where: [
+              {
+                field: "id",
+                operator: "in",
+                value: members.map((member) => member.organizationId),
+              },
+            ],
+            limit: members.length,
+          })
+        : [];
+    read += members.length;
+    const orgById = new Map(orgs.map((org) => [org.id, org]));
+    for (const member of members) {
+      const org = orgById.get(member.organizationId);
+      if (org) organizations.push(org);
+    }
+    if (members.length < MEMBERSHIP_PAGE_SIZE) break;
+    after = members[members.length - 1]?.id;
   }
   return organizations;
 }

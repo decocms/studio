@@ -97,11 +97,6 @@ describe("GET /api/_me/organizations with a large membership", () => {
 
     app = await createApp({ database, disableNats: true });
     vi.spyOn(auth.api, "getMcpSession").mockResolvedValue(null);
-    vi.spyOn(auth.api, "verifyApiKey").mockResolvedValue({
-      valid: false,
-      error: { message: "invalid api key" },
-      key: null,
-    } as never);
   });
 
   afterEach(async () => {
@@ -120,6 +115,17 @@ describe("GET /api/_me/organizations with a large membership", () => {
       },
       permissions: {},
     });
+
+  const orgBoundApiKey = async (organizationId: string) =>
+    (
+      await auth.api.createApiKey({
+        body: {
+          userId: USER,
+          name: `bound to ${organizationId}`,
+          metadata: { organization: { id: organizationId } },
+        },
+      })
+    ).key;
 
   const list = async (token: string) => {
     const res = await app.fetch(
@@ -144,6 +150,25 @@ describe("GET /api/_me/organizations with a large membership", () => {
 
   it("returns nothing for a token bound to an organization the user is not in", async () => {
     expect(await list(await orgBoundToken(NOT_MEMBER_ORG))).toEqual([]);
+  });
+
+  // An API key's list comes from Better Auth's own `listOrganizations`, still
+  // one page, so only the direct lookup finds an org past it.
+  it("returns the bound organization for an org-bound API key past the first 500 memberships", async () => {
+    expect(
+      (await list(await orgBoundApiKey(LATE_ORG))).map((org) => org.id),
+    ).toEqual([LATE_ORG]);
+  });
+
+  it("refuses an API key bound to an archived organization", async () => {
+    const res = await app.fetch(
+      new Request("http://test/api/_me/organizations", {
+        headers: {
+          Authorization: `Bearer ${await orgBoundApiKey(ARCHIVED_ORG)}`,
+        },
+      }),
+    );
+    expect(res.status).toBe(401);
   });
 
   it("lists every active membership for an unbound sessionless token", async () => {
