@@ -7,7 +7,14 @@ import { apiKeyForSessionCall } from "../auth/api-key-permissions";
 import { API_KEY_DELETE } from "../tools/apiKeys/delete";
 import { API_KEY_LIST } from "../tools/apiKeys/list";
 import { createBoundAuthClient } from "./context-factory";
-import { listApiKeysForUser, pageApiKeys } from "./sessionless-api-keys";
+import {
+  apiKeyCreators,
+  deleteApiKeyForOrganization,
+  getApiKeyForOrganization,
+  listApiKeysForOrganization,
+  listApiKeysForUser,
+  pageApiKeys,
+} from "./sessionless-api-keys";
 import type {
   ApiKeyPage,
   BetterAuthInstance,
@@ -329,5 +336,72 @@ describe("a user with more API keys than one adapter page", () => {
     expect(await client.apiKey.get(theirs.id)).toBeNull();
     expect(await client.apiKey.get("missing")).toBeNull();
     expect(other.id).not.toBe(me.id);
+  });
+});
+
+describe("an organization's API keys, whoever created them", () => {
+  it("lists every member's keys of the organization, paged, without the key hash", async () => {
+    const { auth, mine, theirs } = await setup();
+    const studioAuth = auth as unknown as BetterAuthInstance;
+    const [low, high] = [mine.id, theirs.id].sort() as [string, string];
+    const first = await listApiKeysForOrganization(studioAuth, "org_a", {
+      limit: 1,
+    });
+    expect(first.keys.map((key) => key.id)).toEqual([low]);
+    expect(first.keys[0]).not.toHaveProperty("key");
+    const second = await listApiKeysForOrganization(studioAuth, "org_a", {
+      limit: 1,
+      cursor: first.nextCursor,
+    });
+    expect(second).toEqual({
+      keys: [expect.objectContaining({ id: high })],
+      nextCursor: null,
+    });
+    expect(
+      (await listApiKeysForOrganization(studioAuth, "org_b")).keys,
+    ).toEqual([]);
+    expect(
+      (
+        await listApiKeysForOrganization(studioAuth, "org_a", {
+          match: (key) => key.id === theirs.id,
+        })
+      ).keys.map((key) => key.id),
+    ).toEqual([theirs.id]);
+  });
+
+  it("gets and deletes a member's key only for its own organization", async () => {
+    const { auth, other, theirs } = await setup();
+    const studioAuth = auth as unknown as BetterAuthInstance;
+    expect(
+      (await getApiKeyForOrganization(studioAuth, "org_a", theirs.id))?.id,
+    ).toBe(theirs.id);
+    expect(
+      await getApiKeyForOrganization(studioAuth, "org_b", theirs.id),
+    ).toBeNull();
+    expect(
+      await getApiKeyForOrganization(studioAuth, "org_a", "missing"),
+    ).toBeNull();
+
+    await expect(
+      deleteApiKeyForOrganization(studioAuth, "org_b", theirs.id),
+    ).rejects.toThrow("API Key not found");
+    expect(await remaining(studioAuth, other.id)).toEqual([theirs.id]);
+    await deleteApiKeyForOrganization(studioAuth, "org_a", theirs.id);
+    expect(await remaining(studioAuth, other.id)).toEqual([]);
+  });
+
+  it("names the creators in one lookup, skipping users that are gone", async () => {
+    const { auth, me, other } = await setup();
+    const creators = await apiKeyCreators(
+      auth as unknown as BetterAuthInstance,
+      [me.id, other.id, me.id, "user_gone"],
+    );
+    expect([...creators.values()]).toHaveLength(2);
+    expect(creators.get(other.id)).toEqual({
+      id: other.id,
+      name: "other@example.com",
+      email: "other@example.com",
+    });
+    expect(creators.has("user_gone")).toBe(false);
   });
 });

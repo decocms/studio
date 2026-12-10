@@ -872,9 +872,7 @@ describe("channels share keys", () => {
         { organization: { id: ORG_ID } },
       );
 
-      expect((await listIds(cli)).sort()).toEqual(
-        [mine, colleagues.id].sort(),
-      );
+      expect((await listIds(cli)).sort()).toEqual([mine, colleagues.id].sort());
       for (const id of [elsewhere.id, plain.id, "key_unknown"]) {
         expect(await revoke(id, cli)).toEqual({ revoked: false });
       }

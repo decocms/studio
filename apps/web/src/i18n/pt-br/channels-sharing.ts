@@ -25,7 +25,8 @@ export const channelsSharing = {
   "channelsSharing.needShare":
     'Você precisa da permissão "Share channels" para alterar isto.',
   "channelsSharing.readBy": "Chaves que leem",
-  "channelsSharing.readByNone": "Nenhuma chave de compartilhamento lê esta conversa.",
+  "channelsSharing.readByNone":
+    "Nenhuma chave de compartilhamento lê esta conversa.",
   "channelsSharing.panel": "Compartilhamento",
   "channelsSharing.closePanel": "Fechar",
   "channelsSharing.saved": "Salvo",
