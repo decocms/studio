@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { getSettings, type Settings, setGlobalSettings } from "@/settings";
 import {
   callWorkerTool,
   forwardedArguments,
+  notifyConnected,
   payloadOf,
   redacted,
   rpcMessageOf,
@@ -192,5 +193,71 @@ describe("redacted", () => {
         "Owner is owner@example.com",
       );
     }
+  });
+});
+
+describe("notifyConnected", () => {
+  const original = getSettings();
+  let received: { path: string; auth: string | null; body: unknown }[] = [];
+  let status = 202;
+  const worker = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      received.push({
+        path: new URL(req.url).pathname,
+        auth: req.headers.get("authorization"),
+        body: await req.json(),
+      });
+      return new Response(null, { status });
+    },
+  });
+  const configure = (workers: Settings["channelsWorkers"]) =>
+    setGlobalSettings({ ...original, channelsWorkers: workers });
+  afterEach(() => {
+    setGlobalSettings(original);
+    received = [];
+    status = 202;
+  });
+  afterAll(() => worker.stop(true));
+
+  test("tells the WhatsApp worker which org's connection was authorized, with its token", async () => {
+    configure({
+      whatsapp: { url: worker.url.origin, token: "wa-token" },
+      discord: { url: "http://discord.invalid", token: "discord-token" },
+    });
+    const before = Date.now();
+    await notifyConnected("org_1", "conn_1");
+    expect(received).toEqual([
+      {
+        path: "/api/studio/connected",
+        auth: "Bearer wa-token",
+        body: expect.any(Object),
+      },
+    ]);
+    const body = received[0]?.body as Record<string, unknown>;
+    expect(body).toEqual({
+      org_id: "org_1",
+      connection_id: "conn_1",
+      token_at: expect.any(String),
+    });
+    expect(Date.parse(String(body.token_at))).toBeGreaterThanOrEqual(
+      before - 1000,
+    );
+  });
+
+  test("sends nothing when this Studio has no WhatsApp worker", async () => {
+    configure({ discord: { url: worker.url.origin, token: "discord-token" } });
+    await notifyConnected("org_1", "conn_1");
+    configure({});
+    await notifyConnected("org_1", "conn_1");
+    expect(received).toEqual([]);
+  });
+
+  test("a worker that refuses or can't be reached never throws", async () => {
+    configure({ whatsapp: { url: worker.url.origin, token: "wa-token" } });
+    status = 500;
+    await expect(notifyConnected("org_1", "conn_1")).resolves.toBeUndefined();
+    configure({ whatsapp: { url: "http://127.0.0.1:9", token: "wa-token" } });
+    await expect(notifyConnected("org_1", "conn_1")).resolves.toBeUndefined();
   });
 });
