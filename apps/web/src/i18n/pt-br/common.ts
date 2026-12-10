@@ -270,6 +270,8 @@ export const common = {
   "common.connectLink.unavailableTitle": "Link indisponível",
   "common.connectLink.unavailable":
     "Este link não aponta para nada que você possa conectar. Peça um novo ao bot.",
+  "common.connectLink.expired":
+    "Este link expirou ou já foi usado. Peça um novo ao bot.",
   "common.connectLink.notMember":
     "Você não é membro da organização deste link.",
   "common.connectLink.chooseRepository": "Escolha um repositório do {name}",
