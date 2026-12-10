@@ -297,6 +297,7 @@ test.describe("compact page layout", () => {
       );
       await expect(picker).toHaveAttribute("title", "About us · /about");
       await picker.getByTestId("preview-page-path").click();
+      await expect(search).toHaveValue("");
       await expect(page.getByRole("dialog")).not.toContainText(
         new URL(previewSite.url).host,
       );
