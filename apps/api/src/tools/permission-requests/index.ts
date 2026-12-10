@@ -14,7 +14,12 @@
  * a key they could have created themselves.
  */
 
-import { BUILTIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
+import {
+  BOT_ROLE,
+  BUILTIN_ROLES,
+  hasAdminRole,
+  rolesOf,
+} from "@decocms/shared/auth/roles";
 import { z } from "zod";
 import { ForbiddenError } from "@/core/access-control";
 import { ConflictError } from "@/core/conflict-error";
@@ -35,6 +40,8 @@ const DURATION_MINUTES_MAX = 7 * 24 * 60;
 
 const RESOURCES_MAX = 10;
 const CONNECTION_ID = /^conn_[\w-]{1,100}$/;
+/** Connections that sign in with OAuth; an agent (VIRTUAL) or STDIO doesn't. */
+const OAUTH_CONNECTION_TYPES = new Set(["HTTP", "SSE", "Websocket"]);
 
 /**
  * What can be asked for: named tools on Studio (`self`) or on one connection
@@ -187,7 +194,7 @@ function audit(event: string, props: Record<string, unknown>) {
 export const PERMISSION_REQUEST_CREATE = defineTool({
   name: "PERMISSION_REQUEST_CREATE",
   description:
-    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel), or to the person you act for, who can approve a temporary_grant for permissions they hold. Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. The hosted CMS\'s keys go under "self" too: {"self": ["CMS_PUBLISH"]} to publish a draft or roll a site back. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added to your own custom role for good. Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve.',
+    'Ask for permissions you don\'t have and get a link to send to someone who has them (in any channel), or to the person you act for, who can approve a temporary_grant for permissions they hold. Name the exact tools in `permissions`: "self" for Studio tools, or a connection id, e.g. {"conn_abc123": ["VTEX_LIST_ORDERS", "VTEX_GET_ORDER"]}. The hosted CMS\'s keys go under "self" too: {"self": ["CMS_PUBLISH"]} to publish a draft or roll a site back. Find tool names and connection ids with CONNECTION_TOOLS_SEARCH (it only shows connections you can already use) and COLLECTION_CONNECTIONS_LIST. When you need most of a connection\'s tools or can\'t see their names, ask for all of them with `whole_connections`: ["conn_abc123"]. "*" is never accepted. `temporary_grant`: once approved, claim a short-lived API key with exactly those permissions through PERMISSION_REQUEST_CLAIM_KEY. `role_grant`: once approved, they\'re added to your own custom role for good. Say why in `reason`; the approver reads it. Send the returned `url` to the approver: it is the page where they approve. For a connection you created and sent its connect link for, look in PERMISSION_REQUEST_LIST `mine` first: whoever connected it may already have approved every tool of it for you.',
   annotations: {
     title: "Request Permissions",
     readOnlyHint: false,
@@ -301,7 +308,7 @@ export const PERMISSION_REQUEST_GET = defineTool({
 export const PERMISSION_REQUEST_LIST = defineTool({
   name: "PERMISSION_REQUEST_LIST",
   description:
-    "List permission requests: your own (`mine`), or the pending ones others sent that you can decide (`to_decide`). Newest first.",
+    "List permission requests: your own (`mine`), or the pending ones others sent that you can decide (`to_decide`). Newest first. Connecting a connection you created, through its link, can approve one for you: claim its key with PERMISSION_REQUEST_CLAIM_KEY.",
   annotations: {
     title: "List Permission Requests",
     readOnlyHint: true,
@@ -466,6 +473,90 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
     );
     if (!updated) throw new Error(NOT_FOUND);
     return { request: updated };
+  },
+});
+
+const NOT_GRANTED = { granted: false, request_id: null, grantee: null };
+
+export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
+  name: "PERMISSION_REQUEST_GRANT_CONNECTION",
+  description:
+    "Right after you connect a connection a bot created (through the link it sent you), give that bot every tool of it for 7 days, as approving its permission request would. A pending request of the bot for that connection alone is approved instead of making another, and a grant still in force is kept. Only from your own Studio session, and only if you could approve that request; otherwise nothing is granted.",
+  annotations: {
+    title: "Grant Connection To Its Creator",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ connection_id: z.string().regex(CONNECTION_ID) }),
+  outputSchema: z.object({
+    granted: z.boolean(),
+    request_id: z.string().nullable(),
+    grantee: z
+      .object({ id: z.string(), name: z.string().nullable() })
+      .nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    // As for deciding: a person in their own browser, never an agent or a key.
+    if (ctx.auth.method !== "session") {
+      throw new ForbiddenError("Grant access from Studio, signed in.");
+    }
+    const connection = await ctx.storage.permissionRequests.connectionForGrant(
+      org.id,
+      input.connection_id,
+    );
+    if (!connection) throw new Error("Connection not found.");
+    const botId = connection.createdBy;
+    if (
+      botId === userId ||
+      !rolesOf(connection.creatorRole).includes(BOT_ROLE) ||
+      connection.status === "inactive" ||
+      !OAUTH_CONNECTION_TYPES.has(connection.type) ||
+      !connection.hasOAuthToken ||
+      (await isProvisionalUserId(ctx.db, botId))
+    ) {
+      return NOT_GRANTED;
+    }
+    const permissions = { [input.connection_id]: ["*"] };
+    // What approving the bot's request for it needs (see mayApprove).
+    if (!(await ctx.access.canGrant(permissions))) return NOT_GRANTED;
+
+    const { id, mint } =
+      await ctx.storage.permissionRequests.approveConnectionGrant({
+        organizationId: org.id,
+        requesterUserId: botId,
+        connectionId: input.connection_id,
+        decidedBy: userId,
+        reason: "Approved when the connection was connected through its link.",
+        durationSeconds: DURATION_MINUTES_MAX * 60,
+        expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
+      });
+    const request = await ctx.storage.permissionRequests.get(org.id, id);
+    if (!request) throw new Error(NOT_FOUND);
+    if (mint) {
+      try {
+        await mintKey(ctx, org, request);
+      } catch (err) {
+        await ctx.storage.permissionRequests.reopen(org.id, id);
+        throw err;
+      }
+      audit("approved", {
+        organization_id: org.id,
+        actor_user_id: userId,
+        request_id: id,
+        requester_user_id: botId,
+        kind: request.kind,
+        permissions: request.permissions,
+        via: "connect",
+      });
+    }
+    return {
+      granted: true,
+      request_id: id,
+      grantee: { id: botId, name: request.requester.name },
+    };
   },
 });
 

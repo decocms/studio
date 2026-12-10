@@ -696,6 +696,14 @@ export interface StudioToolIO {
     input: { id: string };
     output: { api_key: string; expires_at: string | null };
   };
+  PERMISSION_REQUEST_GRANT_CONNECTION: {
+    input: { connection_id: string };
+    output: {
+      granted: boolean;
+      request_id: string | null;
+      grantee: { id: string; name: string | null } | null;
+    };
+  };
   CHANNEL_ACCOUNT_CLAIM_GET: {
     input: { id: string };
     output: {

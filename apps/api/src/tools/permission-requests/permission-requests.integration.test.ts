@@ -24,6 +24,7 @@ import {
   PERMISSION_REQUEST_CREATE,
   PERMISSION_REQUEST_DECIDE,
   PERMISSION_REQUEST_GET,
+  PERMISSION_REQUEST_GRANT_CONNECTION,
   PERMISSION_REQUEST_LIST,
 } from "./index";
 
@@ -562,5 +563,229 @@ describe("permission requests", () => {
         (r) => r.id,
       ),
     ).not.toContain(id);
+  });
+
+  describe("connecting a connection a bot created grants it to the bot", () => {
+    const SEVEN_DAYS = 7 * 24 * 60 * 60;
+
+    async function connection(
+      id: string,
+      opts: {
+        createdBy?: string;
+        type?: "HTTP" | "VIRTUAL";
+        status?: "active" | "inactive";
+        oauth?: boolean;
+      } = {},
+    ) {
+      const now = new Date().toISOString();
+      await database.db
+        .insertInto("connections")
+        .values({
+          id,
+          organization_id: ORG_ID,
+          created_by: opts.createdBy ?? BOT,
+          title: id,
+          connection_type: opts.type ?? "HTTP",
+          connection_url:
+            opts.type === "VIRTUAL" ? "virtual://vmcp_1" : "https://mcp.test",
+          status: opts.status ?? "active",
+          pinned: false,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute();
+      if (opts.oauth ?? true) {
+        await database.db
+          .insertInto("downstream_tokens")
+          .values({
+            id: `dt_${id}`,
+            connectionId: id,
+            accessToken: "x",
+            refreshToken: null,
+            scope: null,
+            expiresAt: null,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .execute();
+      }
+      return id;
+    }
+
+    const grant = (connectionId: string, caller: Caller = owner) =>
+      PERMISSION_REQUEST_GRANT_CONNECTION.handler(
+        { connection_id: connectionId },
+        makeCtx("PERMISSION_REQUEST_GRANT_CONNECTION", caller),
+      );
+    const requestsFor = async (connectionId: string) =>
+      (
+        await database.db
+          .selectFrom("permission_requests")
+          .select(["id", "status", "permissions"])
+          .where("requester_user_id", "=", BOT)
+          .execute()
+      ).filter((r) => connectionId in r.permissions);
+
+    it("approves every tool of it for 7 days, and the bot claims the key", async () => {
+      const id = await connection("conn_grant_new");
+      const before = minted.length;
+      const result = await grant(id);
+      expect(result).toMatchObject({
+        granted: true,
+        grantee: { id: BOT, name: BOT },
+      });
+      expect(minted.length).toBe(before + 1);
+      expect(minted.at(-1)).toMatchObject({
+        userId: BOT,
+        permissions: { [id]: ["*"] },
+        expiresIn: SEVEN_DAYS,
+        metadata: { permissionRequestId: result.request_id },
+      });
+      const { request } = await get(result.request_id ?? "", owner);
+      expect(request).toMatchObject({
+        status: "approved",
+        kind: "temporary_grant",
+        permissions: { [id]: ["*"] },
+        duration_seconds: SEVEN_DAYS,
+        decided_by: { id: OWNER },
+      });
+      // The bot finds it among its own and claims it.
+      const mine = await PERMISSION_REQUEST_LIST.handler(
+        { scope: "mine", limit: 50 },
+        makeCtx("PERMISSION_REQUEST_LIST", bot),
+      );
+      expect(mine.requests.map((r) => r.id)).toContain(result.request_id ?? "");
+      expect((await claim(result.request_id ?? "")).api_key).toMatch(
+        /^sk_secret_/,
+      );
+    });
+
+    it("connecting again keeps the grant in force instead of stacking another", async () => {
+      const id = await connection("conn_grant_twice");
+      const first = await grant(id);
+      const count = minted.length;
+      const second = await grant(id, admin);
+      expect(second).toMatchObject({
+        granted: true,
+        request_id: first.request_id,
+      });
+      expect(minted.length).toBe(count);
+      // Claimed or not, it is the same grant.
+      await claim(first.request_id ?? "");
+      expect((await grant(id)).request_id).toBe(first.request_id);
+      expect(minted.length).toBe(count);
+      expect(await requestsFor(id)).toHaveLength(1);
+    });
+
+    it("two connects at once mint one key", async () => {
+      const id = await connection("conn_grant_race");
+      const count = minted.length;
+      const [a, b] = await Promise.all([grant(id), grant(id, admin)]);
+      expect(a.request_id).toBe(b.request_id);
+      expect(minted.length).toBe(count + 1);
+    });
+
+    it("grants again once the key expired or was revoked", async () => {
+      const id = await connection("conn_grant_renew");
+      const first = await grant(id);
+      await database.db
+        .updateTable("permission_requests")
+        .set({ granted_key_expires_at: new Date(Date.now() - 1000) })
+        .where("id", "=", first.request_id ?? "")
+        .execute();
+      const second = await grant(id);
+      expect(second.granted).toBe(true);
+      expect(second.request_id).not.toBe(first.request_id);
+
+      const { request } = await get(second.request_id ?? "", owner);
+      await sql`DELETE FROM apikey WHERE id = ${request.granted_key?.id ?? ""}`.execute(
+        database.db,
+      );
+      const third = await grant(id);
+      expect(third.request_id).not.toBe(second.request_id);
+    });
+
+    it("approves the bot's pending request for that connection alone", async () => {
+      const id = await connection("conn_grant_pending");
+      const { id: pendingId } = await create({
+        kind: "temporary_grant",
+        whole_connections: [id],
+        reason: "Publish the site",
+        duration_minutes: 7 * 24 * 60,
+      });
+      // Asks for more than this connection: not what connecting it approves.
+      const { id: widerId } = await create({
+        kind: "temporary_grant",
+        permissions: { self: ["CHANNELS_MESSAGE_SEARCH"] },
+        whole_connections: [id],
+        reason: "More than the connection",
+      });
+      const result = await grant(id);
+      expect(result.request_id).toBe(pendingId);
+      expect((await get(pendingId, owner)).request).toMatchObject({
+        status: "approved",
+        decided_by: { id: OWNER },
+      });
+      expect((await get(widerId, owner)).request.status).toBe("pending");
+      expect(minted.at(-1)).toMatchObject({
+        userId: BOT,
+        permissions: { [id]: ["*"] },
+        metadata: { permissionRequestId: pendingId },
+      });
+    });
+
+    it("a failed mint leaves it pending, and connecting again approves it", async () => {
+      const id = await connection("conn_grant_retry");
+      failMint = true;
+      await expect(grant(id)).rejects.toThrow("mint failed");
+      failMint = false;
+      const [left] = await requestsFor(id);
+      expect(left?.status).toBe("pending");
+      expect((await grant(id)).request_id).toBe(left?.id ?? null);
+      expect(await requestsFor(id)).toHaveLength(1);
+    });
+
+    it("grants nothing when it isn't the bot's or the caller couldn't approve it", async () => {
+      const notGranted = { granted: false, request_id: null, grantee: null };
+      const count = minted.length;
+      // Created by a person, not a bot.
+      expect(
+        await grant(await connection("conn_by_member", { createdBy: MEMBER })),
+      ).toEqual(notGranted);
+      const id = await connection("conn_grant_refused");
+      // A member who doesn't hold the connection's tools.
+      expect(await grant(id, member)).toEqual(notGranted);
+      // The bot itself, even in a session.
+      expect(await grant(id, { ...bot, method: "session" })).toEqual(
+        notGranted,
+      );
+      // An agent or a key, never.
+      await expect(grant(id, { ...owner, method: "apiKey" })).rejects.toThrow(
+        "signed in",
+      );
+      // Not connected through OAuth, turned off, or an agent.
+      expect(
+        await grant(await connection("conn_no_oauth", { oauth: false })),
+      ).toEqual(notGranted);
+      expect(
+        await grant(await connection("conn_off", { status: "inactive" })),
+      ).toEqual(notGranted);
+      expect(
+        await grant(await connection("conn_agent", { type: "VIRTUAL" })),
+      ).toEqual(notGranted);
+      await expect(grant("conn_missing")).rejects.toThrow("not found");
+      expect(minted.length).toBe(count);
+      expect(await requestsFor(id)).toHaveLength(0);
+    });
+
+    it("only a connection id is accepted", () => {
+      for (const connection_id of ["org_123_self", "*", "conn_"]) {
+        expect(
+          PERMISSION_REQUEST_GRANT_CONNECTION.inputSchema.safeParse({
+            connection_id,
+          }).success,
+        ).toBe(false);
+      }
+    });
   });
 });

@@ -98,6 +98,7 @@ export const CORE_TOOLS = [
   PermissionRequestTools.PERMISSION_REQUEST_LIST,
   PermissionRequestTools.PERMISSION_REQUEST_DECIDE,
   PermissionRequestTools.PERMISSION_REQUEST_CLAIM_KEY,
+  PermissionRequestTools.PERMISSION_REQUEST_GRANT_CONNECTION,
   ChannelAccountTools.CHANNEL_ACCOUNT_CLAIM_GET,
   ChannelAccountTools.CHANNEL_ACCOUNT_CONNECT,
   ChannelAccountTools.CHANNEL_ACCOUNT_LIST,

@@ -202,6 +202,154 @@ export class PermissionRequestStorage {
     return Number(res.numUpdatedRows) > 0;
   }
 
+  /**
+   * What granting a connection's creator on connect checks: who made it and
+   * their role in the org, its type and status, and whether OAuth stored a
+   * token on it.
+   */
+  async connectionForGrant(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<{
+    createdBy: string;
+    creatorRole: string | null;
+    type: string;
+    status: string;
+    hasOAuthToken: boolean;
+  } | null> {
+    const row = await this.db
+      .selectFrom("connections as c")
+      .leftJoin("member as m", (join) =>
+        join
+          .onRef("m.userId", "=", "c.created_by")
+          .on("m.organizationId", "=", organizationId),
+      )
+      .select((eb) => [
+        "c.created_by",
+        "c.connection_type",
+        "c.status",
+        "m.role",
+        eb
+          .exists(
+            eb
+              .selectFrom("downstream_tokens as t")
+              .select("t.id")
+              .whereRef("t.connectionId", "=", "c.id"),
+          )
+          .as("has_oauth_token"),
+      ])
+      .where("c.organization_id", "=", organizationId)
+      .where("c.id", "=", connectionId)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      createdBy: row.created_by,
+      creatorRole: row.role ?? null,
+      type: row.connection_type,
+      status: row.status,
+      hasOAuthToken: !!row.has_oauth_token,
+    };
+  }
+
+  /**
+   * Approve the requester's grant of every tool of one connection, at most
+   * once at a time. Under a lock per requester and connection: a grant still
+   * in force (its key unexpired and not revoked, or being minted) is kept;
+   * else the newest pending temporary_grant for that connection alone is
+   * approved; else an approved one is made. `mint`: the caller mints its key,
+   * and reopens the request if that fails, as for any approval.
+   */
+  async approveConnectionGrant(input: {
+    organizationId: string;
+    requesterUserId: string;
+    connectionId: string;
+    decidedBy: string;
+    reason: string;
+    durationSeconds: number;
+    expiresAt: Date;
+  }): Promise<{ id: string; mint: boolean }> {
+    const { organizationId, requesterUserId, connectionId } = input;
+    return this.db.transaction().execute(async (trx) => {
+      const lock = `permission-grant:${organizationId}:${requesterUserId}:${connectionId}`;
+      await sql`select pg_advisory_xact_lock(hashtext(${lock})::bigint)`.execute(
+        trx,
+      );
+      const now = new Date();
+      const mine = trx
+        .selectFrom("permission_requests as r")
+        .select("r.id")
+        .where("r.organization_id", "=", organizationId)
+        .where("r.requester_user_id", "=", requesterUserId)
+        .where("r.kind", "=", "temporary_grant");
+
+      const inForce = await mine
+        .where("r.status", "=", "approved")
+        .where(
+          sql<boolean>`r.permissions @> ${JSON.stringify({ [connectionId]: ["*"] })}::jsonb`,
+        )
+        .where((eb) =>
+          eb.or([
+            // Approved a moment ago; its key is being minted.
+            eb.and([
+              eb("r.granted_key_id", "is", null),
+              eb("r.decided_at", ">", new Date(now.getTime() - 5 * 60_000)),
+            ]),
+            eb.and([
+              eb.or([
+                eb("r.granted_key_expires_at", "is", null),
+                eb("r.granted_key_expires_at", ">", now),
+              ]),
+              sql<boolean>`exists (select 1 from apikey a where a.id = r.granted_key_id)`,
+            ]),
+          ]),
+        )
+        .executeTakeFirst();
+      if (inForce) return { id: inForce.id, mint: false };
+
+      const decision = {
+        status: "approved" as const,
+        decided_by: input.decidedBy,
+        decided_at: now,
+      };
+      const pending = await mine
+        .where("r.status", "=", "pending")
+        .where("r.expires_at", ">", now)
+        .where(sql<boolean>`r.permissions -> ${connectionId} is not null`)
+        .where(sql<boolean>`r.permissions - ${connectionId} = '{}'::jsonb`)
+        .orderBy("r.created_at", "desc")
+        .forUpdate()
+        .executeTakeFirst();
+      if (pending) {
+        await trx
+          .updateTable("permission_requests")
+          .set(decision)
+          .where("id", "=", pending.id)
+          .execute();
+        return { id: pending.id, mint: true };
+      }
+
+      const id = generatePrefixedId("prq");
+      await trx
+        .insertInto("permission_requests")
+        .values({
+          id,
+          organization_id: organizationId,
+          requester_user_id: requesterUserId,
+          kind: "temporary_grant",
+          permissions: JSON.stringify({ [connectionId]: ["*"] }),
+          reason: input.reason,
+          duration_seconds: input.durationSeconds,
+          target_role: null,
+          expires_at: input.expiresAt,
+          granted_key_id: null,
+          granted_key_enc: null,
+          ...decision,
+        })
+        .execute();
+      return { id, mint: true };
+    });
+  }
+
   /** Undo an approval whose grant failed, so it can be decided again. */
   async reopen(organizationId: string, id: string): Promise<void> {
     await this.db
