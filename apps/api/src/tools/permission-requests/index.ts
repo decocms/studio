@@ -488,10 +488,18 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
 
 const NOT_GRANTED = { granted: false, grantee: null };
 
+function sameOrigin(a: string | null | undefined, b: string): boolean {
+  try {
+    return !!a && new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   name: "PERMISSION_REQUEST_GRANT_CONNECTION",
   description:
-    "Right after you connect a connection a bot created (through the link it sent you), give that bot every tool of it for good, in its bot-extras role, as approving its role_grant would. Never for a connection to this Studio itself. Only from your own Studio session, and only for an owner or admin; otherwise nothing is granted and the bot asks with a permission request.",
+    "Right after you connect a connection a bot created (through the link it sent you), give the bot every tool of that connection for good: it goes into the org's bot-extras role (every member holding that role gets it), as approving the bot's role_grant would. Never for a connection to this Studio itself. Only from your own Studio session, and only for an owner or admin; otherwise nothing is granted and the bot asks with a permission request.",
   annotations: {
     title: "Grant Connection To Its Creator",
     readOnlyHint: false,
@@ -528,15 +536,27 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
       return NOT_GRANTED;
     }
     // Connected through OAuth, and not to this Studio: a Studio token would
-    // hand the bot the person's own access to all of it.
+    // hand the bot the person's own access to all of it. The proxy falls back
+    // to `connection_token` when the OAuth token can't be used, so that one
+    // is checked too.
     const token = await new DownstreamTokenStorage(ctx.db, ctx.vault).get(
       input.connection_id,
     );
+    const stored = await ctx.storage.connections.findById(
+      input.connection_id,
+      org.id,
+    );
     if (
       !token ||
+      !stored ||
+      sameOrigin(stored.connection_url, ctx.baseUrl) ||
       (await ctx.storage.permissionRequests.isStudioAccessToken(
         token.accessToken,
-      ))
+      )) ||
+      (!!stored.connection_token &&
+        (await ctx.storage.permissionRequests.isStudioAccessToken(
+          stored.connection_token,
+        )))
     ) {
       return NOT_GRANTED;
     }

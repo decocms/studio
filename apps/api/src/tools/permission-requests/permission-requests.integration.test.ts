@@ -15,6 +15,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
+import { ConnectionStorage } from "../../storage/connection";
 import { DownstreamTokenStorage } from "../../storage/downstream-token";
 import {
   mergePermissions,
@@ -118,7 +119,10 @@ describe("permission requests", () => {
           },
         },
       },
-      storage: { permissionRequests },
+      storage: {
+        permissionRequests,
+        connections: new ConnectionStorage(database.db, vault),
+      },
       db: database.db,
     } as unknown as StudioContext;
   }
@@ -606,6 +610,9 @@ describe("permission requests", () => {
         type?: "HTTP" | "VIRTUAL";
         status?: "active" | "inactive";
         oauth?: boolean;
+        url?: string;
+        connectionToken?: string;
+        organizationId?: string;
       } = {},
     ) {
       const now = new Date().toISOString();
@@ -613,12 +620,16 @@ describe("permission requests", () => {
         .insertInto("connections")
         .values({
           id,
-          organization_id: ORG_ID,
+          organization_id: opts.organizationId ?? ORG_ID,
           created_by: opts.createdBy ?? BOT,
           title: id,
           connection_type: opts.type ?? "HTTP",
           connection_url:
-            opts.type === "VIRTUAL" ? "virtual://vmcp_1" : "https://mcp.test",
+            opts.url ??
+            (opts.type === "VIRTUAL" ? "virtual://vmcp_1" : "https://mcp.test"),
+          connection_token: opts.connectionToken
+            ? await vault.encrypt(opts.connectionToken)
+            : null,
           status: opts.status ?? "active",
           pinned: false,
           created_at: now,
@@ -701,7 +712,17 @@ describe("permission requests", () => {
         VALUES ('oat_1', ${`provider_token_${id}`}, 'refresh_1', ${now}, ${now}, 'client_1', ${OWNER}, 'openid', ${now}, ${now})
       `.execute(database.db);
       expect(await grant(id)).toEqual(notGranted);
-      expect((await rolePermissions())[id]).toBeUndefined();
+      // Nor one whose fallback token is Studio's, or that points at Studio.
+      const fallback = await connection("conn_studio_fallback", {
+        connectionToken: `provider_token_${id}`,
+      });
+      expect(await grant(fallback)).toEqual(notGranted);
+      const self = await connection("conn_studio_url", {
+        url: "https://studio.example.com/mcp/self",
+      });
+      expect(await grant(self)).toEqual(notGranted);
+      const role = await rolePermissions();
+      for (const one of [id, fallback, self]) expect(role[one]).toBeUndefined();
     });
 
     it("grants nothing when it isn't a bot's or the caller isn't an owner or admin", async () => {
@@ -757,6 +778,17 @@ describe("permission requests", () => {
         await grant(await connection("conn_agent", { type: "VIRTUAL" })),
       ).toEqual(notGranted);
       await expect(grant("conn_missing")).rejects.toThrow("not found");
+      // Another org's connection is not found here.
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES ('org_other', 'Other', 'org-other', now())
+        ON CONFLICT (id) DO NOTHING
+      `.execute(database.db);
+      await expect(
+        grant(
+          await connection("conn_other_org", { organizationId: "org_other" }),
+        ),
+      ).rejects.toThrow("not found");
       expect(await rolePermissions()).toEqual(before);
     });
 

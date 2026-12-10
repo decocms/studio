@@ -11,8 +11,7 @@ import type { StudioContext } from "@/core/studio-context";
  * Lets a bot member use every tool of a connection for good, by adding it to
  * the org's `bot-extras` role, as an approved role_grant would. Only when the
  * caller is an owner or admin of the org (who may approve one) and the bot
- * has that role; otherwise it asks with a permission request. Whether the
- * bot has it.
+ * has that role. Whether the bot has it.
  */
 export async function grantConnectionToBot(
   ctx: StudioContext,
