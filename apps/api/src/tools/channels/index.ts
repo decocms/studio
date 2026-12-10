@@ -27,6 +27,12 @@ import {
   feedPositionOf,
 } from "@/storage/channels-feed";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "../../auth/api-key-expiry";
+import {
+  apiKeyCreators,
+  deleteApiKeyForOrganization,
+  getApiKeyForOrganization,
+  listApiKeysForOrganization,
+} from "../../core/sessionless-api-keys";
 import { ApiKeyListInputSchema } from "../apiKeys/schema";
 import { MEDIA_VOLUME } from "./hub-media";
 import {
@@ -2397,6 +2403,14 @@ const ShareKeySchema = z.object({
   can_send: z.boolean(),
   expires_at: z.string().nullable(),
   created_at: z.string().nullable(),
+  /** The member who created it; null only when the row names no user. */
+  created_by: z
+    .object({
+      id: z.string(),
+      name: z.string().nullable(),
+      email: z.string().nullable(),
+    })
+    .nullable(),
 });
 
 const isoOf = (value: unknown): string | null => {
@@ -2427,23 +2441,50 @@ function asShareKey(key: ApiKeyRecord, orgId: string) {
 }
 
 /**
- * One page of the caller's API keys that are share keys of this organization.
- * Better Auth lists a person's own keys, so another member's are not here.
+ * The organization for a share key list or revoke. These read the key table
+ * directly, so they refuse Studio JWTs here: those are minted for downstream
+ * MCP servers, which must not read or revoke keys (the bound auth client
+ * refuses them the same way).
  */
-async function ownShareKeys(
+async function shareKeyAdmin(ctx: StudioContext) {
+  const org = await channelsWrite(ctx);
+  if (ctx.auth.method === "studioJwt") {
+    throw new Error("Share keys can't be listed or revoked with a Studio JWT.");
+  }
+  return org;
+}
+
+/**
+ * One page of this organization's share keys, whoever created them. Anyone
+ * who may share manages every share key, so a member who left doesn't strand
+ * the conversations their keys expose.
+ */
+async function orgShareKeys(
   ctx: StudioContext,
   orgId: string,
   page: { limit?: number; cursor?: string | null },
 ) {
-  const { keys, nextCursor } = await ctx.boundAuth.apiKey.list({
-    organizationId: orgId,
-    match: (key) => asShareKey(key, orgId) !== null,
-    ...page,
-  });
+  const { keys, nextCursor } = await listApiKeysForOrganization(
+    ctx.authInstance,
+    orgId,
+    { match: (key) => asShareKey(key, orgId) !== null, ...page },
+  );
+  const creators = await apiKeyCreators(
+    ctx.authInstance,
+    keys.flatMap((key) => (key.userId ? [key.userId] : [])),
+  );
   return {
     keys: keys.flatMap((key) => {
       const shareKey = asShareKey(key, orgId);
-      return shareKey ? [shareKey] : [];
+      if (!shareKey) return [];
+      const created_by = key.userId
+        ? (creators.get(key.userId) ?? {
+            id: key.userId,
+            name: null,
+            email: null,
+          })
+        : null;
+      return [{ ...shareKey, created_by }];
     }),
     next_cursor: nextCursor,
   };
@@ -2452,7 +2493,7 @@ async function ownShareKeys(
 export const CHANNELS_SHARE_KEY_LIST = defineTool({
   name: "CHANNELS_SHARE_KEY_LIST",
   description:
-    "List the channel share keys you created in this organization, one page at a time (limit: default 50, max 200): the label values each reads through, whether it also sends, and when it expires. When next_cursor is not null, call again with cursor set to it for the next page. Key values are never shown again; other members' keys are not listed.",
+    "List every channel share key of this organization, one page at a time (limit: default 50, max 200): who created each, the label values it reads through, whether it also sends, and when it expires. When next_cursor is not null, call again with cursor set to it for the next page. Key values are never shown again.",
   annotations: {
     title: "List Channel Share Keys",
     readOnlyHint: true,
@@ -2471,15 +2512,15 @@ export const CHANNELS_SHARE_KEY_LIST = defineTool({
       ),
   }),
   handler: async (input, ctx) => {
-    const org = await channelsWrite(ctx);
-    return ownShareKeys(ctx, org.id, input);
+    const org = await shareKeyAdmin(ctx);
+    return orgShareKeys(ctx, org.id, input);
   },
 });
 
 export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
   name: "CHANNELS_SHARE_KEY_REVOKE",
   description:
-    "Revoke one of the channel share keys you created in this organization. It stops reading and sending at once and cannot be restored.",
+    "Revoke any channel share key of this organization, whoever created it. It stops reading and sending at once and cannot be restored.",
   annotations: {
     title: "Revoke Channel Share Key",
     readOnlyHint: false,
@@ -2490,12 +2531,16 @@ export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
   inputSchema: z.object({ id: z.string().min(1).max(100) }),
   outputSchema: z.object({ revoked: z.boolean() }),
   handler: async (input, ctx) => {
-    const org = await channelsWrite(ctx);
-    // The caller's own key by id. Only a share key of this organization:
-    // other API keys have their own tool.
-    const key = await ctx.boundAuth.apiKey.get(input.id);
+    const org = await shareKeyAdmin(ctx);
+    // Only a share key of this organization: other API keys stay with their
+    // owner and have their own tool.
+    const key = await getApiKeyForOrganization(
+      ctx.authInstance,
+      org.id,
+      input.id,
+    );
     if (!key || !asShareKey(key, org.id)) return { revoked: false };
-    await ctx.boundAuth.apiKey.delete(input.id);
+    await deleteApiKeyForOrganization(ctx.authInstance, org.id, input.id);
     return { revoked: true };
   },
 });

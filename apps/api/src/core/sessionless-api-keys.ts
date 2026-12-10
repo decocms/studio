@@ -1,7 +1,8 @@
 /**
  * A user's own API keys read and deleted through Better Auth's adapter: the
  * same rows and the same owner check as its `/api-key/*` endpoints (a key is
- * the user's own or it is not found).
+ * the user's own or it is not found). Channel share keys are managed
+ * org-wide, so they also have organization-scoped variants.
  *
  * Bearer principals Better Auth holds no session for (MCP OAuth access tokens
  * such as the Studio CLI's) need this because those endpoints require a
@@ -107,17 +108,21 @@ const pageOf = (keys: ApiKeyRecord[], hasMore: boolean): ApiKeyPage => ({
   nextCursor: hasMore ? (keys[keys.length - 1]?.id ?? null) : null,
 });
 
+type ApiKeyWhere = Parameters<
+  Awaited<BetterAuthInstance["$context"]>["adapter"]["findMany"]
+>[0]["where"];
+
 /**
- * One page of the user's keys, ordered by id: the first `limit` keys after
- * the `cursor` id that belong on it. With `organizationId`, rows are narrowed
- * in the query (metadata is JSON text, so by substring) and then matched
- * exactly on the parsed metadata. When that match or `match` drops rows, the
- * next rows are read until the page is full or the rows run out.
+ * One page ordered by id: the first `limit` keys after the `cursor` id that
+ * belong on it, among the rows `scope` selects. With `organizationId`, rows
+ * are narrowed in the query (metadata is JSON text, so by substring) and then
+ * matched exactly on the parsed metadata. When that match or `match` drops
+ * rows, the next rows are read until the page is full or the rows run out.
  */
-export async function listApiKeysForUser(
+async function listApiKeys(
   auth: BetterAuthInstance,
-  userId: string,
-  options: ListApiKeysOptions = {},
+  scope: NonNullable<ApiKeyWhere>,
+  options: ListApiKeysOptions,
 ): Promise<ApiKeyPage> {
   const { adapter } = await auth.$context;
   const { organizationId } = options;
@@ -130,7 +135,7 @@ export async function listApiKeysForUser(
     const rows = await adapter.findMany<ApiKeyRow>({
       model: "apikey",
       where: [
-        { field: "userId", value: userId },
+        ...scope,
         ...(organizationId
           ? [
               {
@@ -151,6 +156,27 @@ export async function listApiKeysForUser(
     if (rows.length < batch) return pageOf(keys, false);
     after = rows[rows.length - 1]?.id;
   }
+}
+
+/** One page of the user's keys; see `listApiKeys`. */
+export function listApiKeysForUser(
+  auth: BetterAuthInstance,
+  userId: string,
+  options: ListApiKeysOptions = {},
+): Promise<ApiKeyPage> {
+  return listApiKeys(auth, [{ field: "userId", value: userId }], options);
+}
+
+/**
+ * One page of the keys whose metadata names the organization, whoever created
+ * them. Rows never carry the key hash, so this exposes metadata only.
+ */
+export function listApiKeysForOrganization(
+  auth: BetterAuthInstance,
+  organizationId: string,
+  options: Omit<ListApiKeysOptions, "organizationId"> = {},
+): Promise<ApiKeyPage> {
+  return listApiKeys(auth, [], { ...options, organizationId });
 }
 
 /**
@@ -202,4 +228,67 @@ export async function deleteApiKeyForUser(
     throw new APIError("NOT_FOUND", { message: "API Key not found" });
   }
   await adapter.delete({ model: "apikey", where });
+}
+
+/** A key by id, or null when it doesn't exist or isn't the organization's. */
+export async function getApiKeyForOrganization(
+  auth: BetterAuthInstance,
+  organizationId: string,
+  keyId: string,
+): Promise<ApiKeyRecord | null> {
+  const { adapter } = await auth.$context;
+  const row = await adapter.findOne<ApiKeyRow>({
+    model: "apikey",
+    where: [{ field: "id", value: keyId }],
+  });
+  if (!row) return null;
+  const key = toRecord(row);
+  return apiKeyOrganizationId(key) === organizationId ? key : null;
+}
+
+/** Deletes a key of the organization; any other is reported as not found. */
+export async function deleteApiKeyForOrganization(
+  auth: BetterAuthInstance,
+  organizationId: string,
+  keyId: string,
+): Promise<void> {
+  if (!(await getApiKeyForOrganization(auth, organizationId, keyId))) {
+    throw new APIError("NOT_FOUND", { message: "API Key not found" });
+  }
+  const { adapter } = await auth.$context;
+  await adapter.delete({
+    model: "apikey",
+    where: [{ field: "id", value: keyId }],
+  });
+}
+
+export interface ApiKeyCreator {
+  id: string;
+  name: string | null;
+  email: string | null;
+}
+
+/** Name and email of the users who created keys, in one query. */
+export async function apiKeyCreators(
+  auth: BetterAuthInstance,
+  userIds: string[],
+): Promise<Map<string, ApiKeyCreator>> {
+  const ids = [...new Set(userIds)];
+  if (ids.length === 0) return new Map();
+  const { adapter } = await auth.$context;
+  const users = await adapter.findMany<{
+    id: string;
+    name?: string | null;
+    email?: string | null;
+  }>({
+    model: "user",
+    where: [{ field: "id", value: ids, operator: "in" }],
+    limit: ids.length,
+  });
+  return new Map(
+    users.map((user) => [
+      user.id,
+      { id: user.id, name: user.name || null, email: user.email || null },
+    ]),
+  );
 }
