@@ -15,19 +15,39 @@ import type {
 type FullOrganization = NonNullable<GetFullOrganizationResult>;
 type MemberWithUser = FullOrganization["members"][number];
 
+/** Rows per query, and the most memberships one list reads. Without an
+ *  explicit limit the adapter stops at its default page, in no set order. */
+const MEMBERSHIP_PAGE_SIZE = 500;
+const MAX_LISTED_MEMBERSHIPS = 10_000;
+
 export async function listOrganizationsForUser(
   auth: BetterAuthInstance,
   userId: string,
 ): Promise<ListOrganizationsResult> {
   const { adapter } = await auth.$context;
-  const rows = await adapter.findMany<{
-    organization: ListOrganizationsResult[number];
-  }>({
-    model: "member",
-    where: [{ field: "userId", value: userId }],
-    join: { organization: true },
-  });
-  return rows.map((row) => row.organization);
+  const organizations: ListOrganizationsResult = [];
+  let after: string | undefined;
+  while (organizations.length < MAX_LISTED_MEMBERSHIPS) {
+    const rows = await adapter.findMany<{
+      id: string;
+      organization: ListOrganizationsResult[number];
+    }>({
+      model: "member",
+      where: [
+        { field: "userId", value: userId },
+        ...(after
+          ? [{ field: "id", operator: "gt" as const, value: after }]
+          : []),
+      ],
+      join: { organization: true },
+      sortBy: { field: "id", direction: "asc" },
+      limit: MEMBERSHIP_PAGE_SIZE,
+    });
+    organizations.push(...rows.map((row) => row.organization));
+    if (rows.length < MEMBERSHIP_PAGE_SIZE) break;
+    after = rows[rows.length - 1]?.id;
+  }
+  return organizations;
 }
 
 /**
