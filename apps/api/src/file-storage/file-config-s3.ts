@@ -21,6 +21,11 @@ import type {
 } from "../storage/org-file-configs";
 import type { OrgSiteStoragePort } from "../storage/ports";
 import type { FileConfigInfo } from "../storage/types";
+import {
+  createNoRedirectFetch,
+  guardAgainstPrivateUrl,
+} from "../mcp-clients/url-security";
+import { getSettings } from "../settings";
 import { provisionTenantS3Credentials } from "./tenant-credentials";
 
 export interface FileConfigContext {
@@ -47,6 +52,10 @@ interface ResolvedCredentials {
 export function stsCredentialProvider(
   info: FileConfigInfo,
   apiKey: string,
+  deps: {
+    guard?: (url: string) => Promise<string | null>;
+    fetch?: (url: string | URL, init?: RequestInit) => Promise<Response>;
+  } = {},
 ): () => Promise<ResolvedCredentials> {
   const url = info.refreshUrl;
   if (!url) {
@@ -55,7 +64,19 @@ export function stsCredentialProvider(
     );
   }
   return async () => {
-    const res = await fetch(url, {
+    // refreshUrl is member-supplied: same private-network policy as MCP URLs.
+    const settings = getSettings();
+    if (!settings.localMode && !settings.mcpAllowPrivateUrls) {
+      const blocked = await (deps.guard ?? guardAgainstPrivateUrl)(url);
+      if (blocked) {
+        throw new Error(
+          `sts refresh refused for file config ${info.id}: ${blocked}`,
+        );
+      }
+    }
+    const res = await createNoRedirectFetch(
+      deps.fetch ?? ((u, init) => fetch(u, init)),
+    )(url, {
       method: "POST",
       headers: { "x-api-key": apiKey },
       signal: AbortSignal.timeout(20_000),
