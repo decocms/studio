@@ -272,6 +272,47 @@ export const common = {
   "common.connectLink.gitUnavailable":
     "{name} sign-in isn't set up on this Studio.",
   "common.connectLink.gitFailed": "{name} didn't finish connecting. Try again.",
+  "common.connectWp.title": "Connect your WordPress site",
+  "common.connectWp.description":
+    "Enter your site's address. WordPress will ask you to approve Dex, and then Dex can edit your site's pages and posts.",
+  "common.connectWp.siteLabel": "Site address",
+  "common.connectWp.sitePlaceholder": "https://yoursite.com",
+  "common.connectWp.connect": "Continue to WordPress",
+  "common.connectWp.opening": "Opening WordPress…",
+  "common.connectWp.continueAnyway": "Open WordPress anyway",
+  "common.connectWp.connected": "Done, Dex can now edit your site",
+  "common.connectWp.dexNeedsAccess":
+    "Dex still needs access to it: an owner or admin of this organization can give it when Dex asks.",
+  "common.connectWp.backToWhatsapp": "Back to WhatsApp",
+  "common.connectWp.problemTitle": "WordPress isn't connected",
+  "common.connectWp.tryAgain": "Try again",
+  "common.connectWp.unavailableTitle": "WordPress can't be connected here",
+  "common.connectWp.unavailable":
+    "This Studio isn't set up to connect WordPress sites yet.",
+  "common.connectWp.error.invalid_url":
+    "That doesn't look like your site's public address. Use one like https://yoursite.com.",
+  "common.connectWp.error.not_https":
+    "Your site must use https (its address starts with https://). WordPress only lets apps connect over a secure connection.",
+  "common.connectWp.error.unreachable":
+    "We couldn't reach your site. Check the address and try again.",
+  "common.connectWp.error.not_wordpress":
+    "We couldn't find a WordPress site (5.6 or later) at this address. Check the address and try again.",
+  "common.connectWp.error.rest_blocked":
+    "Your site is blocking WordPress's REST API, usually with a security plugin or a firewall. Without it, the approve button in WordPress doesn't work. Allow the REST API, at least for signed-in users, or open WordPress anyway if it is already allowed for you.",
+  "common.connectWp.error.no_app_passwords":
+    "Your WordPress isn't offering application passwords. This happens when WordPress doesn't see the site as https: behind Cloudflare or another proxy, the proxy must forward the X-Forwarded-Proto header. A security plugin can also turn application passwords off.",
+  "common.connectWp.error.rejected":
+    "You declined the connection in WordPress. You can try again whenever you want.",
+  "common.connectWp.error.expired":
+    "This attempt expired or was already used. Start again.",
+  "common.connectWp.error.site_mismatch":
+    "WordPress answered for a different address than the one you entered. Try again with your site's exact address.",
+  "common.connectWp.error.forbidden":
+    "Your role in this organization can't add connections. Ask an owner or admin.",
+  "common.connectWp.error.unavailable":
+    "This Studio isn't set up to connect WordPress sites yet.",
+  "common.connectWp.error.failed":
+    "Something went wrong saving the connection. Try again.",
   "common.channelTakeover.title": "Link {account} to your account",
   "common.channelTakeover.actsAsYou":
     "When {account} writes to the bot on {channel}, it acts as you ({email}) in all your organizations.",

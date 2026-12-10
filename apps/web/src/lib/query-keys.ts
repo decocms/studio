@@ -819,6 +819,9 @@ export const KEYS = {
   // A connect link's connection (outside the shell, so not the collection cache)
   connectLinkConnection: (orgSlug: string, connectionId: string) =>
     ["connect-link-connection", orgSlug, connectionId] as const,
+  // Whether this Studio can connect self-hosted WordPress sites (connect-wp link)
+  connectWordpressAvailable: (orgSlug: string) =>
+    ["connect-wordpress-available", orgSlug] as const,
   // A connect link back from OAuth: its one code exchange, by OAuth state
   connectLinkOAuth: (state: string) => ["connect-link-oauth", state] as const,
   // Permission requests in Settings: the viewer's own, or the ones waiting for them

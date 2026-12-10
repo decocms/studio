@@ -21,6 +21,13 @@ const FORM_SECRETS: readonly {
     appName: "wake",
     fields: ["apiToken", "storefrontToken"],
   },
+  // The application password the connect-wp link stores
+  // (api/routes/wordpress-connect.ts), masked from its first save.
+  {
+    appId: "deco/wordpress-selfhosted",
+    appName: "wordpress-selfhosted",
+    fields: ["applicationPassword"],
+  },
 ];
 
 export function connectionSecretFields(

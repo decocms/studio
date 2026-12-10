@@ -3287,6 +3287,15 @@ export interface Database {
   git_provider_accounts: GitProviderAccountTable;
   git_provider_account_credentials: GitProviderAccountCredentialTable;
   git_provider_oauth_states: GitProviderOAuthStateTable;
+  wordpress_connect_states: {
+    id: string;
+    organization_id: string;
+    user_id: string;
+    site_url: string;
+    home_url: string;
+    expires_at: ColumnType<Date, Date, never>;
+    created_at: ColumnType<Date, Date | string | undefined, never>;
+  };
   github_connect_flows: {
     id: string;
     organization_id: string;

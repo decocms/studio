@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { withoutClaimToken } from "./middleware";
+import { withoutUrlSecrets } from "./middleware";
 
-describe("withoutClaimToken", () => {
-  it("takes a connect link's token out of the path and the query", () => {
+describe("withoutUrlSecrets", () => {
+  it("takes a connect link's token and a WordPress password out of the URL", () => {
     for (const [raw, safe] of [
       [
         "https://s.example/api/_me/channel-claims/chc_secret/sign-in?org=acme",
@@ -21,11 +21,15 @@ describe("withoutClaimToken", () => {
         "https://s.example/connect-channel/acme/:claim",
       ],
       [
+        "https://s.example/api/acme/wordpress/callback?state=s&site_url=https%3A%2F%2Fwp.example&user_login=ed&password=abcd+efgh",
+        "https://s.example/api/acme/wordpress/callback?state=s&site_url=https%3A%2F%2Fwp.example&user_login=ed&password=%3Apassword",
+      ],
+      [
         "https://s.example/api/acme/tools/X?y=1",
         "https://s.example/api/acme/tools/X?y=1",
       ],
     ] as const) {
-      expect(withoutClaimToken(raw).href).toBe(safe);
+      expect(withoutUrlSecrets(raw).href).toBe(safe);
     }
   });
 });
