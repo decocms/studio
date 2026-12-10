@@ -11,7 +11,7 @@
 import { CONNECTION_SCOPE_KEY } from "@decocms/shared/auth/connection-scope";
 import { listsAllow } from "@decocms/shared/auth/permission-list";
 import { PROJECT_SCOPE_KEY } from "@decocms/shared/auth/project-scope";
-import { BUILTIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
+import { hasAdminRole, isStaticRole } from "@decocms/shared/auth/roles";
 import {
   getCapabilitySections,
   getToolsByCategory,
@@ -35,7 +35,7 @@ const RoleNameSchema = z
   .trim()
   .min(1)
   .max(100)
-  .describe('The custom role\'s name, e.g. "bot".');
+  .describe('The custom role\'s name, e.g. "bot-extras".');
 
 /**
  * Named tools on Studio (`self`) or on one connection (`conn_…`). No `*` or
@@ -215,7 +215,7 @@ async function caller(ctx: StudioContext) {
 }
 
 function refuseBuiltin(role: string): void {
-  if ((BUILTIN_ROLES as readonly string[]).includes(role)) {
+  if (isStaticRole(role)) {
     throw new ForbiddenError(
       `"${role}" is a built-in role; its permissions can't be edited.`,
     );
@@ -225,7 +225,7 @@ function refuseBuiltin(role: string): void {
 export const ORGANIZATION_ROLE_GET = defineTool({
   name: "ORGANIZATION_ROLE_GET",
   description:
-    'Read a custom role of this organization: its stored permissions ({ resource: [tools] }, "self" for Studio tools, "conn_…" for a connection) and the capability ids (e.g. "channels:read") it fully grants. Built-in roles (owner, admin, user) have no stored permissions.',
+    'Read a custom role of this organization: its stored permissions ({ resource: [tools] }, "self" for Studio tools, "conn_…" for a connection) and the capability ids (e.g. "channels:read") it fully grants. Built-in roles (owner, admin, user, bot) have no stored permissions.',
   annotations: {
     title: "Get Role",
     readOnlyHint: true,

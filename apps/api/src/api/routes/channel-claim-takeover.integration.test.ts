@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { createHmac } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
-import { BOT_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { auth } from "../../auth";
 import { CHANNEL_CLAIM_SIGN_IN_PATH } from "../../auth/channel-claim-sign-in";
 import type { StudioDatabase } from "../../database";
@@ -373,7 +373,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     // The organization that holds the number's Cloud API connection, with
     // Dex in it: where the provisioned org's DM channel comes from, and
     // what codes are sent through.
-    await addMember(DEX_ID, SOURCE_ORG, BOT_ROLE);
+    await addMember(DEX_ID, SOURCE_ORG, BOT_MEMBER_ROLE);
     await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
       flags: { channels_enabled: true },
     });
@@ -697,7 +697,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       ).status,
     ).toBe(403);
     expect(await membersOf(p.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: p.user_id, role: "owner" },
     ]);
 
@@ -902,7 +902,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect((await takeOver(p)).status).toBe(200);
 
     expect(await membersOf(p.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: FOUNDER, role: "owner" },
     ]);
     const { rows: invitations } = await sql`
@@ -1233,7 +1233,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(await sessionsOf(FOUNDER)).toBe(0);
     expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: p.user_id });
     expect(await membersOf(p.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: p.user_id, role: "owner" },
     ]);
     expect(sent).toEqual([]);
@@ -1360,7 +1360,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     });
 
     expect(await membersOf(p.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: FOUNDER, role: "owner" },
     ]);
     expect(await userExists(p.user_id)).toBe(false);
@@ -1531,7 +1531,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect((await askCode(next, p.org_slug)).status).toBe(403);
     expect(await unspent(p.org_id, next)).toBe(true);
     expect(await membersOf(p.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: FOUNDER, role: "owner" },
     ]);
   });
@@ -1705,7 +1705,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
 
     expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
     expect(await membersOf(p.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: FOUNDER, role: "owner" },
     ]);
     const { rows } = await sql<{ user_id: string }>`
@@ -1748,7 +1748,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     const code = await receiveCode(claimId, p.org_slug);
     expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
     expect(await membersOf(p.org_id)).toEqual([
-      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: FOUNDER, role: "owner" },
     ]);
     expect(await userExists(p.user_id)).toBe(false);

@@ -3,9 +3,9 @@ import {
   channelAccountEmail,
   DEX_EMAIL,
 } from "@decocms/shared/auth/bot-account";
-import { BOT_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
-import { ensureBotRole } from "@/auth/bot-role";
+import { dexUserId, ensureBotExtrasRole } from "@/auth/bot-role";
 import { placeProvisionedOrgPlan } from "./provisioned-plan";
 import {
   addMemberIdempotent,
@@ -205,17 +205,6 @@ async function addDmChannel(
   }
 }
 
-/** Same rule as built-in automations: an unverified address names nobody. */
-async function dexUserId(db: Kysely<Database>): Promise<string | null> {
-  const row = await db
-    .selectFrom("user")
-    .select("id")
-    .where(sql<boolean>`lower(email) = ${DEX_EMAIL}`)
-    .where(sql<boolean>`"emailVerified" is true`)
-    .executeTakeFirst();
-  return row?.id ?? null;
-}
-
 /**
  * The account's provisional user, made on first use. Written directly rather
  * than through Better Auth, whose user-create hook would also make the user a
@@ -304,8 +293,8 @@ async function addDex(
   dexId: string,
   organizationId: string,
 ): Promise<void> {
-  await ensureBotRole(db, organizationId);
-  await addMemberIdempotent(authApi, dexId, organizationId, BOT_ROLE);
+  await ensureBotExtrasRole(db, organizationId);
+  await addMemberIdempotent(authApi, dexId, organizationId, BOT_MEMBER_ROLE);
 }
 
 async function slugOf(

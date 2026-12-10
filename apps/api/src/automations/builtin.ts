@@ -43,8 +43,8 @@
  * instructions from the board's column prompts, which is where an org
  * customizes it.
  *
- * Seeding is idempotent: an org gets each built-in once, and one it switched
- * off stays off.
+ * Seeding is idempotent: an org gets each built-in once, and seeding again
+ * never turns one on or off.
  */
 
 import { getDecopilotId } from "@decocms/shared/sdk";

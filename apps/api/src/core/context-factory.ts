@@ -409,13 +409,13 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       // Flow 2: Browser sessions.
       //
-      // Fast path: resolve BUILT-IN roles in-memory. The caller
+      // Fast path: resolve static roles (built-in and `bot`) in-memory. The caller
       // (AccessControl.checkResource) passes the member's role for the SAME
       // effective org as `organizationId`, so this matches what Better Auth
       // would resolve server-side — without two DB-backed calls. For custom /
       // multi-role / unknown roles this returns "fallback" and we drop to the
       // unchanged Better Auth path below. Admin/owner already bypassed above and
-      // in AccessControl, so in practice only `user` is resolved here.
+      // in AccessControl, so in practice only `user` and `bot` resolve here.
       // See auth/builtin-role-permission.ts for the full parity argument.
       const builtinDecision = resolveBuiltinRolePermission(
         options?.role,
@@ -706,11 +706,14 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 import { createMCPProxy } from "@/api/routes/mcp-proxy-factory";
 import { ConnectionEntity } from "@/tools/connection/schema";
 import {
+  BOT_ROLE,
   BUILTIN_ROLES,
   type BuiltinRole,
   hasAdminRole,
+  isStaticRole,
   rolesOf,
 } from "@decocms/shared/auth/roles";
+import { botRolePermission } from "../auth/bot-role";
 import {
   API_KEY_SESSION_CALL,
   checkApiKeyPermission,
@@ -768,6 +771,7 @@ import { decorateStorageWithAssetHoisting } from "../object-storage/asset-hoiste
  * Built-in roles have no row in the organizationRole table, so this returns
  * undefined for them. owner/admin additionally bypass all checks at runtime;
  * `user` falls through to its (intentionally empty) Better Auth role grant.
+ * `bot` has no row either; its statement comes from code.
  */
 export async function fetchRolePermissions(
   db: Kysely<Database>,
@@ -778,6 +782,7 @@ export async function fetchRolePermissions(
   if (BUILTIN_ROLES.includes(role as BuiltinRole)) {
     return undefined;
   }
+  if (role === BOT_ROLE) return botRolePermission();
 
   // Query custom role permissions from the organizationRole table
   const roleRecord = await db
@@ -802,16 +807,21 @@ export async function fetchRolePermissions(
 
 /**
  * `fetchRolePermissions` for many (organization, role) pairs in one query,
- * keyed by `rolePermissionKey`. Built-in roles and unparseable rows are absent.
+ * keyed by `rolePermissionKey`. Built-in roles and unparseable rows are absent;
+ * `bot` maps to its static statement.
  */
 export async function fetchRolePermissionsForOrgs(
   db: Kysely<Database>,
   pairs: readonly { organizationId: string; role: string }[],
 ): Promise<Map<string, Permission>> {
-  const custom = pairs.filter(
-    ({ role }) => !BUILTIN_ROLES.includes(role as BuiltinRole),
-  );
-  if (custom.length === 0) return new Map();
+  const out = new Map<string, Permission>();
+  for (const { organizationId, role } of pairs) {
+    if (role === BOT_ROLE) {
+      out.set(rolePermissionKey(organizationId, role), botRolePermission());
+    }
+  }
+  const custom = pairs.filter(({ role }) => !isStaticRole(role));
+  if (custom.length === 0) return out;
   const rows = await db
     .selectFrom("organizationRole")
     .select(["organizationId", "role", "permission"])
@@ -820,7 +830,6 @@ export async function fetchRolePermissionsForOrgs(
     ])
     .where("role", "in", [...new Set(custom.map((p) => p.role))])
     .execute();
-  const out = new Map<string, Permission>();
   for (const row of rows) {
     if (!row.permission) continue;
     try {
@@ -840,7 +849,7 @@ export const rolePermissionKey = (organizationId: string, role: string) =>
 
 /**
  * The statements behind a member's role — each entry of Better Auth's
- * comma-joined multi-role string, OR-ed by the caller. Built-in roles come
+ * comma-joined multi-role string, OR-ed by the caller. Static roles come
  * from code; a custom role with no stored row contributes an empty statement,
  * which grants nothing.
  */
@@ -852,7 +861,7 @@ async function fetchRoleStatements(
   const builtin = getCachedBuiltinRoleStatements();
   return Promise.all(
     rolesOf(role).map(async (one) => {
-      if (BUILTIN_ROLES.includes(one as BuiltinRole)) return builtin[one] ?? {};
+      if (isStaticRole(one)) return builtin[one] ?? {};
       return (await fetchRolePermissions(db, organizationId, one)) ?? {};
     }),
   );

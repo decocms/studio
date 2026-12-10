@@ -12,8 +12,8 @@
  *
  * By the time control reaches Flow 2, the member's `role` for the EFFECTIVE org
  * has already been resolved this request (a fresh `member` read in
- * `authenticateRequest`). For BUILT-IN roles (`user`/`admin`/`owner`), the
- * role → statement mapping is STATIC CODE (compiled into the app via
+ * `authenticateRequest`). For BUILT-IN roles (`user`/`admin`/`owner`) and the
+ * static `bot` role, the role → statement mapping is STATIC CODE (compiled into the app via
  * `auth/index.ts`), not data. Resolving them in-memory therefore adds ZERO new
  * staleness risk over the existing flow: the role assignment is the only fresh
  * input, and we already have it.
@@ -36,7 +36,7 @@
  *
  * FALL-BACK (fail-safe to existing behavior)
  * ------------------------------------------
- * Anything that is NOT a single, known built-in role returns "fallback":
+ * Anything that is NOT a single static role (STATIC_ROLES) returns "fallback":
  *   - custom/dynamic roles (rows in `organizationRole`) — role → statement is
  *     DATA merged at runtime by `getOrganizationStatements`; not resolvable here
  *   - comma-joined multi-role strings — the OR-over-roles may include a custom
@@ -45,7 +45,8 @@
  * The caller then runs the unchanged two-call Better Auth path.
  *
  * NOTE: `admin`/`owner` bypass BEFORE Flow 2 (in both `createBoundAuthClient`
- * and `AccessControl.checkResource`), so in practice only `user` reaches here.
+ * and `AccessControl.checkResource`), so in practice only `user` and `bot`
+ * reach here.
  * They are still encoded correctly for robustness and self-documentation.
  */
 
@@ -58,7 +59,8 @@ import {
   getToolsByCategory,
   USER_ROLE_TOOLS,
 } from "@decocms/shared/tools/registry-metadata";
-import { BUILTIN_ROLES } from "@decocms/shared/auth/roles";
+import { BOT_ROLE, isStaticRole } from "@decocms/shared/auth/roles";
+import { botRolePermission } from "./bot-role";
 
 /**
  * Build the STATIC statements for the built-in roles, mirroring the role
@@ -68,6 +70,7 @@ import { BUILTIN_ROLES } from "@decocms/shared/auth/roles";
  *
  * - `user`: `{ self: [...USER_ROLE_TOOLS], ...memberAc.statements }`
  * - `admin`/`owner`: `{ self: ["*", ...allTools], ...adminAc.statements }`
+ * - `bot`: `{ self: [...BOT_ROLE_TOOLS] }` only; it manages nothing in the org
  *
  * `allTools` is injected (not imported) because enumerating it requires the
  * tool registry; the only consumer that needs the admin/owner `self` list is
@@ -92,6 +95,7 @@ export function getBuiltinRoleStatements(
       self: creatorSelf,
       ...adminAc.statements,
     },
+    [BOT_ROLE]: botRolePermission(),
   };
 }
 
@@ -138,7 +142,7 @@ export function matchStatement(
  *                          in-code role definitions (see
  *                          `getBuiltinRoleStatements`)
  *
- * Returns "fallback" for ANY role that is not a single known built-in role.
+ * Returns "fallback" for ANY role that is not a single static role.
  */
 export function resolveBuiltinRolePermission(
   role: string | undefined,
@@ -152,10 +156,8 @@ export function resolveBuiltinRolePermission(
   // resolve a multi-role string.
   if (role.includes(",")) return "fallback";
 
-  // Only single, known built-in roles are resolvable from static code.
-  if (!BUILTIN_ROLES.includes(role as (typeof BUILTIN_ROLES)[number])) {
-    return "fallback";
-  }
+  // Only single roles whose statement lives in code are resolvable here.
+  if (!isStaticRole(role)) return "fallback";
 
   const statement = builtinStatements[role];
   if (!statement) return "fallback";
