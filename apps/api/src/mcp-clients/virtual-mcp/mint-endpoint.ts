@@ -161,15 +161,20 @@ export async function mintMcpEndpoint(
   });
   return {
     url,
-    headers: {
-      Authorization: `Bearer ${apiKey.key}`,
-      "x-org-id": organization.id,
-    },
+    headers: mcpEndpointHeaders(apiKey.key, organization),
     // Wire-shape: HarnessStreamInputWire requires expiresAt for the
     // remote-cli path so the daemon can pre-empt expiry with a refresh
     // (v2 — currently only used for logging / forward-compat).
     expiresAt: Date.now() + MCP_KEY_TTL_SECONDS * 1000,
   };
+}
+
+/** The headers a minted endpoint is called with. Pure, for the unit test. */
+export function mcpEndpointHeaders(
+  key: string,
+  organization: { id: string },
+): Record<string, string> {
+  return { Authorization: `Bearer ${key}`, "x-org-id": organization.id };
 }
 
 /**
