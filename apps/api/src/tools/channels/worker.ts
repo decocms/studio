@@ -231,3 +231,48 @@ export async function callWorkerTool(
     ),
   );
 }
+
+const NOTIFY_TIMEOUT_MS = 5_000;
+
+/**
+ * Tells the WhatsApp worker a connection's OAuth token was just saved, so a
+ * conversation that sent its connect link can go on. Never throws: nothing
+ * is sent when this Studio has no WhatsApp worker, and a failure is logged.
+ */
+export async function notifyConnected(
+  orgId: string,
+  connectionId: string,
+): Promise<void> {
+  let worker: { origin: string; token: string };
+  try {
+    worker = workerOf("whatsapp");
+  } catch {
+    return;
+  }
+  try {
+    const res = await fetch(new URL("/api/studio/connected", worker.origin), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${worker.token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        org_id: orgId,
+        connection_id: connectionId,
+        token_at: new Date().toISOString(),
+      }),
+      redirect: "error",
+      signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
+    });
+    await res.body?.cancel();
+    if (!res.ok) {
+      console.warn(
+        `[channels] connected notice: whatsapp answered ${res.status}`,
+      );
+    }
+  } catch (error) {
+    console.warn(
+      `[channels] connected notice failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}

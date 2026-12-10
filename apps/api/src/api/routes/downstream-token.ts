@@ -14,6 +14,7 @@ import {
   DownstreamTokenStorage,
   type DownstreamTokenData,
 } from "../../storage/downstream-token";
+import { notifyConnected } from "../../tools/channels/worker";
 
 // Define Hono variables type
 type Variables = {
@@ -138,6 +139,8 @@ export const createDownstreamTokenRoutes = () => {
     };
 
     const token = await tokenStorage.upsert(tokenData);
+    // A channel bot that sent this connection's link goes on without waiting.
+    void notifyConnected(organizationId, connectionId);
 
     return c.json({
       success: true,
