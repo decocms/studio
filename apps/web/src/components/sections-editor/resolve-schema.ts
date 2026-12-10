@@ -542,16 +542,20 @@ function buildSchema(
     s: RawSchema,
     seenRefs: Set<string> = new Set(),
     depth = 0,
+    /** Collects the `$ref` keys merged in, so the caller can treat them as entered (see buildProperty). */
+    mergedRefs?: Set<string>,
   ): RawSchema => {
     if (depth > MAX_COLLECT_PROPS_DEPTH) return {};
 
     if (typeof s.$ref === "string") {
       const key = s.$ref.split("/").pop() ?? "";
       if (seenRefs.has(key)) return {};
+      mergedRefs?.add(key);
       return collectProps(
         resolveRef(s.$ref),
         new Set([...seenRefs, key]),
         depth + 1,
+        mergedRefs,
       );
     }
 
@@ -573,7 +577,7 @@ function buildSchema(
       if (!Array.isArray(arr)) continue;
       for (const part of arr as RawSchema[]) {
         const carriedRequired = asStringArray(props.__required);
-        const partProps = collectProps(part, seenRefs, depth + 1);
+        const partProps = collectProps(part, seenRefs, depth + 1, mergedRefs);
         props = { ...props, ...partProps };
         // required is an intersection: only allOf members contribute.
         const merged =
@@ -1275,7 +1279,7 @@ function buildSchema(
             }
             return {
               title: branchTitle(branch, `Option ${index + 1}`),
-              schema: buildProperty(branch, depth + 1),
+              schema: buildProperty(branch, depth + 1, unionSeen),
               discriminators: Object.keys(discriminators).length
                 ? discriminators
                 : undefined,
@@ -1320,12 +1324,25 @@ function buildSchema(
       type = "object";
     }
 
+    // `T | null` whose `T` re-enters an ancestor: `collectProps` drops the seen `$ref`, so expand it on demand instead of emitting an empty object.
+    const cyclicLeafRef =
+      type === "object" &&
+      typeof unionLeaf?.$ref === "string" &&
+      unionSeen.has(unionLeaf.$ref.split("/").pop() ?? "")
+        ? unionLeaf.$ref
+        : undefined;
+
     // Nested properties for object types (see MAX_STRUCTURE_DEPTH).
     let nestedProperties: Record<string, SchemaProperty> | undefined;
     let requiredKeys: string[] | undefined;
     let lazyBlock = false;
-    if (depth < MAX_STRUCTURE_DEPTH && !cyclicRef) {
-      const nestedRaw = collectProps(resolved);
+    if (depth < MAX_STRUCTURE_DEPTH && !cyclicRef && !cyclicLeafRef) {
+      // Merged union `$ref`s count as entered: a loader that is a branch of its own return type's fields re-expands exponentially otherwise.
+      const mergedRefs = new Set<string>();
+      const nestedRaw = collectProps(resolved, unionSeen, 0, mergedRefs);
+      const nestedSeen = mergedRefs.size
+        ? new Set([...unionSeen, ...mergedRefs])
+        : unionSeen;
       const rtEnum = (nestedRaw.__resolveType as RawSchema | undefined)?.enum;
       lazyBlock =
         Array.isArray(rtEnum) && rtEnum.length === 1 && rtEnum[0] === "lazy";
@@ -1340,7 +1357,7 @@ function buildSchema(
           nestedProperties[k] = buildProperty(
             raw as RawSchema,
             depth + 1,
-            unionSeen,
+            nestedSeen,
           );
         }
       }
@@ -1417,7 +1434,7 @@ function buildSchema(
         typeof v.$ref === "string" &&
         (type === "object" || type === "array" || resolved.type === "array")
           ? v.$ref
-          : undefined,
+          : cyclicLeafRef,
       hidden: isSchemaHidden(resolved) || isSchemaHidden(v) ? true : undefined,
       titleBy:
         typeof resolved.titleBy === "string"
