@@ -19,7 +19,7 @@
     },
     "apps/api": {
       "name": "decocms",
-      "version": "4.694.0",
+      "version": "4.709.2",
       "bin": {
         "deco": "./dist/server/cli.js",
       },
@@ -206,7 +206,7 @@
     },
     "packages/e2e": {
       "name": "@decocms/e2e",
-      "version": "1.153.3",
+      "version": "1.155.0",
       "dependencies": {
         "@decocms/blocks": "8.8.0",
         "@decocms/shared": "workspace:*",
@@ -223,7 +223,7 @@
     },
     "packages/harness-runner": {
       "name": "@decocms/harness-runner",
-      "version": "0.19.1",
+      "version": "0.19.2",
       "bin": {
         "decocms-harness-runner": "./main.ts",
       },
@@ -276,7 +276,7 @@
     },
     "packages/sandbox": {
       "name": "@decocms/sandbox",
-      "version": "1.118.1",
+      "version": "1.118.4",
       "dependencies": {
         "@decocms/shared": "workspace:*",
         "@kubernetes/client-node": "^1.4.0",
@@ -293,7 +293,7 @@
     },
     "packages/sandbox-controller": {
       "name": "@decocms/sandbox-controller",
-      "version": "0.38.1",
+      "version": "0.38.4",
       "dependencies": {
         "@kubernetes/client-node": "^1.4.0",
       },
@@ -310,7 +310,7 @@
     },
     "packages/shared": {
       "name": "@decocms/shared",
-      "version": "0.277.0",
+      "version": "0.286.0",
       "dependencies": {
         "@modelcontextprotocol/ext-apps": "^1.7.1",
         "@modelcontextprotocol/sdk": "1.29.0",
