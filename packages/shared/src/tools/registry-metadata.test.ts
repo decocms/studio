@@ -161,6 +161,7 @@ describe("permission requests", () => {
       "PERMISSION_REQUEST_LIST",
       "PERMISSION_REQUEST_DECIDE",
       "PERMISSION_REQUEST_CLAIM_KEY",
+      "PERMISSION_REQUEST_GRANT_CONNECTION",
     ]) {
       expect(BASIC_USAGE_TOOLS.has(tool)).toBe(true);
     }

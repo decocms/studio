@@ -97,6 +97,14 @@ function ConnectConnection() {
     retry: false,
   });
   const claim = useChannelClaim(org.slug, claimId);
+  // The bot that created the connection gets it once connected, when this
+  // person could approve that; the line below says so.
+  const grant = useMutation({
+    mutationFn: () =>
+      callStudioTool(org.slug, "PERMISSION_REQUEST_GRANT_CONNECTION", {
+        connection_id: connectionId,
+      }),
+  });
 
   async function store(result: AuthenticateMcpResult) {
     if (result.error || !result.token) {
@@ -117,6 +125,7 @@ function ConnectConnection() {
     await queryClient.invalidateQueries({
       queryKey: KEYS.isMCPAuthenticated(mcpUrl, null),
     });
+    grant.mutate();
   }
 
   // Back from the provider: the code waits in this browser for one exchange,
@@ -186,7 +195,14 @@ function ConnectConnection() {
         logo={logo}
         title={t("common.connectLink.connected", { name })}
         who={who}
-        footer={t("common.connectLink.connectedNote")}
+        footer={
+          grant.data?.granted && grant.data.grantee?.name
+            ? t("common.connectLink.connectedGranted", {
+                bot: grant.data.grantee.name,
+                name,
+              })
+            : t("common.connectLink.connectedNote")
+        }
       />
     );
   }

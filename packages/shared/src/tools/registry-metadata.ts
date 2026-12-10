@@ -411,6 +411,7 @@ const ALL_TOOL_NAMES = [
   "PERMISSION_REQUEST_LIST",
   "PERMISSION_REQUEST_DECIDE",
   "PERMISSION_REQUEST_CLAIM_KEY",
+  "PERMISSION_REQUEST_GRANT_CONNECTION",
   "CHANNEL_ACCOUNT_CLAIM_GET",
   "CHANNEL_ACCOUNT_CONNECT",
   "CHANNEL_ACCOUNT_LIST",
@@ -1887,6 +1888,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Users",
   },
   {
+    name: "PERMISSION_REQUEST_GRANT_CONNECTION",
+    description: "Give a bot the connection it created, once you connect it",
+    category: "Users",
+    dangerous: true,
+  },
+  {
     name: "CHANNEL_ACCOUNT_CLAIM_GET",
     description: "Read a link to connect a channel account",
     category: "Users",
@@ -2485,6 +2492,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "PERMISSION_REQUEST_LIST",
       "PERMISSION_REQUEST_DECIDE",
       "PERMISSION_REQUEST_CLAIM_KEY",
+      "PERMISSION_REQUEST_GRANT_CONNECTION",
       // A member's own channel accounts never reach another member's.
       "CHANNEL_ACCOUNT_CLAIM_GET",
       "CHANNEL_ACCOUNT_CONNECT",

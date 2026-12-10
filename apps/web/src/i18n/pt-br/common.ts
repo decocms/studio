@@ -250,6 +250,8 @@ export const common = {
   "common.connectLink.connected": "{name} conectado",
   "common.connectLink.connectedNote":
     "Você pode fechar esta página e voltar para a conversa.",
+  "common.connectLink.connectedGranted":
+    "{bot} já pode usar {name}. Você pode fechar esta página e voltar para a conversa.",
   "common.connectLink.opening": "Abrindo {name}…",
   "common.connectLink.finishing": "Finalizando…",
   "common.connectLink.tryAgain": "Tentar de novo",

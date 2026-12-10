@@ -15,6 +15,8 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
+import { ConnectionStorage } from "../../storage/connection";
+import { DownstreamTokenStorage } from "../../storage/downstream-token";
 import {
   mergePermissions,
   PermissionRequestStorage,
@@ -25,6 +27,7 @@ import {
   PERMISSION_REQUEST_CREATE,
   PERMISSION_REQUEST_DECIDE,
   PERMISSION_REQUEST_GET,
+  PERMISSION_REQUEST_GRANT_CONNECTION,
   PERMISSION_REQUEST_LIST,
 } from "./index";
 
@@ -116,7 +119,10 @@ describe("permission requests", () => {
           },
         },
       },
-      storage: { permissionRequests },
+      storage: {
+        permissionRequests,
+        connections: new ConnectionStorage(database.db, vault),
+      },
       db: database.db,
     } as unknown as StudioContext;
   }
@@ -594,5 +600,206 @@ describe("permission requests", () => {
     expect(await rolePermissions()).toEqual({});
     await decide(id, "approve", admin);
     expect(await rolePermissions()).toEqual({ self: ["CHANNELS_LABEL_LIST"] });
+  });
+
+  describe("connecting a connection a bot created grants it to the bot", () => {
+    async function connection(
+      id: string,
+      opts: {
+        createdBy?: string;
+        type?: "HTTP" | "VIRTUAL";
+        status?: "active" | "inactive";
+        oauth?: boolean;
+        url?: string;
+        connectionToken?: string;
+        organizationId?: string;
+      } = {},
+    ) {
+      const now = new Date().toISOString();
+      await database.db
+        .insertInto("connections")
+        .values({
+          id,
+          organization_id: opts.organizationId ?? ORG_ID,
+          created_by: opts.createdBy ?? BOT,
+          title: id,
+          connection_type: opts.type ?? "HTTP",
+          connection_url:
+            opts.url ??
+            (opts.type === "VIRTUAL" ? "virtual://vmcp_1" : "https://mcp.test"),
+          connection_token: opts.connectionToken
+            ? await vault.encrypt(opts.connectionToken)
+            : null,
+          status: opts.status ?? "active",
+          pinned: false,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute();
+      if (opts.oauth ?? true) {
+        await new DownstreamTokenStorage(database.db, vault).upsert({
+          connectionId: id,
+          accessToken: `provider_token_${id}`,
+          refreshToken: null,
+          scope: null,
+          expiresAt: null,
+          clientId: null,
+          clientSecret: null,
+          tokenEndpoint: null,
+        });
+      }
+      return id;
+    }
+
+    const grant = (connectionId: string, caller: Caller = owner) =>
+      PERMISSION_REQUEST_GRANT_CONNECTION.handler(
+        { connection_id: connectionId },
+        makeCtx("PERMISSION_REQUEST_GRANT_CONNECTION", caller),
+      );
+    const notGranted = { granted: false, grantee: null };
+
+    it("adds every tool of it to the bot's bot-extras role, keeping what it had", async () => {
+      const before = await rolePermissions();
+      const keys = minted.length;
+      const id = await connection("conn_grant_new");
+      expect(await grant(id)).toEqual({
+        granted: true,
+        grantee: { id: BOT, name: BOT },
+      });
+      expect(await rolePermissions()).toEqual(
+        mergePermissions(before, { [id]: ["*"] }),
+      );
+      // No key and no request: the bot's own credential now reaches it.
+      expect(minted.length).toBe(keys);
+      const requests = await database.db
+        .selectFrom("permission_requests")
+        .select("permissions")
+        .where("requester_user_id", "=", BOT)
+        .execute();
+      expect(requests.filter((r) => id in r.permissions)).toHaveLength(0);
+    });
+
+    it("connecting again, or two connects at once, add it once", async () => {
+      const a = await connection("conn_grant_a");
+      const b = await connection("conn_grant_b");
+      await Promise.all([grant(a), grant(b, admin), grant(a, admin)]);
+      await grant(a);
+      const role = await rolePermissions();
+      expect(role[a]).toEqual(["*"]);
+      expect(role[b]).toEqual(["*"]);
+    });
+
+    it("makes the org's bot-extras role when it has none", async () => {
+      await database.db
+        .deleteFrom("organizationRole")
+        .where("organizationId", "=", ORG_ID)
+        .where("role", "=", BOT_EXTRAS_ROLE)
+        .execute();
+      const id = await connection("conn_grant_no_role");
+      expect((await grant(id)).granted).toBe(true);
+      expect(await rolePermissions()).toEqual({ [id]: ["*"] });
+    });
+
+    it("never grants a connection holding a token this Studio issued", async () => {
+      const id = await connection("conn_to_studio");
+      const now = new Date();
+      await sql`
+        INSERT INTO "oauthApplication" (id, name, "clientId", "redirectUrls", type, "createdAt", "updatedAt")
+        VALUES ('app_1', 'client', 'client_1', 'https://studio.example.com/cb', 'public', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "oauthAccessToken" (id, "accessToken", "refreshToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "clientId", "userId", scopes, "createdAt", "updatedAt")
+        VALUES ('oat_1', ${`provider_token_${id}`}, 'refresh_1', ${now}, ${now}, 'client_1', ${OWNER}, 'openid', ${now}, ${now})
+      `.execute(database.db);
+      expect(await grant(id)).toEqual(notGranted);
+      // Nor one whose fallback token is Studio's, or that points at Studio.
+      const fallback = await connection("conn_studio_fallback", {
+        connectionToken: `provider_token_${id}`,
+      });
+      expect(await grant(fallback)).toEqual(notGranted);
+      const self = await connection("conn_studio_url", {
+        url: "https://studio.example.com/mcp/self",
+      });
+      expect(await grant(self)).toEqual(notGranted);
+      const role = await rolePermissions();
+      for (const one of [id, fallback, self]) expect(role[one]).toBeUndefined();
+    });
+
+    it("grants nothing when it isn't a bot's or the caller isn't an owner or admin", async () => {
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_bare_bot', 'user_bare_bot@test.com', true, 'user_bare_bot', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem-user_bare_bot', 'user_bare_bot', ${ORG_ID}, 'bot', ${now})
+      `.execute(database.db);
+      const before = await rolePermissions();
+      // Created by a person, not a bot.
+      expect(
+        await grant(await connection("conn_by_member", { createdBy: MEMBER })),
+      ).toEqual(notGranted);
+      // A bot without the bot-extras role.
+      expect(
+        await grant(
+          await connection("conn_by_bare_bot", { createdBy: "user_bare_bot" }),
+        ),
+      ).toEqual(notGranted);
+      const id = await connection("conn_grant_refused");
+      // A member, even one holding every tool of the connection.
+      expect(await grant(id, member)).toEqual(notGranted);
+      expect(
+        await grant(id, {
+          userId: MEMBER,
+          role: "editor",
+          grants: {
+            self: ["PERMISSION_REQUEST_GRANT_CONNECTION"],
+            [id]: ["*"],
+          },
+        }),
+      ).toEqual(notGranted);
+      // The bot itself, even in a session.
+      expect(await grant(id, { ...bot, method: "session" })).toEqual(
+        notGranted,
+      );
+      // An agent or a key, never.
+      await expect(grant(id, { ...owner, method: "apiKey" })).rejects.toThrow(
+        "signed in",
+      );
+      // Not connected through OAuth, turned off, or an agent.
+      expect(
+        await grant(await connection("conn_no_oauth", { oauth: false })),
+      ).toEqual(notGranted);
+      expect(
+        await grant(await connection("conn_off", { status: "inactive" })),
+      ).toEqual(notGranted);
+      expect(
+        await grant(await connection("conn_agent", { type: "VIRTUAL" })),
+      ).toEqual(notGranted);
+      await expect(grant("conn_missing")).rejects.toThrow("not found");
+      // Another org's connection is not found here.
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES ('org_other', 'Other', 'org-other', now())
+        ON CONFLICT (id) DO NOTHING
+      `.execute(database.db);
+      await expect(
+        grant(
+          await connection("conn_other_org", { organizationId: "org_other" }),
+        ),
+      ).rejects.toThrow("not found");
+      expect(await rolePermissions()).toEqual(before);
+    });
+
+    it("only a connection id is accepted", () => {
+      for (const connection_id of ["org_123_self", "*", "conn_"]) {
+        expect(
+          PERMISSION_REQUEST_GRANT_CONNECTION.inputSchema.safeParse({
+            connection_id,
+          }).success,
+        ).toBe(false);
+      }
+    });
   });
 });
