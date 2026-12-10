@@ -5,8 +5,9 @@ import {
 } from "./key-metadata";
 
 describe("inheritedKeyMetadata", () => {
-  it("covers a channels share key's scope", () => {
+  it("covers a channels share key's scope and a run's conversation scope", () => {
     expect(INHERITED_KEY_METADATA_FIELDS).toContain("channelsScope");
+    expect(INHERITED_KEY_METADATA_FIELDS).toContain("runScope");
   });
 
   it("keeps only the narrowing fields the parent holds", () => {

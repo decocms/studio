@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { threadIdFromApiKey } from "@/core/context-factory";
+import { runScopeFromApiKey } from "@/core/run-scope";
 import type { StudioContext } from "@/core/studio-context";
 import {
   MissingOrganizationSlugError,
@@ -238,6 +239,32 @@ describe("mcpKeyMetadata", () => {
       threadGrant: expect.any(String),
       runMetadata: { tenant: "shop.example" },
     });
+  });
+
+  it("signs a conversation scope in, bound to the org; none without one", () => {
+    const metadata = mcpKeyMetadata({
+      organization: org,
+      target: "management",
+      runScope: {
+        conversations: [{ connectionId: "chc_1", conversationId: "a:b@g.us" }],
+        canSend: true,
+      },
+    });
+    expect(metadata.runScope).toEqual(expect.any(String));
+    expect(runScopeFromApiKey(metadata, org.id)).toEqual({
+      kind: "run",
+      conversations: [{ connectionId: "chc_1", conversationId: "a:b@g.us" }],
+      labelValueIds: [],
+      canSend: true,
+    });
+    // Another org, or after the key's hour: nothing.
+    expect(runScopeFromApiKey(metadata, "org_2")?.conversations).toEqual([]);
+    expect(
+      runScopeFromApiKey(metadata, org.id, Date.now() + 3_601_000)?.canSend,
+    ).toBe(false);
+    expect(
+      mcpKeyMetadata({ organization: org, target: "management" }),
+    ).not.toHaveProperty("runScope");
   });
 });
 
