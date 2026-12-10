@@ -263,7 +263,7 @@ export const common = {
     "Ao conectar, {account} no {channel} também fica vinculado à sua conta.",
   "common.connectLink.signInTitle": "Continuar como {account}",
   "common.connectLink.signInNote":
-    "Você vai usar o Studio como {account}, o número que conversa com o bot no {channel}.",
+    "Você vai usar o Studio como {account}, o seu número no {channel}.",
   "common.connectLink.signInReplaces": "Isso encerra a sessão de {email}.",
   "common.connectLink.linkToMe": "Vincular à minha conta ({email})",
   "common.connectLink.signedInAs": "Você está conectado como {account}.",

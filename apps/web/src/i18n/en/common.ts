@@ -253,7 +253,7 @@ export const common = {
     "Connecting also links {account} on {channel} to your account.",
   "common.connectLink.signInTitle": "Continue as {account}",
   "common.connectLink.signInNote":
-    "You'll use Studio as {account}, the number that talks to the bot on {channel}.",
+    "You'll use Studio as {account}, your number on {channel}.",
   "common.connectLink.signInReplaces": "This signs you out of {email}.",
   "common.connectLink.linkToMe": "Link to my account ({email})",
   "common.connectLink.signedInAs": "You're signed in as {account}.",
