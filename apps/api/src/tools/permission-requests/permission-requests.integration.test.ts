@@ -14,6 +14,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
+import { DownstreamTokenStorage } from "../../storage/downstream-token";
 import {
   mergePermissions,
   PermissionRequestStorage,
@@ -112,7 +113,7 @@ describe("permission requests", () => {
             return {
               id,
               key: `sk_secret_${minted.length}`,
-              expiresAt: new Date(Date.now() + 3600_000),
+              expiresAt: new Date(Date.now() + Number(body.expiresIn) * 1000),
             };
           },
         },
@@ -595,19 +596,16 @@ describe("permission requests", () => {
         })
         .execute();
       if (opts.oauth ?? true) {
-        await database.db
-          .insertInto("downstream_tokens")
-          .values({
-            id: `dt_${id}`,
-            connectionId: id,
-            accessToken: "x",
-            refreshToken: null,
-            scope: null,
-            expiresAt: null,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .execute();
+        await new DownstreamTokenStorage(database.db, vault).upsert({
+          connectionId: id,
+          accessToken: `provider_token_${id}`,
+          refreshToken: null,
+          scope: null,
+          expiresAt: null,
+          clientId: null,
+          clientSecret: null,
+          tokenEndpoint: null,
+        });
       }
       return id;
     }
@@ -734,15 +732,82 @@ describe("permission requests", () => {
       });
     });
 
-    it("a failed mint leaves it pending, and connecting again approves it", async () => {
+    it("a failed mint leaves nothing behind, or the pending request as it was asked", async () => {
       const id = await connection("conn_grant_retry");
       failMint = true;
       await expect(grant(id)).rejects.toThrow("mint failed");
+      expect(await requestsFor(id)).toHaveLength(0);
+
+      const { id: pendingId } = await create({
+        kind: "temporary_grant",
+        permissions: { [id]: ["ONE_TOOL"] },
+        reason: "One tool",
+      });
+      await expect(grant(id)).rejects.toThrow("mint failed");
       failMint = false;
-      const [left] = await requestsFor(id);
-      expect(left?.status).toBe("pending");
-      expect((await grant(id)).request_id).toBe(left?.id ?? null);
+      expect((await get(pendingId, owner)).request).toMatchObject({
+        status: "pending",
+        permissions: { [id]: ["ONE_TOOL"] },
+        duration_seconds: 3600,
+        decided_by: null,
+      });
+      expect((await grant(id)).request_id).toBe(pendingId);
       expect(await requestsFor(id)).toHaveLength(1);
+    });
+
+    it("a pending request for part of the connection is widened, not stacked on", async () => {
+      const id = await connection("conn_grant_narrow");
+      const { id: pendingId } = await create({
+        kind: "temporary_grant",
+        permissions: { [id]: ["ONE_TOOL"] },
+        reason: "One tool",
+      });
+      const count = minted.length;
+      expect((await grant(id)).request_id).toBe(pendingId);
+      expect((await get(pendingId, owner)).request).toMatchObject({
+        status: "approved",
+        permissions: { [id]: ["*"] },
+        duration_seconds: SEVEN_DAYS,
+      });
+      expect(minted.at(-1)).toMatchObject({
+        permissions: { [id]: ["*"] },
+        expiresIn: SEVEN_DAYS,
+      });
+      expect((await grant(id)).request_id).toBe(pendingId);
+      expect(minted.length).toBe(count + 1);
+    });
+
+    it("a grant about to end is renewed", async () => {
+      const id = await connection("conn_grant_short");
+      const first = await grant(id);
+      await database.db
+        .updateTable("permission_requests")
+        .set({ granted_key_expires_at: new Date(Date.now() + 5 * 60_000) })
+        .where("id", "=", first.request_id ?? "")
+        .execute();
+      const second = await grant(id);
+      expect(second.granted).toBe(true);
+      expect(second.request_id).not.toBe(first.request_id);
+    });
+
+    it("never grants a connection holding a token this Studio issued", async () => {
+      const id = await connection("conn_to_studio");
+      const now = new Date();
+      await sql`
+        INSERT INTO "oauthApplication" (id, name, "clientId", "redirectUrls", type, "createdAt", "updatedAt")
+        VALUES ('app_1', 'client', 'client_1', 'https://studio.example.com/cb', 'public', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "oauthAccessToken" (id, "accessToken", "refreshToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "clientId", "userId", scopes, "createdAt", "updatedAt")
+        VALUES ('oat_1', ${`provider_token_${id}`}, 'refresh_1', ${now}, ${now}, 'client_1', ${OWNER}, 'openid', ${now}, ${now})
+      `.execute(database.db);
+      const count = minted.length;
+      expect(await grant(id)).toEqual({
+        granted: false,
+        request_id: null,
+        grantee: null,
+      });
+      expect(minted.length).toBe(count);
     });
 
     it("grants nothing when it isn't the bot's or the caller couldn't approve it", async () => {

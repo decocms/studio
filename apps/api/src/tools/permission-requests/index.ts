@@ -32,6 +32,7 @@ import {
 } from "@/core/studio-context";
 import { posthog } from "@/posthog";
 import { isProvisionalUserId } from "@/storage/channel-account-takeover";
+import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { PermissionRequestView } from "@/storage/permission-requests";
 
 /** How long a request can be decided. */
@@ -481,7 +482,7 @@ const NOT_GRANTED = { granted: false, request_id: null, grantee: null };
 export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   name: "PERMISSION_REQUEST_GRANT_CONNECTION",
   description:
-    "Right after you connect a connection a bot created (through the link it sent you), give that bot every tool of it for 7 days, as approving its permission request would. A pending request of the bot for that connection alone is approved instead of making another, and a grant still in force is kept. Only from your own Studio session, and only if you could approve that request; otherwise nothing is granted.",
+    "Right after you connect a connection a bot created (through the link it sent you), give that bot every tool of it for 7 days, as approving its permission request would. A pending request of the bot for that connection alone is approved (for the whole connection, 7 days) instead of making another, and a grant with more than a day left is kept. Never for a connection to this Studio itself. Only from your own Studio session, and only if you could approve that request; otherwise nothing is granted.",
   annotations: {
     title: "Grant Connection To Its Creator",
     readOnlyHint: false,
@@ -514,8 +515,20 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
       !rolesOf(connection.creatorRole).includes(BOT_ROLE) ||
       connection.status === "inactive" ||
       !OAUTH_CONNECTION_TYPES.has(connection.type) ||
-      !connection.hasOAuthToken ||
       (await isProvisionalUserId(ctx.db, botId))
+    ) {
+      return NOT_GRANTED;
+    }
+    // Connected through OAuth, and not to this Studio: a Studio token would
+    // hand the bot the person's own access to all of it.
+    const token = await new DownstreamTokenStorage(ctx.db, ctx.vault).get(
+      input.connection_id,
+    );
+    if (
+      !token ||
+      (await ctx.storage.permissionRequests.isStudioAccessToken(
+        token.accessToken,
+      ))
     ) {
       return NOT_GRANTED;
     }
@@ -523,13 +536,13 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
     // What approving the bot's request for it needs (see mayApprove).
     if (!(await ctx.access.canGrant(permissions))) return NOT_GRANTED;
 
-    const { id, mint } =
+    const { id, mint, undo } =
       await ctx.storage.permissionRequests.approveConnectionGrant({
         organizationId: org.id,
         requesterUserId: botId,
         connectionId: input.connection_id,
         decidedBy: userId,
-        reason: "Approved when the connection was connected through its link.",
+        reason: "Connected through the link sent for it.",
         durationSeconds: DURATION_MINUTES_MAX * 60,
         expiresAt: new Date(Date.now() + REQUEST_TTL_MS),
       });
@@ -539,7 +552,11 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
       try {
         await mintKey(ctx, org, request);
       } catch (err) {
-        await ctx.storage.permissionRequests.reopen(org.id, id);
+        await ctx.storage.permissionRequests.undoConnectionGrant(
+          org.id,
+          id,
+          undo,
+        );
         throw err;
       }
       audit("approved", {
