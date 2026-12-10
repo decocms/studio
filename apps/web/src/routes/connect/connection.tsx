@@ -27,6 +27,8 @@ import {
   ChannelClaimNote,
   ConnectOrgGate,
   LinkUnavailable,
+  provisionalAccount,
+  SignedInAsNote,
   spendChannelClaim,
   useChannelClaim,
 } from "./connect-link";
@@ -47,6 +49,7 @@ export default function ConnectConnectionRoute() {
       org={org}
       claim={claim}
       next={linkPath(org, connectionId, claim)}
+      connectionId={connectionId}
       onSignedIn={async () => {
         const { item } = await callStudioTool(
           org,
@@ -167,7 +170,9 @@ function ConnectConnection() {
   }
 
   const { title: name, icon, slug } = connection.data;
-  const who = [email, org.name].filter(Boolean).join(" · ");
+  const who = [provisionalAccount(email) ?? email, org.name]
+    .filter(Boolean)
+    .join(" · ");
   const logo = <IntegrationIcon icon={icon} name={name} size="xl" />;
 
   if (
@@ -235,6 +240,7 @@ function ConnectConnection() {
           : undefined
       }
     >
+      {!leaving && <SignedInAsNote email={email} />}
       {!leaving && <ChannelClaimNote claim={claim.data} />}
       <Button size="lg" disabled={leaving} onClick={() => connect.mutate()}>
         {leaving ? (

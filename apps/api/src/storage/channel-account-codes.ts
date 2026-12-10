@@ -1,6 +1,6 @@
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
-import { claimTokenHash } from "./channel-account-takeover";
+import { claimIdsOf, claimTokenHash } from "./channel-account-takeover";
 import type { ChannelAccountClaim } from "./channel-accounts";
 import type { Database } from "./types";
 
@@ -52,7 +52,7 @@ export class ChannelTakeoverCodeStorage {
       const rows = await trx
         .selectFrom("channel_account_takeover_codes")
         .select(["id", "user_id", "sends", "sent_at"])
-        .where("claim_id", "=", claimTokenHash(claim.id))
+        .where("claim_id", "in", claimIdsOf(claim.id))
         .execute();
       const total = rows.reduce((sum, row) => sum + row.sends, 0);
       const mine = rows.find((row) => row.user_id === owner.userId);
@@ -128,7 +128,7 @@ export class ChannelTakeoverCodeStorage {
     const row = await this.db
       .updateTable("channel_account_takeover_codes")
       .set((eb) => ({ attempts: eb("attempts", "+", 1) }))
-      .where("claim_id", "=", claimTokenHash(owner.claimId))
+      .where("claim_id", "in", claimIdsOf(owner.claimId))
       .where("user_id", "=", owner.userId)
       .where("organization_id", "=", owner.organizationId)
       .where("consumed_at", "is", null)
@@ -157,7 +157,7 @@ export class ChannelTakeoverCodeStorage {
       .updateTable("channel_account_takeover_codes")
       .set({ consumed_at: new Date() })
       .where("id", "=", id)
-      .where("claim_id", "=", claimTokenHash(owner.claimId))
+      .where("claim_id", "in", claimIdsOf(owner.claimId))
       .where("user_id", "=", owner.userId)
       .where("organization_id", "=", owner.organizationId)
       .where("consumed_at", "is", null)

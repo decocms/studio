@@ -1,10 +1,10 @@
 /**
  * A connect link's claim that hands over the org Studio provisioned for a
  * channel account (`/api/_me/channel-claims/:id`), for the signed-in person
- * who opened it, member of that org or not. The link's page offers this
- * only as the way to join the account to an existing account: following the
- * link signs in as the account's provisional user (`/:id/sign-in` says
- * whether it does; `auth/channel-claim-sign-in.ts` does it).
+ * who opened it, member of that org or not. On a connect-app or
+ * connect-repo link this is the second choice: the first signs in as the
+ * account's provisional user (`/:id/sign-in` says whether the link can;
+ * `auth/channel-claim-sign-in.ts` does it).
  *
  * The person sees what the link does, asks for a code, and types the code
  * Studio sent to the account's direct chat. Only then is the claim spent and
@@ -22,6 +22,7 @@ import type { StudioContext } from "@/core/studio-context";
 import { ChannelTakeoverBlockedError } from "@/storage/channel-account-takeover";
 import { TAKEOVER_CODE_MAX_ATTEMPTS } from "@/storage/channel-account-codes";
 import {
+  signsIn,
   type ChannelAccountClaim,
   ChannelClaimNotProvisionalError,
 } from "@/storage/channel-accounts";
@@ -159,26 +160,38 @@ export const createChannelClaimRoutes = () => {
   });
 
   /**
-   * `GET /:id/sign-in?org=<slug>` Session or not: whether following the
-   * link signs in as the provisional user holding the claim's account
-   * (`signIn`; not when the caller is that user), and that account, masked.
-   * Changes nothing: chat apps fetch links for previews.
+   * `GET /:id/sign-in?org=<slug>&connection=<id>` Session or not: whether
+   * following the link signs in as the provisional user holding the claim's
+   * account (`signIn`; not when the caller is that user), that account,
+   * masked, the org, and the connection the link is for, so the page shows
+   * what the tap leads to. Changes nothing: chat apps fetch links for
+   * previews.
    */
   app.get("/:id/sign-in", async (c) => {
     const ctx = c.get("studioContext");
     const found = await linkClaim(ctx, c.req.param("id"), c.req.query("org"));
     if (isRefusal(found)) return c.json({ error: found.error }, found.status);
-    const holder = await ctx.storage.channelAccounts.provisionalHolder(
-      found.claim,
-    );
+    const holder = signsIn(found.claim)
+      ? await ctx.storage.channelAccounts.provisionalHolder(found.claim)
+      : null;
     if (!holder || holder === ctx.auth.user?.id) {
       return c.json({ signIn: false });
     }
+    const connectionId = c.req.query("connection");
+    const connection = connectionId
+      ? await ctx.db
+          .selectFrom("connections")
+          .select(["title", "icon"])
+          .where("id", "=", connectionId)
+          .where("organization_id", "=", found.org.id)
+          .executeTakeFirst()
+      : undefined;
     return c.json({
       signIn: true,
       channel: found.claim.channel,
       account: maskedAccount(found.claim),
       organization: { slug: found.org.slug, name: found.org.name },
+      connection: connection ?? null,
     });
   });
 

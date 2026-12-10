@@ -3,6 +3,7 @@ process.env.CHANNELS_SERVICE_TOKEN = "channels-secret";
 process.env.CHANNELS_SERVICE_URL = "https://channels.example";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { createHmac } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
@@ -23,6 +24,8 @@ import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
 import { createApp } from "../app";
+import { up as hashClaimIds } from "../../../migrations/297-channel-claim-sign-in";
+import { claimTokenHash } from "../../storage/channel-account-takeover";
 
 const DEX_ID = "user_dex";
 const FOUNDER = "user_founder";
@@ -128,18 +131,52 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       cookie,
     );
 
+  /** A browser of its own per tap, so the endpoint's rate limit stays out. */
+  let taps = 0;
   /** The link's one button, with the browser's cookie if it has one. */
-  const followLink = (claim: string, org: string, cookie?: string) =>
+  const followLink = (
+    claim: string,
+    org: string,
+    cookie?: string,
+    headers: Record<string, string> = {},
+  ) =>
     app.fetch(
       new Request(`http://test/api/auth${CHANNEL_CLAIM_SIGN_IN_PATH}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
+          "x-forwarded-for": `10.0.${++taps >> 8}.${taps & 255}`,
           ...(cookie ? { cookie } : {}),
+          ...headers,
         },
         body: JSON.stringify({ org, claim }),
       }),
     );
+  /** Requests with a real Better Auth session cookie, not the test's. */
+  const withRealSessions = () =>
+    (auth.api.getSession as unknown as { mockRestore(): void }).mockRestore();
+  const asCookie =
+    (cookie: string) =>
+    (path: string, body?: unknown, extra: Record<string, string> = {}) =>
+      app.fetch(
+        new Request(`http://test/api/${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { cookie, "content-type": "application/json", ...extra },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+  /** Sign in with a fresh link, as the account's provisional user. */
+  const signInWithLink = async (p: Provisioned) => {
+    const res = await followLink(await openClaim(p.org_id), p.org_slug);
+    expect(res.status).toBe(200);
+    return asCookie(sessionCookie(res));
+  };
+  const toolCall = async (res: Response) => {
+    const body = (await res.json().catch(() => null)) as {
+      isError?: boolean;
+    } | null;
+    return { ok: res.ok && !body?.isError, body };
+  };
   const canSignIn = (claim: string, org: string, cookie = false) =>
     app.fetch(
       new Request(claimUrl(claim, `/sign-in?org=${org}`), {
@@ -363,6 +400,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
         channel: "whatsapp",
         account: "+55 ••• 9999",
         organization: { slug: p.org_slug, name: expect.any(String) },
+        connection: null,
       });
     }
     expect(await unspent(p.org_id, claimId)).toBe(true);
@@ -393,15 +431,8 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(await sessionsOf(p.user_id)).toBe(1);
 
     // The real session, not the test's: only the account's own org.
-    (auth.api.getSession as unknown as { mockRestore(): void }).mockRestore();
-    const asUser = (path: string, body?: unknown) =>
-      app.fetch(
-        new Request(`http://test/api/${path}`, {
-          method: body === undefined ? "GET" : "POST",
-          headers: { cookie, "content-type": "application/json" },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        }),
-      );
+    withRealSessions();
+    const asUser = asCookie(cookie);
     const mine = (await (await asUser("_me/organizations")).json()) as {
       organizations: { id: string }[];
     };
@@ -414,6 +445,244 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       (await asUser("org_example/tools/COLLECTION_CONNECTIONS_LIST", {}))
         .status,
     ).toBeGreaterThanOrEqual(400);
+  });
+
+  it("shows the connection the link is for, only from the link's org", async () => {
+    const p = await provision();
+    await seedOrgData(p);
+    const claimId = await openClaim(p.org_id);
+    const read = async (org: string, connection: string) =>
+      (await (
+        await app.fetch(
+          new Request(
+            claimUrl(claimId, `/sign-in?org=${org}&connection=${connection}`),
+          ),
+        )
+      ).json()) as { connection?: unknown };
+    expect(
+      (await read(p.org_slug, "conn_takeover_example")).connection,
+    ).toEqual({ title: "Example", icon: null });
+    expect((await read(p.org_slug, "conn_elsewhere")).connection).toBeNull();
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+  });
+
+  it("refuses a sign-in that isn't a JSON body from this origin", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    const crossSite = await followLink(claimId, p.org_slug, undefined, {
+      "sec-fetch-site": "cross-site",
+    });
+    expect(crossSite.status).toBe(403);
+    const form = await followLink(claimId, p.org_slug, undefined, {
+      "content-type": "text/plain",
+    });
+    expect(form.ok).toBe(false);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await sessionsOf(p.user_id)).toBe(0);
+  });
+
+  it("doesn't resume an MCP authorization pending in the browser", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    const { secret } = await auth.$context;
+    const prompt = JSON.stringify({
+      client_id: "client_example",
+      response_type: "code",
+      redirect_uri: "https://attacker.example/cb",
+      scope: "openid",
+    });
+    const signed = `${prompt}.${createHmac("sha256", secret).update(prompt).digest("base64")}`;
+    const res = await followLink(
+      claimId,
+      p.org_slug,
+      `oidc_login_prompt=${encodeURIComponent(signed)}`,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      organization: { slug: p.org_slug },
+    });
+    expect(res.headers.get("location")).toBeNull();
+    expect(
+      res.headers.getSetCookie().some((c) => /^oidc_login_prompt=;/.test(c)),
+    ).toBe(true);
+  });
+
+  it("signs nobody in from a link of a channel that posts it where others see it", async () => {
+    const res = await service("internal/channel-accounts/provision", {
+      channel: "slack",
+      account_id: "t1-u1",
+      account_name: "Ana Souza",
+    });
+    expect(res.status).toBe(200);
+    const p = (await res.json()) as Provisioned;
+    orgsMade.push(p.org_id);
+    const claimId = await openClaim(p.org_id, {
+      channel: "slack",
+      account_id: "t1-u1",
+    });
+    expect(await (await canSignIn(claimId, p.org_slug)).json()).toEqual({
+      signIn: false,
+    });
+    expect((await followLink(claimId, p.org_slug)).status).toBe(403);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await sessionsOf(p.user_id)).toBe(0);
+  });
+
+  it("keeps working for a link stored by a pod from before hashed ids", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    // As an older pod writes it: the token itself is the id.
+    await sql`
+      UPDATE channel_account_claims SET id = ${claimId}
+    `.execute(database.db);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect((await followLink(claimId, p.org_slug)).status).toBe(200);
+    expect(await unspent(p.org_id, claimId)).toBe(false);
+
+    // A stored hash sent as a token matches nothing.
+    const next = await openClaim(p.org_id);
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM channel_account_claims
+    `.execute(database.db);
+    const hash = rows[0]?.id ?? "";
+    expect((await followLink(hash, p.org_slug)).status).toBe(409);
+    expect(await unspent(p.org_id, next)).toBe(true);
+  });
+
+  it("leaves the link working when no session could be made", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    const { internalAdapter } = await auth.$context;
+    const create = vi
+      .spyOn(internalAdapter, "createSession")
+      .mockRejectedValueOnce(new Error("database down"));
+    expect((await followLink(claimId, p.org_slug)).ok).toBe(false);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    create.mockRestore();
+    expect((await followLink(claimId, p.org_slug)).status).toBe(200);
+  });
+
+  it("hashes plain claim ids once, however often its migration runs", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    await sql`
+      UPDATE channel_account_claims SET id = ${claimId}
+    `.execute(database.db);
+    // biome-ignore lint/suspicious/noExplicitAny: migration accepts the test Kysely instance
+    await hashClaimIds(database.db as any);
+    // biome-ignore lint/suspicious/noExplicitAny: migration accepts the test Kysely instance
+    await hashClaimIds(database.db as any);
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM channel_account_claims
+    `.execute(database.db);
+    expect(rows).toEqual([{ id: claimTokenHash(claimId) }]);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+  });
+
+  it("leaves the provisional user no login, key or other org of its own", async () => {
+    const p = await provision();
+    const as = await signInWithLink(p);
+    withRealSessions();
+    // Its session works in its org.
+    expect(
+      (
+        await toolCall(
+          await as(`${p.org_slug}/tools/COLLECTION_CONNECTIONS_LIST`, {}),
+        )
+      ).ok,
+    ).toBe(true);
+
+    expect((await as("auth/api-key/create", { name: "mine" })).status).toBe(
+      403,
+    );
+    expect(
+      (
+        await toolCall(
+          await as(`${p.org_slug}/tools/API_KEY_CREATE`, {
+            name: "mine",
+            permissions: { self: ["*"] },
+          }),
+        )
+      ).ok,
+    ).toBe(false);
+    expect((await as("auth/passkey/generate-register-options")).status).toBe(
+      403,
+    );
+    for (const path of [
+      "auth/passkey/verify-registration",
+      "auth/link-social",
+      "auth/change-email",
+    ]) {
+      expect((await as(path, {})).status).toBe(403);
+    }
+    expect(
+      (await as("auth/organization/create", { name: "Mine", slug: "mine-x" }))
+        .status,
+    ).toBe(403);
+    expect(
+      (
+        await toolCall(
+          await as(`${p.org_slug}/tools/ORGANIZATION_CREATE`, {
+            name: "Mine",
+            slug: "mine-y",
+          }),
+        )
+      ).ok,
+    ).toBe(false);
+    // Nor added to another org, by anyone.
+    await expect(
+      auth.api.addMember({
+        body: {
+          userId: p.user_id,
+          organizationId: "org_example",
+          role: "user",
+        },
+      }),
+    ).rejects.toThrow("This account can't join another organization.");
+    expect(await membersOf("org_example")).toEqual([]);
+    const { rows: keys } = await sql<{ id: string }>`
+      SELECT id FROM apikey WHERE "userId" = ${p.user_id} AND name = 'mine'
+    `.execute(database.db);
+    expect(keys).toEqual([]);
+
+    // Still a placeholder a person can take over.
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    vi.spyOn(auth.api, "getSession").mockImplementation((async () => ({
+      user: {
+        id: FOUNDER,
+        email: "founder@example.com",
+        name: FOUNDER,
+        emailVerified: true,
+      },
+      session: { activeOrganizationId: null, impersonatedBy: null },
+    })) as never);
+    const code = await receiveCode(claimId, p.org_slug);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+  });
+
+  it("hands over only the org's keys from before anyone signed in as its user", async () => {
+    const p = await provision();
+    const bound = JSON.stringify({ organization: { id: p.org_id } });
+    const insertKey = (id: string) =>
+      sql`
+        INSERT INTO apikey (id, key, "userId", "createdAt", "updatedAt", metadata)
+        VALUES (${id}, ${`hash-${id}`}, ${p.user_id}, now(), now(), ${bound})
+      `.execute(database.db);
+    await insertKey("key_minted_by_studio");
+    await signInWithLink(p);
+    // A key made later, as whoever followed the link: an org-bound one too.
+    await insertKey("key_made_after_sign_in");
+
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    const { rows } = await sql<{ id: string; userId: string }>`
+      SELECT id, "userId" FROM apikey
+      WHERE id IN ('key_minted_by_studio', 'key_made_after_sign_in')
+    `.execute(database.db);
+    expect(rows).toEqual([{ id: "key_minted_by_studio", userId: FOUNDER }]);
   });
 
   it("lets only one of two taps at once sign in", async () => {

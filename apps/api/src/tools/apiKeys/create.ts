@@ -5,6 +5,7 @@
  * IMPORTANT: The key value is only returned here and cannot be retrieved later.
  */
 
+import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
 import { API_KEY_DEFAULT_EXPIRES_IN_SECONDS } from "../../auth/api-key-expiry";
 import { posthog } from "../../posthog";
 import { defineTool } from "../../core/define-tool";
@@ -40,6 +41,12 @@ export const API_KEY_CREATE = defineTool({
 
     // Check authorization for this tool
     await ctx.access.check();
+
+    // A channel account's provisional user (signed in from a link sent to
+    // the account) gets no key: one would outlive the org's takeover.
+    if (isReservedBotEmail(ctx.auth.user?.email)) {
+      throw new Error("This account can't create API keys.");
+    }
 
     // A key must not grant permissions beyond what its creator can exercise.
     if (!(await ctx.access.canGrant(input.permissions))) {

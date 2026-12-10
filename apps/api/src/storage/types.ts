@@ -428,7 +428,7 @@ export interface ChannelAccountProvisionalUserTable {
   channel: string;
   account_id: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
-  /** When the account followed a link sent to it (migration 297). */
+  /** When the account first followed a link sent to it (migration 297). */
   verified_at: ColumnType<Date | null, never, Date | string | null>;
 }
 

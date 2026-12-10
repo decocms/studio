@@ -1,8 +1,9 @@
 import { activeOrganizations } from "@decocms/shared/organization/org-archived";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
 import { ChannelTakeoverCodeStorage } from "./channel-account-codes";
 import {
+  claimIdsOf,
   claimTokenHash,
   isProvisionalUser,
   lockChannelAccount,
@@ -41,6 +42,15 @@ export interface NewChannelAccountClaim extends ChannelAccountRef {
   accountWhere?: string | null;
   accountEmail?: string | null;
   returnUrl: string;
+}
+
+/**
+ * Whether following a claim's link may sign in as its account's provisional
+ * user: only for a channel whose bot sends the link to the account's own
+ * direct chat, where nobody else can tap it first.
+ */
+export function signsIn(ref: ChannelAccountRef): boolean {
+  return ref.channel === "whatsapp";
 }
 
 /**
@@ -123,7 +133,7 @@ export class ChannelAccountStorage {
     const row = await this.db
       .selectFrom("channel_account_claims")
       .selectAll()
-      .where("id", "=", claimTokenHash(id))
+      .where("id", "in", claimIdsOf(id))
       .where("organization_id", "=", organizationId)
       .where("used_at", "is", null)
       .where("expires_at", ">", new Date())
@@ -162,10 +172,11 @@ export class ChannelAccountStorage {
   /**
    * Spend a claim, by its token, for the provisional user that holds its
    * account in the claim's org: following the link is how that user signs
-   * in, and proves the account holds its number (`verified_at`). Once only,
-   * while it is live: null otherwise, also to a concurrent call that lost.
-   * Throws `ChannelClaimNotProvisionalError`, spending nothing, when the
-   * account isn't held that way.
+   * in, and proves the account holds its number (`verified_at`, the first
+   * time). Once only, while it is live: null otherwise, also to a concurrent
+   * call that lost. Throws `ChannelClaimNotProvisionalError`, spending
+   * nothing, when the account isn't held that way or its channel can't sign
+   * in (`signsIn`).
    */
   async spendForProvisionalUser(
     organizationId: string,
@@ -175,7 +186,7 @@ export class ChannelAccountStorage {
       const claim = await trx
         .updateTable("channel_account_claims")
         .set({ used_at: new Date() })
-        .where("id", "=", claimTokenHash(token))
+        .where("id", "in", claimIdsOf(token))
         .where("organization_id", "=", organizationId)
         .where("used_at", "is", null)
         .where("expires_at", ">", new Date())
@@ -183,6 +194,7 @@ export class ChannelAccountStorage {
         .executeTakeFirst();
       if (!claim) return null;
       const ref = { channel: claim.channel, accountId: claim.account_id };
+      if (!signsIn(ref)) throw new ChannelClaimNotProvisionalError();
       await lockChannelAccount(trx, ref);
       const userId = await new ChannelAccountStorage(trx).provisionalHolder({
         ...ref,
@@ -191,11 +203,21 @@ export class ChannelAccountStorage {
       if (!userId) throw new ChannelClaimNotProvisionalError();
       await trx
         .updateTable("channel_account_provisional_users")
-        .set({ verified_at: new Date() })
+        .set({ verified_at: sql`coalesce(verified_at, now())` })
         .where("user_id", "=", userId)
         .execute();
       return { userId };
     });
+  }
+
+  /** Make a claim spent by `spendForProvisionalUser` live again. */
+  async unspend(organizationId: string, token: string): Promise<void> {
+    await this.db
+      .updateTable("channel_account_claims")
+      .set({ used_at: null })
+      .where("id", "in", claimIdsOf(token))
+      .where("organization_id", "=", organizationId)
+      .execute();
   }
 
   /**
@@ -233,7 +255,7 @@ export class ChannelAccountStorage {
       const claim = await trx
         .updateTable("channel_account_claims")
         .set({ used_at: new Date() })
-        .where("id", "=", claimTokenHash(claimId))
+        .where("id", "in", claimIdsOf(claimId))
         .where("organization_id", "=", organizationId)
         .where("used_at", "is", null)
         .where("expires_at", ">", new Date())

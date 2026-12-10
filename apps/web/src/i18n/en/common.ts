@@ -255,7 +255,8 @@ export const common = {
   "common.connectLink.signInNote":
     "You'll use Studio as {account}, the number that talks to the bot on {channel}.",
   "common.connectLink.signInReplaces": "This signs you out of {email}.",
-  "common.connectLink.continue": "Continue",
+  "common.connectLink.linkToMe": "Link to my account ({email})",
+  "common.connectLink.signedInAs": "You're signed in as {account}.",
   "common.connectLink.unavailableTitle": "Link unavailable",
   "common.connectLink.unavailable":
     "This link doesn't point to anything you can connect. Ask the bot for a new one.",

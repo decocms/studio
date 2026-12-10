@@ -13,6 +13,18 @@ export function claimTokenHash(token: string): string {
 }
 
 /**
+ * The stored ids a link's token matches: its hash, and, while pods from
+ * before migration 297 may still write them, the token itself. A token
+ * always starts `chc_`, which a hash never does, so a hash sent as a token
+ * matches nothing.
+ */
+// ponytail: drop the plaintext match one release after 297 is everywhere.
+export function claimIdsOf(token: string): string[] {
+  const hash = claimTokenHash(token);
+  return token.startsWith("chc_") ? [hash, token] : [hash];
+}
+
+/**
  * Serializes work on one channel account across transactions: provisioning
  * its user and org, and handing that org to the person who claims it.
  */
@@ -125,10 +137,8 @@ const NOT_MOVED = new Set([
 /**
  * Credentials the provisional user holds are revoked rather than moved: they
  * would act as the claimant. That includes its sessions, from following
- * a connect link sent to the account. Its API keys bound to this org are the
- * exception (`isBoundTo`): Studio minted them for the org's own connections,
- * they keep working only in this org, and the org's owner already holds
- * that much.
+ * a connect link sent to the account. Its API keys bound to this org from
+ * before it ever signed in are the exception (`keptKeys`).
  */
 const REVOKED = new Set([
   "public.session",
@@ -325,7 +335,31 @@ function isBoundTo(metadata: unknown, organizationId: string): boolean {
   );
 }
 
-/** The provisional user's credentials, except its keys bound to this org. */
+/**
+ * The provisional user's API keys that go to the claimant: those bound to
+ * this org (`isBoundTo`) that Studio minted for the org's own connections,
+ * before anyone held a session as the user (`verified_at`). They keep
+ * working only in this org, and its owner already holds that much. A key
+ * made later was made by whoever followed a link, who must not keep one.
+ */
+async function keptKeys(
+  trx: Transaction<Database>,
+  move: Move,
+): Promise<Set<string>> {
+  const { rows } = await sql<{ id: string; metadata: unknown }>`
+    select k.id, k.metadata from apikey k
+    left join channel_account_provisional_users p on p.user_id = k."userId"
+    where k."userId" = ${move.from}
+      and (p.verified_at is null or k."createdAt" < p.verified_at)
+  `.execute(trx);
+  return new Set(
+    rows
+      .filter((key) => isBoundTo(key.metadata, move.organizationId))
+      .map((key) => key.id),
+  );
+}
+
+/** The provisional user's credentials, except the keys it hands over. */
 async function revokeCredentials(
   trx: Transaction<Database>,
   refs: UserReference[],
@@ -338,12 +372,11 @@ async function revokeCredentials(
       where ${sql.id(ref.column)} = ${move.from}
     `.execute(trx);
   }
-  const { rows: keys } = await sql<{ id: string; metadata: unknown }>`
-    select id, metadata from apikey where "userId" = ${move.from}
+  const kept = await keptKeys(trx, move);
+  const { rows: keys } = await sql<{ id: string }>`
+    select id from apikey where "userId" = ${move.from}
   `.execute(trx);
-  const revoked = keys
-    .filter((key) => !isBoundTo(key.metadata, move.organizationId))
-    .map((key) => key.id);
+  const revoked = keys.filter((key) => !kept.has(key.id)).map((key) => key.id);
   if (revoked.length > 0) {
     await sql`delete from apikey where id = any(${revoked}::text[])`.execute(
       trx,

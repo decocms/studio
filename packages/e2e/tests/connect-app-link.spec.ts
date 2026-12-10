@@ -196,7 +196,22 @@ test("a claim for an org Studio provisioned offers to sign in as its number and 
   await expect(
     page.getByRole("heading", { name: `Continue as ${masked}` }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: `Continue as ${masked}` }),
+  ).toBeVisible();
+  // Or take the org with a code sent to the number. This stack has no
+  // channel connection to send one through: the page says so and offers no
+  // way to take the org.
+  await page.getByRole("button", { name: /Link to my account/ }).click();
+  await expect(
+    page.getByRole("heading", { name: `Link ${masked} to your account` }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Studio can't send a code to this number"),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /Send a code/ })).toHaveCount(
+    0,
+  );
 
   const check = await connectDevDb();
   try {

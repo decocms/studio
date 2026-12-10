@@ -246,6 +246,31 @@ if (
   }
 }
 
+/**
+ * A channel account's provisional user belongs to the one org Studio made
+ * for it: a second would stop a person from taking that org over
+ * (`ChannelTakeoverBlockedError`, `member_elsewhere`).
+ */
+async function refuseSecondOrg(
+  user: { id: string; email?: string | null },
+  organizationId?: string,
+): Promise<void> {
+  if (!isReservedBotEmail(user.email)) return;
+  const other = await getDb()
+    .db.selectFrom("member")
+    .select("organizationId")
+    .where("userId", "=", user.id)
+    .$if(!!organizationId, (q) =>
+      q.where("organizationId", "!=", organizationId ?? ""),
+    )
+    .executeTakeFirst();
+  if (other) {
+    throw new APIError("FORBIDDEN", {
+      message: "This account can't join another organization.",
+    });
+  }
+}
+
 const plugins = [
   // Organization plugin for multi-tenant organization management
   // https://www.better-auth.com/docs/plugins/organization
@@ -262,10 +287,18 @@ const plugins = [
       },
     },
     organizationHooks: {
+      // However it's added (a tool, an invitation, a join request).
+      beforeAddMember: async ({ member, user }) => {
+        await refuseSecondOrg(user, member.organizationId);
+      },
+      beforeAcceptInvitation: async ({ invitation, user }) => {
+        await refuseSecondOrg(user, invitation.organizationId);
+      },
       // This is the canonical creation boundary: it also covers direct calls
       // to Better Auth's /organization/create endpoint, not only Studio's UI
       // and MCP tool wrappers.
-      beforeCreateOrganization: async ({ organization }) => {
+      beforeCreateOrganization: async ({ organization, user }) => {
+        await refuseSecondOrg(user);
         rejectReservedOrganizationSlug(organization.slug);
         // A renamed org's old slug still routes to it; a new org must not take it over.
         if (
