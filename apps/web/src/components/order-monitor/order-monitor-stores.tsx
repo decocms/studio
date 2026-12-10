@@ -74,10 +74,15 @@ function StoreRow({
                   </span>
                 </div>
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  {t("orderMonitor.observedOfExpected", {
-                    observed: state.verdict.observed,
-                    expected: Math.round(state.verdict.expected),
-                  })}
+                  {rule === "card_failures"
+                    ? t("orderMonitor.cardsThroughShort", {
+                        observed: state.verdict.observed,
+                        tried: state.verdict.expected,
+                      })
+                    : t("orderMonitor.observedOfExpected", {
+                        observed: state.verdict.observed,
+                        expected: Math.round(state.verdict.expected),
+                      })}
                 </span>
               </div>
             ) : (

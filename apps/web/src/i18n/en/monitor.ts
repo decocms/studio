@@ -241,6 +241,8 @@ export const monitor = {
   "monitor.store.expected": "Expected",
   "monitor.store.yesterday": "Yesterday",
   "monitor.store.verdict": "{observed} vs {expected} expected in the last hour",
+  "monitor.store.cardsVerdict":
+    "{observed} of {tried} card customers through in 45 minutes",
   "monitor.compare.w1": "Last week",
   "monitor.compare.d1": "Yesterday",
   "monitor.compare.y1": "Last year",

@@ -1008,12 +1008,19 @@ export function OrderMonitorDayView({
                 <OrderMonitorStatusBadge status={verdict.status} />
               </div>
               <span className="text-xs tabular-nums text-muted-foreground">
-                {t("orderMonitor.observedVsExpected", {
-                  observed: verdict.observed,
-                  expected: Math.round(verdict.expected),
-                  from: bucketTime(verdict.from),
-                  to: bucketTime(verdict.to),
-                })}
+                {rule === "card_failures"
+                  ? t("orderMonitor.cardsThrough", {
+                      observed: verdict.observed,
+                      tried: verdict.expected,
+                      from: bucketTime(verdict.from),
+                      to: bucketTime(verdict.to),
+                    })
+                  : t("orderMonitor.observedVsExpected", {
+                      observed: verdict.observed,
+                      expected: Math.round(verdict.expected),
+                      from: bucketTime(verdict.from),
+                      to: bucketTime(verdict.to),
+                    })}
               </span>
             </div>
           );

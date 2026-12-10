@@ -246,6 +246,8 @@ export const monitor = {
   "monitor.store.expected": "Esperado",
   "monitor.store.yesterday": "Ontem",
   "monitor.store.verdict": "{observed} de {expected} esperados na última hora",
+  "monitor.store.cardsVerdict":
+    "{observed} de {tried} clientes no cartão aprovados em 45 minutos",
   "monitor.compare.w1": "Semana passada",
   "monitor.compare.d1": "Ontem",
   "monitor.compare.y1": "Ano passado",

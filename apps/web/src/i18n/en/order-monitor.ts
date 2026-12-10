@@ -26,6 +26,10 @@ export const orderMonitor = {
   "orderMonitor.observedVsExpected":
     "{observed} vs {expected} expected, {from}–{to}",
   "orderMonitor.observedOfExpected": "{observed} of {expected} expected",
+  "orderMonitor.cardsThrough":
+    "{observed} of {tried} card customers through, {from}–{to}",
+  "orderMonitor.cardsThroughShort":
+    "{observed} of {tried} card customers through",
   "orderMonitor.since": "since {ago}",
   "orderMonitor.pushAt": "Push to {repo} at {time}",
   "orderMonitor.series.today": "Today",

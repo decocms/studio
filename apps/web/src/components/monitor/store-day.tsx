@@ -489,10 +489,15 @@ function Body({
               aside={<MonitorStatusMark status={verdict.status} />}
               caption={
                 <span className="text-meta tnum">
-                  {t("monitor.store.verdict", {
-                    observed: verdict.observed,
-                    expected: Math.round(verdict.expected),
-                  })}
+                  {rule === "card_failures"
+                    ? t("monitor.store.cardsVerdict", {
+                        observed: verdict.observed,
+                        tried: verdict.expected,
+                      })
+                    : t("monitor.store.verdict", {
+                        observed: verdict.observed,
+                        expected: Math.round(verdict.expected),
+                      })}
                 </span>
               }
             />
