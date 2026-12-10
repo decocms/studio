@@ -69,6 +69,17 @@ describe("channels share keys", () => {
   const created: Record<string, unknown>[] = [];
   const updated: Record<string, unknown>[] = [];
 
+  /** The caller's own share key, as the bound auth client returns it. */
+  const ownShareKey = {
+    id: "key_share",
+    name: "share",
+    userId: USER_ID,
+    metadata: {
+      organization: { id: ORG_ID },
+      channelsScope: { labelValueIds: ["chlv_x"], visibility: "external" },
+    },
+  };
+
   function makeCtx(toolName: string, principal: Principal): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
     const boundAuth = {
@@ -82,6 +93,8 @@ describe("channels share keys", () => {
               getCachedBuiltinRoleStatements(),
             ) === "grant",
       apiKey: {
+        get: async (keyId: string) =>
+          keyId === ownShareKey.id ? ownShareKey : null,
         update: async (data: Record<string, unknown>) => {
           updated.push(data);
           return {
