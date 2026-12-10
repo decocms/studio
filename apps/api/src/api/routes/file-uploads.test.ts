@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import type { FileConfigContext } from "@/file-storage/file-config-s3";
 import { headObjectContentType } from "@/file-storage/file-config-s3";
+import { getSettings, setGlobalSettings } from "../../settings";
 import { createFileUploadRoutes } from "./file-uploads";
 
 /** A minimal S3: PUT stores an object, HEAD/GET read it back. */
@@ -11,8 +12,11 @@ const objects = new Map<
   { body: Uint8Array<ArrayBuffer>; contentType: string }
 >();
 let server: ReturnType<typeof Bun.serve>;
+const originalSettings = getSettings();
 
 beforeAll(() => {
+  // The fake S3 listens on loopback, which the endpoint guard refuses unless private URLs are allowed.
+  setGlobalSettings({ ...originalSettings, mcpAllowPrivateUrls: true });
   server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -35,7 +39,10 @@ beforeAll(() => {
   });
 });
 
-afterAll(() => server.stop(true));
+afterAll(() => {
+  setGlobalSettings(originalSettings);
+  server.stop(true);
+});
 
 function fileConfig(): FileConfigContext {
   return {
