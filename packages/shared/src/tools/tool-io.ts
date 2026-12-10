@@ -1107,6 +1107,11 @@ export interface StudioToolIO {
         can_send: boolean;
         expires_at: string | null;
         created_at: string | null;
+        created_by: {
+          id: string;
+          name: string | null;
+          email: string | null;
+        } | null;
       }[];
       next_cursor: string | null;
     };
