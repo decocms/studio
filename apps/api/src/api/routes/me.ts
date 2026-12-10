@@ -5,7 +5,10 @@
 
 import { Hono } from "hono";
 import { isDecopilot, isStudioPackAgent } from "@decocms/shared/sdk";
-import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import {
+  activeOrganizations,
+  isOrgArchived,
+} from "@decocms/shared/organization/org-archived";
 import { getApiKeyOrganizationBinding } from "../middleware/resolve-org-from-path";
 import { getUserId, type StudioContext } from "@/core/studio-context";
 import { createChannelClaimRoutes } from "./channel-claims";
@@ -270,16 +273,26 @@ export const createMeRoutes = () => {
       );
     }
 
-    const memberships = await ctx.boundAuth.organization.list();
-    type Membership = (typeof memberships)[number];
-    const organizations = memberships
-      .filter((org: Membership) => fence === null || org.id === fence)
-      .map((org: Membership) => ({
-        orgId: org.id,
-        slug: org.slug,
-        name: org.name,
-        logo: org.logo ?? null,
-      }));
+    // A fenced caller reads one membership directly: filtering the full list
+    // misses the org when it falls past the list's page. An API key answers
+    // for its owner, as `list()` does, even when acting on behalf of someone.
+    const memberships =
+      fence === null
+        ? await ctx.boundAuth.organization.list()
+        : activeOrganizations(
+            [
+              await ctx.storage.users.findMembershipOrganization({
+                userId: ctx.auth.apiKey?.userId ?? userId,
+                organizationId: fence,
+              }),
+            ].filter((org) => org !== null),
+          );
+    const organizations = memberships.map((org) => ({
+      orgId: org.id,
+      slug: org.slug,
+      name: org.name,
+      logo: org.logo ?? null,
+    }));
     const visible = await createSsoGate(ctx, userId)(organizations);
 
     return c.json({

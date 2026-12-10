@@ -33,6 +33,10 @@ export interface UserStoragePort {
     offset?: number;
     organizationId?: string | null;
   }): Promise<MembershipOrganization[]>;
+  findMembershipOrganization(options: {
+    userId: string;
+    organizationId: string;
+  }): Promise<MembershipOrganization | null>;
 }
 
 /**
@@ -146,5 +150,37 @@ export class UserStorage implements UserStoragePort {
       .limit(limit)
       .offset(offset)
       .execute();
+  }
+
+  /**
+   * The organization if the user is a member of it, else `null`. Answers for
+   * one organization without listing the whole membership.
+   */
+  async findMembershipOrganization(options: {
+    userId: string;
+    organizationId: string;
+  }): Promise<MembershipOrganization | null> {
+    const { userId, organizationId } = options;
+    const row = await this.db
+      .selectFrom("organization")
+      .where("organization.id", "=", organizationId)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("member")
+            .select("member.id")
+            .whereRef("member.organizationId", "=", "organization.id")
+            .where("member.userId", "=", userId),
+        ),
+      )
+      .select([
+        "organization.id as id",
+        "organization.name as name",
+        "organization.slug as slug",
+        "organization.logo as logo",
+        "organization.metadata as metadata",
+      ])
+      .executeTakeFirst();
+    return row ?? null;
   }
 }
