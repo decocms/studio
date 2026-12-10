@@ -47,6 +47,7 @@ const tick = (drop: Verdict["status"]): Record<Rule, Verdict> => ({
   denied_spike: verdict("low-volume"),
   cancel_spike: verdict("low-volume"),
   checkout_failures: verdict("low-volume"),
+  card_failures: verdict("low-volume"),
 });
 const minute = (m: number) => new Date(Date.UTC(2026, 9, 19, 18, m));
 
@@ -200,6 +201,7 @@ describe("writeStates judges a store by its platform's rules", () => {
     denied_spike: verdict("alert", 60),
     cancel_spike: verdict("alert", 60),
     checkout_failures: verdict("alert", 60),
+    card_failures: verdict("alert", 0),
   };
   const rulesOf = async (store: MonitoredStore) =>
     (
@@ -277,15 +279,17 @@ describe("writeStates judges a store by its platform's rules", () => {
         allAlert,
         "America/Sao_Paulo",
       );
-      expect(written?.opened).toHaveLength(4);
+      expect(written?.opened).toHaveLength(5);
       expect(await rulesOf(store)).toEqual([
         "cancel_spike",
+        "card_failures",
         "checkout_failures",
         "denied_spike",
         "orders_drop",
       ]);
       expect(await alertRules(store)).toEqual([
         "cancel_spike",
+        "card_failures",
         "checkout_failures",
         "denied_spike",
         "orders_drop",

@@ -12,6 +12,7 @@ export const ORDER_MONITOR_RULES = [
   "denied_spike",
   "cancel_spike",
   "checkout_failures",
+  "card_failures",
 ] as const;
 export type OrderMonitorRule = (typeof ORDER_MONITOR_RULES)[number];
 export type OrderMonitorStatus = "ok" | "warning" | "alert" | "low-volume";
@@ -33,9 +34,12 @@ const RULES_NOT_JUDGED: Record<
   // orders to count. A declined payment is too rare a cancellation there to
   // judge, so the ingest writes none as a denial; an expired payment arrives
   // as a cancellation, which `cancel_spike` judges.
-  shopify: ["checkout_failures", "denied_spike"],
-  // Wake's order list has no incomplete orders: a checkout that fails creates none.
-  wake: ["checkout_failures"],
+  // A declined card creates no Shopify order either, so a gateway outage
+  // leaves no card orders to see fail.
+  shopify: ["checkout_failures", "denied_spike", "card_failures"],
+  // Wake's order list has no incomplete orders: a checkout that fails creates
+  // none. Its declined cards are not known to cancel within minutes as VTEX's do.
+  wake: ["checkout_failures", "card_failures"],
 };
 
 const RULES_JUDGED = new Map(
@@ -126,7 +130,10 @@ export interface OrderMonitorVerdict {
  * `threshold` % of expected, judged once `minVolume` orders were expected.
  * The spikes (`checkout_failures` included: orders VTEX left incomplete, which
  * never reach the order flow; VTEX stores only): `threshold` times expected,
- * and at least `minVolume` in the hour.
+ * and at least `minVolume` in the hour. `card_failures` (VTEX stores only):
+ * of the customers who paid by card in the 45 minutes judged, less than
+ * `threshold` % got a card order through, judged once `minVolume` customers
+ * tried.
  */
 export interface OrderMonitorThreshold {
   threshold: number;
@@ -145,6 +152,10 @@ export const ORDER_MONITOR_DEFAULT_THRESHOLDS: OrderMonitorThresholds = {
   // failed at creation: ~4× expected for hours); backtest once the ingest has
   // a few weeks of incomplete orders.
   checkout_failures: { threshold: 3, minVolume: 20 },
+  // Backtested on one store's 7 weeks (Black Friday included): a gateway
+  // outage alerted ~65 min after it began, and no other window alerted.
+  // Without one, the median window lets ~85 % of card customers through.
+  card_failures: { threshold: 5, minVolume: 8 },
 };
 
 export interface OrderMonitorRuleState {

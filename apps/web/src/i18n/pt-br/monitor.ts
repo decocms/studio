@@ -104,6 +104,9 @@ export const monitor = {
   "monitor.alerts.rules.unitDenials": "negados",
   "monitor.alerts.rules.unitCancellations": "cancelamentos",
   "monitor.alerts.rules.unitCheckoutFailures": "checkouts com falha",
+  "monitor.alerts.rules.unitCardCustomers": "clientes no cartão",
+  "monitor.alerts.rules.cardFailuresHelp":
+    "Últimos 45 minutos com menos que esta parcela de clientes aprovados no cartão",
   "monitor.alerts.rules.note":
     "Vale a partir da próxima verificação, em até 5 minutos.",
   "monitor.alerts.rules.reset": "Voltar aos padrões",
