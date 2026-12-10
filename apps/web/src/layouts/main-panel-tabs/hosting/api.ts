@@ -83,19 +83,77 @@ export interface Secret {
   scope?: EnvScope;
   boundOnWorker?: boolean;
   /** Control-plane runtime secret on a Cloudflare worker site, when the worker
-   *  could be read: `missing` = stored but NOT on the worker yet (the push
-   *  failed), so the site does not see it. Absent = n/a or unknown. */
+   *  could be read: `missing` = stored but NOT on the worker yet, so the site
+   *  does not see it. Absent = n/a or unknown. Says nothing about the VALUE: a
+   *  changed secret the worker still holds the old value of reads `synced`. */
   workerSync?: "synced" | "missing";
+  /** The current value is not confirmed on the Cloudflare worker, and the
+   *  control-plane pushes it right after the next production code deploy.
+   *  Independent of `workerSync` (a new secret is also `missing`, a changed
+   *  one is still `synced`). Only ever `true`: an older control-plane never
+   *  sends it, and anything else reads as absent ({@link isPendingDeploy}). */
+  pendingDeploy?: true;
 }
 
-/** PUT /secrets response. `workerSync` is present for a Cloudflare worker
- *  site's runtime secret: whether the worker actually received it. Status
- *  only — the control-plane keeps the CF error detail (substrate) server-side. */
-export interface SecretPutResult {
-  name: string;
-  workerSync?: {
-    status: "pushed" | "skipped-no-cf-config" | "failed";
+/**
+ * What a secret save did to the site's Cloudflare worker, read off the PUT
+ * answer: `{ name, workerSync?: { status, pendingDeploy? } }`. `workerSync` is
+ * there for a worker site's runtime secret, status only (the control-plane keeps
+ * the Cloudflare error server-side).
+ *
+ * - `saved`: nothing to warn about (pushed, or not a worker site).
+ * - `pending-deploy`: stored, and Cloudflare refused the write only because the
+ *   worker's newest version is not the deployed one. The control-plane pushes
+ *   it right after the next production code deploy.
+ * - `not-on-worker`: stored, the push failed, and nothing will retry it.
+ */
+export type SecretSaveOutcome = "saved" | "pending-deploy" | "not-on-worker";
+
+export function secretSaveOutcome(res: unknown): SecretSaveOutcome {
+  const sync = workerSyncOf(res);
+  if (sync?.status !== "failed") return "saved";
+  return sync.pendingDeploy === true ? "pending-deploy" : "not-on-worker";
+}
+
+/** True when a secret DELETE answer (`{ name, deleted, workerSync? }`) says the
+ *  Cloudflare worker still binds the name the store just dropped. */
+export function secretStillOnWorker(res: unknown): boolean {
+  return workerSyncOf(res)?.status === "failed";
+}
+
+function workerSyncOf(
+  res: unknown,
+): { status: unknown; pendingDeploy: unknown } | null {
+  if (!res || typeof res !== "object" || !("workerSync" in res)) return null;
+  const sync = res.workerSync;
+  if (!sync || typeof sync !== "object") return null;
+  return {
+    status: "status" in sync ? sync.status : undefined,
+    pendingDeploy: "pendingDeploy" in sync ? sync.pendingDeploy : undefined,
   };
+}
+
+/** The runtime secrets the list reports as stored but not on the worker. */
+export function secretsMissingOnWorker(secrets: Secret[]): string[] {
+  return secrets.filter((s) => s.workerSync === "missing").map((s) => s.name);
+}
+
+/** True when the list says the next production code deploy applies this
+ *  secret's current value. The rows arrive as unchecked JSON, so only the
+ *  literal `true` counts. */
+export function isPendingDeploy(secret: Secret): boolean {
+  return secret.pendingDeploy === true;
+}
+
+/** The secrets the list reports as waiting for a production code deploy. */
+export function secretsPendingDeploy(secrets: Secret[]): string[] {
+  return secrets.filter(isPendingDeploy).map((s) => s.name);
+}
+
+/** True while the list still reports a secret the worker is behind on: out of
+ *  it, or waiting for a deploy. What a re-read after a redeploy waits out. */
+export function secretsAwaitingWorker(secrets: Secret[]): boolean {
+  return secrets.some((s) => s.workerSync === "missing" || isPendingDeploy(s));
 }
 
 export interface Redirect {

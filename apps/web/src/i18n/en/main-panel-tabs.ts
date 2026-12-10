@@ -112,7 +112,18 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.secretOnWorker": "On worker",
   "mainPanelTabs.hostingTab.secretNotOnWorker": "Not on worker",
   "mainPanelTabs.hostingTab.secretNotOnWorkerHint":
-    "Saved, but the Cloudflare worker doesn't have it yet, so the site can't read it. Save it again to retry.",
+    "Saved, but the Cloudflare worker doesn't have it yet, so the site can't read it. Redeploy production; if it's still out after the deploy finishes, save it again.",
+  "mainPanelTabs.hostingTab.secretPendingDeploy": "Waiting for deploy",
+  "mainPanelTabs.hostingTab.secretPendingDeployHint":
+    "Saved, but the Cloudflare worker doesn't have this value yet. It receives it on the next production code deploy. Publishing content does not count as a code deploy.",
+  "mainPanelTabs.hostingTab.secretsPendingDeployTitle":
+    "Secrets waiting for a code deploy",
+  "mainPanelTabs.hostingTab.secretsPendingDeployDescription":
+    "Waiting: {names}. The Cloudflare worker receives saved secrets on the next production code deploy. Publishing content does not count as a code deploy. Redeploy to apply now.",
+  "mainPanelTabs.hostingTab.secretsNotOnWorkerTitle":
+    "Secrets not on the Cloudflare worker",
+  "mainPanelTabs.hostingTab.secretsNotOnWorkerDescription":
+    "Some saved secrets are not on the Cloudflare worker, so the site can't read them. Redeploy production; if one is still out after the deploy finishes, save it again.",
   "mainPanelTabs.hostingTab.secretScope": "Scope",
   "mainPanelTabs.hostingTab.secretScopeRuntime": "Runtime",
   "mainPanelTabs.hostingTab.secretScopeBuild": "Build",
@@ -127,7 +138,11 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.toastSecretSaved": "Secret saved",
   "mainPanelTabs.hostingTab.toastSecretNotOnWorker":
     "Secret saved, but it didn't reach the Cloudflare worker. Save it again to retry.",
+  "mainPanelTabs.hostingTab.toastSecretPendingDeploy":
+    "Secret saved. It reaches the Cloudflare worker on the next production code deploy.",
   "mainPanelTabs.hostingTab.toastSecretDeleted": "Secret deleted",
+  "mainPanelTabs.hostingTab.toastSecretDeletedStillOnWorker":
+    "Secret removed from Studio, but the Cloudflare worker still has it. Redeploy production, then delete it again.",
   "mainPanelTabs.hostingTab.errorSecretNameRequired": "Name is required",
   "mainPanelTabs.hostingTab.errorSecretValueRequired": "Value is required",
   // Redirects

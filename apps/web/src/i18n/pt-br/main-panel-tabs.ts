@@ -121,7 +121,18 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.secretOnWorker": "Direto no worker",
   "mainPanelTabs.hostingTab.secretNotOnWorker": "Fora do worker",
   "mainPanelTabs.hostingTab.secretNotOnWorkerHint":
-    "Salvo, mas o worker do Cloudflare ainda não tem esse segredo, então o site não consegue ler. Salve de novo para tentar.",
+    "Salvo, mas o worker do Cloudflare ainda não tem esse segredo, então o site não consegue ler. Reimplante a produção; se continuar fora depois que a implantação terminar, salve de novo.",
+  "mainPanelTabs.hostingTab.secretPendingDeploy": "Aguardando implantação",
+  "mainPanelTabs.hostingTab.secretPendingDeployHint":
+    "Salvo, mas o worker do Cloudflare ainda não tem esse valor. Ele recebe na próxima implantação de código em produção. Publicar conteúdo não conta como implantação de código.",
+  "mainPanelTabs.hostingTab.secretsPendingDeployTitle":
+    "Segredos aguardando uma implantação de código",
+  "mainPanelTabs.hostingTab.secretsPendingDeployDescription":
+    "Aguardando: {names}. O worker do Cloudflare recebe os segredos salvos na próxima implantação de código em produção. Publicar conteúdo não conta como implantação de código. Reimplante para aplicar agora.",
+  "mainPanelTabs.hostingTab.secretsNotOnWorkerTitle":
+    "Segredos fora do worker do Cloudflare",
+  "mainPanelTabs.hostingTab.secretsNotOnWorkerDescription":
+    "Alguns segredos salvos não estão no worker do Cloudflare, então o site não consegue lê-los. Reimplante a produção; se algum continuar fora depois que a implantação terminar, salve de novo.",
   "mainPanelTabs.hostingTab.secretScope": "Escopo",
   "mainPanelTabs.hostingTab.secretScopeRuntime": "Runtime",
   "mainPanelTabs.hostingTab.secretScopeBuild": "Build",
@@ -136,7 +147,11 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.toastSecretSaved": "Segredo salvo",
   "mainPanelTabs.hostingTab.toastSecretNotOnWorker":
     "Segredo salvo, mas não chegou no worker do Cloudflare. Salve de novo para tentar.",
+  "mainPanelTabs.hostingTab.toastSecretPendingDeploy":
+    "Segredo salvo. Ele chega ao worker do Cloudflare na próxima implantação de código em produção.",
   "mainPanelTabs.hostingTab.toastSecretDeleted": "Segredo excluído",
+  "mainPanelTabs.hostingTab.toastSecretDeletedStillOnWorker":
+    "Segredo removido do Studio, mas o worker do Cloudflare ainda o tem. Reimplante a produção e exclua de novo.",
   "mainPanelTabs.hostingTab.errorSecretNameRequired": "O nome é obrigatório",
   "mainPanelTabs.hostingTab.errorSecretValueRequired": "O valor é obrigatório",
   // Redirecionamentos
