@@ -6,7 +6,11 @@ import {
   findNewPageResolveType,
   listAvailableSections,
 } from "./section-catalog";
-import { findSiteSeoEntry, resolveSeoTarget } from "./seo-block";
+import {
+  findSiteSeoEntry,
+  resolveSeoTarget,
+  siteSeoBlockNames,
+} from "./seo-block";
 import {
   defaultPageSeoResolveType,
   isSeoSectionResolveType,
@@ -172,5 +176,77 @@ describe("next-major page and SEO types", () => {
     expect(
       listAvailableSections(v8Meta()).map((s) => s.resolveType),
     ).not.toContain("theme");
+  });
+});
+
+/** `meta` whose `schema` reads are counted: one read per page schema build. */
+function countingSchemaReads(meta: LiveMeta) {
+  const schema = meta.schema;
+  const counter = { reads: 0 };
+  Object.defineProperty(meta, "schema", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      counter.reads++;
+      return schema;
+    },
+  });
+  return counter;
+}
+
+/** A large site's decofile: many pages of non-SEO types, one SEO block. */
+function decofileWithPages(count: number): Record<string, unknown> {
+  const decofile: Record<string, unknown> = {
+    site: { __resolveType: "site/apps/site.ts" },
+    "Default SEO": { __resolveType: "seo", title: "Store" },
+  };
+  for (let i = 0; i < count; i++) {
+    decofile[`pages-${i}`] = {
+      __resolveType: "page",
+      name: `Page ${i}`,
+      path: `/p${i}`,
+      sections: [{ __resolveType: "hero" }],
+    };
+    decofile[`hero-${i}`] = { __resolveType: "hero", title: `Hero ${i}` };
+  }
+  return decofile;
+}
+
+describe("page SEO types are computed once per schema", () => {
+  test("the same meta returns the same frozen list; a new meta its own", () => {
+    const meta = v8Meta({ seoTypes: ["seo"] });
+    const first = listPageSeoTypeOptions(meta);
+    expect(listPageSeoTypeOptions(meta)).toBe(first);
+    expect(Object.isFrozen(first)).toBe(true);
+
+    // A schema change arrives as a new meta object.
+    const next = v8Meta({ seoTypes: ["seo", "productSeo"] });
+    expect(listPageSeoTypeOptions(next).map((o) => o.resolveType)).toEqual([
+      "seo",
+      "productSeo",
+    ]);
+    expect(isSeoSectionResolveType("productSeo", next)).toBe(true);
+    expect(isSeoSectionResolveType("productSeo", meta)).toBe(false);
+  });
+
+  test("siteSeoBlockNames builds the page schema once, whatever the block count", () => {
+    const small = v8Meta();
+    const smallReads = countingSchemaReads(small);
+    expect(siteSeoBlockNames(decofileWithPages(2), small)).toEqual([
+      "site",
+      "Default SEO",
+    ]);
+
+    const large = v8Meta();
+    const largeReads = countingSchemaReads(large);
+    const decofile = decofileWithPages(400);
+    expect(siteSeoBlockNames(decofile, large)).toEqual(["site", "Default SEO"]);
+    expect(largeReads.reads).toBeGreaterThan(0);
+    expect(largeReads.reads).toBe(smallReads.reads);
+
+    // The next render (a keystroke) reads the schema no more.
+    const before = largeReads.reads;
+    expect(siteSeoBlockNames(decofile, large)).toEqual(["site", "Default SEO"]);
+    expect(largeReads.reads).toBe(before);
   });
 });

@@ -41,9 +41,7 @@ export function isSeoSectionResolveType(
 ): boolean {
   if (isV7SeoFileName(resolveType)) return true;
   if (!meta || !declaresBuiltInPage(meta)) return false;
-  return listPageSeoTypeOptions(meta).some(
-    (o) => o.resolveType === resolveType,
-  );
+  return pageSeoResolveTypes(meta).has(resolveType);
 }
 
 /** Resolve the form's schema without replacing saved references or page overrides. */
@@ -102,10 +100,39 @@ function seoOptionsFromPropertySchema(
 }
 
 /**
+ * Page SEO options per `meta` instance. Resolving the page schema walks the
+ * whole site schema, and callers ask once per decofile block on every render
+ * ({@link isSeoSectionResolveType} via `siteSeoBlockNames`). A schema change
+ * arrives as a new `meta` object, so keying on the instance is enough; the
+ * WeakMap lets a stale meta's entry be collected with it.
+ */
+const pageSeoTypeOptionsCache = new WeakMap<LiveMeta, SeoTypeOption[]>();
+const pageSeoResolveTypesCache = new WeakMap<LiveMeta, Set<string>>();
+
+function pageSeoResolveTypes(meta: LiveMeta): Set<string> {
+  let types = pageSeoResolveTypesCache.get(meta);
+  if (!types) {
+    types = new Set(listPageSeoTypeOptions(meta).map((o) => o.resolveType));
+    pageSeoResolveTypesCache.set(meta, types);
+  }
+  return types;
+}
+
+/**
  * Lists valid page-level SEO section types from the live page schema's `seo`
  * property (JSON Schema anyOf), mirroring admin's `getAllPageSeoSectionSchemas`.
+ * Computed once per `meta` instance; the returned array is shared and frozen.
  */
 export function listPageSeoTypeOptions(meta: LiveMeta): SeoTypeOption[] {
+  let options = pageSeoTypeOptionsCache.get(meta);
+  if (!options) {
+    options = Object.freeze(computePageSeoTypeOptions(meta)) as SeoTypeOption[];
+    pageSeoTypeOptionsCache.set(meta, options);
+  }
+  return options;
+}
+
+function computePageSeoTypeOptions(meta: LiveMeta): SeoTypeOption[] {
   const pageRt = findNewPageResolveType(meta);
   const pageSchema = resolveSchema(pageRt, meta);
   const fromPage = seoOptionsFromPropertySchema(
