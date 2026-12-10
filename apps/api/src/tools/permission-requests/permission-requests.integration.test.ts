@@ -117,6 +117,7 @@ describe("permission requests", () => {
         },
       },
       storage: { permissionRequests },
+      db: database.db,
     } as unknown as StudioContext;
   }
 

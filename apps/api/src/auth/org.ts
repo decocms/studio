@@ -74,9 +74,8 @@ function getDefaultOrgMcps(organizationId: string): MCPCreationSpec[] {
 /**
  * An org handed over clean from a channel account's provisional user
  * (`takeOverProvisionalUser`) lost that user's keys, its self connection's
- * among them: whoever followed a link could have pointed the connection
- * elsewhere and read the key. Put the self connection back as provisioning
- * made it, with a key of the new owner's.
+ * among them, and the takeover put the connection back as provisioning
+ * made it. Give it a key of the new owner's.
  */
 export async function reissueSelfConnection(
   organizationId: string,
@@ -98,9 +97,6 @@ export async function reissueSelfConnection(
   });
   const vault = new CredentialVault(getSettings().encryptionKey);
   await new ConnectionStorage(getDb().db, vault).update(self.data.id, {
-    connection_url: self.data.connection_url,
-    connection_headers: null,
-    oauth_config: null,
     connection_token: key.key,
   });
 }

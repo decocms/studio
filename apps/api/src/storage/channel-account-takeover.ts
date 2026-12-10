@@ -3,7 +3,9 @@ import {
   channelAccountEmail,
   DEX_EMAIL,
 } from "@decocms/shared/auth/bot-account";
+import { getWellKnownSelfConnection } from "@decocms/shared/sdk";
 import { type Kysely, sql, type Transaction } from "kysely";
+import { getBaseUrl } from "../core/server-constants";
 import type { ChannelAccountRef } from "./channel-accounts";
 import type { Database } from "./types";
 
@@ -378,9 +380,10 @@ export async function isProvisionalUserId(
  * provisional user, the org's owner, and could plant what would act for
  * the claimant later. Once anyone has, the org is handed over clean: only
  * Dex and the claimant stay members, invitations and invite links go, the
- * automations the user made are turned off and their triggers removed, and
- * none of its keys are kept (`keptKeys`; the caller mints the self
- * connection a new one: `reissueSelfConnection`).
+ * automations and connections the user made are turned off, its model keys
+ * and the org's SSO go, the self connection is put back as provisioning
+ * made it, and none of its keys are kept (`keptKeys`; the caller mints the
+ * self connection a new one: `reissueSelfConnection`).
  */
 async function cleanSlate(
   trx: Transaction<Database>,
@@ -419,6 +422,53 @@ async function cleanSlate(
     .updateTable("automations")
     .set({ active: false })
     .where("id", "in", made)
+    .execute();
+  // Its connections would get the claimant's x-studio-token on the next
+  // call; the claimant turns each back on. Agents (VIRTUAL) send nothing.
+  const self = `${move.organizationId}_self`;
+  const planted = trx
+    .selectFrom("connections")
+    .select("id")
+    .where("organization_id", "=", move.organizationId)
+    .where("created_by", "=", move.from);
+  await trx
+    .deleteFrom("downstream_tokens")
+    .where("connectionId", "in", planted)
+    .execute();
+  await trx
+    .updateTable("connections")
+    .set({ status: "inactive" })
+    .where("id", "in", planted)
+    .where("id", "!=", self)
+    .where("connection_type", "!=", "VIRTUAL")
+    .execute();
+  // The self connection as provisioning made it; the caller mints its key
+  // (`reissueSelfConnection`). Until then it has none.
+  await trx
+    .updateTable("connections")
+    .set({
+      connection_url: getWellKnownSelfConnection(
+        getBaseUrl(),
+        move.organizationId,
+      ).connection_url,
+      connection_headers: null,
+      oauth_config: null,
+      connection_token: null,
+    })
+    .where("id", "=", self)
+    .execute();
+  // Model keys it added could send the claimant's chats to its own
+  // endpoint or account; the org's provisioned Deco key stays.
+  await trx
+    .deleteFrom("ai_provider_keys")
+    .where("organization_id", "=", move.organizationId)
+    .where("created_by", "=", move.from)
+    .where("provider_id", "!=", "deco")
+    .execute();
+  // Only an owner sets SSO, and it was the only one.
+  await trx
+    .deleteFrom("org_sso_config")
+    .where("organization_id", "=", move.organizationId)
     .execute();
   return removed.map((row) => row.userId);
 }
@@ -553,5 +603,8 @@ export async function takeOverProvisionalUser(
 
   await trx.deleteFrom("member").where("userId", "=", move.from).execute();
   await trx.deleteFrom("user").where("id", "=", move.from).execute();
-  return { cleanSlate: signedIn, removedMembers };
+  return {
+    cleanSlate: signedIn,
+    removedMembers: [move.from, ...removedMembers],
+  };
 }

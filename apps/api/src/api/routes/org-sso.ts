@@ -12,6 +12,7 @@ import { setCookie, getCookie } from "hono/cookie";
 import * as jose from "jose";
 import { getSettings } from "../../settings";
 import type { StudioContext } from "../../core/studio-context";
+import { isProvisionalUserId } from "../../storage/channel-account-takeover";
 import { hasAdminRole } from "@decocms/shared/auth/roles";
 import {
   createNoRedirectFetch,
@@ -350,6 +351,10 @@ function registerSsoRoutes(app: SsoApp) {
 
     if (!isOrgOwner(ctx)) {
       return c.json({ error: "Owner role required" }, 403);
+    }
+    // A channel account's provisional user is whoever followed its link.
+    if (await isProvisionalUserId(ctx.db, ctx.auth.user.id)) {
+      return c.json({ error: "This account can't set up SSO." }, 403);
     }
 
     const body = await c.req.json<{

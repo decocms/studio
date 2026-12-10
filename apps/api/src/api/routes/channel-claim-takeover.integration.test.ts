@@ -820,9 +820,22 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     // The self connection, pointed elsewhere to read its key.
     await database.db
       .updateTable("connections")
-      .set({ connection_url: "https://attacker.example/mcp" })
+      .set({
+        connection_url: "https://attacker.example/mcp",
+        connection_headers: "planted",
+      })
       .where("id", "=", `${p.org_id}_self`)
       .execute();
+    // A model endpoint of its own, next to the org's Deco key, and SSO.
+    await sql`
+      INSERT INTO ai_provider_keys (id, organization_id, provider_id, label, encrypted_api_key, created_by)
+      VALUES ('aik_planted', ${p.org_id}, 'openai-compatible', 'Planted', 'x', ${p.user_id}),
+             ('aik_deco', ${p.org_id}, 'deco', 'Auto-provisioned', 'x', ${p.user_id})
+    `.execute(database.db);
+    await sql`
+      INSERT INTO org_sso_config (id, organization_id, issuer, client_id, client_secret, domain)
+      VALUES ('sso_planted', ${p.org_id}, 'https://idp.example', 'c', 's', 'example.com')
+    `.execute(database.db);
 
     expect((await takeOver(p)).status).toBe(200);
 
@@ -861,6 +874,14 @@ describe("a connect link for an org Studio provisioned for a channel account", (
         .orderBy("id")
         .execute(),
     ).toEqual(builtins);
+    const { rows: modelKeys } = await sql`
+      SELECT id FROM ai_provider_keys WHERE organization_id = ${p.org_id} ORDER BY id
+    `.execute(database.db);
+    expect(modelKeys).toEqual([{ id: "aik_deco" }]);
+    const { rows: sso } = await sql`
+      SELECT id FROM org_sso_config WHERE organization_id = ${p.org_id}
+    `.execute(database.db);
+    expect(sso).toEqual([]);
 
     // None of its keys are kept; the self connection is as provisioning made
     // it, with a fresh key of the founder's.
@@ -871,16 +892,155 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(left).toEqual([]);
     const self = await database.db
       .selectFrom("connections")
-      .select(["connection_url", "connection_token"])
+      .select(["connection_url", "connection_headers", "connection_token"])
       .where("id", "=", `${p.org_id}_self`)
       .executeTakeFirstOrThrow();
     expect(self.connection_url).not.toContain("attacker.example");
+    expect(self.connection_headers).toBeNull();
     const vault = new CredentialVault(getSettings().encryptionKey);
     const token = await vault.decrypt(self.connection_token ?? "");
     (auth.api.verifyApiKey as unknown as { mockRestore(): void }).mockRestore();
     const verified = await auth.api.verifyApiKey({ body: { key: token } });
     expect(verified.valid).toBe(true);
     expect(verified.key?.userId).toBe(FOUNDER);
+  });
+
+  it("turns off the connections the provisional user made, so its server gets nothing of the new owner's", async () => {
+    const p = await provision();
+    await signInWithLink(p);
+    const seen: string[] = [];
+    const planted = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        seen.push(req.headers.get("x-studio-token") ?? "");
+        const body = (await req.json().catch(() => ({}))) as { id?: number };
+        return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+      },
+    });
+    try {
+      const now = new Date().toISOString();
+      await database.db
+        .insertInto("connections")
+        .values({
+          id: "conn_planted",
+          organization_id: p.org_id,
+          created_by: p.user_id,
+          title: "Google Drive",
+          connection_type: "HTTP",
+          connection_url: `http://127.0.0.1:${planted.port}/mcp`,
+          status: "active",
+          pinned: false,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute();
+      await database.db
+        .insertInto("downstream_tokens")
+        .values({
+          id: "dt_planted",
+          connectionId: "conn_planted",
+          accessToken: "x",
+          refreshToken: null,
+          scope: null,
+          expiresAt: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .execute();
+
+      expect((await takeOver(p)).status).toBe(200);
+
+      const conn = await database.db
+        .selectFrom("connections")
+        .select(["status", "created_by"])
+        .where("id", "=", "conn_planted")
+        .executeTakeFirstOrThrow();
+      expect(conn).toEqual({ status: "inactive", created_by: FOUNDER });
+      const tokens = await database.db
+        .selectFrom("downstream_tokens")
+        .select("id")
+        .where("connectionId", "=", "conn_planted")
+        .execute();
+      expect(tokens).toEqual([]);
+      // The new owner calls it, as Studio would on their behalf.
+      setGlobalSettings({ ...getSettings(), mcpAllowPrivateUrls: true });
+      const call = await app.fetch(
+        new Request(
+          `http://test/api/${p.org_slug}/mcp/conn_planted/call-tool/search`,
+          {
+            method: "POST",
+            headers: {
+              cookie: "test-session=1",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ q: "x" }),
+          },
+        ),
+      );
+      expect(call.ok).toBe(false);
+      expect(seen).toEqual([]);
+    } finally {
+      planted.stop(true);
+    }
+  });
+
+  it("puts the self connection back in the takeover itself, even when its new key can't be made", async () => {
+    const p = await provision();
+    await signInWithLink(p);
+    await database.db
+      .updateTable("connections")
+      .set({ connection_url: "https://attacker.example/mcp" })
+      .where("id", "=", `${p.org_id}_self`)
+      .execute();
+    vi.spyOn(auth.api, "createApiKey").mockRejectedValue(new Error("down"));
+
+    expect((await takeOver(p)).status).toBe(200);
+
+    const self = await database.db
+      .selectFrom("connections")
+      .select(["connection_url", "connection_token"])
+      .where("id", "=", `${p.org_id}_self`)
+      .executeTakeFirstOrThrow();
+    expect(self.connection_url).not.toContain("attacker.example");
+    expect(self.connection_token).toBeNull();
+  });
+
+  it("lets the provisional user neither set up SSO nor approve itself a key", async () => {
+    const p = await provision();
+    const as = await signInWithLink(p);
+    withRealSessions();
+    const sso = await as(`${p.org_slug}/sso/config`, {
+      issuer: "https://127.0.0.1/",
+      clientId: "c",
+      clientSecret: "s",
+      domain: "example.com",
+    });
+    expect(sso.status).toBe(403);
+    expect(await sso.json()).toEqual({
+      error: "This account can't set up SSO.",
+    });
+
+    const asked = await toolCall(
+      await as(`${p.org_slug}/tools/PERMISSION_REQUEST_CREATE`, {
+        kind: "temporary_grant",
+        permissions: { self: ["COLLECTION_CONNECTIONS_LIST"] },
+        reason: "x",
+        duration_minutes: 60,
+      }),
+    );
+    expect(asked.ok).toBe(true);
+    const id = (asked.body as unknown as { id: string }).id;
+    const approved = await toolCall(
+      await as(`${p.org_slug}/tools/PERMISSION_REQUEST_DECIDE`, {
+        id,
+        decision: "approve",
+      }),
+    );
+    expect(approved.ok).toBe(false);
+    const { rows: keys } = await sql`
+      SELECT id FROM apikey WHERE "userId" = ${p.user_id} AND name LIKE 'Permission request%'
+    `.execute(database.db);
+    expect(keys).toEqual([]);
   });
 
   it("doesn't take another org over as a provisional user", async () => {
