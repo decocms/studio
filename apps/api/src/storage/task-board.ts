@@ -15,6 +15,8 @@ import {
 import {
   type ChannelOrigin,
   ChannelOriginSchema,
+  CONVERSATION_EPIC_KEY_PREFIX,
+  parseConversationEpicKey,
 } from "../channel-dispatch/conversation-card";
 import { isBoardRunThread } from "../tools/task-board/task-run-context";
 import {
@@ -946,6 +948,63 @@ export class TaskBoardStorage {
       .executeTakeFirst();
     const parsed = ChannelOriginSchema.safeParse(row?.channel_origin);
     return parsed.success ? parsed.data : null;
+  }
+
+  /**
+   * The channel conversation each of these items belongs to, for those that
+   * belong to one: a conversation epic (its `external_key`), a card a channel
+   * opened (`channel_origin`), and a card filed under either. Keyed by item
+   * id; null for one that belongs to a conversation it doesn't name readably.
+   */
+  async conversationsOfItems(
+    organizationId: string,
+    itemIds: readonly string[],
+  ): Promise<
+    Map<string, { connectionId: string; conversationId: string } | null>
+  > {
+    const found = new Map<
+      string,
+      { connectionId: string; conversationId: string } | null
+    >();
+    if (itemIds.length === 0) return found;
+    const rows = await this.db
+      .selectFrom("task_board_items as i")
+      .leftJoin("task_board_items as p", (join) =>
+        join
+          .onRef("p.id", "=", "i.parent_id")
+          .onRef("p.organization_id", "=", "i.organization_id"),
+      )
+      .select([
+        "i.id",
+        "i.external_key",
+        "i.channel_origin",
+        "p.external_key as parent_key",
+        "p.channel_origin as parent_origin",
+      ])
+      .where("i.organization_id", "=", organizationId)
+      .where("i.id", "in", itemIds)
+      .execute();
+    // undefined: no conversation; null: one, unreadable.
+    const conversationOf = (key: string | null, origin: unknown) => {
+      if (key?.startsWith(CONVERSATION_EPIC_KEY_PREFIX)) {
+        const epic = parseConversationEpicKey(key);
+        return epic
+          ? { connectionId: epic.conn, conversationId: epic.conv }
+          : null;
+      }
+      if (origin === null || origin === undefined) return undefined;
+      const parsed = ChannelOriginSchema.safeParse(origin);
+      return parsed.success
+        ? { connectionId: parsed.data.conn, conversationId: parsed.data.conv }
+        : null;
+    };
+    for (const r of rows) {
+      const own = conversationOf(r.external_key, r.channel_origin);
+      const conversation =
+        own !== undefined ? own : conversationOf(r.parent_key, r.parent_origin);
+      if (conversation !== undefined) found.set(r.id, conversation);
+    }
+    return found;
   }
 
   async listDismissedFindings(
