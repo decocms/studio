@@ -53,7 +53,11 @@ import {
 import { seedOrgDb } from "./org";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
-import { ADMIN_ROLES, type BuiltinRole } from "@decocms/shared/auth/roles";
+import {
+  ADMIN_ROLES,
+  BOT_ROLE,
+  type BuiltinRole,
+} from "@decocms/shared/auth/roles";
 import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
@@ -111,7 +115,7 @@ const builtinRoleStatements = getBuiltinRoleStatements(allTools);
 // management; spreading it here would let a plain member manage the org via those
 // endpoints. `memberAc` grants only `ac: ["read"]` (read roles for the UI).
 //
-// All three statements come from `getBuiltinRoleStatements` so the runtime
+// All four statements come from `getBuiltinRoleStatements` so the runtime
 // org-plugin roles and the in-memory Flow 2 matcher share one definition.
 // `getBuiltinRoleStatements` returns the loose `Permission` shape
 // (Record<string,string[]>); `newRole` wants the statement's literal `Subset`
@@ -125,6 +129,10 @@ const user = ac.newRole(builtinRoleStatements.user as NewRoleArg) as Role;
 const admin = ac.newRole(builtinRoleStatements.admin as NewRoleArg) as Role;
 
 const owner = ac.newRole(builtinRoleStatements.owner as NewRoleArg) as Role;
+
+// Static so every org's bot gets the same grant from code; listing it here also
+// makes Better Auth refuse a custom role named `bot` and ignore a stale row.
+const bot = ac.newRole(builtinRoleStatements[BOT_ROLE] as NewRoleArg) as Role;
 
 const scopes = Object.values(getToolsByCategory())
   .map((tool) => tool.map((t) => `self:${t.name}`))
@@ -359,6 +367,7 @@ const plugins = [
       user,
       admin,
       owner,
+      [BOT_ROLE]: bot,
     },
     sendInvitationEmail,
     invitationExpiresIn: 7 * 24 * 60 * 60, // 7 days (Better Auth default is 48h)

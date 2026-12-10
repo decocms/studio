@@ -1,8 +1,13 @@
-import type { Kysely } from "kysely";
-import { BOT_ROLE, type BuiltinRole } from "@decocms/shared/auth/roles";
+import { type Kysely, sql } from "kysely";
+import {
+  BOT_EXTRAS_ROLE,
+  BOT_ROLE,
+  type BuiltinRole,
+} from "@decocms/shared/auth/roles";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import type { Database, Permission } from "../storage/types";
 
+/** The static statement of `BOT_ROLE`, the same in every org. */
 export function botRolePermission(): Permission {
   return { self: [...BOT_ROLE_TOOLS].sort() };
 }
@@ -23,30 +28,34 @@ export function assignableAdminRole(
 }
 
 /**
- * Creates the org's `bot` role with the platform's default permission when the
- * org has none. An existing row is left as it is: the org's owners and admins
- * edit it in Settings → Roles like any custom role, so a bot can hold more or
- * less in one org than in another.
+ * Creates the org's empty `bot-extras` role when it has none, before the bot
+ * joins with `BOT_MEMBER_ROLE`. An existing row is left as the org edited it.
  */
-export async function ensureBotRole(
+export async function ensureBotExtrasRole(
   db: Kysely<Database>,
   organizationId: string,
 ): Promise<void> {
-  const existing = await db
-    .selectFrom("organizationRole")
-    .select(["id"])
-    .where("organizationId", "=", organizationId)
-    .where("role", "=", BOT_ROLE)
-    .executeTakeFirst();
-  if (existing) return;
-  await db
-    .insertInto("organizationRole")
-    .values({
-      id: crypto.randomUUID(),
-      organizationId,
-      role: BOT_ROLE,
-      permission: JSON.stringify(botRolePermission()),
-      createdAt: new Date().toISOString(),
-    })
-    .execute();
+  // No unique (organizationId, role) index: serialize concurrent adds.
+  await db.transaction().execute(async (trx) => {
+    await sql`select pg_advisory_xact_lock(hashtext(${`bot-extras-role:${organizationId}`})::bigint)`.execute(
+      trx,
+    );
+    const existing = await trx
+      .selectFrom("organizationRole")
+      .select(["id"])
+      .where("organizationId", "=", organizationId)
+      .where("role", "=", BOT_EXTRAS_ROLE)
+      .executeTakeFirst();
+    if (existing) return;
+    await trx
+      .insertInto("organizationRole")
+      .values({
+        id: crypto.randomUUID(),
+        organizationId,
+        role: BOT_EXTRAS_ROLE,
+        permission: JSON.stringify({}),
+        createdAt: new Date().toISOString(),
+      })
+      .execute();
+  });
 }

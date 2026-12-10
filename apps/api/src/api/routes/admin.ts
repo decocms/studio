@@ -29,8 +29,8 @@ import {
   grantDeploymentAdmin,
 } from "@/auth";
 import { isAlreadyMemberError } from "@/auth/is-already-member-error";
-import { BOT_ROLE } from "@decocms/shared/auth/roles";
-import { assignableAdminRole, ensureBotRole } from "@/auth/bot-role";
+import { BOT_MEMBER_ROLE, BOT_ROLE } from "@decocms/shared/auth/roles";
+import { assignableAdminRole, ensureBotExtrasRole } from "@/auth/bot-role";
 import { getDb } from "@/database";
 import { installOrderIngestsForFlagsTurnedOn } from "@/monitoring/dbos-order-ingest-backfill";
 import { getObjectStorageS3Service } from "@/object-storage/factory";
@@ -526,6 +526,8 @@ export function createAdminRoutes(): Hono<Env> {
       );
     }
 
+    // The bot always joins with its org's `bot-extras` role beside `bot`.
+    const memberRole = role === BOT_ROLE ? BOT_MEMBER_ROLE : role;
     if (role === BOT_ROLE) {
       const org = await db
         .selectFrom("organization")
@@ -533,7 +535,7 @@ export function createAdminRoutes(): Hono<Env> {
         .where("id", "=", orgId)
         .executeTakeFirst();
       if (!org) return c.json({ error: "Organization not found" }, 404);
-      await ensureBotRole(db, orgId);
+      await ensureBotExtrasRole(db, orgId);
     }
 
     try {
@@ -541,7 +543,11 @@ export function createAdminRoutes(): Hono<Env> {
       // ensure-user-organization.ts. A bad orgId
       // throws an APIError that handleApiError maps to its real status.
       await authOrganizationApi.addMember({
-        body: { userId: user.id, organizationId: orgId, role },
+        body: {
+          userId: user.id,
+          organizationId: orgId,
+          role: memberRole,
+        },
       });
     } catch (error) {
       if (isAlreadyMemberError(error)) {
@@ -561,7 +567,7 @@ export function createAdminRoutes(): Hono<Env> {
       ...(impersonatedBy ? { impersonated_user_id: effectiveActorId } : {}),
       organization_id: orgId,
       added_user_id: user.id,
-      role,
+      role: memberRole,
     });
     posthog.capture({
       distinctId: actorId ?? user.id,
@@ -571,7 +577,7 @@ export function createAdminRoutes(): Hono<Env> {
         actor_user_id: actorId,
         organization_id: orgId,
         added_user_id: user.id,
-        role,
+        role: memberRole,
       },
     });
 

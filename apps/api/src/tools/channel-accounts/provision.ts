@@ -3,9 +3,9 @@ import {
   channelAccountEmail,
   DEX_EMAIL,
 } from "@decocms/shared/auth/bot-account";
-import { BOT_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
-import { ensureBotRole } from "@/auth/bot-role";
+import { ensureBotExtrasRole } from "@/auth/bot-role";
 import { placeProvisionedOrgPlan } from "./provisioned-plan";
 import {
   addMemberIdempotent,
@@ -304,8 +304,8 @@ async function addDex(
   dexId: string,
   organizationId: string,
 ): Promise<void> {
-  await ensureBotRole(db, organizationId);
-  await addMemberIdempotent(authApi, dexId, organizationId, BOT_ROLE);
+  await ensureBotExtrasRole(db, organizationId);
+  await addMemberIdempotent(authApi, dexId, organizationId, BOT_MEMBER_ROLE);
 }
 
 async function slugOf(

@@ -17,12 +17,32 @@ export const BUILTIN_ROLES = ["owner", "admin", "user"] as const;
 export type BuiltinRole = (typeof BUILTIN_ROLES)[number];
 
 /**
- * The custom role for service users (a chat bot answering in an org's
- * channels). The deployment admin API creates it in an org with the default
- * grant `BOT_ROLE_TOOLS` the first time it adds a member with it; from then on
- * it is the org's to edit, like any custom role.
+ * The role for service users (a chat bot answering in an org's channels). Its
+ * statement is `BOT_ROLE_TOOLS`, defined in code like the built-in roles' and
+ * the same in every org, so it has no `organizationRole` row and can't be
+ * edited. What one org grants its bot beyond that goes in `BOT_EXTRAS_ROLE`.
  */
 export const BOT_ROLE = "bot";
+
+/**
+ * The org's own additions to `BOT_ROLE`: an ordinary custom role, created
+ * empty when the bot joins the org and edited in Settings → Roles.
+ */
+export const BOT_EXTRAS_ROLE = "bot-extras";
+
+/** The bot's `member.role`, in Better Auth's comma-joined multi-role form. */
+export const BOT_MEMBER_ROLE = [BOT_ROLE, BOT_EXTRAS_ROLE].join(",");
+
+/**
+ * Roles whose statement lives in code, not in an `organizationRole` row. Not
+ * the same as BUILTIN_ROLES: `bot` has none of owner/admin/user's semantics
+ * (assignment rules, admin bypass), only a static statement.
+ */
+export const STATIC_ROLES = [...BUILTIN_ROLES, BOT_ROLE] as const;
+
+export function isStaticRole(role: string): boolean {
+  return (STATIC_ROLES as readonly string[]).includes(role);
+}
 
 /**
  * Roles with full org access — they bypass all permission checks at runtime.
