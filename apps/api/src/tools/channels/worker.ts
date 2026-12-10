@@ -235,8 +235,9 @@ export async function callWorkerTool(
 const NOTIFY_TIMEOUT_MS = 5_000;
 
 /**
- * Tells the WhatsApp worker a connection's OAuth token was just saved, so a
- * conversation that sent its connect link can go on. Never throws: nothing
+ * Tells the WhatsApp worker a connection was just authorized (its OAuth
+ * token saved, or a connect-wp link finished), so a conversation that sent
+ * its connect link can go on. Never throws: nothing
  * is sent when this Studio has no WhatsApp worker, and a failure is logged.
  */
 export async function notifyConnected(

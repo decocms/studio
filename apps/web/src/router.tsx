@@ -430,6 +430,19 @@ const connectRepoRoute = createRoute({
   ),
 });
 
+// A bot's link to connect a self-hosted WordPress site to an org.
+const connectWordpressRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-wp/$org",
+  component: lazyRouteComponent(() => import("./routes/connect/wordpress.tsx")),
+  validateSearch: z.lazy(() =>
+    z.object({
+      claim: z.string().max(100).optional().catch(undefined),
+      wp: z.string().max(40).optional().catch(undefined),
+    }),
+  ),
+});
+
 // A bot's permission request: the signed-in person approves or denies it.
 const permissionRequestRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -2033,6 +2046,7 @@ const routeTree = rootRoute.addChildren([
   connectChannelRoute,
   connectAppRoute,
   connectRepoRoute,
+  connectWordpressRoute,
   permissionRequestRoute,
   loginRoute,
   cliAuthSuccessRoute,

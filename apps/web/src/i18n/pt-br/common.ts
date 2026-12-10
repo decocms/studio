@@ -279,6 +279,46 @@ export const common = {
     "O login com {name} não está configurado neste Studio.",
   "common.connectLink.gitFailed":
     "O {name} não terminou de conectar. Tente de novo.",
+  "common.connectWp.title": "Conectar seu site WordPress",
+  "common.connectWp.description":
+    "Digite o endereço do seu site. O WordPress vai pedir que você aprove o Dex, e então o Dex consegue editar as páginas e os posts do seu site.",
+  "common.connectWp.siteLabel": "Endereço do site",
+  "common.connectWp.sitePlaceholder": "https://seusite.com.br",
+  "common.connectWp.connect": "Continuar no WordPress",
+  "common.connectWp.opening": "Abrindo o WordPress…",
+  "common.connectWp.continueAnyway": "Abrir o WordPress mesmo assim",
+  "common.connectWp.connected": "Pronto, o Dex já consegue editar seu site",
+  "common.connectWp.backToWhatsapp": "Voltar ao WhatsApp",
+  "common.connectWp.problemTitle": "O WordPress não foi conectado",
+  "common.connectWp.tryAgain": "Tentar de novo",
+  "common.connectWp.unavailableTitle":
+    "O WordPress não pode ser conectado aqui",
+  "common.connectWp.unavailable":
+    "Este Studio ainda não está configurado para conectar sites WordPress.",
+  "common.connectWp.error.invalid_url":
+    "Isso não parece o endereço público do seu site. Use um como https://seusite.com.br.",
+  "common.connectWp.error.not_https":
+    "Seu site precisa usar https (o endereço começa com https://). O WordPress só deixa apps se conectarem por uma conexão segura.",
+  "common.connectWp.error.unreachable":
+    "Não conseguimos acessar seu site. Confira o endereço e tente de novo.",
+  "common.connectWp.error.not_wordpress":
+    "Não encontramos um site WordPress (5.6 ou mais novo) neste endereço. Confira o endereço e tente de novo.",
+  "common.connectWp.error.rest_blocked":
+    "Seu site está bloqueando a API REST do WordPress, geralmente por um plugin de segurança ou um firewall. Sem ela, o botão de aprovar no WordPress não funciona. Libere a API REST, pelo menos para usuários logados, ou abra o WordPress mesmo assim se ela já estiver liberada para você.",
+  "common.connectWp.error.no_app_passwords":
+    "Seu WordPress não está oferecendo senhas de aplicativo. Isso acontece quando o WordPress não vê o site como https: atrás do Cloudflare ou de outro proxy, o proxy precisa repassar o cabeçalho X-Forwarded-Proto. Um plugin de segurança também pode desligar as senhas de aplicativo.",
+  "common.connectWp.error.rejected":
+    "Você recusou a conexão no WordPress. Pode tentar de novo quando quiser.",
+  "common.connectWp.error.expired":
+    "Esta tentativa expirou ou já foi usada. Comece de novo.",
+  "common.connectWp.error.site_mismatch":
+    "O WordPress respondeu por um endereço diferente do que você digitou. Tente de novo com o endereço exato do seu site.",
+  "common.connectWp.error.forbidden":
+    "Seu papel nesta organização não permite adicionar conexões. Peça a um dono ou admin.",
+  "common.connectWp.error.unavailable":
+    "Este Studio ainda não está configurado para conectar sites WordPress.",
+  "common.connectWp.error.failed":
+    "Algo deu errado ao salvar a conexão. Tente de novo.",
   "common.channelTakeover.title": "Vincular {account} à sua conta",
   "common.channelTakeover.actsAsYou":
     "Quando {account} escrever para o bot no {channel}, ele age como você ({email}) em todas as suas organizações.",

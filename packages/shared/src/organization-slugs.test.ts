@@ -18,6 +18,7 @@ describe("reserved organization slugs", () => {
       "commerce-onboarding",
       "connect-app",
       "connect-repo",
+      "connect-wp",
       "dbos-queue-depth",
       "health",
       "hosted-run-pending",

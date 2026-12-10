@@ -380,6 +380,10 @@ export interface Settings {
    *  `connection_url` of each org's plan-diagnosis connection. No default:
    *  unset = the PLAN_DIAGNOSIS_* tools report the service as unset. */
   planDiagnosisMcpUrl: string | undefined;
+  /** The self-hosted WordPress MCP's AUTH_TOKEN
+   *  (WORDPRESS_SELFHOSTED_MCP_TOKEN), the `connection_token` of the
+   *  connections the connect-wp link creates. Unset = that link is off. */
+  wordpressSelfhostedMcpToken: string | undefined;
   /** The channels hub's Postgres (CHANNELS_SOURCE_DATABASE_URL), read by the
    *  hub forwarder job. Unset = the job does nothing. */
   channelsSourceDatabaseUrl: string | undefined;

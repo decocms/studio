@@ -47,17 +47,22 @@ const durationHistogram = (): Histogram =>
   ));
 
 /**
- * The URL with a connect link's claim token taken out: it signs a browser
- * in (`auth/channel-claim-sign-in.ts`), so spans must not carry it. It
- * rides in `?claim=` on the link's page and in the claim API's path.
+ * The URL with the secrets a browser carries in it taken out, so spans don't
+ * hold them: a connect link's claim token, which signs a browser in
+ * (`auth/channel-claim-sign-in.ts`), in `?claim=` on the link's page and in
+ * the claim API's path; and the application password WordPress appends to
+ * the connect-wp callback (`?password=`, `api/routes/wordpress-connect.ts`).
  */
-export function withoutClaimToken(raw: string): URL {
+export function withoutUrlSecrets(raw: string): URL {
   const url = new URL(raw);
   url.pathname = url.pathname.replace(
     /^(\/api\/_me\/channel-claims\/|\/connect-channel\/[^/]+\/)[^/]+/,
     "$1:claim",
   );
   if (url.searchParams.has("claim")) url.searchParams.set("claim", ":claim");
+  if (url.searchParams.has("password")) {
+    url.searchParams.set("password", ":password");
+  }
   return url;
 }
 
@@ -71,7 +76,7 @@ export const tracingMiddleware: MiddlewareHandler<Env> = async (c, next) => {
   }
 
   const req = c.req.raw;
-  const url = withoutClaimToken(req.url);
+  const url = withoutUrlSecrets(req.url);
   const start = performance.now();
 
   // Create context with request for sampling decisions
