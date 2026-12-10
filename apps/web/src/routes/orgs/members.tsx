@@ -337,13 +337,21 @@ function MemberActionsDropdown({
         <DropdownMenuSeparator />
         <DropdownMenuItem
           variant="destructive"
+          disabled={isBot}
           onClick={(e) => {
             e.stopPropagation();
             onRemove(member.id);
           }}
         >
           <Trash01 size={16} />
-          {t("orgs.members.removeMember")}
+          <span className="flex flex-col">
+            <span>{t("orgs.members.removeMember")}</span>
+            {isBot && (
+              <span className="text-xs text-muted-foreground">
+                {t("orgs.members.botCannotBeRemoved")}
+              </span>
+            )}
+          </span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

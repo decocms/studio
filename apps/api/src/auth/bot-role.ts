@@ -6,7 +6,6 @@ import {
   BOT_ROLE,
   type BuiltinRole,
 } from "@decocms/shared/auth/roles";
-import { parseOrgMetadata } from "@decocms/shared/organization/org-archived";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import type { Database, Permission } from "../storage/types";
 import {
@@ -81,59 +80,9 @@ export async function dexUserId(db: Kysely<Database>): Promise<string | null> {
 }
 
 /**
- * Key in `organization.metadata` set when a person removes Dex from the org,
- * so nothing adds it back on its own; an explicit re-add clears it.
- */
-export const DEX_REMOVED_AT_KEY = "dexRemovedAt";
-
-async function updateOrgMetadata(
-  db: Kysely<Database>,
-  organizationId: string,
-  change: (metadata: Record<string, unknown>) => boolean,
-): Promise<void> {
-  await db.transaction().execute(async (trx) => {
-    const org = await trx
-      .selectFrom("organization")
-      .select("metadata")
-      .where("id", "=", organizationId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!org) return;
-    const metadata = parseOrgMetadata(org.metadata);
-    if (!change(metadata)) return;
-    await trx
-      .updateTable("organization")
-      .set({ metadata: JSON.stringify(metadata) })
-      .where("id", "=", organizationId)
-      .execute();
-  });
-}
-
-export function markDexRemoved(
-  db: Kysely<Database>,
-  organizationId: string,
-): Promise<void> {
-  return updateOrgMetadata(db, organizationId, (metadata) => {
-    metadata[DEX_REMOVED_AT_KEY] = new Date().toISOString();
-    return true;
-  });
-}
-
-export function clearDexRemoved(
-  db: Kysely<Database>,
-  organizationId: string,
-): Promise<void> {
-  return updateOrgMetadata(db, organizationId, (metadata) => {
-    if (!(DEX_REMOVED_AT_KEY in metadata)) return false;
-    delete metadata[DEX_REMOVED_AT_KEY];
-    return true;
-  });
-}
-
-/**
  * Adds Dex to an org that was just created, as every org has it. Skipped
- * where Dex doesn't exist, created the org itself, or was removed from it.
- * Never throws: an org is created whether or not Dex joins it.
+ * where Dex doesn't exist or created the org itself. Never throws: an org is
+ * created whether or not Dex joins it.
  */
 export async function addDexToNewOrg(
   db: Kysely<Database>,
@@ -144,12 +93,6 @@ export async function addDexToNewOrg(
   try {
     const dexId = await dexUserId(db);
     if (!dexId || dexId === creatorId) return;
-    const org = await db
-      .selectFrom("organization")
-      .select("metadata")
-      .where("id", "=", organizationId)
-      .executeTakeFirst();
-    if (!org || DEX_REMOVED_AT_KEY in parseOrgMetadata(org.metadata)) return;
     await ensureBotExtrasRole(db, organizationId);
     await addMemberIdempotent(authApi, dexId, organizationId, BOT_MEMBER_ROLE);
   } catch (err) {

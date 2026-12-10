@@ -29,13 +29,8 @@ import {
   grantDeploymentAdmin,
 } from "@/auth";
 import { isAlreadyMemberError } from "@/auth/is-already-member-error";
-import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { BOT_MEMBER_ROLE, BOT_ROLE } from "@decocms/shared/auth/roles";
-import {
-  assignableAdminRole,
-  clearDexRemoved,
-  ensureBotExtrasRole,
-} from "@/auth/bot-role";
+import { assignableAdminRole, ensureBotExtrasRole } from "@/auth/bot-role";
 import { getDb } from "@/database";
 import { installOrderIngestsForFlagsTurnedOn } from "@/monitoring/dbos-order-ingest-backfill";
 import { getObjectStorageS3Service } from "@/object-storage/factory";
@@ -560,8 +555,6 @@ export function createAdminRoutes(): Hono<Env> {
       }
       throw error;
     }
-    // An operator putting Dex back undoes a person's removal of it.
-    if (email === DEX_EMAIL) await clearDexRemoved(db, orgId);
 
     // Unlike /impersonate (which 409s while impersonating), this route IS
     // reachable by an admin impersonating a fellow admin — attribute to the

@@ -59,11 +59,8 @@ import {
   type BuiltinRole,
   hasBotRole,
 } from "@decocms/shared/auth/roles";
-import {
-  DEX_EMAIL,
-  isReservedBotEmail,
-} from "@decocms/shared/auth/bot-account";
-import { addDexToNewOrg, markDexRemoved } from "./bot-role";
+import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
+import { addDexToNewOrg } from "./bot-role";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
@@ -319,13 +316,12 @@ const plugins = [
           });
         }
       },
-      // A person took Dex out: don't put it back on our own.
-      afterRemoveMember: async ({ member, user }) => {
-        if (user.email?.toLowerCase() !== DEX_EMAIL) return;
-        try {
-          await markDexRemoved(getDb().db, member.organizationId);
-        } catch (err) {
-          console.error("Failed to record Dex's removal:", err);
+      // Studio adds a bot to every org and keeps it there.
+      beforeRemoveMember: async ({ member }) => {
+        if (hasBotRole(member.role)) {
+          throw new APIError("BAD_REQUEST", {
+            message: "Bot members can't be removed; Studio manages them.",
+          });
         }
       },
       beforeAcceptInvitation: async ({ invitation, user }) => {

@@ -1,17 +1,11 @@
 /**
  * Dex joins every organization, as new orgs now get it on creation.
  *
- * In order:
- * 1. Dex: alerts goes off in every org Dex is not a member of yet: joining
- *    must not start Dex looking into alerts an org never asked it about. Orgs
- *    where Dex already is a member, in any role, keep theirs.
- * 2. With no verified Dex user (dev, CI, self-hosted) nothing else happens.
- * 3. Every org that is not archived, has no Dex membership and has no
- *    `dexRemovedAt` in its metadata (a person removed Dex) gets an empty
- *    `bot-extras` role if it has none, and Dex as `bot,bot-extras`.
- *
- * Unreadable metadata reads as neither archived nor marked, as
- * `parseOrgMetadata` reads it. Running it again adds nothing.
+ * With no verified Dex user (dev, CI, self-hosted) nothing happens. Otherwise
+ * every org that is not archived and has no Dex membership, in any role, gets
+ * an empty `bot-extras` role if it has none, and Dex as `bot,bot-extras`.
+ * Unreadable metadata reads as not archived, as `parseOrgMetadata` reads it.
+ * Running it again adds nothing.
  */
 
 import { type Kysely, sql } from "kysely";
@@ -30,18 +24,6 @@ function parseMetadata(raw: string | null): Record<string, unknown> {
 }
 
 export async function up(db: Kysely<unknown>): Promise<void> {
-  await sql`
-    UPDATE automations a
-    SET active = false, updated_at = ${new Date().toISOString()}
-    WHERE a.system_key = 'dex_alerts'
-      AND a.active
-      AND NOT EXISTS (
-        SELECT 1 FROM member m JOIN "user" u ON u.id = m."userId"
-        WHERE m."organizationId" = a.organization_id
-          AND lower(u.email) = ${DEX_EMAIL}
-      )
-  `.execute(db);
-
   const { rows: dex } = await sql<{ id: string }>`
     SELECT id FROM "user"
     WHERE lower(email) = ${DEX_EMAIL} AND "emailVerified" IS TRUE
@@ -62,10 +44,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     )
   `.execute(db);
   const orgIds = candidates
-    .filter((org) => {
-      const metadata = parseMetadata(org.metadata);
-      return metadata.archived !== true && !("dexRemovedAt" in metadata);
-    })
+    .filter((org) => parseMetadata(org.metadata).archived !== true)
     .map((org) => org.id);
   if (orgIds.length === 0) return;
 
@@ -87,5 +66,5 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
 export async function down(_db: Kysely<unknown>): Promise<void> {
   // No-op, as in 291, 296 and 298: the memberships added here can't be told
-  // from ones made or edited since, and Dex: alerts' on/off is the org's.
+  // from ones made or edited since.
 }

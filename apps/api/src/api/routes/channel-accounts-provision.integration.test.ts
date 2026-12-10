@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
-import { markDexRemoved } from "../../auth/bot-role";
 import { auth } from "../../auth";
 import { createBoundAuthClient } from "../../core/context-factory";
 import type { StudioContext } from "../../core/studio-context";
@@ -155,7 +154,6 @@ describe("provisioning a channel account with no Studio user", () => {
       .where("organizationId", "=", body.org_id)
       .execute();
     expect(botRole).toEqual([{ role: BOT_EXTRAS_ROLE, permission: "{}" }]);
-    // A founder's org keeps Dex looking into its alerts; other orgs start off.
     const alerts = await database.db
       .selectFrom("automations")
       .select("active")
@@ -191,7 +189,6 @@ describe("provisioning a channel account with no Studio user", () => {
       .where("organizationId", "=", first.org_id)
       .where("userId", "=", DEX_ID)
       .execute();
-    await markDexRemoved(database.db, first.org_id);
 
     const res = await provision({ ...founder, account_name: "Someone else" });
     expect(res.status).toBe(200);
@@ -200,13 +197,6 @@ describe("provisioning a channel account with no Studio user", () => {
       { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: first.user_id, role: "owner" },
     ]);
-    // Provisioning adds it on purpose, so a person's removal no longer holds.
-    const org = await database.db
-      .selectFrom("organization")
-      .select("metadata")
-      .where("id", "=", first.org_id)
-      .executeTakeFirstOrThrow();
-    expect(org.metadata ?? "").not.toContain("dexRemovedAt");
     expect(await count("organization")).toBe(1);
     expect(await count("user")).toBe(2);
   });

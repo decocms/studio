@@ -34,8 +34,7 @@
  * - Move cards from linked chats runs no agent: its starter is the board's run reactions, gated in `TaskBoardStorage.runMovesLinkedCards`.
  * - Ship merged pull requests and Track chat pull requests run no agent: their starter is code gated on `builtinActive`.
  * - Super Agent mentions: its starter is a comment (`tools/task-board/mention-runs.ts`), and its card step starts the run without claiming the card and ties it to the comment (`card-run.ts`).
- * - Dex: alerts starts off: an org turns it on to have Dex look into its
- *   alerts. It runs as Dex, not with the org's context, and only in an org
+ * - Dex: alerts runs as Dex, not with the org's context, and only in an org
  *   Dex is a member of; elsewhere its fires skip (`withRunner`,
  *   `fireContext`). It is the one built-in with its own prompt, and its
  *   starter, `alert_opened`, stays open to people.
@@ -135,7 +134,6 @@ const BUILTINS = [
     columnKey: null,
     fromKind: null,
     prompt: DEX_ALERTS_PROMPT,
-    active: false,
   },
 ] as const;
 
@@ -171,14 +169,13 @@ export async function ensureBuiltinAutomations(
             { role: "user", parts: [{ type: "text", text: builtin.prompt }] },
           ])
         : "[]";
-    const active = "active" in builtin ? builtin.active : true;
     await sql`
       with owners as (${owners}), seeded as (
         insert into automations
           (id, organization_id, name, active, created_by, messages, models,
            virtual_mcp_id, system_key)
         select 'auto_' || ${builtin.key} || '_' || org_id, org_id,
-               ${builtin.name}, ${active}, user_id, ${messages}, '{"tier":"smart"}',
+               ${builtin.name}, true, user_id, ${messages}, '{"tier":"smart"}',
                ${SUPER_AGENT_PREFIX} || org_id, ${builtin.key}
           from owners
         on conflict (organization_id, system_key)
@@ -191,25 +188,6 @@ export async function ensureBuiltinAutomations(
         from seeded
     `.execute(db);
   }
-}
-
-/**
- * Turn Dex: alerts on in one org, seeding the org's built-ins first if they
- * are missing. Its starter is not an event or cron trigger, so the row's
- * `active` is all there is to switch.
- */
-export async function turnOnDexAlerts(
-  db: Kysely<Database>,
-  org: { id: string; createdBy: string },
-): Promise<void> {
-  await ensureBuiltinAutomations(db, org);
-  await db
-    .updateTable("automations")
-    .set({ active: true, updated_at: new Date().toISOString() })
-    .where("organization_id", "=", org.id)
-    .where("system_key", "=", DEX_ALERTS_SYSTEM_KEY)
-    .where("active", "=", false)
-    .execute();
 }
 
 /** The built-in a starter type belongs to, by name; people's automations

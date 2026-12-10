@@ -1,29 +1,26 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { sql } from "kysely";
+import { Hono } from "hono";
 import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
+import type { Env } from "../api/hono-env";
+import { ADMIN_API_PREFIX, createAdminRoutes } from "../api/routes/admin";
+import { createBoundAuthClient } from "../core/context-factory";
+import type { BetterAuthInstance, StudioContext } from "../core/studio-context";
 import type { StudioDatabase } from "../database";
 import {
   closeTestPgDatabase,
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../database/test-db-pg";
-import {
-  addDexToNewOrg,
-  clearDexRemoved,
-  DEX_REMOVED_AT_KEY,
-  markDexRemoved,
-} from "./bot-role";
-import { auth, authOrganizationApi } from "./index";
-import { Hono } from "hono";
-import { ADMIN_API_PREFIX, createAdminRoutes } from "../api/routes/admin";
-import type { Env } from "../api/hono-env";
-import type { StudioContext } from "../core/studio-context";
 import { getSettings, setGlobalSettings } from "../settings";
+import { ORGANIZATION_MEMBER_REMOVE } from "../tools/organization/member-remove";
+import { addDexToNewOrg } from "./bot-role";
+import { auth, authOrganizationApi } from "./index";
 
 /**
- * Dex joins every org as it is created, with Dex: alerts off, through Studio's
- * own Better Auth config against real Postgres, and stays out of an org a
- * person removed it from until someone puts it back.
+ * Dex joins every org as it is created, with Dex: alerts on like every
+ * built-in, and nobody can take it out: through Studio's own Better Auth
+ * config against real Postgres.
  */
 
 const DEX_ID = "user_dex";
@@ -33,6 +30,7 @@ const settings = getSettings();
 describe("Dex in every org", () => {
   let database: StudioDatabase;
   let headers: Headers;
+  let ownerId: string;
 
   const createOrg = async () => {
     const org = await auth.api.createOrganization({
@@ -64,14 +62,21 @@ describe("Dex in every org", () => {
       .where("system_key", "=", "dex_alerts")
       .execute();
 
-  const metadata = async (organizationId: string) => {
-    const row = await database.db
-      .selectFrom("organization")
-      .select("metadata")
-      .where("id", "=", organizationId)
-      .executeTakeFirstOrThrow();
-    return JSON.parse(row.metadata ?? "{}") as Record<string, unknown>;
-  };
+  /** The member-remove tool as the org's owner calls it from Studio. */
+  const removeWithTool = (organizationId: string, memberIdOrEmail: string) =>
+    ORGANIZATION_MEMBER_REMOVE.handler({ memberIdOrEmail }, {
+      auth: { user: { id: ownerId } },
+      organization: { id: organizationId },
+      access: { check: async () => {} },
+      boundAuth: createBoundAuthClient({
+        auth: auth as unknown as BetterAuthInstance,
+        authMethod: "session",
+        headers,
+        role: "owner",
+        userId: ownerId,
+        organizationId,
+      }),
+    } as unknown as StudioContext);
 
   beforeAll(async () => {
     database = await connectTestPgDatabase();
@@ -84,6 +89,7 @@ describe("Dex in every org", () => {
       },
       returnHeaders: true,
     });
+    ownerId = signedUp.response.user.id;
     headers = new Headers({
       cookie: signedUp.headers.get("set-cookie")?.split(";")[0] ?? "",
     });
@@ -99,7 +105,7 @@ describe("Dex in every org", () => {
     expect(await dexRole(orgId)).toBeUndefined();
   });
 
-  it("adds Dex as bot,bot-extras with an empty bot-extras role", async () => {
+  it("adds Dex as bot,bot-extras with an empty bot-extras role and alerts on", async () => {
     await sql`
       INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
       VALUES (${DEX_ID}, 'dex@deco.bot', true, 'Dex', now(), now())
@@ -114,15 +120,27 @@ describe("Dex in every org", () => {
       .where("organizationId", "=", orgId)
       .execute();
     expect(roles).toEqual([{ role: "bot-extras", permission: "{}" }]);
-    expect(await dexAlerts(orgId)).toEqual([{ active: false }]);
+    expect(await dexAlerts(orgId)).toEqual([{ active: true }]);
   });
 
-  it("lets an operator put Dex back, clearing the removal but leaving alerts off", async () => {
+  it("skips an org Dex created itself", async () => {
     const orgId = await createOrg();
-    await auth.api.removeMember({
-      headers,
-      body: { organizationId: orgId, memberIdOrEmail: "dex@deco.bot" },
-    });
+    await database.db
+      .deleteFrom("member")
+      .where("organizationId", "=", orgId)
+      .where("userId", "=", DEX_ID)
+      .execute();
+    await addDexToNewOrg(database.db, authOrganizationApi, orgId, DEX_ID);
+    expect(await dexRole(orgId)).toBeUndefined();
+  });
+
+  it("lets an operator add Dex through the admin route as bot,bot-extras", async () => {
+    const orgId = await createOrg();
+    await database.db
+      .deleteFrom("member")
+      .where("organizationId", "=", orgId)
+      .where("userId", "=", DEX_ID)
+      .execute();
     setGlobalSettings({ ...settings, deploymentAdminToken: ADMIN_TOKEN });
     const app = new Hono<Env>();
     app.use("*", async (c, next) => {
@@ -142,8 +160,6 @@ describe("Dex in every org", () => {
 
     expect(res.status).toBe(200);
     expect(await dexRole(orgId)).toBe(BOT_MEMBER_ROLE);
-    expect(DEX_REMOVED_AT_KEY in (await metadata(orgId))).toBe(false);
-    expect(await dexAlerts(orgId)).toEqual([{ active: false }]);
   });
 
   it("won't take the bot role from Dex", async () => {
@@ -163,53 +179,50 @@ describe("Dex in every org", () => {
     expect(await dexRole(orgId)).toBe(BOT_MEMBER_ROLE);
   });
 
-  it("records a person removing Dex, keeping the org's other metadata", async () => {
+  it("refuses to remove Dex, through Better Auth and the member-remove tool", async () => {
     const orgId = await createOrg();
-    await database.db
-      .updateTable("organization")
-      .set({ metadata: JSON.stringify({ theme: "dark" }) })
-      .where("id", "=", orgId)
-      .execute();
+
+    await expect(
+      auth.api.removeMember({
+        headers,
+        body: { organizationId: orgId, memberIdOrEmail: "dex@deco.bot" },
+      }),
+    ).rejects.toThrow("Bot members can't be removed");
+    await expect(removeWithTool(orgId, "dex@deco.bot")).rejects.toThrow(
+      "Bot members can't be removed",
+    );
+    expect(await dexRole(orgId)).toBe(BOT_MEMBER_ROLE);
+  });
+
+  it("still removes a person", async () => {
+    const orgId = await createOrg();
+    for (const [id, email] of [
+      ["user_bob", "bob@example.com"],
+      ["user_carol", "carol@example.com"],
+    ]) {
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES (${id}, ${email}, true, ${id}, now(), now())
+        ON CONFLICT (id) DO NOTHING
+      `.execute(database.db);
+      await sql`
+        INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
+        VALUES (${`mem_${id}_${orgId}`}, ${orgId}, ${id}, 'user', now())
+      `.execute(database.db);
+    }
 
     await auth.api.removeMember({
       headers,
-      body: { organizationId: orgId, memberIdOrEmail: "dex@deco.bot" },
+      body: { organizationId: orgId, memberIdOrEmail: "bob@example.com" },
     });
+    await removeWithTool(orgId, "carol@example.com");
 
-    expect(await dexRole(orgId)).toBeUndefined();
-    const after = await metadata(orgId);
-    expect(after.theme).toBe("dark");
-    expect(typeof after[DEX_REMOVED_AT_KEY]).toBe("string");
-
-    // Nothing puts it back on its own.
-    await addDexToNewOrg(database.db, authOrganizationApi, orgId, "someone");
-    expect(await dexRole(orgId)).toBeUndefined();
-
-    await clearDexRemoved(database.db, orgId);
-    expect(await metadata(orgId)).toEqual({ theme: "dark" });
-  });
-
-  it("marks unreadable metadata without failing, and skips an org Dex created", async () => {
-    const orgId = await createOrg();
-    await database.db
-      .updateTable("organization")
-      .set({ metadata: "not json" })
-      .where("id", "=", orgId)
+    const left = await database.db
+      .selectFrom("member")
+      .select("userId")
+      .where("organizationId", "=", orgId)
+      .where("userId", "in", ["user_bob", "user_carol"])
       .execute();
-    await markDexRemoved(database.db, orgId);
-    expect(Object.keys(await metadata(orgId))).toEqual([DEX_REMOVED_AT_KEY]);
-
-    await database.db
-      .deleteFrom("member")
-      .where("userId", "=", DEX_ID)
-      .execute();
-    const other = await createOrg();
-    await database.db
-      .deleteFrom("member")
-      .where("organizationId", "=", other)
-      .where("userId", "=", DEX_ID)
-      .execute();
-    await addDexToNewOrg(database.db, authOrganizationApi, other, DEX_ID);
-    expect(await dexRole(other)).toBeUndefined();
+    expect(left).toEqual([]);
   });
 });

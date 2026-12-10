@@ -1,6 +1,6 @@
 /**
- * Migration 299 turns Dex: alerts off where Dex isn't a member, then adds Dex
- * to every live org that lacks it and wasn't removed from it by a person.
+ * Migration 299 adds Dex to every live org that lacks it, and leaves
+ * automations (Dex: alerts included) alone.
  */
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { type Kysely, sql } from "kysely";
@@ -22,33 +22,29 @@ describe("migration 299 — Dex in every org", () => {
     database ??= await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
-    // org_1: live, no Dex. org_123: Dex already an admin. org_456: archived.
-    // org_test: a person removed Dex. org_extra: unreadable metadata.
+    // org_1, org_test: live, no Dex. org_123: Dex already an admin.
+    // org_456: archived. org_extra: unreadable metadata.
     await sql`
       INSERT INTO organization (id, name, slug, "createdAt")
       VALUES ('org_extra', 'Extra', 'org_extra', now())
     `.execute(database.db);
     for (const [id, metadata] of [
       ["org_456", JSON.stringify({ archived: true })],
-      ["org_test", JSON.stringify({ dexRemovedAt: "2026-01-01T00:00:00Z" })],
       ["org_extra", "not json"],
     ]) {
       await sql`UPDATE organization SET metadata = ${metadata} WHERE id = ${id}`.execute(
         database.db,
       );
     }
-    for (const orgId of [
-      "org_1",
-      "org_123",
-      "org_456",
-      "org_test",
-      "org_extra",
-    ]) {
+    for (const [orgId, active] of [
+      ["org_1", true],
+      ["org_test", false],
+    ] as const) {
       await sql`
         INSERT INTO automations
           (id, organization_id, name, active, created_by, messages, models,
            virtual_mcp_id, system_key, created_at, updated_at)
-        VALUES (${`auto_dex_alerts_${orgId}`}, ${orgId}, 'Dex: alerts', true,
+        VALUES (${`auto_dex_alerts_${orgId}`}, ${orgId}, 'Dex: alerts', ${active},
           'user_1', '[]', '{}', ${`decopilot_${orgId}`}, 'dex_alerts', '', '')
       `.execute(database.db);
     }
@@ -97,38 +93,27 @@ describe("migration 299 — Dex in every org", () => {
       `.execute(database.db)
     ).rows;
 
-  it("turns alerts off where Dex isn't a member and adds Dex to live orgs", async () => {
+  it("adds Dex to live orgs without it, once, and leaves alerts alone", async () => {
     await addDex();
     await migrate();
     await migrate();
 
-    expect(await alertsActive()).toEqual({
-      org_1: false,
-      org_123: true,
-      org_456: false,
-      org_test: false,
-      org_extra: false,
-    });
     expect(await dexMemberships()).toEqual([
       { organizationId: "org_1", role: "bot,bot-extras" },
       { organizationId: "org_123", role: "admin" },
       { organizationId: "org_extra", role: "bot,bot-extras" },
+      { organizationId: "org_test", role: "bot,bot-extras" },
     ]);
     expect(await botExtrasOrgs()).toEqual([
       { organizationId: "org_1", permission: "{}" },
       { organizationId: "org_extra", permission: "{}" },
+      { organizationId: "org_test", permission: "{}" },
     ]);
+    expect(await alertsActive()).toEqual({ org_1: true, org_test: false });
   });
 
-  it("only turns alerts off when there is no verified Dex user", async () => {
+  it("does nothing without a verified Dex user", async () => {
     await migrate();
-    expect(await alertsActive()).toEqual({
-      org_1: false,
-      org_123: false,
-      org_456: false,
-      org_test: false,
-      org_extra: false,
-    });
     expect(await botExtrasOrgs()).toEqual([]);
     expect(
       (
@@ -137,9 +122,7 @@ describe("migration 299 — Dex in every org", () => {
         )
       ).rows[0]?.n,
     ).toBe(0);
-  });
 
-  it("adds no one for an unverified Dex address", async () => {
     await addDex(false);
     await migrate();
     expect(await dexMemberships()).toEqual([
