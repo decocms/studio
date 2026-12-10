@@ -475,6 +475,9 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
 
   // Pages dropdown in URL bar
   const [pagesOpen, setPagesOpen] = useState(false);
+  // Keys the picker's list so each opening starts with an empty search: the
+  // popover keeps the list mounted through its close animation.
+  const [pagesOpenCount, setPagesOpenCount] = useState(0);
   // "Preview as": a moment and forced A/B tests, for this preview only.
   const [previewOptions, setPreviewOptions] = useState<PreviewOptions>({});
   const [createPageDialogOpen, setCreatePageDialogOpen] = useState(false);
@@ -2002,7 +2005,13 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
           </TooltipTrigger>
           <TooltipContent>{deviceLabel}</TooltipContent>
         </Tooltip>
-        <Popover open={pagesOpen} onOpenChange={setPagesOpen}>
+        <Popover
+          open={pagesOpen}
+          onOpenChange={(open) => {
+            if (open) setPagesOpenCount((count) => count + 1);
+            setPagesOpen(open);
+          }}
+        >
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -2068,6 +2077,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
             sideOffset={8}
           >
             <PagePickerList
+              key={pagesOpenCount}
               entries={{
                 pages: contentEditingEnabled ? pages : [],
                 routes: visibleFrameworkRoutes,
