@@ -46,6 +46,10 @@ import { createEmailSender, findEmailProvider } from "./email-providers";
 import { emailButton, emailParagraph, emailTemplate } from "./email-template";
 import { createMagicLinkConfig } from "./magic-link";
 import { createPasskeyConfig } from "./passkey";
+import {
+  CHANNEL_CLAIM_SIGN_IN_PATH,
+  channelClaimSignIn,
+} from "./channel-claim-sign-in";
 import { seedOrgDb } from "./org";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
@@ -418,6 +422,9 @@ const plugins = [
   ...(authConfig.passkey.enabled
     ? [passkey(createPasskeyConfig(getBaseUrl()))]
     : []),
+
+  // A provisional user's one way in: a connect link sent to its account.
+  channelClaimSignIn(),
 ];
 
 const databaseUrl = getDatabaseUrl();
@@ -542,6 +549,7 @@ export const auth = betterAuth({
       "/sign-in/magic-link": { window: 60, max: 5 },
       "/passkey/verify-authentication": { window: 60, max: 10 },
       "/two-factor/send-otp": { window: 60, max: 5 },
+      [CHANNEL_CLAIM_SIGN_IN_PATH]: { window: 60, max: 10 },
     },
   },
 
@@ -700,15 +708,20 @@ export const auth = betterAuth({
     },
     session: {
       create: {
-        // Nobody signs in as a provisional user, whatever the method
-        // (password, email OTP, magic link, SSO, impersonation).
-        before: async (session) => {
+        // A provisional user signs in only by following a connect link sent
+        // to its account (`channel-claim-sign-in.ts`); no other method
+        // (password, email OTP, magic link, SSO, impersonation) gets it a
+        // session.
+        before: async (session, context) => {
           const row = await getDb()
             .db.selectFrom("user")
             .select("email")
             .where("id", "=", session.userId)
             .executeTakeFirst();
-          if (isReservedBotEmail(row?.email)) {
+          if (
+            isReservedBotEmail(row?.email) &&
+            context?.path !== CHANNEL_CLAIM_SIGN_IN_PATH
+          ) {
             throw new APIError("FORBIDDEN", {
               message: "This account can't sign in.",
             });

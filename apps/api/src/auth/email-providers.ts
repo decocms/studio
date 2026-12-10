@@ -7,6 +7,7 @@
  * - Other email-based features
  */
 
+import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
 import { Resend, SendGrid } from "./known-email-providers";
 
 // Provider-specific config types
@@ -40,9 +41,20 @@ export interface SendEmailParams {
 }
 
 /**
- * Get an email sender function from a provider config
+ * Get an email sender function from a provider config. A provisional user's
+ * address (`isReservedBotEmail`) has no mailbox: nothing is sent there.
  */
 export function createEmailSender(
+  providerConfig: EmailProviderConfig,
+): (params: SendEmailParams) => Promise<void> {
+  const send = providerSender(providerConfig);
+  return async (params) => {
+    if (isReservedBotEmail(params.to)) return;
+    await send(params);
+  };
+}
+
+function providerSender(
   providerConfig: EmailProviderConfig,
 ): (params: SendEmailParams) => Promise<void> {
   switch (providerConfig.provider) {

@@ -1,7 +1,16 @@
+import { createHash } from "node:crypto";
 import { channelAccountEmail } from "@decocms/shared/auth/bot-account";
 import { type Kysely, sql, type Transaction } from "kysely";
 import type { ChannelAccountRef } from "./channel-accounts";
 import type { Database } from "./types";
+
+/**
+ * How a connect link's token is stored (migration 297): it signs a person
+ * in, so the database never holds it as it is.
+ */
+export function claimTokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
 
 /**
  * Serializes work on one channel account across transactions: provisioning
@@ -16,7 +25,13 @@ export async function lockChannelAccount(
   );
 }
 
-/** Whether the user has signed in or can: an `account` or a `session` row. */
+/**
+ * Whether the user has a login of its own: an `account` row (password,
+ * social, SSO) or a passkey. A session alone isn't one: a provisional user
+ * signs in by following a connect link sent to its channel account
+ * (`auth/channel-claim-sign-in.ts`), which only proves it holds the
+ * account.
+ */
 export async function hasLogin(
   db: Kysely<Database>,
   userId: string,
@@ -24,7 +39,7 @@ export async function hasLogin(
   const rows = await sql<{ one: number }>`
     select 1 as one from account where "userId" = ${userId}
     union all
-    select 1 from session where "userId" = ${userId}
+    select 1 from passkey where "userId" = ${userId}
     limit 1
   `.execute(db);
   return rows.rows.length > 0;
@@ -54,7 +69,7 @@ export async function markProvisionalUser(
 /**
  * Whether `userId` is the provisional user Studio made for this channel
  * account: provisioning recorded it, it still has the account's address, and
- * it has never signed in. Anyone else is a person, not a placeholder.
+ * it has no login of its own. Anyone else is a person, not a placeholder.
  */
 export async function isProvisionalUser(
   db: Kysely<Database>,
@@ -93,12 +108,11 @@ export class ChannelTakeoverBlockedError extends Error {
 }
 
 /**
- * Not moved to the claimant. Sign-in rows must not exist for a provisional
+ * Not moved to the claimant. Login rows must not exist for a provisional
  * user, and the check after the move refuses any; memberships are handled on
  * their own; the provisional record goes with the user.
  */
 const NOT_MOVED = new Set([
-  "public.session",
   "public.account",
   "public.passkey",
   "public.twoFactor",
@@ -110,12 +124,14 @@ const NOT_MOVED = new Set([
 
 /**
  * Credentials the provisional user holds are revoked rather than moved: they
- * would act as the claimant. Its API keys bound to this org are the
+ * would act as the claimant. That includes its sessions, from following
+ * a connect link sent to the account. Its API keys bound to this org are the
  * exception (`isBoundTo`): Studio minted them for the org's own connections,
  * they keep working only in this org, and the org's owner already holds
  * that much.
  */
 const REVOKED = new Set([
+  "public.session",
   "public.oauthAccessToken",
   "public.oauthConsent",
   "public.oauthApplication",

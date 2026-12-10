@@ -7,6 +7,7 @@ import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { BOT_ROLE } from "@decocms/shared/auth/roles";
 import { auth } from "../../auth";
+import { CHANNEL_CLAIM_SIGN_IN_PATH } from "../../auth/channel-claim-sign-in";
 import type { StudioDatabase } from "../../database";
 import {
   closeTestPgDatabase,
@@ -126,6 +127,39 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       code === undefined ? { org } : { org, code },
       cookie,
     );
+
+  /** The link's one button, with the browser's cookie if it has one. */
+  const followLink = (claim: string, org: string, cookie?: string) =>
+    app.fetch(
+      new Request(`http://test/api/auth${CHANNEL_CLAIM_SIGN_IN_PATH}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify({ org, claim }),
+      }),
+    );
+  const canSignIn = (claim: string, org: string, cookie = false) =>
+    app.fetch(
+      new Request(claimUrl(claim, `/sign-in?org=${org}`), {
+        headers: cookie ? { cookie: "test-session=1" } : {},
+      }),
+    );
+  /** The session cookie a response set, as a browser would send it back. */
+  const sessionCookie = (res: Response) => {
+    const set = res.headers
+      .getSetCookie()
+      .find((c) => /session_token=/.test(c));
+    if (!set) throw new Error("no session cookie");
+    return set.split(";")[0] ?? "";
+  };
+  const sessionsOf = async (userId: string) =>
+    (
+      await sql`SELECT 1 FROM session WHERE "userId" = ${userId}`.execute(
+        database.db,
+      )
+    ).rows.length;
 
   /** The code in the last message the worker was asked to send. */
   const lastCode = () => {
@@ -314,6 +348,167 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     for (const org of orgsMade.splice(0)) {
       await rm(`./data/assets/${org}`, { recursive: true, force: true });
     }
+  });
+
+  it("signs in as the account's user once, from the button, into its org only", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+
+    // Opening the link, as a chat app's preview does, spends nothing.
+    for (let i = 0; i < 2; i++) {
+      const res = await canSignIn(claimId, p.org_slug);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        signIn: true,
+        channel: "whatsapp",
+        account: "+55 ••• 9999",
+        organization: { slug: p.org_slug, name: expect.any(String) },
+      });
+    }
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await sessionsOf(p.user_id)).toBe(0);
+
+    const res = await followLink(claimId, p.org_slug);
+    expect(res.status).toBe(200);
+    const cookie = sessionCookie(res);
+    expect(await unspent(p.org_id, claimId)).toBe(false);
+    expect(await sessionsOf(p.user_id)).toBe(1);
+    const record = await database.db
+      .selectFrom("channel_account_provisional_users")
+      .select("verified_at")
+      .where("user_id", "=", p.user_id)
+      .executeTakeFirstOrThrow();
+    expect(record.verified_at).not.toBeNull();
+    // Still the account's placeholder: a person can still take it over.
+    expect(
+      await accounts.provisionalHolder({
+        ...ACCOUNT,
+        organizationId: p.org_id,
+      }),
+    ).toBe(p.user_id);
+
+    // The link is dead now, forwarded or not.
+    expect((await followLink(claimId, p.org_slug)).status).toBe(409);
+    expect((await canSignIn(claimId, p.org_slug)).status).toBe(409);
+    expect(await sessionsOf(p.user_id)).toBe(1);
+
+    // The real session, not the test's: only the account's own org.
+    (auth.api.getSession as unknown as { mockRestore(): void }).mockRestore();
+    const asUser = (path: string, body?: unknown) =>
+      app.fetch(
+        new Request(`http://test/api/${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { cookie, "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+    const mine = (await (await asUser("_me/organizations")).json()) as {
+      organizations: { id: string }[];
+    };
+    expect(mine.organizations.map((o) => o.id)).toEqual([p.org_id]);
+    expect(
+      (await asUser(`${p.org_slug}/tools/COLLECTION_CONNECTIONS_LIST`, {}))
+        .status,
+    ).toBe(200);
+    expect(
+      (await asUser("org_example/tools/COLLECTION_CONNECTIONS_LIST", {}))
+        .status,
+    ).toBeGreaterThanOrEqual(400);
+  });
+
+  it("lets only one of two taps at once sign in", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    const statuses = (
+      await Promise.all([
+        followLink(claimId, p.org_slug),
+        followLink(claimId, p.org_slug),
+      ])
+    )
+      .map((r) => r.status)
+      .sort();
+    expect(statuses).toEqual([200, 409]);
+    expect(await sessionsOf(p.user_id)).toBe(1);
+  });
+
+  it("signs nobody in with an expired link", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    await sql`
+      UPDATE channel_account_claims SET expires_at = now() - interval '1 second'
+    `.execute(database.db);
+    expect((await canSignIn(claimId, p.org_slug)).status).toBe(409);
+    expect((await followLink(claimId, p.org_slug)).status).toBe(409);
+    expect(await sessionsOf(p.user_id)).toBe(0);
+  });
+
+  it("signs in as the account's user over another person's session, linking nothing to them", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    expect(await (await canSignIn(claimId, p.org_slug, true)).json()).toEqual(
+      expect.objectContaining({ signIn: true }),
+    );
+    const res = await followLink(claimId, p.org_slug, "test-session=1");
+    expect(res.status).toBe(200);
+    sessionCookie(res);
+    expect(await sessionsOf(p.user_id)).toBe(1);
+    expect(await sessionsOf(FOUNDER)).toBe(0);
+    expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: p.user_id });
+    expect(await membersOf(p.org_id)).toEqual([
+      { userId: DEX_ID, role: BOT_ROLE },
+      { userId: p.user_id, role: "owner" },
+    ]);
+    expect(sent).toEqual([]);
+  });
+
+  it("signs nobody in for an account a person holds, nor in another org", async () => {
+    const p = await provision();
+    const elsewhere = await openClaim("org_example");
+    expect(await (await canSignIn(elsewhere, "org_example")).json()).toEqual({
+      signIn: false,
+    });
+    expect((await followLink(elsewhere, "org_example")).status).toBe(403);
+    expect(await unspent("org_example", elsewhere)).toBe(true);
+    const claimId = await openClaim(p.org_id);
+    expect((await followLink(claimId, "org_example")).status).toBe(409);
+
+    // Taken over: the account is the founder's, not a placeholder's.
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    const next = await openClaim(p.org_id);
+    expect(await (await canSignIn(next, p.org_slug)).json()).toEqual({
+      signIn: false,
+    });
+    expect((await followLink(next, p.org_slug)).status).toBe(403);
+    expect(await unspent(p.org_id, next)).toBe(true);
+    expect(await sessionsOf(FOUNDER)).toBe(0);
+  });
+
+  it("still hands the org over after its user signed in with a link, ending those sessions", async () => {
+    const p = await provision();
+    const link = await openClaim(p.org_id);
+    expect((await followLink(link, p.org_slug)).status).toBe(200);
+    expect(await sessionsOf(p.user_id)).toBe(1);
+
+    const claimId = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    const code = await receiveCode(claimId, p.org_slug);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect(await userExists(p.user_id)).toBe(false);
+    expect(await sessionsOf(p.user_id)).toBe(0);
+    expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: FOUNDER });
+  });
+
+  it("stores only a hash of the link's token", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM channel_account_claims
+    `.execute(database.db);
+    expect(rows.map((r) => r.id)).not.toContain(claimId);
+    expect(rows).toHaveLength(1);
   });
 
   it("hands the org over only once the code sent to the account is typed", async () => {
@@ -817,15 +1012,33 @@ describe("addresses of provisional users", () => {
       const before = auth.options.databaseHooks?.session?.create?.before;
       if (!before) throw new Error("no session create hook");
       await expect(
-        before({
-          id: "session_example",
-          userId: "user_provisional",
-          token: "token",
-          expiresAt: new Date(),
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        } as never),
+        before(
+          {
+            id: "session_example",
+            userId: "user_provisional",
+            token: "token",
+            expiresAt: new Date(),
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          } as never,
+          null,
+        ),
       ).rejects.toThrow("This account can't sign in.");
+      const session = {
+        id: "session_example",
+        userId: "user_provisional",
+        token: "token",
+        expiresAt: new Date(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never;
+      await expect(
+        before(session, { path: "/magic-link/verify" } as never),
+      ).rejects.toThrow("This account can't sign in.");
+      // Following a connect link sent to the account is its one way in.
+      await expect(
+        before(session, { path: CHANNEL_CLAIM_SIGN_IN_PATH } as never),
+      ).resolves.toBeUndefined();
     } finally {
       await closeTestPgDatabase(database);
     }

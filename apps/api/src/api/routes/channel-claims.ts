@@ -1,7 +1,10 @@
 /**
  * A connect link's claim that hands over the org Studio provisioned for a
  * channel account (`/api/_me/channel-claims/:id`), for the signed-in person
- * who opened it, member of that org or not.
+ * who opened it, member of that org or not. The link's page offers this
+ * only as the way to join the account to an existing account: following the
+ * link signs in as the account's provisional user (`/:id/sign-in` says
+ * whether it does; `auth/channel-claim-sign-in.ts` does it).
  *
  * The person sees what the link does, asks for a code, and types the code
  * Studio sent to the account's direct chat. Only then is the claim spent and
@@ -89,7 +92,17 @@ async function prepare(
       return { status: 403, error: "Forbidden" };
     }
   }
-  const claimId = c.req.param("id") ?? "";
+  const found = await linkClaim(ctx, c.req.param("id"), orgSlug);
+  if (isRefusal(found)) return found;
+  return { ctx, userId: user.id, email: user.email ?? "", ...found };
+}
+
+/** The org a link names, not archived, and its claim that can be spent. */
+async function linkClaim(
+  ctx: StudioContext,
+  claimId = "",
+  orgSlug: string | undefined,
+): Promise<Pick<Prepared, "org" | "claim"> | Refusal> {
   const slug = orgSchema.safeParse(orgSlug);
   if (!slug.success || claimId.length === 0 || claimId.length > 100) {
     return { status: 400, error: "Invalid request" };
@@ -106,16 +119,11 @@ async function prepare(
   // The claim must be of the org the link names.
   const claim = await ctx.storage.channelAccounts.getClaim(org.id, claimId);
   if (!claim) return { status: 409, error: USED };
-  return {
-    ctx,
-    userId: user.id,
-    email: user.email ?? "",
-    org: { id: org.id, slug: org.slug, name: org.name },
-    claim,
-  };
+  return { org: { id: org.id, slug: org.slug, name: org.name }, claim };
 }
 
-const isRefusal = (p: Prepared | Refusal): p is Refusal => "error" in p;
+const isRefusal = <T extends object>(p: T | Refusal): p is Refusal =>
+  "error" in p;
 
 /** The claim's email binding, when the channel gave one (`checkClaimant`). */
 async function claimantRefusal(p: Prepared): Promise<Refusal | null> {
@@ -148,6 +156,30 @@ export const createChannelClaimRoutes = () => {
   app.use("*", async (c, next) => {
     await next();
     c.header("Cache-Control", "private, no-store");
+  });
+
+  /**
+   * `GET /:id/sign-in?org=<slug>` Session or not: whether following the
+   * link signs in as the provisional user holding the claim's account
+   * (`signIn`; not when the caller is that user), and that account, masked.
+   * Changes nothing: chat apps fetch links for previews.
+   */
+  app.get("/:id/sign-in", async (c) => {
+    const ctx = c.get("studioContext");
+    const found = await linkClaim(ctx, c.req.param("id"), c.req.query("org"));
+    if (isRefusal(found)) return c.json({ error: found.error }, found.status);
+    const holder = await ctx.storage.channelAccounts.provisionalHolder(
+      found.claim,
+    );
+    if (!holder || holder === ctx.auth.user?.id) {
+      return c.json({ signIn: false });
+    }
+    return c.json({
+      signIn: true,
+      channel: found.claim.channel,
+      account: maskedAccount(found.claim),
+      organization: { slug: found.org.slug, name: found.org.name },
+    });
   });
 
   /**

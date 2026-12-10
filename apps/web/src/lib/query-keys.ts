@@ -810,6 +810,12 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-claim-takeover", orgSlug, claimId, userId] as const,
+  // Whether a connect link's claim signs in as its account's user, for this viewer
+  channelClaimSignIn: (
+    orgSlug: string,
+    claimId: string,
+    userId: string | null,
+  ) => ["channel-claim-sign-in", orgSlug, claimId, userId] as const,
   // A connect link's connection (outside the shell, so not the collection cache)
   connectLinkConnection: (orgSlug: string, connectionId: string) =>
     ["connect-link-connection", orgSlug, connectionId] as const,

@@ -141,7 +141,7 @@ test("a claim that hands no org over leaves someone outside the org outside", as
   await owner.dispose();
 });
 
-test("a claim for an org Studio provisioned shows what it hands over and spends nothing by itself", async ({
+test("a claim for an org Studio provisioned offers to sign in as its number and spends nothing by itself", async ({
   authedPage: { page, user },
   playwright,
 }) => {
@@ -191,22 +191,17 @@ test("a claim for an org Studio provisioned shows what it hands over and spends 
 
   await page.goto(`/connect-app/${org.org_slug}/conn_example?claim=${id}`);
   const masked = `+55 ••• ${phone.slice(-4)}`;
+  // Signed in as someone else: the link signs in as the number's own user,
+  // and only its button does.
   await expect(
-    page.getByRole("heading", { name: `Link ${masked} to your account` }),
+    page.getByRole("heading", { name: `Continue as ${masked}` }),
   ).toBeVisible();
-  // This stack has no channel connection to send a code through: the page
-  // says so and offers no way to take the org.
-  await expect(
-    page.getByText("Studio can't send a code to this number"),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: /Send a code/ })).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
 
   const check = await connectDevDb();
   try {
     const { rows: claims } = await check.query(
-      "SELECT used_at FROM channel_account_claims WHERE id = $1",
+      "SELECT used_at FROM channel_account_claims WHERE id = encode(sha256(convert_to($1, 'UTF8')), 'hex')",
       [id],
     );
     expect(claims).toEqual([{ used_at: null }]);

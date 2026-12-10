@@ -400,6 +400,7 @@ export interface ChannelAccountTable {
 
 /** A one-time link for a person to connect a channel account (migration 271). */
 export interface ChannelAccountClaimTable {
+  /** SHA-256 of the link's token, in hex (migration 297). */
   id: string;
   organization_id: string;
   channel: string;
@@ -427,6 +428,8 @@ export interface ChannelAccountProvisionalUserTable {
   channel: string;
   account_id: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
+  /** When the account followed a link sent to it (migration 297). */
+  verified_at: ColumnType<Date | null, never, Date | string | null>;
 }
 
 /**

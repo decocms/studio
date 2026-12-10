@@ -3,6 +3,7 @@ import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import type { Kysely } from "kysely";
 import { ChannelTakeoverCodeStorage } from "./channel-account-codes";
 import {
+  claimTokenHash,
   isProvisionalUser,
   lockChannelAccount,
   takeOverProvisionalUser,
@@ -24,6 +25,7 @@ export interface ChannelAccount extends ChannelAccountRef {
 }
 
 export interface ChannelAccountClaim extends ChannelAccountRef {
+  /** The link's token. Only its hash is stored (`claimTokenHash`). */
   id: string;
   organizationId: string;
   accountName: string;
@@ -42,8 +44,9 @@ export interface NewChannelAccountClaim extends ChannelAccountRef {
 }
 
 /**
- * A claim spent with a takeover code whose account isn't held by its
- * provisional user in the claim's org. Nothing was spent.
+ * A claim spent with a takeover code, or to sign in as its account's
+ * provisional user, whose account isn't held by that provisional user in
+ * the claim's org. Nothing was spent.
  */
 export class ChannelClaimNotProvisionalError extends Error {
   constructor() {
@@ -81,12 +84,16 @@ export class ChannelAccountStorage {
     this.takeoverCodes = new ChannelTakeoverCodeStorage(db);
   }
 
-  /** A link for this account, replacing any it had: one live link at a time. */
+  /**
+   * A link for this account, replacing any it had: one live link at a time.
+   * Its token is in the answer and nowhere else.
+   */
   async createClaim(
     input: NewChannelAccountClaim,
   ): Promise<ChannelAccountClaim> {
+    const token = generatePrefixedId("chc");
     const claim = {
-      id: generatePrefixedId("chc"),
+      id: claimTokenHash(token),
       organization_id: input.organizationId,
       account_name: input.accountName,
       account_where: input.accountWhere ?? null,
@@ -105,10 +112,10 @@ export class ChannelAccountStorage {
       )
       .returningAll()
       .executeTakeFirstOrThrow();
-    return claimOf(row);
+    return claimOf(row, token);
   }
 
-  /** A claim that can still be spent, in this org. */
+  /** A claim that can still be spent, in this org, by its token. */
   async getClaim(
     organizationId: string,
     id: string,
@@ -116,12 +123,12 @@ export class ChannelAccountStorage {
     const row = await this.db
       .selectFrom("channel_account_claims")
       .selectAll()
-      .where("id", "=", id)
+      .where("id", "=", claimTokenHash(id))
       .where("organization_id", "=", organizationId)
       .where("used_at", "is", null)
       .where("expires_at", ">", new Date())
       .executeTakeFirst();
-    return row ? claimOf(row) : null;
+    return row ? claimOf(row, id) : null;
   }
 
   /**
@@ -133,13 +140,62 @@ export class ChannelAccountStorage {
     claim: ChannelAccountClaim,
     userId: string,
   ): Promise<boolean> {
+    const holder = await this.provisionalHolder(claim);
+    return !!holder && holder !== userId;
+  }
+
+  /**
+   * The provisional user Studio made for the claim's account, while it still
+   * holds the account in the claim's org.
+   */
+  async provisionalHolder(
+    claim: ChannelAccountRef & { organizationId: string },
+  ): Promise<string | null> {
     const current = await this.get(claim);
-    return (
-      !!current &&
+    return current &&
       current.organizationId === claim.organizationId &&
-      current.userId !== userId &&
       (await isProvisionalUser(this.db, current.userId, claim))
-    );
+      ? current.userId
+      : null;
+  }
+
+  /**
+   * Spend a claim, by its token, for the provisional user that holds its
+   * account in the claim's org: following the link is how that user signs
+   * in, and proves the account holds its number (`verified_at`). Once only,
+   * while it is live: null otherwise, also to a concurrent call that lost.
+   * Throws `ChannelClaimNotProvisionalError`, spending nothing, when the
+   * account isn't held that way.
+   */
+  async spendForProvisionalUser(
+    organizationId: string,
+    token: string,
+  ): Promise<{ userId: string } | null> {
+    return this.db.transaction().execute(async (trx) => {
+      const claim = await trx
+        .updateTable("channel_account_claims")
+        .set({ used_at: new Date() })
+        .where("id", "=", claimTokenHash(token))
+        .where("organization_id", "=", organizationId)
+        .where("used_at", "is", null)
+        .where("expires_at", ">", new Date())
+        .returning(["channel", "account_id"])
+        .executeTakeFirst();
+      if (!claim) return null;
+      const ref = { channel: claim.channel, accountId: claim.account_id };
+      await lockChannelAccount(trx, ref);
+      const userId = await new ChannelAccountStorage(trx).provisionalHolder({
+        ...ref,
+        organizationId,
+      });
+      if (!userId) throw new ChannelClaimNotProvisionalError();
+      await trx
+        .updateTable("channel_account_provisional_users")
+        .set({ verified_at: new Date() })
+        .where("user_id", "=", userId)
+        .execute();
+      return { userId };
+    });
   }
 
   /**
@@ -177,7 +233,7 @@ export class ChannelAccountStorage {
       const claim = await trx
         .updateTable("channel_account_claims")
         .set({ used_at: new Date() })
-        .where("id", "=", claimId)
+        .where("id", "=", claimTokenHash(claimId))
         .where("organization_id", "=", organizationId)
         .where("used_at", "is", null)
         .where("expires_at", ">", new Date())
@@ -360,19 +416,21 @@ function accountOf(row: {
   };
 }
 
-function claimOf(row: {
-  id: string;
-  organization_id: string;
-  channel: string;
-  account_id: string;
-  account_name: string;
-  account_where: string | null;
-  account_email: string | null;
-  return_url: string;
-  expires_at: Date;
-}): ChannelAccountClaim {
+function claimOf(
+  row: {
+    organization_id: string;
+    channel: string;
+    account_id: string;
+    account_name: string;
+    account_where: string | null;
+    account_email: string | null;
+    return_url: string;
+    expires_at: Date;
+  },
+  token: string,
+): ChannelAccountClaim {
   return {
-    id: row.id,
+    id: token,
     organizationId: row.organization_id,
     channel: row.channel,
     accountId: row.account_id,

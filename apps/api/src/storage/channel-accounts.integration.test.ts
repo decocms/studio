@@ -6,6 +6,7 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../database/test-db-pg";
+import { claimTokenHash } from "./channel-account-takeover";
 import { ChannelAccountStorage } from "./channel-accounts";
 
 describe("ChannelAccountStorage", () => {
@@ -94,7 +95,7 @@ describe("ChannelAccountStorage", () => {
     const claim = await accounts.createClaim(claimFor("T1:U4"));
     await sql`
       UPDATE channel_account_claims SET expires_at = now() - interval '1 second'
-      WHERE id = ${claim.id}
+      WHERE id = ${claimTokenHash(claim.id)}
     `.execute(database.db);
     expect(await accounts.getClaim(orgId, claim.id)).toBeNull();
     expect(await accounts.connect(orgId, claim.id, ana)).toBeNull();

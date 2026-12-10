@@ -47,6 +47,22 @@ export default function ConnectConnectionRoute() {
       org={org}
       claim={claim}
       next={linkPath(org, connectionId, claim)}
+      onSignedIn={async () => {
+        const { item } = await callStudioTool(
+          org,
+          "COLLECTION_CONNECTIONS_GET",
+          { id: connectionId },
+        );
+        const scope = item?.configuration_scopes?.join(" ");
+        const result = await authenticateMcp({
+          connectionId,
+          orgSlug: org,
+          ...(scope ? { scope } : {}),
+          windowMode: "redirect",
+          returnTo: linkPath(org, connectionId),
+        });
+        return !!result.redirecting;
+      }}
     >
       <ConnectConnection />
     </ConnectOrgGate>

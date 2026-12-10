@@ -1,13 +1,13 @@
 /**
- * What both connect links share: the standard login first, the org the link
- * names (the visitor must be a member), and an optional channel claim
- * (`?claim=`) that links the bot's account (a WhatsApp number) to the person.
- * A claim for an org Studio made for that account, before anyone signed in,
- * hands that org over once the person confirms with a code sent to the
- * account (`ChannelTakeoverScreen`).
+ * What both connect links share: the org the link names (the visitor must be
+ * a member), and an optional channel claim (`?claim=`) that links the bot's
+ * account (a WhatsApp number) to the person. A claim for an org Studio made
+ * for that account signs the browser in as the account's own user, with one
+ * tap (`ClaimSignInScreen`). Otherwise the standard login comes first.
  */
+import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
@@ -18,7 +18,6 @@ import { channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
 import { ProjectContextProvider } from "@/sdk";
-import { ChannelTakeoverScreen, useChannelTakeover } from "./channel-takeover";
 
 export function CenteredSpinner() {
   const t = useT();
@@ -48,58 +47,157 @@ export function LinkUnavailable({ notMember }: { notMember: boolean }) {
   );
 }
 
+type ClaimSignIn =
+  | { signIn: false }
+  | {
+      signIn: true;
+      channel: string;
+      /** Masked: a phone's country code and last four digits. */
+      account: string;
+      organization: { slug: string; name: string };
+    };
+
 /**
- * Signed out: the standard login, which comes back to `next`. Then the org.
- * A claim that hands the org over shows its confirmation first, to members
- * and non-members alike; anything else needs membership.
+ * Whether the link's claim signs in as the account's own user. Reading it
+ * spends nothing; a claim that can't be read signs nobody in.
+ */
+function useClaimSignIn(org: string, claim: string | undefined) {
+  const userId = authClient.useSession().data?.user.id ?? null;
+  return useQuery({
+    queryKey: KEYS.channelClaimSignIn(org, claim ?? "", userId),
+    queryFn: async (): Promise<ClaimSignIn> => {
+      const res = await fetch(
+        `/api/_me/channel-claims/${encodeURIComponent(claim ?? "")}/sign-in?org=${encodeURIComponent(org)}`,
+      );
+      return res.ok ? ((await res.json()) as ClaimSignIn) : { signIn: false };
+    },
+    enabled: !!claim,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/**
+ * The link's one button: spend the claim and sign in as the account's own
+ * user, replacing any session. Then `onSignedIn` (the connection's OAuth),
+ * or the link again without its spent claim.
+ */
+function ClaimSignInScreen({
+  org,
+  claim,
+  info,
+  next,
+  onSignedIn,
+}: {
+  org: string;
+  claim: string;
+  info: Extract<ClaimSignIn, { signIn: true }>;
+  next: string;
+  onSignedIn?: () => Promise<boolean>;
+}) {
+  const t = useT();
+  const email = authClient.useSession().data?.user.email;
+  const signIn = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/auth/channel-claim/sign-in", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ org, claim }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          message?: string;
+        } | null;
+        throw new Error(data?.message ?? `Request failed (${res.status})`);
+      }
+      if (await onSignedIn?.().catch(() => false)) return;
+      const url = new URL(next, window.location.origin);
+      url.searchParams.delete("claim");
+      window.location.replace(url.pathname + url.search);
+      // The page is leaving: stay pending.
+      await new Promise(() => {});
+    },
+  });
+  return (
+    <ConnectScreen
+      problem={signIn.error ? "failed" : undefined}
+      logo={null}
+      title={t("common.connectLink.signInTitle", { account: info.account })}
+      who={info.organization.name}
+      footer={
+        signIn.error
+          ? t("common.connectLink.failed", { error: signIn.error.message })
+          : email
+            ? t("common.connectLink.signInReplaces", { email })
+            : undefined
+      }
+    >
+      <p className="text-sm text-muted-foreground">
+        {t("common.connectLink.signInNote", {
+          account: info.account,
+          channel: channelName(info.channel),
+        })}
+      </p>
+      <Button
+        size="lg"
+        disabled={signIn.isPending}
+        onClick={() => signIn.mutate()}
+      >
+        {signIn.isPending && <Spinner className="size-4" />}
+        {t("common.connectLink.continue")}
+      </Button>
+    </ConnectScreen>
+  );
+}
+
+/**
+ * A claim that signs in as the account's own user offers that first, signed
+ * in or not. Otherwise, signed out: the standard login, which comes back to
+ * `next`. Then the org, which needs membership.
  */
 export function ConnectOrgGate({
   org,
   claim,
   next,
+  onSignedIn,
   children,
 }: {
   org: string;
-  /** The link's `?claim=`, which may hand the org over. */
+  /** The link's `?claim=`, which may sign in as the account's user. */
   claim: string | undefined;
   /** This link, as login should return to it. */
   next: string;
+  /** After signing in with the claim; true when the page is leaving. */
+  onSignedIn?: () => Promise<boolean>;
   children: ReactNode;
 }) {
-  const queryClient = useQueryClient();
   const session = authClient.useSession();
   const userId = session.data?.user.id;
   const organization = useQuery({
     ...activeOrganizationQueryOptions(org, userId),
     enabled: !!userId,
   });
-  const takeover = useChannelTakeover(org, claim);
+  const claimSignIn = useClaimSignIn(org, claim);
 
-  if (session.isPending) return <CenteredSpinner />;
-  if (!session.data) {
-    return <Navigate to="/login" search={{ next }} replace />;
-  }
-  if (organization.isPending || (claim && takeover.isPending)) {
+  if (session.isPending || (claim && claimSignIn.isPending)) {
     return <CenteredSpinner />;
   }
-  if (claim && takeover.data?.takeover) {
+  if (claim && claimSignIn.data?.signIn) {
     return (
-      <ChannelTakeoverScreen
+      <ClaimSignInScreen
         org={org}
-        claimId={claim}
-        takeover={takeover.data}
-        onDone={async () => {
-          await queryClient.refetchQueries({
-            queryKey: KEYS.activeOrganization(org),
-          });
-          queryClient.setQueryData(
-            KEYS.channelClaimTakeover(org, claim, userId ?? null),
-            { takeover: false },
-          );
-        }}
+        claim={claim}
+        info={claimSignIn.data}
+        next={next}
+        onSignedIn={onSignedIn}
       />
     );
   }
+  if (!session.data) {
+    return <Navigate to="/login" search={{ next }} replace />;
+  }
+  if (organization.isPending) return <CenteredSpinner />;
   const data = organization.data;
   if (!data) return <LinkUnavailable notMember />;
 
