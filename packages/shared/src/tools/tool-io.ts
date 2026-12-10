@@ -580,6 +580,7 @@ export interface StudioToolIO {
           | "denied_spike"
           | "cancel_spike"
           | "checkout_failures"
+          | "card_failures"
           | "visitors_drop"
           | "pageviews_drop";
         defaults: { threshold: number; minVolume: number };
@@ -593,6 +594,7 @@ export interface StudioToolIO {
         | "denied_spike"
         | "cancel_spike"
         | "checkout_failures"
+        | "card_failures"
         | "visitors_drop"
         | "pageviews_drop";
       threshold: number;
@@ -604,6 +606,7 @@ export interface StudioToolIO {
         | "denied_spike"
         | "cancel_spike"
         | "checkout_failures"
+        | "card_failures"
         | "visitors_drop"
         | "pageviews_drop";
     };
@@ -695,6 +698,13 @@ export interface StudioToolIO {
   PERMISSION_REQUEST_CLAIM_KEY: {
     input: { id: string };
     output: { api_key: string; expires_at: string | null };
+  };
+  PERMISSION_REQUEST_GRANT_CONNECTION: {
+    input: { connection_id: string };
+    output: {
+      granted: boolean;
+      grantee: { id: string; name: string | null } | null;
+    };
   };
   CHANNEL_ACCOUNT_CLAIM_GET: {
     input: { id: string };

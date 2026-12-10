@@ -35,6 +35,18 @@ const MIN_LEVEL_BASE = 30; // orders the reference days need before today's leve
 // What alerts is the org's (`ORDER_MONITOR_DEFAULT_THRESHOLDS` until it sets
 // its own); the warning band is only drawn, so it stays fixed.
 const SPIKE_WARN_TIMES = 3;
+/** `card_failures` warns while under this share of card customers get through. */
+const CARD_WARN_BELOW = 0.3;
+
+/**
+ * `card_failures` judges card orders created over CARD_WINDOW buckets that
+ * ended CARD_SETTLE buckets before `done`: a declined card cancels its order
+ * within minutes, so an order needs that long before it counts as through.
+ */
+export const CARD_WINDOW = 3;
+export const CARD_SETTLE = 1;
+/** A card order canceled this soon after its creation was declined, not canceled later. */
+export const CARD_DECLINE_MIN = 15;
 
 /** Days back from the evaluated day. D-1 and W-1..W-4 are the baseline; Y-1 is shown, never judged. */
 const BASELINE_DAYS = [1, 7, 14, 21, 28] as const;
@@ -76,6 +88,11 @@ export interface StoreDay {
     days: number[];
     oldest?: number;
   };
+  /**
+   * Customers who placed a card order in `card_failures`' window, and those
+   * with one not canceled within CARD_DECLINE_MIN; absent when not read.
+   */
+  cards?: { tried: number; approved: number };
   /** Chart only: orders placed per sales channel on day 0 and D-1. */
   channels?: {
     id: string;
@@ -289,6 +306,36 @@ export function evaluateStore(
       thresholds[rule],
     );
   };
+  const cardWindow = {
+    from: day.done - CARD_SETTLE - CARD_WINDOW,
+    to: day.done - CARD_SETTLE,
+    level: 1,
+  };
+  const cards = day.cards ?? { tried: 0, approved: 0 };
+  const cardAlertAt = (thresholds.card_failures.threshold / 100) * cards.tried;
+  const cardWarnAt = Math.max(cardAlertAt, CARD_WARN_BELOW * cards.tried);
+  // A decline is only seen through its cancellation event.
+  const cardsJudged =
+    day.cards !== undefined &&
+    day.firstEventDaysAgo !== null &&
+    cards.tried >= thresholds.card_failures.minVolume &&
+    !(day.dstBuckets ?? []).some(
+      (b) => b >= cardWindow.from && b < cardWindow.to,
+    );
+  const cardFailures: Verdict = {
+    status: !cardsJudged
+      ? "low-volume"
+      : cards.approved < cardAlertAt
+        ? "alert"
+        : cards.approved < cardWarnAt
+          ? "warning"
+          : "ok",
+    ...cardWindow,
+    observed: cards.approved,
+    expected: cards.tried,
+    warnAt: cardWarnAt,
+    alertAt: cardAlertAt,
+  };
   // Incomplete orders come from the ingest's listing, not the hook, so they
   // need no event history: the reference days the orders have are theirs too.
   const failures = series(day, "incomplete");
@@ -303,6 +350,7 @@ export function evaluateStore(
       !dst && failures.refs.length > 0,
       thresholds.checkout_failures,
     ),
+    card_failures: cardFailures,
   };
 }
 
@@ -518,6 +566,7 @@ export function buildDayView(
       denied_spike: withZone(verdicts.denied_spike),
       cancel_spike: withZone(verdicts.cancel_spike),
       checkout_failures: withZone(verdicts.checkout_failures),
+      card_failures: withZone(verdicts.card_failures),
     },
     backfill:
       day.backfill && day.backfill.pending > 0

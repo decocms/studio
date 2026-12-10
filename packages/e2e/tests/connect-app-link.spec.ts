@@ -129,6 +129,10 @@ test("a claim that hands no org over leaves someone outside the org outside", as
   await expect(
     page.getByRole("heading", { name: "Link unavailable" }),
   ).toBeVisible();
+  // A claim still live: membership is the problem, not the link's age.
+  await expect(
+    page.getByText("You aren't a member of the organization this link is for."),
+  ).toBeVisible();
   await expect(page.getByText("Example App")).toHaveCount(0);
   // Refused without being spent: the org's members can still use it.
   const { claim } = await callSelfMcpTool<{ claim: unknown }>(
@@ -138,6 +142,56 @@ test("a claim that hands no org over leaves someone outside the org outside", as
     { id },
   );
   expect(claim).not.toBeNull();
+  await owner.dispose();
+});
+
+test("a claim that expired tells someone outside the org to ask for a new link", async ({
+  authedPage: { page },
+  playwright,
+}) => {
+  const owner = await newApiContext(playwright);
+  const other = await signUpViaApi(owner);
+  const connectionId = await registryConnection(owner, other.orgSlug);
+  const opened = await owner.post(
+    `/api/${other.orgSlug}/internal/channel-accounts/claims`,
+    {
+      headers: { Authorization: "Bearer e2e-channels-service-token" },
+      data: {
+        channel: "whatsapp",
+        account_id: `e2e-${crypto.randomUUID()}`,
+        account_name: "Ana Example",
+        return_url: `${getE2EAppOrigin()}/?connected=1`,
+      },
+    },
+  );
+  expect(opened.ok()).toBe(true);
+  const { id } = (await opened.json()) as { id: string };
+  const db = await connectDevDb();
+  try {
+    const expired = await db.query(
+      "UPDATE channel_account_claims SET expires_at = now() - interval '1 minute' WHERE id = encode(sha256(convert_to($1, 'UTF8')), 'hex')",
+      [id],
+    );
+    expect(expired.rowCount).toBe(1);
+  } finally {
+    await db.end();
+  }
+
+  for (const link of [
+    `/connect-app/${other.orgSlug}/${connectionId}?claim=${id}`,
+    `/connect-repo/${other.orgSlug}/github?claim=${id}`,
+  ]) {
+    await page.goto(link);
+    await expect(
+      page.getByRole("heading", { name: "Link unavailable" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        "This link has expired or was already used. Ask for a new one in the chat.",
+      ),
+    ).toBeVisible();
+    await expect(page.getByText("You aren't a member")).toHaveCount(0);
+  }
   await owner.dispose();
 });
 

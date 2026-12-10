@@ -105,3 +105,30 @@ test("an order incident names the store, the numbers and links the chart", () =>
   );
   expect(html).toContain("https://x/decocms/t/DECO-07");
 });
+
+test("a card payments incident says how many card customers got through", () => {
+  const { html } = buildDigestEmail(
+    [
+      row({
+        type: "order_incident",
+        actorName: null,
+        incident: {
+          connectionId: "conn_1",
+          store: "Store",
+          rule: "card_failures",
+          status: "alert",
+          observed: 0,
+          expected: 12,
+          since: "2026-10-19T17:15:00.000Z",
+          timezone: "America/Sao_Paulo",
+          at: "2026-10-19T17:15:00.000Z",
+        },
+      }),
+    ],
+    "https://x",
+  );
+  expect(html).toContain(
+    "Card payments alert since 14:15: 0 of 12 card customers got through in 45 minutes",
+  );
+  expect(html).not.toContain("expected");
+});

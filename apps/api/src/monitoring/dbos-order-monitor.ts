@@ -147,7 +147,9 @@ const storeLock = (trx: Kysely<Database>, connectionId: string) =>
  * tick that lost the race writes nothing over newer verdicts (null). A tick
  * re-run after its write committed (crash before DBOS recorded the step) gets
  * the same transitions back from `prev_status`, and the alert it opened
- * stays the one open alert.
+ * stays the one open alert. A rule in `unread` (its read failed this tick)
+ * keeps the state it had: written as low volume, an outage that is still on
+ * would open a second alert once the first is acked.
  */
 export async function writeStates(
   db: Kysely<Database>,
@@ -155,6 +157,7 @@ export async function writeStates(
   at: Date,
   verdicts: Record<Rule, Verdict>,
   timezone: string,
+  unread: readonly Rule[] = [],
 ) {
   return db.transaction().execute(async (trx) => {
     await storeLock(trx, connectionId);
@@ -175,18 +178,20 @@ export async function writeStates(
         ];
       }),
     );
-    const states = orderMonitorRules(platform ?? "vtex").map((rule) => {
-      const before = prev.get(rule);
-      const verdict: OrderMonitorVerdict = { ...verdicts[rule], timezone };
-      return {
-        rule,
-        status: verdict.status,
-        since: before?.sinceStatus === verdict.status ? before.since : at,
-        evaluatedAt: at,
-        verdict: { ...verdict },
-        prevStatus: before?.status ?? null,
-      };
-    });
+    const states = orderMonitorRules(platform ?? "vtex")
+      .filter((rule) => !unread.includes(rule))
+      .map((rule) => {
+        const before = prev.get(rule);
+        const verdict: OrderMonitorVerdict = { ...verdicts[rule], timezone };
+        return {
+          rule,
+          status: verdict.status,
+          since: before?.sinceStatus === verdict.status ? before.since : at,
+          evaluatedAt: at,
+          verdict: { ...verdict },
+          prevStatus: before?.status ?? null,
+        };
+      });
     await storage.upsertStates(organizationId, connectionId, states);
     const alerts = new AlertStorage(trx);
     const opened: string[] = [];
@@ -252,6 +257,7 @@ async function evaluateOneStore(
       at,
       verdicts,
       day.timezone,
+      day.cards === undefined ? ["card_failures"] : [],
     );
     // Every tick dispatches the store's unacked alerts of the last hour, not
     // only the ones it opened: a dispatch that ran out of retries, or a
