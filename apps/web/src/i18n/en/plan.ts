@@ -447,8 +447,25 @@ export const plan = {
     "Connect an AI provider so the analysis can run. It uses the organization's models.",
   "plan.opportunities.setup.aiProviderAction": "Open AI providers",
   "plan.opportunities.setup.repository":
-    "The analysis could not read the site's code. Link the site's repository to Studio, or reconnect the GitHub account.",
-  "plan.opportunities.setup.repositoryAction": "Open repositories",
+    "Optional: pick the site's repository so the analysis also reads the code behind each finding. Without it, the analysis runs on the data and the live site.",
+  "plan.opportunities.repo.label": "Site code",
+  "plan.opportunities.repo.placeholder": "Pick a repository",
+  "plan.opportunities.repo.save": "Save",
+  "plan.opportunities.repo.skip": "Skip",
+  "plan.opportunities.repo.cancel": "Cancel",
+  "plan.opportunities.repo.clear": "Remove",
+  "plan.opportunities.repo.change": "Change",
+  "plan.opportunities.repo.link": "Link",
+  "plan.opportunities.repo.current": "Site code: {repo}",
+  "plan.opportunities.repo.currentDetected":
+    "Site code: {repo} (from the site's project)",
+  "plan.opportunities.repo.none": "Site code: not linked",
+  "plan.opportunities.repo.noRepos":
+    "No repository is linked to this organization yet.",
+  "plan.opportunities.repo.loadFailed":
+    "Could not list the organization's repositories.",
+  "plan.opportunities.repo.connect": "Link a repository",
+  "plan.opportunities.repo.failed": "Could not save the repository",
   "plan.opportunities.competitors.label": "Competitors to compare with",
   "plan.opportunities.competitors.add": "Add",
   "plan.opportunities.competitors.placeholder": "store.example",
