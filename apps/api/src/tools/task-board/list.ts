@@ -10,6 +10,7 @@ import { requireAuth } from "@/core/studio-context";
 import type { TaskBoardItem } from "@/storage/types";
 import { listRepoScopeLabels } from "@decocms/shared/github-repo-scope";
 import { TaskBoardItemSchema, TaskBoardItemStatusSchema } from "./schema";
+import { hiddenByRunScope } from "./run-scope-filter";
 import { recoverStalledTasks } from "./stall-recovery";
 import { withOrgOverride } from "./with-org-override";
 
@@ -122,8 +123,14 @@ const TASK_BOARD_ITEM_LIST_TOOL = defineTool({
       resolveHiddenProjectIds(ctx),
       ctx.storage.demoBoard.frozenItemIds(organizationId),
     ]);
-    const items = allItems.filter((item) =>
-      isCardInVisibleProject(hidden, item),
+    const outOfRunScope = await hiddenByRunScope(
+      ctx,
+      organizationId,
+      allItems.map((item) => item.id),
+    );
+    const items = allItems.filter(
+      (item) =>
+        isCardInVisibleProject(hidden, item) && !outOfRunScope.has(item.id),
     );
     /**
      * Both eras, deduped: the org's first-class repositories and the legacy

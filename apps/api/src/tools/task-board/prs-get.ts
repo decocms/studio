@@ -39,6 +39,7 @@ import { enqueueEnabledReviewers } from "./enqueue-reviewer";
 import { reactToApprovedPrConflict } from "./conflict-reaction";
 import { readPrStateThrottled } from "./dbos-github-read";
 import { getPrCardCache, getPrReadCache, PR_CARDS_CACHE } from "./pr-cache";
+import { hiddenByRunScope } from "./run-scope-filter";
 import { withOrgOverride } from "./with-org-override";
 
 export type { ChecksSummary as ChecksStatus };
@@ -674,6 +675,12 @@ const TASK_BOARD_ITEM_PRS_GET_TOOL = defineTool({
       throw new Error(
         "Organization ID required (no active organization in context)",
       );
+    }
+    // A card out of a run's scope answers as one that isn't there.
+    if (
+      (await hiddenByRunScope(ctx, organizationId, [taskBoardItemId])).size > 0
+    ) {
+      return { prs: [] };
     }
     // A demo's frozen card shows its pull requests as they were captured, and
     // nothing below may move it.

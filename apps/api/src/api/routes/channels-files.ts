@@ -23,6 +23,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 import { ForbiddenError, UnauthorizedError } from "@/core/access-control";
+import { RUN_SCOPE_METADATA_FIELD } from "@/core/run-scope";
 import type { StudioContext } from "@/core/studio-context";
 import {
   OrgFsNotFoundError,
@@ -114,8 +115,13 @@ export const createChannelFilesRoutes = () => {
       organization.id,
     );
     if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return notFound();
-    // A share key of this org reads none of its virtual connections.
-    if (ctx.auth.apiKey?.metadata?.channelsScope !== undefined) {
+    // A share key or a run's conversation scope reads none of this org's
+    // virtual connections.
+    const keyMetadata = ctx.auth.apiKey?.metadata;
+    if (
+      keyMetadata?.channelsScope !== undefined ||
+      keyMetadata?.[RUN_SCOPE_METADATA_FIELD] !== undefined
+    ) {
       return notFound();
     }
     const query = QuerySchema.safeParse(c.req.query());

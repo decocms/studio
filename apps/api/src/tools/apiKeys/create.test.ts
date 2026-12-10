@@ -4,6 +4,7 @@ import { describe, expect, it } from "bun:test";
 import "@/tools";
 import { checkApiKeyPermission } from "@/auth/api-key-permissions";
 import { AccessControl } from "@/core/access-control";
+import { mintRunScopeGrant, runScopeFromApiKey } from "@/core/run-scope";
 import type { BoundAuthClient, StudioContext } from "@/core/studio-context";
 import type { Permission } from "@/storage/types";
 import { API_KEY_CREATE } from "./create";
@@ -185,6 +186,41 @@ describe("API_KEY_CREATE by an API-key principal", () => {
       expect(calls[0]?.metadata?.channelsScope).toEqual(channelsScope);
       if (metadata) expect(calls[0]?.metadata?.note).toBe("kept");
     }
+  });
+
+  it("gives the child the parent's signed runScope over the input's", async () => {
+    const runScope = mintRunScopeGrant(
+      {
+        conversations: [
+          { connectionId: "chc_example", conversationId: "group@g.us" },
+        ],
+        canSend: true,
+      },
+      "org_example",
+      Date.now() + 60_000,
+    );
+    const { ctx, calls } = keyPrincipalContext({
+      permissions: parentPermissions,
+      metadata: { runScope },
+    });
+    await API_KEY_CREATE.handler(
+      {
+        name: "child",
+        permissions: { self: ["ORGANIZATION_GET"] },
+        metadata: {
+          runScope: mintRunScopeGrant(
+            { labelValueIds: ["chlv_other"], canSend: true },
+            "org_example",
+            Date.now() + 60_000,
+          ),
+        },
+      },
+      ctx,
+    );
+    expect(calls[0]?.metadata?.runScope).toBe(runScope);
+    expect(
+      runScopeFromApiKey(calls[0]?.metadata, "org_example")?.conversations,
+    ).toEqual([{ connectionId: "chc_example", conversationId: "group@g.us" }]);
   });
 
   it("leaves the input's metadata alone for a parent with no narrowing", async () => {
