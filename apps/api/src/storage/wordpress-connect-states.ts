@@ -12,7 +12,10 @@ const STATE_TTL_MS = 10 * 60 * 1000;
 export interface WordpressConnectState {
   organizationId: string;
   userId: string;
+  /** The WordPress address (`siteurl`), which WordPress echoes back. */
   siteUrl: string;
+  /** The site address (`home`), where its REST API answers. */
+  homeUrl: string;
   expiresAt: Date;
 }
 
@@ -37,6 +40,7 @@ export class WordpressConnectStateStorage {
         organization_id: state.organizationId,
         user_id: state.userId,
         site_url: state.siteUrl,
+        home_url: state.homeUrl,
         expires_at: new Date(now.getTime() + STATE_TTL_MS),
       })
       .execute();
@@ -58,6 +62,7 @@ export class WordpressConnectStateStorage {
       organizationId: row.organization_id,
       userId: row.user_id,
       siteUrl: row.site_url,
+      homeUrl: row.home_url,
       expiresAt:
         row.expires_at instanceof Date
           ? row.expires_at

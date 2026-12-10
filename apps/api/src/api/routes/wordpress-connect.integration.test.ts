@@ -9,6 +9,10 @@ import {
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { Hono } from "hono";
 import { sql } from "kysely";
+import {
+  getCachedBuiltinRoleStatements,
+  resolveBuiltinRolePermission,
+} from "../../auth/builtin-role-permission";
 import { AccessControl } from "../../core/access-control";
 import type { BoundAuthClient, StudioContext } from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
@@ -24,9 +28,9 @@ import { ConnectionStorage } from "../../storage/connection";
 import { PermissionRequestStorage } from "../../storage/permission-requests";
 import { WordpressConnectStateStorage } from "../../storage/wordpress-connect-states";
 import type { Env } from "../hono-env";
+import { WORDPRESS_SELFHOSTED_MCP_URL } from "../../mcp-clients/outbound/service-tokens";
 import {
   createWordpressConnectRoutes,
-  WORDPRESS_SELFHOSTED_MCP_URL,
   wordpressConnectionId,
 } from "./wordpress-connect";
 
@@ -44,9 +48,8 @@ describe("connect-wp routes", () => {
   let states: WordpressConnectStateStorage;
   let app: Hono<Env>;
   const originalSettings = getSettings();
+  /** The caller's role in the org, resolved as Studio resolves built-in roles. */
   let role = "owner";
-  /** What a non-admin's role grants: COLLECTION_CONNECTIONS_CREATE or nothing. */
-  let canCreate = false;
 
   function setToken(token: string | undefined) {
     setGlobalSettings({
@@ -69,7 +72,14 @@ describe("connect-wp routes", () => {
         undefined,
         {
           isApiKeyPrincipal: false,
-          hasPermission: async () => canCreate,
+          hasPermission: async (
+            requested: Parameters<BoundAuthClient["hasPermission"]>[0],
+          ) =>
+            resolveBuiltinRolePermission(
+              role,
+              requested,
+              getCachedBuiltinRoleStatements(),
+            ) === "grant",
         } as unknown as BoundAuthClient,
         role,
         "self",
@@ -157,7 +167,6 @@ describe("connect-wp routes", () => {
       VALUES ('mem_dex', ${ORG}, ${DEX}, 'bot,bot-extras', ${now})
     `.execute(database.db);
     role = "owner";
-    canCreate = false;
     setToken("mcp-token");
     app = appFor(USER);
   });
@@ -211,6 +220,7 @@ describe("connect-wp routes", () => {
       organizationId: ORG,
       userId: USER,
       siteUrl: SITE,
+      homeUrl: SITE,
     });
     const res = await callback(stateId, approval());
     expect(resultOf(res)).toBe("connected");
@@ -227,7 +237,7 @@ describe("connect-wp routes", () => {
       app_id: "deco/wordpress-selfhosted",
       connection_type: "HTTP",
       connection_url: WORDPRESS_SELFHOSTED_MCP_URL,
-      connection_token: "mcp-token",
+      connection_token: null,
       configuration_state: {
         siteUrl: SITE,
         username: "editor",
@@ -237,7 +247,7 @@ describe("connect-wp routes", () => {
       status: "active",
     });
 
-    // The written row holds neither secret in the clear.
+    // The written row holds the password only encrypted, and no token.
     const raw = await database.db
       .selectFrom("connections")
       .selectAll()
@@ -264,6 +274,7 @@ describe("connect-wp routes", () => {
         organizationId: ORG,
         userId: USER,
         siteUrl: SITE,
+        homeUrl: SITE,
       });
       expect(resultOf(await callback(stateId, approval(password)))).toBe(
         "connected",
@@ -282,7 +293,7 @@ describe("connect-wp routes", () => {
   it("refuses an expired state, another user's, another site's or a declined one", async () => {
     const past = new Date(Date.now() - 11 * 60_000);
     const expired = await states.create(
-      { organizationId: ORG, userId: USER, siteUrl: SITE },
+      { organizationId: ORG, userId: USER, siteUrl: SITE, homeUrl: SITE },
       past,
     );
     expect(resultOf(await callback(expired, approval()))).toBe("expired");
@@ -291,6 +302,7 @@ describe("connect-wp routes", () => {
       organizationId: ORG,
       userId: OTHER_USER,
       siteUrl: SITE,
+      homeUrl: SITE,
     });
     expect(resultOf(await callback(others, approval()))).toBe("expired");
     // Spent by that attempt: its owner can't use it either.
@@ -302,6 +314,7 @@ describe("connect-wp routes", () => {
       organizationId: ORG,
       userId: USER,
       siteUrl: SITE,
+      homeUrl: SITE,
     });
     expect(
       resultOf(
@@ -316,6 +329,7 @@ describe("connect-wp routes", () => {
       organizationId: ORG,
       userId: USER,
       siteUrl: SITE,
+      homeUrl: SITE,
     });
     expect(
       resultOf(await callback(declined, { rejected: "1", success: "false" })),
@@ -329,11 +343,12 @@ describe("connect-wp routes", () => {
   });
 
   it("connects for a member who may, but only an owner or admin gives it to Dex", async () => {
-    role = "user";
+    role = "guest";
     const refused = await states.create({
       organizationId: ORG,
       userId: USER,
       siteUrl: SITE,
+      homeUrl: SITE,
     });
     expect(resultOf(await callback(refused, approval(), appFor(USER)))).toBe(
       "forbidden",
@@ -342,18 +357,51 @@ describe("connect-wp routes", () => {
       await connections.findById(wordpressConnectionId(ORG, SITE), ORG),
     ).toBeNull();
 
-    canCreate = true;
+    role = "user";
     const allowed = await states.create({
       organizationId: ORG,
       userId: USER,
       siteUrl: SITE,
+      homeUrl: SITE,
     });
     expect(resultOf(await callback(allowed, approval(), appFor(USER)))).toBe(
-      "connected",
+      "connected_no_dex",
     );
     expect(
       await connections.findById(wordpressConnectionId(ORG, SITE), ORG),
     ).not.toBeNull();
     expect(await dexExtras()).toEqual({});
+  });
+
+  it("replaces a site's credentials only for a member who may update connections", async () => {
+    const first = await states.create({
+      organizationId: ORG,
+      userId: USER,
+      siteUrl: SITE,
+      homeUrl: SITE,
+    });
+    expect(resultOf(await callback(first, approval()))).toBe("connected");
+
+    // `bot` may create connections but not update them.
+    role = "bot";
+    const second = await states.create({
+      organizationId: ORG,
+      userId: OTHER_USER,
+      siteUrl: SITE,
+      homeUrl: SITE,
+    });
+    expect(
+      resultOf(
+        await callback(second, approval("intruder"), appFor(OTHER_USER)),
+      ),
+    ).toBe("forbidden");
+    const connection = await connections.findById(
+      wordpressConnectionId(ORG, SITE),
+      ORG,
+    );
+    expect(connection?.configuration_state).toMatchObject({
+      applicationPassword: PASSWORD,
+    });
+    expect(connection?.created_by).toBe(USER);
   });
 });

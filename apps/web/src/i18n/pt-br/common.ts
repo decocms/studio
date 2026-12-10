@@ -288,6 +288,8 @@ export const common = {
   "common.connectWp.opening": "Abrindo o WordPress…",
   "common.connectWp.continueAnyway": "Abrir o WordPress mesmo assim",
   "common.connectWp.connected": "Pronto, o Dex já consegue editar seu site",
+  "common.connectWp.dexNeedsAccess":
+    "O Dex ainda precisa de acesso a ele: um dono ou admin desta organização pode liberar quando o Dex pedir.",
   "common.connectWp.backToWhatsapp": "Voltar ao WhatsApp",
   "common.connectWp.problemTitle": "O WordPress não foi conectado",
   "common.connectWp.tryAgain": "Tentar de novo",

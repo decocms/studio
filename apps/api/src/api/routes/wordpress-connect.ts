@@ -8,10 +8,13 @@
  *   a single-use state bound to the org, the user and the site, and answers
  *   the authorize URL the page sends the browser to.
  * - `GET /api/:org/wordpress/callback?state=` is where WordPress sends the
- *   browser back, with `site_url`, `user_login` and `password` appended, or
- *   `success=false` on the reject URL. The state is spent first; then the
- *   org's connection for that site is created or updated, Dex gets it, and
- *   the WhatsApp worker hears it was connected.
+ *   browser back, with `site_url` (its `siteurl`), `user_login` and
+ *   `password` appended, or to the reject URL. The state is spent first;
+ *   then the org's connection for that site is created or updated, Dex gets
+ *   it, and the WhatsApp worker hears it was connected.
+ *
+ * The MCP's own token is not stored on the connection: Studio adds it to
+ * each request (`mcp-clients/outbound/service-tokens.ts`).
  *
  * WordPress refuses an http success URL outside a local environment, so the
  * callback only works where Studio's public URL is https.
@@ -30,7 +33,9 @@ import { dexUserId, ensureBotExtrasRole } from "@/auth/bot-role";
 import { ForbiddenError } from "@/core/access-control";
 import { getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
+import { readBoundedText } from "@/lib/bounded-text";
 import { invalidateConnectionCaches } from "@/mcp-clients/mcp-cache-invalidation";
+import { WORDPRESS_SELFHOSTED_MCP_URL } from "@/mcp-clients/outbound/service-tokens";
 import {
   createGuardedRedirectFetch,
   guardAgainstPrivateUrl,
@@ -44,8 +49,6 @@ import { notifyConnected } from "@/tools/channels/worker";
 import { connectionSecretFields } from "@/tools/connection/secret-fields";
 import type { Env } from "../hono-env";
 
-export const WORDPRESS_SELFHOSTED_MCP_URL =
-  "https://sites-wordpress-selfhosted.deco.site/mcp";
 const APP_ID = "deco/wordpress-selfhosted";
 const APP_NAME = "wordpress-selfhosted";
 const ICON = "https://s.w.org/style/images/about/WordPress-logotype-wmark.png";
@@ -66,6 +69,8 @@ export type SiteProblem =
 /** What the link's page shows after the callback (`?wp=`). */
 export type ConnectResult =
   | "connected"
+  /** Connected, but only an owner or admin can give it to Dex. */
+  | "connected_no_dex"
   | "rejected"
   | "expired"
   | "site_mismatch"
@@ -107,7 +112,16 @@ export function normalizeSiteUrl(
   return { url: `${url.origin}${path}` };
 }
 
+/** Same host, with or without a leading `www.`. */
+function sameHost(a: string, b: string): boolean {
+  const host = (url: string) => new URL(url).hostname.replace(/^www\./, "");
+  return host(a) === host(b);
+}
+
 const RestIndexSchema = z.object({
+  /** The WordPress address (`siteurl`): what the authorize screen echoes. */
+  url: z.string().optional(),
+  /** The site address, where the REST API answers. */
   home: z.string(),
   // WordPress sends `[]` when no authentication scheme is offered.
   authentication: z
@@ -121,65 +135,98 @@ const RestIndexSchema = z.object({
 });
 
 export type SiteDiscovery =
-  | { ok: true; siteUrl: string; authorizeEndpoint: string }
+  | {
+      ok: true;
+      siteUrl: string;
+      homeUrl: string;
+      authorizeEndpoint: string;
+    }
   | { ok: false; error: SiteProblem };
 
-/** The site's address and authorize screen, from its REST index. */
-export function readRestIndex(body: unknown): SiteDiscovery {
+/**
+ * The site's addresses and authorize screen, from the REST index read at
+ * `fetchedUrl`. The index only speaks for the host it was read from.
+ */
+export function readRestIndex(
+  body: unknown,
+  fetchedUrl: string,
+): SiteDiscovery {
   const index = RestIndexSchema.safeParse(body);
   if (!index.success) return { ok: false, error: "not_wordpress" };
   const home = normalizeSiteUrl(index.data.home);
-  if ("error" in home) return { ok: false, error: "not_https" };
+  const site = normalizeSiteUrl(index.data.url ?? index.data.home);
+  if ("error" in home || "error" in site) {
+    const http = [home, site].some(
+      (one) => "error" in one && one.error === "not_https",
+    );
+    return { ok: false, error: http ? "not_https" : "not_wordpress" };
+  }
   const endpoint =
     index.data.authentication?.["application-passwords"]?.endpoints
       .authorization;
   if (!endpoint?.startsWith("https://")) {
     return { ok: false, error: "no_app_passwords" };
   }
-  return { ok: true, siteUrl: home.url, authorizeEndpoint: endpoint };
+  if (![home.url, site.url, endpoint].every((u) => sameHost(u, fetchedUrl))) {
+    return { ok: false, error: "not_wordpress" };
+  }
+  return {
+    ok: true,
+    siteUrl: site.url,
+    homeUrl: home.url,
+    authorizeEndpoint: endpoint,
+  };
+}
+
+/** One REST index answer: blocked, missing, or what it says. */
+export async function readIndexResponse(
+  res: Response,
+  fetchedUrl: string,
+): Promise<SiteDiscovery> {
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, error: "rest_blocked" };
+    }
+    return {
+      ok: false,
+      error: res.status >= 500 ? "unreachable" : "not_wordpress",
+    };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(await readBoundedText(res, MAX_INDEX_BYTES));
+  } catch {
+    return { ok: false, error: "not_wordpress" };
+  }
+  return readRestIndex(body, res.url || fetchedUrl);
 }
 
 /**
- * Reads the site's REST index (`/wp-json/`, or `?rest_route=/` without
- * pretty permalinks). Every hop must be a public address.
+ * Reads the site's REST index from `/wp-json/`, then `?rest_route=/`: without
+ * pretty permalinks the first answers a 404 or the home page. Every hop must
+ * be a public address.
  */
 async function discoverSite(siteUrl: string): Promise<SiteDiscovery> {
   const guardedFetch = createGuardedRedirectFetch(guardAgainstPrivateUrl);
-  const fields = "_fields=home,authentication";
+  const fields = "_fields=url,home,authentication";
+  let result: SiteDiscovery = { ok: false, error: "not_wordpress" };
   for (const url of [
     `${siteUrl}/wp-json/?${fields}`,
     `${siteUrl}/?rest_route=/&${fields}`,
   ]) {
-    let res: Response;
     try {
-      res = await guardedFetch(url, {
+      const res = await guardedFetch(url, {
         headers: { accept: "application/json" },
         signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
       });
+      result = await readIndexResponse(res, url);
     } catch {
       return { ok: false, error: "unreachable" };
     }
-    if (res.status === 404) {
-      await res.body?.cancel().catch(() => {});
-      continue;
-    }
-    if (
-      !res.ok ||
-      Number(res.headers.get("content-length")) > MAX_INDEX_BYTES
-    ) {
-      await res.body?.cancel().catch(() => {});
-      if (res.status === 401 || res.status === 403) {
-        return { ok: false, error: "rest_blocked" };
-      }
-      return {
-        ok: false,
-        error: res.status >= 500 ? "unreachable" : "not_wordpress",
-      };
-    }
-    const body = await res.json().catch(() => undefined);
-    return readRestIndex(body);
+    if (result.ok || result.error !== "not_wordpress") return result;
   }
-  return { ok: false, error: "not_wordpress" };
+  return result;
 }
 
 function callbackUrl(orgSlug: string, state: string, rejected: boolean) {
@@ -220,7 +267,11 @@ export type CallbackCheck =
 
 /**
  * Whether a spent state lets this callback connect: unexpired, started by
- * the same user in the same org, approved, for the site it started with.
+ * the same user in the same org, approved, and for the site it started
+ * with. WordPress echoes its `siteurl`: the one the index named, or, when
+ * the start skipped the index, the typed address or a path under it (a
+ * WordPress installed in its own directory). The connection gets the
+ * address the REST API answers on.
  */
 export function checkCallback(
   state: WordpressConnectState | null,
@@ -243,11 +294,14 @@ export function checkCallback(
     return { ok: false, result: "rejected" };
   }
   const site = normalizeSiteUrl(site_url ?? "");
-  if ("error" in site || site.url !== state.siteUrl) {
+  if (
+    "error" in site ||
+    !(site.url === state.siteUrl || site.url.startsWith(`${state.homeUrl}/`))
+  ) {
     return { ok: false, result: "site_mismatch" };
   }
   if (!user_login || !password) return { ok: false, result: "failed" };
-  return { ok: true, siteUrl: state.siteUrl, username: user_login, password };
+  return { ok: true, siteUrl: state.homeUrl, username: user_login, password };
 }
 
 /** One connection per org and site, so approving again updates it. */
@@ -261,14 +315,17 @@ export function wordpressConnectionId(
   return `conn_wp_${hash.slice(0, 24)}`;
 }
 
-/** The connection as stored: same shape as vtex/shopify/wake's. */
+/**
+ * The connection as stored: URL and credentials in the configuration
+ * state, as vtex/shopify/wake's. No `connection_token`: the MCP's own token
+ * is added per request, and an older row's is cleared.
+ */
 export function wordpressConnectionData(input: {
   organizationId: string;
   userId: string;
   siteUrl: string;
   username: string;
   password: string;
-  token: string;
 }): Partial<ConnectionEntity> & { id: string } {
   const app = { app_id: APP_ID, app_name: APP_NAME };
   return {
@@ -282,7 +339,7 @@ export function wordpressConnectionData(input: {
     ...app,
     connection_type: "HTTP",
     connection_url: WORDPRESS_SELFHOSTED_MCP_URL,
-    connection_token: input.token,
+    connection_token: null,
     configuration_state: {
       siteUrl: input.siteUrl,
       username: input.username,
@@ -294,47 +351,48 @@ export function wordpressConnectionData(input: {
   };
 }
 
+/**
+ * Creates the connection, or replaces the credentials of the one already
+ * there for this site, which takes permission to update connections.
+ */
 async function saveConnection(
   ctx: StudioContext,
+  organizationId: string,
   data: Partial<ConnectionEntity> & { id: string },
 ): Promise<ConnectionEntity> {
-  try {
-    return await ctx.storage.connections.create(data);
-  } catch (error) {
-    // Another callback for the same site inserted it first.
-    if (
-      error instanceof Error &&
-      error.message === "Connection ID already exists"
-    ) {
-      return ctx.storage.connections.update(data.id, data);
-    }
-    throw error;
-  }
+  const existing = await ctx.storage.connections.findById(
+    data.id,
+    organizationId,
+  );
+  if (!existing) return ctx.storage.connections.createNew(data);
+  await ctx.access.fork().check("COLLECTION_CONNECTIONS_UPDATE");
+  return ctx.storage.connections.update(data.id, data);
 }
 
 /**
  * Lets Dex use the connection now, as an approved permission request would:
  * the whole connection, added to the org's `bot-extras` role. Only when the
  * person connecting may edit roles (owner or admin) and Dex is a member with
- * that role; otherwise Dex asks for it with a permission request.
+ * that role; otherwise Dex asks for it with a permission request. Whether
+ * Dex has it.
  */
 async function grantToDex(
   ctx: StudioContext,
   organizationId: string,
   connectionId: string,
-): Promise<void> {
-  if (!hasAdminRole(ctx.organization?.role)) return;
+): Promise<boolean> {
+  if (!hasAdminRole(ctx.organization?.role)) return false;
   const dexId = await dexUserId(ctx.db);
-  if (!dexId) return;
+  if (!dexId) return false;
   const member = await ctx.db
     .selectFrom("member")
     .select("role")
     .where("organizationId", "=", organizationId)
     .where("userId", "=", dexId)
     .executeTakeFirst();
-  if (!rolesOf(member?.role).includes(BOT_EXTRAS_ROLE)) return;
+  if (!rolesOf(member?.role).includes(BOT_EXTRAS_ROLE)) return false;
   await ensureBotExtrasRole(ctx.db, organizationId);
-  await ctx.storage.permissionRequests.addToRole(
+  return ctx.storage.permissionRequests.addToRole(
     organizationId,
     BOT_EXTRAS_ROLE,
     { [connectionId]: ["*"] },
@@ -418,6 +476,7 @@ export const createWordpressConnectRoutes = () => {
       ? {
           ok: true,
           siteUrl: typed.url,
+          homeUrl: typed.url,
           authorizeEndpoint: `${typed.url}/wp-admin/authorize-application.php`,
         }
       : await discoverSite(typed.url);
@@ -426,6 +485,7 @@ export const createWordpressConnectRoutes = () => {
       organizationId: org.id,
       userId,
       siteUrl: found.siteUrl,
+      homeUrl: found.homeUrl,
     });
     return c.json({
       authorizeUrl: authorizeUrl(
@@ -463,23 +523,23 @@ export const createWordpressConnectRoutes = () => {
       c.req.query(),
     );
     if (!checked.ok) return back(checked.result);
-    const token = getSettings().wordpressSelfhostedMcpToken;
-    if (!token) return back("unavailable");
+    if (!getSettings().wordpressSelfhostedMcpToken) return back("unavailable");
 
     let connection: ConnectionEntity;
     try {
       connection = await saveConnection(
         ctx,
+        org.id,
         wordpressConnectionData({
           organizationId: org.id,
           userId,
           siteUrl: checked.siteUrl,
           username: checked.username,
           password: checked.password,
-          token,
         }),
       );
     } catch (error) {
+      if (error instanceof ForbiddenError) return back("forbidden");
       console.error("[wordpress-connect] saving the connection failed", {
         organizationId: org.id,
         message: error instanceof Error ? error.message : String(error),
@@ -487,8 +547,9 @@ export const createWordpressConnectRoutes = () => {
       return back("failed");
     }
     invalidateConnectionCaches(connection.id);
+    let granted = false;
     try {
-      await grantToDex(ctx, org.id, connection.id);
+      granted = await grantToDex(ctx, org.id, connection.id);
     } catch (error) {
       console.error(
         "[wordpress-connect] granting the connection to Dex failed",
@@ -500,7 +561,7 @@ export const createWordpressConnectRoutes = () => {
     }
     // A channel bot that sent the link goes on without waiting.
     void notifyConnected(org.id, connection.id);
-    return back("connected");
+    return back(granted ? "connected" : "connected_no_dex");
   });
 
   return app;

@@ -277,6 +277,8 @@ export const common = {
   "common.connectWp.opening": "Opening WordPress…",
   "common.connectWp.continueAnyway": "Open WordPress anyway",
   "common.connectWp.connected": "Done, Dex can now edit your site",
+  "common.connectWp.dexNeedsAccess":
+    "Dex still needs access to it: an owner or admin of this organization can give it when Dex asks.",
   "common.connectWp.backToWhatsapp": "Back to WhatsApp",
   "common.connectWp.problemTitle": "WordPress isn't connected",
   "common.connectWp.tryAgain": "Try again",

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { WORDPRESS_SELFHOSTED_MCP_URL } from "../../mcp-clients/outbound/service-tokens";
 import {
   authorizeUrl,
   checkCallback,
   normalizeSiteUrl,
+  readIndexResponse,
   readRestIndex,
-  WORDPRESS_SELFHOSTED_MCP_URL,
   wordpressConnectionData,
   wordpressConnectionId,
 } from "./wordpress-connect";
@@ -21,7 +22,7 @@ describe("normalizeSiteUrl", () => {
       ["https://example.com/blog/wp-login.php", "https://example.com/blog"],
       ["https://example.com/?p=1#top", "https://example.com"],
       ["https://bücher.example", "https://xn--bcher-kva.example"],
-    ]) {
+    ] as const) {
       expect(normalizeSiteUrl(raw)).toEqual({ url });
     }
   });
@@ -50,62 +51,168 @@ describe("normalizeSiteUrl", () => {
 });
 
 describe("readRestIndex", () => {
+  const fetched =
+    "https://example.com/wp-json/?_fields=url,home,authentication";
   const authorization =
     "https://example.com/wp/wp-admin/authorize-application.php";
+  const index = (over: object = {}) => ({
+    url: "https://example.com/wp",
+    home: "https://example.com",
+    authentication: {
+      "application-passwords": { endpoints: { authorization } },
+    },
+    ...over,
+  });
 
-  it("reads the site's home and its authorize screen", () => {
-    expect(
-      readRestIndex({
-        home: "https://Example.com/",
-        authentication: {
-          "application-passwords": { endpoints: { authorization } },
-        },
-      }),
-    ).toEqual({
+  it("reads the WordPress address, the site address and the authorize screen", () => {
+    expect(readRestIndex(index(), fetched)).toEqual({
       ok: true,
-      siteUrl: "https://example.com",
+      siteUrl: "https://example.com/wp",
+      homeUrl: "https://example.com",
       authorizeEndpoint: authorization,
     });
+    // Older answers without `url`: WordPress lives at the site address.
+    expect(readRestIndex(index({ url: undefined }), fetched)).toMatchObject({
+      ok: true,
+      siteUrl: "https://example.com",
+    });
+    // Read from www, the site says its apex (or the other way round).
+    expect(
+      readRestIndex(index(), "https://www.example.com/wp-json/"),
+    ).toMatchObject({ ok: true, homeUrl: "https://example.com" });
   });
 
   it("says when application passwords aren't offered", () => {
     for (const authentication of [[], {}, undefined, { other: {} }]) {
-      expect(
-        readRestIndex({ home: "https://example.com", authentication }),
-      ).toEqual({ ok: false, error: "no_app_passwords" });
+      expect(readRestIndex(index({ authentication }), fetched)).toEqual({
+        ok: false,
+        error: "no_app_passwords",
+      });
     }
     expect(
-      readRestIndex({
-        home: "https://example.com",
-        authentication: {
-          "application-passwords": {
-            endpoints: {
-              authorization: authorization.replace("https", "http"),
+      readRestIndex(
+        index({
+          authentication: {
+            "application-passwords": {
+              endpoints: {
+                authorization: authorization.replace("https", "http"),
+              },
             },
           },
-        },
-      }),
+        }),
+        fetched,
+      ),
     ).toEqual({ ok: false, error: "no_app_passwords" });
   });
 
   it("says when the site's own address is http", () => {
-    expect(
-      readRestIndex({
-        home: "http://example.com",
-        authentication: {
-          "application-passwords": { endpoints: { authorization } },
-        },
-      }),
-    ).toEqual({ ok: false, error: "not_https" });
+    for (const over of [
+      { home: "http://example.com" },
+      { url: "http://example.com" },
+    ]) {
+      expect(readRestIndex(index(over), fetched)).toEqual({
+        ok: false,
+        error: "not_https",
+      });
+    }
   });
 
-  it("says when the answer isn't a WordPress index", () => {
-    for (const body of [undefined, null, "<html>", {}, { home: 1 }]) {
-      expect(readRestIndex(body)).toEqual({
+  it("refuses an index that names another host", () => {
+    for (const over of [
+      { home: "https://169.254.169.254" },
+      { url: "https://10.0.0.5/wp" },
+      { home: "https://metadata.internal.example" },
+      {
+        authentication: {
+          "application-passwords": {
+            endpoints: {
+              authorization:
+                "https://attacker.example/authorize-application.php",
+            },
+          },
+        },
+      },
+    ]) {
+      expect(readRestIndex(index(over), fetched)).toEqual({
         ok: false,
         error: "not_wordpress",
       });
     }
+    expect(
+      readRestIndex(index({ home: "https://localhost" }), fetched),
+    ).toEqual({ ok: false, error: "not_wordpress" });
+  });
+
+  it("says when the answer isn't a WordPress index", () => {
+    for (const body of [undefined, null, "<html>", {}, { home: 1 }]) {
+      expect(readRestIndex(body, fetched)).toEqual({
+        ok: false,
+        error: "not_wordpress",
+      });
+    }
+  });
+});
+
+describe("readIndexResponse", () => {
+  const fetched = "https://example.com/wp-json/";
+  const body = JSON.stringify({
+    url: "https://example.com",
+    home: "https://example.com",
+    authentication: {
+      "application-passwords": {
+        endpoints: {
+          authorization:
+            "https://example.com/wp-admin/authorize-application.php",
+        },
+      },
+    },
+  });
+
+  it("reads a JSON index", async () => {
+    expect(
+      await readIndexResponse(new Response(body, { status: 200 }), fetched),
+    ).toMatchObject({ ok: true, siteUrl: "https://example.com" });
+  });
+
+  it("tells a blocked REST API from a missing or broken site", async () => {
+    const cases: [number, "rest_blocked" | "not_wordpress" | "unreachable"][] =
+      [
+        [401, "rest_blocked"],
+        [403, "rest_blocked"],
+        [404, "not_wordpress"],
+        [410, "not_wordpress"],
+        [500, "unreachable"],
+        [503, "unreachable"],
+      ];
+    for (const [status, error] of cases) {
+      expect(
+        await readIndexResponse(new Response("{}", { status }), fetched),
+      ).toEqual({ ok: false, error });
+    }
+  });
+
+  it("reads an HTML page (no pretty permalinks, a firewall) as no index", async () => {
+    expect(
+      await readIndexResponse(
+        new Response("<!doctype html><title>Home</title>", { status: 200 }),
+        fetched,
+      ),
+    ).toEqual({ ok: false, error: "not_wordpress" });
+  });
+
+  it("stops reading a body past its cap, even without a length", async () => {
+    const chunk = new TextEncoder().encode(" ".repeat(64 * 1024));
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    expect(
+      await readIndexResponse(new Response(stream, { status: 200 }), fetched),
+    ).toEqual({ ok: false, error: "not_wordpress" });
+    expect(sent).toBeLessThan(2_000_000);
   });
 });
 
@@ -143,6 +250,7 @@ describe("checkCallback", () => {
   const state = {
     ...who,
     siteUrl: "https://example.com",
+    homeUrl: "https://example.com",
     expiresAt: new Date(now.getTime() + 60_000),
   };
   const approved = {
@@ -183,11 +291,12 @@ describe("checkCallback", () => {
   });
 
   it("reads WordPress's reject URL and its success=false", () => {
-    for (const query of [
+    const queries: Record<string, string>[] = [
       { state: "s", rejected: "1" },
       { state: "s", rejected: "1", success: "false" },
       { state: "s", success: "false" },
-    ]) {
+    ];
+    for (const query of queries) {
       expect(checkCallback(state, who, query, now)).toEqual({
         ok: false,
         result: "rejected",
@@ -195,11 +304,33 @@ describe("checkCallback", () => {
     }
   });
 
+  it("connects WordPress installed in its own directory to the site address", () => {
+    const own = { ...state, siteUrl: "https://example.com/wp" };
+    expect(
+      checkCallback(
+        own,
+        who,
+        { ...approved, site_url: "https://example.com/wp" },
+        now,
+      ),
+    ).toMatchObject({ ok: true, siteUrl: "https://example.com" });
+    // Without the index, a path under the typed address is the same install.
+    expect(
+      checkCallback(
+        state,
+        who,
+        { ...approved, site_url: "https://example.com/wp" },
+        now,
+      ),
+    ).toMatchObject({ ok: true, siteUrl: "https://example.com" });
+  });
+
   it("refuses credentials for another site", () => {
     for (const site_url of [
       "https://other.example",
       "https://www.example.com",
-      "https://example.com/blog",
+      "https://example.com.evil.example",
+      "https://example.comx/wp",
       "http://example.com",
       "",
     ]) {
@@ -237,10 +368,9 @@ describe("wordpressConnectionData", () => {
     siteUrl: "https://example.com/blog",
     username: "editor",
     password: "app-password",
-    token: "mcp-token",
   };
 
-  it("stores the MCP's token and the site's credentials in the state", () => {
+  it("stores the site's credentials in the state and no token", () => {
     const data = wordpressConnectionData(input);
     expect(data).toMatchObject({
       id: wordpressConnectionId("org_1", "https://example.com/blog"),
@@ -252,7 +382,7 @@ describe("wordpressConnectionData", () => {
       app_name: "wordpress-selfhosted",
       connection_type: "HTTP",
       connection_url: WORDPRESS_SELFHOSTED_MCP_URL,
-      connection_token: "mcp-token",
+      connection_token: null,
       configuration_state: {
         siteUrl: "https://example.com/blog",
         username: "editor",

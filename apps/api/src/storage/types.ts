@@ -3292,6 +3292,7 @@ export interface Database {
     organization_id: string;
     user_id: string;
     site_url: string;
+    home_url: string;
     expires_at: ColumnType<Date, Date, never>;
     created_at: ColumnType<Date, Date | string | undefined, never>;
   };

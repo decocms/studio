@@ -129,14 +129,23 @@ function ConnectWordpress() {
     .filter(Boolean)
     .join(" · ");
 
-  if (result === "connected") {
+  if (result === "connected" || result === "connected_no_dex") {
+    const dex = result === "connected";
     return (
       <ConnectScreen
         connected
         logo={<Logo />}
-        title={t("common.connectWp.connected")}
+        title={
+          dex
+            ? t("common.connectWp.connected")
+            : t("common.connectLink.connected", { name: NAME })
+        }
         who={who}
-        footer={t("common.connectLink.connectedNote")}
+        footer={
+          dex
+            ? t("common.connectLink.connectedNote")
+            : t("common.connectWp.dexNeedsAccess")
+        }
       >
         <Button size="lg" asChild>
           <a href="whatsapp://">{t("common.connectWp.backToWhatsapp")}</a>
@@ -171,7 +180,8 @@ function ConnectWordpress() {
   }
 
   if (available.isPending) return <CenteredSpinner />;
-  if (!available.data) {
+  // A failed check shows the form: starting says what is wrong.
+  if (available.data === false) {
     return (
       <ConnectScreen
         problem="unavailable"
