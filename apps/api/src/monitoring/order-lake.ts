@@ -11,6 +11,9 @@
 import { queryCustomerLake } from "../customer-lake/client";
 import {
   BUCKETS_PER_DAY,
+  CARD_DECLINE_MIN,
+  CARD_SETTLE,
+  CARD_WINDOW,
   DAYS_AGO,
   type DayAgo,
   type DaySeries,
@@ -85,6 +88,30 @@ const EVENTS_SQL = byDay(
   GROUP BY days_ago, bucket`,
   ["canceled", "denied"],
 );
+
+// `card_failures`' window: a customer is anyone who paid by card (an order
+// without a customer key counts as its own), and got through when one of their
+// card orders was not canceled within CARD_DECLINE_MIN. Events after `at` are
+// not read, so a replayed tick gets the same answer.
+const CARDS_SQL = `
+  SELECT uniqExact(customer) AS tried, uniqExactIf(customer, NOT declined) AS approved
+  FROM (
+    SELECT if(o.customer_key = '', o.order_id, o.customer_key) AS customer,
+      ifNull(e.order_id != ''
+        AND e.canceled_at <= o.created_at + INTERVAL ${CARD_DECLINE_MIN} MINUTE, 0) AS declined
+    FROM (
+      SELECT order_id, customer_key, created_at FROM customer_lake.orders FINAL
+      WHERE connection_id = {conn:String} AND source_status != ''
+        AND has(payment_methods, 'credit_card')
+        AND created_at >= {from:DateTime64(3, 'UTC')} AND created_at < {to:DateTime64(3, 'UTC')}
+    ) AS o
+    LEFT JOIN (
+      SELECT order_id, min(changed_at) AS canceled_at FROM customer_lake.order_events
+      WHERE connection_id = {conn:String} AND status = 'canceled'
+        AND changed_at >= {from:DateTime64(3, 'UTC')} AND changed_at < ${AT}
+      GROUP BY order_id
+    ) AS e ON e.order_id = o.order_id
+  )`;
 
 // Chart only, for reference days before the install's first event:
 // `updated_at` is an order's last change, which for a canceled order is usually
@@ -308,7 +335,8 @@ export async function loadStoreDay(
   if (!timezone) return null;
 
   const params = { conn: connectionId, tz: timezone, at: toLakeTime(at) };
-  const [orders, events, [first], backfill, approx, channels] =
+  const done = doneBuckets(at, timezone);
+  const [orders, events, [first], backfill, cards, approx, channels] =
     await Promise.all([
       queryBuckets(organizationId, ORDERS_SQL, params),
       queryBuckets(organizationId, EVENTS_SQL, params),
@@ -320,6 +348,25 @@ export async function loadStoreDay(
         });
         return [];
       }),
+      // Without it `card_failures` reads as low volume; the other rules stand.
+      queryCustomerLake(organizationId, CARDS_SQL, {
+        ...params,
+        from: toLakeTime(
+          localBucketStart(at, timezone, done - CARD_SETTLE - CARD_WINDOW),
+        ),
+        to: toLakeTime(localBucketStart(at, timezone, done - CARD_SETTLE)),
+      }).then(
+        ([row]) => ({
+          tried: Number(row?.tried ?? 0),
+          approved: Number(row?.approved ?? 0),
+        }),
+        (err) => {
+          console.warn("[order-monitor] card orders read failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return undefined;
+        },
+      ),
       // Chart only: don't sink the real orders/events data over this.
       opts.approximate
         ? queryBuckets(organizationId, APPROX_CANCELS_SQL, params).catch(
@@ -366,7 +413,7 @@ export async function loadStoreDay(
   return {
     timezone,
     currency,
-    done: doneBuckets(at, timezone),
+    done,
     now: localMinutes(at, timezone) / 15,
     days,
     dstBuckets: dstBuckets(at, timezone),
@@ -384,6 +431,7 @@ export async function loadStoreDay(
         ? { oldest: Math.max(...backfill.map((r) => Number(r.days_ago))) }
         : {}),
     },
+    cards,
     approximate,
     channels,
   };
