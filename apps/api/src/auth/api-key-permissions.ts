@@ -15,9 +15,11 @@
 
 import { CONNECTION_SCOPE_KEY } from "@decocms/shared/auth/connection-scope";
 import {
+  deniedName,
   listDenies,
   listGrants,
   listsAllow,
+  PERMISSION_WILDCARD,
 } from "@decocms/shared/auth/permission-list";
 import type { Permission } from "../storage/types";
 
@@ -45,35 +47,115 @@ export function apiKeyForSessionCall(ctx: {
 /**
  * Does a stored permission map grant the requested permission?
  *
- * Both are `{ resource: [tools] }` maps. Every (resource, tool) in `requested`
- * must be allowed by the resource's own list or the wildcard `"*"` resource,
- * read together with the permission-list rules (`*` grants all, `!tool` and
- * `!*` deny, a denial wins). For a connection resource (anything but `self`)
- * the reserved `connections` list can also grant or deny the whole
- * connection, and its denial wins over both lists. Returns false on the first
- * uncovered entry (fail-closed); an empty/absent map grants nothing.
+ * Both are `{ resource: [tools] }` maps. A call check names concrete tools
+ * (`{ <resource>: [<tool>] }`); every (resource, tool) must be allowed by the
+ * resource's own list or the wildcard `"*"` resource, read together with the
+ * permission-list rules (`*` grants all, `!tool` and `!*` deny, a denial
+ * wins). For a connection resource (anything but `self`) the reserved
+ * `connections` list can also grant or deny the whole connection, and its
+ * denial wins over both lists. Fail-closed: an empty/absent map grants
+ * nothing.
+ *
+ * A request carrying wildcards, denials or reserved keys is an allowlist being
+ * granted (a child key, a role) and is checked as a subset instead: see
+ * {@link grantCovers}.
  */
 export function checkApiKeyPermission(
   granted: Permission,
   requested: Permission,
 ): boolean {
+  if (!isCallRequest(requested)) return grantCovers(granted, requested);
   for (const [resource, tools] of Object.entries(requested)) {
-    const lists = [granted[resource], granted[WILDCARD_RESOURCE]];
-    const connectionScope =
-      resource === "self" ? undefined : granted[CONNECTION_SCOPE_KEY];
-    if (listDenies(connectionScope, resource)) return false;
-    const wholeConnection = listGrants(connectionScope, resource);
-
     for (const tool of tools) {
-      if (wholeConnection) {
-        if (lists.some((list) => listDenies(list, tool))) return false;
-        continue;
-      }
-      if (!listsAllow(lists, tool)) return false;
+      if (!allowsCall(granted, resource, tool)) return false;
     }
   }
-
   return true;
+}
+
+/** One (resource, tool) call under a map, by the rules above. */
+function allowsCall(map: Permission, resource: string, tool: string): boolean {
+  const lists = [map[resource], map[WILDCARD_RESOURCE]];
+  const connectionScope =
+    resource === "self" ? undefined : map[CONNECTION_SCOPE_KEY];
+  if (listDenies(connectionScope, resource)) return false;
+  if (listGrants(connectionScope, resource)) {
+    return !lists.some((list) => listDenies(list, tool));
+  }
+  return listsAllow(lists, tool);
+}
+
+function isCallRequest(requested: Permission): boolean {
+  return Object.entries(requested).every(
+    ([resource, tools]) =>
+      resource !== WILDCARD_RESOURCE &&
+      resource !== CONNECTION_SCOPE_KEY &&
+      tools.every(
+        (tool) => tool !== PERMISSION_WILDCARD && deniedName(tool) === null,
+      ),
+  );
+}
+
+// Stand-ins for every resource and tool neither map names. Unnamed ones all
+// read the same, so checking one of each covers them all.
+const UNLISTED_RESOURCE = "\u0000unlisted-resource";
+const UNLISTED_TOOL = "\u0000unlisted-tool";
+
+/**
+ * Does `granted` allow every call `requested` would allow?
+ *
+ * Checked per (resource, tool) rather than entry by entry: a requested `*` is
+ * only covered when the parent grants it AND the child repeats every denial
+ * the parent has for that resource and for `*`, which no single-entry check
+ * sees (`{ self: ["*"] }` under `{ self: ["*", "!X"] }` would hold X). The
+ * answer only depends on which names the lists mention, so the names in
+ * either map plus one unlisted resource and tool decide it exactly.
+ *
+ * A list of nothing but denials grants nothing, yet it is refused: in a call
+ * check it can only be a tool literally named `!x`, which must not pass as a
+ * no-op.
+ */
+function grantCovers(granted: Permission, requested: Permission): boolean {
+  if (
+    Object.values(requested).some(
+      (tools) =>
+        tools.length > 0 && tools.every((tool) => deniedName(tool) !== null),
+    )
+  ) {
+    return false;
+  }
+  const resources = new Set(["self", UNLISTED_RESOURCE]);
+  for (const map of [granted, requested]) {
+    for (const key of Object.keys(map)) resources.add(key);
+    for (const name of namesIn(map[CONNECTION_SCOPE_KEY])) resources.add(name);
+  }
+  resources.delete(WILDCARD_RESOURCE);
+  resources.delete(CONNECTION_SCOPE_KEY);
+
+  for (const resource of resources) {
+    const tools = new Set([UNLISTED_TOOL]);
+    for (const map of [granted, requested]) {
+      for (const name of namesIn(map[resource])) tools.add(name);
+      for (const name of namesIn(map[WILDCARD_RESOURCE])) tools.add(name);
+    }
+    for (const tool of tools) {
+      if (
+        allowsCall(requested, resource, tool) &&
+        !allowsCall(granted, resource, tool)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** The names a list grants or denies, wildcard aside. */
+function namesIn(list: readonly string[] | undefined): string[] {
+  if (!list) return [];
+  return list
+    .map((entry) => deniedName(entry) ?? entry)
+    .filter((name) => name !== PERMISSION_WILDCARD);
 }
 
 /**
