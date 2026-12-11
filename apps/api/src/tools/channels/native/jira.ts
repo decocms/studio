@@ -10,9 +10,10 @@ import type { StudioContext } from "@/core/studio-context";
 import { boardConversationEvent } from "@/jira/channel-mapper";
 import { BACKFILL_DEFAULT_DAYS } from "@/jira/channel-sync";
 import {
-  type JiraBoard,
+  dropCachedBoards,
   JiraClient,
   jiraRefusalOf,
+  listAllBoardsCached,
   normalizeSiteUrl,
 } from "@/jira/client";
 import { enqueueJiraBackfill } from "@/jira/dbos-jira-channel-sync";
@@ -24,20 +25,8 @@ import type { WorkerActor, WorkerTool } from "../worker";
 
 const BOARD_ID = /^board:(\d+)$/;
 
-/** Boards `list_boards` reads, past Jira's own pages. */
-const MAX_LISTED_BOARDS = 1000;
-
 /** Boards one selection may hold. */
 const MAX_SELECTED_BOARDS = 100;
-
-/** How long `list_boards` answers from what it read, unless `refresh`. */
-const BOARDS_TTL_MS = 5 * 60 * 1000;
-const BOARDS_CACHE_SIZE = 100;
-
-const boardsCache = new Map<
-  string,
-  { at: number; boards: JiraBoard[]; truncated: boolean }
->();
 
 export const JiraCredentialsSchema = z.object({
   site_url: z.string().trim().min(1).max(255),
@@ -74,28 +63,6 @@ async function integrationOf(
 const clientOf = (integration: OrgJiraIntegration) =>
   new JiraClient(integration.siteUrl, integration.email, integration.apiToken);
 
-async function cachedBoards(
-  target: ChannelTarget,
-  client: JiraClient,
-  refresh: boolean,
-) {
-  const hit = boardsCache.get(target.connectionId);
-  if (!refresh && hit && Date.now() - hit.at < BOARDS_TTL_MS) return hit;
-  const read = await client.listBoards(undefined, MAX_LISTED_BOARDS + 1);
-  const entry = {
-    at: Date.now(),
-    boards: read.slice(0, MAX_LISTED_BOARDS),
-    truncated: read.length > MAX_LISTED_BOARDS,
-  };
-  boardsCache.delete(target.connectionId);
-  boardsCache.set(target.connectionId, entry);
-  for (const key of boardsCache.keys()) {
-    if (boardsCache.size <= BOARDS_CACHE_SIZE) break;
-    boardsCache.delete(key);
-  }
-  return entry;
-}
-
 /** The connection's board conversations: the ones selected, and the rest. */
 async function boardConversations(ctx: StudioContext, target: ChannelTarget) {
   const rows = await ctx.storage.channels.listConversationRaws(
@@ -112,7 +79,11 @@ async function listBoards(
   refresh: boolean,
 ) {
   const client = clientOf(await integrationOf(ctx, target));
-  const { boards, truncated } = await cachedBoards(target, client, refresh);
+  const { boards, truncated } = await listAllBoardsCached(
+    target.connectionId,
+    client,
+    { refresh },
+  );
   const selected = new Set(
     (await boardConversations(ctx, target))
       .filter((row) => !row.deleted)
@@ -230,7 +201,7 @@ async function disconnect(ctx: StudioContext, target: ChannelTarget) {
       target.connectionId,
     );
   }
-  boardsCache.delete(target.connectionId);
+  dropCachedBoards(target.connectionId);
   return {
     disconnected: true,
     note: "Studio no longer reads this Jira site. Remove the webhook that points at Studio in Jira (Settings → System → WebHooks), or Jira keeps sending to it.",

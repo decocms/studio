@@ -9455,6 +9455,7 @@ export interface StudioToolIO {
         projectKey?: string | undefined;
         projectName?: string | undefined;
       }[];
+      truncated: boolean;
     };
   };
   JIRA_BOARD_COLUMNS_LIST: {

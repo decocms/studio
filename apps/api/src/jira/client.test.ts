@@ -1,4 +1,4 @@
-import { describe, expect, it, mock } from "bun:test";
+import { afterEach, describe, expect, it, mock } from "bun:test";
 import {
   adfToMarkdown,
   collectMentionAccountIds,
@@ -11,6 +11,8 @@ import {
   textToAdf,
   JiraClient,
   JiraUserDirectory,
+  listAllBoardsCached,
+  MAX_LISTED_BOARDS,
   mediaUuidFromLocation,
   narrowJql,
 } from "./client";
@@ -848,52 +850,164 @@ describe("JiraClient", () => {
       globalThis.fetch = originalFetch;
     }
   });
+});
 
-  // A site with more boards than the first pages hold reaches the rest by name.
-  it("lists boards page by page, filtered by name when searching", async () => {
+describe("JiraClient.listAllBoards", () => {
+  const originalFetch = globalThis.fetch;
+
+  /** A site holding `total` boards, paged the way Jira pages them. Board
+   *  names are generated ("EX1 board") and only the project names differ. */
+  function fakeSite(total: number, opts: { ignoreMaxResults?: boolean } = {}) {
     const urls: URL[] = [];
-    const originalFetch = globalThis.fetch;
     globalThis.fetch = mock(async (url: string) => {
       const parsed = new URL(url);
       urls.push(parsed);
       const startAt = Number(parsed.searchParams.get("startAt"));
+      const max = opts.ignoreMaxResults
+        ? 50
+        : Number(parsed.searchParams.get("maxResults"));
+      const values = [];
+      for (let id = startAt + 1; id <= Math.min(total, startAt + max); id++) {
+        values.push({
+          id,
+          name: `EX${id} board`,
+          type: "kanban",
+          location: { projectKey: `EX${id}`, projectName: `Team ${id}` },
+        });
+      }
       return new Response(
-        JSON.stringify({
-          values: [
-            {
-              id: startAt + 1,
-              name: `Board ${startAt + 1}`,
-              type: "kanban",
-              location: { projectKey: "EX", projectName: "Example" },
-            },
-          ],
-          isLast: startAt > 0,
-        }),
+        JSON.stringify({ values, isLast: startAt + values.length >= total }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }) as unknown as typeof fetch;
+    return { urls };
+  }
 
-    try {
-      const client = new JiraClient(
-        "https://acme.atlassian.net",
-        "user@example.com",
-        "token",
-      );
-      const all = await client.listBoards();
-      expect(all.map((board) => board.id)).toEqual([1, 2]);
-      expect(urls.map((url) => url.searchParams.has("name"))).toEqual([
-        false,
-        false,
-      ]);
+  const client = () =>
+    new JiraClient("https://example.atlassian.net", "e@example.com", "tok");
 
-      urls.length = 0;
-      await client.listBoards("Team & Ops");
-      expect(urls[0]?.pathname).toBe("/rest/agile/1.0/board");
-      expect(urls[0]?.searchParams.get("name")).toBe("Team & Ops");
-      expect(urls[0]?.searchParams.get("startAt")).toBe("0");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("reads every page until Jira says it was the last", async () => {
+    const { urls } = fakeSite(120);
+
+    const { boards, truncated } = await client().listAllBoards();
+
+    expect(boards).toHaveLength(120);
+    expect(truncated).toBe(false);
+    expect(boards[119]).toEqual({
+      id: 120,
+      name: "EX120 board",
+      type: "kanban",
+      projectKey: "EX120",
+      projectName: "Team 120",
+    });
+    expect(urls.map((url) => url.searchParams.get("startAt"))).toEqual([
+      "0",
+      "50",
+      "100",
+    ]);
+    // The search happens locally: Jira's `name` filter never sees it.
+    expect(urls.every((url) => !url.searchParams.has("name"))).toBe(true);
+    expect(urls[0]?.pathname).toBe("/rest/agile/1.0/board");
+  });
+
+  it("stops at the cap and says the list is truncated", async () => {
+    const { urls } = fakeSite(2000);
+
+    const { boards, truncated } = await client().listAllBoards();
+
+    expect(boards).toHaveLength(MAX_LISTED_BOARDS);
+    expect(truncated).toBe(true);
+    expect(urls).toHaveLength(MAX_LISTED_BOARDS / 50);
+  });
+
+  it("asks only for what fits under a smaller cap", async () => {
+    const { urls } = fakeSite(200);
+
+    const { boards, truncated } = await client().listAllBoards(70);
+
+    expect(boards.map((board) => board.id)).toEqual(
+      Array.from({ length: 70 }, (_, i) => i + 1),
+    );
+    expect(truncated).toBe(true);
+    expect(urls.map((url) => url.searchParams.get("maxResults"))).toEqual([
+      "50",
+      "20",
+    ]);
+  });
+
+  it("is not truncated when the site holds exactly the cap", async () => {
+    fakeSite(100);
+
+    expect((await client().listAllBoards(100)).truncated).toBe(false);
+  });
+
+  it("counts boards Jira sent past `maxResults` as truncated", async () => {
+    fakeSite(60, { ignoreMaxResults: true });
+
+    const { boards, truncated } = await client().listAllBoards(30);
+
+    expect(boards).toHaveLength(30);
+    expect(truncated).toBe(true);
+  });
+});
+
+describe("listAllBoardsCached", () => {
+  const list = (id: number) => ({
+    boards: [{ id, name: `B${id}`, type: "scrum" }],
+    truncated: false,
+  });
+
+  it("answers repeat and concurrent calls from one read", async () => {
+    const listAllBoards = mock(async () => list(1));
+    const key = `cache-${crypto.randomUUID()}`;
+
+    const [a, b] = await Promise.all([
+      listAllBoardsCached(key, { listAllBoards }),
+      listAllBoardsCached(key, { listAllBoards }),
+    ]);
+    const c = await listAllBoardsCached(key, { listAllBoards });
+
+    expect(a).toEqual(list(1));
+    expect(b).toEqual(list(1));
+    expect(c).toEqual(list(1));
+    expect(listAllBoards).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again on refresh, and per key", async () => {
+    let id = 0;
+    const listAllBoards = mock(async () => list(++id));
+    const key = `cache-${crypto.randomUUID()}`;
+
+    await listAllBoardsCached(key, { listAllBoards });
+    const fresh = await listAllBoardsCached(
+      key,
+      { listAllBoards },
+      { refresh: true },
+    );
+    await listAllBoardsCached(`${key}-other`, { listAllBoards });
+
+    expect(fresh).toEqual(list(2));
+    expect(listAllBoards).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not keep a failed read", async () => {
+    let fail = true;
+    const listAllBoards = mock(async () => {
+      if (fail) throw new Error("Jira is down");
+      return list(1);
+    });
+    const key = `cache-${crypto.randomUUID()}`;
+
+    await expect(listAllBoardsCached(key, { listAllBoards })).rejects.toThrow(
+      "Jira is down",
+    );
+    fail = false;
+
+    expect(await listAllBoardsCached(key, { listAllBoards })).toEqual(list(1));
   });
 });
 

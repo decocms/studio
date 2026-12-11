@@ -15,7 +15,15 @@ import {
   getUserId,
   type StudioContext,
 } from "@/core/studio-context";
-import { JiraClient, normalizeSiteUrl } from "@/jira/client";
+import {
+  boardSearchFields,
+  matchesBoardSearch,
+} from "@decocms/shared/jira/board-search";
+import {
+  JiraClient,
+  listAllBoardsCached,
+  normalizeSiteUrl,
+} from "@/jira/client";
 import type { OrgJiraIntegration } from "@/storage/types";
 
 /** The API token never leaves the server — outputs carry the rest.
@@ -185,15 +193,19 @@ export const JIRA_BOARDS_LIST = defineTool({
   name: "JIRA_BOARDS_LIST",
   description:
     "List the Jira boards visible to the connected credentials — for picking " +
-    "which board the integration watches. Returns at most 200; pass `query` " +
-    "to search board names past them.",
+    "which board the integration watches. Reads up to 1000 boards " +
+    "(`truncated` is true past that); pass `query` to keep only boards " +
+    "whose project name, board name, project key or id contain every word.",
   inputSchema: z.object({
     query: z
       .string()
       .trim()
       .max(255)
       .optional()
-      .describe("Case-insensitive substring of the board's name"),
+      .describe(
+        "Words to match against project name, board name, project key and " +
+          "id — case- and accent-insensitive, all words required",
+      ),
   }),
   outputSchema: z.object({
     boards: z.array(
@@ -205,6 +217,7 @@ export const JIRA_BOARDS_LIST = defineTool({
         projectName: z.string().optional(),
       }),
     ),
+    truncated: z.boolean(),
   }),
   handler: async (input, ctx) => {
     requireAuth(ctx);
@@ -216,7 +229,22 @@ export const JIRA_BOARDS_LIST = defineTool({
       integration.email,
       integration.apiToken,
     );
-    return { boards: await client.listBoards(input.query || undefined) };
+    // Keyed by site and account too, so new credentials read afresh.
+    const { boards, truncated } = await listAllBoardsCached(
+      `${integration.id}:${integration.siteUrl}:${integration.email}`,
+      client,
+    );
+    // Filtered here rather than by Jira's `name`, which misses a board
+    // searched by its project name.
+    const query = input.query ?? "";
+    return {
+      boards: query
+        ? boards.filter((board) =>
+            matchesBoardSearch(boardSearchFields(board), query),
+          )
+        : boards,
+      truncated,
+    };
   },
 });
 
