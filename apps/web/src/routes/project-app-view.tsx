@@ -8,14 +8,13 @@ import {
   useProjectContext,
   useMCPClient,
   useMCPToolsList,
-  useMCPToolCall,
-  usePrefetchUiResourceHtml,
+  useMCPToolCallQuery,
 } from "@/sdk";
 import type {
   McpUiDisplayMode,
   McpUiMessageRequest,
 } from "@modelcontextprotocol/ext-apps";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { contentBlocksToTiptapDoc } from "@decocms/shared/mcp-apps/content-blocks";
 import { MCPAppRenderer } from "@/mcp-apps/mcp-app-renderer";
 import {
@@ -70,11 +69,6 @@ function AppRenderer({
   // The cacheable GET (ETag, IndexedDB warm start) serves every connection but
   // Studio's own `_self` one, which keeps the JSON-RPC read.
   const viaGet = !connectionId.endsWith("_self");
-  // The HTML doesn't depend on the tool result: fetch it while the tool call
-  // below suspends, instead of after it (one Studio → MCP hop less to wait).
-  usePrefetchUiResourceHtml(
-    viaGet ? { orgSlug, connectionId, uri: resourceURI } : null,
-  );
   const navigate = useNavigate();
   const { sendMessage } = useChatStream();
   const { setAppContext, clearAppContext } = useChatPrefs();
@@ -102,11 +96,20 @@ function AppRenderer({
     ...args,
     ...(tool.annotations?.readOnlyHint && initialSearchArgs),
   };
-  const { data: toolResult } = useMCPToolCall({
+  // Not suspending: the app's HTML loads and its iframe boots while the entry
+  // tool runs (they don't depend on each other); the bridge sends the result to
+  // the view when it lands. A failed call reaches the view as a tool error.
+  const call = useMCPToolCallQuery({
     client,
     toolName: tool.name,
     toolArguments: toolInput,
   });
+  const toolResult: CallToolResult | undefined = call.error
+    ? {
+        isError: true,
+        content: [{ type: "text", text: call.error.message }],
+      }
+    : call.data;
 
   const clientId = getGatewayClientId(tool._meta);
   const strippedName = stripToolNamespace(tool.name, clientId);
