@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
 import { isNativeSource, NATIVE_SOURCES } from "@/storage/channels";
-import { listedActions } from "../action-binding";
+import { inventory, listedActions } from "../action-binding";
 import { nativeProviderOf } from "./index";
 import { jiraProvider } from "./jira";
 
@@ -20,7 +20,7 @@ describe("native providers", () => {
     }
   });
 
-  test("jira is native, on the org's integration, and lists its setup actions, each one Studio runs", async () => {
+  test("jira is native, on the org's integration, and lists its setup, send and read actions, each one inventoried", async () => {
     expect(nativeProviderOf("jira")).toBe(jiraProvider);
     expect(jiraProvider).toMatchObject({
       source: "jira",
@@ -33,9 +33,24 @@ describe("native providers", () => {
       "save_board_selection",
       "backfill_board",
       "disconnect",
+      "send_message",
+      "transition_issue",
+      "assign_issue",
+      "edit_labels",
+      "create_issue",
+      "add_remote_link",
+      "list_transitions",
+      "search_issues",
     ]);
     expect(listedActions("jira", await jiraProvider.listTools())).toHaveLength(
       tools.length,
+    );
+    // And every inventoried action is one it has.
+    expect([...tools].sort()).toEqual(
+      inventory()
+        .filter(({ source }) => source === "jira")
+        .map(({ tool }) => tool)
+        .sort(),
     );
     await expect(
       jiraProvider.callTool({

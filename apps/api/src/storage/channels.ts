@@ -998,6 +998,28 @@ export class ChannelsStorage {
     return Number(res.numUpdatedRows) > 0;
   }
 
+  /**
+   * What a native source kept on one message not deleted (`raw`): what an
+   * action reads back of an item, such as a Jira issue's key.
+   */
+  async messageRaw(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    messageId: string,
+  ): Promise<Record<string, unknown> | null> {
+    const row = await this.db
+      .selectFrom("channels.messages")
+      .select("raw")
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("external_id", "=", messageId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    return (row?.raw as Record<string, unknown> | null | undefined) ?? null;
+  }
+
   /** An org's virtual connections (one, when `connectionId` is given). */
   async listVirtualConnections(
     organizationId: string,

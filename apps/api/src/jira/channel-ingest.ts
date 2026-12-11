@@ -90,6 +90,24 @@ export interface Board {
   cursor: unknown;
 }
 
+/** A board conversation's cached scope while fresh; null when it must be read again. */
+export function cachedBoardScope(
+  raw: unknown,
+  now: Date,
+): { scopeJql: string; projectKeys: string[] } | null {
+  const cached = BoardRawSchema.safeParse(raw);
+  if (
+    !cached.success ||
+    now.getTime() - Date.parse(cached.data.scopeJqlAt) >= BOARD_SCOPE_MAX_AGE_MS
+  ) {
+    return null;
+  }
+  return {
+    scopeJql: cached.data.scopeJql,
+    projectKeys: cached.data.projectKeys,
+  };
+}
+
 const message = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
@@ -127,16 +145,11 @@ export async function loadBoards(
   for (const row of rows) {
     const boardId = BOARD_ID.exec(row.id)?.[1];
     if (!boardId) continue;
-    const cached = BoardRawSchema.safeParse(row.raw);
-    if (
-      cached.success &&
-      now.getTime() - Date.parse(cached.data.scopeJqlAt) <
-        BOARD_SCOPE_MAX_AGE_MS
-    ) {
+    const cached = cachedBoardScope(row.raw, now);
+    if (cached) {
       boards.push({
         conversationId: row.id,
-        scopeJql: cached.data.scopeJql,
-        projectKeys: cached.data.projectKeys,
+        ...cached,
         refreshed: null,
         cursor: row.raw?.cursor,
       });

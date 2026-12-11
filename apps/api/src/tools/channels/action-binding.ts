@@ -15,7 +15,13 @@ import {
 } from "@decocms/shared/organization/home-mount";
 import { CHANNEL_SOURCES, providerOf } from "./provider";
 
-export type ActionScope = "channels:send" | "channels:manage";
+/**
+ * What running an action takes. `channels:read` is a live read at the
+ * source (a Jira issue's transitions, a search); it runs for whoever runs
+ * `channels:send` actions, so it opens nothing new. Unrelated to the
+ * `channels:read` tool capability, whose name it only shares.
+ */
+export type ActionScope = "channels:send" | "channels:read" | "channels:manage";
 
 /**
  * A file the caller names by its path in its own organization's files:
@@ -47,6 +53,8 @@ export interface ActionSpec {
    * names the message of it the action is about, and must be given. `shape`
    * leaves out ids the worker would send through some other account;
    * `shapeOn` lets more through on an account of the hub's kind it names.
+   * `root` is the shape of a thread's root message id: the message named
+   * must be one.
    */
   conversation?: {
     arg: string;
@@ -54,6 +62,7 @@ export interface ActionSpec {
     message?: string;
     shape?: RegExp;
     shapeOn?: Record<string, RegExp>;
+    root?: RegExp;
   };
   /**
    * The argument naming a queued message, which must be one the account
@@ -310,6 +319,7 @@ export function bindAction(
       message: messageArg,
       shape,
       shapeOn,
+      root,
     } = spec.conversation;
     const named = forward[arg];
     if (typeof named !== "string" || named.length === 0) {
@@ -327,6 +337,9 @@ export function bindAction(
     if (id !== undefined || messageArg) {
       if (typeof id !== "string" || !id) {
         throw new Error(`'${idArg}' must be a message id.`);
+      }
+      if (root && !root.test(id)) {
+        throw new Error(`'${idArg}' must name a thread's root message.`);
       }
       messageId = id;
     }

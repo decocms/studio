@@ -1209,8 +1209,13 @@ export class JiraClient {
     markdown: string,
     {
       header,
+      footer,
       media,
-    }: { header?: string; media?: ReadonlyMap<string, AdfMedia> } = {},
+    }: {
+      header?: string;
+      footer?: string;
+      media?: ReadonlyMap<string, AdfMedia>;
+    } = {},
   ): Promise<{ id: string }> {
     const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}/comment`;
     const post = (body: unknown) =>
@@ -1220,11 +1225,13 @@ export class JiraClient {
         { idempotent: false },
       );
     try {
-      return await post(markdownToAdf(markdown, { header, media }));
+      return await post(markdownToAdf(markdown, { header, footer, media }));
     } catch (err) {
       if (!(err instanceof JiraRequestError) || err.status !== 400) throw err;
       console.warn(`[jira] comment rejected as ADF, posting flat: ${err}`);
-      return post(textToAdf(header ? `${header}\n${markdown}` : markdown));
+      return post(
+        textToAdf([header, markdown, footer].filter((part) => part).join("\n")),
+      );
     }
   }
 
@@ -1412,6 +1419,8 @@ export class JiraClient {
     issueTypeId: string;
     summary: string;
     description?: string;
+    /** A last line under the description (`markdownToAdf`'s `footer`). */
+    footer?: string;
     fields?: Record<string, unknown>;
   }): Promise<{ id: string; key: string }> {
     const post = (description: unknown) =>
@@ -1431,14 +1440,80 @@ export class JiraClient {
         },
         { idempotent: false },
       );
-    if (!params.description) return post(undefined);
+    const { description = "", footer } = params;
+    if (!description && !footer) return post(undefined);
     try {
-      return await post(markdownToAdf(params.description));
+      return await post(markdownToAdf(description, { footer }));
     } catch (err) {
       if (!(err instanceof JiraRequestError) || err.status !== 400) throw err;
       console.warn(`[jira] description rejected as ADF, posting flat: ${err}`);
-      return post(textToAdf(params.description));
+      return post(
+        textToAdf([description, footer].filter((part) => part).join("\n")),
+      );
     }
+  }
+
+  /** Assign the issue to an account, or unassign it (`null`). */
+  async assignIssue(
+    issueIdOrKey: string,
+    accountId: string | null,
+  ): Promise<void> {
+    await this.request<void>(
+      `/rest/api/3/issue/${encodeURIComponent(issueIdOrKey)}/assignee`,
+      { method: "PUT", body: JSON.stringify({ accountId }) },
+    );
+  }
+
+  /** Add and remove labels; adding one it has, or removing one it lacks, is a no-op. */
+  async editLabels(
+    issueIdOrKey: string,
+    change: { add: readonly string[]; remove: readonly string[] },
+  ): Promise<void> {
+    await this.request<void>(
+      `/rest/api/3/issue/${encodeURIComponent(issueIdOrKey)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          update: {
+            labels: [
+              ...change.add.map((label) => ({ add: label })),
+              ...change.remove.map((label) => ({ remove: label })),
+            ],
+          },
+        }),
+      },
+    );
+  }
+
+  /**
+   * The account id of the person with this email, among the site's users
+   * the credential sees. Jira hides most addresses, so a search that finds
+   * exactly one person counts too; none, or several without the address,
+   * is null.
+   */
+  async findUserByEmail(email: string): Promise<string | null> {
+    const query = new URLSearchParams({ query: email, maxResults: "10" });
+    const found = await this.request<
+      Array<{
+        accountId?: unknown;
+        accountType?: unknown;
+        emailAddress?: unknown;
+      }>
+    >(`/rest/api/3/user/search?${query}`);
+    const people = (Array.isArray(found) ? found : []).filter(
+      (user) =>
+        typeof user.accountId === "string" &&
+        user.accountId !== "" &&
+        user.accountType !== "app",
+    );
+    const wanted = email.trim().toLowerCase();
+    const exact = people.find(
+      (user) =>
+        typeof user.emailAddress === "string" &&
+        user.emailAddress.toLowerCase() === wanted,
+    );
+    const person = exact ?? (people.length === 1 ? people[0] : undefined);
+    return person ? String(person.accountId) : null;
   }
 
   /** The keys of the issues linked to this one, by link type name. */

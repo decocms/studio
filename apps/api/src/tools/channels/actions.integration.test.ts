@@ -1,10 +1,12 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
   expect,
   it,
+  mock,
 } from "bun:test";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
@@ -24,6 +26,7 @@ import {
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
 import { OrgFs } from "../../file-storage/org-fs";
+import fixture from "../../jira/fixtures/channel-issue.json";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
@@ -33,6 +36,7 @@ import { OrgFsEntryStorage } from "../../storage/org-fs";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
 import {
+  NOT_ITS_MESSAGE as NOT_ITS_MESSAGE_TEXT,
   CHANNELS_ACTION_CALL,
   CHANNELS_ACTION_LIST,
   CHANNELS_ACTION_SEND,
@@ -42,6 +46,7 @@ import {
   CHANNELS_CONNECTION_ROTATE_TOKEN,
   CHANNELS_LABEL_CREATE,
 } from "./index";
+import { jiraProvider } from "./native/jira";
 import { callWorkerTool } from "./worker";
 
 /**
@@ -99,6 +104,134 @@ function boundAuthFor(principal: Principal): BoundAuthClient {
 }
 
 type Call = { auth: string | null; name: string; arguments: unknown };
+
+/** A Jira write or read the fake site saw. */
+type JiraCall = { method: string; path: string; body: unknown };
+
+/**
+ * A stand-in Jira site at its HTTP boundary: issue 10001 (`EX-1`) on board
+ * 42, which takes comments, transitions, labels, an assignee, links and new
+ * issues, and reads the issue back with what was written.
+ */
+function fakeJira() {
+  const calls: JiraCall[] = [];
+  const comments: unknown[] = structuredClone(fixture.comments);
+  const handle = (method: string, url: URL, body: unknown): unknown => {
+    const path = url.pathname;
+    if (method === "POST" && path === "/rest/api/3/issue/EX-1/comment") {
+      const id = String(50001 + comments.length);
+      comments.push({
+        id,
+        author: { accountId: "acc-bot", displayName: "Studio Bot" },
+        body: (body as { body: unknown }).body,
+        created: "2026-11-05T10:00:00.000-0300",
+        updated: "2026-11-05T10:00:00.000-0300",
+      });
+      return { id };
+    }
+    if (method === "GET" && path === "/rest/api/3/issue/10001") {
+      return {
+        ...fixture.issue,
+        fields: {
+          ...fixture.issue.fields,
+          comment: { comments, total: comments.length },
+        },
+        changelog: {
+          histories: fixture.changelog,
+          total: fixture.changelog.length,
+        },
+      };
+    }
+    if (path === "/rest/api/3/search/jql") {
+      const jql = url.searchParams.get("jql") ?? "";
+      if (jql.endsWith("AND (id = 10001)"))
+        return { issues: [{ id: "10001" }] };
+      const issue = {
+        id: "10001",
+        key: "EX-1",
+        fields: {
+          summary: "Checkout fails",
+          status: { name: "To Do" },
+          issuetype: { name: "Bug" },
+          updated: "2026-11-05T10:00:00.000-0300",
+        },
+      };
+      // The same issue twice: a search answers it once.
+      return { issues: [issue, issue], nextPageToken: null };
+    }
+    if (path === "/rest/api/3/issue/EX-1/transitions") {
+      return method === "GET"
+        ? {
+            transitions: [
+              { id: "31", name: "Start", to: { name: "In Progress" } },
+            ],
+          }
+        : undefined;
+    }
+    if (method === "GET" && path === "/rest/api/3/user/search") {
+      return [
+        {
+          accountId: "acc-ana",
+          accountType: "atlassian",
+          emailAddress: "ana@example.com",
+        },
+      ];
+    }
+    if (
+      method === "PUT" &&
+      (path === "/rest/api/3/issue/EX-1/assignee" ||
+        path === "/rest/api/3/issue/EX-1")
+    ) {
+      return undefined;
+    }
+    if (method === "POST" && path === "/rest/api/3/issue/EX-1/remotelink") {
+      return { id: 9 };
+    }
+    if (path === "/rest/agile/1.0/board/42") {
+      return { location: { projectKey: "EX" } };
+    }
+    if (path === "/rest/api/3/issue/createmeta/EX/issuetypes") {
+      return { issueTypes: [{ id: "1", name: "Task" }] };
+    }
+    if (path === "/rest/api/3/issue/createmeta/EX/issuetypes/1") {
+      return { fields: [] };
+    }
+    if (method === "POST" && path === "/rest/api/3/issue") {
+      return { id: "10002", key: "EX-2" };
+    }
+    return new Response(`not stubbed: ${method} ${path}`, { status: 404 });
+  };
+  const original = globalThis.fetch;
+  const fetchMock = mock(async (input: unknown, init?: RequestInit) => {
+    const url = new URL(String(input));
+    // Only the Jira site is faked; the fake worker is still reached.
+    if (url.host !== "example.atlassian.net") {
+      return original(input as Request, init);
+    }
+    const method = init?.method ?? "GET";
+    const body =
+      typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    calls.push({ method, path: url.pathname, body });
+    const out = handle(method, url, body);
+    if (out instanceof Response) return out;
+    return new Response(out === undefined ? "" : JSON.stringify(out), {
+      status: out === undefined ? 204 : 200,
+    });
+  });
+  return { calls, fetchMock };
+}
+
+/** What a Jira call sent; throws when there was no such call. */
+function sentBy<T>(call: JiraCall | undefined): T {
+  if (!call) throw new Error("Jira wasn't called");
+  return call.body as T;
+}
+
+/** The text of every paragraph of an ADF document, in order. */
+const adfParagraphs = (doc: unknown): string[] =>
+  (
+    (doc as { content?: { content?: { text?: string }[] }[] }).content ?? []
+  ).map((p) => (p.content ?? []).map((c) => c.text ?? "").join(""));
 
 describe("CHANNELS_ACTION tools", () => {
   let database: StudioDatabase;
@@ -173,6 +306,7 @@ describe("CHANNELS_ACTION tools", () => {
         ORG_ID,
       ),
       storage: { channels, users, organizationSettings, jiraIntegrations },
+      db: database.db,
       orgFs: orgFsOf(ORG_ID),
     } as unknown as StudioContext;
   }
@@ -1093,33 +1227,131 @@ describe("CHANNELS_ACTION tools", () => {
   });
 
   describe("on a native connection", () => {
+    const BOARD = "board:42";
+    const ISSUE = "issue:10001";
     let jiraId: string;
+    let jira: ReturnType<typeof fakeJira>;
+    const originalFetch = globalThis.fetch;
+    const writes = () => jira.calls.filter((c) => c.method !== "GET");
 
     beforeAll(async () => {
-      // Saving the credential creates the site's connection.
+      // Saving the credential creates the site's connection and the board.
       const integration = await jiraIntegrations.upsert({
         organizationId: ORG_ID,
         siteUrl: "https://example.atlassian.net",
         email: "bot@example.com",
         apiToken: "token",
-        boardId: null,
-        boardName: null,
+        boardId: "42",
+        boardName: "Board 42",
         enabled: true,
         createdBy: USER_ID,
       });
       if (!integration.connectionId) throw new Error("no connection");
       jiraId = integration.connectionId;
+      await channels.ingest(ORG_ID, jiraId, [
+        {
+          type: "conversation.upsert",
+          conversation: {
+            id: BOARD,
+            // Fresh, so ingestion doesn't read the board again.
+            raw: {
+              scopeJql: 'project = "EX"',
+              scopeJqlAt: new Date().toISOString(),
+              projectKeys: ["EX"],
+            },
+          },
+        },
+        {
+          type: "conversation.upsert",
+          conversation: {
+            id: "board:43",
+            raw: {
+              scopeJql: 'project = "OPS"',
+              scopeJqlAt: new Date().toISOString(),
+              projectKeys: ["OPS"],
+            },
+          },
+        },
+        {
+          type: "message.upsert",
+          message: {
+            id: ISSUE,
+            conversation_id: BOARD,
+            thread_id: ISSUE,
+            ts: new Date("2026-11-01T10:00:00Z"),
+            text: "**EX-1** Checkout fails",
+            raw: { key: "EX-1" },
+          },
+        },
+        {
+          type: "message.upsert",
+          message: {
+            id: "comment:40001",
+            conversation_id: BOARD,
+            thread_id: ISSUE,
+            ts: new Date("2026-11-02T10:00:00Z"),
+            text: "fixed",
+          },
+        },
+      ]);
+      // The board existed before its first ingest: Studio sets what keys read.
+      await channels.labelConversation(ORG_ID, {
+        connectionId: jiraId,
+        conversationId: BOARD,
+        add: [acmeValueId],
+        remove: [],
+        visibility: "external",
+      });
     });
 
-    it("lists its provider's actions with no worker configured", async () => {
+    beforeEach(() => {
+      jira = fakeJira();
+      globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    /** The comment's text as the channel stores it. */
+    const storedText = async (messageId: string) =>
+      (
+        await database.db
+          .selectFrom("channels.messages")
+          .select("text")
+          .where("connection_id", "=", jiraId)
+          .where("external_id", "=", messageId)
+          .where("deleted_at", "is", null)
+          .executeTakeFirst()
+      )?.text ?? null;
+
+    it("lists its provider's actions with their scope, with no worker configured", async () => {
       configure({});
       const { actions, owner } = await list(undefined, jiraId);
       expect(owner).toBeNull();
-      expect(actions.map((a) => [a.name, a.scope, a.owner_only])).toEqual([
-        ["list_boards", "channels:manage", false],
-        ["save_board_selection", "channels:manage", false],
-        ["backfill_board", "channels:manage", false],
-        ["disconnect", "channels:manage", false],
+      expect(actions.every((a) => !a.owner_only)).toBe(true);
+      expect(Object.fromEntries(actions.map((a) => [a.name, a.scope]))).toEqual(
+        {
+          list_boards: "channels:manage",
+          save_board_selection: "channels:manage",
+          backfill_board: "channels:manage",
+          disconnect: "channels:manage",
+          send_message: "channels:send",
+          transition_issue: "channels:send",
+          assign_issue: "channels:send",
+          edit_labels: "channels:send",
+          create_issue: "channels:send",
+          add_remote_link: "channels:send",
+          list_transitions: "channels:read",
+          search_issues: "channels:read",
+        },
+      );
+      const schema = actions.find((a) => a.name === "send_message")
+        ?.input_schema as { properties?: Record<string, unknown> } | undefined;
+      expect(Object.keys(schema?.properties ?? {})).toEqual([
+        "conversation_id",
+        "thread",
+        "text",
       ]);
     });
 
@@ -1130,13 +1362,298 @@ describe("CHANNELS_ACTION tools", () => {
         unknown,
       );
       await expect(
-        send("send_message", { text: "hi" }, undefined, jiraId),
+        send("delete_issue", { conversation_id: BOARD }, undefined, jiraId),
       ).rejects.toThrow(unknown);
       configure({ whatsapp: `http://127.0.0.1:${worker.port}` });
       await expect(
         call("restart_number", {}, undefined, jiraId),
       ).rejects.toThrow(unknown);
       expect(calls).toEqual([]);
+      expect(jira.calls).toEqual([]);
+    });
+
+    it("comments as the credential's account with a footer naming the member, and the comment is in the channel at once", async () => {
+      const member: Principal = {
+        kind: "member",
+        role: "owner",
+        email: `${USER_ID}@test.com`,
+      };
+      const { result } = await send(
+        "send_message",
+        {
+          conversation_id: BOARD,
+          thread: ISSUE,
+          text: "Fixed in **retry.ts**",
+        },
+        member,
+        jiraId,
+      );
+      expect(result).toEqual({
+        ok: true,
+        id: "comment:50003",
+        embedded_images: [],
+      });
+      const posted = writes();
+      expect(posted.map((c) => `${c.method} ${c.path}`)).toEqual([
+        "POST /rest/api/3/issue/EX-1/comment",
+      ]);
+      const body = sentBy<{ body: unknown }>(posted[0]).body;
+      expect(adfParagraphs(body)).toEqual([
+        "Fixed in retry.ts",
+        "via deco Studio, by Test user_1",
+      ]);
+      // No webhook ran: the action read the issue back itself.
+      expect(await storedText("comment:50003")).toContain(
+        "via deco Studio, by Test user_1",
+      );
+    });
+
+    it("names the key's creator on a share key's send, and tells the key only the outcome", async () => {
+      const { result } = await send(
+        "send_message",
+        { conversation_id: BOARD, thread: ISSUE, text: "From the client" },
+        shareKey(),
+        jiraId,
+      );
+      expect(result).toEqual({ ok: true, id: "comment:50003" });
+      const body = sentBy<{ body: unknown }>(writes()[0]).body;
+      expect(adfParagraphs(body).at(-1)).toBe(
+        "via deco Studio, by Test user_1",
+      );
+    });
+
+    it("names who asked on a send made on their behalf", async () => {
+      // A channel added with a key acts as the key's creator for the asker.
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem-asker', 'user_123', ${OTHER_ORG_ID}, 'member', ${new Date().toISOString()})
+        ON CONFLICT DO NOTHING
+      `.execute(database.db);
+      await sql`UPDATE "user" SET "emailVerified" = true WHERE id = 'user_123'`.execute(
+        database.db,
+      );
+      const asker = {
+        auth: { user: { id: "user_123" } },
+        organization: { id: OTHER_ORG_ID, slug: OTHER_ORG_ID },
+        storage: { channels, users, organizationSettings, jiraIntegrations },
+        db: database.db,
+        orgFs: null,
+      } as unknown as StudioContext;
+      await jiraProvider.callTool({
+        ctx: asker,
+        target: { organizationId: ORG_ID, connectionId: jiraId },
+        tool: "send_message",
+        args: { conversation_id: BOARD, thread: ISSUE, text: "Please check" },
+        actor: {
+          viewer: `${USER_ID}@test.com`,
+          onBehalfOf: `user_123@test.com (org ${OTHER_ORG_ID})`,
+        },
+        signal: new AbortController().signal,
+      });
+      const body = sentBy<{ body: unknown }>(writes()[0]).body;
+      expect(adfParagraphs(body).at(-1)).toBe(
+        "via deco Studio, by Test user_123",
+      );
+    });
+
+    it("acts on an issue by its stored key, and reads it back after a write", async () => {
+      expect(
+        await send(
+          "transition_issue",
+          { conversation_id: BOARD, message_id: ISSUE, to: "in progress" },
+          undefined,
+          jiraId,
+        ),
+      ).toEqual({ result: { ok: true, status: "In Progress" } });
+      expect(writes()).toEqual([
+        {
+          method: "POST",
+          path: "/rest/api/3/issue/EX-1/transitions",
+          body: { transition: { id: "31" } },
+        },
+      ]);
+      expect(
+        jira.calls.some(
+          (c) => c.method === "GET" && c.path === "/rest/api/3/issue/10001",
+        ),
+      ).toBe(true);
+    });
+
+    it("assigns by email, edits labels and links, each at its endpoint", async () => {
+      const on = { conversation_id: BOARD, message_id: ISSUE };
+      await send(
+        "assign_issue",
+        { ...on, email: "ana@example.com" },
+        undefined,
+        jiraId,
+      );
+      await send(
+        "assign_issue",
+        { ...on, account_id: null },
+        undefined,
+        jiraId,
+      );
+      await send(
+        "edit_labels",
+        { ...on, add: ["ops"], remove: ["old"] },
+        undefined,
+        jiraId,
+      );
+      await send(
+        "add_remote_link",
+        { ...on, url: "https://example.com/pr/1", title: "PR" },
+        undefined,
+        jiraId,
+      );
+      expect(writes()).toEqual([
+        {
+          method: "PUT",
+          path: "/rest/api/3/issue/EX-1/assignee",
+          body: { accountId: "acc-ana" },
+        },
+        {
+          method: "PUT",
+          path: "/rest/api/3/issue/EX-1/assignee",
+          body: { accountId: null },
+        },
+        {
+          method: "PUT",
+          path: "/rest/api/3/issue/EX-1",
+          body: { update: { labels: [{ add: "ops" }, { remove: "old" }] } },
+        },
+        {
+          method: "POST",
+          path: "/rest/api/3/issue/EX-1/remotelink",
+          body: { object: { url: "https://example.com/pr/1", title: "PR" } },
+        },
+      ]);
+      await expect(
+        send(
+          "assign_issue",
+          { ...on, account_id: "acc-ana", email: "ana@example.com" },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow("either account_id");
+    });
+
+    it("creates an issue in the board's project with the footer and its parent's key", async () => {
+      const { result } = await send(
+        "create_issue",
+        {
+          conversation_id: BOARD,
+          summary: "Follow-up",
+          description: "Found while fixing EX-1",
+          labels: ["ops"],
+          parent: ISSUE,
+        },
+        { kind: "member", role: "owner", email: `${USER_ID}@test.com` },
+        jiraId,
+      );
+      expect(result).toEqual({
+        ok: true,
+        id: "issue:10002",
+        key: "EX-2",
+        url: "https://example.atlassian.net/browse/EX-2",
+      });
+      const create = writes().find((c) => c.path === "/rest/api/3/issue");
+      const { fields } = sentBy<{ fields: Record<string, unknown> }>(create);
+      expect(fields).toMatchObject({
+        project: { key: "EX" },
+        issuetype: { id: "1" },
+        summary: "Follow-up",
+        labels: ["ops"],
+        parent: { key: "EX-1" },
+      });
+      expect(adfParagraphs(fields.description)).toEqual([
+        "Found while fixing EX-1",
+        "via deco Studio, by Test user_1",
+      ]);
+    });
+
+    it("runs a channels:read action for a caller with channels:send, never through CHANNELS_ACTION_CALL", async () => {
+      const on = { conversation_id: BOARD, message_id: ISSUE };
+      expect(await send("list_transitions", on, undefined, jiraId)).toEqual({
+        result: {
+          transitions: [{ id: "31", name: "Start", to: "In Progress" }],
+        },
+      });
+      const { result } = await send(
+        "search_issues",
+        { conversation_id: BOARD, jql: 'status = "To Do"' },
+        undefined,
+        jiraId,
+      );
+      expect(result).toEqual({
+        issues: [
+          {
+            message_id: ISSUE,
+            key: "EX-1",
+            url: "https://example.atlassian.net/browse/EX-1",
+            summary: "Checkout fails",
+            status: "To Do",
+            type: "Bug",
+            updated: "2026-11-05T10:00:00.000-0300",
+          },
+        ],
+        truncated: false,
+      });
+      const search = jira.calls.find(
+        (c) => c.path === "/rest/api/3/search/jql",
+      );
+      expect(search).toBeDefined();
+      await expect(
+        call("list_transitions", on, undefined, jiraId),
+      ).rejects.toThrow("run it with CHANNELS_ACTION_SEND");
+      await expect(
+        send("list_transitions", on, { kind: "member", role: "user" }, jiraId),
+      ).rejects.toThrow("Access denied");
+      expect(writes()).toEqual([]);
+    });
+
+    it("refuses a message that isn't an issue of that board, before Jira hears of it", async () => {
+      await expect(
+        send(
+          "transition_issue",
+          { conversation_id: BOARD, message_id: "comment:40001", to: "Done" },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow("must name a thread's root message");
+      await expect(
+        send(
+          "transition_issue",
+          { conversation_id: "board:43", message_id: ISSUE, to: "Done" },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow(NOT_ITS_MESSAGE_TEXT);
+      await expect(
+        send(
+          "create_issue",
+          {
+            conversation_id: "board:43",
+            summary: "x",
+            description: "y",
+            parent: ISSUE,
+          },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow("isn't on that board");
+      expect(jira.calls).toEqual([]);
+    });
+
+    it("a share key runs no read action", async () => {
+      await expect(
+        send(
+          "list_transitions",
+          { conversation_id: BOARD, message_id: ISSUE },
+          shareKey(),
+          jiraId,
+        ),
+      ).rejects.toThrow("not run 'list_transitions'");
+      expect(jira.calls).toEqual([]);
     });
 
     it("can't be created with an ingestion token, nor have one rotated", async () => {
