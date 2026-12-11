@@ -16,7 +16,7 @@ describe("serviceTokenFor", () => {
     for (const url of [
       `${WORDPRESS_SELFHOSTED_MCP_URL}/`,
       `${WORDPRESS_SELFHOSTED_MCP_URL}?x=1`,
-      "https://sites-wordpress-selfhosted.deco.site.evil.example/mcp",
+      "https://wordpress-selfhosted-mcp.decocms.com.evil.example/mcp",
       "https://evil.example/mcp",
       null,
       undefined,

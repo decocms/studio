@@ -7,7 +7,7 @@
 import { getSettings } from "@/settings";
 
 export const WORDPRESS_SELFHOSTED_MCP_URL =
-  "https://sites-wordpress-selfhosted.deco.site/mcp";
+  "https://wordpress-selfhosted-mcp.decocms.com/mcp";
 
 export function serviceTokenFor(url: string | null | undefined): string | null {
   if (url === WORDPRESS_SELFHOSTED_MCP_URL) {
