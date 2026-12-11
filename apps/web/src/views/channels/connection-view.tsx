@@ -73,6 +73,7 @@ import {
 } from "./sharing.tsx";
 import { IngestPanel } from "./ingest-panel.tsx";
 import { PICKER_SOURCES } from "./ingest-picker.ts";
+import { JiraPanel } from "./jira-panel.tsx";
 import { ThreadPanel } from "./thread-panel.tsx";
 import { threadedChat } from "./threads.ts";
 import { homeFileUrl, toChat } from "./to-chat.ts";
@@ -531,7 +532,13 @@ function Overview({ connection }: { connection: Connection }) {
           <IngestPanel connection={connection} />
         )}
 
-      {!connection.virtual && (
+      {connection.source === "jira" && !connection.virtual && canManage && (
+        <JiraPanel connection={connection} />
+      )}
+
+      {/* Where a worker posts with the connection's token; a source read
+          with the organization's own integration has none. */}
+      {!connection.virtual && connection.credential === "connection-token" && (
         <section className="flex flex-col gap-2">
           <h3 className="text-sm font-medium text-foreground">
             {t("channels.ingest.title")}
@@ -569,7 +576,7 @@ function Fact({
 }
 
 /** The skins that draw threads: a thread's replies fold under its first message. */
-const THREADED = new Set(["gchat", "slack", "discord"]);
+const THREADED = new Set(["gchat", "slack", "discord", "jira"]);
 
 /**
  * The open conversation in its channel's skin, newest at the bottom. The
@@ -704,7 +711,13 @@ function Reader({
                 renderText={
                   skin === "transcript"
                     ? undefined
-                    : (m) => <ChatText text={m.text ?? ""} open={openLink} />
+                    : (m) => (
+                        <ChatText
+                          text={m.text ?? ""}
+                          open={openLink}
+                          markdown={skin === "jira" || undefined}
+                        />
+                      )
                 }
                 header={
                   messages.hasNextPage ? (

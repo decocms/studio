@@ -215,6 +215,24 @@ const MessageSchema = z.object({
    * caller's own Studio credentials. Null everywhere else.
    */
   author_avatar_url: z.string().nullable(),
+  /**
+   * An issue's card, on the issue's own message (`kind: "issue"`, Jira): its
+   * key, link, status (`status_category`: `new`, `indeterminate`, `done`),
+   * assignee, type and priority. Null on every other message.
+   */
+  issue: z
+    .object({
+      key: z.string(),
+      url: z.string().nullable(),
+      status: z.string().nullable(),
+      status_category: z.string().nullable(),
+      assignee: z
+        .object({ id: z.string(), name: z.string().nullable() })
+        .nullable(),
+      issue_type: z.string().nullable(),
+      priority: z.string().nullable(),
+    })
+    .nullable(),
 });
 
 const limit = (max: number) => z.number().int().min(1).max(max).default(50);
