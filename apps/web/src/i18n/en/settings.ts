@@ -67,6 +67,10 @@ export const settings = {
     "Optional. Without it, an issue entering an automated status is picked up on the next 5-minute check; with it, the run starts once the card has stayed put for 20 seconds.",
   "settings.jira.webhookCopy": "Copy",
   "settings.jira.webhookCopied": "Webhook URL copied",
+  "settings.jira.channelNoticeTitle": "Also in Channels",
+  "settings.jira.channelNoticeDescription":
+    "This Jira site is now a channel connection. Its boards and automations are moving there.",
+  "settings.jira.channelNoticeLink": "Open in Channels",
   "settings.jira.webhookStep1":
     "In Jira, open Settings (gear icon) → System → Webhooks. This requires a Jira admin.",
   "settings.jira.webhookStep2":

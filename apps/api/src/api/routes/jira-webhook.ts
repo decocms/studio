@@ -3,8 +3,9 @@
  *
  * The trigger behind the integration: an `issue_updated` event whose changelog
  * carries a status change starts a durable wait for the card to settle; once it
- * has, the status it rests in is checked against the org's `jira_transition`
- * triggers and, when one matches, its automation fires on the issue
+ * has, the status it rests in is checked against the `jira_transition`
+ * triggers of the boards the issue is on and, when one matches, its
+ * automation fires on the issue
  * (`jira/trigger.ts`). Everything
  * else is acknowledged and dropped.
  *
@@ -24,6 +25,7 @@ import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { enqueueJiraSettle } from "@/jira/dbos-jira-trigger-sweep";
 import { parseWebhookTransition } from "@/jira/trigger";
+import { triggerReads } from "@/jira/trigger-board";
 import { createAutomationsStorage } from "@/storage/automations";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import type { Database } from "@/storage/types";
@@ -48,11 +50,12 @@ export function createJiraWebhookRoutes(deps: {
     const integration = await storage.getByWebhookSecret(secret);
     if (!integration?.enabled) return;
     // Any status's trigger, not this one's: the card may settle somewhere else.
+    // Which board it moved on is checked once it settles.
     const triggers = await automations.listJiraTransitionTriggers(
       integration.organizationId,
       { activeOnly: true },
     );
-    if (triggers.length === 0) return;
+    if (!triggers.some((trigger) => triggerReads(trigger, integration))) return;
     await enqueueJiraSettle(integration.id, transition);
   }
 

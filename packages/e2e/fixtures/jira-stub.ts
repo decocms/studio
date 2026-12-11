@@ -165,8 +165,25 @@ export function createJiraStubServer(): Server {
     }
     if (path === "/rest/api/3/field") return json([]);
     if (path === "/rest/api/3/user/bulk") return json({ values: [] });
+    // A search that names the issue (a board membership check) finds it;
+    // any other search finds nothing.
     if (path === "/rest/api/3/search/jql") {
-      return json({ issues: [], nextPageToken: null });
+      const jql = url.searchParams.get("jql") ?? "";
+      const named =
+        jql.includes(`key = "${ISSUE_KEY}"`) ||
+        new RegExp(`\\bid = "?${ISSUE_ID}"?\\b`).test(jql);
+      return json({
+        issues: named
+          ? [
+              {
+                id: ISSUE_ID,
+                key: ISSUE_KEY,
+                fields: { summary: "Make the checkout button blue" },
+              },
+            ]
+          : [],
+        nextPageToken: null,
+      });
     }
     // Newest first with epoch-ms `created`, as the real endpoint answers.
     if (path === "/rest/api/3/changelog/bulkfetch" && req.method === "POST") {

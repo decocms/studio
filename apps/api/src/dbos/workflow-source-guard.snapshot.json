@@ -8,7 +8,7 @@
   "file-storage/dbos-org-repo-sync.ts": "60e34fb4d43f48e35f5a91c573546d15a7a9776e4dbed4e0bd8597c6a1f5b3d1",
   "file-storage/dbos-public-sets-sync.ts": "816e1ae7d1d3a12f9e1213f1a1e5efdcc5e46efbcc203ce42a91c15ed0b59760",
   "harnesses/decopilot/background-tool-workflow.ts": "0bd9c7e8a0f07b6a8dfad7b9d93eb24574994ff308139a3d0f581df0e1fc6711",
-  "jira/dbos-jira-trigger-sweep.ts": "649651ee57fde683050a71158bf0248162323875ffb705b39d7a549bddd8f20a",
+  "jira/dbos-jira-trigger-sweep.ts": "8c9e9bedf767aab533713b4a8398efd741407d26d61caf1692ef6fad76901518",
   "monitoring/dbos-alert-emails.ts": "a74bde201575599d8f72fa8ebb7e5e712d422a88ee8511bb197c95048bca69b8",
   "monitoring/dbos-order-ingest-backfill.ts": "90584d4874451b1ee2f2d38dadd5fd75f41bd6dcde58f62af9822688a2c9c65f",
   "monitoring/dbos-order-monitor.ts": "8a7361c8e5c824f3931d60ae3409dc61d27206a76f174151a5b7ff786757ea58",

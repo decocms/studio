@@ -70,6 +70,10 @@ export const settings = {
     "Opcional. Sem ele, uma issue que entra num status automatizado é detectada na próxima verificação de 5 minutos; com ele, a run começa quando o card fica 20 segundos parado.",
   "settings.jira.webhookCopy": "Copiar",
   "settings.jira.webhookCopied": "URL do webhook copiada",
+  "settings.jira.channelNoticeTitle": "Também em Canais",
+  "settings.jira.channelNoticeDescription":
+    "Este site do Jira agora é uma conexão de canal. Seus quadros e automações estão indo para lá.",
+  "settings.jira.channelNoticeLink": "Abrir em Canais",
   "settings.jira.webhookStep1":
     "No Jira, abra Settings (ícone de engrenagem) → System → Webhooks. Requer um admin do Jira.",
   "settings.jira.webhookStep2":

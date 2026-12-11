@@ -7,6 +7,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
+import { createAutomationsStorage } from "./automations";
 import { JiraIntegrationStorage } from "./jira-integrations";
 
 const ORG = "org_1";
@@ -158,5 +159,52 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     ]);
     expect(await conversations()).toEqual([]);
     expect(await jira.delete(ORG)).toBe(false);
+  });
+
+  it("finds an integration by its connection, in its org only", async () => {
+    const saved = await save({ boardId: "42" });
+    const connectionId = saved.connectionId ?? "";
+    expect((await jira.getByConnection(ORG, connectionId))?.id).toBe(saved.id);
+    expect(await jira.getByConnection(OTHER_ORG, connectionId)).toBeNull();
+    expect(await jira.listChannelBoards(ORG)).toEqual([
+      { connectionId, boardId: "42" },
+    ]);
+    await save({ organizationId: OTHER_ORG });
+    expect(await jira.listChannelBoards(OTHER_ORG)).toEqual([]);
+  });
+
+  it("takes the previous board's triggers to the new board, and leaves others", async () => {
+    const saved = await save({ boardId: "42" });
+    const connectionId = saved.connectionId ?? "";
+    const automations = createAutomationsStorage(database.db);
+    const automation = await automations.create({
+      organization_id: ORG,
+      name: "review",
+      active: true,
+      created_by: "user_1",
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: `decopilot_${ORG}`,
+    });
+    const add = (conversation: string) =>
+      automations.addTrigger({
+        automation_id: automation.id,
+        type: "jira_transition",
+        column_key: "Review",
+        from_kind: "any",
+        channel_connection_id: connectionId,
+        channel_conversation_id: conversation,
+      });
+    const onOld = await add("board:42");
+    const elsewhere = await add("board:7");
+    const boardOf = async (id: string) =>
+      (await automations.findTriggerById(id))?.channel_conversation_id;
+
+    await save({ boardId: "43" });
+    expect(await boardOf(onOld.id)).toBe("board:43");
+    expect(await boardOf(elsewhere.id)).toBe("board:7");
+    // Cleared, it follows whatever board the integration gets next.
+    await save({ boardId: null });
+    expect(await boardOf(onOld.id)).toBeNull();
   });
 });

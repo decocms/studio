@@ -24,6 +24,7 @@ import {
   type StatusMove,
 } from "@/jira/issue-prompt";
 import { openPrForIssue } from "@/jira/open-pr";
+import { integrationForTrigger } from "@/jira/trigger-board";
 import { getSettings } from "@/settings";
 import type {
   Automation,
@@ -75,8 +76,17 @@ export async function runAutomationOnJira(
   target: JiraTarget,
 ): Promise<JiraRunOutcome> {
   const orgId = automation.organization_id;
-  const integration = await ctx.storage.jiraIntegrations.getByOrg(orgId);
-  if (!integration) return { skipped: "jira_disconnected" };
+  const trigger = triggerId
+    ? await ctx.storage.automations.findTriggerById(triggerId)
+    : null;
+  // The trigger's connection holds the credential; the board is its own.
+  const resolved = await integrationForTrigger(
+    ctx,
+    orgId,
+    trigger?.automation_id === automation.id ? trigger : null,
+  );
+  if (!resolved) return { skipped: "jira_disconnected" };
+  const { integration, boardId } = resolved;
   const fence = cardFireFence(triggerId ?? automation.id, target.eventKey);
   // A replayed step must not supersede the run it already started.
   if (await ctx.storage.threads.get(fence.threadId)) {
@@ -137,6 +147,8 @@ export async function runAutomationOnJira(
   try {
     await dispatchJiraRun(ctx, item, {
       ...run,
+      connectionId: integration.connectionId,
+      boardId,
       instruction:
         automationInstruction(automation.messages) || DEFAULT_JIRA_INSTRUCTION,
       actorId,
@@ -173,6 +185,9 @@ interface JiraDispatch {
   /** The issue(s) only: the prompt builder places the instruction and the
    *  reporting rules around it. */
   body: string;
+  /** The credential and board the run's Jira tools reach. */
+  connectionId: string | null;
+  boardId: string | null;
   automation: {
     name: string;
     agentId: string;
@@ -205,6 +220,8 @@ async function dispatchJiraRun(
         issueKeys: opts.issueKeys,
         title: opts.title,
         body: opts.body,
+        connectionId: opts.connectionId,
+        boardId: opts.boardId,
       },
       automation: opts.automation,
     });

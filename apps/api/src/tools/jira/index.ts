@@ -30,6 +30,8 @@ const integrationSchema = z.object({
   webhookSecret: z.string(),
   enabled: z.boolean(),
   createdAt: z.string(),
+  /** The site's Jira channel connection; null until the next save. */
+  connectionId: z.string().nullable(),
 });
 
 function toOutput(
@@ -44,8 +46,12 @@ function toOutput(
     webhookSecret: integration.webhookSecret,
     enabled: integration.enabled,
     createdAt: integration.createdAt,
+    connectionId: integration.connectionId,
   };
 }
+
+const DEPRECATED =
+  "Deprecated: Jira is moving to the Jira channel connection (CHANNELS_CONNECTION_*). ";
 
 async function requireIntegration(
   ctx: StudioContext,
@@ -64,6 +70,7 @@ async function requireIntegration(
 export const JIRA_INTEGRATION_GET = defineTool({
   name: "JIRA_INTEGRATION_GET",
   description:
+    DEPRECATED +
     "Get this organization's Jira integration config. Null when Jira is not " +
     "connected. Never returns the API token.",
   inputSchema: z.object({}),
@@ -82,6 +89,7 @@ export const JIRA_INTEGRATION_GET = defineTool({
 export const JIRA_INTEGRATION_UPSERT = defineTool({
   name: "JIRA_INTEGRATION_UPSERT",
   description:
+    DEPRECATED +
     "Connect or update this organization's Jira integration. Credentials " +
     "(siteUrl + email + apiToken) are required on first connect and are " +
     "validated against Jira before saving; omitted fields keep their " +
@@ -169,7 +177,7 @@ export const JIRA_INTEGRATION_UPSERT = defineTool({
 
 export const JIRA_INTEGRATION_DELETE = defineTool({
   name: "JIRA_INTEGRATION_DELETE",
-  description: "Disconnect Jira from this organization.",
+  description: `${DEPRECATED}Disconnect Jira from this organization.`,
   inputSchema: z.object({}),
   outputSchema: z.object({ deleted: z.boolean() }),
   handler: async (_input, ctx) => {

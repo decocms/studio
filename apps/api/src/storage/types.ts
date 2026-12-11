@@ -2009,6 +2009,18 @@ export interface AutomationTriggerTable {
   from_kind: BoardTransitionFromKind | null;
   from_statuses: ColumnType<string[], string[] | undefined, string[]>;
   created_at: ColumnType<Date, Date | string, never>;
+  /** Migration 303, jira_transition only: the Jira channel connection and
+   *  the board conversation (`board:<id>`) it watches. */
+  channel_connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  channel_conversation_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
 }
 
 /** Which moves into a column a `board_column_transition` trigger answers, by
@@ -2040,6 +2052,10 @@ export interface AutomationTrigger {
   from_kind: BoardTransitionFromKind | null;
   from_statuses: string[];
   created_at: string;
+  /** jira_transition: the board it watches. Null on a trigger from before
+   *  migration 303 or whose connection went: it reads the org's integration. */
+  channel_connection_id: string | null;
+  channel_conversation_id: string | null;
 }
 
 export type AutomationTriggerType =

@@ -490,6 +490,35 @@ describe("JIRA_ISSUE_SEARCH", () => {
       truncated: true,
     });
   });
+
+  it("searches the board the run's trigger watches, with that connection's credential", async () => {
+    jira = fakeJira({ openIssues: [{ key: "EX-5", summary: "one" }] });
+    globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
+    const { ctx } = makeCtx({
+      ...RUN,
+      jira_connection_id: "chan_1",
+      jira_board_id: "42",
+    });
+    // The connection's integration has no board of its own: 42 is the run's.
+    Object.assign(ctx.storage.jiraIntegrations, {
+      getByConnection: async () => ({
+        organizationId: "org_1",
+        siteUrl: "https://example.atlassian.net",
+        email: "bot@example.com",
+        apiToken: "tok",
+        boardId: null,
+        connectionId: "chan_1",
+      }),
+    });
+
+    const out = await run(() =>
+      JIRA_ISSUE_SEARCH.handler({ jql: "status = Doing", limit: 5 }, ctx),
+    );
+
+    expect(out.issues.map((issue) => issue.url)).toEqual([
+      "https://example.atlassian.net/browse/EX-5",
+    ]);
+  });
 });
 
 describe("outside a Jira run (a chat)", () => {

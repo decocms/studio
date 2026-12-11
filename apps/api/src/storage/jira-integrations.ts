@@ -76,11 +76,47 @@ export class JiraIntegrationStorage {
     return row ? this.toEntity(row as Row) : null;
   }
 
+  /** The credential behind one of the org's Jira channel connections. */
+  async getByConnection(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<OrgJiraIntegration | null> {
+    const row = await this.db
+      .selectFrom("org_jira_integrations")
+      .selectAll()
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .executeTakeFirst();
+    return row ? this.toEntity(row as Row) : null;
+  }
+
+  /** The org's integrations that have a connection and a board, without
+   *  decrypting their tokens. */
+  async listChannelBoards(
+    organizationId: string,
+  ): Promise<Array<{ connectionId: string; boardId: string }>> {
+    const rows = await this.db
+      .selectFrom("org_jira_integrations")
+      .select(["connection_id", "board_id"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "is not", null)
+      .where("board_id", "is not", null)
+      .orderBy("created_at", "asc")
+      .execute();
+    return rows.flatMap((r) =>
+      r.connection_id && r.board_id
+        ? [{ connectionId: r.connection_id, boardId: r.board_id }]
+        : [],
+    );
+  }
+
   /**
    * Full-value upsert (one integration per org) — callers merge partials.
    * Also ensures the site's channel connection and, with a board, the
    * board's conversation. A new site gets a new connection and the old one
-   * goes: a board id names a board of one site only.
+   * goes: a board id names a board of one site only. A new board on the same
+   * site takes the triggers that watched the previous one along, as the
+   * page that saves it shows one board's automations.
    */
   async upsert(params: {
     organizationId: string;
@@ -101,7 +137,7 @@ export class JiraIntegrationStorage {
       );
       const existing = await trx
         .selectFrom("org_jira_integrations")
-        .select(["id", "connection_id"])
+        .select(["id", "connection_id", "board_id"])
         .where("organization_id", "=", params.organizationId)
         .orderBy("created_at", "asc")
         .executeTakeFirst();
@@ -153,6 +189,23 @@ export class JiraIntegrationStorage {
             })
             .returningAll()
             .executeTakeFirstOrThrow();
+      if (
+        existing?.connection_id === connection.id &&
+        existing.board_id &&
+        existing.board_id !== params.boardId
+      ) {
+        await trx
+          .updateTable("automation_triggers")
+          .set({
+            channel_conversation_id: params.boardId
+              ? `board:${params.boardId}`
+              : null,
+          })
+          .where("type", "=", "jira_transition")
+          .where("channel_connection_id", "=", connection.id)
+          .where("channel_conversation_id", "=", `board:${existing.board_id}`)
+          .execute();
+      }
       if (existing?.connection_id && existing.connection_id !== connection.id) {
         await channels.deleteConnection(
           params.organizationId,
