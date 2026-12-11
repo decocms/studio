@@ -17,6 +17,8 @@ const WorkerTool = z.object({
   inputSchema: z.unknown().optional(),
 });
 
+export type WorkerTool = z.infer<typeof WorkerTool>;
+
 /** Fields only Studio writes; whatever a caller sent in them is dropped. */
 const STAMPED = [
   "_viewer",

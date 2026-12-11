@@ -1084,6 +1084,66 @@ describe("CHANNELS_ACTION tools", () => {
     expect(calls).toEqual([]);
   });
 
+  describe("on a native connection", () => {
+    let jiraId: string;
+
+    beforeAll(async () => {
+      jiraId = (
+        await channels.createNativeConnection(ORG_ID, {
+          source: "jira",
+          externalId: "example.atlassian.net",
+          name: "example.atlassian.net",
+          kind: "api_token",
+          createdBy: USER_ID,
+        })
+      ).id;
+    });
+
+    it("lists its provider's actions, none yet, with no worker configured", async () => {
+      configure({});
+      expect(await list(undefined, jiraId)).toEqual({
+        actions: [],
+        owner: null,
+      });
+    });
+
+    it("refuses an unknown action as the provider's, never asking for a worker", async () => {
+      configure({});
+      const unknown = "isn't an action Studio runs on jira";
+      await expect(call("get_issue", {}, undefined, jiraId)).rejects.toThrow(
+        unknown,
+      );
+      await expect(
+        send("send_message", { text: "hi" }, undefined, jiraId),
+      ).rejects.toThrow(unknown);
+      configure({ whatsapp: `http://127.0.0.1:${worker.port}` });
+      await expect(
+        call("restart_number", {}, undefined, jiraId),
+      ).rejects.toThrow(unknown);
+      expect(calls).toEqual([]);
+    });
+
+    it("can't be created with an ingestion token, nor have one rotated", async () => {
+      await expect(
+        CHANNELS_CONNECTION_CREATE.handler(
+          { source: "jira", external_id: "other.atlassian.net" },
+          makeCtx("CHANNELS_CONNECTION_CREATE"),
+        ),
+      ).rejects.toThrow("created by Studio");
+      await expect(
+        CHANNELS_CONNECTION_ROTATE_TOKEN.handler(
+          { id: jiraId },
+          makeCtx("CHANNELS_CONNECTION_ROTATE_TOKEN"),
+        ),
+      ).rejects.toThrow("no ingestion token");
+      expect(
+        (await channels.listConnections(ORG_ID)).filter(
+          (c) => c.source === "jira",
+        ),
+      ).toHaveLength(1);
+    });
+  });
+
   describe("through a share key", () => {
     it("a key created to send sends to a conversation it reads, as its creator", async () => {
       const result = await send(

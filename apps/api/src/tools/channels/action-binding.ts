@@ -523,6 +523,8 @@ const INVENTORY: Record<string, Inventory> = {
       "get_overview",
     ]),
   },
+  // Native (`native/jira.ts`): no actions yet, so nothing runs.
+  jira: {},
 };
 
 function entryOf(source: string, tool: string) {

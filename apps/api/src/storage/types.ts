@@ -2916,6 +2916,12 @@ export interface OrgJiraIntegrationTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  /** Migration 301: the site's native channel connection. */
+  connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
 }
 
 export interface OrgJiraIntegration {
@@ -2932,6 +2938,8 @@ export interface OrgJiraIntegration {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** The site's channel connection; null until the next save recreates it. */
+  connectionId: string | null;
 }
 
 /** Board card ↔ Jira issue link: the issue a card stands for. */

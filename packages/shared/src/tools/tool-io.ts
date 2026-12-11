@@ -761,7 +761,14 @@ export interface StudioToolIO {
   };
   CHANNELS_CONNECTION_CREATE: {
     input: {
-      source: "discord" | "slack" | "teams" | "whatsapp" | "grain" | "gchat";
+      source:
+        | "discord"
+        | "slack"
+        | "teams"
+        | "whatsapp"
+        | "grain"
+        | "gchat"
+        | "jira";
       external_id: string;
       name?: string | undefined;
       kind?: string | undefined;
@@ -962,6 +969,7 @@ export interface StudioToolIO {
         | "whatsapp"
         | "grain"
         | "gchat"
+        | "jira"
         | undefined;
       author?: string | undefined;
       query?: string | undefined;

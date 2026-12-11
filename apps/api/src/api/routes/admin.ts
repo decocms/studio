@@ -713,6 +713,15 @@ export function createAdminRoutes(): Hono<Env> {
       if (updated === "not_found") {
         return c.json({ error: "Channel connection not found" }, 404);
       }
+      if (updated === "native") {
+        return c.json(
+          {
+            error:
+              "Studio links this connection itself: it reads the source with the organization's own credential, not through the hub.",
+          },
+          409,
+        );
+      }
       if (updated === "taken") {
         return c.json(
           {

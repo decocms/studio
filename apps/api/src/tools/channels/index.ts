@@ -14,6 +14,7 @@ import {
   type ChannelThreadContext,
   type ChannelVirtualConnection,
   conversationCursorAfter,
+  isNativeSource,
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
@@ -70,6 +71,7 @@ import {
   virtualMessages,
 } from "./virtual";
 import { displaysOf } from "./conversation-display";
+import { type NativeProvider, nativeProviderOf } from "./native";
 import { withSentFile } from "./send-file";
 import {
   callWorkerTool,
@@ -86,6 +88,7 @@ const SOURCES = [
   "grain",
   "gchat",
   "teams",
+  "jira",
 ] as const;
 
 const ConnectionSchema = z.object({
@@ -474,6 +477,11 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
   outputSchema: z.object({ connection: ConnectionSchema, token: z.string() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    if (isNativeSource(input.source)) {
+      throw new Error(
+        `A ${input.source} channel is created by Studio when the organization connects ${input.source}, not with an ingestion token.`,
+      );
+    }
     const created = await ctx.storage.channels.createConnection({
       organizationId: org.id,
       source: input.source,
@@ -572,12 +580,10 @@ export const CHANNELS_CONNECTION_ROTATE_TOKEN = defineTool({
   outputSchema: z.object({ token: z.string() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    await refuseVirtual(
-      ctx,
-      org.id,
-      input.id,
-      "This channel has no ingestion token.",
-    );
+    const noToken = "This channel has no ingestion token.";
+    await refuseVirtual(ctx, org.id, input.id, noToken);
+    const target = await ctx.storage.channels.actionTarget(org.id, input.id);
+    if (target && isNativeSource(target.source)) throw new Error(noToken);
     const token = await ctx.storage.channels.rotateToken(org.id, input.id);
     if (!token) throw new Error(NOT_FOUND);
     return { token };
@@ -1446,7 +1452,11 @@ const UNVERIFIED =
   "This connection's account isn't verified as this organization's, so nothing runs on it: a deployment admin has to link the connection to the channels hub first.";
 
 interface ActionTarget {
+  organizationId: string;
+  connectionId: string;
   source: string;
+  /** Studio's own provider for a native source; null for a worker's. */
+  native: NativeProvider | null;
   /** The account at the worker: the only one an action reaches. */
   account: string;
   /** The account's kind at the hub; null until the forwarder copies it. */
@@ -1458,9 +1468,9 @@ interface ActionTarget {
 /**
  * The worker and the account behind an org's connection. Anyone who manages
  * connections can create one naming any account id, so a connection only
- * acts once a deployment admin linked it to that account in the hub. A
- * Studio without that worker configured says so here, before any argument
- * is checked.
+ * acts once a deployment admin linked it to that account in the hub; a
+ * native connection is created linked. A Studio without that worker
+ * configured says so here, before any argument is checked.
  */
 async function actionTarget(
   ctx: StudioContext,
@@ -1472,9 +1482,13 @@ async function actionTarget(
   const target = await ctx.storage.channels.actionTarget(orgId, connectionId);
   if (!target) throw new Error(notFound);
   if (!target.linked) throw new Error(unverified);
-  workerOf(target.source);
+  const native = nativeProviderOf(target.source) ?? null;
+  if (!native) workerOf(target.source);
   return {
+    organizationId: orgId,
+    connectionId,
     source: target.source,
+    native,
     account: target.externalId,
     kind: target.kind,
     ownerEmail: target.ownerEmail,
@@ -1582,6 +1596,12 @@ export const NOT_ITS_CONVERSATION =
 export const NOT_ITS_MESSAGE =
   "That message isn't in that conversation, or hasn't reached Studio yet: try again in a minute.";
 
+/** Every tool `source` has: its native provider's, or its worker's. */
+async function toolsOf(source: string) {
+  const native = nativeProviderOf(source);
+  return native ? native.listTools() : listWorkerTools(source);
+}
+
 /**
  * Run a bound action: the worker only checks that the account can act where
  * it is told, so the conversation and the queued message it names are
@@ -1600,7 +1620,18 @@ async function runBound(
   const who = await actor();
   const call = async (name: string, args: Record<string, unknown>) => {
     try {
-      return await callWorkerTool(target.source, name, args, who);
+      return target.native
+        ? await target.native.callTool(
+            ctx,
+            {
+              organizationId: target.organizationId,
+              connectionId: target.connectionId,
+            },
+            name,
+            args,
+            who,
+          )
+        : await callWorkerTool(target.source, name, args, who);
     } catch (error) {
       // The worker's own words, unredacted, stay in the server log; never
       // the arguments, which carry message content.
@@ -2024,20 +2055,16 @@ export const CHANNELS_ACTION_LIST = defineTool({
       );
       if (!target?.linked) return { actions: [], owner: null };
       return {
-        actions: listedActions(
-          target.source,
-          await listWorkerTools(target.source),
-          { share: true },
-        ),
+        actions: listedActions(target.source, await toolsOf(target.source), {
+          share: true,
+        }),
         owner: null,
       };
     }
     const target = await actionTarget(ctx, org.id, input.connection_id);
-    const actions = listedActions(
-      target.source,
-      await listWorkerTools(target.source),
-      { kind: target.kind },
-    );
+    const actions = listedActions(target.source, await toolsOf(target.source), {
+      kind: target.kind,
+    });
     const owner = actions.some((a) => a.owner_only)
       ? await accountOwner(ctx, org.id, target)
       : null;
