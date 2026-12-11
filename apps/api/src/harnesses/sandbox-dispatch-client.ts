@@ -74,6 +74,7 @@ import {
   mintMcpEndpoint,
   orgMcpServers,
   runKeyPermissions,
+  uncredentialedRunEndpoint,
 } from "@/mcp-clients/virtual-mcp/mint-endpoint";
 import { type RunAccess, runAccessFor } from "@/harnesses/run-access";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
@@ -461,6 +462,18 @@ export class SandboxDispatchClient {
       key.permissions,
       key.runMetadata,
     );
+    if (!mcp) {
+      // The calling key allows none of this run's surface: the run goes on
+      // without Studio, and nothing else rides on the missing key.
+      return {
+        mcp: uncredentialedRunEndpoint({
+          publicUrl: getPublicUrl(),
+          organization,
+          threadId,
+        }),
+        identity: null,
+      };
+    }
     const ownIds = new Set(
       (ownAgent?.connections ?? []).map(
         (aggregation) => aggregation.connection_id,

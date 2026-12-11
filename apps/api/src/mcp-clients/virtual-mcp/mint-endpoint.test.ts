@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { threadIdFromApiKey } from "@/core/context-factory";
-import { runScopeFromApiKey } from "@/core/run-scope";
+import { mintRunScopeGrant, runScopeFromApiKey } from "@/core/run-scope";
 import type { StudioContext } from "@/core/studio-context";
 import {
   MissingOrganizationSlugError,
@@ -9,6 +9,7 @@ import {
   mintMcpEndpoint,
   orgMcpServers,
   runKeyPermissions,
+  uncredentialedRunEndpoint,
 } from "./mint-endpoint";
 
 const publicUrl = "https://studio.example.com";
@@ -296,5 +297,125 @@ describe("mintMcpEndpoint", () => {
       // @ts-expect-error the allowlist is required; there is no wildcard default
       mintMcpEndpoint(ctx, "vmcp_1", organization, "k", "agent-tools");
     expect(typeof withoutAllowlist).toBe("function");
+  });
+
+  /** A context that acts as an API key, and the keys minted through it. */
+  function keyContext(parent?: {
+    permissions: Record<string, string[]>;
+    metadata?: Record<string, unknown>;
+    expiresAt?: Date;
+  }) {
+    const minted: {
+      permissions: Record<string, string[]>;
+      expiresIn: number;
+      metadata: Record<string, unknown>;
+    }[] = [];
+    const ctx = {
+      auth: parent
+        ? {
+            permissions: parent.permissions,
+            apiKey: {
+              id: "key_1",
+              name: "narrow",
+              userId: "user_1",
+              metadata: parent.metadata,
+              expiresAt: parent.expiresAt,
+            },
+          }
+        : {},
+      boundAuth: {
+        isApiKeyPrincipal: parent !== undefined,
+        apiKey: {
+          create: async (data: (typeof minted)[number]) => {
+            minted.push(data);
+            return { key: "sk_example" };
+          },
+        },
+      },
+    } as unknown as StudioContext;
+    return { ctx, minted };
+  }
+
+  // What `mcpForRun` asks for when the dispatcher is an admin.
+  const adminRunKey = runKeyPermissions({
+    toolNames: ["TASK_BOARD_LIST", "TASK_BOARD_UPDATE", "TASK_ADD_REPO"],
+    grants: { conn_a: ["*"], conn_b: ["*"] },
+  });
+  const mintRunKey = (ctx: StudioContext) =>
+    mintMcpEndpoint(
+      ctx,
+      "vmcp_1",
+      organization,
+      "claude-code-run",
+      "thread",
+      "thrd_1",
+      adminRunKey,
+    );
+
+  it("mints a session-started run's key as asked, for an hour, with no inherited scope", async () => {
+    const { ctx, minted } = keyContext();
+    const endpoint = await mintRunKey(ctx);
+    expect(endpoint?.headers.Authorization).toBe("Bearer sk_example");
+    expect(minted).toHaveLength(1);
+    expect(minted[0]?.permissions).toEqual(adminRunKey);
+    expect(minted[0]?.expiresIn).toBe(3600);
+    expect(minted[0]?.metadata).not.toHaveProperty("runScope");
+    expect(minted[0]?.metadata).not.toHaveProperty("channelsScope");
+  });
+
+  it("cuts a key-started run's key to the calling key, with its scope and lifetime", async () => {
+    const parentExpiresAt = Date.now() + 20 * 60_000;
+    const runScope = mintRunScopeGrant(
+      {
+        conversations: [{ connectionId: "conn_a", conversationId: "conv_1" }],
+        canSend: false,
+      },
+      organization.id,
+      parentExpiresAt,
+    );
+    const channelsScope = { labelValueIds: ["chlv_example"] };
+    const { ctx, minted } = keyContext({
+      permissions: { self: ["TASK_BOARD_LIST"], conn_a: ["READ"] },
+      metadata: { runScope, channelsScope },
+      expiresAt: new Date(parentExpiresAt),
+    });
+    const endpoint = await mintRunKey(ctx);
+    const [key] = minted;
+    expect(key?.permissions).toEqual({
+      self: ["TASK_BOARD_LIST"],
+      conn_a: ["READ"],
+    });
+    expect(key?.metadata).toMatchObject({ runScope, channelsScope });
+    expect(key?.expiresIn).toBeLessThanOrEqual(20 * 60);
+    expect(endpoint?.expiresAt).toBeLessThanOrEqual(parentExpiresAt);
+    // The parent's signed scope is kept as it is, and reads back for the
+    // child's whole life, which ends no later than the parent's.
+    const childEnd = Date.now() + (key?.expiresIn ?? 0) * 1000 - 1;
+    expect(
+      runScopeFromApiKey(key?.metadata, organization.id, childEnd),
+    ).toMatchObject({
+      conversations: [{ connectionId: "conn_a", conversationId: "conv_1" }],
+    });
+    // Its own thread grant still binds it to the run's thread.
+    expect(threadIdFromApiKey(key?.metadata, organization.id)).toBe("thrd_1");
+  });
+
+  it("mints nothing when the calling key allows none of the run's surface", async () => {
+    const { ctx, minted } = keyContext({ permissions: { conn_z: ["*"] } });
+    expect(await mintRunKey(ctx)).toBeNull();
+    expect(minted).toEqual([]);
+  });
+});
+
+describe("uncredentialedRunEndpoint", () => {
+  it("names the run's thread endpoint and carries no credential", () => {
+    const endpoint = uncredentialedRunEndpoint({
+      publicUrl,
+      organization,
+      threadId: "thrd_1",
+    });
+    expect(endpoint.url).toBe(`${publicUrl}/api/acme/mcp/thread/thrd_1`);
+    expect(endpoint.headers).toEqual({ "x-org-id": "org_1" });
+    expect(endpoint.expiresAt).toBeGreaterThan(Date.now());
   });
 });

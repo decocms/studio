@@ -128,6 +128,7 @@ export type DispatchRunAndWaitFn = (
 export type StudioContextFactory = (
   orgId: string,
   userId: string,
+  principal?: { apiKeyId?: string },
 ) => Promise<StudioContext | null>;
 
 /**
@@ -204,11 +205,13 @@ export async function runHostedHarness(
 
   const studioCtx =
     ctx ??
-    (await rt.studioContextFactory(request.organizationId, request.userId));
+    (await rt.studioContextFactory(request.organizationId, request.userId, {
+      apiKeyId: request.apiKeyId,
+    }));
   if (!studioCtx) {
     // Throw so DBOS records the step (and the workflow) as failed. Swallowing
     // would mark it SUCCESS and break retry / failure tooling.
-    throw new Error("user membership lost mid-dispatch");
+    throw new Error("run principal lost mid-dispatch");
   }
 
   // Carry per-run metadata (from a webhook trigger's run_metadata) onto the run

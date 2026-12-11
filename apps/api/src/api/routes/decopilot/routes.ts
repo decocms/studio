@@ -614,6 +614,8 @@ async function validate(
     mode,
     organizationId: organization.id,
     userId,
+    // A key-started run keeps the key's authority, not its owner's.
+    ...(ctx.auth.apiKey ? { apiKeyId: ctx.auth.apiKey.id } : {}),
     taskId: taskIdInput,
     windowSize: memoryConfig?.windowSize ?? DEFAULT_WINDOW_SIZE,
     branch: effectiveBranch ?? null,

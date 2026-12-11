@@ -57,16 +57,7 @@ export async function syncToolsCatalog(
       exposed: await virtualMcpExposedTools(agent, ctx),
       selfConnectionId: WellKnownOrgMCPId.SELF(organization.id),
     });
-    // A key mints nothing wider than itself, as API_KEY_CREATE requires.
-    if (
-      ctx.boundAuth.isApiKeyPrincipal &&
-      !(await ctx.access.canGrant(permissions))
-    ) {
-      console.warn(
-        "[agent-sandbox-fs] tools/sync skipped: the run's grants exceed the calling key",
-      );
-      return;
-    }
+    // Cut to the calling key when the run acts as one; null when nothing fits.
     const mcp = await mintMcpEndpoint(
       ctx,
       vm.virtualMcpId,
@@ -76,6 +67,7 @@ export async function syncToolsCatalog(
       undefined,
       permissions,
     );
+    if (!mcp) return;
     const res = await runner.proxyDaemonRequest(
       handle,
       "/_sandbox/tools/sync",
