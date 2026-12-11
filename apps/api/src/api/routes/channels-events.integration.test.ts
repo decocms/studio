@@ -168,6 +168,34 @@ describe("the channel ingestion route", () => {
       expect.objectContaining({ id: "chat-1", title: "general" }),
     ]);
   });
+  it("doesn't let a worker restore a deleted message: restore is Studio's own sources'", async () => {
+    const { id, token } = await connect("org_1", "bot-restore");
+    const [upsert] = events(1);
+    expect((await post("org_1", id, { events: [upsert] }, token)).status).toBe(
+      200,
+    );
+    const remove = {
+      type: "message.delete",
+      message: { id: "m-0", conversation_id: "chat-1" },
+    };
+    expect((await post("org_1", id, { events: [remove] }, token)).status).toBe(
+      200,
+    );
+    const again = {
+      ...upsert,
+      message: { ...upsert?.message, restore: true },
+    };
+    expect((await post("org_1", id, { events: [again] }, token)).status).toBe(
+      200,
+    );
+    const page = await channels.listMessages("org_1", {
+      connectionId: id,
+      conversationId: "chat-1",
+      limit: 10,
+    });
+    expect(page.messages.map((m) => m.deleted_at !== null)).toEqual([true]);
+  });
+
   it("moves a conversation that starts arriving under another connection of the org", async () => {
     const first = await connect("org_1", "bot-1");
     const second = await connect("org_1", "bot-2");

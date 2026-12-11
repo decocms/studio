@@ -742,6 +742,56 @@ describe("ChannelsStorage", () => {
     expect(await search()).toEqual([]);
   });
 
+  test("only an upsert with restore brings a deleted message back", async () => {
+    const { connection } = await connect();
+    const listed = async () =>
+      (
+        await channels.listMessages(orgId, {
+          connectionId: connection.id,
+          conversationId: "chat-1",
+          limit: 10,
+        })
+      ).messages.map((m) => ({ id: m.id, deleted: m.deleted_at !== null }));
+    const del = (id: string): ChannelEvent => ({
+      type: "message.delete",
+      message: { id, conversation_id: "chat-1" },
+    });
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", { text: "one" }),
+      message("chat-1", "m-2", "2026-01-01T00:01:00.000Z", { text: "two" }),
+    ]);
+    await channels.ingest(orgId, connection.id, [del("m-1"), del("m-2")]);
+
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", {
+        text: "one again",
+        restore: true,
+      }),
+      // Without it, a late copy (the hub's, a retry) doesn't undo the delete.
+      message("chat-1", "m-2", "2026-01-01T00:01:00.000Z", { text: "two" }),
+    ]);
+    expect(await listed()).toEqual([
+      { id: "m-2", deleted: true },
+      { id: "m-1", deleted: false },
+    ]);
+    const search = await channels.searchMessages(orgId, {
+      query: "again",
+      connectionId: connection.id,
+      limit: 10,
+    });
+    expect(search.map((m) => m.id)).toEqual(["m-1"]);
+
+    // A delete later in the same batch still wins.
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", { restore: true }),
+      del("m-1"),
+    ]);
+    expect(await listed()).toEqual([
+      { id: "m-2", deleted: true },
+      { id: "m-1", deleted: true },
+    ]);
+  });
+
   test("search matches stems in text and derived text", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [

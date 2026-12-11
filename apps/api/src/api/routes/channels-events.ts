@@ -57,16 +57,15 @@ import type { StudioContext } from "@/core/studio-context";
 import { mintOrgFsUploadToken } from "@/file-storage/upload-grant";
 import {
   CHANNEL_TOKEN_PREFIX,
+  type ChannelEvent,
   ChannelEventSchema,
   type TokenConnection,
 } from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
-  removeMediaDirs,
-  resolveEventFiles,
 } from "@/tools/channels/channel-uploads";
-import { AVATAR_RECHECK_MS } from "@/tools/channels/hub-avatars";
+import { ingestChannelEvents } from "@/tools/channels/ingest-events";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 import { bindOrganization } from "../middleware/resolve-org-from-path";
 import { bearerToken } from "./credential-vault";
@@ -75,8 +74,19 @@ const MAX_BODY_SIZE = 1_048_576; // 1MB
 const MAX_UPLOAD_REQUEST_SIZE = 16_384;
 const TOKEN = new RegExp(`^${CHANNEL_TOKEN_PREFIX}[0-9a-f]{64}$`);
 
+/** `restore` is for Studio's own sources only: a worker's copies of a
+ *  message can arrive after its delete. */
+function withoutRestore(event: ChannelEvent): ChannelEvent {
+  if (event.type !== "message.upsert" || event.message.restore === undefined) {
+    return event;
+  }
+  const message = { ...event.message };
+  delete message.restore;
+  return { ...event, message };
+}
+
 const ChannelEventsBodySchema = z.object({
-  events: z.array(ChannelEventSchema).min(1).max(500),
+  events: z.array(ChannelEventSchema.transform(withoutRestore)).min(1).max(500),
 });
 
 type Env = {
@@ -151,36 +161,23 @@ async function ingestEvents(c: Ctx) {
   if (!parsed.success) {
     return c.json({ error: "Invalid body", details: parsed.error.issues }, 400);
   }
-  const { orgFs } = ctx;
-  const resolved = await resolveEventFiles(
-    owner.source,
+  // A failure after the messages answers 500, and the worker's retry of
+  // the batch does what is left.
+  const result = await ingestChannelEvents(
+    { db: ctx.db, channels: ctx.storage.channels, orgFs: ctx.orgFs },
+    owner,
     parsed.data.events,
-    async (volume, paths) =>
-      orgFs ? orgFs.filesExist(volume, paths) : new Set<string>(),
   );
-  if (!resolved.ok) {
-    return c.json({ error: "Invalid body", details: resolved.issues }, 400);
+  if (!result.ok) {
+    return result.blocked
+      ? c.json(ORG_BLOCKED_BODY, 403)
+      : c.json({ error: "Invalid body", details: result.issues }, 400);
   }
-  const { files } = resolved;
-
-  await ctx.storage.channels.ingest(
-    owner.organizationId,
-    owner.id,
-    files.events,
-  );
-  await ctx.storage.channels.recordAvatarPaths(
-    owner.id,
-    files.avatars,
-    new Date(Date.now() + AVATAR_RECHECK_MS),
-  );
-  // After the messages: a failure here answers 500 and the worker's
-  // retry of the batch removes what is left.
-  if (orgFs) await removeMediaDirs(orgFs, files.removed);
-  const named = files.copied + files.pending;
+  const named = result.copied + result.pending;
   return c.json({
     accepted: parsed.data.events.length,
     ...(named > 0
-      ? { media: { copied: files.copied, pending: files.pending } }
+      ? { media: { copied: result.copied, pending: result.pending } }
       : {}),
   });
 }

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { type Kysely, sql } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "./channels";
@@ -191,6 +192,56 @@ export class JiraIntegrationStorage {
       }
       return rows.length > 0;
     });
+  }
+
+  /**
+   * The secret Jira signs this integration's webhook deliveries with, made
+   * the first time it is asked for and the same from then on.
+   */
+  async ensureWebhookSigningSecret(organizationId: string): Promise<string> {
+    const fresh = await this.vault.encrypt(randomBytes(32).toString("hex"));
+    const row = await this.db
+      .updateTable("org_jira_integrations")
+      .set({
+        webhook_signing_secret: sql<string>`coalesce(webhook_signing_secret, ${fresh})`,
+      })
+      .where("organization_id", "=", organizationId)
+      .returning("webhook_signing_secret")
+      .executeTakeFirst();
+    if (!row?.webhook_signing_secret) {
+      throw new Error("Jira is not connected for this organization");
+    }
+    return this.vault.decrypt(row.webhook_signing_secret);
+  }
+
+  /**
+   * What the webhook route checks a delivery against: the signing secret
+   * (null until made) and when a validly signed delivery first arrived.
+   */
+  async getWebhookSigning(
+    id: string,
+  ): Promise<{ secret: string | null; signedAt: string | null }> {
+    const row = await this.db
+      .selectFrom("org_jira_integrations")
+      .select(["webhook_signing_secret", "webhook_signed_at"])
+      .where("id", "=", id)
+      .executeTakeFirst();
+    return {
+      secret: row?.webhook_signing_secret
+        ? await this.vault.decrypt(row.webhook_signing_secret)
+        : null,
+      signedAt: row?.webhook_signed_at ? toIso(row.webhook_signed_at) : null,
+    };
+  }
+
+  /** The first validly signed delivery: unsigned ones are refused after it. */
+  async markWebhookSigned(id: string): Promise<void> {
+    await this.db
+      .updateTable("org_jira_integrations")
+      .set({ webhook_signed_at: sql`now()` })
+      .where("id", "=", id)
+      .where("webhook_signed_at", "is", null)
+      .execute();
   }
 
   async getById(id: string): Promise<OrgJiraIntegration | null> {

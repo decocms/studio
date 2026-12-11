@@ -1,0 +1,242 @@
+{
+  "issue": {
+    "id": "10001",
+    "key": "EX-1",
+    "fields": {
+      "summary": "Checkout fails on retry",
+      "created": "2026-11-02T09:00:00.000-0300",
+      "updated": "2026-11-03T10:00:00.000-0300",
+      "project": { "id": "10000", "key": "EX", "name": "Example" },
+      "status": {
+        "id": "3",
+        "name": "In Progress",
+        "statusCategory": {
+          "id": 4,
+          "key": "indeterminate",
+          "name": "In Progress"
+        }
+      },
+      "reporter": {
+        "accountId": "acc-ana",
+        "displayName": "Ana Souza",
+        "accountType": "atlassian",
+        "avatarUrls": {
+          "48x48": "https://avatar-management.example.net/acc-ana/48",
+          "24x24": "https://avatar-management.example.net/acc-ana/24"
+        }
+      },
+      "assignee": {
+        "accountId": "acc-bea",
+        "displayName": "Bea Lima",
+        "accountType": "atlassian",
+        "avatarUrls": {
+          "48x48": "https://avatar-management.example.net/acc-bea/48"
+        }
+      },
+      "issuetype": { "id": "10001", "name": "Story", "subtask": false },
+      "priority": { "id": "3", "name": "Medium" },
+      "resolution": null,
+      "labels": ["backend"],
+      "parent": { "id": "10000", "key": "EX-0" },
+      "customfield_10016": 3,
+      "customfield_10020": [
+        { "id": 6, "name": "Sprint 6", "state": "closed" },
+        { "id": 7, "name": "Sprint 7", "state": "active" }
+      ],
+      "description": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Retrying " },
+              {
+                "type": "text",
+                "text": "twice",
+                "marks": [{ "type": "strong" }]
+              },
+              { "type": "text", "text": " fails, see " },
+              {
+                "type": "mention",
+                "attrs": { "id": "acc-bea", "text": "@Bea Lima" }
+              }
+            ]
+          },
+          {
+            "type": "mediaSingle",
+            "attrs": { "layout": "center" },
+            "content": [
+              {
+                "type": "media",
+                "attrs": {
+                  "id": "6e7c9a12-0000-4000-8000-000000000001",
+                  "type": "file",
+                  "collection": "",
+                  "alt": "screen.png"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "attachment": [
+        {
+          "id": "20001",
+          "filename": "screen.png",
+          "author": {
+            "accountId": "acc-bea",
+            "displayName": "Bea Lima",
+            "accountType": "atlassian"
+          },
+          "created": "2026-11-02T09:05:00.000-0300",
+          "size": 1234,
+          "mimeType": "image/png",
+          "content": "https://example.atlassian.net/rest/api/3/attachment/content/20001"
+        }
+      ]
+    },
+    "schema": {
+      "customfield_10016": {
+        "type": "number",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:float"
+      },
+      "customfield_10020": {
+        "type": "array",
+        "custom": "com.pyxis.greenhopper.jira:gh-sprint"
+      },
+      "summary": { "type": "string", "system": "summary" }
+    }
+  },
+  "comments": [
+    {
+      "id": "40001",
+      "author": {
+        "accountId": "acc-bea",
+        "displayName": "Bea Lima",
+        "emailAddress": "bea@example.com",
+        "accountType": "atlassian"
+      },
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "mention",
+                "attrs": { "id": "acc-ana", "text": "@Ana Souza" }
+              },
+              { "type": "text", "text": " fixed in " },
+              {
+                "type": "text",
+                "text": "retry.ts",
+                "marks": [{ "type": "code" }]
+              }
+            ]
+          }
+        ]
+      },
+      "created": "2026-11-02T10:00:00.000-0300",
+      "updated": "2026-11-02T10:30:00.000-0300"
+    },
+    {
+      "id": "40002",
+      "author": {
+        "accountId": "acc-cid",
+        "displayName": "Cid Rocha",
+        "accountType": "customer"
+      },
+      "body": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "internal only" }]
+          }
+        ]
+      },
+      "created": "2026-11-02T11:00:00.000-0300",
+      "updated": "2026-11-02T11:00:00.000-0300",
+      "visibility": {
+        "type": "role",
+        "value": "Developers",
+        "identifier": "Developers"
+      }
+    }
+  ],
+  "commentsComplete": true,
+  "changelog": [
+    {
+      "id": "30003",
+      "author": {
+        "accountId": "acc-bot",
+        "displayName": "Automation",
+        "accountType": "app"
+      },
+      "created": "2026-11-03T10:00:00.000-0300",
+      "items": [
+        {
+          "field": "Story point estimate",
+          "fieldtype": "custom",
+          "fieldId": "customfield_10016",
+          "from": null,
+          "fromString": null,
+          "to": null,
+          "toString": "3"
+        }
+      ]
+    },
+    {
+      "id": "30001",
+      "author": {
+        "accountId": "acc-ana",
+        "displayName": "Ana Souza",
+        "accountType": "atlassian"
+      },
+      "created": "2026-11-02T09:30:00.000-0300",
+      "items": [
+        {
+          "field": "status",
+          "fieldtype": "jira",
+          "fieldId": "status",
+          "from": "10000",
+          "fromString": "To Do",
+          "to": "3",
+          "toString": "In Progress"
+        },
+        {
+          "field": "assignee",
+          "fieldtype": "jira",
+          "fieldId": "assignee",
+          "from": null,
+          "fromString": null,
+          "to": "acc-bea",
+          "toString": "Bea Lima"
+        }
+      ]
+    },
+    {
+      "id": "30002",
+      "author": {
+        "accountId": "acc-bea",
+        "displayName": "Bea Lima",
+        "accountType": "atlassian"
+      },
+      "created": "2026-11-02T12:00:00.000-0300",
+      "items": [
+        {
+          "field": "description",
+          "fieldtype": "jira",
+          "fieldId": "description",
+          "from": null,
+          "fromString": "old",
+          "to": null,
+          "toString": "new"
+        }
+      ]
+    }
+  ]
+}
