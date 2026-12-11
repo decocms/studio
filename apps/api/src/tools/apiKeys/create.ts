@@ -5,7 +5,10 @@
  * IMPORTANT: The key value is only returned here and cannot be retrieved later.
  */
 
-import { API_KEY_DEFAULT_EXPIRES_IN_SECONDS } from "../../auth/api-key-expiry";
+import {
+  API_KEY_DEFAULT_EXPIRES_IN_SECONDS,
+  capExpiresInToParent,
+} from "../../auth/api-key-expiry";
 import { posthog } from "../../posthog";
 import { defineTool } from "../../core/define-tool";
 import { getUserId, requireAuth } from "../../core/studio-context";
@@ -23,7 +26,7 @@ function resolveExpiresIn(
 export const API_KEY_CREATE = defineTool({
   name: "API_KEY_CREATE",
   description:
-    "Create an API key with scoped permissions. The key expires in 90 days unless `expiresIn` sets another lifetime (up to 365 days) or is null for a key that never expires. The key value is returned only once — store it immediately.",
+    "Create an API key with scoped permissions. The key expires in 90 days unless `expiresIn` sets another lifetime (up to 365 days) or is null for a key that never expires. A key created by another API key expires no later than that key. The key value is returned only once — store it immediately.",
   annotations: {
     title: "Create API Key",
     readOnlyHint: false,
@@ -49,12 +52,20 @@ export const API_KEY_CREATE = defineTool({
       );
     }
 
+    // A key principal's child ends no later than it: a longer request is cut,
+    // not refused, so a caller sending the default still gets a working key
+    // (the output's expiresAt shows the cut).
+    const expiresIn = capExpiresInToParent(
+      resolveExpiresIn(input.expiresIn),
+      ctx.auth.apiKey?.expiresAt,
+    );
+
     // Create the API key via Better Auth with organization context
     // This ensures the API key is scoped to the current organization
     const result = await ctx.boundAuth.apiKey.create({
       name: input.name,
       permissions: input.permissions,
-      expiresIn: resolveExpiresIn(input.expiresIn),
+      expiresIn,
       metadata: {
         ...input.metadata,
         // Set only for an API-key principal: its child keeps its narrowing.

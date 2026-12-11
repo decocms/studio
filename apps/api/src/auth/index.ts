@@ -61,7 +61,10 @@ import {
 } from "@decocms/shared/auth/roles";
 import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
 import { addDexToNewOrg } from "./bot-role";
-import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
+import {
+  API_KEY_MAX_EXPIRES_IN_DAYS,
+  API_KEY_MIN_EXPIRES_IN_DAYS,
+} from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
 import { createSSOConfig } from "./sso";
@@ -417,7 +420,7 @@ const plugins = [
     enableMetadata: true,
     maximumNameLength: 64,
     keyExpiration: {
-      minExpiresIn: 5 / 1440, // 5 minutes in days (default is 1 day)
+      minExpiresIn: API_KEY_MIN_EXPIRES_IN_DAYS, // default is 1 day
       maxExpiresIn: API_KEY_MAX_EXPIRES_IN_DAYS,
       // No `defaultExpiresIn`: org default-connection tokens and webhook
       // trigger keys must not expire. API_KEY_CREATE applies its own default.

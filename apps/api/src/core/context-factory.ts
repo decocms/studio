@@ -1375,6 +1375,10 @@ async function authenticateRequest(
             metadata: result.key.metadata as
               | Record<string, unknown>
               | undefined,
+            // A key it creates must not outlive it (API_KEY_CREATE).
+            ...(keyExpiresAt && !Number.isNaN(keyExpiresAt.getTime())
+              ? { expiresAt: keyExpiresAt }
+              : {}),
           },
           tokenOrganizationId: orgMetadata?.id,
           organization: orgMetadata
