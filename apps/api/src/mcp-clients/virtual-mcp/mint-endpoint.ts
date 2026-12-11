@@ -15,9 +15,15 @@
  * rejected, so the url has to be the public HTTPS one.
  */
 
+import {
+  mintRunScopeGrant,
+  RUN_SCOPE_METADATA_FIELD,
+  type RunScopeInput,
+} from "@/core/run-scope";
 import { getPublicUrl } from "@/core/server-constants";
 import { mintSignedGrant } from "@/core/signed-grant";
 import type { StudioContext } from "@/core/studio-context";
+import { childKeyUnder, parentKeyOf } from "@/tools/apiKeys/key-metadata";
 
 const MCP_KEY_TTL_SECONDS = 3600;
 
@@ -86,15 +92,28 @@ export function mcpEndpointUrl(args: {
 /**
  * What a minted key stores beside its permissions. A thread key carries its
  * thread as a signed grant, which is the only source of the thread a
- * key-authenticated call is bound to (`threadIdFromApiKey`).
+ * key-authenticated call is bound to (`threadIdFromApiKey`); a run limited to
+ * some channel conversations carries that scope the same way
+ * (`runScopeFromApiKey`).
  */
 export function mcpKeyMetadata(args: {
   organization: { id: string; slug?: string; name?: string };
   target: McpEndpointTarget;
   threadId?: string;
   runMetadata?: Record<string, string>;
+  runScope?: RunScopeInput;
+  /** The key's lifetime, which its signed grants share. */
+  ttlSeconds?: number;
 }): Record<string, unknown> {
-  const { organization, target, threadId, runMetadata } = args;
+  const {
+    organization,
+    target,
+    threadId,
+    runMetadata,
+    runScope,
+    ttlSeconds = MCP_KEY_TTL_SECONDS,
+  } = args;
+  const expiresAt = Date.now() + ttlSeconds * 1000;
   return {
     organization: {
       id: organization.id,
@@ -106,11 +125,20 @@ export function mcpKeyMetadata(args: {
           threadGrant: mintSignedGrant({
             threadId,
             organizationId: organization.id,
-            expiresAt: Date.now() + MCP_KEY_TTL_SECONDS * 1000,
+            expiresAt,
           }),
         }
       : {}),
     ...(runMetadata ? { runMetadata } : {}),
+    ...(runScope
+      ? {
+          [RUN_SCOPE_METADATA_FIELD]: mintRunScopeGrant(
+            runScope,
+            organization.id,
+            expiresAt,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -119,28 +147,32 @@ export async function mintMcpEndpoint(
   agentId: string,
   organization: { id: string; slug?: string; name?: string },
   apiKeyName: string,
-  target: McpEndpointTarget = "agent-tools",
+  target: McpEndpointTarget,
   /** Required by `target: "thread"`. */
-  threadId?: string,
+  threadId: string | undefined,
   /**
-   * The key's allowlist. Defaults to full access, which is what a caller whose
-   * surface is the agent's own virtual MCP needs. A caller that knows exactly
-   * which tools its surface exposes should pass that instead — the key is a
-   * live credential handed to an autonomous run, and "every tool in Studio" is
-   * not a scope anyone chose, it is one nobody narrowed.
+   * The key's allowlist: exactly what the run may call on its surface. No
+   * default — the key is a live credential handed to an autonomous run, and
+   * "every tool in Studio" is not a scope anyone chose, it is one nobody
+   * narrowed.
    */
-  permissions: Record<string, string[]> = { "*": ["*"] },
+  permissions: Record<string, string[]>,
   /**
    * The run's metadata, stored on the key so the run's tool calls carry it.
    * An out-of-process run reaches Studio only through this key, so without it
    * every downstream MCP saw a run with no context.
    */
   runMetadata?: Record<string, string>,
+  /**
+   * The channel conversations the run may read and send to; without it the
+   * run reads them as its permissions allow. No caller passes one yet.
+   */
+  runScope?: RunScopeInput,
 ): Promise<{
   url: string;
   headers: Record<string, string>;
   expiresAt: number;
-}> {
+} | null> {
   // Before minting: a throw after `apiKey.create` would leave a live 1h key
   // behind for a run that never starts.
   const url = mcpEndpointUrl({
@@ -150,14 +182,36 @@ export async function mintMcpEndpoint(
     target,
     ...(threadId ? { threadId } : {}),
   });
+  // A run started by an API key acts as that key: what it mints is cut to
+  // the key, or not minted at all (null) when nothing fits.
+  const child = childKeyUnder(parentKeyOf(ctx), {
+    permissions,
+    expiresIn: MCP_KEY_TTL_SECONDS,
+  });
+  if ("refused" in child) {
+    console.warn(
+      `[mint-endpoint] no ${apiKeyName} key minted: ${child.refused}`,
+    );
+    return null;
+  }
   const apiKey = await ctx.boundAuth.apiKey.create({
     name: apiKeyName,
     // The per-run key is the agent's own callback credential — it acts on
     // behalf of the user for the duration of the run. With no implicit default
     // (auth/index.ts), the scope must be explicit; see the parameter.
-    permissions,
-    expiresIn: MCP_KEY_TTL_SECONDS,
-    metadata: mcpKeyMetadata({ organization, target, threadId, runMetadata }),
+    permissions: child.permissions,
+    expiresIn: child.expiresIn,
+    metadata: {
+      ...mcpKeyMetadata({
+        organization,
+        target,
+        threadId,
+        runMetadata,
+        runScope,
+        ttlSeconds: child.expiresIn,
+      }),
+      ...child.metadata,
+    },
   });
   return {
     url,
@@ -168,6 +222,30 @@ export async function mintMcpEndpoint(
     // Wire-shape: HarnessStreamInputWire requires expiresAt for the
     // remote-cli path so the daemon can pre-empt expiry with a refresh
     // (v2 — currently only used for logging / forward-compat).
+    expiresAt: Date.now() + child.expiresIn * 1000,
+  };
+}
+
+/**
+ * A run's thread endpoint with no credential, for a run whose calling key
+ * allows none of its surface (`mintMcpEndpoint` returned null). The wire
+ * requires `mcp`; every call on this one is refused.
+ */
+export function uncredentialedRunEndpoint(args: {
+  publicUrl: string;
+  organization: { id: string; slug?: string };
+  threadId: string;
+}): { url: string; headers: Record<string, string>; expiresAt: number } {
+  const { publicUrl, organization, threadId } = args;
+  return {
+    url: mcpEndpointUrl({
+      publicUrl,
+      agentId: "",
+      organization,
+      target: "thread",
+      threadId,
+    }),
+    headers: { "x-org-id": organization.id },
     expiresAt: Date.now() + MCP_KEY_TTL_SECONDS * 1000,
   };
 }
@@ -177,9 +255,9 @@ export async function mintMcpEndpoint(
  * connections on top of its own Studio surface (`orgMcps` on the wire).
  *
  * Every entry points at Studio's per-connection proxy and reuses the run's
- * already-minted credential — the key is minted with full access, so it
- * authorizes every connection in the org; a key per connection would be N live
- * credentials nobody revokes for one run.
+ * already-minted credential — the key names every connection it mounts
+ * (`runKeyPermissions`); a key per connection would be N live credentials
+ * nobody revokes for one run.
  *
  * Names are the client's tool namespace (`mcp__<name>__<tool>`), so they are
  * sanitized to what an MCP client accepts and deduped — two connections with

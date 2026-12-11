@@ -14,6 +14,7 @@ import {
   resolveBuiltinRolePermission,
 } from "../../auth/builtin-role-permission";
 import { AccessControl } from "../../core/access-control";
+import { mintRunScopeGrant, type RunScopeInput } from "../../core/run-scope";
 import type { BoundAuthClient, StudioContext } from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
 import {
@@ -1289,6 +1290,148 @@ describe("CHANNELS_ACTION tools", () => {
       );
       await expect(list(key)).rejects.toThrow(
         "can only read and send messages",
+      );
+      expect(calls).toEqual([]);
+    });
+  });
+
+  describe("through a run's conversation scope", () => {
+    const runKey = (
+      scope: RunScopeInput,
+      allowlist: Permission = { self: ["CHANNELS_ACTION_SEND"] },
+    ): Principal => ({
+      kind: "apiKey",
+      allowlist,
+      metadata: {
+        runScope: mintRunScopeGrant(scope, ORG_ID, Date.now() + 60_000),
+      },
+    });
+    const internalOnly = (canSend: boolean) =>
+      runKey({
+        conversations: [{ connectionId, conversationId: "internal@g.us" }],
+        canSend,
+      });
+
+    it("sends to a conversation in scope, internal too, as the key's creator", async () => {
+      await send(
+        "send_message",
+        { group_jid: "internal@g.us", text: "hi", reply_to: "m-internal" },
+        internalOnly(true),
+      );
+      expect(calls.map((c) => c.arguments)).toEqual([
+        {
+          group_jid: "internal@g.us",
+          text: "hi",
+          reply_to: "m-internal",
+          bot: ACCOUNT,
+          _viewer: `${USER_ID}@test.com`,
+        },
+      ]);
+    });
+
+    it("refuses a conversation out of scope, the same conversation on another connection, and one named only by label it lacks", async () => {
+      const outOfScope = "limited to its conversations";
+      for (const group_jid of ["client@g.us", "unknown@g.us"]) {
+        await expect(
+          send("send_message", { group_jid, text: "hi" }, internalOnly(true)),
+        ).rejects.toThrow(outOfScope);
+      }
+      await expect(
+        send(
+          "send_message",
+          { group_jid: "internal@g.us", text: "hi" },
+          internalOnly(true),
+          secondConnectionId,
+        ),
+      ).rejects.toThrow(outOfScope);
+      await expect(
+        send(
+          "send_message",
+          { group_jid: "client@g.us", text: "hi" },
+          runKey({ canSend: true }),
+        ),
+      ).rejects.toThrow(outOfScope);
+      expect(calls).toEqual([]);
+    });
+
+    it("by label, sends to the labelled conversations of the org, internal too", async () => {
+      const byLabel = runKey({ labelValueIds: [acmeValueId], canSend: true });
+      await send(
+        "send_message",
+        { group_jid: "internal@g.us", text: "hi" },
+        byLabel,
+      );
+      await expect(
+        send(
+          "send_message",
+          { group_jid: "other-client@g.us", text: "hi" },
+          byLabel,
+        ),
+      ).rejects.toThrow("limited to its conversations");
+      expect(calls.map((c) => c.name)).toEqual(["send_message"]);
+    });
+
+    it("without canSend sends nowhere", async () => {
+      for (const group_jid of ["internal@g.us", "client@g.us"]) {
+        await expect(
+          send("send_message", { group_jid, text: "hi" }, internalOnly(false)),
+        ).rejects.toThrow("can only read its conversations");
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("finds the connection by the conversation only within its scope", async () => {
+      const sendNamed = (group_jid: string) =>
+        CHANNELS_ACTION_SEND.handler(
+          { tool: "send_message", arguments: { group_jid, text: "hi" } },
+          makeCtx("CHANNELS_ACTION_SEND", internalOnly(true)),
+        );
+      await sendNamed("internal@g.us");
+      await expect(sendNamed("client@g.us")).rejects.toThrow(
+        "No channel connection you can send through",
+      );
+      expect(calls.map((c) => c.name)).toEqual(["send_message"]);
+    });
+
+    it("an unsigned or forged scope sends nothing", async () => {
+      const forged = (runScope: unknown): Principal => ({
+        kind: "apiKey",
+        allowlist: { self: ["CHANNELS_ACTION_SEND"] },
+        metadata: { runScope },
+      });
+      for (const principal of [
+        forged({
+          conversations: [`${connectionId}:internal@g.us`],
+          canSend: true,
+        }),
+        forged(
+          `${mintRunScopeGrant({ canSend: true }, ORG_ID, Date.now() + 60_000).split(".")[0]}.forged`,
+        ),
+      ]) {
+        await expect(
+          send(
+            "send_message",
+            { group_jid: "internal@g.us", text: "hi" },
+            principal,
+          ),
+        ).rejects.toThrow("can only read its conversations");
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("runs no setup action, even with a wildcard allowlist", async () => {
+      const wildcard = runKey(
+        {
+          conversations: [{ connectionId, conversationId: "internal@g.us" }],
+          canSend: true,
+        },
+        { "*": ["*"] },
+      );
+      await expect(call("restart_number", {}, wildcard)).rejects.toThrow(
+        "limited to its conversations",
+      );
+      await expect(list(wildcard)).rejects.toThrow(
+        "limited to its conversations",
       );
       expect(calls).toEqual([]);
     });

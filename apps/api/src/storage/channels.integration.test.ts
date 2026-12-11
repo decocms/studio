@@ -1485,4 +1485,221 @@ describe("ChannelsStorage", () => {
       ).toEqual({ same: "external", changes: "internal" });
     });
   });
+
+  describe("a run's conversation scope", () => {
+    /** Two conversations of one connection: `a` internal, `b` external. */
+    const seed = async (labelValue: string) => {
+      const { connection } = await connect();
+      await channels.ingest(orgId, connection.id, [
+        {
+          type: "conversation.upsert",
+          conversation: {
+            id: "a",
+            visibility: "internal",
+            labels: [{ key: "account", value: labelValue }],
+          },
+        },
+        {
+          type: "conversation.upsert",
+          conversation: { id: "b", visibility: "external" },
+        },
+        message("a", "a1", "2026-11-01T10:00:00Z", { text: "pedido urgente" }),
+        message("b", "b1", "2026-11-01T11:00:00Z", { text: "pedido externo" }),
+      ]);
+      const value = (await channels.listLabels(orgId))
+        .find((k) => k.key === "account")
+        ?.values.find((v) => v.value === labelValue);
+      if (!value) throw new Error("label missing");
+      return { connectionId: connection.id, valueId: value.id };
+    };
+
+    const reads = async (
+      connectionId: string,
+      scope: Parameters<ChannelsStorage["listConversations"]>[2],
+    ) => {
+      const list = await channels.listConversations(
+        orgId,
+        { connectionId, limit: 10 },
+        scope,
+      );
+      const get = async (id: string) =>
+        (
+          await channels.listConversations(
+            orgId,
+            { connectionId, conversationId: id, limit: 10 },
+            scope,
+          )
+        ).conversations.map((c) => c.id);
+      const messagesOf = async (id: string) =>
+        (
+          await channels.listMessages(
+            orgId,
+            { connectionId, conversationId: id, limit: 10 },
+            scope,
+          )
+        ).messages.map((m) => m.id);
+      const search = await channels.searchMessages(
+        orgId,
+        { query: "pedido", connectionId, limit: 10 },
+        scope,
+      );
+      const feed = await channels.feedMessages(
+        orgId,
+        { connectionIds: [connectionId], order: "asc", limit: 10 },
+        scope,
+      );
+      return {
+        list: list.conversations.map((c) => c.id).sort(),
+        get: [...(await get("a")), ...(await get("b"))],
+        messages: [...(await messagesOf("a")), ...(await messagesOf("b"))],
+        search: search.map((m) => m.id).sort(),
+        feed: feed.messages.map((m) => m.id),
+      };
+    };
+
+    test("no scope reads both, internal and external", async () => {
+      const { connectionId } = await seed("run-none");
+      expect(await reads(connectionId, null)).toEqual({
+        list: ["a", "b"],
+        get: ["a", "b"],
+        messages: ["a1", "b1"],
+        search: ["a1", "b1"],
+        feed: ["a1", "b1"],
+      });
+    });
+
+    test("a listed conversation is the only one read, internal or not", async () => {
+      const { connectionId } = await seed("run-listed");
+      const only = (conversationId: string) => ({
+        kind: "run" as const,
+        conversations: [{ connectionId, conversationId }],
+        labelValueIds: [],
+      });
+      expect(await reads(connectionId, only("a"))).toEqual({
+        list: ["a"],
+        get: ["a"],
+        messages: ["a1"],
+        search: ["a1"],
+        feed: ["a1"],
+      });
+      expect((await reads(connectionId, only("b"))).messages).toEqual(["b1"]);
+      // The same conversation id on another connection is another conversation.
+      const other = await seed("run-listed-other");
+      expect((await reads(other.connectionId, only("a"))).list).toEqual([]);
+    });
+
+    test("by label, the labelled ones are read, internal included, with all their labels", async () => {
+      const { connectionId, valueId } = await seed("run-label");
+      const scope = {
+        kind: "run" as const,
+        conversations: [],
+        labelValueIds: [valueId],
+      };
+      expect(await reads(connectionId, scope)).toEqual({
+        list: ["a"],
+        get: ["a"],
+        messages: ["a1"],
+        search: ["a1"],
+        feed: ["a1"],
+      });
+      const [a] = (
+        await channels.listConversations(
+          orgId,
+          { connectionId, limit: 10 },
+          scope,
+        )
+      ).conversations;
+      expect(a?.labels.map((l) => l.value)).toEqual(["run-label"]);
+      // The vocabulary shows only labels on a conversation it reads.
+      const values = (await channels.listLabels(orgId, scope)).flatMap((k) =>
+        k.values.map((v) => v.value),
+      );
+      expect(values).toEqual(["run-label"]);
+    });
+
+    test("an empty scope reads nothing", async () => {
+      const { connectionId } = await seed("run-empty");
+      const none = {
+        kind: "run" as const,
+        conversations: [],
+        labelValueIds: [],
+      };
+      expect(await reads(connectionId, none)).toEqual({
+        list: [],
+        get: [],
+        messages: [],
+        search: [],
+        feed: [],
+      });
+      expect(await channels.listLabels(orgId, none)).toEqual([]);
+      expect(
+        (await channels.listConnections(orgId, none)).some(
+          (c) => c.id === connectionId,
+        ),
+      ).toBe(false);
+      expect(
+        await channels.getConnection(orgId, connectionId, none),
+      ).toBeNull();
+    });
+
+    test("a connection shows what the scope reads, with its sync state", async () => {
+      const { connectionId } = await seed("run-connection");
+      const scope = {
+        kind: "run" as const,
+        conversations: [{ connectionId, conversationId: "a" }],
+        labelValueIds: [],
+      };
+      const detail = await channels.getConnection(orgId, connectionId, scope);
+      expect(detail?.counts).toEqual({
+        conversations: 1,
+        messages: 1,
+        people: 0,
+      });
+      expect(
+        (await channels.listConnections(orgId, scope)).map((c) => c.id),
+      ).toEqual([connectionId]);
+    });
+
+    test("a send target is held only when in scope, and so is a connection found by it", async () => {
+      const { connectionId } = await seed("run-send");
+      const scope = {
+        kind: "run" as const,
+        conversations: [{ connectionId, conversationId: "a" }],
+        labelValueIds: [],
+      };
+      expect(
+        await channels.holdsConversation(
+          orgId,
+          { connectionId, conversationId: "a", messageId: "a1" },
+          scope,
+        ),
+      ).toBe(true);
+      expect(
+        await channels.holdsConversation(
+          orgId,
+          { connectionId, conversationId: "b" },
+          scope,
+        ),
+      ).toBe(false);
+      await channels.setSourceLink(orgId, connectionId, "admin");
+      const named = (conversationId: string) =>
+        channels.connectionsHolding(
+          orgId,
+          [{ source: "whatsapp", conversationId }],
+          scope,
+        );
+      expect(await named("a")).toContain(connectionId);
+      expect(await named("b")).not.toContain(connectionId);
+      expect(
+        await channels.conversationsInScope(
+          orgId,
+          [
+            { connectionId, conversationId: "a" },
+            { connectionId, conversationId: "b" },
+          ],
+          scope,
+        ),
+      ).toEqual(new Set([`${connectionId}\u0000a`]));
+    });
+  });
 });

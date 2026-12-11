@@ -104,6 +104,7 @@ export type ThreadGateOutcome = { taskId: string };
 export type StudioContextFactory = (
   orgId: string,
   userId: string,
+  principal?: { apiKeyId?: string },
 ) => Promise<StudioContext | null>;
 
 export interface ThreadGateRuntime {
@@ -194,12 +195,13 @@ async function dispatchRunAndWaitStep(
   const studioCtx = await rt.studioContextFactory(
     request.organizationId,
     request.userId,
+    { apiKeyId: request.apiKeyId },
   );
   if (!studioCtx) {
     // Throw so DBOS records the step (and the workflow) as failed.
     // Swallowing into `{error}` would mark the workflow SUCCESS and
     // break retry / failure tooling.
-    throw new Error("user membership lost mid-dispatch");
+    throw new Error("run principal lost mid-dispatch");
   }
 
   // Defense in depth for replayed workflow payloads and direct callers.

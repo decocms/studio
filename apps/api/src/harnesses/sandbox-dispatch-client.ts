@@ -73,6 +73,7 @@ import {
   mintMcpEndpoint,
   orgMcpServers,
   runKeyPermissions,
+  uncredentialedRunEndpoint,
 } from "@/mcp-clients/virtual-mcp/mint-endpoint";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import {
@@ -84,16 +85,11 @@ import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
-import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
-import {
-  getProjectScope,
-  unionProjectScopes,
-} from "@decocms/shared/auth/project-scope";
-import { fetchRolePermissions } from "@/core/context-factory";
-import type { OrganizationSettings, Permission, Thread } from "@/storage/types";
+import type { OrganizationSettings, Thread } from "@/storage/types";
 import {
   cmsKeyGrantsFor,
   connectionGrantsFor,
+  memberAuthority,
   selfToolGrantsFor,
 } from "@/harnesses/org-mcp-grants";
 import {
@@ -406,7 +402,7 @@ export class SandboxDispatchClient {
     const [{ candidates, homeChat }, authority, thread, ownAgent, settings] =
       await Promise.all([
         this.orgMcpConnections(organization, agent, settingsRead, threadRead),
-        this.dispatcherAuthority(organization.id, dispatcherUserId),
+        memberAuthority(this.ctx.db, organization.id, dispatcherUserId),
         threadRead,
         agent,
         settingsRead,
@@ -459,6 +455,18 @@ export class SandboxDispatchClient {
         ? this.ctx.metadata?.runMetadata
         : undefined,
     );
+    if (!mcp) {
+      // The calling key allows none of this run's surface: the run goes on
+      // without Studio, and nothing else rides on the missing key.
+      return {
+        mcp: uncredentialedRunEndpoint({
+          publicUrl: getPublicUrl(),
+          organization,
+          threadId,
+        }),
+        identity: null,
+      };
+    }
     const ownIds = new Set(
       (ownAgent?.connections ?? []).map(
         (aggregation) => aggregation.connection_id,
@@ -560,49 +568,6 @@ export class SandboxDispatchClient {
       name: server.name,
       url,
       headers: { Authorization: `Bearer ${token.accessToken}` },
-    };
-  }
-
-  /**
-   * The dispatching user's role and custom-role statements — the authority the
-   * run's key is cut down to, for its connections and its Studio tools.
-   *
-   * The role is read from the member row rather than taken off the context: a
-   * dispatch can arrive from the board or a worker, where the context was not
-   * built from that user's session, and a missing role would silently strip
-   * every grant.
-   */
-  private async dispatcherAuthority(
-    organizationId: string,
-    dispatcherUserId: string,
-  ): Promise<{
-    role: string | undefined;
-    roleStatements: Permission[];
-    projectScope: string[] | null;
-  }> {
-    const member = await this.ctx.db
-      .selectFrom("member")
-      .select(["role"])
-      .where("organizationId", "=", organizationId)
-      .where("userId", "=", dispatcherUserId)
-      .executeTakeFirst();
-    const role = member?.role;
-    if (hasAdminRole(role ?? undefined)) {
-      return { role, roleStatements: [], projectScope: null };
-    }
-    const statements = await Promise.all(
-      rolesOf(role).map((one) =>
-        fetchRolePermissions(this.ctx.db, organizationId, one),
-      ),
-    );
-    return {
-      role,
-      roleStatements: statements.filter((statement): statement is Permission =>
-        Boolean(statement),
-      ),
-      // As `resolveCallerProjectScope` reads it: a built-in role (no stored
-      // statement) is unrestricted.
-      projectScope: unionProjectScopes(statements.map(getProjectScope)),
     };
   }
 

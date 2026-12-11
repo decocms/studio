@@ -145,6 +145,28 @@ describe("buildDurableDispatchInput", () => {
     expect(durable.runMetadata).toEqual({ org_id: "org-xyz", url: "shop.com" });
   });
 
+  test("carries the starting API key, so the durable run rebuilds as it", () => {
+    const input = {
+      messages: [],
+      models: { credentialId: "cred-1", thinking: { id: "model-1" } },
+      agent: { id: "agent-1" },
+      temperature: 0.2,
+      toolApprovalLevel: "auto" as const,
+      mode: "default" as const,
+      organizationId: "org-1",
+      userId: "user-1",
+      harnessId: "decopilot" as const,
+      taskId: "thread-1",
+    };
+    const options = { messageId: "msg-1", runFenceToken: "fence-1" };
+    expect(
+      buildDurableDispatchInput({ ...input, apiKeyId: "key-1" }, options)
+        .apiKeyId,
+    ).toBe("key-1");
+    // A session-started run: no key, as before.
+    expect("apiKeyId" in buildDurableDispatchInput(input, options)).toBe(false);
+  });
+
   test("folds the per-turn system message text into systemContext", () => {
     const durable = buildDurableDispatchInput(
       {
