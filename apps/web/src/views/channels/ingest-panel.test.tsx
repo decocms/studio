@@ -74,6 +74,7 @@ const connection = (source: string): Connection => ({
   updated_at: "2026-11-01T00:00:00.000Z",
   last_event_at: null,
   virtual: false,
+  credential: "connection-token",
 });
 
 const space = (over: Record<string, unknown>) => ({

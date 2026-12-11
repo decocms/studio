@@ -8,6 +8,7 @@ import {
   resetTestPgDatabase,
 } from "../database/test-db-pg";
 import { type ChannelEvent, ChannelsStorage } from "./channels";
+import { OrganizationSettingsStorage } from "./organization-settings";
 
 describe("ChannelsStorage", () => {
   let database: StudioDatabase;
@@ -113,6 +114,75 @@ describe("ChannelsStorage", () => {
       connection.id,
     );
     expect(await channels.rotateToken(otherOrg, connection.id)).toBeNull();
+  });
+
+  describe("a native connection", () => {
+    const site = "native.example.atlassian.net";
+    const native = (org: string, createdBy: string | null = null) =>
+      channels.createNativeConnection(org, {
+        source: "jira",
+        externalId: site,
+        name: site,
+        kind: "api_token",
+        createdBy,
+      });
+
+    test("is created linked, once per org and account", async () => {
+      const first = await native(orgId, "user_gone");
+      const again = await native(orgId);
+      expect(again.id).toBe(first.id);
+      expect(first).toMatchObject({
+        source: "jira",
+        external_id: site,
+        name: site,
+        kind: "api_token",
+        // Not a user (any more): the foreign key can't hold it.
+        created_by: null,
+        virtual: false,
+      });
+      const row = await database.db
+        .selectFrom("channels.connections")
+        .select(["created_at", "source_linked_at", "source_linked_by"])
+        .where("id", "=", first.id)
+        .executeTakeFirstOrThrow();
+      expect(row.source_linked_at).toEqual(row.created_at);
+      expect(row.source_linked_by).toBe("user_gone");
+      // The org's own credential: a shared account, nobody's own login.
+      expect(await channels.actionTarget(orgId, first.id)).toMatchObject({
+        source: "jira",
+        externalId: site,
+        linked: true,
+        kind: "bot",
+      });
+    });
+
+    test("two orgs can each connect the same site", async () => {
+      const ours = await native(orgId);
+      const theirs = await native(otherOrg);
+      expect(theirs.id).not.toBe(ours.id);
+      expect((await channels.actionTarget(otherOrg, theirs.id))?.linked).toBe(
+        true,
+      );
+    });
+
+    test("has nothing in the hub: no sync, no admin link, no token", async () => {
+      await new OrganizationSettingsStorage(database.db).upsert(orgId, {
+        flags: { channels_enabled: true },
+      });
+      const hub = await connect();
+      await channels.setSourceLink(orgId, hub.connection.id, "admin");
+      const { id } = await native(orgId);
+      const synced = (await channels.listSourceSyncs()).map((s) => s.id);
+      expect(synced).toContain(hub.connection.id);
+      expect(synced).not.toContain(id);
+      expect(
+        (await channels.listAdminConnections(orgId)).map((c) => c.id),
+      ).not.toContain(id);
+      expect(await channels.setSourceLink(orgId, id, null)).toBe("native");
+      expect(await channels.setSourceLink(orgId, id, "admin")).toBe("native");
+      expect((await channels.actionTarget(orgId, id))?.linked).toBe(true);
+      expect(await channels.rotateToken(orgId, id)).toBeNull();
+    });
   });
 
   test("the same batch twice leaves the same rows", async () => {

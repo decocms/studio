@@ -38,6 +38,7 @@ function shell(source: string, conversationId: string) {
                   last_event_at: null,
                   // Not shared: the sharing panel stays out of the way.
                   virtual: true,
+                  credential: "connection-token",
                 }}
                 conversationId={conversationId}
                 onOpen={() => {}}

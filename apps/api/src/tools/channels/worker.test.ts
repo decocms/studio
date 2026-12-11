@@ -1,13 +1,12 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { getSettings, type Settings, setGlobalSettings } from "@/settings";
+import { ChannelRefusal, redacted } from "./refusal";
 import {
   callWorkerTool,
   forwardedArguments,
   notifyConnected,
   payloadOf,
-  redacted,
   rpcMessageOf,
-  WorkerRefusal,
   workerOf,
 } from "./worker";
 
@@ -187,9 +186,9 @@ describe("redacted", () => {
       });
       throw new Error("not refused");
     } catch (error) {
-      expect(error).toBeInstanceOf(WorkerRefusal);
-      expect((error as WorkerRefusal).message).toBe("Owner is [email]");
-      expect((error as WorkerRefusal).detail).toBe(
+      expect(error).toBeInstanceOf(ChannelRefusal);
+      expect((error as ChannelRefusal).message).toBe("Owner is [email]");
+      expect((error as ChannelRefusal).detail).toBe(
         "Owner is owner@example.com",
       );
     }

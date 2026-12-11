@@ -10,12 +10,15 @@
  */
 import { z } from "zod";
 import { type ChannelWorkerSource, getSettings } from "@/settings";
+import { ChannelRefusal } from "./refusal";
 
 const WorkerTool = z.object({
   name: z.string(),
   description: z.string().optional(),
   inputSchema: z.unknown().optional(),
 });
+
+export type WorkerTool = z.infer<typeof WorkerTool>;
 
 /** Fields only Studio writes; whatever a caller sent in them is dropped. */
 const STAMPED = [
@@ -26,32 +29,6 @@ const STAMPED = [
   "_access",
   "_on_behalf_of",
 ];
-
-/**
- * A worker's own refusal. Its words can name other accounts (another bot's
- * id, a number's owner email, conversation ids), so `message` is redacted
- * and `detail` keeps the original for the server log only.
- */
-export class WorkerRefusal extends Error {
-  constructor(readonly detail: string) {
-    super(redacted(detail));
-    this.name = "WorkerRefusal";
-  }
-}
-
-const MAX_REFUSAL = 200;
-
-/** A worker's words with emails, ids and phone numbers taken out. */
-export function redacted(text: string): string {
-  const out = text
-    .replace(/\b[\w.-]+@(g\.us|s\.whatsapp\.net|lid)\b/g, "[chat]")
-    .replace(/[^\s@<>"'(),;:]+@[^\s@<>"'(),;:]+\.[^\s@<>"'(),;:]+/g, "[email]")
-    .replace(/\+?\d[\d\s-]{6,}\d/g, "[id]")
-    .replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{8,}\b/g, "[id]")
-    .replace(/\s+/g, " ")
-    .trim();
-  return out.length > MAX_REFUSAL ? `${out.slice(0, MAX_REFUSAL)}…` : out;
-}
 
 const TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -119,7 +96,7 @@ export function payloadOf(result: Record<string, unknown>): unknown {
     : [];
   const text = content.find((c) => c.type === "text")?.text;
   if (result.isError) {
-    throw new WorkerRefusal(text ?? "The channel refused the call.");
+    throw new ChannelRefusal(text ?? "The channel refused the call.");
   }
   if (result.structuredContent !== undefined) return result.structuredContent;
   try {
@@ -163,12 +140,16 @@ export function workerOf(source: string): { origin: string; token: string } {
   throw new Error(`${source} has no worker configured.`);
 }
 
-/** One JSON-RPC call to `source`'s worker; the result, or throws. */
+/**
+ * One JSON-RPC call to `source`'s worker; the result, or throws. `signal`
+ * cuts it short before its own timeout.
+ */
 async function rpc(
   source: string,
   method: string,
   params: Record<string, unknown>,
   timeoutMs = TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const { origin, token } = workerOf(source);
   let text: string;
@@ -183,7 +164,9 @@ async function rpc(
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs),
     });
     text = await readCapped(res);
   } catch (error) {
@@ -193,9 +176,9 @@ async function rpc(
     throw error;
   }
   if (!res.ok)
-    throw new WorkerRefusal(`${source}: ${res.status} ${text.slice(0, 500)}`);
+    throw new ChannelRefusal(`${source}: ${res.status} ${text.slice(0, 500)}`);
   const msg = rpcMessageOf(text);
-  if (msg.error) throw new WorkerRefusal(`${source}: ${msg.error.message}`);
+  if (msg.error) throw new ChannelRefusal(`${source}: ${msg.error.message}`);
   return msg.result ?? {};
 }
 
@@ -220,6 +203,7 @@ export async function callWorkerTool(
   args: Record<string, unknown>,
   actor: string | WorkerActor,
   timeoutMs?: number,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const who = typeof actor === "string" ? { viewer: actor } : actor;
   return payloadOf(
@@ -228,6 +212,7 @@ export async function callWorkerTool(
       "tools/call",
       { name: tool, arguments: forwardedArguments(args, who) },
       timeoutMs,
+      signal,
     ),
   );
 }

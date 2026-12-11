@@ -37,7 +37,7 @@ import { posthog } from "@/posthog";
 import { isProvisionalUserId } from "@/storage/channel-account-takeover";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { PermissionRequestView } from "@/storage/permission-requests";
-import { notifyConnected } from "@/tools/channels/worker";
+import { announceConnected } from "@/tools/channels/provider";
 import { grantConnectionToBot } from "./grant-to-bot";
 
 /** How long a request can be decided. */
@@ -687,7 +687,7 @@ export const PERMISSION_REQUEST_ANNOUNCE_CONNECTION = defineTool({
     ) {
       return { announced: false };
     }
-    await notifyConnected(org.id, input.connection_id);
+    await announceConnected(org.id, input.connection_id);
     return { announced: true };
   },
 });

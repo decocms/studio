@@ -1,0 +1,158 @@
+/**
+ * One contract for every channel source: a worker's (an MCP server that
+ * holds the sessions, `worker.ts`) and a native one Studio runs itself
+ * (`native/`). Each provider declares its actions (`action-binding.ts`
+ * binds a caller's arguments to them), says whether it can act now, and runs
+ * an action already bound. Messages come in outside it: a worker pushes
+ * them with its connection's token, a native source through its own route.
+ */
+import type { StudioContext } from "@/core/studio-context";
+import { CHANNEL_WORKER_SOURCES } from "@/settings";
+import { NATIVE_SOURCES } from "@/storage/channels";
+import type { ActionInventory } from "./action-binding";
+import { nativeProviderOf } from "./native";
+import { ChannelRefusal } from "./refusal";
+import {
+  callWorkerTool,
+  listWorkerTools,
+  notifyConnected,
+  type WorkerActor,
+  type WorkerTool,
+  workerOf,
+} from "./worker";
+import { WORKER_ACTIONS } from "./worker-actions";
+
+/** Every source Studio has a provider for: the workers', then the native ones. */
+export const CHANNEL_SOURCES: readonly string[] = [
+  ...CHANNEL_WORKER_SOURCES,
+  ...NATIVE_SOURCES,
+];
+
+/** The connection an action runs through, in the org that holds it. */
+export interface ChannelTarget {
+  organizationId: string;
+  connectionId: string;
+}
+
+export interface ChannelProvider {
+  source: string;
+  runtime: "worker" | "native";
+  /**
+   * How the connection authenticates: a worker posts events with the
+   * connection's own token (`connection-token`, which can be rotated); a
+   * native source is read with a credential the org saved
+   * (`org-integration`), and has no token.
+   */
+  credential: "connection-token" | "org-integration";
+  /** Every tool the source has, with what Studio does with it. */
+  actions: ActionInventory;
+  /** Throws, before any argument is checked, when it can't act now. */
+  ready(ctx: StudioContext, target: ChannelTarget): Promise<void>;
+  /** The tools it has now; `actions` picks the ones that run. */
+  listTools(): Promise<WorkerTool[]>;
+  /**
+   * Runs a bound action: `tool` and `args` come from `bindAction`, never
+   * straight from a caller. The channel's own refusal is a `ChannelRefusal`.
+   */
+  callTool(call: ProviderCall): Promise<unknown>;
+  /**
+   * An org's MCP connection was just authorized (its OAuth token saved);
+   * `app` names the flow that did it, when the connection can't tell.
+   */
+  onConnected?(
+    organizationId: string,
+    connectionId: string,
+    app?: string,
+  ): Promise<void>;
+}
+
+export interface ProviderCall {
+  ctx: StudioContext;
+  target: ChannelTarget;
+  tool: string;
+  args: Record<string, unknown>;
+  actor: WorkerActor;
+  signal: AbortSignal;
+}
+
+/** A worker's source, over its MCP (`worker.ts`). */
+export function workerProvider(source: string): ChannelProvider {
+  return {
+    source,
+    runtime: "worker",
+    credential: "connection-token",
+    actions: Object.hasOwn(WORKER_ACTIONS, source)
+      ? WORKER_ACTIONS[source as keyof typeof WORKER_ACTIONS]
+      : {},
+    ready: async () => {
+      workerOf(source);
+    },
+    listTools: () => listWorkerTools(source),
+    callTool: ({ tool, args, actor, signal }) =>
+      callWorkerTool(source, tool, args, actor, undefined, signal),
+    ...(source === "whatsapp" ? { onConnected: notifyConnected } : {}),
+  };
+}
+
+/** `source`'s provider: Studio's own for a native source, else its worker's. */
+export function providerOf(source: string): ChannelProvider {
+  return nativeProviderOf(source) ?? workerProvider(source);
+}
+
+/**
+ * Tells every source that waits for it that an org's MCP connection was just
+ * authorized. Never throws.
+ */
+export async function announceConnected(
+  organizationId: string,
+  connectionId: string,
+  app?: string,
+): Promise<void> {
+  await Promise.all(
+    CHANNEL_SOURCES.map((source) =>
+      providerOf(source).onConnected?.(organizationId, connectionId, app),
+    ),
+  );
+}
+
+const CALL_TIMEOUT_MS = 30_000;
+
+/**
+ * Runs a bound action at its provider, the same way for every runtime: cut
+ * off after 30 s, and a refusal logged in the channel's own words (never the
+ * arguments, which carry message content) before its redacted message goes
+ * on. A share key's caller sees even less (`sendThroughShareKey`).
+ */
+export async function runProviderCall(
+  provider: ChannelProvider,
+  call: Omit<ProviderCall, "signal">,
+  timeoutMs = CALL_TIMEOUT_MS,
+): Promise<unknown> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  // A provider that doesn't watch the signal is still cut off.
+  const timedOut = new Promise<never>((_, reject) => {
+    signal.addEventListener(
+      "abort",
+      () => reject(new Error(`${provider.source} didn't answer in time.`)),
+      { once: true },
+    );
+  });
+  try {
+    return await Promise.race([
+      provider.callTool({ ...call, signal }),
+      timedOut,
+    ]);
+  } catch (error) {
+    if (error instanceof ChannelRefusal) {
+      console.warn(
+        JSON.stringify({
+          event: "channels_action_refused",
+          source: provider.source,
+          tool: call.tool,
+          detail: error.detail.slice(0, 500),
+        }),
+      );
+    }
+    throw error;
+  }
+}

@@ -375,6 +375,18 @@ export interface ChannelThreadContext {
 
 export const CHANNEL_TOKEN_PREFIX = "chit_";
 
+/**
+ * Sources Studio reads and acts on itself, with no worker and no hub: their
+ * connections are created by Studio code from a credential the org saved,
+ * and never take an ingestion token.
+ */
+export const NATIVE_SOURCES = ["jira"] as const;
+
+export type NativeSource = (typeof NATIVE_SOURCES)[number];
+
+export const isNativeSource = (source: string): source is NativeSource =>
+  (NATIVE_SOURCES as readonly string[]).includes(source);
+
 const hashToken = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 
@@ -673,6 +685,60 @@ export class ChannelsStorage {
     return row ? connectionOf(row) : null;
   }
 
+  /**
+   * The org's connection to a native source's account, created linked: the
+   * credential behind it is the org's own, so no deployment admin vouches
+   * for it. Its token hash is one nobody holds the token of. Its account's
+   * kind is `bot`, a shared account (`personalAccount`): nobody's own login,
+   * so no action is kept to whoever saved the credential. Returns the
+   * existing connection when the org already has one to that account.
+   * `createdBy` is who saved the credential, kept only while they exist.
+   */
+  async createNativeConnection(
+    organizationId: string,
+    input: {
+      source: NativeSource;
+      externalId: string;
+      name: string;
+      kind: string;
+      createdBy: string | null;
+    },
+  ): Promise<ChannelConnection> {
+    const inserted = await this.db
+      .insertInto("channels.connections")
+      .values({
+        id: generatePrefixedId("chan"),
+        organization_id: organizationId,
+        source: input.source,
+        external_id: input.externalId,
+        name: input.name,
+        kind: input.kind,
+        token_hash: newToken().hash,
+        created_by: sql<
+          string | null
+        >`(select id from "user" where id = ${input.createdBy})`,
+        // Same statement time as created_at: linked from the start.
+        created_at: sql`now()`,
+        source_linked_at: sql`now()`,
+        source_linked_by: input.createdBy,
+        source_kind: "bot",
+      })
+      .onConflict((oc) =>
+        oc.columns(["organization_id", "source", "external_id"]).doNothing(),
+      )
+      .returningAll()
+      .executeTakeFirst();
+    if (inserted) return connectionOf(inserted);
+    const row = await this.db
+      .selectFrom("channels.connections")
+      .selectAll()
+      .where("organization_id", "=", organizationId)
+      .where("source", "=", input.source)
+      .where("external_id", "=", input.externalId)
+      .executeTakeFirstOrThrow();
+    return connectionOf(row);
+  }
+
   /** An org's virtual connections (one, when `connectionId` is given). */
   async listVirtualConnections(
     organizationId: string,
@@ -701,7 +767,7 @@ export class ChannelsStorage {
 
   /**
    * A new token for a connection; the old one stops working at once. A
-   * virtual connection has none to rotate.
+   * virtual or native connection has none to rotate.
    */
   async rotateToken(
     organizationId: string,
@@ -714,6 +780,7 @@ export class ChannelsStorage {
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
       .where("virtual_origin_id", "is", null)
+      .where("source", "not in", NATIVE_SOURCES)
       .executeTakeFirst();
     return Number(res.numUpdatedRows) > 0 ? token : null;
   }
@@ -820,7 +887,7 @@ export class ChannelsStorage {
   async ensureConversation(
     organizationId: string,
     connectionId: string,
-    conversation: { id: string; kind: string },
+    conversation: { id: string; kind: string; title?: string | null },
   ): Promise<void> {
     await this.db
       .insertInto("channels.conversations")
@@ -829,6 +896,7 @@ export class ChannelsStorage {
         organization_id: organizationId,
         external_id: conversation.id,
         kind: conversation.kind,
+        title: conversation.title ?? null,
       })
       .onConflict((oc) =>
         oc.columns(["connection_id", "external_id"]).doNothing(),
@@ -1057,7 +1125,8 @@ export class ChannelsStorage {
   /**
    * The connections the hub forwarder copies into: only those a deployment
    * admin linked to the hub (never an org's own claim on an account id), and
-   * only while their org has `channels_enabled` on.
+   * only while their org has `channels_enabled` on. A native connection is
+   * linked too, but has nothing in the hub.
    */
   async listSourceSyncs(): Promise<ChannelSourceSync[]> {
     const rows = await this.db
@@ -1069,6 +1138,7 @@ export class ChannelsStorage {
       )
       .where("channels.connections.source_linked_at", "is not", null)
       .where("channels.connections.virtual_origin_id", "is", null)
+      .where("channels.connections.source", "not in", NATIVE_SOURCES)
       .where(
         sql<boolean>`organization_settings.flags ->> 'channels_enabled' = 'true'`,
       )
@@ -1229,8 +1299,9 @@ export class ChannelsStorage {
         "source_error",
       ])
       .where("organization_id", "=", organizationId)
-      // A virtual connection has nothing in the hub to link.
+      // A virtual or native connection has nothing in the hub to link.
       .where("virtual_origin_id", "is", null)
+      .where("source", "not in", NATIVE_SOURCES)
       .orderBy("created_at", "desc")
       .execute();
     return rows.map((r) => ({
@@ -1251,12 +1322,13 @@ export class ChannelsStorage {
    * or unlink it (`null`). Unlinking stops the copy; what was copied stays.
    * An account belongs to one organization: linking it while another
    * organization's connection to the same account is linked answers `taken`.
+   * A native connection is linked when created and stays so (`native`).
    */
   async setSourceLink(
     organizationId: string,
     connectionId: string,
     linkedBy: string | null,
-  ): Promise<"done" | "not_found" | "taken"> {
+  ): Promise<"done" | "not_found" | "taken" | "native"> {
     let q = this.db
       .updateTable("channels.connections as k")
       .set({
@@ -1266,8 +1338,9 @@ export class ChannelsStorage {
       })
       .where("k.organization_id", "=", organizationId)
       .where("k.id", "=", connectionId)
-      // A virtual connection has nothing in the hub to link.
-      .where("k.virtual_origin_id", "is", null);
+      // A virtual or native connection has nothing in the hub to link.
+      .where("k.virtual_origin_id", "is", null)
+      .where("k.source", "not in", NATIVE_SOURCES);
     if (linkedBy) {
       q = q.where(
         sql<boolean>`not exists (select 1 from channels.connections o
@@ -1280,12 +1353,13 @@ export class ChannelsStorage {
     if (Number(res.numUpdatedRows) > 0) return "done";
     const exists = await this.db
       .selectFrom("channels.connections")
-      .select("id")
+      .select("source")
       .where("organization_id", "=", organizationId)
       .where("id", "=", connectionId)
       .where("virtual_origin_id", "is", null)
       .executeTakeFirst();
-    return exists ? "taken" : "not_found";
+    if (!exists) return "not_found";
+    return isNativeSource(exists.source) ? "native" : "taken";
   }
 
   /** Deletes the connection and, by cascade, everything it brought in. */
