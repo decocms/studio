@@ -6,6 +6,7 @@ const CHANNEL_NAMES: Record<string, string> = {
   gchat: "Google Chat",
   whatsapp: "WhatsApp",
   grain: "Grain",
+  jira: "Jira",
 };
 
 export function channelName(channel: string): string {

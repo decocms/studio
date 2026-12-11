@@ -346,6 +346,82 @@ describe("discord rows", () => {
   });
 });
 
+describe("jira rows", () => {
+  const picker = pickerOf("jira", [
+    "list_boards",
+    "save_board_selection",
+    "backfill_board",
+    "disconnect",
+  ]);
+
+  it("lists boards with their project and type", () => {
+    expect(picker?.refreshable).toBe(true);
+    expect(
+      picker?.rows({
+        boards: [
+          {
+            id: "1",
+            name: "Example board",
+            type: "scrum",
+            project_key: "EX",
+            project_name: "Example",
+            selected: true,
+          },
+          {
+            id: "2",
+            name: "Team board",
+            type: "kanban",
+            project_key: null,
+            project_name: null,
+            selected: false,
+          },
+        ],
+        truncated: false,
+      }),
+    ).toEqual([
+      {
+        id: "1",
+        name: "Example board",
+        kind: null,
+        place: "EX · Scrum",
+        ticked: true,
+        indexedElsewhere: false,
+        externalMembers: null,
+        members: null,
+        lastActiveAt: null,
+        readable: true,
+      },
+      {
+        id: "2",
+        name: "Team board",
+        kind: null,
+        place: "Kanban",
+        ticked: false,
+        indexedElsewhere: false,
+        externalMembers: null,
+        members: null,
+        lastActiveAt: null,
+        readable: true,
+      },
+    ]);
+    expect(picker?.rows({ spaces: [] })).toBeNull();
+  });
+
+  it("saves the ticked boards once each and counts the backfills started", () => {
+    expect(picker?.saveArguments(["1", "2", "1"])).toEqual({
+      board_ids: ["1", "2"],
+    });
+    expect(
+      picker?.backfills?.({
+        selected: ["board:1", "board:2"],
+        removed: 0,
+        backfills: [{ conversation_id: "board:2", days: 90 }],
+      }),
+    ).toBe(1);
+    expect(picker?.backfills?.({})).toBe(0);
+  });
+});
+
 describe("the draft", () => {
   const row = (id: string, ticked: boolean): PickerRow => ({
     id,

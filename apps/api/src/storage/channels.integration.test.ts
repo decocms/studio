@@ -633,6 +633,76 @@ describe("ChannelsStorage", () => {
     ]);
   });
 
+  test("an issue's root lists its card from what the source kept; other messages none", async () => {
+    const { connection } = await connect();
+    const issueRaw = {
+      key: "EX-1",
+      url: "https://example.atlassian.net/browse/EX-1",
+      status: "In Progress",
+      statusCategory: "indeterminate",
+      assignee: { accountId: "acct-bob", displayName: "Bob" },
+      issuetype: "Bug",
+      priority: "High",
+      labels: [],
+      sprint: null,
+      parentKey: null,
+    };
+    await channels.ingest(orgId, connection.id, [
+      message("board:1", "issue:1", "2026-01-01T10:00:00.000Z", {
+        kind: "issue",
+        text: "**EX-1** Checkout",
+        raw: issueRaw,
+      }),
+      message("board:1", "issue:2", "2026-01-01T10:01:00.000Z", {
+        kind: "issue",
+        text: "**EX-2** Login",
+        raw: {
+          ...issueRaw,
+          key: "EX-2",
+          url: "javascript:alert(1)",
+          assignee: null,
+        },
+      }),
+      message("board:1", "comment:1", "2026-01-01T10:02:00.000Z", {
+        kind: "comment",
+        text: "On it",
+        raw: issueRaw,
+      }),
+    ]);
+    const { messages } = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "board:1",
+      limit: 10,
+    });
+    expect(messages.map((m) => [m.id, m.issue])).toEqual([
+      ["comment:1", null],
+      [
+        "issue:2",
+        {
+          key: "EX-2",
+          url: null,
+          status: "In Progress",
+          status_category: "indeterminate",
+          assignee: null,
+          issue_type: "Bug",
+          priority: "High",
+        },
+      ],
+      [
+        "issue:1",
+        {
+          key: "EX-1",
+          url: "https://example.atlassian.net/browse/EX-1",
+          status: "In Progress",
+          status_category: "indeterminate",
+          assignee: { id: "acct-bob", name: "Bob" },
+          issue_type: "Bug",
+          priority: "High",
+        },
+      ],
+    ]);
+  });
+
   test("a message before its conversation creates a stub the conversation later fills", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [

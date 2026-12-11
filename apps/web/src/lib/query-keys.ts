@@ -651,6 +651,10 @@ export const KEYS = {
 
   // Jira integration (Settings → Jira)
   jiraIntegration: (orgId: string) => ["jira-integration", orgId] as const,
+  // The whole JIRA_INTEGRATION_GET answer (the webhook's secrets); under the
+  // integration, so refreshing it refreshes this.
+  jiraWebhook: (orgId: string) =>
+    ["jira-integration", orgId, "webhook"] as const,
   jiraBoards: (orgId: string) => ["jira-boards", orgId] as const,
   jiraBoardColumns: (orgId: string, boardId: string | null) =>
     ["jira-board-columns", orgId, boardId] as const,
@@ -748,6 +752,9 @@ export const KEYS = {
   // Every list of a connection's conversations, whatever its search and filters.
   channelsConversationLists: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId] as const,
+  // A Jira connection's boards (its `board:` conversations), for backfills.
+  channelsJiraBoards: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,
   channelsConversations: (
     orgId: string,
     connectionId: string,

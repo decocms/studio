@@ -359,6 +359,51 @@ export interface ChannelMessage {
    * The file may be gone since, and not every reader may have it.
    */
   author_avatar_path: string | null;
+  /** An issue's card (`kind: "issue"`, a native Jira source); null otherwise. */
+  issue: ChannelIssue | null;
+}
+
+/** What an issue's root message shows on its card, read from its `raw`. */
+export interface ChannelIssue {
+  key: string;
+  url: string | null;
+  status: string | null;
+  /** Jira's status category key: `new`, `indeterminate` or `done`. */
+  status_category: string | null;
+  assignee: { id: string; name: string | null } | null;
+  issue_type: string | null;
+  priority: string | null;
+}
+
+const IssueRaw = z.object({
+  key: z.string(),
+  url: z.string().nullish(),
+  status: z.string().nullish(),
+  statusCategory: z.string().nullish(),
+  assignee: z
+    .object({ accountId: z.string(), displayName: z.string().nullish() })
+    .nullish(),
+  issuetype: z.string().nullish(),
+  priority: z.string().nullish(),
+});
+
+function issueOf(kind: string | null, raw: unknown): ChannelIssue | null {
+  if (kind !== "issue") return null;
+  const parsed = IssueRaw.safeParse(raw);
+  if (!parsed.success) return null;
+  const r = parsed.data;
+  return {
+    key: r.key,
+    // The card links it: only a web address, never another scheme.
+    url: r.url && /^https?:\/\//i.test(r.url) ? r.url : null,
+    status: r.status ?? null,
+    status_category: r.statusCategory ?? null,
+    assignee: r.assignee
+      ? { id: r.assignee.accountId, name: r.assignee.displayName ?? null }
+      : null,
+    issue_type: r.issuetype ?? null,
+    priority: r.priority ?? null,
+  };
 }
 
 /** A message in the feed, with the conversation and source it was said in. */
@@ -3159,5 +3204,6 @@ function messageOf(row: {
       row.raw !== null &&
       (row.raw as { withheld?: unknown }).withheld === true,
     author_avatar_path: row.person_avatar_path,
+    issue: issueOf(row.kind, row.raw),
   };
 }

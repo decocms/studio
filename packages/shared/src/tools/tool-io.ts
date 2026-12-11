@@ -927,6 +927,15 @@ export interface StudioToolIO {
         withheld: boolean;
         author_avatar_path: string | null;
         author_avatar_url: string | null;
+        issue: {
+          key: string;
+          url: string | null;
+          status: string | null;
+          status_category: string | null;
+          assignee: { id: string; name: string | null } | null;
+          issue_type: string | null;
+          priority: string | null;
+        } | null;
       }[];
       next_before: string | null;
     };
@@ -959,6 +968,15 @@ export interface StudioToolIO {
         withheld: boolean;
         author_avatar_path: string | null;
         author_avatar_url: string | null;
+        issue: {
+          key: string;
+          url: string | null;
+          status: string | null;
+          status_category: string | null;
+          assignee: { id: string; name: string | null } | null;
+          issue_type: string | null;
+          priority: string | null;
+        } | null;
       }[];
     };
   };
@@ -9417,6 +9435,7 @@ export interface StudioToolIO {
         enabled: boolean;
         createdAt: string;
       } | null;
+      webhookSigningSecret: string | null;
     };
   };
   JIRA_INTEGRATION_UPSERT: {

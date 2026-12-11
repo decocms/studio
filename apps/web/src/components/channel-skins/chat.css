@@ -495,3 +495,82 @@
   --sk-chip: var(--color-muted);
   font-size: var(--text-sm);
 }
+
+/* ---- Jira --------------------------------------------------------------- */
+/*
+ * Atlassian's design tokens (color.text, color.border, the lozenges'
+ * color.background.neutral / information / success), light and dark; NOT
+ * measured on screenshots of Jira yet — skill `channel-skins`.
+ */
+[data-skin="jira"] {
+  --sk-bg: #fff;
+  --sk-fg: #172b4d;
+  --sk-muted: #626f86;
+  --sk-head: #172b4d;
+  --sk-link: #0c66e4;
+  --sk-in: #fff;
+  --sk-line: #091e4224;
+  --sk-hover: #091e420f;
+  --sk-chip: #091e420f;
+  --sk-code-bg: #091e420f;
+  --sk-code-line: #091e4224;
+  --sk-mention: #e9f2ff;
+  --sk-mention-fg: #0055cc;
+  --sk-todo: #091e420f;
+  --sk-todo-fg: #44546f;
+  --sk-doing: #e9f2ff;
+  --sk-doing-fg: #0055cc;
+  --sk-done: #dcfff1;
+  --sk-done-fg: #216e4e;
+  font-size: 14px;
+  line-height: 20px;
+}
+.dark [data-skin="jira"] {
+  --sk-bg: #1d2125;
+  --sk-fg: #b6c2cf;
+  --sk-muted: #8c9bab;
+  --sk-head: #dee4ea;
+  --sk-link: #579dff;
+  --sk-in: #22272b;
+  --sk-line: #a6c5e229;
+  --sk-hover: #a1bdd914;
+  --sk-chip: #a1bdd914;
+  --sk-code-bg: #a1bdd914;
+  --sk-code-line: #a6c5e229;
+  --sk-mention: #1c2b41;
+  --sk-mention-fg: #85b8ff;
+  --sk-todo: #a1bdd914;
+  --sk-todo-fg: #9fadbc;
+  --sk-doing: #1c2b41;
+  --sk-doing-fg: #85b8ff;
+  --sk-done: #1c3329;
+  --sk-done-fg: #7ee2b8;
+}
+/* The issue: a raised card. */
+.sk-jr-card {
+  background-color: var(--sk-in);
+  border: 1px solid var(--sk-line);
+  border-radius: 8px;
+}
+/* The status lozenge: bold caps on its category's tint. */
+.sk-jr-status {
+  background-color: var(--sk-todo);
+  color: var(--sk-todo-fg);
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.sk-jr-status[data-stage="doing"] {
+  background-color: var(--sk-doing);
+  color: var(--sk-doing-fg);
+}
+.sk-jr-status[data-stage="done"] {
+  background-color: var(--sk-done);
+  color: var(--sk-done-fg);
+}
+[data-skin="jira"] .sk-text {
+  --sk-gap: 8px;
+}
