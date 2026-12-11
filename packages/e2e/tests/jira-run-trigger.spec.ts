@@ -154,9 +154,17 @@ test.describe("Jira run trigger", () => {
             from: { kind: string; statuses?: string[] };
             prompt: string | null;
             active: boolean;
+            connection_id: string | null;
+            conversation_id: string | null;
           }>;
         }>(api, orgSlug, "JIRA_AUTOMATION_LIST", {})
-      ).automations.map(({ automationId: _, ...rule }) => rule);
+      ).automations.map(
+        ({ automationId: _, connection_id: __, conversation_id, ...rule }) => {
+          // Every rule watches the integration's one board.
+          expect(conversation_id).toBe(`board:${BOARD_ID}`);
+          return rule;
+        },
+      );
 
     expect(await list()).toEqual([]);
     const { automation } = await callSelfMcpTool<{
@@ -322,7 +330,9 @@ test.describe("Jira run trigger", () => {
     await page.waitForTimeout(3_000);
     await moveInJira(api, "9304", AUTOMATED_STATUS);
     expect((await hook(statusChange("9304"))).status()).toBe(202);
-    await expect.poll(claimed, { timeout: 30_000 }).toEqual(["9304"]);
+    await expect
+      .poll(claimed, { timeout: 30_000 })
+      .toEqual([`9304:board:${BOARD_ID}`]);
   });
 
   test("an issue entering an automated status is claimed exactly once", async ({
@@ -379,7 +389,10 @@ test.describe("Jira run trigger", () => {
       "select changelog_id from jira_trigger_claims where organization_id = $1",
       [orgId],
     );
-    expect(claims.rows.map((r) => r.changelog_id)).toEqual(["9001"]);
+    // One claim per move per watched board.
+    expect(claims.rows.map((r) => r.changelog_id)).toEqual([
+      `9001:board:${BOARD_ID}`,
+    ]);
 
     const links = await db.query(
       "select jira_issue_key from task_board_item_jira_links where organization_id = $1",
