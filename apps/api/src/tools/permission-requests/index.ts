@@ -32,10 +32,12 @@ import {
   requireOrganization,
   type StudioContext,
 } from "@/core/studio-context";
+import { canRefresh } from "@/oauth/token-refresh";
 import { posthog } from "@/posthog";
 import { isProvisionalUserId } from "@/storage/channel-account-takeover";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { PermissionRequestView } from "@/storage/permission-requests";
+import { notifyConnected } from "@/tools/channels/worker";
 import { grantConnectionToBot } from "./grant-to-bot";
 
 /** How long a request can be decided. */
@@ -496,6 +498,63 @@ function sameOrigin(a: string | null | undefined, b: string): boolean {
   }
 }
 
+/**
+ * The bot that created a connection the caller connected, when the bot may
+ * be handed it: a person's own session, a bot's (not the caller's) active
+ * OAuth connection with a stored token, and not to this Studio.
+ */
+async function creatingBot(
+  ctx: StudioContext,
+  organizationId: string,
+  userId: string,
+  connectionId: string,
+) {
+  // As for deciding: a person in their own browser, never an agent or a key.
+  if (ctx.auth.method !== "session") {
+    throw new ForbiddenError("Grant access from Studio, signed in.");
+  }
+  const connection = await ctx.storage.permissionRequests.connectionForGrant(
+    organizationId,
+    connectionId,
+  );
+  if (!connection) throw new Error("Connection not found.");
+  const botId = connection.createdBy;
+  if (
+    botId === userId ||
+    !rolesOf(connection.creatorRole).includes(BOT_ROLE) ||
+    connection.status === "inactive" ||
+    !OAUTH_CONNECTION_TYPES.has(connection.type) ||
+    (await isProvisionalUserId(ctx.db, botId))
+  ) {
+    return null;
+  }
+  // Connected through OAuth, and not to this Studio: a Studio token would
+  // hand the bot the person's own access to all of it. The proxy falls back
+  // to `connection_token` when the OAuth token can't be used, so that one
+  // is checked too.
+  const tokenStorage = new DownstreamTokenStorage(ctx.db, ctx.vault);
+  const token = await tokenStorage.get(connectionId);
+  const stored = await ctx.storage.connections.findById(
+    connectionId,
+    organizationId,
+  );
+  if (
+    !token ||
+    !stored ||
+    sameOrigin(stored.connection_url, ctx.baseUrl) ||
+    (await ctx.storage.permissionRequests.isStudioAccessToken(
+      token.accessToken,
+    )) ||
+    (!!stored.connection_token &&
+      (await ctx.storage.permissionRequests.isStudioAccessToken(
+        stored.connection_token,
+      )))
+  ) {
+    return null;
+  }
+  return { id: botId, name: connection.creatorName, token, tokenStorage };
+}
+
 export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   name: "PERMISSION_REQUEST_GRANT_CONNECTION",
   description:
@@ -516,50 +575,9 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   }),
   handler: async (input, ctx) => {
     const { userId, org } = await caller(ctx);
-    // As for deciding: a person in their own browser, never an agent or a key.
-    if (ctx.auth.method !== "session") {
-      throw new ForbiddenError("Grant access from Studio, signed in.");
-    }
-    const connection = await ctx.storage.permissionRequests.connectionForGrant(
-      org.id,
-      input.connection_id,
-    );
-    if (!connection) throw new Error("Connection not found.");
-    const botId = connection.createdBy;
-    if (
-      botId === userId ||
-      !rolesOf(connection.creatorRole).includes(BOT_ROLE) ||
-      connection.status === "inactive" ||
-      !OAUTH_CONNECTION_TYPES.has(connection.type) ||
-      (await isProvisionalUserId(ctx.db, botId))
-    ) {
-      return NOT_GRANTED;
-    }
-    // Connected through OAuth, and not to this Studio: a Studio token would
-    // hand the bot the person's own access to all of it. The proxy falls back
-    // to `connection_token` when the OAuth token can't be used, so that one
-    // is checked too.
-    const token = await new DownstreamTokenStorage(ctx.db, ctx.vault).get(
-      input.connection_id,
-    );
-    const stored = await ctx.storage.connections.findById(
-      input.connection_id,
-      org.id,
-    );
-    if (
-      !token ||
-      !stored ||
-      sameOrigin(stored.connection_url, ctx.baseUrl) ||
-      (await ctx.storage.permissionRequests.isStudioAccessToken(
-        token.accessToken,
-      )) ||
-      (!!stored.connection_token &&
-        (await ctx.storage.permissionRequests.isStudioAccessToken(
-          stored.connection_token,
-        )))
-    ) {
-      return NOT_GRANTED;
-    }
+    const bot = await creatingBot(ctx, org.id, userId, input.connection_id);
+    if (!bot) return NOT_GRANTED;
+    const botId = bot.id;
     if (
       !(await grantConnectionToBot(ctx, org.id, botId, input.connection_id))
     ) {
@@ -576,8 +594,59 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
     });
     return {
       granted: true,
-      grantee: { id: botId, name: connection.creatorName },
+      grantee: { id: botId, name: bot.name },
     };
+  },
+});
+
+/** One announcement per connection in this window, however often it's asked. */
+const ANNOUNCE_COOLDOWN_MS = 15_000;
+const ANNOUNCED_MAX = 1_000;
+const announcedAt = new Map<string, number>();
+
+/** Whether `key` may be announced now; records it when so. */
+function takeAnnounceSlot(key: string, now: number): boolean {
+  const last = announcedAt.get(key);
+  if (last !== undefined && now - last < ANNOUNCE_COOLDOWN_MS) return false;
+  announcedAt.delete(key);
+  // Insertion order is time order: drop from the oldest.
+  for (const [k, at] of announcedAt) {
+    if (announcedAt.size < ANNOUNCED_MAX && now - at < ANNOUNCE_COOLDOWN_MS) {
+      break;
+    }
+    announcedAt.delete(k);
+  }
+  announcedAt.set(key, now);
+  return true;
+}
+
+export const PERMISSION_REQUEST_ANNOUNCE_CONNECTION = defineTool({
+  name: "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
+  description:
+    "When you open the link a bot sent for a connection it created and that connection is already connected, tell the bot's channel it is, as saving a new token would, so the conversation that sent the link goes on. Only from your own Studio session, for an owner or admin, and for a connection with a usable OAuth token; otherwise nothing is sent.",
+  annotations: {
+    title: "Announce Connected Connection",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  inputSchema: z.object({ connection_id: z.string().regex(CONNECTION_ID) }),
+  outputSchema: z.object({ announced: z.boolean() }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    const bot = await creatingBot(ctx, org.id, userId, input.connection_id);
+    if (
+      !bot ||
+      // The caller's role in this org (the URL's), as for granting.
+      !hasAdminRole(ctx.access.getRole()) ||
+      (bot.tokenStorage.isExpired(bot.token) && !canRefresh(bot.token)) ||
+      !takeAnnounceSlot(`${org.id}:${input.connection_id}`, Date.now())
+    ) {
+      return { announced: false };
+    }
+    await notifyConnected(org.id, input.connection_id);
+    return { announced: true };
   },
 });
 

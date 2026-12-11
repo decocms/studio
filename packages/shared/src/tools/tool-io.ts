@@ -706,6 +706,10 @@ export interface StudioToolIO {
       grantee: { id: string; name: string | null } | null;
     };
   };
+  PERMISSION_REQUEST_ANNOUNCE_CONNECTION: {
+    input: { connection_id: string };
+    output: { announced: boolean };
+  };
   CHANNEL_ACCOUNT_CLAIM_GET: {
     input: { id: string };
     output: {

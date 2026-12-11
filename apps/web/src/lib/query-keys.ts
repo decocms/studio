@@ -824,6 +824,9 @@ export const KEYS = {
     ["connect-wordpress-available", orgSlug] as const,
   // A connect link back from OAuth: its one code exchange, by OAuth state
   connectLinkOAuth: (state: string) => ["connect-link-oauth", state] as const,
+  // A connect link opened already connected: the bot told so, once per page
+  connectLinkAnnounce: (orgSlug: string, connectionId: string) =>
+    ["connect-link-announce", orgSlug, connectionId] as const,
   // Permission requests in Settings: the viewer's own, or the ones waiting for them
   permissionRequestList: (orgId: string, scope: "mine" | "to_decide") =>
     ["permission-request-list", orgId, scope] as const,

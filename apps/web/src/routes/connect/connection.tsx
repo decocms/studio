@@ -173,6 +173,33 @@ function ConnectConnection() {
     },
   });
 
+  // Connected before this visit, so nothing is saved now: the bot hears of
+  // it and gets the connection here, as a new token would have done.
+  const alreadyConnected =
+    !oauthState &&
+    !connect.data &&
+    status.data?.isAuthenticated === true &&
+    status.data.hasOAuthToken;
+  const announce = useQuery({
+    queryKey: KEYS.connectLinkAnnounce(org.slug, connectionId),
+    queryFn: async () => {
+      const granted = await callStudioTool(
+        org.slug,
+        "PERMISSION_REQUEST_GRANT_CONNECTION",
+        { connection_id: connectionId },
+      ).catch(() => null);
+      // Not awaited: the worker may take seconds, the page has no use for it.
+      void callStudioTool(org.slug, "PERMISSION_REQUEST_ANNOUNCE_CONNECTION", {
+        connection_id: connectionId,
+      }).catch(() => null);
+      return granted;
+    },
+    enabled: alreadyConnected,
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+
   if (connection.isPending) return <CenteredSpinner />;
   if (connection.isError || !connection.data) {
     return <LinkUnavailable notMember={false} />;
@@ -184,11 +211,21 @@ function ConnectConnection() {
     .join(" · ");
   const logo = <IntegrationIcon icon={icon} name={name} size="xl" />;
 
+  const leaving = connect.isPending || connect.data === "leaving";
   if (
     finished.isSuccess ||
     connect.data === "connected" ||
     status.data?.isAuthenticated
   ) {
+    const granted = grant.data ?? announce.data;
+    // Connected before this visit, through OAuth: another account of the
+    // provider can take its place, saved as any new token is.
+    const switchable =
+      !finished.isSuccess &&
+      connect.data !== "connected" &&
+      !!status.data?.hasOAuthToken;
+    // Back from the provider without a new token: the old one still works.
+    const failed = leaving ? null : (connect.error ?? finished.error);
     return (
       <ConnectScreen
         connected
@@ -196,18 +233,30 @@ function ConnectConnection() {
         title={t("common.connectLink.connected", { name })}
         who={who}
         footer={
-          grant.data?.granted && grant.data.grantee?.name
-            ? t("common.connectLink.connectedGranted", {
-                bot: grant.data.grantee.name,
-                name,
-              })
-            : t("common.connectLink.connectedNote")
+          failed
+            ? t("common.connectLink.failed", { error: failed.message })
+            : granted?.granted && granted.grantee?.name
+              ? t("common.connectLink.connectedGranted", {
+                  bot: granted.grantee.name,
+                  name,
+                })
+              : t("common.connectLink.connectedNote")
         }
-      />
+      >
+        {switchable && (
+          <Button
+            variant="ghost"
+            disabled={leaving}
+            onClick={() => connect.mutate()}
+          >
+            {leaving && <Spinner className="size-4" />}
+            {t("common.connectLink.connectAnother")}
+          </Button>
+        )}
+      </ConnectScreen>
     );
   }
 
-  const leaving = connect.isPending || connect.data === "leaving";
   const finishing = !!oauthState && finished.isPending;
   if (finishing || (status.isPending && !leaving)) {
     return (

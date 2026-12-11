@@ -110,9 +110,42 @@ test("a signed-out person signs in with the standard login and comes back to the
     page.getByRole("heading", { name: "Example App connected" }),
   ).toBeVisible();
   await expect(page.getByText(user.email)).toBeVisible();
+  // No OAuth token behind it: no other account to switch to.
+  await expect(
+    page.getByRole("button", { name: "Connect another account" }),
+  ).toHaveCount(0);
   // Nothing of the Studio shell around it.
   await expect(page.getByRole("navigation")).toHaveCount(0);
   await owner.dispose();
+});
+
+test("a link opened already connected through OAuth tells the bot again and offers another account", async ({
+  authedPage: { page, orgSlug },
+}) => {
+  const request = page.context().request;
+  const connectionId = await registryConnection(request, orgSlug);
+  const saved = await request.post(
+    `/api/${orgSlug}/connections/${connectionId}/oauth-token`,
+    { data: { accessToken: "provider_token_e2e", expiresIn: 3600 } },
+  );
+  expect(saved.ok()).toBe(true);
+
+  const announced = page.waitForResponse((res) =>
+    res
+      .url()
+      .endsWith(`/api/${orgSlug}/tools/PERMISSION_REQUEST_ANNOUNCE_CONNECTION`),
+  );
+  await page.goto(`/connect-app/${orgSlug}/${connectionId}`);
+  await expect(
+    page.getByRole("heading", { name: "Example App connected" }),
+  ).toBeVisible();
+  // The person made it, not a bot: nothing to announce.
+  const res = await announced;
+  expect(res.ok()).toBe(true);
+  expect(await res.json()).toMatchObject({ announced: false });
+  await expect(
+    page.getByRole("button", { name: "Connect another account" }),
+  ).toBeVisible();
 });
 
 test("someone outside the org gets an unavailable link, not the connection", async ({

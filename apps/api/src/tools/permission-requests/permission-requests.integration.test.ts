@@ -1,4 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setSystemTime,
+} from "bun:test";
 import { sql } from "kysely";
 import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import {
@@ -15,6 +23,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
+import { getSettings, setGlobalSettings } from "../../settings";
 import { ConnectionStorage } from "../../storage/connection";
 import { DownstreamTokenStorage } from "../../storage/downstream-token";
 import {
@@ -23,6 +32,7 @@ import {
 } from "../../storage/permission-requests";
 import type { Permission } from "../../storage/types";
 import {
+  PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
   PERMISSION_REQUEST_CLAIM_KEY,
   PERMISSION_REQUEST_CREATE,
   PERMISSION_REQUEST_DECIDE,
@@ -794,12 +804,112 @@ describe("permission requests", () => {
 
     it("only a connection id is accepted", () => {
       for (const connection_id of ["org_123_self", "*", "conn_"]) {
-        expect(
-          PERMISSION_REQUEST_GRANT_CONNECTION.inputSchema.safeParse({
-            connection_id,
-          }).success,
-        ).toBe(false);
+        for (const tool of [
+          PERMISSION_REQUEST_GRANT_CONNECTION,
+          PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
+        ]) {
+          expect(tool.inputSchema.safeParse({ connection_id }).success).toBe(
+            false,
+          );
+        }
       }
+    });
+
+    describe("opened already connected, the bot's channel hears of it again", () => {
+      const original = getSettings();
+      const notices: unknown[] = [];
+      const worker = Bun.serve({
+        port: 0,
+        fetch: async (req) => {
+          if (new URL(req.url).pathname === "/api/studio/connected") {
+            notices.push(await req.json());
+          }
+          return new Response(null, { status: 202 });
+        },
+      });
+      beforeAll(() =>
+        setGlobalSettings({
+          ...original,
+          channelsWorkers: {
+            whatsapp: { url: worker.url.origin, token: "wa-token" },
+          },
+        }),
+      );
+      afterEach(() => {
+        setSystemTime();
+        notices.length = 0;
+      });
+      afterAll(() => {
+        setGlobalSettings(original);
+        worker.stop(true);
+      });
+
+      const announce = (connectionId: string, caller: Caller = owner) =>
+        PERMISSION_REQUEST_ANNOUNCE_CONNECTION.handler(
+          { connection_id: connectionId },
+          makeCtx("PERMISSION_REQUEST_ANNOUNCE_CONNECTION", caller),
+        );
+
+      it("tells the worker once per call, and once in a while however often it's asked", async () => {
+        const id = await connection("conn_announce");
+        const start = Date.now();
+        expect(await announce(id)).toEqual({ announced: true });
+        expect(notices).toEqual([
+          {
+            org_id: ORG_ID,
+            connection_id: id,
+            token_at: expect.any(String),
+          },
+        ]);
+        // A reload, or a second tab: nothing more.
+        expect(await announce(id, admin)).toEqual({ announced: false });
+        expect(notices).toHaveLength(1);
+        setSystemTime(new Date(start + 16_000));
+        expect(await announce(id, admin)).toEqual({ announced: true });
+        expect(notices).toHaveLength(2);
+      });
+
+      it("announces nothing it wouldn't grant, nor a token that no longer works", async () => {
+        const id = await connection("conn_announce_refused");
+        // A member, or the bot itself.
+        expect(await announce(id, member)).toEqual({ announced: false });
+        expect(await announce(id, { ...bot, method: "session" })).toEqual({
+          announced: false,
+        });
+        await expect(
+          announce(id, { ...owner, method: "apiKey" }),
+        ).rejects.toThrow("signed in");
+        // Not a bot's, no OAuth token, turned off, or an agent.
+        for (const other of [
+          await connection("conn_announce_member", { createdBy: MEMBER }),
+          await connection("conn_announce_no_oauth", { oauth: false }),
+          await connection("conn_announce_off", { status: "inactive" }),
+          await connection("conn_announce_agent", { type: "VIRTUAL" }),
+        ]) {
+          expect(await announce(other)).toEqual({ announced: false });
+        }
+        // Expired with no way to refresh it.
+        const expired = await connection("conn_announce_expired", {
+          oauth: false,
+        });
+        await new DownstreamTokenStorage(database.db, vault).upsert({
+          connectionId: expired,
+          accessToken: "provider_token_expired",
+          refreshToken: null,
+          scope: null,
+          expiresAt: new Date(Date.now() - 60_000),
+          clientId: null,
+          clientSecret: null,
+          tokenEndpoint: null,
+        });
+        expect(await announce(expired)).toEqual({ announced: false });
+        await expect(announce("conn_announce_missing")).rejects.toThrow(
+          "not found",
+        );
+        expect(notices).toEqual([]);
+        // None of these took the connection's turn.
+        expect(await announce(id)).toEqual({ announced: true });
+      });
     });
   });
 });
