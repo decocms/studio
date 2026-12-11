@@ -2914,7 +2914,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
  * `self`. Not MCP tools. Reads cover drafts, releases and the site-token
  * list; writes cover drafts, saves and schema push. Publishing and rollback
  * change the live site, so they are separate: a chat run's key carries read
- * and write, and asks for publish through a permission request. Issuing a
+ * and write, and asks for publish through a permission request. A key minted
+ * for publishing needs `CMS_READ` with `CMS_PUBLISH`, because the CLI reads
+ * the site before it publishes. Issuing a
  * site token is separate because it mints a credential.
  */
 export const CMS_PERMISSIONS = {

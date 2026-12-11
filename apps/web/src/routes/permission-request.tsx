@@ -14,14 +14,14 @@ import {
   LinkBroken01,
   Shield01,
 } from "@untitledui/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { toast } from "sonner";
 import { AccessScreenLayout } from "@/components/access-screen-layout";
 import { useT } from "@/i18n/use-t.ts";
-import { authClient } from "@/lib/auth-client";
-import { KEYS } from "@/lib/query-keys";
-import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
+import {
+  usePermissionDuration,
+  usePermissionRequest,
+} from "@/hooks/use-permission-request";
+import { StudioToolError } from "@/lib/studio-tools";
 
 function CenteredSpinner() {
   const t = useT();
@@ -59,68 +59,14 @@ function Unavailable({ notMember }: { notMember: boolean }) {
   );
 }
 
-function useDuration() {
-  const t = useT();
-  return (seconds: number) => {
-    const minutes = Math.round(seconds / 60);
-    if (minutes === 24 * 60) return t("common.permissionRequestScreen.day");
-    if (minutes === 60) return t("common.permissionRequestScreen.hour");
-    if (minutes % (24 * 60) === 0) {
-      return t("common.permissionRequestScreen.days", {
-        count: String(minutes / (24 * 60)),
-      });
-    }
-    if (minutes % 60 === 0) {
-      return t("common.permissionRequestScreen.hours", {
-        count: String(minutes / 60),
-      });
-    }
-    return t("common.permissionRequestScreen.minutes", {
-      count: String(minutes),
-    });
-  };
-}
-
 export default function PermissionRequestRoute() {
   const t = useT();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const duration = useDuration();
+  const duration = usePermissionDuration();
   // When the page opened: "until about HH:MM" if approved now.
   const [openedAt] = useState(() => Date.now());
   const { org, id } = useParams({ from: "/permission-request/$org/$id" });
-  const session = authClient.useSession();
-  const user = session.data?.user ?? null;
-  const key = KEYS.permissionRequest(org, id, user?.id ?? null);
-
-  const request = useQuery({
-    queryKey: key,
-    queryFn: () => callStudioTool(org, "PERMISSION_REQUEST_GET", { id }),
-    enabled: !!user,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-
-  const decide = useMutation({
-    mutationFn: (decision: "approve" | "deny") =>
-      callStudioTool(org, "PERMISSION_REQUEST_DECIDE", { id, decision }),
-    onSuccess: (data, decision) => {
-      queryClient.setQueryData(key, {
-        request: data.request,
-        can_decide: false,
-      });
-      toast.success(
-        decision === "approve"
-          ? t("common.permissionRequestScreen.approvedToast")
-          : t("common.permissionRequestScreen.deniedToast"),
-      );
-    },
-    onError: (error) => {
-      toast.error(error.message);
-      // Someone else may have decided, or it expired: show where it stands.
-      queryClient.invalidateQueries({ queryKey: key });
-    },
-  });
+  const { session, user, request, decide } = usePermissionRequest(org, id);
 
   if (session.isPending) return <CenteredSpinner />;
 
