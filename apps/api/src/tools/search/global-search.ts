@@ -18,7 +18,9 @@
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
 import { requireOrganization } from "../../core/studio-context";
+import { runScopeFromApiKey } from "../../core/run-scope";
 import { hiddenByRunScope } from "../task-board/run-scope-filter";
+import { threadsHiddenByRunScope } from "../thread/run-scope";
 import { normalizeThreadForResponse } from "../thread/helpers";
 import { taskKey } from "@decocms/shared/task-key";
 
@@ -176,8 +178,21 @@ export const GLOBAL_SEARCH = defineTool({
     ]);
 
     if (threadsResult) {
-      totalCount += threadsResult.total;
-      for (const thread of threadsResult.threads) {
+      const hiddenThreads = await threadsHiddenByRunScope(
+        ctx,
+        threadsResult.threads.map((thread) => thread.id),
+      );
+      const threads = threadsResult.threads.filter(
+        (thread) => !hiddenThreads.has(thread.id),
+      );
+      // Under a run's scope, count only what it reads.
+      totalCount += runScopeFromApiKey(
+        ctx.auth.apiKey?.metadata,
+        organization.id,
+      )
+        ? threads.length
+        : threadsResult.total;
+      for (const thread of threads) {
         items.push({
           type: "thread",
           id: thread.id,

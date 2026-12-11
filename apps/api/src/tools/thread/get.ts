@@ -12,6 +12,7 @@ import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
 import { normalizeThreadForResponse } from "./helpers";
 import { ThreadEntitySchema } from "@decocms/shared/thread/schema";
+import { threadHiddenByRunScope } from "./run-scope";
 
 /**
  * Output schema using the ThreadEntitySchema
@@ -40,7 +41,8 @@ export const COLLECTION_THREADS_GET = defineTool({
 
     const thread = await ctx.storage.threads.get(input.id);
 
-    if (!thread) {
+    // A thread out of a run's scope reads as one that isn't there.
+    if (!thread || (await threadHiddenByRunScope(ctx, thread.id))) {
       return { item: null };
     }
 
