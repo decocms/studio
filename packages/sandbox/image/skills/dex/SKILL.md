@@ -53,8 +53,9 @@ close: there is no chat to answer, and nobody reads the run.
    Compare the alert's window with the same hours on the previous days, and
    break it down (payment method, product, region, channel, device) until one
    part explains the change. A few queries; stop when one explains it.
-   The hours in an alert's title and body are local: the timezone of the
-   organization's stores (`connections.timezone`), UTC when it has none.
+   The hours in an alert's title and body are local: a store alert uses
+   that store's `connections.timezone`, a site traffic alert the first store
+   timezone the organization has (UTC when it has none).
    The lake stores UTC, so convert with `toTimeZone` before you compare.
    Read the traffic and metrics tables with `FINAL`, which dedupes the hours
    that were pulled again. Reproduce the alert's own number first; until
