@@ -36,6 +36,7 @@ import {
   loadTrafficThresholds,
   siteNames,
   trafficAlertBody,
+  trafficAlertLink,
   trafficAlertTitle,
 } from "./traffic-alerts";
 import {
@@ -157,7 +158,7 @@ async function evaluateOrg(
           rule,
           title: trafficAlertTitle(rule, names.get(site) ?? site, now[rule]),
           body: trafficAlertBody(rule, now[rule]),
-          link: `/${encodeURIComponent(slug)}/monitoring`,
+          link: trafficAlertLink(slug, hourStart, timezone),
           createdAt: hourStart,
         };
         const alert = await alerts.openOnce(input);

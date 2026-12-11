@@ -16,6 +16,7 @@ import {
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Switch } from "@decocms/ui/components/switch.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
+import { SITE_TRAFFIC_ALERT_SOURCE } from "@decocms/shared/alerts";
 import { taskKey } from "@decocms/shared/task-key";
 import { ruleLabel } from "@/components/order-monitor/order-monitor-day";
 import {
@@ -28,6 +29,7 @@ import {
 } from "@/hooks/use-alerts";
 import { type TFunction, useT } from "@/i18n/use-t.ts";
 import { formatTimeAgo } from "@/lib/format-time";
+import { localDay } from "./parts";
 
 const ROW = "flex items-center gap-4 px-5 py-4";
 /** A list that scrolls inside the page instead of growing it. */
@@ -74,13 +76,13 @@ function Empty({ children }: { children: ReactNode }) {
 function AlertRow({
   alert,
   orgSlug,
-  onOpenStore,
+  onOpen,
   onAck,
 }: {
   alert: Alert;
   orgSlug: string;
-  /** Null when the alert's subject isn't one of the stores in scope. */
-  onOpenStore: (() => void) | null;
+  /** Null when there is nothing in scope to open: a store outside it, or no day. */
+  onOpen: (() => void) | null;
   onAck: (() => void) | null;
 }) {
   const t = useT();
@@ -123,10 +125,10 @@ function AlertRow({
         {acked ? <CheckCircle size={18} /> : <AlertCircle size={18} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {onOpenStore ? (
+        {onOpen ? (
           <button
             type="button"
-            onClick={onOpenStore}
+            onClick={onOpen}
             className="focus-ring min-w-0 truncate text-left hover:underline"
           >
             {title}
@@ -424,11 +426,25 @@ function EmailToggle({ orgSlug }: { orgSlug: string }) {
   );
 }
 
+/**
+ * The local day a traffic alert is about: its link's `date`, or, for an alert
+ * opened before links carried one, the day its hour started here.
+ */
+function alertDay(a: Alert): string {
+  const linked = a.link
+    ? new URLSearchParams(a.link.split("?")[1] ?? "").get("date")
+    : null;
+  return linked && /^\d{4}-\d{2}-\d{2}$/.test(linked)
+    ? linked
+    : localDay(new Date(a.createdAt));
+}
+
 export function AlertsView({
   orgSlug,
   stores,
   scoped,
   onOpenStore,
+  onOpenDay,
 }: {
   orgSlug: string;
   /** The monitored stores in scope, by connection id. */
@@ -436,6 +452,8 @@ export function AlertsView({
   /** A project's tab: alerts about stores outside it are left out. */
   scoped: boolean;
   onOpenStore: (connectionId: string) => void;
+  /** The Monitor on a local day, `YYYY-MM-DD`. */
+  onOpenDay: (date: string) => void;
 }) {
   const t = useT();
   const openQuery = useAlerts(orgSlug);
@@ -445,8 +463,13 @@ export function AlertsView({
     scoped ? alerts.filter((a) => stores.has(a.subjectId)) : alerts;
   const open = inScope(openQuery.alerts);
   const acked = inScope(ackedQuery.alerts);
-  const openStore = (a: Alert) =>
-    stores.has(a.subjectId) ? () => onOpenStore(a.subjectId) : null;
+  const openTarget = (a: Alert) => {
+    if (stores.has(a.subjectId)) return () => onOpenStore(a.subjectId);
+    if (a.source === SITE_TRAFFIC_ALERT_SOURCE) {
+      return () => onOpenDay(alertDay(a));
+    }
+    return null;
+  };
 
   return (
     <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-4 pt-6 pb-10 md:px-10">
@@ -463,7 +486,7 @@ export function AlertsView({
                 key={a.id}
                 alert={a}
                 orgSlug={orgSlug}
-                onOpenStore={openStore(a)}
+                onOpen={openTarget(a)}
                 onAck={() => openQuery.ack(a.id)}
               />
             ))}
@@ -504,7 +527,7 @@ export function AlertsView({
                 key={a.id}
                 alert={a}
                 orgSlug={orgSlug}
-                onOpenStore={openStore(a)}
+                onOpen={openTarget(a)}
                 onAck={null}
               />
             ))}
