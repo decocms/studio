@@ -103,3 +103,39 @@ describe("boardSearchFilter", () => {
     ).toBe(0);
   });
 });
+
+// A team-managed board has a generated name ("quadro EX") that Jira never
+// shows; the picker shows its project, so that is what people type.
+describe("picker search over a board's option text", () => {
+  const generated = boardSearchText({
+    id: 180,
+    name: "quadro EX",
+    projectKey: "EX",
+    projectName: "TEAM X | ALPHA",
+  });
+  const accented = boardSearchText({
+    id: 230,
+    name: "TXB board",
+    projectKey: "TXB",
+    projectName: "Équipe X | Beta",
+  });
+
+  it("finds a board by its project name, in any order", () => {
+    expect(boardSearchFilter(generated, "team x alpha")).toBe(1);
+    expect(boardSearchFilter(generated, "alpha team")).toBe(1);
+    expect(boardSearchFilter(accented, "team x alpha")).toBe(0);
+  });
+
+  it("finds a board by its project key", () => {
+    expect(boardSearchFilter(accented, "txb")).toBe(1);
+    expect(boardSearchFilter(generated, "txb")).toBe(0);
+  });
+
+  it("finds a board by its project name typed without accents", () => {
+    expect(boardSearchFilter(accented, "equipe beta")).toBe(1);
+  });
+
+  it("still finds a board by its own generated name", () => {
+    expect(boardSearchFilter(generated, "quadro")).toBe(1);
+  });
+});

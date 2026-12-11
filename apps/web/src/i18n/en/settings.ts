@@ -55,6 +55,8 @@ export const settings = {
   "settings.jira.boardSearchPlaceholder": "Search boards…",
   "settings.jira.noBoardsMatch": "No board matches that search",
   "settings.jira.loadingBoards": "Loading boards…",
+  "settings.jira.boardsTruncated":
+    "This site has more than 1,000 boards. Only the first 1,000 are listed.",
   "settings.jira.enabledLabel": "Integration enabled",
   "settings.jira.enabledDescription":
     "While off, cards moving on the board are ignored.",

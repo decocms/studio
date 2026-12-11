@@ -6,6 +6,8 @@
  * and the search has to survive a list of dozens of near-identical names.
  */
 
+import { matchesBoardSearch } from "@decocms/shared/jira/board-search";
+
 export interface JiraBoardSummary {
   id: number;
   name: string;
@@ -51,24 +53,14 @@ export function boardSearchText(board: JiraBoardSummary): string {
   return [primary, secondary, `#${board.id}`].filter(Boolean).join(" ");
 }
 
-function fold(text: string): string {
-  return text
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase();
-}
-
 /**
  * Diacritic- and case-insensitive substring match, every term required.
  *
  * cmdk's fuzzy default scores subsequences, which is fine for a short menu and
  * useless here: these names are long and share most of their words, so a
  * five-letter query matched a third of the list. Accents matter too — nobody
- * types "Épicos".
+ * types "Épicos". The same rule answers `JIRA_BOARDS_LIST`'s `query`.
  */
 export function boardSearchFilter(value: string, search: string): number {
-  const needle = fold(search).trim();
-  if (!needle) return 1;
-  const haystack = fold(value);
-  return needle.split(/\s+/).every((term) => haystack.includes(term)) ? 1 : 0;
+  return matchesBoardSearch(value, search) ? 1 : 0;
 }

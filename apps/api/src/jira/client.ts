@@ -52,6 +52,61 @@ export interface JiraBoard {
   projectName?: string;
 }
 
+export interface JiraBoardList {
+  boards: JiraBoard[];
+  /** The site holds more boards than were read. */
+  truncated: boolean;
+}
+
+/** Boards one listing reads at most: 20 pages of Jira's 50. */
+export const MAX_LISTED_BOARDS = 1000;
+
+/** Jira's own ceiling for a page of `/rest/agile/1.0/board`. */
+const BOARD_PAGE_SIZE = 50;
+
+/** How long `listAllBoardsCached` answers from what it read. */
+const BOARDS_TTL_MS = 5 * 60 * 1000;
+const BOARDS_CACHE_SIZE = 100;
+
+const boardsCache = new Map<
+  string,
+  { at: number; list: Promise<JiraBoardList> }
+>();
+
+/**
+ * `listAllBoards` behind a short cache. Reading 1000 boards is 20 sequential
+ * requests, and a picker asks again every time it opens. `key` names the
+ * credential (an integration or connection id); `refresh` skips the cache.
+ * Concurrent callers share one read, and a failed read is not kept.
+ */
+export function listAllBoardsCached(
+  key: string,
+  client: Pick<JiraClient, "listAllBoards">,
+  options: { refresh?: boolean } = {},
+): Promise<JiraBoardList> {
+  const hit = boardsCache.get(key);
+  if (!options.refresh && hit && Date.now() - hit.at < BOARDS_TTL_MS) {
+    return hit.list;
+  }
+  const list = client.listAllBoards();
+  const entry = { at: Date.now(), list };
+  boardsCache.delete(key);
+  boardsCache.set(key, entry);
+  list.catch(() => {
+    if (boardsCache.get(key) === entry) boardsCache.delete(key);
+  });
+  for (const oldest of boardsCache.keys()) {
+    if (boardsCache.size <= BOARDS_CACHE_SIZE) break;
+    boardsCache.delete(oldest);
+  }
+  return list;
+}
+
+/** Forget what `listAllBoardsCached` read for `key` (a disconnected site). */
+export function dropCachedBoards(key: string): void {
+  boardsCache.delete(key);
+}
+
 export interface JiraBoardColumn {
   name: string;
   /** Status NAMES grouped under this column. */
@@ -511,31 +566,35 @@ export class JiraClient {
   }
 
   /**
-   * Boards visible to the credentials — the board picker. Capped (200 by
-   * default): a large site holds thousands, so past the first pages the
-   * picker finds a board by `name`, which Jira matches as a case-insensitive
-   * substring.
+   * Boards visible to the credentials, page by page, up to `limit` — the board
+   * picker and anything else that lists a site's boards. Jira returns them in
+   * no useful order, so a caller that wants a particular board has to read
+   * them all and search locally: Jira's own `name` filter matches only the
+   * board's name, which for team-managed projects is a generated
+   * "<KEY> board" that people never see. `truncated` is true when the site
+   * holds more boards than `limit`.
    */
-  async listBoards(name?: string, limit = 200): Promise<JiraBoard[]> {
+  async listAllBoards(limit = MAX_LISTED_BOARDS): Promise<JiraBoardList> {
     const boards: JiraBoard[] = [];
     let startAt = 0;
-    while (boards.length < limit) {
+    for (;;) {
+      const room = limit - boards.length;
       const query = new URLSearchParams({
         startAt: String(startAt),
-        maxResults: "50",
+        maxResults: String(Math.min(BOARD_PAGE_SIZE, room)),
       });
-      if (name) query.set("name", name);
       const page = await this.request<{
-        values: Array<{
+        values?: Array<{
           id: number;
           name: string;
           type: string;
           location?: { projectKey?: string; projectName?: string };
         }>;
-        isLast: boolean;
+        isLast?: boolean;
       }>(`/rest/agile/1.0/board?${query}`);
+      const values = page.values ?? [];
       boards.push(
-        ...page.values.map((board) => ({
+        ...values.slice(0, room).map((board) => ({
           id: board.id,
           name: board.name,
           type: board.type,
@@ -543,10 +602,15 @@ export class JiraClient {
           projectName: board.location?.projectName,
         })),
       );
-      if (page.isLast || page.values.length === 0) break;
-      startAt += page.values.length;
+      // Jira may send more than `maxResults`; what did not fit is still more.
+      if (values.length > room) return { boards, truncated: true };
+      // A missing `isLast` reads as "more", so an empty page ends the loop.
+      if (page.isLast === true || values.length === 0) {
+        return { boards, truncated: false };
+      }
+      if (boards.length >= limit) return { boards, truncated: true };
+      startAt += values.length;
     }
-    return boards;
   }
 
   /** The board's columns with their status NAMES, in board order — what the
