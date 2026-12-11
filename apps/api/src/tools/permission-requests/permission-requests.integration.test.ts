@@ -34,6 +34,7 @@ import type { Permission } from "../../storage/types";
 import {
   PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
   PERMISSION_REQUEST_CLAIM_KEY,
+  PERMISSION_REQUEST_CONNECTION_GRANTEE,
   PERMISSION_REQUEST_CREATE,
   PERMISSION_REQUEST_DECIDE,
   PERMISSION_REQUEST_GET,
@@ -806,6 +807,7 @@ describe("permission requests", () => {
       for (const connection_id of ["org_123_self", "*", "conn_"]) {
         for (const tool of [
           PERMISSION_REQUEST_GRANT_CONNECTION,
+          PERMISSION_REQUEST_CONNECTION_GRANTEE,
           PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
         ]) {
           expect(tool.inputSchema.safeParse({ connection_id }).success).toBe(
@@ -849,9 +851,21 @@ describe("permission requests", () => {
           { connection_id: connectionId },
           makeCtx("PERMISSION_REQUEST_ANNOUNCE_CONNECTION", caller),
         );
+      const grantee = async (connectionId: string, caller: Caller = owner) =>
+        (
+          await PERMISSION_REQUEST_CONNECTION_GRANTEE.handler(
+            { connection_id: connectionId },
+            makeCtx("PERMISSION_REQUEST_CONNECTION_GRANTEE", caller),
+          )
+        ).grantee;
 
       it("tells the worker once per call, and once in a while however often it's asked", async () => {
         const id = await connection("conn_announce");
+        const before = await rolePermissions();
+        // Asking who would get it tells and grants nothing.
+        expect(await grantee(id)).toEqual({ id: BOT, name: BOT });
+        expect(notices).toEqual([]);
+        expect(await rolePermissions()).toEqual(before);
         const start = Date.now();
         expect(await announce(id)).toEqual({ announced: true });
         expect(notices).toEqual([
@@ -872,12 +886,15 @@ describe("permission requests", () => {
       it("announces nothing it wouldn't grant, nor a token that no longer works", async () => {
         const id = await connection("conn_announce_refused");
         // A member, or the bot itself.
-        expect(await announce(id, member)).toEqual({ announced: false });
-        expect(await announce(id, { ...bot, method: "session" })).toEqual({
-          announced: false,
-        });
+        for (const who of [member, { ...bot, method: "session" as const }]) {
+          expect(await announce(id, who)).toEqual({ announced: false });
+          expect(await grantee(id, who)).toBeNull();
+        }
         await expect(
           announce(id, { ...owner, method: "apiKey" }),
+        ).rejects.toThrow("signed in");
+        await expect(
+          grantee(id, { ...owner, method: "apiKey" }),
         ).rejects.toThrow("signed in");
         // Not a bot's, no OAuth token, turned off, or an agent.
         for (const other of [
@@ -887,6 +904,7 @@ describe("permission requests", () => {
           await connection("conn_announce_agent", { type: "VIRTUAL" }),
         ]) {
           expect(await announce(other)).toEqual({ announced: false });
+          expect(await grantee(other)).toBeNull();
         }
         // Expired with no way to refresh it.
         const expired = await connection("conn_announce_expired", {
@@ -903,6 +921,7 @@ describe("permission requests", () => {
           tokenEndpoint: null,
         });
         expect(await announce(expired)).toEqual({ announced: false });
+        expect(await grantee(expired)).toBeNull();
         await expect(announce("conn_announce_missing")).rejects.toThrow(
           "not found",
         );

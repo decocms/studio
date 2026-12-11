@@ -173,31 +173,43 @@ function ConnectConnection() {
     },
   });
 
-  // Connected before this visit, so nothing is saved now: the bot hears of
-  // it and gets the connection here, as a new token would have done.
+  // Connected before this visit, through OAuth: nothing is saved, so an
+  // owner or admin continues with it by hand, which tells the bot that
+  // created it and grants it, as a new token would have.
   const alreadyConnected =
-    !oauthState &&
-    !connect.data &&
+    !finished.isSuccess &&
+    connect.data !== "connected" &&
     status.data?.isAuthenticated === true &&
     status.data.hasOAuthToken;
-  const announce = useQuery({
-    queryKey: KEYS.connectLinkAnnounce(org.slug, connectionId),
-    queryFn: async () => {
-      const granted = await callStudioTool(
-        org.slug,
-        "PERMISSION_REQUEST_GRANT_CONNECTION",
-        { connection_id: connectionId },
-      ).catch(() => null);
-      // Not awaited: the worker may take seconds, the page has no use for it.
-      void callStudioTool(org.slug, "PERMISSION_REQUEST_ANNOUNCE_CONNECTION", {
-        connection_id: connectionId,
-      }).catch(() => null);
-      return granted;
-    },
+  const grantee = useQuery({
+    queryKey: KEYS.connectLinkGrantee(org.slug, connectionId),
+    queryFn: async () =>
+      (
+        await callStudioTool(
+          org.slug,
+          "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+          {
+            connection_id: connectionId,
+          },
+        )
+      ).grantee,
     enabled: alreadyConnected,
     retry: false,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
+  });
+  const proceed = useMutation({
+    mutationFn: async () => {
+      const granted = await callStudioTool(
+        org.slug,
+        "PERMISSION_REQUEST_GRANT_CONNECTION",
+        { connection_id: connectionId },
+      );
+      await callStudioTool(org.slug, "PERMISSION_REQUEST_ANNOUNCE_CONNECTION", {
+        connection_id: connectionId,
+      });
+      return granted;
+    },
   });
 
   if (connection.isPending) return <CenteredSpinner />;
@@ -217,15 +229,18 @@ function ConnectConnection() {
     connect.data === "connected" ||
     status.data?.isAuthenticated
   ) {
-    const granted = grant.data ?? announce.data;
-    // Connected before this visit, through OAuth: another account of the
-    // provider can take its place, saved as any new token is.
-    const switchable =
-      !finished.isSuccess &&
-      connect.data !== "connected" &&
-      !!status.data?.hasOAuthToken;
-    // Back from the provider without a new token: the old one still works.
-    const failed = leaving ? null : (connect.error ?? finished.error);
+    const granted = grant.data ?? proceed.data;
+    // A bot's link, already connected: continue with this account, or
+    // connect another (saved, and told, as any new token is).
+    const choosing = alreadyConnected && !proceed.isSuccess;
+    // A lookup that failed still offers the choice: the server decides.
+    const offered = !!grantee.data || grantee.isError;
+    const asking = choosing && (grantee.isPending || offered);
+    const busy = leaving || proceed.isPending;
+    const failed =
+      busy || proceed.isSuccess
+        ? null
+        : (connect.error ?? finished.error ?? proceed.error ?? grantee.error);
     return (
       <ConnectScreen
         connected
@@ -235,23 +250,31 @@ function ConnectConnection() {
         footer={
           failed
             ? t("common.connectLink.failed", { error: failed.message })
-            : granted?.granted && granted.grantee?.name
-              ? t("common.connectLink.connectedGranted", {
-                  bot: granted.grantee.name,
-                  name,
-                })
-              : t("common.connectLink.connectedNote")
+            : asking
+              ? undefined
+              : granted?.granted && granted.grantee?.name
+                ? t("common.connectLink.connectedGranted", {
+                    bot: granted.grantee.name,
+                    name,
+                  })
+                : t("common.connectLink.connectedNote")
         }
       >
-        {switchable && (
-          <Button
-            variant="ghost"
-            disabled={leaving}
-            onClick={() => connect.mutate()}
-          >
-            {leaving && <Spinner className="size-4" />}
-            {t("common.connectLink.connectAnother")}
-          </Button>
+        {choosing && offered && (
+          <>
+            <Button size="lg" disabled={busy} onClick={() => proceed.mutate()}>
+              {proceed.isPending && <Spinner className="size-4" />}
+              {t("common.connectLink.continueWithAccount")}
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => connect.mutate()}
+            >
+              {leaving && <Spinner className="size-4" />}
+              {t("common.connectLink.connectAnother")}
+            </Button>
+          </>
         )}
       </ConnectScreen>
     );

@@ -119,33 +119,112 @@ test("a signed-out person signs in with the standard login and comes back to the
   await owner.dispose();
 });
 
-test("a link opened already connected through OAuth tells the bot again and offers another account", async ({
-  authedPage: { page, orgSlug },
-}) => {
-  const request = page.context().request;
-  const connectionId = await registryConnection(request, orgSlug);
+/** `connectionId` connected through OAuth: a provider token stored for it. */
+async function storeToken(
+  request: Parameters<typeof callSelfMcpTool>[0],
+  orgSlug: string,
+  connectionId: string,
+) {
   const saved = await request.post(
     `/api/${orgSlug}/connections/${connectionId}/oauth-token`,
     { data: { accessToken: "provider_token_e2e", expiresIn: 3600 } },
   );
   expect(saved.ok()).toBe(true);
+}
 
-  const announced = page.waitForResponse((res) =>
-    res
-      .url()
-      .endsWith(`/api/${orgSlug}/tools/PERMISSION_REQUEST_ANNOUNCE_CONNECTION`),
-  );
+/** The Studio tools a page calls from here on, by name. */
+function toolCalls(page: Page): string[] {
+  const calls: string[] = [];
+  page.on("request", (req) => {
+    const tool = new URL(req.url()).pathname.match(/\/tools\/([A-Z_]+)$/)?.[1];
+    if (tool?.startsWith("PERMISSION_REQUEST_")) calls.push(tool);
+  });
+  return calls;
+}
+
+test("a link opened already connected, to a connection a person made, only says so", async ({
+  authedPage: { page, orgSlug },
+}) => {
+  const request = page.context().request;
+  const connectionId = await registryConnection(request, orgSlug);
+  await storeToken(request, orgSlug, connectionId);
+  const calls = toolCalls(page);
+
   await page.goto(`/connect-app/${orgSlug}/${connectionId}`);
   await expect(
     page.getByRole("heading", { name: "Example App connected" }),
   ).toBeVisible();
-  // The person made it, not a bot: nothing to announce.
-  const res = await announced;
-  expect(res.ok()).toBe(true);
-  expect(await res.json()).toMatchObject({ announced: false });
+  await expect(
+    page.getByText("You can close this page and go back to the chat."),
+  ).toBeVisible();
+  await expect(page.getByRole("button")).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+  expect(calls).toEqual(["PERMISSION_REQUEST_CONNECTION_GRANTEE"]);
+});
+
+test("a bot's link opened already connected tells and grants the bot only once the owner continues", async ({
+  authedPage: { page, orgSlug },
+}) => {
+  const request = page.context().request;
+  const connectionId = await registryConnection(request, orgSlug);
+  await storeToken(request, orgSlug, connectionId);
+  // The bot made it: a bot member of the org.
+  const botId = `user_e2e_bot_${crypto.randomUUID()}`;
+  const db = await connectDevDb();
+  try {
+    const now = new Date().toISOString();
+    await db.query(
+      `INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+       VALUES ($1, $2, true, 'E2E Bot', $3, $3)`,
+      [botId, `${botId}@e2e.local`, now],
+    );
+    await db.query(
+      `INSERT INTO member (id, "userId", "organizationId", role, "createdAt")
+       SELECT $1, $2, id, 'bot,bot-extras', $3 FROM organization WHERE slug = $4`,
+      [`mem_${botId}`, botId, now, orgSlug],
+    );
+    const moved = await db.query(
+      "UPDATE connections SET created_by = $1 WHERE id = $2",
+      [botId, connectionId],
+    );
+    expect(moved.rowCount).toBe(1);
+  } finally {
+    await db.end();
+  }
+  const calls = toolCalls(page);
+
+  await page.goto(`/connect-app/${orgSlug}/${connectionId}`);
+  await expect(
+    page.getByRole("heading", { name: "Example App connected" }),
+  ).toBeVisible();
+  const proceed = page.getByRole("button", {
+    name: "Continue with this account",
+  });
+  await expect(proceed).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Connect another account" }),
   ).toBeVisible();
+  // Opening the link tells and grants nothing.
+  await expect(page.getByText("You can close this page")).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+  expect(calls).toEqual(["PERMISSION_REQUEST_CONNECTION_GRANTEE"]);
+
+  const announced = page.waitForResponse((res) =>
+    res.url().endsWith("/tools/PERMISSION_REQUEST_ANNOUNCE_CONNECTION"),
+  );
+  await proceed.click();
+  expect(await (await announced).json()).toMatchObject({ announced: true });
+  await expect(
+    page.getByText(
+      "E2E Bot can now use Example App. You can close this page and go back to the chat.",
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole("button")).toHaveCount(0);
+  expect(calls).toEqual([
+    "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+    "PERMISSION_REQUEST_GRANT_CONNECTION",
+    "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
+  ]);
 });
 
 test("someone outside the org gets an unavailable link, not the connection", async ({

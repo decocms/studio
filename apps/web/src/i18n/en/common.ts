@@ -242,6 +242,7 @@ export const common = {
     "You can close this page and go back to the chat.",
   "common.connectLink.connectedGranted":
     "{bot} can now use {name}. You can close this page and go back to the chat.",
+  "common.connectLink.continueWithAccount": "Continue with this account",
   "common.connectLink.connectAnother": "Connect another account",
   "common.connectLink.opening": "Opening {name}…",
   "common.connectLink.finishing": "Finishing…",

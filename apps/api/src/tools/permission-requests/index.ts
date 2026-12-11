@@ -620,10 +620,56 @@ function takeAnnounceSlot(key: string, now: number): boolean {
   return true;
 }
 
+/**
+ * The bot to tell, when the caller opens the link of a connection it created
+ * that is already connected: an owner or admin, and a token that still works.
+ */
+async function botToTell(
+  ctx: StudioContext,
+  organizationId: string,
+  userId: string,
+  connectionId: string,
+) {
+  const bot = await creatingBot(ctx, organizationId, userId, connectionId);
+  if (
+    !bot ||
+    // The caller's role in this org (the URL's), as for granting.
+    !hasAdminRole(ctx.access.getRole()) ||
+    (bot.tokenStorage.isExpired(bot.token) && !canRefresh(bot.token))
+  ) {
+    return null;
+  }
+  return bot;
+}
+
+export const PERMISSION_REQUEST_CONNECTION_GRANTEE = defineTool({
+  name: "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+  description:
+    "For a connection that is already connected: the bot that created it, when you could continue with it as it is (PERMISSION_REQUEST_GRANT_CONNECTION, then PERMISSION_REQUEST_ANNOUNCE_CONNECTION). Null otherwise. Changes nothing. Only from your own Studio session, for an owner or admin.",
+  annotations: {
+    title: "Connection's Bot To Tell",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ connection_id: z.string().regex(CONNECTION_ID) }),
+  outputSchema: z.object({
+    grantee: z
+      .object({ id: z.string(), name: z.string().nullable() })
+      .nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const { userId, org } = await caller(ctx);
+    const bot = await botToTell(ctx, org.id, userId, input.connection_id);
+    return { grantee: bot ? { id: bot.id, name: bot.name } : null };
+  },
+});
+
 export const PERMISSION_REQUEST_ANNOUNCE_CONNECTION = defineTool({
   name: "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
   description:
-    "When you open the link a bot sent for a connection it created and that connection is already connected, tell the bot's channel it is, as saving a new token would, so the conversation that sent the link goes on. Only from your own Studio session, for an owner or admin, and for a connection with a usable OAuth token; otherwise nothing is sent.",
+    "When you continue with a connection a bot created that was already connected, tell the bot's channel it is, as saving a new token would, so the conversation that sent the link goes on. Only from your own Studio session, for an owner or admin, and for a connection with a usable OAuth token; otherwise nothing is sent.",
   annotations: {
     title: "Announce Connected Connection",
     readOnlyHint: false,
@@ -635,12 +681,8 @@ export const PERMISSION_REQUEST_ANNOUNCE_CONNECTION = defineTool({
   outputSchema: z.object({ announced: z.boolean() }),
   handler: async (input, ctx) => {
     const { userId, org } = await caller(ctx);
-    const bot = await creatingBot(ctx, org.id, userId, input.connection_id);
     if (
-      !bot ||
-      // The caller's role in this org (the URL's), as for granting.
-      !hasAdminRole(ctx.access.getRole()) ||
-      (bot.tokenStorage.isExpired(bot.token) && !canRefresh(bot.token)) ||
+      !(await botToTell(ctx, org.id, userId, input.connection_id)) ||
       !takeAnnounceSlot(`${org.id}:${input.connection_id}`, Date.now())
     ) {
       return { announced: false };
