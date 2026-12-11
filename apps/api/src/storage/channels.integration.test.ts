@@ -275,6 +275,29 @@ describe("ChannelsStorage", () => {
     expect(older.nextBefore).toBeNull();
   });
 
+  test("reads back one message's raw, only in its own conversation and not once deleted", async () => {
+    const { connection } = await connect();
+    await channels.ingest(orgId, connection.id, [
+      message("board:42", "issue:1", "2026-01-01T10:00:00.000Z", {
+        raw: { key: "EX-1" },
+      }),
+      message("board:42", "issue:2", "2026-01-01T10:00:00.000Z"),
+    ]);
+    const raw = (conversation: string, id: string, org = orgId) =>
+      channels.messageRaw(org, connection.id, conversation, id);
+    expect(await raw("board:42", "issue:1")).toEqual({ key: "EX-1" });
+    expect(await raw("board:42", "issue:2")).toBeNull();
+    expect(await raw("board:43", "issue:1")).toBeNull();
+    expect(await raw("board:42", "issue:1", otherOrg)).toBeNull();
+    await channels.ingest(orgId, connection.id, [
+      {
+        type: "message.delete",
+        message: { id: "issue:1", conversation_id: "board:42" },
+      },
+    ]);
+    expect(await raw("board:42", "issue:1")).toBeNull();
+  });
+
   test("an upsert that omits a field keeps what was stored", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [

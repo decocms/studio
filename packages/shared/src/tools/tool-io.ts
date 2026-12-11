@@ -1049,7 +1049,7 @@ export interface StudioToolIO {
       actions: {
         name: string;
         description: string | null;
-        scope: "channels:send" | "channels:manage";
+        scope: "channels:send" | "channels:read" | "channels:manage";
         owner_only: boolean;
         input_schema: unknown;
       }[];

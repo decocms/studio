@@ -36,13 +36,13 @@ describe("the inventory", () => {
       expect(typeof decision, `${source}.${tool}`).toBe("object");
       if (typeof decision === "object") {
         expect(decision.account, `${source}.${tool}`).toBeUndefined();
-        expect(decision.scope, `${source}.${tool}`).toBe("channels:manage");
       }
     }
   });
 
   test("every open worker tool names the account, or a queued message checked against it", () => {
     for (const { source, tool, decision } of inventory()) {
+      // A native provider acts with the connection's own credential.
       if (typeof decision === "string" || isNativeSource(source)) continue;
       expect(
         Boolean(decision.account) || Boolean(decision.outbox),
@@ -946,13 +946,18 @@ describe("conversationsNamed", () => {
       { source: "whatsapp", arg: "group_jid" },
       { source: "discord", arg: "channel_id" },
       { source: "slack", arg: "conversation_id" },
+      { source: "jira", arg: "conversation_id" },
     ]);
     expect(
       conversationsNamed("send_message", { group_jid: "g@g.us", text: "hi" }),
     ).toEqual([{ source: "whatsapp", conversationId: "g@g.us" }]);
+    // Each source's connections are then searched for its own id.
     expect(
       conversationsNamed("send_message", { conversation_id: "C0CLIENT" }),
-    ).toEqual([{ source: "slack", conversationId: "C0CLIENT" }]);
+    ).toEqual([
+      { source: "slack", conversationId: "C0CLIENT" },
+      { source: "jira", conversationId: "C0CLIENT" },
+    ]);
     expect(conversationsNamed("bot_say", { chat: "g@g.us" })).toEqual([
       { source: "whatsapp", conversationId: "g@g.us" },
     ]);
@@ -966,5 +971,135 @@ describe("conversationsNamed", () => {
     expect(conversationsNamed("send_message", { group_jid: "" })).toEqual([]);
     expect(conversationsNamed("send_message", { group_jid: 7 })).toEqual([]);
     expect(conversationsNamed("bot_say", { group_jid: "g@g.us" })).toEqual([]);
+  });
+});
+
+describe("the jira inventory", () => {
+  const BOARD = "board:42";
+  const ISSUE = "issue:10001";
+
+  test("setup needs channels:manage, sends and writes channels:send, live reads channels:read", () => {
+    const scopes = Object.fromEntries(
+      inventory()
+        .filter(({ source }) => source === "jira")
+        .map(({ tool, decision }) => [
+          tool,
+          typeof decision === "object" ? decision.scope : decision,
+        ]),
+    );
+    expect(scopes).toEqual({
+      list_boards: "channels:manage",
+      save_board_selection: "channels:manage",
+      backfill_board: "channels:manage",
+      disconnect: "channels:manage",
+      send_message: "channels:send",
+      transition_issue: "channels:send",
+      assign_issue: "channels:send",
+      edit_labels: "channels:send",
+      add_remote_link: "channels:send",
+      create_issue: "channels:send",
+      list_transitions: "channels:read",
+      search_issues: "channels:read",
+    });
+  });
+
+  test("binds the board and the issue's root message, with no account", () => {
+    expect(
+      bindAction(
+        "jira",
+        "transition_issue",
+        { conversation_id: BOARD, message_id: ISSUE, to: "Done", _viewer: "x" },
+        "example.atlassian.net",
+      ),
+    ).toMatchObject({
+      arguments: { conversation_id: BOARD, message_id: ISSUE, to: "Done" },
+      conversationId: BOARD,
+      messageId: ISSUE,
+    });
+    expect(
+      bindAction(
+        "jira",
+        "send_message",
+        { conversation_id: BOARD, thread: ISSUE, text: "hi" },
+        "example.atlassian.net",
+      ),
+    ).toMatchObject({
+      arguments: { conversation_id: BOARD, thread: ISSUE, text: "hi" },
+      messageId: ISSUE,
+    });
+    expect(
+      bindAction(
+        "jira",
+        "search_issues",
+        { conversation_id: BOARD, jql: "status = Done" },
+        "example.atlassian.net",
+      ),
+    ).toMatchObject({ conversationId: BOARD, messageId: null });
+  });
+
+  test("refuses an argument outside the list, a non-root message and a conversation that isn't a board", () => {
+    const bind = (tool: string, args: Record<string, unknown>) => () =>
+      bindAction("jira", tool, args, "example.atlassian.net");
+    expect(
+      bind("edit_labels", {
+        conversation_id: BOARD,
+        message_id: ISSUE,
+        add: ["x"],
+        project: "OTHER",
+      }),
+    ).toThrow("doesn't take 'project'");
+    expect(
+      bind("transition_issue", {
+        conversation_id: BOARD,
+        message_id: "comment:40001",
+        to: "Done",
+      }),
+    ).toThrow("'message_id' must name a thread's root message");
+    expect(
+      bind("send_message", {
+        conversation_id: BOARD,
+        thread: "change:7",
+        text: "hi",
+      }),
+    ).toThrow("'thread' must name a thread's root message");
+    expect(
+      bind("send_message", { conversation_id: BOARD, text: "hi" }),
+    ).toThrow("'thread' must be a message id");
+    expect(
+      bind("list_transitions", {
+        conversation_id: "C0CLIENT",
+        message_id: ISSUE,
+      }),
+    ).toThrow("of that kind");
+  });
+
+  test("a share key sends a comment and runs nothing else", () => {
+    expect(
+      bindAction(
+        "jira",
+        "send_message",
+        { conversation_id: BOARD, thread: ISSUE, text: "hi" },
+        "example.atlassian.net",
+        { share: true },
+      ).arguments,
+    ).toEqual({ conversation_id: BOARD, thread: ISSUE, text: "hi" });
+    for (const tool of ["list_transitions", "search_issues", "edit_labels"]) {
+      expect(() =>
+        bindAction(
+          "jira",
+          tool,
+          { conversation_id: BOARD, message_id: ISSUE },
+          "example.atlassian.net",
+          { share: true },
+        ),
+      ).toThrow(`not run '${tool}'`);
+    }
+    expect(
+      listedActions(
+        "jira",
+        [{ name: "send_message" }, { name: "list_transitions" }],
+        { share: true },
+      ).map((a) => a.name),
+    ).toEqual(["send_message"]);
   });
 });

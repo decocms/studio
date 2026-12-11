@@ -2019,7 +2019,7 @@ async function connectionOfConversation(
 export const CHANNELS_ACTION_LIST = defineTool({
   name: "CHANNELS_ACTION_LIST",
   description:
-    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions with CHANNELS_ACTION_SEND (which also takes just the conversation, without `connection_id`) and the others with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions. On a person's own account (a Google Chat, Teams or paired WhatsApp login), the actions that choose what it ingests are `owner_only`: only `owner`, who connected it, runs them.",
+    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions and `channels:read` ones (a live read at the source, such as a Jira issue's transitions) with CHANNELS_ACTION_SEND (which also takes just the conversation, without `connection_id`), and `channels:manage` ones with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions. On a person's own account (a Google Chat, Teams or paired WhatsApp login), the actions that choose what it ingests are `owner_only`: only `owner`, who connected it, runs them.",
   annotations: {
     title: "List Channel Actions",
     readOnlyHint: true,
@@ -2033,7 +2033,7 @@ export const CHANNELS_ACTION_LIST = defineTool({
       z.object({
         name: z.string(),
         description: z.string().nullable(),
-        scope: z.enum(["channels:send", "channels:manage"]),
+        scope: z.enum(["channels:send", "channels:read", "channels:manage"]),
         /**
          * Only the person who connected the account runs it (`owner`): it
          * chooses what a person's own account ingests.
@@ -2107,7 +2107,7 @@ export const CHANNELS_ACTION_LIST = defineTool({
 export const CHANNELS_ACTION_CALL = defineTool({
   name: "CHANNELS_ACTION_CALL",
   description:
-    "Run one of the setup actions CHANNELS_ACTION_LIST shows for a channel connection (what it indexes, its settings, reconnecting…), as you, on the connection's own account: `arguments` can't name another. An `owner_only` action runs only for the person who connected the account. Sending goes through CHANNELS_ACTION_SEND.",
+    "Run one of the setup actions CHANNELS_ACTION_LIST shows for a channel connection (what it indexes, its settings, reconnecting…), as you, on the connection's own account: `arguments` can't name another. An `owner_only` action runs only for the person who connected the account. Sending and live reads (`channels:send` and `channels:read` actions) go through CHANNELS_ACTION_SEND.",
   annotations: {
     title: "Run Channel Action",
     readOnlyHint: false,
@@ -2126,9 +2126,9 @@ export const CHANNELS_ACTION_CALL = defineTool({
       "This channel has no setup actions.",
     );
     return runAction(input, ctx, org.id, (spec) => {
-      if (spec.scope === "channels:send") {
+      if (spec.scope !== "channels:manage") {
         throw new Error(
-          `'${input.tool}' sends or changes what was sent: run it with CHANNELS_ACTION_SEND.`,
+          `'${input.tool}' sends, changes what was sent or reads the channel live: run it with CHANNELS_ACTION_SEND.`,
         );
       }
     });
@@ -2138,7 +2138,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection of this organization, as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us; on a Cloud API number also its customer chats, <digits>@s.whatsapp.net, for send_message): send_message {group_jid, text, reply_to?, image_path?}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. Studio takes no image in base64 (`image`). A channel added with a key sends `image_path` from your own organization's files; a share key used directly sends no image. A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file.",
+    "Send, edit or cancel a message through a channel connection of this organization, or run a live read on it (a `channels:read` action), as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack or jira `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us; on a Cloud API number also its customer chats, <digits>@s.whatsapp.net, for send_message): send_message {group_jid, text, reply_to?, image_path?}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. Studio takes no image in base64 (`image`). A channel added with a key sends `image_path` from your own organization's files; a share key used directly sends no image. A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file. On jira (a conversation is a board, `board:<id>`; an issue is its thread, root message `issue:<id>`): send_message {conversation_id, thread, text} comments on the issue, and transition_issue, assign_issue, edit_labels, add_remote_link, create_issue, plus the reads list_transitions and search_issues, as CHANNELS_ACTION_LIST shows them; a key sends only send_message.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -2189,10 +2189,11 @@ export const CHANNELS_ACTION_SEND = defineTool({
     if (virtual) {
       return sendThroughVirtual(input, ctx, origins.get(virtual.id));
     }
+    // `channels:read` actions run for whoever runs sends: no new access.
     return runAction(input, ctx, org.id, (spec) => {
-      if (spec.scope !== "channels:send") {
+      if (spec.scope === "channels:manage") {
         throw new Error(
-          `'${input.tool}' isn't a send action: run it with CHANNELS_ACTION_CALL.`,
+          `'${input.tool}' is a setup action: run it with CHANNELS_ACTION_CALL.`,
         );
       }
     });

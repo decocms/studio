@@ -10,8 +10,14 @@
  * board is fair game, one elsewhere on the Jira site is not: the credential
  * reaches every project the account can see, and the board is what the
  * organization connected.
+ *
+ * Each Jira operation is the Jira channel's (`tools/channels/native/jira.ts`),
+ * reached through the integration's channel connection, so what a run writes
+ * shows in the board's conversation at once. A run's comments carry no
+ * author footer: the run is the agent, not a person.
  */
 
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { requireOrganization, type StudioContext } from "@/core/studio-context";
@@ -20,8 +26,7 @@ import {
   ATTACHMENT_GRANT_TTL_MS,
   mintAttachmentToken,
 } from "@/jira/attachment-token";
-import { JiraClient, narrowJql } from "@/jira/client";
-import { uploadCommentImages } from "@/jira/comment-images";
+import { JiraClient, normalizeSiteUrl } from "@/jira/client";
 import {
   issueUrl,
   loadIssueForPrompt,
@@ -33,16 +38,55 @@ import {
   runCreatedIssueKeys,
   runIssueKeys,
 } from "@/jira/run-issue-scope";
+import {
+  addRemoteLink,
+  boardScopeJql,
+  commentOnIssue,
+  createIssue,
+  ingestAfterWrite,
+  type JiraChannel,
+  MAX_COMMENT_LENGTH,
+  MAX_SEARCH_RESULTS,
+  searchIssues,
+  transitionIssue,
+} from "@/tools/channels/native/jira";
 import { taskRunContextStore } from "@/tools/task-board/task-run-context";
 import type { OrgJiraIntegration } from "@/storage/types";
-
-const MAX_COMMENT_LENGTH = 50_000;
 
 interface RunIssue {
   integration: OrgJiraIntegration;
   client: JiraClient;
   /** The key, which Jira's endpoints take in place of the id. */
   issueKey: string;
+}
+
+/**
+ * The integration's channel connection, while the org has channels on: where
+ * a write is read back into. Null leaves the write to the webhook.
+ */
+async function runChannel(
+  ctx: StudioContext,
+  integration: OrgJiraIntegration,
+): Promise<JiraChannel | null> {
+  if (!integration.connectionId) return null;
+  try {
+    const settings = await ctx.storage.organizationSettings.get(
+      integration.organizationId,
+    );
+    if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
+    return {
+      channels: ctx.storage.channels,
+      db: ctx.db,
+      organizationId: integration.organizationId,
+      connectionId: integration.connectionId,
+      siteUrl: normalizeSiteUrl(integration.siteUrl),
+    };
+  } catch (err) {
+    console.warn(
+      `[jira] channel of integration ${integration.id} unavailable: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return null;
+  }
 }
 
 const issueKeyInput = z
@@ -175,16 +219,23 @@ export const JIRA_COMMENT_ADD = defineTool({
   }),
   handler: async (input, ctx) => {
     await ctx.access.check();
-    const { client, issueKey } = await resolveRunIssue(ctx, input.issueKey);
-    const media = await uploadCommentImages({
+    const { integration, client, issueKey } = await resolveRunIssue(
+      ctx,
+      input.issueKey,
+    );
+    const { id, embeddedImages } = await commentOnIssue(
+      ctx,
       client,
-      orgFs: ctx.orgFs,
-      issueIdOrKey: issueKey,
-      threadId: taskRunContextStore.getStore()?.threadId ?? null,
-      markdown: input.body,
-    });
-    const { id } = await client.addComment(issueKey, input.body, { media });
-    return { commentId: id, embeddedImages: [...media.keys()] };
+      issueKey,
+      input.body,
+      { files: true },
+    );
+    await ingestAfterWrite(
+      client,
+      await runChannel(ctx, integration),
+      issueKey,
+    );
+    return { commentId: id, embeddedImages };
   },
 });
 
@@ -210,22 +261,7 @@ export const JIRA_REMOTE_LINK_ADD = defineTool({
   handler: async (input, ctx) => {
     await ctx.access.check();
     const { client, issueKey } = await resolveRunIssue(ctx, input.issueKey);
-    let url: URL;
-    try {
-      url = new URL(input.url);
-    } catch {
-      throw new Error(`"${input.url}" is not an absolute URL`);
-    }
-    if (url.protocol !== "https:" && url.protocol !== "http:") {
-      throw new Error(`${url.protocol} is not a linkable scheme`);
-    }
-    const { id } = await client.addRemoteLink(issueKey, {
-      url: url.toString(),
-      title: input.title,
-      ...(input.summary ? { summary: input.summary } : {}),
-      // Scoped to the issue so two issues' "preview" links never collide.
-      ...(input.key ? { globalId: `studio-${issueKey}-${input.key}` } : {}),
-    });
+    const { id } = await addRemoteLink(client, issueKey, input);
     return { linkId: id };
   },
 });
@@ -243,26 +279,19 @@ export const JIRA_ISSUE_TRANSITION = defineTool({
   outputSchema: z.object({ status: z.string() }),
   handler: async (input, ctx) => {
     await ctx.access.check();
-    const { client, issueKey } = await resolveRunIssue(ctx, input.issueKey);
-    const transitions = await client.listTransitions(issueKey);
-    const wanted = input.toStatus.trim().toLowerCase();
-    const match = transitions.find(
-      (t) =>
-        t.to.name.toLowerCase() === wanted || t.name.toLowerCase() === wanted,
+    const { integration, client, issueKey } = await resolveRunIssue(
+      ctx,
+      input.issueKey,
     );
-    if (!match) {
-      throw new Error(
-        `The issue cannot move to "${input.toStatus}" from here — reachable: ${
-          transitions.map((t) => t.to.name).join(", ") || "none"
-        }`,
-      );
-    }
-    await client.transitionIssue(issueKey, match.id);
-    return { status: match.to.name };
+    const result = await transitionIssue(client, issueKey, input.toStatus);
+    await ingestAfterWrite(
+      client,
+      await runChannel(ctx, integration),
+      issueKey,
+    );
+    return result;
   },
 });
-
-const MAX_SEARCH_RESULTS = 100;
 
 export const JIRA_ISSUE_SEARCH = defineTool({
   name: "JIRA_ISSUE_SEARCH",
@@ -304,22 +333,19 @@ export const JIRA_ISSUE_SEARCH = defineTool({
       integration.email,
       integration.apiToken,
     );
-    const scope = await client.getBoardScopeJql(integration.boardId);
-    const page = await client.searchIssues({
-      jql: narrowJql(scope, input.jql),
-    });
-    return {
-      issues: page.issues.slice(0, input.limit).map((issue) => ({
-        key: issue.key,
-        url: issueUrl(integration.siteUrl, issue.key),
-        summary: issue.fields.summary,
-        status: issue.fields.status.name,
-        type: issue.fields.issuetype?.name ?? null,
-        updated: issue.fields.updated,
-      })),
-      truncated:
-        page.issues.length > input.limit || page.nextPageToken !== null,
-    };
+    const scope = await boardScopeJql(
+      client,
+      await runChannel(ctx, integration),
+      integration.boardId,
+    );
+    const { issues, truncated } = await searchIssues(
+      client,
+      integration.siteUrl,
+      scope,
+      input.jql,
+      input.limit,
+    );
+    return { issues: issues.map(({ id: _id, ...issue }) => issue), truncated };
   },
 });
 
@@ -459,37 +485,40 @@ export const JIRA_ISSUE_CREATE = defineTool({
           `This run already created ${alreadyCreated.length} issues (${alreadyCreated.join(", ")}), the most one run may`,
         );
       }
-      const meta = await client.getCreateMeta(projectKey, input.issueType);
-      const fields: Record<string, unknown> = {};
-      if (input.storyPoints !== undefined) {
-        if (!meta.storyPointsFieldId) {
-          throw new Error(
-            `${meta.issueTypeName} in ${projectKey} has no story points field to set`,
-          );
-        }
-        fields[meta.storyPointsFieldId] = input.storyPoints;
-      }
-      if (input.sprint === "active") {
-        if (!integration.boardId || !meta.sprintFieldId) {
-          throw new Error(
-            `${meta.issueTypeName} in ${projectKey} cannot go in a sprint — pass sprint: "none"`,
-          );
-        }
-        const sprint = await client.getActiveSprint(integration.boardId);
-        if (!sprint) {
-          throw new Error(
-            `The board has no active sprint — pass sprint: "none"`,
-          );
-        }
-        fields[meta.sprintFieldId] = sprint.id;
-      }
-      ({ key } = await client.createIssue({
+      const boardId = integration.boardId;
+      const created = await createIssue(client, {
         projectKey,
-        issueTypeId: meta.issueTypeId,
+        issueType: input.issueType,
         summary: input.summary,
         description: input.description,
-        fields,
-      }));
+        fields: async (meta) => {
+          const fields: Record<string, unknown> = {};
+          if (input.storyPoints !== undefined) {
+            if (!meta.storyPointsFieldId) {
+              throw new Error(
+                `${meta.issueTypeName} in ${projectKey} has no story points field to set`,
+              );
+            }
+            fields[meta.storyPointsFieldId] = input.storyPoints;
+          }
+          if (input.sprint === "active") {
+            if (!boardId || !meta.sprintFieldId) {
+              throw new Error(
+                `${meta.issueTypeName} in ${projectKey} cannot go in a sprint — pass sprint: "none"`,
+              );
+            }
+            const sprint = await client.getActiveSprint(boardId);
+            if (!sprint) {
+              throw new Error(
+                `The board has no active sprint — pass sprint: "none"`,
+              );
+            }
+            fields[meta.sprintFieldId] = sprint.id;
+          }
+          return fields;
+        },
+      });
+      key = created.key;
       // Before linking, which can fail: the cap and the repeat check both
       // read this record.
       if (jiraRunThreadId) {
@@ -516,6 +545,10 @@ export const JIRA_ISSUE_CREATE = defineTool({
           reason: err instanceof Error ? err.message : String(err),
         });
       }
+    }
+    // After the links, so the issue is read back with them.
+    if (created) {
+      await ingestAfterWrite(client, await runChannel(ctx, integration), key);
     }
     return {
       key,
