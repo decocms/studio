@@ -22,6 +22,7 @@ import { type JiraClient, jiraRetryDelayMs, JiraUserDirectory } from "./client";
 import {
   boardConversationEvent,
   issueThreadId,
+  type JiraParsedIssue,
   jiraIssueEvents,
   jiraPeopleEvents,
   parseJiraIssue,
@@ -55,6 +56,11 @@ export interface JiraChannelDeps {
   client: JiraClient;
   /** Runs once people were stored (the avatar pass). */
   afterPeople?: () => Promise<void>;
+  /**
+   * Runs once attachment messages were stored, with their ids, to copy
+   * their files (`channel-media.ts`). Never throws.
+   */
+  copyMedia?: (conversationId: string, messageIds: string[]) => Promise<void>;
   now?: () => Date;
 }
 
@@ -74,19 +80,21 @@ export interface JiraIngestResult {
   errors: string[];
 }
 
-interface Board {
+export interface Board {
   conversationId: string;
   scopeJql: string;
   projectKeys: string[];
   /** The conversation as just read from Jira, when its cache was stale. */
   refreshed: ChannelEvent | null;
+  /** How far the backfill and the sweep read (`raw.cursor`), as stored. */
+  cursor: unknown;
 }
 
 const message = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
 /** A 429 or a 5xx: the whole run is retried, not one board skipped. */
-function rethrowTransient(err: unknown): void {
+export function rethrowTransient(err: unknown): void {
   if (jiraRetryDelayMs(err) !== null) throw err;
 }
 
@@ -101,7 +109,11 @@ async function boardConversationIds(
   return rows.flatMap((row) => (BOARD_ID.test(row.id) ? [row.id] : []));
 }
 
-async function loadBoards(
+/**
+ * The connection's boards with their scope, read again from Jira when the
+ * cached one is stale; a board whose scope can't be read is in `errors`.
+ */
+export async function loadBoards(
   deps: JiraChannelDeps,
   target: JiraChannelTarget,
   now: Date,
@@ -126,6 +138,7 @@ async function loadBoards(
         scopeJql: cached.data.scopeJql,
         projectKeys: cached.data.projectKeys,
         refreshed: null,
+        cursor: row.raw?.cursor,
       });
       continue;
     }
@@ -139,7 +152,9 @@ async function loadBoards(
           { host: new URL(target.siteUrl).host },
           board,
           now,
+          row.raw?.cursor,
         ),
+        cursor: row.raw?.cursor,
       });
     } catch (err) {
       rethrowTransient(err);
@@ -149,7 +164,11 @@ async function loadBoards(
   return { boards, errors };
 }
 
-async function ingestInBatches(
+/**
+ * Writes `events` at most `INGEST_BATCH_SIZE` at a time, then hands the
+ * attachment messages written to `copyMedia`.
+ */
+export async function ingestInBatches(
   deps: JiraChannelDeps,
   target: JiraChannelTarget,
   events: ChannelEvent[],
@@ -172,9 +191,26 @@ async function ingestInBatches(
       );
     }
   }
+  if (!deps.copyMedia) return;
+  const attached = new Map<string, string[]>();
+  for (const event of events) {
+    if (event.type !== "message.upsert" || !event.message.attachments?.length)
+      continue;
+    const { conversation_id, id } = event.message;
+    attached.set(conversation_id, [
+      ...(attached.get(conversation_id) ?? []),
+      id,
+    ]);
+  }
+  for (const [conversationId, ids] of attached) {
+    await deps.copyMedia(conversationId, ids);
+  }
 }
 
-const deleteEvent = (conversationId: string, id: string): ChannelEvent => ({
+export const deleteEvent = (
+  conversationId: string,
+  id: string,
+): ChannelEvent => ({
   type: "message.delete",
   message: { id, conversation_id: conversationId },
 });
@@ -197,6 +233,41 @@ async function threadMessages(
 const PRUNABLE = /^(comment|attachment):/;
 
 /**
+ * The issue's messages in a board's conversation it is on, and deletes for
+ * the comments and attachments of its stored thread (`stored`) Jira no
+ * longer has. Comments only when all were read: one past the cap isn't gone.
+ */
+export function boardIssueEvents(
+  parsed: JiraParsedIssue,
+  stored: { conversationId: string; id: string }[],
+  opts: {
+    siteUrl: string;
+    conversationId: string;
+    names: ReadonlyMap<string, string>;
+  },
+): ChannelEvent[] {
+  const messages = jiraIssueEvents(parsed, opts);
+  const current = new Set(
+    messages.flatMap((e) =>
+      e.type === "message.upsert" ? [e.message.id] : [],
+    ),
+  );
+  const gone = stored.filter(
+    (m) =>
+      PRUNABLE.test(m.id) &&
+      !current.has(m.id) &&
+      (parsed.commentsComplete || !m.id.startsWith("comment:")),
+  );
+  return [...messages, ...gone.map((m) => deleteEvent(m.conversationId, m.id))];
+}
+
+/** The issue's project is one of the board's: the board shows only those. */
+export const projectOnBoard = (parsed: JiraParsedIssue, board: Board) => {
+  const projectKey = parsed.issue.fields.project?.key ?? null;
+  return projectKey !== null && board.projectKeys.includes(projectKey);
+};
+
+/**
  * Read the issue from Jira and bring every board conversation of the
  * connection in line with it. A board whose scope can't be read is left as
  * it is and named in `errors`; a 429 or 5xx from Jira throws, to retry.
@@ -217,7 +288,6 @@ export async function ingestJiraIssue(
     return { ...result, removed };
   }
   const parsed = parseJiraIssue(read);
-  const projectKey = parsed.issue.fields.project?.key ?? null;
   const names = await new JiraUserDirectory(deps.client).resolve(
     unnamedMentionIds(parsed),
   );
@@ -227,8 +297,7 @@ export async function ingestJiraIssue(
     let on: boolean;
     try {
       on =
-        projectKey !== null &&
-        board.projectKeys.includes(projectKey) &&
+        projectOnBoard(parsed, board) &&
         (await deps.client.matchesScope(board.scopeJql, parsed.issue.id));
     } catch (err) {
       rethrowTransient(err);
@@ -243,28 +312,13 @@ export async function ingestJiraIssue(
     );
     const events: ChannelEvent[] = board.refreshed ? [board.refreshed] : [];
     if (on) {
-      const messages = jiraIssueEvents(parsed, {
-        siteUrl: target.siteUrl,
-        conversationId: board.conversationId,
-        names,
-      });
-      const current = new Set(
-        messages.flatMap((e) =>
-          e.type === "message.upsert" ? [e.message.id] : [],
-        ),
-      );
-      // A comment or attachment Jira no longer has. Comments only when all
-      // were read: one past the cap isn't gone.
-      const gone = stored.filter(
-        (m) =>
-          PRUNABLE.test(m.id) &&
-          !current.has(m.id) &&
-          (parsed.commentsComplete || !m.id.startsWith("comment:")),
-      );
       events.push(
         ...people,
-        ...messages,
-        ...gone.map((m) => deleteEvent(m.conversationId, m.id)),
+        ...boardIssueEvents(parsed, stored, {
+          siteUrl: target.siteUrl,
+          conversationId: board.conversationId,
+          names,
+        }),
       );
       storedPeople ||= people.length > 0;
       result.on.push(board.conversationId);

@@ -71,6 +71,7 @@ import {
   virtualMessages,
 } from "./virtual";
 import { displaysOf } from "./conversation-display";
+import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
   type ChannelProvider,
   type ChannelTarget,
@@ -473,7 +474,7 @@ const NOT_FOUND = "Channel connection not found";
 export const CHANNELS_CONNECTION_CREATE = defineTool({
   name: "CHANNELS_CONNECTION_CREATE",
   description:
-    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once.",
+    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential.",
   annotations: {
     title: "Create Channel Connection",
     readOnlyHint: false,
@@ -483,17 +484,46 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
   },
   inputSchema: z.object({
     source: z.enum(SOURCES),
-    external_id: z.string().trim().min(1).max(512),
+    external_id: z.string().trim().min(1).max(512).optional(),
+    /** Jira only: the site and the account Studio reads it as. */
+    credentials: JiraCredentialsSchema.optional(),
     name: z.string().trim().min(1).max(200).optional(),
     kind: z.string().trim().min(1).max(64).optional(),
   }),
-  outputSchema: z.object({ connection: ConnectionSchema, token: z.string() }),
+  outputSchema: z.object({
+    connection: ConnectionSchema,
+    token: z.string().optional(),
+  }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
     if (isNativeSource(input.source)) {
-      throw new Error(
-        `A ${input.source} channel is created by Studio when the organization connects ${input.source}, not with an ingestion token.`,
+      if (!input.credentials || input.external_id !== undefined) {
+        throw new Error(
+          `A ${input.source} channel is connected with \`credentials\` ({ site_url, email, api_token }), not with an \`external_id\` and an ingestion token.`,
+        );
+      }
+      const userId = getUserId(ctx);
+      if (!userId) throw new Error("User ID required");
+      const connectionId = await connectJiraChannel(
+        ctx,
+        org.id,
+        userId,
+        input.credentials,
       );
+      const detail = await ctx.storage.channels.getConnection(
+        org.id,
+        connectionId,
+      );
+      if (!detail) throw new Error(NOT_FOUND);
+      return { connection: shown(detail.connection) };
+    }
+    if (input.credentials) {
+      throw new Error(
+        `A ${input.source} connection takes an \`external_id\`, not \`credentials\`.`,
+      );
+    }
+    if (!input.external_id) {
+      throw new Error(`A ${input.source} connection needs an \`external_id\`.`);
     }
     const created = await ctx.storage.channels.createConnection({
       organizationId: org.id,

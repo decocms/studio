@@ -3,6 +3,8 @@ import {
   adfToMarkdown,
   collectMentionAccountIds,
   jiraBodyToText,
+  jiraRateLimitReason,
+  jiraRefusalOf,
   jiraRetryDelayMs,
   assertBoardId,
   normalizeSiteUrl,
@@ -1358,6 +1360,143 @@ describe("JiraClient channel reads", () => {
       },
     );
     expect(jiraRetryDelayMs(new Error("network"))).toBeNull();
+  });
+
+  it("takes a 4xx as Jira's refusal, in its words", async () => {
+    for (const status of [400, 403]) {
+      await withFetch(
+        () => new Response("You can't see this issue", { status }),
+        async () => {
+          const err = await client()
+            .getChannelIssue("10001")
+            .catch((e: unknown) => e);
+          expect(jiraRefusalOf(err)).toContain("You can't see this issue");
+          expect(jiraRetryDelayMs(err)).toBeNull();
+        },
+      );
+    }
+    expect(jiraRefusalOf(new Error("network"))).toBeNull();
+  });
+
+  it("doesn't retry in place a 429 that asks for a longer wait, and names its limit", async () => {
+    let requests = 0;
+    await withFetch(
+      () => {
+        requests++;
+        return new Response("slow down", {
+          status: 429,
+          headers: {
+            "Retry-After": "30",
+            "RateLimit-Reason": "jira-quota-global-based",
+          },
+        });
+      },
+      async () => {
+        const err = await client()
+          .getChannelIssue("10001")
+          .catch((e: unknown) => e);
+        expect(jiraRetryDelayMs(err)).toBe(30_000);
+        expect(jiraRateLimitReason(err)).toBe("jira-quota-global-based");
+      },
+    );
+    expect(requests).toBe(1);
+  });
+
+  it("retries in place a 429 whose wait fits its own backoff", async () => {
+    let requests = 0;
+    await withFetch(
+      () =>
+        ++requests === 1
+          ? new Response("slow down", {
+              status: 429,
+              headers: { "Retry-After": "0" },
+            })
+          : new Response("Issue does not exist", { status: 404 }),
+      async () => {
+        expect(await client().getChannelIssue("10001")).toBeNull();
+      },
+    );
+    expect(requests).toBe(2);
+  });
+
+  it("reads the site's cloud id, and null when the site doesn't say", async () => {
+    await withFetch(
+      (url) =>
+        url.pathname === "/_edge/tenant_info"
+          ? Response.json({ cloudId: "0B1C2D3E-0000-4000-8000-000000000042" })
+          : new Response("no", { status: 404 }),
+      async () => {
+        expect(await client().tenantCloudId()).toBe(
+          "0b1c2d3e-0000-4000-8000-000000000042",
+        );
+      },
+    );
+    await withFetch(
+      () => new Response("not here", { status: 404 }),
+      async () => {
+        expect(await client().tenantCloudId()).toBeNull();
+      },
+    );
+    await withFetch(
+      () => Response.json({ cloudId: "../../etc" }),
+      async () => {
+        expect(await client().tenantCloudId()).toBeNull();
+      },
+    );
+  });
+
+  it("reads several issues' changelogs in bulk, shaped as the issue endpoint's", async () => {
+    const bodies: unknown[] = [];
+    const originalFetch = globalThis.fetch;
+    let page = 0;
+    globalThis.fetch = mock(async (_input: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      page++;
+      return Response.json(
+        page === 1
+          ? {
+              issueChangeLogs: [
+                {
+                  issueId: "10001",
+                  changeHistories: [
+                    { id: 30001, created: 1762084800000, items: [] },
+                  ],
+                },
+              ],
+              nextPageToken: "next",
+            }
+          : {
+              issueChangeLogs: [
+                {
+                  issueId: 10002,
+                  changeHistories: [
+                    { id: "30002", created: "2026-11-02T09:30:00.000-0300" },
+                  ],
+                },
+              ],
+            },
+      );
+    }) as unknown as typeof fetch;
+    try {
+      const logs = await client().bulkChangelogs(["10001", "10002"]);
+      expect([...logs.keys()]).toEqual(["10001", "10002"]);
+      expect(logs.get("10001")).toEqual([
+        { id: "30001", created: "2025-11-02T12:00:00.000Z", items: [] },
+      ]);
+      expect(logs.get("10002")).toEqual([
+        { id: "30002", created: "2026-11-02T09:30:00.000-0300" },
+      ]);
+      expect(bodies).toEqual([
+        { issueIdsOrKeys: ["10001", "10002"], maxResults: 1000 },
+        {
+          issueIdsOrKeys: ["10001", "10002"],
+          maxResults: 1000,
+          nextPageToken: "next",
+        },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("reads a missing issue as null", async () => {

@@ -769,7 +769,10 @@ export interface StudioToolIO {
         | "grain"
         | "gchat"
         | "jira";
-      external_id: string;
+      external_id?: string | undefined;
+      credentials?:
+        | { site_url: string; email: string; api_token: string }
+        | undefined;
       name?: string | undefined;
       kind?: string | undefined;
     };
@@ -787,7 +790,7 @@ export interface StudioToolIO {
         virtual: boolean;
         credential: "connection-token" | "org-integration";
       };
-      token: string;
+      token?: string | undefined;
     };
   };
   CHANNELS_CONNECTION_ADD: {

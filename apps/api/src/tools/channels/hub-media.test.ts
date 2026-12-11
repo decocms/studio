@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { detectContentType } from "@/object-storage/key-utils";
 import { ChannelEventSchema } from "@/storage/channels";
-import { channelMediaDir, mediaFileNames } from "./hub-media";
+import { activeContent, channelMediaDir, mediaFileNames } from "./hub-media";
 
 describe("channelMediaDir", () => {
   test("is the channel, the conversation and the message, each one segment", () => {
@@ -11,6 +11,36 @@ describe("channelMediaDir", () => {
     expect(channelMediaDir("WhatsApp", "g1", "m1")).toBeNull();
     expect(channelMediaDir("whatsapp", "", "m1")).toBeNull();
     expect(channelMediaDir("whatsapp", "g1", "")).toBeNull();
+  });
+});
+
+describe("activeContent", () => {
+  test("is a page or a script, by its named type or its name", () => {
+    for (const file of [
+      { name: "page.html" },
+      { name: "diagram.svg" },
+      { name: "feed.xml" },
+      { name: "app.js" },
+      { name: "upload.bin", type: "text/html; charset=utf-8" },
+      { name: "a.png", type: "image/svg+xml" },
+      { type: "application/xhtml+xml" },
+      { type: "text/javascript" },
+    ]) {
+      expect(activeContent(file), JSON.stringify(file)).toBe(true);
+    }
+  });
+
+  test("isn't anything else, served inert or kept as `.bin`", () => {
+    for (const file of [
+      { name: "screen.png", type: "image/png" },
+      { name: "report.pdf" },
+      { name: "notes.docx", type: "application/octet-stream" },
+      { name: "dump.zip", type: "application/zip" },
+      { name: "log.txt" },
+      {},
+    ]) {
+      expect(activeContent(file), JSON.stringify(file)).toBe(false);
+    }
   });
 });
 

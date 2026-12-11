@@ -186,6 +186,10 @@ import {
   registerJiraChannelWorkflow,
   setJiraChannelRuntime,
 } from "@/jira/dbos-jira-channel";
+import {
+  JIRA_BACKFILL_QUEUE,
+  registerJiraChannelSyncWorkflows,
+} from "@/jira/dbos-jira-channel-sync";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -1755,7 +1759,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     encryptionKey: getSettings().encryptionKey,
   });
 
-  // Per Jira webhook delivery: the issue into its site's channel.
+  // Per Jira webhook delivery: the issue into its site's channel. The
+  // backfill and the channel sweeps run on the same runtime.
   setJiraChannelRuntime({
     db: database.db,
     encryptionKey: getSettings().encryptionKey,
@@ -2072,6 +2077,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
   registerJiraChannelWorkflow();
+  registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
@@ -2643,6 +2649,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
+    // One board backfill per Jira site at a time: they share its rate limit.
+    await DBOS.registerQueue(JIRA_BACKFILL_QUEUE, {
       partitionQueue: true,
       concurrency: 1,
     });

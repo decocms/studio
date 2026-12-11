@@ -24,6 +24,9 @@ import {
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
+/** The longest wait between a read's in-place retries. */
+const MAX_RETRY_TIMEOUT_MS = 5_000;
+
 /** Attachment bytes can be large; the download gets its own budget. */
 const UPLOAD_TIMEOUT_MS = 60_000;
 
@@ -130,6 +133,13 @@ const ISSUE_FIELDS =
 /** Issues per search page. Jira's own ceiling for a fields-bearing search. */
 const SEARCH_PAGE_SIZE = 100;
 
+/** Ids per page of an ids-only search; Jira's ceiling when only ids are asked. */
+const ID_SEARCH_PAGE_SIZE = 5000;
+
+/** What a channel thread is made of, read by search (`searchChannelIssues`). */
+const CHANNEL_SEARCH_FIELDS =
+  "summary,description,status,assignee,reporter,priority,issuetype,labels,created,updated,attachment,parent,comment,project";
+
 /** Status changes per bulk-changelog page; Jira caps the page lower if it must. */
 const CHANGELOG_PAGE_SIZE = 1000;
 
@@ -221,6 +231,8 @@ class JiraRequestError extends Error {
     readonly status: number,
     /** What `Retry-After` asked for, when Jira sent one. */
     readonly retryAfterMs: number | null = null,
+    /** Which limit a 429 hit (`RateLimit-Reason`), when Jira said. */
+    readonly rateLimitReason: string | null = null,
   ) {
     super(message);
     this.name = "JiraRequestError";
@@ -248,6 +260,22 @@ export function jiraRetryDelayMs(error: unknown): number | null {
   return failure.retryAfterMs ?? 0;
 }
 
+/** Jira's refusal of a request (a 4xx other than 429), in its words; else null. */
+export function jiraRefusalOf(error: unknown): string | null {
+  const failure = error instanceof RetryError ? error.cause : error;
+  if (!(failure instanceof JiraRequestError)) return null;
+  if (failure.status < 400 || failure.status >= 500 || failure.status === 429) {
+    return null;
+  }
+  return failure.message;
+}
+
+/** The limit a 429 names (`RateLimit-Reason`), for the log; null otherwise. */
+export function jiraRateLimitReason(error: unknown): string | null {
+  const failure = error instanceof RetryError ? error.cause : error;
+  return failure instanceof JiraRequestError ? failure.rateLimitReason : null;
+}
+
 /**
  * Determine if a fetch error should be retried. Transient failures (5xx, timeout,
  * network error) should retry; permanent failures (4xx, auth) should fail fast.
@@ -255,7 +283,12 @@ export function jiraRetryDelayMs(error: unknown): number | null {
 function isRetriableError(error: unknown): boolean {
   // Retry 5xx and 429 (rate limit); do NOT retry 4xx (auth, not found, etc.).
   if (error instanceof JiraRequestError) {
-    return error.status >= 500 || error.status === 429;
+    // A wait longer than the in-place backoff is the caller's to sit out
+    // (a durable sleep): retrying sooner only spends more of the quota.
+    if (error.status === 429) {
+      return (error.retryAfterMs ?? 0) <= MAX_RETRY_TIMEOUT_MS;
+    }
+    return error.status >= 500;
   }
   const message = error instanceof Error ? error.message : String(error);
   // Malformed JSON is deterministic, not transient — don't retry it.
@@ -411,6 +444,7 @@ export class JiraClient {
           `Jira ${path} failed (${response.status}): ${body.slice(0, 300)}`,
           response.status,
           parseRetryAfter(response.headers.get("retry-after")),
+          response.headers.get("ratelimit-reason"),
         );
       }
       // Transition POSTs answer 204 with an empty body.
@@ -428,7 +462,7 @@ export class JiraClient {
     return retry(attempt, {
       maxAttempts: 3,
       minTimeout: 100,
-      maxTimeout: 5000,
+      maxTimeout: MAX_RETRY_TIMEOUT_MS,
       multiplier: 2,
       jitter: 1,
       isRetriable: isRetriableError,
@@ -477,14 +511,15 @@ export class JiraClient {
   }
 
   /**
-   * Boards visible to the credentials — the board picker. Capped at 200: a
-   * large site holds thousands, so past the first pages the picker finds a
-   * board by `name`, which Jira matches as a case-insensitive substring.
+   * Boards visible to the credentials — the board picker. Capped (200 by
+   * default): a large site holds thousands, so past the first pages the
+   * picker finds a board by `name`, which Jira matches as a case-insensitive
+   * substring.
    */
-  async listBoards(name?: string): Promise<JiraBoard[]> {
+  async listBoards(name?: string, limit = 200): Promise<JiraBoard[]> {
     const boards: JiraBoard[] = [];
     let startAt = 0;
-    while (boards.length < 200) {
+    while (boards.length < limit) {
       const query = new URLSearchParams({
         startAt: String(startAt),
         maxResults: "50",
@@ -714,25 +749,173 @@ export class JiraClient {
       }
     }
     const embedded = issue.fields?.comment;
-    let comments = embedded?.comments ?? [];
-    let commentsComplete = comments.length >= (embedded?.total ?? 0);
-    if (!commentsComplete) {
-      comments = [];
-      for (;;) {
-        const page = await this.request<{
-          comments?: unknown[];
-          total?: number;
-        }>(
-          `${path}/comment?startAt=${comments.length}&maxResults=100&orderBy=created`,
-        );
-        const values = page.comments ?? [];
-        comments.push(...values);
-        commentsComplete = comments.length >= (page.total ?? 0);
-        if (commentsComplete || values.length === 0) break;
-        if (comments.length >= MAX_CHANNEL_COMMENTS) break;
+    const inline = embedded?.comments ?? [];
+    const { comments, complete } =
+      inline.length >= (embedded?.total ?? 0)
+        ? { comments: inline, complete: true }
+        : await this.listChannelComments(issueId);
+    return { issue, comments, commentsComplete: complete, changelog };
+  }
+
+  /**
+   * Every comment of an issue as Jira sent it, oldest first, up to the
+   * channel's cap; `complete` is false when the cap cut them short.
+   */
+  async listChannelComments(
+    issueId: string,
+  ): Promise<{ comments: unknown[]; complete: boolean }> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}/comment`;
+    const comments: unknown[] = [];
+    for (;;) {
+      const page = await this.request<{
+        comments?: unknown[];
+        total?: number;
+      }>(`${path}?startAt=${comments.length}&maxResults=100&orderBy=created`);
+      const values = page.comments ?? [];
+      comments.push(...values);
+      const complete = comments.length >= (page.total ?? 0);
+      if (complete || values.length === 0) return { comments, complete };
+      if (comments.length >= MAX_CHANNEL_COMMENTS) {
+        return { comments, complete: false };
       }
     }
-    return { issue, comments, commentsComplete, changelog };
+  }
+
+  /**
+   * The site's cloud id, from its public `/_edge/tenant_info`: what names
+   * the site for good (its host can be renamed). Null when it can't be read.
+   */
+  async tenantCloudId(): Promise<string | null> {
+    try {
+      const info = await this.request<{ cloudId?: unknown }>(
+        "/_edge/tenant_info",
+      );
+      const id = asString(info?.cloudId);
+      return id && /^[0-9a-f-]{8,64}$/i.test(id) ? id.toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The id of the site's sprint field (a custom field, its id differs per
+   * site); null when the site has none.
+   */
+  async sprintFieldId(): Promise<string | null> {
+    const fields =
+      await this.request<
+        Array<{ id?: unknown; schema?: { custom?: unknown } | null }>
+      >("/rest/api/3/field");
+    const sprint = (Array.isArray(fields) ? fields : []).find(
+      (field) => field.schema?.custom === SPRINT_CUSTOM_TYPE,
+    );
+    return asString(sprint?.id);
+  }
+
+  /**
+   * One page of a JQL search with what a channel thread is made of, the
+   * issues as Jira sent them (the mapper validates). With `sprintFieldId`,
+   * each issue carries the schema entry that names that field, as the issue
+   * endpoint's `expand=schema` would.
+   */
+  async searchChannelIssues(params: {
+    jql: string;
+    nextPageToken?: string;
+    sprintFieldId?: string | null;
+  }): Promise<{ issues: unknown[]; nextPageToken: string | null }> {
+    const sprint = params.sprintFieldId;
+    const query = new URLSearchParams({
+      jql: params.jql,
+      maxResults: String(SEARCH_PAGE_SIZE),
+      fields: sprint
+        ? `${CHANNEL_SEARCH_FIELDS},${sprint}`
+        : CHANNEL_SEARCH_FIELDS,
+    });
+    if (params.nextPageToken) query.set("nextPageToken", params.nextPageToken);
+    const page = await this.request<{
+      issues?: unknown[];
+      nextPageToken?: string | null;
+    }>(`/rest/api/3/search/jql?${query}`);
+    const issues = (page.issues ?? []).map((issue) =>
+      sprint && issue && typeof issue === "object"
+        ? { ...issue, schema: { [sprint]: { custom: SPRINT_CUSTOM_TYPE } } }
+        : issue,
+    );
+    return { issues, nextPageToken: page.nextPageToken ?? null };
+  }
+
+  /** One page of the ids of the issues a JQL matches: the cheapest search. */
+  async searchIssueIds(params: {
+    jql: string;
+    nextPageToken?: string;
+  }): Promise<{ ids: string[]; nextPageToken: string | null }> {
+    const query = new URLSearchParams({
+      jql: params.jql,
+      maxResults: String(ID_SEARCH_PAGE_SIZE),
+      fields: "id",
+    });
+    if (params.nextPageToken) query.set("nextPageToken", params.nextPageToken);
+    const page = await this.request<{
+      issues?: Array<{ id?: unknown }>;
+      nextPageToken?: string | null;
+    }>(`/rest/api/3/search/jql?${query}`);
+    const ids = (page.issues ?? []).flatMap((issue) => {
+      const id =
+        typeof issue.id === "number" ? String(issue.id) : asString(issue.id);
+      return id ? [id] : [];
+    });
+    return { ids, nextPageToken: page.nextPageToken ?? null };
+  }
+
+  /**
+   * The whole changelog of several issues in one go (the bulk endpoint),
+   * oldest first per issue, each entry shaped as the issue endpoint's
+   * (`id` and `created` as strings). Capped: an issue cut short keeps what
+   * was read.
+   */
+  async bulkChangelogs(issueIds: string[]): Promise<Map<string, unknown[]>> {
+    const out = new Map<string, unknown[]>();
+    if (issueIds.length === 0) return out;
+    let nextPageToken: string | undefined;
+    for (let page = 0; page < MAX_CHANNEL_CHANGELOG_PAGES; page++) {
+      const result = await this.request<{
+        issueChangeLogs?: Array<{
+          issueId?: unknown;
+          changeHistories?: Array<Record<string, unknown>>;
+        }>;
+        nextPageToken?: string | null;
+      }>("/rest/api/3/changelog/bulkfetch", {
+        method: "POST",
+        body: JSON.stringify({
+          issueIdsOrKeys: issueIds,
+          maxResults: CHANGELOG_PAGE_SIZE,
+          ...(nextPageToken ? { nextPageToken } : {}),
+        }),
+      });
+      for (const log of result.issueChangeLogs ?? []) {
+        const issueId =
+          typeof log.issueId === "number"
+            ? String(log.issueId)
+            : asString(log.issueId);
+        if (!issueId) continue;
+        const histories = out.get(issueId) ?? [];
+        for (const history of log.changeHistories ?? []) {
+          histories.push({
+            ...history,
+            id:
+              typeof history.id === "number" ? String(history.id) : history.id,
+            created:
+              typeof history.created === "number"
+                ? new Date(history.created).toISOString()
+                : history.created,
+          });
+        }
+        out.set(issueId, histories);
+      }
+      nextPageToken = result.nextPageToken ?? undefined;
+      if (!nextPageToken) break;
+    }
+    return out;
   }
 
   /**
