@@ -148,6 +148,18 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     ]);
   });
 
+  it("finds the credential behind a connection only in that connection's org", async () => {
+    const own = await save();
+    const other = await save({ organizationId: OTHER_ORG });
+    const connectionId = own.connectionId ?? "";
+    expect((await jira.getByConnection(ORG, connectionId))?.id).toBe(own.id);
+    expect(await jira.getByConnection(OTHER_ORG, connectionId)).toBeNull();
+    expect(
+      (await jira.getByConnection(OTHER_ORG, other.connectionId ?? ""))
+        ?.apiToken,
+    ).toBe("token");
+  });
+
   it("deletes its connection with it, and only its own", async () => {
     await save({ boardId: "42" });
     await save({ organizationId: OTHER_ORG });
