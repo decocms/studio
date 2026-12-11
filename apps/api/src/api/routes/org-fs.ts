@@ -26,7 +26,8 @@
  * with no route changes. See `.context/org-filesystem-proposal.md`.
  *
  * The one carve-out is `home/users/<id>/`: only its owner reads or writes it
- * (`personal-home.ts`).
+ * (`personal-home.ts`). A conversation-scoped run's key is narrowed further
+ * (`run-fs-scope.ts`).
  */
 
 import { exponentialBackoffWithJitter, sleep } from "@decocms/shared/std";
@@ -64,6 +65,12 @@ import {
   orgFsChangeSubjects,
 } from "@/file-storage/org-fs-notify";
 import { isValidVolume } from "@/file-storage/org-fs-path";
+import {
+  type RunFsScope,
+  runFsCanRead,
+  runFsCanWrite,
+  runFsScopeOf,
+} from "@/file-storage/run-fs-scope";
 import { orgFsWriteDenial } from "@/file-storage/org-fs-write-guard";
 import { verifyOrgFsUploadToken } from "@/file-storage/upload-grant";
 import { sniffAvatarType } from "@/file-storage/user-fs";
@@ -106,7 +113,7 @@ const CHANGES_LONG_POLL_MS = 28_000;
 const CHANGES_NUDGE_JITTER_MS = 250;
 
 type Resolved =
-  | { ok: true; ctx: StudioContext; fs: OrgFs }
+  | { ok: true; ctx: StudioContext; fs: OrgFs; scope: RunFsScope | null }
   | { ok: false; res: Response };
 
 // --- Password share gate -------------------------------------------------
@@ -439,7 +446,7 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     const denied = await checkPermission(c, ctx, permission);
     if (denied) return { ok: false, res: denied };
     if (isPublicVolume(volume)) {
-      return { ok: true, ctx, fs: buildPublicOrgFs(ctx) };
+      return { ok: true, ctx, fs: buildPublicOrgFs(ctx), scope: null };
     }
     // Repo-sync mirror volumes: the sync deletes anything not in the repo,
     // so direct writes are silent data loss. Server-side guard — the Library
@@ -466,7 +473,34 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
         res: c.json({ error: "Object storage not configured" }, 503),
       };
     }
-    return { ok: true, ctx, fs: ctx.orgFs };
+    return { ok: true, ctx, fs: ctx.orgFs, scope: await runFsScopeOf(ctx) };
+  };
+
+  /**
+   * 404 for a path a scoped run doesn't see, so it can't tell another
+   * conversation's file from a missing one; 403 for a write to a folder that
+   * holds other conversations' folders.
+   */
+  const scopeDenied = (
+    c: Ctx,
+    scope: RunFsScope | null,
+    volume: string,
+    paths: string[],
+    mode: "read" | "write",
+  ): Response | null => {
+    if (!paths.every((p) => runFsCanRead(scope, volume, p))) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    if (
+      mode === "write" &&
+      !paths.every((p) => runFsCanWrite(scope, volume, p))
+    ) {
+      return c.json(
+        { error: "This folder holds other conversations' files" },
+        403,
+      );
+    }
+    return null;
   };
 
   // The deployment's configured public skill sets (names only — the UI's
@@ -501,10 +535,15 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     );
     try {
       const caller = ctx.auth.user!.id;
-      const entries = await ctx.orgFs.recentWithEffectivePublic(limit);
+      const [entries, scope] = await Promise.all([
+        ctx.orgFs.recentWithEffectivePublic(limit),
+        runFsScopeOf(ctx),
+      ]);
       return c.json({
-        entries: entries.filter((e) =>
-          canReadPersonal(e.volume, e.path, caller),
+        entries: entries.filter(
+          (e) =>
+            canReadPersonal(e.volume, e.path, caller) &&
+            runFsCanRead(scope, e.volume, e.path),
         ),
       });
     } catch (err) {
@@ -574,8 +613,13 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
           : [],
       ]);
       const caller = ctx.auth.user!.id;
+      const scope = await runFsScopeOf(ctx);
       const entries = [...own, ...pub]
-        .filter((e) => canReadPersonal(e.volume, e.path, caller))
+        .filter(
+          (e) =>
+            canReadPersonal(e.volume, e.path, caller) &&
+            runFsCanRead(scope, e.volume, e.path),
+        )
         .sort((a, b) => Number(BigInt(b.seq) - BigInt(a.seq)))
         .slice(0, limit);
       return c.json({ entries });
@@ -628,8 +672,10 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     try {
       const caller = r.ctx.auth.user!.id;
       const entries = selectSkillFiles(
-        (await r.fs.listVolumeFiles(volume)).filter((e) =>
-          canReadPersonal(volume, e.path, caller),
+        (await r.fs.listVolumeFiles(volume)).filter(
+          (e) =>
+            canReadPersonal(volume, e.path, caller) &&
+            runFsCanRead(r.scope, volume, e.path),
         ),
       );
       if (entries.length === 0) {
@@ -671,12 +717,16 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     const r = await resolve(c, volume, "ORG_FS_READ");
     if (!r.ok) return r.res;
     const path = c.req.query("path") ?? "";
-    const denied = personalDenied(c, r.ctx, volume, [path], "read");
+    const denied =
+      personalDenied(c, r.ctx, volume, [path], "read") ??
+      scopeDenied(c, r.scope, volume, [path], "read");
     if (denied) return denied;
     const caller = r.ctx.auth.user!.id;
     try {
-      const entries = (await r.fs.listDir(volume, path)).filter((e) =>
-        canReadPersonal(volume, e.path, caller),
+      const entries = (await r.fs.listDir(volume, path)).filter(
+        (e) =>
+          canReadPersonal(volume, e.path, caller) &&
+          runFsCanRead(r.scope, volume, e.path),
       );
       const dirs = entries.filter((e) => e.kind === "dir");
       const exists = dirs.length
@@ -740,7 +790,11 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
         before,
       );
       const entries = page
-        .filter((e) => canReadPersonal(volume, e.path, caller))
+        .filter(
+          (e) =>
+            canReadPersonal(volume, e.path, caller) &&
+            runFsCanRead(r.scope, volume, e.path),
+        )
         .map((e) => ({ ...e, sourceThreadId: sourceThreadOf(e) }));
       const threadIds = new Set(
         entries
@@ -769,7 +823,9 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     const r = await resolve(c, volume, "ORG_FS_READ");
     if (!r.ok) return r.res;
     const path = c.req.query("path") ?? "";
-    const denied = personalDenied(c, r.ctx, volume, [path], "read");
+    const denied =
+      personalDenied(c, r.ctx, volume, [path], "read") ??
+      scopeDenied(c, r.scope, volume, [path], "read");
     if (denied) return denied;
     try {
       const entry = await r.fs.stat(volume, path);
@@ -796,6 +852,11 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     const volume = c.req.param("volume");
     const path = c.req.query("path") ?? "";
     const ctx = c.get("studioContext");
+    // Before the share fast path: a scoped run gets no answer about another
+    // conversation's file, shared or not.
+    if (!runFsCanRead(await runFsScopeOf(ctx), volume, path)) {
+      return c.json({ error: "Not found" }, 404);
+    }
 
     let access: ReadAccess = { access: "private" };
     if (
@@ -887,8 +948,10 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
       // The cursor stays the unfiltered one, so hidden entries are skipped, not replayed.
       return c.json({
         ...feed,
-        entries: feed.entries.filter((e) =>
-          canReadPersonal(volume, e.path, caller),
+        entries: feed.entries.filter(
+          (e) =>
+            canReadPersonal(volume, e.path, caller) &&
+            runFsCanRead(r.scope, volume, e.path),
         ),
       });
     } catch (err) {
@@ -923,7 +986,9 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
       const r = await resolve(c, volume, "ORG_FS_WRITE");
       if (!r.ok) return r.res;
       const path = c.req.query("path") ?? "";
-      const denied = personalDenied(c, r.ctx, volume, [path], "write");
+      const denied =
+        personalDenied(c, r.ctx, volume, [path], "write") ??
+        scopeDenied(c, r.scope, volume, [path], "write");
       if (denied) return denied;
       const contentType = c.req.header("content-type");
       const bytes = new Uint8Array(await c.req.arrayBuffer());
@@ -1018,7 +1083,9 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     const r = await resolve(c, volume, "ORG_FS_WRITE");
     if (!r.ok) return r.res;
     const path = c.req.query("path") ?? "";
-    const denied = personalDenied(c, r.ctx, volume, [path], "write");
+    const denied =
+      personalDenied(c, r.ctx, volume, [path], "write") ??
+      scopeDenied(c, r.scope, volume, [path], "write");
     if (denied) return denied;
     try {
       await r.fs.mkdir(volume, path, {
@@ -1037,7 +1104,9 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
     const r = await resolve(c, volume, "ORG_FS_WRITE");
     if (!r.ok) return r.res;
     const path = c.req.query("path") ?? "";
-    const denied = personalDenied(c, r.ctx, volume, [path], "write");
+    const denied =
+      personalDenied(c, r.ctx, volume, [path], "write") ??
+      scopeDenied(c, r.scope, volume, [path], "write");
     if (denied) return denied;
     try {
       await r.fs.delete(volume, path, {
@@ -1075,13 +1144,9 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
           400,
         );
       }
-      const denied = personalDenied(
-        c,
-        r.ctx,
-        volume,
-        [body.from, body.to],
-        "write",
-      );
+      const denied =
+        personalDenied(c, r.ctx, volume, [body.from, body.to], "write") ??
+        scopeDenied(c, r.scope, volume, [body.from, body.to], "write");
       if (denied) return denied;
       try {
         await r.fs.move(volume, body.from, body.to, {
@@ -1116,7 +1181,9 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
       const r = await resolve(c, volume, "ORG_FS_WRITE");
       if (!r.ok) return r.res;
       const path = c.req.query("path") ?? "";
-      const denied = personalDenied(c, r.ctx, volume, [path], "write");
+      const denied =
+        personalDenied(c, r.ctx, volume, [path], "write") ??
+        scopeDenied(c, r.scope, volume, [path], "write");
       if (denied) return denied;
       const body = (await c.req.json().catch(() => null)) as {
         mode?: unknown;

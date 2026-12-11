@@ -269,6 +269,11 @@ export interface EnsureOptions {
    * means no org-fs mount.
    */
   orgFsConfigJson?: string;
+  /**
+   * `orgFsConfigJson` is narrowed to one run's conversations. Re-minting
+   * mints per tenant, which would widen it, so recovery keeps this one.
+   */
+  orgFsScoped?: boolean;
 }
 
 export interface ProxyRequestInit {

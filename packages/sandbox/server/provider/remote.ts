@@ -386,11 +386,12 @@ export class RemoteSandboxProvider implements SandboxProvider {
         {
           id,
           opts: wireOpts,
-          ...(lifetime && {
-            credentialsValidUntil: {
-              orgFsConfig: now + lifetime.orgFsConfig,
-            },
-          }),
+          ...(lifetime &&
+            !opts.orgFsScoped && {
+              credentialsValidUntil: {
+                orgFsConfig: now + lifetime.orgFsConfig,
+              },
+            }),
         },
         ensureOutputSchema,
         { timeoutMs: null, signal },

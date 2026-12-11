@@ -27,6 +27,11 @@ import {
   HOME_MOUNT_PATH,
   SANDBOX_ORG_ROOT,
 } from "@decocms/shared/organization/home-mount";
+import {
+  RUN_SCOPE_METADATA_FIELD,
+  mintRunScopeGrant,
+} from "../../core/run-scope";
+import { mintSignedGrant } from "../../core/signed-grant";
 import type { OrgRepoSyncStorage } from "../../storage/org-repo-syncs";
 import { validateSyncVolumeName } from "../org-repo-sync";
 import {
@@ -110,6 +115,38 @@ export function buildOrgFsConfig(opts: {
 const ORG_FS_KEY_TTL_SECONDS = 60 * 60 * 24 * 7;
 export const ORG_FS_KEY_TTL_MS = ORG_FS_KEY_TTL_SECONDS * 1000;
 
+/** A conversation-scoped run's conversations and thread, which its sandbox's mount is narrowed to. */
+export interface OrgFsRunScope {
+  conversations: { connectionId: string; conversationId: string }[];
+  threadId: string;
+}
+
+/**
+ * The org-fs key's metadata. A scoped run's key carries the same signed
+ * `runScope` and thread grant a run key does, so the fs routes narrow the
+ * mount exactly as they narrow the run's own calls (`run-fs-scope.ts`).
+ */
+export function orgFsKeyMetadata(
+  organization: { id: string; slug: string },
+  runScope: OrgFsRunScope | undefined,
+  now: number = Date.now(),
+): Record<string, unknown> {
+  const metadata: Record<string, unknown> = { organization };
+  if (!runScope) return metadata;
+  const expiresAt = now + ORG_FS_KEY_TTL_MS;
+  metadata[RUN_SCOPE_METADATA_FIELD] = mintRunScopeGrant(
+    { conversations: runScope.conversations, canSend: false },
+    organization.id,
+    expiresAt,
+  );
+  metadata.threadGrant = mintSignedGrant({
+    threadId: runScope.threadId,
+    organizationId: organization.id,
+    expiresAt,
+  });
+  return metadata;
+}
+
 /**
  * Mint an org-fs API key for the caller and return the JSON config the daemon
  * relays to its sidecar — or `undefined` if minting fails (mounting is then
@@ -132,7 +169,12 @@ export async function mintOrgFsConfigJson(
       orgRepoSyncs: Pick<OrgRepoSyncStorage, "listEnabledVolumes">;
     };
   },
-  opts: { orgSlug: string; orgId: string; baseUrl: string },
+  opts: {
+    orgSlug: string;
+    orgId: string;
+    baseUrl: string;
+    runScope?: OrgFsRunScope;
+  },
 ): Promise<string | undefined> {
   try {
     const apiKey = await ctx.boundAuth.apiKey.create({
@@ -143,7 +185,10 @@ export async function mintOrgFsConfigJson(
       // management permissions.
       permissions: { self: ["ORG_FS_READ", "ORG_FS_WRITE"] },
       expiresIn: ORG_FS_KEY_TTL_SECONDS,
-      metadata: { organization: { id: opts.orgId, slug: opts.orgSlug } },
+      metadata: orgFsKeyMetadata(
+        { id: opts.orgId, slug: opts.orgSlug },
+        opts.runScope,
+      ),
     });
     // Config is baked at sandbox boot: a repo sync added mid-session mounts on
     // the next sandbox start (content of already-mounted volumes stays live

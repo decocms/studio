@@ -16,6 +16,7 @@ import {
   resolveBuiltinRolePermission,
 } from "../../auth/builtin-role-permission";
 import { AccessControl } from "../../core/access-control";
+import { mintRunScopeGrant } from "../../core/run-scope";
 import type {
   BoundAuthClient,
   StudioContext,
@@ -1319,6 +1320,78 @@ describe("a channel added with a share key", () => {
             },
           },
         ]);
+      });
+
+      it("reads and sends nothing of it under a run's conversation scope naming it", async () => {
+        const run: Principal = {
+          kind: "apiKey",
+          allowlist: { self: [...READ_TOOLS, "CHANNELS_ACTION_SEND"] },
+          metadata: {
+            runScope: mintRunScopeGrant(
+              {
+                conversations: [
+                  { connectionId: sending, conversationId: "client@g.us" },
+                ],
+                canSend: true,
+              },
+              RECEIVER,
+              Date.now() + 60_000,
+            ),
+          },
+        };
+        expect(
+          (
+            await receive(
+              CHANNELS_CONVERSATION_LIST,
+              { connection_id: sending, limit: 50 },
+              run,
+            )
+          ).conversations,
+        ).toEqual([]);
+        expect(
+          (
+            await receive(
+              CHANNELS_MESSAGE_LIST,
+              {
+                connection_id: sending,
+                conversation_id: "client@g.us",
+                limit: 50,
+              },
+              run,
+            )
+          ).messages,
+        ).toEqual([]);
+        await expect(
+          send(
+            sending,
+            "send_message",
+            { group_jid: "client@g.us", text: "hello" },
+            run,
+          ),
+        ).rejects.toThrow("limited to its conversations");
+        expect(calls).toEqual([]);
+      });
+
+      it("lists no actions of it under a run's conversation scope naming it", async () => {
+        const run: Principal = {
+          kind: "apiKey",
+          allowlist: { self: ["CHANNELS_ACTION_LIST"] },
+          metadata: {
+            runScope: mintRunScopeGrant(
+              {
+                conversations: [
+                  { connectionId: sending, conversationId: "client@g.us" },
+                ],
+                canSend: true,
+              },
+              RECEIVER,
+              Date.now() + 60_000,
+            ),
+          },
+        };
+        await expect(
+          receive(CHANNELS_ACTION_LIST, { connection_id: sending }, run),
+        ).rejects.toThrow("limited to its conversations");
       });
 
       it("refuses an image sent in base64", async () => {

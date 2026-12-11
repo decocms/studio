@@ -13,6 +13,8 @@ import {
   resolveBuiltinRolePermission,
 } from "../../auth/builtin-role-permission";
 import { AccessControl } from "../../core/access-control";
+import { mintRunScopeGrant } from "../../core/run-scope";
+import { mintSignedGrant } from "../../core/signed-grant";
 import { createBoundAuthClient } from "../../core/context-factory";
 import type {
   BetterAuthInstance,
@@ -716,6 +718,142 @@ describe("channels share keys", () => {
    * the callers it holds no session for: the Studio CLI's MCP OAuth token, and
    * an API key with the tools in its allowlist.
    */
+  describe("a run key's conversation scope", () => {
+    const inAnHour = () => Date.now() + 3_600_000;
+    const runKey = (runScope: unknown): Principal => ({
+      kind: "apiKey",
+      allowlist: { "*": ["*"] },
+      metadata: { runScope },
+    });
+    const internalOnly = () =>
+      runKey(
+        mintRunScopeGrant(
+          {
+            conversations: [
+              { connectionId, conversationId: "internal-about-client" },
+            ],
+            canSend: false,
+          },
+          ORG_ID,
+          inAnHour(),
+        ),
+      );
+
+    it("a run key without one reads as today", async () => {
+      expect(
+        await listIds({ kind: "apiKey", allowlist: { "*": ["*"] } }),
+      ).toEqual(["client-group", "internal-about-client"]);
+    });
+
+    it("a signed one reads only its conversations, internal too, and sees the channel as the org does", async () => {
+      expect(await listIds(internalOnly())).toEqual(["internal-about-client"]);
+      const found = await CHANNELS_MESSAGE_SEARCH.handler(
+        { query: "renovação", limit: 10 },
+        makeCtx("CHANNELS_MESSAGE_SEARCH", internalOnly()),
+      );
+      expect(found.messages.map((m) => m.id)).toEqual(["m1"]);
+      const { connections } = await CHANNELS_CONNECTION_LIST.handler(
+        {},
+        makeCtx("CHANNELS_CONNECTION_LIST", internalOnly()),
+      );
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.external_id).toBe("+5500000009001");
+      const byLabel = runKey(
+        mintRunScopeGrant(
+          { labelValueIds: [acmeValueId], canSend: false },
+          ORG_ID,
+          inAnHour(),
+        ),
+      );
+      expect(await listIds(byLabel)).toEqual([
+        "client-group",
+        "internal-about-client",
+      ]);
+    });
+
+    it("an unsigned, forged, expired, malformed or another org's one reads nothing", async () => {
+      const valid = mintRunScopeGrant(
+        { labelValueIds: [acmeValueId], canSend: true },
+        ORG_ID,
+        inAnHour(),
+      );
+      const [payload] = valid.split(".");
+      for (const runScope of [
+        { labelValueIds: [acmeValueId], canSend: true },
+        `${payload}.forged`,
+        mintRunScopeGrant(
+          { labelValueIds: [acmeValueId], canSend: true },
+          ORG_ID,
+          Date.now() - 1,
+        ),
+        mintRunScopeGrant(
+          { labelValueIds: [acmeValueId], canSend: true },
+          "org_example",
+          inAnHour(),
+        ),
+        mintSignedGrant({
+          conversations: ["no-separator"],
+          labelValueIds: [],
+          canSend: true,
+          organizationId: ORG_ID,
+          expiresAt: inAnHour(),
+        }),
+        "",
+        null,
+      ]) {
+        expect(await listIds(runKey(runScope))).toEqual([]);
+      }
+    });
+
+    it("a key holding a share scope too reads nothing", async () => {
+      expect(
+        await listIds({
+          kind: "apiKey",
+          allowlist: { "*": ["*"] },
+          metadata: {
+            channelsScope: {
+              labelValueIds: [acmeValueId],
+              visibility: "external",
+            },
+            runScope: mintRunScopeGrant(
+              { labelValueIds: [acmeValueId], canSend: false },
+              ORG_ID,
+              inAnHour(),
+            ),
+          },
+        }),
+      ).toEqual([]);
+    });
+
+    it("changes nothing, even with a wildcard allowlist", async () => {
+      const limited = "limited to its conversations";
+      await expect(
+        CHANNELS_LABEL_CREATE.handler(
+          { key: "account", value: "other" },
+          makeCtx("CHANNELS_LABEL_CREATE", internalOnly()),
+        ),
+      ).rejects.toThrow(limited);
+      await expect(
+        CHANNELS_CONVERSATION_LABEL.handler(
+          {
+            connection_id: connectionId,
+            conversation_id: "internal-about-client",
+            add: [],
+            remove: [],
+            visibility: "external",
+          },
+          makeCtx("CHANNELS_CONVERSATION_LABEL", internalOnly()),
+        ),
+      ).rejects.toThrow(limited);
+      await expect(
+        CHANNELS_SHARE_KEY_CREATE.handler(
+          { name: "wider", label_value_ids: [acmeValueId] },
+          makeCtx("CHANNELS_SHARE_KEY_CREATE", internalOnly()),
+        ),
+      ).rejects.toThrow(limited);
+    });
+  });
+
   describe("without a browser session", () => {
     const table = (): Record<string, unknown>[] => [];
     const betterAuthInstance = betterAuth({

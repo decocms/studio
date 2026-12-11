@@ -23,6 +23,7 @@ import {
   taskRunContextStore,
 } from "../../tools/task-board/task-run-context";
 import { serveMcpRequest } from "../utils/serve-mcp";
+import { threadHiddenByRunScope } from "../../tools/thread/run-scope";
 
 type ThreadMcpEnv = { Variables: { studioContext: StudioContext } };
 
@@ -60,7 +61,12 @@ export const createThreadMcpRoutes = () => {
     const ctx = c.get("studioContext");
     const threadId = c.req.param("threadId");
     const boundThreadId = ctx.auth.boundThreadId;
-    if (boundThreadId && boundThreadId !== threadId) {
+    // A run's scope reaches only the threads it reads (a child key of a run
+    // carries the scope but not the thread): refused as another thread is.
+    if (
+      (boundThreadId && boundThreadId !== threadId) ||
+      (await threadHiddenByRunScope(ctx, threadId))
+    ) {
       return c.json({ error: "This key is bound to another thread" }, 403);
     }
     // From the thread, not an argument the caller could forge with the same key.

@@ -131,11 +131,144 @@ describe("checkApiKeyPermission", () => {
   });
 });
 
+describe("checkApiKeyPermission as a subset check (a child allowlist)", () => {
+  it("refuses a wildcard child of a parent with a denial", () => {
+    expect(checkApiKeyPermission({ self: ["*", "!X"] }, { self: ["*"] })).toBe(
+      false,
+    );
+  });
+
+  it("accepts a wildcard child that carries the parent's denials", () => {
+    expect(
+      checkApiKeyPermission({ self: ["*", "!X"] }, { self: ["*", "!X"] }),
+    ).toBe(true);
+    expect(
+      checkApiKeyPermission({ self: ["*", "!X"] }, { self: ["*", "!X", "!Y"] }),
+    ).toBe(true);
+  });
+
+  it("refuses a `*` resource child of a narrower parent", () => {
+    expect(checkApiKeyPermission({ self: ["*"] }, { "*": ["*"] })).toBe(false);
+    expect(
+      checkApiKeyPermission({ "*": ["*"], self: ["!X"] }, { "*": ["*"] }),
+    ).toBe(false);
+    expect(
+      checkApiKeyPermission({ "*": ["*"], self: ["!X"] }, { "*": ["*", "!X"] }),
+    ).toBe(true);
+    expect(checkApiKeyPermission({ "*": ["*", "!X"] }, { self: ["*"] })).toBe(
+      false,
+    );
+  });
+
+  it("refuses a `*` resource child of a connections-only parent", () => {
+    // The connections scope never covers `self`, which `*` would.
+    expect(checkApiKeyPermission({ connections: ["*"] }, { "*": ["*"] })).toBe(
+      false,
+    );
+  });
+
+  it("checks a requested connections scope against the parent", () => {
+    const parent = { connections: ["*", "!conn_2"] };
+    expect(checkApiKeyPermission(parent, { connections: ["*"] })).toBe(false);
+    expect(
+      checkApiKeyPermission(parent, { connections: ["*", "!conn_2"] }),
+    ).toBe(true);
+    expect(checkApiKeyPermission(parent, { connections: ["conn_1"] })).toBe(
+      true,
+    );
+    expect(
+      checkApiKeyPermission({ conn_1: ["READ"] }, { connections: ["conn_1"] }),
+    ).toBe(false);
+    expect(
+      checkApiKeyPermission(
+        { connections: ["*"], conn_1: ["!DELETE"] },
+        { connections: ["conn_1"] },
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses one tool the parent lacks and accepts a strict subset", () => {
+    const parent = { self: ["A", "B"], conn_1: ["READ"] };
+    expect(checkApiKeyPermission(parent, { self: ["A", "C"] })).toBe(false);
+    expect(checkApiKeyPermission(parent, { self: ["A"] })).toBe(true);
+    expect(
+      checkApiKeyPermission(parent, { self: ["B"], conn_1: ["READ"] }),
+    ).toBe(true);
+  });
+
+  it("accepts denials in the child as narrowing", () => {
+    expect(checkApiKeyPermission({ self: ["A"] }, { self: ["A", "!X"] })).toBe(
+      true,
+    );
+  });
+
+  it("refuses a list of nothing but denials (a tool named `!x`)", () => {
+    expect(checkApiKeyPermission({ self: ["*"] }, { self: ["!X"] })).toBe(
+      false,
+    );
+  });
+
+  // The oracle is the call check itself: a child is covered exactly when
+  // every call it allows, the parent allows too, including a resource and a
+  // tool neither map names.
+  it("agrees with checking every call the child would allow", () => {
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed / 2 ** 31;
+    };
+    const subset = <T>(items: readonly T[]) =>
+      items.filter(() => random() < 0.35);
+    const keys = ["self", "conn_a", "conn_b", "*", "connections"];
+    const toolEntries = ["*", "A", "B", "!*", "!A", "!B"];
+    const scopeEntries = ["*", "conn_a", "conn_b", "!conn_a", "!*"];
+    const map = (): Permission =>
+      Object.fromEntries(
+        subset(keys).map((key) => [
+          key,
+          subset(key === "connections" ? scopeEntries : toolEntries),
+        ]),
+      );
+    const calls = ["self", "conn_a", "conn_b", "conn_new"].flatMap((r) =>
+      ["A", "B", "UNNAMED"].map((t) => ({ [r]: [t] })),
+    );
+
+    const mismatches: unknown[] = [];
+    for (let i = 0; i < 20_000; i++) {
+      const parent = map();
+      const child = map();
+      // Lists of nothing but denials are refused on purpose (see above).
+      const pureDeny = Object.values(child).some(
+        (list) => list.length > 0 && list.every((e) => e.startsWith("!")),
+      );
+      const expected =
+        !pureDeny &&
+        calls.every(
+          (call) =>
+            !checkApiKeyPermission(child, call) ||
+            checkApiKeyPermission(parent, call),
+        );
+      if (checkApiKeyPermission(parent, child) !== expected) {
+        mismatches.push({ parent, child, expected });
+      }
+    }
+    expect(mismatches.slice(0, 5)).toEqual([]);
+  });
+});
+
 describe("checkRolePermission", () => {
   it("ignores a `*` resource key", () => {
     expect(
       checkRolePermission({ "*": ["*"] }, { conn_9: ["SEND_MESSAGE"] }),
     ).toBe(false);
+  });
+
+  it("refuses a wildcard grant wider than a statement with a denial", () => {
+    const statement = { self: ["*", "!API_KEY_CREATE"] };
+    expect(checkRolePermission(statement, { self: ["*"] })).toBe(false);
+    expect(
+      checkRolePermission(statement, { self: ["*", "!API_KEY_CREATE"] }),
+    ).toBe(true);
   });
 
   it("applies deny entries and the connections scope like a key", () => {

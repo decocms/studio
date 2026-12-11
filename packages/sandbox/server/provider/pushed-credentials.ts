@@ -175,7 +175,13 @@ export class PushedCredentials {
       });
     }
     const orgFsUntil = validUntil?.orgFsConfig;
-    if (tenant && opts.orgFsConfigJson && orgFsUntil !== undefined) {
+    // A scoped config is one sandbox's, not its tenant's to hand out.
+    if (
+      tenant &&
+      opts.orgFsConfigJson &&
+      !opts.orgFsScoped &&
+      orgFsUntil !== undefined
+    ) {
       this.put(this.orgFs, tenantKey(tenant), {
         value: opts.orgFsConfigJson,
         expiresAt: orgFsUntil,

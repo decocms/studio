@@ -50,6 +50,8 @@ import {
   SandboxDispatchClient,
 } from "@/harnesses/sandbox-dispatch-client";
 import { RUN_CLASS_METADATA_KEY } from "@/dispatch-queue/run-priority";
+import { resolveRunAccess } from "@/harnesses/resolve-run-access";
+import { harnessKeepsRunAccess } from "@/harnesses/run-access";
 import { isUnattendedRun } from "@/harnesses/unattended-run";
 import { sandboxRunPrompt } from "@/harnesses/sandbox-run-prompt";
 import { markTurn } from "@/harnesses/turn-latency";
@@ -1034,6 +1036,21 @@ async function prepareRun(
       );
     }
 
+    // From what Studio stored for the thread, so a retry or a durable resume
+    // gets the scope of the run it continues.
+    const access = await resolveRunAccess(ctx, {
+      organization: ctx.organization ?? { id: input.organizationId },
+      thread: mem.thread,
+      runClass: ctx.metadata.runMetadata?.[RUN_CLASS_METADATA_KEY],
+    });
+    // Refused rather than run unscoped: it would read every conversation.
+    if (!harnessKeepsRunAccess(access, harnessRunsInSandbox(harnessId))) {
+      throw new PermanentRunError(
+        "scoped_run_unsupported",
+        "This chat is limited to a channel conversation, which only a sandbox-hosted agent can keep to. Run it with Claude Code or Codex.",
+      );
+    }
+
     // Guard: async-research-only models (e.g. Gemini Deep Research) cannot
     // drive `streamText`. They only work via the AsyncResearchProvider path
     // routed through the `web_search` tool. Detect early and surface a clear
@@ -1527,6 +1544,7 @@ async function prepareRun(
         const rawHarnessChunks = sandboxHosted
           ? new SandboxDispatchClient({
               ctx,
+              access,
               harnessId,
               virtualMcpId: effectiveVirtualMcp.id,
               fenceToken: runFenceToken,

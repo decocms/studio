@@ -3,7 +3,8 @@ export type PermanentRunErrorCode =
   | "agent_not_found"
   | "model_not_allowed"
   | "model_credential_not_found"
-  | "not_thread_owner";
+  | "not_thread_owner"
+  | "scoped_run_unsupported";
 
 export class PermanentRunError extends Error {
   /** Own-enumerable so it survives DBOS error (de)serialization. */

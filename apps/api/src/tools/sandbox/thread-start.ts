@@ -15,6 +15,7 @@ import {
 import { startThreadSandbox } from "../../harnesses/sandbox-only-chats";
 import { COLLECTION_THREADS_CREATE } from "../thread/create";
 import { bindThreadRepository } from "./thread-repo";
+import { threadHiddenByRunScope } from "../thread/run-scope";
 
 /** The choice `ref` names: its id, or `owner/name` (any case). */
 export function findRepoChoice(choices: RepoChoice[], ref: string): RepoChoice {
@@ -125,7 +126,11 @@ export const THREAD_SANDBOX_START = defineTool({
       ? await ctx.storage.threads.get(input.threadId)
       : null;
     if (input.threadId) {
-      if (!existing || existing.organization_id !== organization.id) {
+      if (
+        !existing ||
+        existing.organization_id !== organization.id ||
+        (await threadHiddenByRunScope(ctx, existing.id))
+      ) {
         throw new Error("Chat not found");
       }
       const runtime = parseThreadRuntime(

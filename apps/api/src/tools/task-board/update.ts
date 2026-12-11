@@ -28,6 +28,11 @@ import { shipOnArrivalIfAutoMerge } from "./merge-pr";
 import { findChangeRequestIn } from "./change-request-extract";
 import { normalizePreviewRoutes } from "./preview-routes";
 import { invalidatePrCards } from "./prs-get";
+import { assertVisibleToRunScope, parentNotFound } from "./run-scope-filter";
+import {
+  assertMoveOpensNoThread,
+  threadHiddenByRunScope,
+} from "../thread/run-scope";
 
 /**
  * Fields whose change earns a from/to timeline entry, and the action it logs as.
@@ -279,6 +284,18 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       );
     }
 
+    // A card a run's scope hides, or a move under one, reads as no such card.
+    await assertVisibleToRunScope(ctx, organizationId, [input.id]);
+    await assertVisibleToRunScope(
+      ctx,
+      organizationId,
+      [input.parentId],
+      parentNotFound,
+    );
+    if (input.parentId) {
+      await assertMoveOpensNoThread(ctx, organizationId, input.id);
+    }
+
     // Parse the PR link before any write, so a bad URL fails without a partial edit.
     const pr = input.prUrl ? findChangeRequestIn(input.prUrl) : null;
     if (input.prUrl && !pr) {
@@ -310,7 +327,12 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       // Only the caller's own thread: a mention on the card nudges a linked
       // thread as its owner, so linking a teammate's (or Dex's) would run a
       // turn as them.
-      if (!thread || thread.created_by !== getUserId(ctx)) {
+      if (
+        !thread ||
+        thread.created_by !== getUserId(ctx) ||
+        // Linking would open a thread a run's scope hides to it.
+        (await threadHiddenByRunScope(ctx, thread.id))
+      ) {
         throw new Error(`Thread not found: ${input.linkThreadId}`);
       }
       await ctx.storage.taskBoard.linkThread(

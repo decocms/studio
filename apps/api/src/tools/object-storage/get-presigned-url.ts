@@ -32,7 +32,7 @@ export const GET_PRESIGNED_URL = defineTool({
 
     const fsTarget = parseOrgFsKey(input.key);
     if (fsTarget) {
-      requireOrgFsRead(ctx, fsTarget);
+      await requireOrgFsRead(ctx, fsTarget);
     }
 
     const storage = requireObjectStorage(ctx);
