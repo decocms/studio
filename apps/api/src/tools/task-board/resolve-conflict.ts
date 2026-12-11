@@ -39,6 +39,7 @@ import { recordTaskActivity } from "./activity";
 import { emitTaskBoardUpdated } from "./run-reactions";
 import { fireImplementer } from "@/automations/fire-implementer";
 import { fetchPrConflict } from "./prs-get";
+import { assertVisibleToRunScope } from "./run-scope-filter";
 
 export const TASK_BOARD_RESOLVE_CONFLICT = defineTool({
   name: "TASK_BOARD_RESOLVE_CONFLICT",
@@ -81,6 +82,7 @@ export const TASK_BOARD_RESOLVE_CONFLICT = defineTool({
 
     const item = await ctx.storage.taskBoard.getById(id, organizationId);
     if (!item) throw new Error(`Task board item not found: ${id}`);
+    await assertVisibleToRunScope(ctx, organizationId, [id]);
 
     // Validate the PR is really linked to this task, not trusting the caller.
     const prs = await ctx.storage.taskBoard.listPrs(id, organizationId);

@@ -13,6 +13,7 @@ import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
 import { requireOrganization } from "../../core/studio-context";
 import { ThreadMessageEntitySchema } from "@decocms/shared/thread/schema";
+import { threadHiddenByRunScope } from "./run-scope";
 
 /**
  * Extract threadId from where clause (backward compat)
@@ -99,7 +100,8 @@ export const COLLECTION_THREAD_MESSAGES_LIST = defineTool({
     // their append-only `thread_message_parts`; v1 threads read the frozen
     // `thread_messages` table, unchanged.
     const thread = await ctx.storage.threads.get(taskId);
-    if (!thread) {
+    // A thread out of a run's scope reads as one that isn't there.
+    if (!thread || (await threadHiddenByRunScope(ctx, thread.id))) {
       return { items: [], totalCount: 0, hasMore: false };
     }
 

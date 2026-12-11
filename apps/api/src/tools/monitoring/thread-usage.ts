@@ -10,6 +10,7 @@ import { requireOrganization } from "@/core/studio-context";
 import { flushMonitoringData } from "@/observability";
 import { defineTool } from "../../core/define-tool";
 import { z } from "zod";
+import { threadsHiddenByRunScope } from "../thread/run-scope";
 
 export const MONITORING_THREAD_USAGE = defineTool({
   name: "MONITORING_THREAD_USAGE",
@@ -60,10 +61,15 @@ export const MONITORING_THREAD_USAGE = defineTool({
     await ctx.access.check();
     await flushMonitoringData();
 
+    // A thread out of a run's scope has no usage, as an unknown id has none.
+    const hidden = await threadsHiddenByRunScope(ctx, input.threadIds);
+    const threadIds = input.threadIds.filter((id) => !hidden.has(id));
+    if (threadIds.length === 0) return { items: [] };
+
     const items = await ctx.storage.monitoring.queryThreadUsage({
       organizationId: org.id,
       connectionId: input.connectionId ?? "decopilot",
-      threadIds: input.threadIds,
+      threadIds,
       startDate: input.startDate ? new Date(input.startDate) : undefined,
       endDate: input.endDate ? new Date(input.endDate) : undefined,
     });

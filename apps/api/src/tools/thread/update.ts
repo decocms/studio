@@ -30,6 +30,7 @@ import { getAgentSandboxProvider } from "../../sandbox/lifecycle";
 import { agentSandboxEnabled, getSettings } from "../../settings";
 import { readSandboxMap, resolveVm } from "../sandbox/sandbox-map";
 import { threadIdFromBranch } from "../sandbox/thread-repo";
+import { threadHiddenByRunScope } from "./run-scope";
 
 /**
  * Bring shutdown of an archived chat's own sandboxes forward. Not a delete: an
@@ -103,7 +104,7 @@ export const COLLECTION_THREADS_UPDATE = defineTool({
     const { id, data } = input;
 
     const existing = await ctx.storage.threads.get(id);
-    if (!existing) {
+    if (!existing || (await threadHiddenByRunScope(ctx, existing.id))) {
       throw new Error("Thread not found in organization");
     }
 

@@ -30,6 +30,7 @@ import {
 } from "./change-request-extract";
 import { type DuplicateOutcome, findDuplicateTask } from "./duplicate-check";
 import { invalidatePrCards } from "./prs-get";
+import { assertVisibleToRunScope, parentNotFound } from "./run-scope-filter";
 import { assertPlannableSprint } from "./sprints";
 
 export const TASK_BOARD_ITEM_CREATE = defineTool({
@@ -159,6 +160,14 @@ export const TASK_BOARD_ITEM_CREATE = defineTool({
           "https://bitbucket.org/<workspace>/<repo>/pull-requests/<id>)",
       );
     }
+
+    // A parent a run's scope hides reads as one that isn't there.
+    await assertVisibleToRunScope(
+      ctx,
+      organizationId,
+      [input.parentId],
+      parentNotFound,
+    );
 
     if (input.assigneeId) {
       await assertValidAssignee(ctx, organizationId, input.assigneeId);

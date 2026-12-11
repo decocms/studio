@@ -22,6 +22,7 @@ import { broadcastRunCancel } from "@/api/routes/decopilot/cancel-registry";
 import { cancelHostedHarness } from "@/dispatch-queue";
 import { cancelThreadGateHead } from "@/dispatch-queue/thread-gate-queue";
 import { cancelThreadBackgroundJobs } from "@/harnesses/decopilot/background-tool-workflow";
+import { threadHiddenByRunScope } from "./run-scope";
 
 export const COLLECTION_THREADS_DELETE = defineTool({
   name: "COLLECTION_THREADS_DELETE",
@@ -43,7 +44,7 @@ export const COLLECTION_THREADS_DELETE = defineTool({
     await ctx.access.check();
 
     const thread = await ctx.storage.threads.get(input.id);
-    if (!thread) {
+    if (!thread || (await threadHiddenByRunScope(ctx, thread.id))) {
       throw new Error(`Thread not found: ${input.id}`);
     }
 

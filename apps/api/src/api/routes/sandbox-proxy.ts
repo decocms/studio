@@ -104,6 +104,7 @@ import {
   parseRepositoryBinding,
   refreshSandboxGitCredentials,
 } from "../../tools/sandbox/sync-git-credentials";
+import { threadHiddenByRunScope } from "../../tools/thread/run-scope";
 
 // ---- Middleware types -------------------------------------------------------
 
@@ -357,8 +358,13 @@ async function resolveClaimRuntime(
       : threadId
         ? await ctx.storage.threads.get(threadId).catch(() => null)
         : null;
-  // A thread from another project cannot speak for this claim.
-  const owned = thread?.virtual_mcp_id === claim.virtualMcpId ? thread : null;
+  // A thread from another project cannot speak for this claim, nor one out
+  // of a run's scope.
+  const owned =
+    thread?.virtual_mcp_id === claim.virtualMcpId &&
+    !(await threadHiddenByRunScope(ctx, thread.id))
+      ? thread
+      : null;
   const stamp = parseThreadRuntime(
     (owned?.metadata as { runtime?: unknown } | null)?.runtime,
   );
