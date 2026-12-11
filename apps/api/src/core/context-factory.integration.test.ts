@@ -403,6 +403,47 @@ describe("createStudioContextFactory", () => {
       }
     });
 
+    it("carries the key's expiry on ctx.auth.apiKey, and none for a key that never expires", async () => {
+      const factoryFor = (expiresAt: string | null) =>
+        createStudioContextFactory({
+          db: database.db,
+          auth: {
+            api: {
+              getMcpSession: vi.fn().mockResolvedValue(null),
+              verifyApiKey: vi.fn().mockResolvedValue({
+                valid: true,
+                key: {
+                  id: "key_parent",
+                  name: "Parent Key",
+                  userId: "user_1",
+                  permissions: { self: ["API_KEY_CREATE"] },
+                  metadata: { organization: { id: "org_a", slug: "org-a" } },
+                  expiresAt,
+                },
+              }),
+              setActiveOrganization: vi.fn().mockResolvedValue(null),
+            },
+          } as unknown as BetterAuthInstance,
+          encryption: { key: "test_key" },
+          observability: {
+            tracer: trace.getTracer("test"),
+            meter: {} as unknown as Meter,
+          },
+          monitoringEngines: stubMonitoringEngines(),
+        });
+      const request = createMockRequest({
+        headers: { Authorization: "Bearer api_key_parent" },
+      });
+
+      const expiresAt = "2030-01-01T00:00:00.000Z";
+      const expiring = await (await factoryFor(expiresAt))(request);
+      expect(expiring.auth.apiKey?.expiresAt?.toISOString()).toBe(expiresAt);
+
+      const forever = await (await factoryFor(null))(request);
+      expect(forever.auth.apiKey).toBeDefined();
+      expect(forever.auth.apiKey?.expiresAt).toBeUndefined();
+    });
+
     it("should have undefined organization when API key has no org metadata", async () => {
       const mockAuthWithoutOrg = {
         api: {
