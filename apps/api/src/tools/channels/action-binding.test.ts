@@ -238,6 +238,7 @@ describe("bindAction", () => {
         { image_url: "https://i", preview_url: "https://p", summary: "s" },
       ],
       ["daily_mute", { muted: true }],
+      ["preview_link", { preview_url: "https://p" }],
     ] as const;
     for (const [tool, args] of cases) {
       expect(
@@ -1000,6 +1001,9 @@ describe("shareSendResult", () => {
     expect(shareSendResult({ invitee: "5521", invites_left: null })).toEqual({
       invites_left: null,
     });
+    expect(
+      shareSendResult({ link: "https://w.example/p/abc", bot: "account-1" }),
+    ).toEqual({ link: "https://w.example/p/abc" });
     expect(shareSendResult("done")).toEqual({});
     expect(shareSendResult(null)).toEqual({});
   });

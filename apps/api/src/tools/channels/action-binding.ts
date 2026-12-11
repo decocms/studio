@@ -576,8 +576,14 @@ export function listedActions(
 /** What a share key learns of a send: its outcome, never the sending account. */
 export function shareSendResult(result: unknown): Record<string, unknown> {
   if (typeof result !== "object" || result === null) return {};
-  const { id, status, eta_seconds, ok, invites_left }: Record<string, unknown> =
-    { ...result };
+  const {
+    id,
+    status,
+    eta_seconds,
+    ok,
+    invites_left,
+    link,
+  }: Record<string, unknown> = { ...result };
   return {
     ...(typeof id === "number" || typeof id === "string" ? { id } : {}),
     ...(typeof status === "string" ? { status } : {}),
@@ -587,6 +593,8 @@ export function shareSendResult(result: unknown): Record<string, unknown> {
     ...(typeof invites_left === "number" || invites_left === null
       ? { invites_left }
       : {}),
+    // A preview's short link (`preview_link`), the worker's public /p/ page.
+    ...(typeof link === "string" ? { link } : {}),
   };
 }
 

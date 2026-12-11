@@ -308,6 +308,11 @@ describe("a channel added with a share key", () => {
           name: body.params.name ?? "",
           arguments: body.params.arguments,
         });
+        if (body.params.name === "preview_link") {
+          return answer({
+            structuredContent: { link: "https://w.example/p/abc" },
+          });
+        }
         return answer({
           structuredContent: { id: 7, status: "queued", account: "hidden" },
         });
@@ -1634,14 +1639,33 @@ describe("a channel added with a share key", () => {
         });
 
         it("refuses an organization the caller names", async () => {
-          await expect(
-            send(sending, "invite", {
-              chat: DM,
-              phone: "+55 21 9999",
-              _org: "another-org",
-            }),
-          ).rejects.toThrow("can't set '_org'");
+          for (const [tool, args] of [
+            ["invite", { phone: "+55 21 9999" }],
+            ["preview_link", { preview_url: "https://p" }],
+          ] as const) {
+            await expect(
+              send(sending, tool, { chat: DM, ...args, _org: "another-org" }),
+            ).rejects.toThrow("can't set '_org'");
+          }
           expect(calls).toEqual([]);
+        });
+
+        it("links a preview in the key's DM with no organization, and hands back the link", async () => {
+          expect(
+            await send(sending, "preview_link", {
+              chat: DM,
+              preview_url: "https://p",
+            }),
+          ).toEqual({ result: { link: "https://w.example/p/abc" } });
+          expect(calls.map((c) => c.arguments)).toEqual([
+            {
+              chat: DM,
+              preview_url: "https://p",
+              bot: "+5500000009001",
+              _viewer: `${OWNER_USER}@test.com`,
+              _on_behalf_of: ASKED_BY,
+            },
+          ]);
         });
 
         it("says why the worker refused a founder's tool", async () => {
@@ -1664,6 +1688,7 @@ describe("a channel added with a share key", () => {
               },
             ],
             ["daily_mute", { muted: true }],
+            ["preview_link", { preview_url: "https://p" }],
           ] as const) {
             await expect(
               send(sending, tool, { chat: other, ...args }),

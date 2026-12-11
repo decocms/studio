@@ -31,7 +31,8 @@ const manage = (
 /**
  * What the bot's agent does in a founder's DM on a Cloud API number
  * (`<digits>@s.whatsapp.net`), from the founder's organization: invite
- * someone, send the morning's improvement, stop or resume the mornings.
+ * someone, send the morning's improvement, stop or resume the mornings,
+ * link to a preview of the founder's org.
  * Only from the DM's channel added with a key: the key reaches only that DM,
  * and the worker takes the founder from it. No organization is sent.
  */
@@ -128,6 +129,7 @@ export const WORKER_ACTIONS: Record<ChannelWorkerSource, ActionInventory> = {
     invite: founderDm(["phone"]),
     daily_ready: founderDm(["image_url", "preview_url", "summary"]),
     daily_mute: founderDm(["muted"]),
+    preview_link: founderDm(["preview_url"]),
     list_outbox: {
       scope: "channels:send",
       account: "account",
