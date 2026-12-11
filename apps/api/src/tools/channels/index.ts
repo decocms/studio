@@ -2063,7 +2063,7 @@ export const CHANNELS_ACTION_LIST = defineTool({
         actions: listedActions(
           target.source,
           await providerOf(target.source).listTools(),
-          { share: true },
+          { share: true, virtual: true },
         ),
         owner: null,
       };

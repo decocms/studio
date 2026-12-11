@@ -554,12 +554,19 @@ export function listedActions(
   {
     share = false,
     kind = null,
-  }: { share?: boolean; kind?: string | null } = {},
+    virtual = false,
+  }: {
+    share?: boolean;
+    kind?: string | null;
+    /** A virtual connection's list: the only one with `callerOrg` tools. */
+    virtual?: boolean;
+  } = {},
 ) {
   return tools.flatMap((tool) => {
     const spec = entryOf(source, tool.name);
     if (typeof spec !== "object") return [];
-    if (share ? !spec.share : spec.callerOrg) return [];
+    if (share && !spec.share) return [];
+    if (spec.callerOrg && !virtual) return [];
     return [
       {
         name: tool.name,
@@ -586,8 +593,10 @@ export function shareSendResult(result: unknown): Record<string, unknown> {
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
     ...(typeof ok === "boolean" ? { ok } : {}),
-    // How many invites the founder has left (`invite`).
-    ...(typeof invites_left === "number" ? { invites_left } : {}),
+    // How many invites the founder has left (`invite`); null: no limit.
+    ...(typeof invites_left === "number" || invites_left === null
+      ? { invites_left }
+      : {}),
   };
 }
 

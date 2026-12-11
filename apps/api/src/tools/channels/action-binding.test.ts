@@ -758,7 +758,7 @@ describe("listedActions", () => {
           { name: "restart_number" },
           { name: "invite", inputSchema: schema("chat", "bot", "phone") },
         ],
-        { share: true },
+        { share: true, virtual: true },
       ).map((a) => [a.name, a.input_schema]),
     ).toEqual([
       ["send_message", schema("group_jid", "text")],
@@ -766,6 +766,12 @@ describe("listedActions", () => {
       ["bot_say", null],
       ["invite", schema("chat", "phone")],
     ]);
+    // A share key used directly says no organization: no founder's tool.
+    expect(
+      listedActions("whatsapp", [{ name: "invite" }, { name: "bot_say" }], {
+        share: true,
+      }).map((a) => a.name),
+    ).toEqual(["bot_say"]);
   });
 });
 
@@ -997,6 +1003,9 @@ describe("shareSendResult", () => {
     expect(
       shareSendResult({ invitee: "5521999999999", invites_left: 2 }),
     ).toEqual({ invites_left: 2 });
+    expect(shareSendResult({ invitee: "5521", invites_left: null })).toEqual({
+      invites_left: null,
+    });
     expect(shareSendResult("done")).toEqual({});
     expect(shareSendResult(null)).toEqual({});
   });

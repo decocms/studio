@@ -1159,6 +1159,53 @@ describe("CHANNELS_ACTION tools", () => {
   });
 
   describe("through a share key", () => {
+    describe("in a Cloud API number's customer DM", () => {
+      const DM = "5500000000001@s.whatsapp.net";
+
+      beforeAll(async () => {
+        await channels.recordSourceAccount(connectionId, {
+          kind: "cloud",
+          ownerEmail: `${USER_ID}@test.com`,
+        });
+        await channels.ingest(ORG_ID, connectionId, [
+          {
+            type: "conversation.upsert",
+            conversation: {
+              id: DM,
+              visibility: "external",
+              labels: [{ key: "account", value: "acme" }],
+            },
+          },
+        ]);
+      });
+
+      afterAll(async () => {
+        await channels.recordSourceAccount(connectionId, {
+          kind: "indexer",
+          ownerEmail: `${USER_ID}@test.com`,
+        });
+      });
+
+      it("used directly, runs no founder's tool and says no organization", async () => {
+        await expect(
+          send("invite", { chat: DM, phone: "+55 21 9999" }, shareKey()),
+        ).rejects.toThrow(
+          "A shared channels key can only run 'invite' from a channel added in an organization.",
+        );
+        expect(calls).toEqual([]);
+        await send("send_message", { group_jid: DM, text: "oi" }, shareKey());
+        expect(calls.map((c) => c.arguments)).toEqual([
+          {
+            group_jid: DM,
+            text: "oi",
+            bot: ACCOUNT,
+            source: "share:key_share",
+            _viewer: `${USER_ID}@test.com`,
+          },
+        ]);
+      });
+    });
+
     it("a key created to send sends to a conversation it reads, as its creator", async () => {
       const result = await send(
         "send_message",
