@@ -9,6 +9,7 @@ import {
   useMCPClient,
   useMCPToolsList,
   useMCPToolCall,
+  usePrefetchUiResourceHtml,
 } from "@/sdk";
 import type {
   McpUiDisplayMode,
@@ -44,6 +45,7 @@ function AppRenderer({
   tool,
   connectionId,
   orgId,
+  orgSlug,
   project,
   args,
   searchArgs,
@@ -59,11 +61,20 @@ function AppRenderer({
   };
   connectionId: string;
   orgId?: string;
+  orgSlug: string;
   /** Editor v8 only: the project the app is opened in. */
   project?: McpHostProject;
   args?: Record<string, unknown>;
   searchArgs?: AppArgs;
 }) {
+  // The cacheable GET (ETag, IndexedDB warm start) serves every connection but
+  // Studio's own `_self` one, which keeps the JSON-RPC read.
+  const viaGet = !connectionId.endsWith("_self");
+  // The HTML doesn't depend on the tool result: fetch it while the tool call
+  // below suspends, instead of after it (one Studio → MCP hop less to wait).
+  usePrefetchUiResourceHtml(
+    viaGet ? { orgSlug, connectionId, uri: resourceURI } : null,
+  );
   const navigate = useNavigate();
   const { sendMessage } = useChatStream();
   const { setAppContext, clearAppContext } = useChatPrefs();
@@ -149,6 +160,8 @@ function AppRenderer({
       <MCPAppRenderer
         resourceURI={resourceURI}
         orgId={orgId}
+        orgSlug={viaGet ? orgSlug : undefined}
+        connectionId={viaGet ? connectionId : undefined}
         project={project}
         toolInfo={{ tool: strippedTool }}
         toolInput={toolInput}
@@ -241,6 +254,7 @@ export function AppViewContent({
       tool={tool}
       connectionId={connectionId}
       orgId={org.id}
+      orgSlug={org.slug}
       project={project}
       args={args}
       searchArgs={searchArgs}

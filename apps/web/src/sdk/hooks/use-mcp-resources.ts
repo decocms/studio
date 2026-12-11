@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   useQuery,
+  useQueryClient,
   useSuspenseQuery,
   type UseQueryOptions,
   type UseQueryResult,
@@ -181,17 +182,51 @@ export interface UseUiResourceHtmlOptions
  * the resource declares (empty when none).
  */
 export function useUiResourceHtml({
+  staleTime,
+  ...options
+}: UseUiResourceHtmlOptions): UseSuspenseQueryResult<UiResourceHtml, Error> {
+  const { orgSlug, connectionId, uri, studioUrl, meshUrl, ...queryOptions } =
+    options;
+  return useSuspenseQuery<UiResourceHtml, Error>({
+    ...queryOptions,
+    ...uiResourceHtmlQuery({ orgSlug, connectionId, uri, studioUrl, meshUrl }),
+    staleTime: staleTime ?? 30000,
+  });
+}
+
+/**
+ * Start reading the UI-resource HTML without suspending, so it downloads while
+ * the caller still waits on something else (an app view's entry tool call).
+ * Same key and fetch as `useUiResourceHtml`, which then finds it in the cache.
+ */
+export function usePrefetchUiResourceHtml(
+  params: Pick<
+    UseUiResourceHtmlOptions,
+    "orgSlug" | "connectionId" | "uri" | "studioUrl" | "meshUrl"
+  > | null,
+): void {
+  const queryClient = useQueryClient();
+  // What usePrefetchQuery does, allowing "nothing to prefetch yet".
+  if (!params) return;
+  const query = uiResourceHtmlQuery(params);
+  if (!queryClient.getQueryState(query.queryKey)) {
+    void queryClient.prefetchQuery({ ...query, staleTime: 30000 });
+  }
+}
+
+function uiResourceHtmlQuery({
   orgSlug,
   connectionId,
   uri,
   studioUrl,
   meshUrl,
-  ...queryOptions
-}: UseUiResourceHtmlOptions): UseSuspenseQueryResult<UiResourceHtml, Error> {
-  return useSuspenseQuery<UiResourceHtml, Error>({
-    ...queryOptions,
+}: Pick<
+  UseUiResourceHtmlOptions,
+  "orgSlug" | "connectionId" | "uri" | "studioUrl" | "meshUrl"
+>) {
+  return {
     queryKey: KEYS.mcpUiResourceHtml(orgSlug, connectionId, uri),
-    queryFn: async () => {
+    queryFn: async (): Promise<UiResourceHtml> => {
       const base = resolveStudioUrl(
         { studioUrl, meshUrl },
         typeof window !== "undefined" ? window.location.origin : "",
@@ -211,7 +246,6 @@ export function useUiResourceHtml({
         appUrl: res.headers.get(MCP_APP_URL_HEADER) || null,
       };
     },
-    staleTime: queryOptions.staleTime ?? 30000,
     retry: false,
-  });
+  };
 }

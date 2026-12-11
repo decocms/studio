@@ -49,6 +49,7 @@ export {
   useMCPResourcesListQuery,
   useMCPReadResource,
   useUiResourceHtml,
+  usePrefetchUiResourceHtml,
   UI_RESOURCE_HTML_KEY,
   type UseMcpResourcesListOptions,
   type UseMcpResourcesListQueryOptions,
