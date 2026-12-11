@@ -16,6 +16,8 @@ import {
 } from "@/mcp-clients/mcp-list-cache";
 import type { ConnectionEntity } from "@/tools/connection/schema";
 import { AccessControl, ForbiddenError } from "@/core/access-control";
+import { checkApiKeyPermission, deniesCall } from "@/auth/api-key-permissions";
+import { CONNECTION_SCOPE_KEY } from "@decocms/shared/auth/connection-scope";
 import type {
   JSONRPCMessage,
   JSONRPCRequest,
@@ -218,11 +220,18 @@ export class AuthTransport extends WrapperTransport {
   }
 }
 
+// Not agent ids: they only shape how other resources read.
+const RESERVED_RESOURCES = new Set(["*", CONNECTION_SCOPE_KEY, "self"]);
+
 /**
  * A key minted for an agent (`{ <agentId>: [...] }`, e.g. the agent's typegen
  * key) covers the tools that agent exposes from its connections. The proxy
  * authorizes by connection, so without this the agent id matches no check and
  * the key can call nothing — through the agent endpoint or the connection's.
+ *
+ * Answers "would this key be allowed to call `toolName` on `connectionId`"
+ * with the API-key rules (`checkApiKeyPermission`): the call itself, or an
+ * agent resource allowing `toolName` — never past a denial on the connection.
  */
 export async function agentKeyCovers(
   ctx: StudioContext,
@@ -237,9 +246,18 @@ export async function agentKeyCovers(
   ) {
     return false;
   }
+  const permissions = ctx.auth.permissions ?? {};
+  if (checkApiKeyPermission(permissions, { [connectionId]: [toolName] })) {
+    return true;
+  }
+  // A denial naming the connection or tool wins over any agent's grant.
+  if (deniesCall(permissions, connectionId, toolName)) return false;
   // ponytail: one agent lookup per granting resource, only on the deny path.
-  for (const [resource, tools] of Object.entries(ctx.auth.permissions ?? {})) {
-    if (!tools.includes("*") && !tools.includes(toolName)) continue;
+  for (const resource of Object.keys(permissions)) {
+    if (RESERVED_RESOURCES.has(resource)) continue;
+    if (!checkApiKeyPermission(permissions, { [resource]: [toolName] })) {
+      continue;
+    }
     const agent = await ctx.storage.virtualMcps.findById(
       resource,
       organizationId,

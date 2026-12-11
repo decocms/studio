@@ -6,7 +6,11 @@
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { isDecopilot, WellKnownOrgMCPId } from "@decocms/shared/sdk";
+import {
+  getDevConnectionId,
+  isDecopilot,
+  WellKnownOrgMCPId,
+} from "@decocms/shared/sdk";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { getMcpListCache } from "../mcp-list-cache";
 import type { StudioContext } from "../../core/studio-context";
@@ -237,6 +241,45 @@ export async function createVirtualClientFrom(
   };
 
   return new PassthroughClient(clientOptions, ctx);
+}
+
+/**
+ * The connections `/mcp/virtual-mcp/<agentId>` can route a call to, with the
+ * tools it exposes from each (null is every tool): the agent's own rows, the
+ * org-shared repo connections and the coding-agent board grant
+ * ({@link createVirtualClientFrom}), and the acting user's dev connection (the
+ * route). A key for that surface is scoped to this, so it has to follow any
+ * connection those add.
+ */
+export async function virtualMcpExposedTools(
+  virtualMcp: VirtualMCPEntity,
+  ctx: StudioContext,
+): Promise<Record<string, string[] | null>> {
+  const exposed: Record<string, string[] | null> = {};
+  for (const row of virtualMcp.connections) {
+    exposed[row.connection_id] = row.selected_tools ?? null;
+  }
+  if (virtualMcp.organization_id) {
+    const { items } = await ctx.storage.connections.list(
+      virtualMcp.organization_id,
+      { slug: "mcp-github" },
+    );
+    for (const conn of items) {
+      if (
+        conn.status === "active" &&
+        !(conn.id in exposed) &&
+        isOrgSharedConnection(conn)
+      ) {
+        exposed[conn.id] = null;
+      }
+    }
+  }
+  const boardConn = codeAgentBoardConnection(virtualMcp);
+  if (boardConn && !(boardConn.connection_id in exposed)) {
+    exposed[boardConn.connection_id] = boardConn.selected_tools ?? null;
+  }
+  if (virtualMcp.id) exposed[getDevConnectionId(virtualMcp.id)] = null;
+  return exposed;
 }
 
 /**

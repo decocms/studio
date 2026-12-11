@@ -26,12 +26,62 @@ import {
   permissionListFilter,
   unionListFilters,
 } from "@decocms/shared/auth/permission-list";
+import {
+  getProjectScope,
+  unionProjectScopes,
+} from "@decocms/shared/auth/project-scope";
 import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
 import {
   BASIC_USAGE_TOOLS,
   USER_ROLE_TOOLS,
 } from "@decocms/shared/tools/registry-metadata";
+import { fetchRolePermissions } from "@/core/context-factory";
+import type { StudioContext } from "@/core/studio-context";
 import type { Permission } from "@/storage/types";
+
+interface MemberAuthority {
+  role: string | undefined;
+  roleStatements: Permission[];
+  projectScope: string[] | null;
+}
+
+/**
+ * A member's role and custom-role statements — the authority a key minted on
+ * their behalf is cut down to, for its connections and its Studio tools.
+ *
+ * The role is read from the member row rather than taken off the context: a
+ * dispatch can arrive from the board or a worker, where the context was not
+ * built from that user's session, and a missing role would silently strip
+ * every grant.
+ */
+export async function memberAuthority(
+  db: StudioContext["db"],
+  organizationId: string,
+  userId: string,
+): Promise<MemberAuthority> {
+  const member = await db
+    .selectFrom("member")
+    .select(["role"])
+    .where("organizationId", "=", organizationId)
+    .where("userId", "=", userId)
+    .executeTakeFirst();
+  const role = member?.role;
+  if (hasAdminRole(role ?? undefined)) {
+    return { role, roleStatements: [], projectScope: null };
+  }
+  const statements = await Promise.all(
+    rolesOf(role).map((one) => fetchRolePermissions(db, organizationId, one)),
+  );
+  return {
+    role,
+    roleStatements: statements.filter((statement): statement is Permission =>
+      Boolean(statement),
+    ),
+    // As `resolveCallerProjectScope` reads it: a built-in role (no stored
+    // statement) is unrestricted.
+    projectScope: unionProjectScopes(statements.map(getProjectScope)),
+  };
+}
 
 /**
  * The connection entries for a run's key: `{ <connectionId>: [tools] }`, only
@@ -75,6 +125,55 @@ export function connectionGrantsFor(args: {
     );
     if (filter.kind === "only" && filter.names.length === 0) continue;
     grants[id] = listFromFilter(filter);
+  }
+  return grants;
+}
+
+/**
+ * The allowlist for a key on an agent's own surface
+ * (`/mcp/virtual-mcp/<agentId>`): per connection, the tools the surface
+ * exposes from it, cut down to what the member could call through it in a
+ * session. That surface authorizes every call as
+ * `{ <connectionId>: [<toolName>] }` (the outbound `AuthTransport`), where a
+ * member's role grants come from {@link connectionGrantsFor} and the
+ * basic-usage tools pass on any connection (`AccessControl`).
+ *
+ * Basic-usage names are only added where the tools are listed, or on the
+ * org's own Studio connection when it exposes every tool: anywhere else they
+ * would name tools nobody exposes. Pure, so the unit test owns it.
+ */
+export function agentSurfaceGrantsFor(args: {
+  role: string | null | undefined;
+  roleStatements: readonly Permission[];
+  /** Connection id → the tools the surface exposes from it; null is all. */
+  exposed: Readonly<Record<string, readonly string[] | null>>;
+  /** The org's own Studio connection (`<orgId>_self`). */
+  selfConnectionId: string;
+}): Record<string, string[]> {
+  const { role, roleStatements, exposed, selfConnectionId } = args;
+  const roleGrants = connectionGrantsFor({
+    role,
+    roleStatements,
+    connectionIds: Object.keys(exposed),
+  });
+  const basicUsage = role ? BASIC_USAGE_TOOLS : new Set<string>();
+  const grants: Record<string, string[]> = {};
+  for (const [id, tools] of Object.entries(exposed)) {
+    const roleGrant = roleGrants[id] ?? [];
+    const granted =
+      tools === null
+        ? id === selfConnectionId
+          ? listFromFilter(
+              unionListFilters([
+                permissionListFilter(roleGrant),
+                { kind: "only", names: [...basicUsage] },
+              ]),
+            )
+          : roleGrant
+        : tools.filter(
+            (tool) => basicUsage.has(tool) || listsAllow([roleGrant], tool),
+          );
+    if (granted.length > 0) grants[id] = granted;
   }
   return grants;
 }

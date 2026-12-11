@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { threadIdFromApiKey } from "@/core/context-factory";
+import type { StudioContext } from "@/core/studio-context";
 import {
   MissingOrganizationSlugError,
   mcpEndpointUrl,
   mcpKeyMetadata,
+  mintMcpEndpoint,
   orgMcpServers,
   runKeyPermissions,
 } from "./mint-endpoint";
@@ -236,5 +238,36 @@ describe("mcpKeyMetadata", () => {
       threadGrant: expect.any(String),
       runMetadata: { tenant: "shop.example" },
     });
+  });
+});
+
+describe("mintMcpEndpoint", () => {
+  it("has no default allowlist: the key gets exactly what the caller passes", async () => {
+    const minted: unknown[] = [];
+    const ctx = {
+      boundAuth: {
+        apiKey: {
+          create: async (data: { permissions: unknown }) => {
+            minted.push(data.permissions);
+            return { key: "sk_example" };
+          },
+        },
+      },
+    } as unknown as StudioContext;
+    await mintMcpEndpoint(
+      ctx,
+      "vmcp_1",
+      organization,
+      "tool-scripting",
+      "agent-tools",
+      undefined,
+      { conn_a: ["READ"] },
+    );
+    expect(minted).toEqual([{ conn_a: ["READ"] }]);
+
+    const withoutAllowlist = () =>
+      // @ts-expect-error the allowlist is required; there is no wildcard default
+      mintMcpEndpoint(ctx, "vmcp_1", organization, "k", "agent-tools");
+    expect(typeof withoutAllowlist).toBe("function");
   });
 });
