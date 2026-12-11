@@ -40,7 +40,7 @@ import {
   type WordpressConnectState,
   WordpressConnectStateStorage,
 } from "@/storage/wordpress-connect-states";
-import { notifyConnected } from "@/tools/channels/worker";
+import { announceConnected } from "@/tools/channels/provider";
 import { grantConnectionToBot } from "@/tools/permission-requests/grant-to-bot";
 import { connectionSecretFields } from "@/tools/connection/secret-fields";
 import type { Env } from "../hono-env";
@@ -542,7 +542,7 @@ export const createWordpressConnectRoutes = () => {
       );
     }
     // A channel bot that sent the link goes on without waiting.
-    void notifyConnected(org.id, connection.id, "wordpress-selfhosted");
+    void announceConnected(org.id, connection.id, "wordpress-selfhosted");
     return back(granted ? "connected" : "connected_no_dex");
   });
 

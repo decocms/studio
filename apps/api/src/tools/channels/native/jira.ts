@@ -3,11 +3,16 @@
  * is the org's Jira integration (`org_jira_integrations.connection_id`).
  * No actions yet.
  */
-import type { NativeProvider } from "./index";
+import type { ChannelProvider } from "../provider";
 
-export const jiraProvider: NativeProvider = {
+export const jiraProvider: ChannelProvider = {
+  source: "jira",
+  runtime: "native",
+  credential: "org-integration",
+  actions: {},
+  ready: async () => {},
   listTools: async () => [],
-  callTool: async (_ctx, _target, tool) => {
+  callTool: async ({ tool }) => {
     throw new Error(`'${tool}' is an unknown action on jira.`);
   },
 };

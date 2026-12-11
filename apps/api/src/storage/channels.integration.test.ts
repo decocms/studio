@@ -147,10 +147,12 @@ describe("ChannelsStorage", () => {
         .executeTakeFirstOrThrow();
       expect(row.source_linked_at).toEqual(row.created_at);
       expect(row.source_linked_by).toBe("user_gone");
+      // The org's own credential: a shared account, nobody's own login.
       expect(await channels.actionTarget(orgId, first.id)).toMatchObject({
         source: "jira",
         externalId: site,
         linked: true,
+        kind: "bot",
       });
     });
 

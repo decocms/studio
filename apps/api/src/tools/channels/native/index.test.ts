@@ -19,17 +19,24 @@ describe("native providers", () => {
     }
   });
 
-  test("jira has no actions yet, and refuses any", async () => {
+  test("jira is native, on the org's integration, with no actions yet", async () => {
     expect(nativeProviderOf("jira")).toBe(jiraProvider);
+    expect(jiraProvider).toMatchObject({
+      source: "jira",
+      runtime: "native",
+      credential: "org-integration",
+      actions: {},
+    });
     expect(await jiraProvider.listTools()).toEqual([]);
     await expect(
-      jiraProvider.callTool(
-        null as never,
-        { organizationId: "org_example", connectionId: "chan_example" },
-        "get_issue",
-        {},
-        { viewer: "member@example.com" },
-      ),
+      jiraProvider.callTool({
+        ctx: null as never,
+        target: { organizationId: "org_example", connectionId: "chan_example" },
+        tool: "get_issue",
+        args: {},
+        actor: { viewer: "member@example.com" },
+        signal: new AbortController().signal,
+      }),
     ).rejects.toThrow("unknown action");
   });
 });

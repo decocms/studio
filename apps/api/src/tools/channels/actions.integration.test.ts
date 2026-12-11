@@ -36,6 +36,7 @@ import {
   CHANNELS_ACTION_SEND,
   CHANNELS_CONNECTION_CREATE,
   CHANNELS_CONNECTION_DELETE,
+  CHANNELS_CONNECTION_LIST,
   CHANNELS_CONNECTION_ROTATE_TOKEN,
   CHANNELS_LABEL_CREATE,
 } from "./index";
@@ -1141,6 +1142,19 @@ describe("CHANNELS_ACTION tools", () => {
           (c) => c.source === "jira",
         ),
       ).toHaveLength(1);
+    });
+
+    it("says it authenticates with the organization's integration, not a token", async () => {
+      const { connections } = await CHANNELS_CONNECTION_LIST.handler(
+        {},
+        makeCtx("CHANNELS_CONNECTION_LIST"),
+      );
+      expect(
+        connections.map((c) => [c.source === "jira", c.credential]),
+      ).toContainEqual([true, "org-integration"]);
+      for (const c of connections.filter((c) => c.source !== "jira")) {
+        expect(c.credential, c.id).toBe("connection-token");
+      }
     });
   });
 

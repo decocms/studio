@@ -688,7 +688,9 @@ export class ChannelsStorage {
   /**
    * The org's connection to a native source's account, created linked: the
    * credential behind it is the org's own, so no deployment admin vouches
-   * for it. Its token hash is one nobody holds the token of. Returns the
+   * for it. Its token hash is one nobody holds the token of. Its account's
+   * kind is `bot`, a shared account (`personalAccount`): nobody's own login,
+   * so no action is kept to whoever saved the credential. Returns the
    * existing connection when the org already has one to that account.
    * `createdBy` is who saved the credential, kept only while they exist.
    */
@@ -719,6 +721,7 @@ export class ChannelsStorage {
         created_at: sql`now()`,
         source_linked_at: sql`now()`,
         source_linked_by: input.createdBy,
+        source_kind: "bot",
       })
       .onConflict((oc) =>
         oc.columns(["organization_id", "source", "external_id"]).doNothing(),

@@ -785,6 +785,7 @@ export interface StudioToolIO {
         updated_at: string;
         last_event_at: string | null;
         virtual: boolean;
+        credential: "connection-token" | "org-integration";
       };
       token: string;
     };
@@ -803,6 +804,7 @@ export interface StudioToolIO {
         updated_at: string;
         last_event_at: string | null;
         virtual: boolean;
+        credential: "connection-token" | "org-integration";
       }[];
     };
   };
@@ -824,6 +826,7 @@ export interface StudioToolIO {
         updated_at: string;
         last_event_at: string | null;
         virtual: boolean;
+        credential: "connection-token" | "org-integration";
       }[];
     };
   };
@@ -841,6 +844,7 @@ export interface StudioToolIO {
         updated_at: string;
         last_event_at: string | null;
         virtual: boolean;
+        credential: "connection-token" | "org-integration";
       };
       counts: { conversations: number; messages: number; people: number };
       last_event_at: string | null;

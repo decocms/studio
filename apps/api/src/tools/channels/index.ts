@@ -71,15 +71,15 @@ import {
   virtualMessages,
 } from "./virtual";
 import { displaysOf } from "./conversation-display";
-import { type NativeProvider, nativeProviderOf } from "./native";
-import { withSentFile } from "./send-file";
 import {
-  callWorkerTool,
-  listWorkerTools,
-  type WorkerActor,
-  WorkerRefusal,
-  workerOf,
-} from "./worker";
+  type ChannelProvider,
+  type ChannelTarget,
+  providerOf,
+  runProviderCall,
+} from "./provider";
+import { ChannelRefusal } from "./refusal";
+import { withSentFile } from "./send-file";
+import type { WorkerActor } from "./worker";
 
 const SOURCES = [
   "whatsapp",
@@ -107,6 +107,19 @@ const ConnectionSchema = z.object({
    * labels. Its `last_event_at` is its newest message.
    */
   virtual: z.boolean(),
+  /**
+   * How the connection authenticates, from its source's provider: a worker
+   * posts with the connection's own token (`connection-token`, which can be
+   * rotated); a native source is read with a credential the organization
+   * saved (`org-integration`), and has no token.
+   */
+  credential: z.enum(["connection-token", "org-integration"]),
+});
+
+/** A connection as the tools show it: with how it authenticates. */
+const shown = <T extends { source: string }>(connection: T) => ({
+  ...connection,
+  credential: providerOf(connection.source).credential,
 });
 
 const LabelSchema = z.object({
@@ -495,7 +508,7 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
         "This account is already connected in this organization.",
       );
     }
-    return created;
+    return { ...created, connection: shown(created.connection) };
   },
 });
 
@@ -548,7 +561,7 @@ export const CHANNELS_CONNECTION_ADD = defineTool({
       });
       if (!created) continue;
       connections.push({
-        ...created,
+        ...shown(created),
         last_event_at: await ctx.storage.channels.lastActivity(
           key.organizationId,
           origin.id,
@@ -583,7 +596,9 @@ export const CHANNELS_CONNECTION_ROTATE_TOKEN = defineTool({
     const noToken = "This channel has no ingestion token.";
     await refuseVirtual(ctx, org.id, input.id, noToken);
     const target = await ctx.storage.channels.actionTarget(org.id, input.id);
-    if (target && isNativeSource(target.source)) throw new Error(noToken);
+    if (target && providerOf(target.source).credential !== "connection-token") {
+      throw new Error(noToken);
+    }
     const token = await ctx.storage.channels.rotateToken(org.id, input.id);
     if (!token) throw new Error(NOT_FOUND);
     return { token };
@@ -623,7 +638,9 @@ export const CHANNELS_CONNECTION_LIST = defineTool({
       scope,
     );
     if (scope || !connections.some((c) => c.virtual)) {
-      return { connections: connections.map((c) => forScope(c, scope)) };
+      return {
+        connections: connections.map((c) => shown(forScope(c, scope))),
+      };
     }
     const { origins } = await virtualConnections(
       ctx,
@@ -636,10 +653,10 @@ export const CHANNELS_CONNECTION_LIST = defineTool({
         connections.map(async (c) =>
           c.virtual
             ? {
-                ...c,
+                ...shown(c),
                 last_event_at: await virtualActivity(ctx, origins.get(c.id)),
               }
-            : c,
+            : shown(c),
         ),
       ),
     };
@@ -681,7 +698,10 @@ export const CHANNELS_CONNECTION_GET = defineTool({
     );
     if (!detail) throw new Error(NOT_FOUND);
     if (!detail.connection.virtual) {
-      return { ...detail, connection: forScope(detail.connection, scope) };
+      return {
+        ...detail,
+        connection: shown(forScope(detail.connection, scope)),
+      };
     }
     const { origins } = await virtualConnections(
       ctx,
@@ -700,7 +720,7 @@ export const CHANNELS_CONNECTION_GET = defineTool({
       : null;
     const lastEventAt = await virtualActivity(ctx, origin);
     return {
-      connection: { ...detail.connection, last_event_at: lastEventAt },
+      connection: { ...shown(detail.connection), last_event_at: lastEventAt },
       counts: seen?.counts ?? { conversations: 0, messages: 0, people: 0 },
       last_event_at: lastEventAt,
       sync: detail.sync,
@@ -1451,12 +1471,10 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
 const UNVERIFIED =
   "This connection's account isn't verified as this organization's, so nothing runs on it: a deployment admin has to link the connection to the channels hub first.";
 
-interface ActionTarget {
-  organizationId: string;
-  connectionId: string;
+interface ActionTarget extends ChannelTarget {
   source: string;
-  /** Studio's own provider for a native source; null for a worker's. */
-  native: NativeProvider | null;
+  /** What runs the action: the source's worker, or Studio itself. */
+  provider: ChannelProvider;
   /** The account at the worker: the only one an action reaches. */
   account: string;
   /** The account's kind at the hub; null until the forwarder copies it. */
@@ -1466,11 +1484,12 @@ interface ActionTarget {
 }
 
 /**
- * The worker and the account behind an org's connection. Anyone who manages
- * connections can create one naming any account id, so a connection only
- * acts once a deployment admin linked it to that account in the hub; a
- * native connection is created linked. A Studio without that worker
- * configured says so here, before any argument is checked.
+ * The provider and the account behind an org's connection. Anyone who
+ * manages connections can create one naming any account id, so a connection
+ * only acts once a deployment admin linked it to that account in the hub; a
+ * native connection is created linked. A provider that can't act now (a
+ * Studio without that worker configured) says so here, before any argument
+ * is checked.
  */
 async function actionTarget(
   ctx: StudioContext,
@@ -1482,13 +1501,13 @@ async function actionTarget(
   const target = await ctx.storage.channels.actionTarget(orgId, connectionId);
   if (!target) throw new Error(notFound);
   if (!target.linked) throw new Error(unverified);
-  const native = nativeProviderOf(target.source) ?? null;
-  if (!native) workerOf(target.source);
+  const provider = providerOf(target.source);
+  await provider.ready(ctx, { organizationId: orgId, connectionId });
   return {
     organizationId: orgId,
     connectionId,
     source: target.source,
-    native,
+    provider,
     account: target.externalId,
     kind: target.kind,
     ownerEmail: target.ownerEmail,
@@ -1596,12 +1615,6 @@ export const NOT_ITS_CONVERSATION =
 export const NOT_ITS_MESSAGE =
   "That message isn't in that conversation, or hasn't reached Studio yet: try again in a minute.";
 
-/** Every tool `source` has: its native provider's, or its worker's. */
-async function toolsOf(source: string) {
-  const native = nativeProviderOf(source);
-  return native ? native.listTools() : listWorkerTools(source);
-}
-
 /**
  * Run a bound action: the worker only checks that the account can act where
  * it is told, so the conversation and the queued message it names are
@@ -1618,36 +1631,14 @@ async function runBound(
   }),
 ) {
   const who = await actor();
-  const call = async (name: string, args: Record<string, unknown>) => {
-    try {
-      return target.native
-        ? await target.native.callTool(
-            ctx,
-            {
-              organizationId: target.organizationId,
-              connectionId: target.connectionId,
-            },
-            name,
-            args,
-            who,
-          )
-        : await callWorkerTool(target.source, name, args, who);
-    } catch (error) {
-      // The worker's own words, unredacted, stay in the server log; never
-      // the arguments, which carry message content.
-      if (error instanceof WorkerRefusal) {
-        console.warn(
-          JSON.stringify({
-            event: "channels_action_refused",
-            source: target.source,
-            tool: name,
-            detail: error.detail.slice(0, 500),
-          }),
-        );
-      }
-      throw error;
-    }
-  };
+  const call = (name: string, args: Record<string, unknown>) =>
+    runProviderCall(target.provider, {
+      ctx,
+      target,
+      tool: name,
+      args,
+      actor: who,
+    });
   if (bound.outboxId !== null) {
     const lookup = outboxLookup(target.source, target.account, bound.outboxId);
     if (!lookup.holds(await call("list_outbox", lookup.arguments))) {
@@ -1830,7 +1821,7 @@ async function sendThroughShareKey(
   } catch (error) {
     // Another organization holds the key: it learns that the send failed,
     // not how the owner's channel is set up.
-    if (error instanceof WorkerRefusal) {
+    if (error instanceof ChannelRefusal) {
       throw new Error("The channel didn't take this message.");
     }
     throw error;
@@ -2055,16 +2046,20 @@ export const CHANNELS_ACTION_LIST = defineTool({
       );
       if (!target?.linked) return { actions: [], owner: null };
       return {
-        actions: listedActions(target.source, await toolsOf(target.source), {
-          share: true,
-        }),
+        actions: listedActions(
+          target.source,
+          await providerOf(target.source).listTools(),
+          { share: true },
+        ),
         owner: null,
       };
     }
     const target = await actionTarget(ctx, org.id, input.connection_id);
-    const actions = listedActions(target.source, await toolsOf(target.source), {
-      kind: target.kind,
-    });
+    const actions = listedActions(
+      target.source,
+      await target.provider.listTools(),
+      { kind: target.kind },
+    );
     const owner = actions.some((a) => a.owner_only)
       ? await accountOwner(ctx, org.id, target)
       : null;
