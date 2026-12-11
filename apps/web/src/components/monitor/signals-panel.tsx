@@ -11,11 +11,17 @@ import {
 import { Button } from "@decocms/ui/components/button.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { taskKey } from "@decocms/shared/task-key";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { useAlerts } from "@/hooks/use-alerts";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import { formatTimeAgo } from "@/lib/format-time";
 import { formatCount } from "@/layouts/main-panel-tabs/monitor-v8";
-import type { ImpactMetric, Signal, SignalSeverity } from "./board";
+import type {
+  ImpactMetric,
+  Signal,
+  SignalSeverity,
+  UnreadStore,
+} from "./board";
 import { connectLink, formatPct, projectLink } from "./parts";
 
 export function metricLabel(metric: ImpactMetric, t: TFunction): string {
@@ -282,6 +288,34 @@ export function AllClear() {
           {t("monitor.signals.allClear")}
         </span>
         <span className="text-meta">{t("monitor.signals.watching")}</span>
+      </span>
+    </div>
+  );
+}
+
+/** Stores whose day failed to load: named here, kept out of the totals. */
+export function UnreadStores({ stores }: { stores: readonly UnreadStore[] }) {
+  const t = useT();
+  return (
+    <div role="status" className="surface flex items-start gap-4 px-5 py-4">
+      <FeedbackIllustration
+        kind="storesUnread"
+        className="w-28 shrink-0 rounded-lg"
+      />
+      <span className="flex min-w-0 flex-col gap-1">
+        <span className="text-sm font-medium text-foreground">
+          {t("monitor.unreadStores.title", { count: String(stores.length) })}
+        </span>
+        <span className="text-meta">
+          {t("monitor.unreadStores.description")}
+        </span>
+        <ul className="flex flex-col gap-0.5 text-meta">
+          {stores.map(({ store, message }) => (
+            <li key={store.connectionId} className="truncate">
+              <span className="text-foreground">{store.title}</span>: {message}
+            </li>
+          ))}
+        </ul>
       </span>
     </div>
   );

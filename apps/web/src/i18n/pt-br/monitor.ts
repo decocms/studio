@@ -305,6 +305,9 @@ export const monitor = {
   "monitor.powers.analytics": "Conversão e o funil",
   "monitor.powers.search": "Cliques e buscas no Google",
   "monitor.loadError": "Não deu para ler os monitores",
+  "monitor.unreadStores.title": "Não deu para ler {count} das suas lojas",
+  "monitor.unreadStores.description":
+    "Os totais e os gráficos deixam essas lojas de fora até elas voltarem a carregar.",
   "monitor.vtex.description":
     "Sua conta VTEX e uma app key com leitura de OMS e Feed v3 and Hook Admin. Use uma key só deste monitor.",
   "monitor.vtex.existing":

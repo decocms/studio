@@ -39,6 +39,7 @@ import {
   measureDeploy,
   type Signal,
   type SourceRow,
+  splitUnreadStores,
   type StoreHours,
   storeStatus,
   storeTimezone,
@@ -74,22 +75,26 @@ export function useLiveBoard(
   const alerts = viewing ? [] : ownAlerts;
   // Empty means "no store" only once the read answered; disabled keeps its old upsell meaning. See ordersSourceState.
   const storesConfirmed = !storesEnabled || storesQuery.isSuccess;
-  const stores = scopeId
+  const scopedStores = scopeId
     ? allStores.filter((s) => s.agentIds.includes(scopeId))
     : allStores;
   // A past day ends at midnight in each store's own timezone.
   const dayQueries = useOrderMonitorDays(
     orgSlug,
-    stores.map((s) => ({
+    scopedStores.map((s) => ({
       connectionId: s.connectionId,
       at: date ? localInstant(date, "23:59:59", storeTimezone(s)) : undefined,
     })),
   );
   const dayOf = new Map(
-    stores.flatMap((store, i) => {
+    scopedStores.flatMap((store, i) => {
       const day = dayQueries[i]?.data;
       return day ? [[store.connectionId, day] as const] : [];
     }),
+  );
+  const { readable: stores, unread: unreadStores } = splitUnreadStores(
+    scopedStores,
+    dayQueries,
   );
   const days = [...dayOf.values()];
   const ownProjects = useVirtualMCPsNonBlocking();
@@ -120,8 +125,11 @@ export function useLiveBoard(
   const pushes = useRepositoryDeploys(monitored.map((r) => r.id)).data ?? [];
 
   const daysReady = days.length === stores.length && stores.length > 0;
-  // A store whose day failed would leave every total waiting on it.
-  const dayError = dayQueries.find((q) => q.error)?.error ?? null;
+  // The board fails only when no store's day could be read.
+  const dayError =
+    stores.length === 0
+      ? (dayQueries.find((q) => q.error)?.error ?? null)
+      : null;
 
   // Open alerts are now's; a past day shows none. A store alert belongs to
   // the projects that sell through the store, so a scoped board keeps only
@@ -556,6 +564,7 @@ export function useLiveBoard(
         store,
         day: dayOf.get(store.connectionId),
       })),
+      unreadStores,
       deploys:
         deployHistory?.filter((d) => {
           const at = Date.parse(d.at);

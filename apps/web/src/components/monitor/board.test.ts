@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { OrderMonitorStore } from "@decocms/shared/order-monitor";
 import {
   connectSteps,
   countsAsShopifyStore,
@@ -8,6 +9,7 @@ import {
   ordersSource,
   ordersSourceState,
   type SourceRow,
+  splitUnreadStores,
   type StoreHours,
 } from "./board";
 
@@ -448,5 +450,48 @@ describe("measureDeploy", () => {
     expect(measureDeploy(at, [store(flat({ 9: 3 }))]).verdict).toBe(
       "unmeasured",
     );
+  });
+});
+
+describe("splitUnreadStores", () => {
+  const shop = (connectionId: string): OrderMonitorStore => ({
+    connectionId,
+    title: connectionId,
+    platform: "vtex",
+    agentIds: [],
+    rules: [],
+  });
+  const ok = { error: null };
+  const failed = (message: string) => ({ error: new Error(message) });
+
+  it("keeps the stores that read when one fails", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b"), shop("c")],
+      [ok, failed("timeout"), ok],
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "c"]);
+    expect(unread).toEqual([{ store: shop("b"), message: "timeout" }]);
+  });
+
+  it("marks every store unread when all fail", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [failed("x"), failed("y")],
+    );
+    expect(readable).toEqual([]);
+    expect(unread.map((u) => u.message)).toEqual(["x", "y"]);
+  });
+
+  it("keeps a store still loading readable", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [ok, undefined],
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "b"]);
+    expect(unread).toEqual([]);
+  });
+
+  it("returns nothing for no stores", () => {
+    expect(splitUnreadStores([], [])).toEqual({ readable: [], unread: [] });
   });
 });
