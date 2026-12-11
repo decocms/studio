@@ -70,6 +70,7 @@ describe("storeDraftVia", () => {
     expect(storeDraftVia("cli")).toBe("CLI");
     expect(storeDraftVia("token")).toBe("API");
     expect(storeDraftVia("studio-agent")).toBe("Studio");
+    expect(storeDraftVia("editor")).toBe("Editor");
   });
 });
 
@@ -78,6 +79,7 @@ describe("isForeignStoreDraft", () => {
     draft("editor-qqaedawm", "studio"),
     draft("fix-footer-refs", "cli"),
     draft("agent-draft", "studio-agent"),
+    draft("editor-made", "editor"),
   ];
 
   it("is unknown until the list is read, so the caller waits", () => {
@@ -91,6 +93,7 @@ describe("isForeignStoreDraft", () => {
 
   it("does not hold for Studio's own draft or a fresh branch", () => {
     expect(isForeignStoreDraft("editor-qqaedawm", drafts)).toBe(false);
+    expect(isForeignStoreDraft("editor-made", drafts)).toBe(false);
     expect(isForeignStoreDraft("editor-new-thread", drafts)).toBe(false);
     expect(isForeignStoreDraft("editor-new-thread", [])).toBe(false);
   });

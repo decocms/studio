@@ -2261,7 +2261,7 @@ export interface OrgSiteWithProject {
 // ============================================================================
 
 /** How a draft or revision was made, set by the server from the auth method. */
-export type CmsVia = "studio" | "cli" | "token" | "studio-agent";
+export type CmsVia = "studio" | "cli" | "token" | "studio-agent" | "editor";
 
 export interface CmsDraftTable {
   /** The `org_sites` slug. */
