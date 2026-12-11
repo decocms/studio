@@ -3294,7 +3294,7 @@ export async function freshOrgFsConfigJson(
   opts: EnsureOptions,
   mint: AgentSandboxProviderOptions["mintOrgFsConfig"],
 ): Promise<string | undefined> {
-  if (!mint || !opts.tenant) return opts.orgFsConfigJson;
+  if (!mint || !opts.tenant || opts.orgFsScoped) return opts.orgFsConfigJson;
   try {
     return (await mint(opts.tenant)) ?? opts.orgFsConfigJson;
   } catch (err) {
@@ -3378,6 +3378,8 @@ export function stripEnsureOpts(opts: EnsureOptions): EnsureOptions | null {
   // opts (no SANDBOX_START in that loop) would silently drop the org-fs
   // mounts a live sandbox had.
   if (opts.orgFsConfigJson) out.orgFsConfigJson = opts.orgFsConfigJson;
+  // Lose it and recovery re-mints a scoped run's mount for its whole tenant.
+  if (opts.orgFsScoped) out.orgFsScoped = true;
   return Object.keys(out).length > 0 ? out : null;
 }
 

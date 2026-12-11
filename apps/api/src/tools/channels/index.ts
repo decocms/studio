@@ -2,6 +2,7 @@ import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
+import { type RunScope, runScopeFromApiKey } from "@/core/run-scope";
 import {
   getUserId,
   requireAuth,
@@ -204,21 +205,37 @@ const limit = (max: number) => z.number().int().min(1).max(max).default(50);
 
 const LabelValueIds = z.array(z.string().min(1).max(100)).min(1).max(50);
 
+/** A caller's narrowing: a share key's or a run key's conversation scope. */
+type CallerScope = ShareScope | RunScope;
+
+/** A share key's narrowing, which also hides the org's files and identity. */
+function shareOnly(scope: ChannelReadScope | null): boolean {
+  return scope !== null && scope.kind !== "run";
+}
+
 /**
- * The narrowing a share key carries (`metadata.channelsScope`), or null for a
- * caller without one. Malformed narrowing reads nothing and sends nothing,
- * never everything.
+ * The narrowing a caller's key carries: a share key's (`metadata.channelsScope`)
+ * or a run's conversation scope (`metadata.runScope`), or null for a caller
+ * with neither. Malformed narrowing reads nothing and sends nothing, never
+ * everything; so does a key holding both, whose child of a run key could
+ * otherwise trade the run's scope for a share key's.
  */
-function readScopeOf(ctx: StudioContext): ShareScope | null {
-  const raw = ctx.auth.apiKey?.metadata?.channelsScope;
-  if (raw === undefined) return null;
+function readScopeOf(ctx: StudioContext): CallerScope | null {
+  const metadata = ctx.auth.apiKey?.metadata;
+  const run = runScopeFromApiKey(metadata, ctx.organization?.id);
+  const raw = metadata?.channelsScope;
+  if (raw === undefined) return run;
+  if (run) {
+    return { ...run, conversations: [], labelValueIds: [], canSend: false };
+  }
   const parsed = ChannelsScopeSchema.safeParse(raw);
   return parsed.success
     ? {
+        kind: "share",
         labelValueIds: parsed.data.labelValueIds,
         canSend: parsed.data.canSend === true,
       }
-    : { labelValueIds: [], canSend: false };
+    : { kind: "share", labelValueIds: [], canSend: false };
 }
 
 /** Access first, then the product flag: the flag never widens access. */
@@ -233,7 +250,7 @@ async function channelsOrg(ctx: StudioContext) {
   return org;
 }
 
-/** A read, narrowed by the caller's share key when it holds one. */
+/** A read, narrowed by the caller's share key or run scope when it holds one. */
 async function channelsRead(ctx: StudioContext) {
   const org = await channelsOrg(ctx);
   return { org, scope: readScopeOf(ctx) };
@@ -243,7 +260,8 @@ async function channelsRead(ctx: StudioContext) {
  * The org's virtual connections (the one named, when `connectionId` is) and
  * where each reads for a caller running `tool`; one missing from `origins`
  * reads empty. A share key gets none: what a key opened here is not this
- * org's to pass on.
+ * org's to pass on. Nor does a run's conversation scope, which names only
+ * this org's conversations.
  */
 async function virtualConnections(
   ctx: StudioContext,
@@ -307,7 +325,7 @@ async function withFiles<
     ),
   ];
   const live =
-    paths.length === 0 || scope || !ctx.orgFs
+    paths.length === 0 || shareOnly(scope) || !ctx.orgFs
       ? new Set<string>()
       : await ctx.orgFs.filesExist(MEDIA_VOLUME, paths);
   return messages.map((m) => ({
@@ -323,7 +341,7 @@ async function withFiles<
           if (!file) return a;
           // A share key is told nothing of the org's files, not even whether
           // one is there.
-          if (scope) return file.rest;
+          if (shareOnly(scope)) return file.rest;
           const there = live.has(file.path);
           const { media } = file.rest;
           return {
@@ -364,7 +382,7 @@ async function displayed(
     ...new Set(shown.flatMap((d) => (d.avatar ? [d.avatar.path] : []))),
   ];
   const live =
-    paths.length === 0 || scope || !ctx.orgFs
+    paths.length === 0 || shareOnly(scope) || !ctx.orgFs
       ? new Set<string>()
       : await ctx.orgFs.filesExist(MEDIA_VOLUME, paths);
   return conversations.map((c, i) => {
@@ -430,18 +448,22 @@ function forScope<
     created_by: string | null;
   },
 >(connection: T, scope: ChannelReadScope | null): T {
-  return scope
+  return shareOnly(scope)
     ? { ...connection, external_id: "", name: null, created_by: null }
     : connection;
 }
 
 /**
- * A change: never through a share key, whatever its permissions say. The one
- * thing a share key may do besides reading is `sendThroughShareKey`.
+ * A change: never through a share key or a run's conversation scope,
+ * whatever its permissions say. The one thing either may do besides reading
+ * is send (`CHANNELS_ACTION_SEND`).
  */
 async function channelsWrite(ctx: StudioContext) {
   const org = await channelsOrg(ctx);
   const scope = readScopeOf(ctx);
+  if (scope?.kind === "run") {
+    throw new Error(RUN_SCOPE_WRITE);
+  }
   if (scope) {
     throw new Error(
       scope.canSend
@@ -453,6 +475,9 @@ async function channelsWrite(ctx: StudioContext) {
 }
 
 const NOT_FOUND = "Channel connection not found";
+
+const RUN_SCOPE_WRITE =
+  "This key is limited to its conversations: it can only read them and, when allowed, send to them.";
 
 export const CHANNELS_CONNECTION_CREATE = defineTool({
   name: "CHANNELS_CONNECTION_CREATE",
@@ -1430,7 +1455,7 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
       conversations: [...summary.values()].map((c) => ({
         ...c,
         // A share key's caller is another org: it has no Studio page here.
-        url: scope
+        url: shareOnly(scope)
           ? null
           : conversationUrl(ctx, org.slug, c.connection_id, c.id),
       })),
@@ -1646,12 +1671,19 @@ async function runBound(
   return call(tool, bound.arguments);
 }
 
-/** A member's action on the connection's account, for `scope`'s tool. */
+const RUN_OUT_OF_SCOPE =
+  "This key can't send there: it is limited to its conversations.";
+
+/**
+ * A member's action on the connection's account, for `scope`'s tool. Under a
+ * run's conversation scope, only into a conversation it reads.
+ */
 async function runAction(
   input: z.infer<typeof ActionInput>,
   ctx: StudioContext,
   orgId: string,
   runs: (spec: ActionSpec) => void,
+  runScope: RunScope | null = null,
 ) {
   const target = await actionTarget(ctx, orgId, input.connection_id);
   const spec = actionOf(target.source, input.tool);
@@ -1670,20 +1702,27 @@ async function runAction(
       conversationId: bound.conversationId,
     };
     if (
-      !(await ctx.storage.channels.holdsConversation(orgId, conversation, null))
+      !(await ctx.storage.channels.holdsConversation(
+        orgId,
+        conversation,
+        runScope,
+      ))
     ) {
-      throw new Error(NOT_ITS_CONVERSATION);
+      throw new Error(runScope ? RUN_OUT_OF_SCOPE : NOT_ITS_CONVERSATION);
     }
     if (
       bound.messageId !== null &&
       !(await ctx.storage.channels.holdsConversation(
         orgId,
         { ...conversation, messageId: bound.messageId },
-        null,
+        runScope,
       ))
     ) {
       throw new Error(NOT_ITS_MESSAGE);
     }
+  } else if (runScope) {
+    // Nothing names where it goes, so nothing shows it is in scope.
+    throw new Error(RUN_OUT_OF_SCOPE);
   }
   const result = await runBound(
     ctx,
@@ -1924,7 +1963,7 @@ async function virtualHolding(
 async function connectionOfConversation(
   ctx: StudioContext,
   orgId: string,
-  scope: ShareScope | null,
+  scope: CallerScope | null,
   tool: string,
   args: Record<string, unknown>,
 ): Promise<string> {
@@ -1939,7 +1978,7 @@ async function connectionOfConversation(
   }
   const found = [
     ...(await ctx.storage.channels.connectionsHolding(orgId, named, scope)),
-    // A share key gets no channel this org added with a key.
+    // A share key or a run scope gets no channel this org added with a key.
     ...(scope ? [] : await virtualHolding(ctx, orgId, named)),
   ];
   const [only] = found;
@@ -2099,7 +2138,11 @@ export const CHANNELS_ACTION_SEND = defineTool({
   handler: async (sent, ctx) => {
     const { org, scope } = await channelsRead(ctx);
     if (scope && !scope.canSend) {
-      throw new Error("A shared channels key can only read.");
+      throw new Error(
+        scope.kind === "run"
+          ? "This key can only read its conversations."
+          : "A shared channels key can only read.",
+      );
     }
     const input = {
       ...sent,
@@ -2113,7 +2156,7 @@ export const CHANNELS_ACTION_SEND = defineTool({
           sent.arguments,
         )),
     };
-    if (scope) {
+    if (scope?.kind === "share") {
       return sendThroughShareKey(input, ctx, {
         organizationId: org.id,
         connectionId: input.connection_id,
@@ -2126,6 +2169,10 @@ export const CHANNELS_ACTION_SEND = defineTool({
         files: null,
       });
     }
+    if (scope) {
+      // Its conversations are this org's own: none is in a virtual connection.
+      await refuseVirtual(ctx, org.id, input.connection_id, RUN_OUT_OF_SCOPE);
+    }
     const { rows, origins } = await virtualConnections(
       ctx,
       org.id,
@@ -2137,13 +2184,19 @@ export const CHANNELS_ACTION_SEND = defineTool({
     if (virtual) {
       return sendThroughVirtual(input, ctx, origins.get(virtual.id));
     }
-    return runAction(input, ctx, org.id, (spec) => {
-      if (spec.scope !== "channels:send") {
-        throw new Error(
-          `'${input.tool}' isn't a send action: run it with CHANNELS_ACTION_CALL.`,
-        );
-      }
-    });
+    return runAction(
+      input,
+      ctx,
+      org.id,
+      (spec) => {
+        if (spec.scope !== "channels:send") {
+          throw new Error(
+            `'${input.tool}' isn't a send action: run it with CHANNELS_ACTION_CALL.`,
+          );
+        }
+      },
+      scope,
+    );
   },
 });
 

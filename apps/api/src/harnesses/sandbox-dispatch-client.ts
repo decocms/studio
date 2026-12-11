@@ -70,10 +70,13 @@ import { withRunContext } from "@/harnesses/with-run-context";
 import { daemonRunId } from "@/harnesses/live-messages";
 import type { StudioContext } from "../core/studio-context";
 import {
+  type McpEndpointTarget,
   mintMcpEndpoint,
   orgMcpServers,
   runKeyPermissions,
 } from "@/mcp-clients/virtual-mcp/mint-endpoint";
+import { type RunAccess, runAccessFor } from "@/harnesses/run-access";
+import { sandboxRunScope } from "@/harnesses/run-sandbox-scope";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import {
   getDecopilotId,
@@ -84,16 +87,11 @@ import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
-import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
-import {
-  getProjectScope,
-  unionProjectScopes,
-} from "@decocms/shared/auth/project-scope";
-import { fetchRolePermissions } from "@/core/context-factory";
-import type { OrganizationSettings, Permission, Thread } from "@/storage/types";
+import type { OrganizationSettings, Thread } from "@/storage/types";
 import {
   cmsKeyGrantsFor,
   connectionGrantsFor,
+  memberAuthority,
   selfToolGrantsFor,
 } from "@/harnesses/org-mcp-grants";
 import {
@@ -391,7 +389,7 @@ export class SandboxDispatchClient {
    * harness treats a broken org server as a missing toolset, not a failed run.
    */
   private async mcpForRun(
-    organization: { id: string; slug?: string; name?: string },
+    access: RunAccess,
     threadId: string,
     dispatcherUserId: string,
     agent: Promise<VirtualMCPEntity | null>,
@@ -403,10 +401,11 @@ export class SandboxDispatchClient {
       identity: string | null;
     }
   > {
+    const organization = access.host;
     const [{ candidates, homeChat }, authority, thread, ownAgent, settings] =
       await Promise.all([
         this.orgMcpConnections(organization, agent, settingsRead, threadRead),
-        this.dispatcherAuthority(organization.id, dispatcherUserId),
+        memberAuthority(this.ctx.db, organization.id, dispatcherUserId),
         threadRead,
         agent,
         settingsRead,
@@ -435,12 +434,8 @@ export class SandboxDispatchClient {
       toolNames: resolveRunOrgFsKeys(thread),
       runScoped: new Set(),
     });
-    const mcp = await mintMcpEndpoint(
-      this.ctx,
-      this.virtualMcpId,
-      organization,
-      `${SANDBOX_HOSTED_HARNESS}-run`,
-      "thread",
+    const key = runKeyRequest({
+      access,
       threadId,
       /**
        * Exactly what this run mounts, never a wildcard. `self` (the resource
@@ -451,24 +446,35 @@ export class SandboxDispatchClient {
        * and org-fs keys are HTTP resource keys, not tools, so they go on the
        * key only.
        */
-      runKeyPermissions({
-        toolNames: [...selfTools, ...cmsKeys, ...orgFsKeys],
-        grants,
-      }),
-      orgFlagEnabled(settings?.flags, "sandbox_run_metadata")
+      toolNames: [...selfTools, ...cmsKeys, ...orgFsKeys],
+      grants,
+      runMetadata: orgFlagEnabled(settings?.flags, "sandbox_run_metadata")
         ? this.ctx.metadata?.runMetadata
         : undefined,
+    });
+    const mcp = await mintMcpEndpoint(
+      this.ctx,
+      this.virtualMcpId,
+      key.organization,
+      key.apiKeyName,
+      key.target,
+      key.threadId,
+      key.permissions,
+      key.runMetadata,
     );
     const ownIds = new Set(
       (ownAgent?.connections ?? []).map(
         (aggregation) => aggregation.connection_id,
       ),
     );
-    const { mounted, studioCli } = runStudioSurface({
-      organizationSlug: organization.slug,
+    const { mounted, studioCli, servers } = runSurfaceFor({
+      access,
+      key: mcp,
+      publicUrl: getPublicUrl(),
       selfTools,
       connections,
       ownIds,
+      projectMetadata: ownAgent?.metadata,
     });
     const who = resolveRunIdentity({
       organization,
@@ -483,18 +489,10 @@ export class SandboxDispatchClient {
       selfTools,
     });
     const identity = who ? runIdentityParagraph(who) : null;
-    const cli = studioCli
-      ? { studioCli: studioCliForRun(studioCli, ownAgent?.metadata) }
-      : {};
-    if (mounted.length === 0 || !organization.slug) {
+    const cli = studioCli ? { studioCli } : {};
+    if (servers.length === 0) {
       return { mcp, ...cli, identity };
     }
-    const servers = orgMcpServers({
-      publicUrl: getPublicUrl(),
-      organizationSlug: organization.slug,
-      headers: mcp.headers,
-      connections: mounted,
-    });
     const orgMcps = (
       await Promise.all(
         servers.map((server, i) => this.directMount(server, mounted[i]!)),
@@ -518,6 +516,7 @@ export class SandboxDispatchClient {
    * Only Claude Code has one; Codex gets no field.
    */
   private async memoryForRun(
+    access: RunAccess,
     userId: string,
     threadRead: Promise<Thread | null>,
     settingsRead: Promise<OrganizationSettings | null>,
@@ -529,6 +528,7 @@ export class SandboxDispatchClient {
       orgFsMounted: !getSettings().orgFsMountsDisabled,
       userId,
       thread,
+      scoped: access.conversations !== undefined,
     });
     return memory ? { memory } : {};
   }
@@ -560,49 +560,6 @@ export class SandboxDispatchClient {
       name: server.name,
       url,
       headers: { Authorization: `Bearer ${token.accessToken}` },
-    };
-  }
-
-  /**
-   * The dispatching user's role and custom-role statements — the authority the
-   * run's key is cut down to, for its connections and its Studio tools.
-   *
-   * The role is read from the member row rather than taken off the context: a
-   * dispatch can arrive from the board or a worker, where the context was not
-   * built from that user's session, and a missing role would silently strip
-   * every grant.
-   */
-  private async dispatcherAuthority(
-    organizationId: string,
-    dispatcherUserId: string,
-  ): Promise<{
-    role: string | undefined;
-    roleStatements: Permission[];
-    projectScope: string[] | null;
-  }> {
-    const member = await this.ctx.db
-      .selectFrom("member")
-      .select(["role"])
-      .where("organizationId", "=", organizationId)
-      .where("userId", "=", dispatcherUserId)
-      .executeTakeFirst();
-    const role = member?.role;
-    if (hasAdminRole(role ?? undefined)) {
-      return { role, roleStatements: [], projectScope: null };
-    }
-    const statements = await Promise.all(
-      rolesOf(role).map((one) =>
-        fetchRolePermissions(this.ctx.db, organizationId, one),
-      ),
-    );
-    return {
-      role,
-      roleStatements: statements.filter((statement): statement is Permission =>
-        Boolean(statement),
-      ),
-      // As `resolveCallerProjectScope` reads it: a built-in role (no stored
-      // statement) is unrestricted.
-      projectScope: unionProjectScopes(statements.map(getProjectScope)),
     };
   }
 
@@ -658,13 +615,17 @@ export class SandboxDispatchClient {
         CODEX_MODEL: null,
       });
     }
-    const organization = this.ctx.organization;
-    if (!organization) {
+    if (!this.ctx.organization) {
       throw new Error(
         `the ${SANDBOX_HOSTED_HARNESS} harness needs an organization on the context ` +
           `to mint its MCP endpoint; this run has none`,
       );
     }
+    const access = runAccessFor({
+      organization: this.ctx.organization,
+      runClass: this.ctx.metadata?.runMetadata?.[RUN_CLASS_METADATA_KEY],
+      threadId: input.threadId,
+    });
 
     // Resolved before the pod exists; model credential wins — see `mergeRunEnv`.
     const runEnv = mergeRunEnv(await resolveOrgRunEnv(this.ctx), modelEnv);
@@ -679,10 +640,10 @@ export class SandboxDispatchClient {
     // Read once: the thread and the org's flags shape both the MCP surface and the memory.
     const threadRead = this.ctx.storage.threads.get(input.threadId);
     const settingsRead = this.ctx.storage.organizationSettings.get(
-      organization.id,
+      access.host.id,
     );
     const { identity, ...studioSurface } = await this.mcpForRun(
-      organization,
+      access,
       input.threadId,
       input.user.id,
       agent,
@@ -711,7 +672,12 @@ export class SandboxDispatchClient {
       // The org's own MCP connections come alongside it (`orgMcps`), behind
       // the `coding_agent_org_mcps` flag — see `mcpForRun`.
       ...studioSurface,
-      ...(await this.memoryForRun(input.user.id, threadRead, settingsRead)),
+      ...(await this.memoryForRun(
+        access,
+        input.user.id,
+        threadRead,
+        settingsRead,
+      )),
       // Hosted Decopilot mounts no working directory; this harness edits the
       // checkout the daemon prepared.
       workspace: await this.resolveWorkspace(input.threadId, agent),
@@ -727,6 +693,7 @@ export class SandboxDispatchClient {
     const runId = daemonRunId(input.threadId, this.fenceToken);
     const { ctx, harnessId, virtualMcpId, branch, interactive, streamBuffer } =
       this;
+    const runScope = sandboxRunScope(access, input.threadId);
     const credentialProviderId = this.credential.providerId;
     // The repo the sandbox pushes to, whose token must outlive a long run.
     const repository =
@@ -762,6 +729,7 @@ export class SandboxDispatchClient {
             purpose: interactive ? "interactive" : "harness-run",
             // A continuation lost this sandbox; its claim surviving proves nothing.
             revalidate,
+            ...(runScope ? { runScope } : {}),
             // The longest silence in the run: pod boot, clone, and
             // (interactive) install. The chat has no per-thread stream here, so
             // this rides the org `/watch`. Only on a cold start — an
@@ -1529,7 +1497,7 @@ export function errorForTerminal(code: string, message: string): Error {
  */
 export function harnessSessionKey(
   input: HarnessStreamInput &
-    Partial<Pick<HarnessStreamInputWire, "orgMcps" | "memory">>,
+    Partial<Pick<HarnessStreamInputWire, "orgMcps" | "memory" | "studioCli">>,
 ): string {
   const {
     signal: _signal,
@@ -1541,6 +1509,12 @@ export function harnessSessionKey(
     workspace,
     ...session
   } = input;
+  // The org credentials are rewritten into the CLI session every turn, like
+  // `mcp`'s bearer. Replaced in place, so a key without them hashes as before.
+  if (session.studioCli?.orgs) {
+    const { orgs: _orgs, ...studioCli } = session.studioCli;
+    session.studioCli = studioCli;
+  }
   return createHash("sha256")
     .update(
       JSON.stringify({
@@ -1824,24 +1798,102 @@ export async function runConnectionCandidates<
 }
 
 /**
+ * What a run's key is minted with. The key's org is the run's host
+ * ({@link RunAccess}), never read off the context here. Pure, so the key a
+ * run gets stays pinned by the unit test.
+ */
+export function runKeyRequest(args: {
+  access: RunAccess;
+  threadId: string;
+  /** The `self` tools and resource keys the run may use. */
+  toolNames: readonly string[];
+  /** Per-connection grants, see `runKeyPermissions`. */
+  grants: Record<string, string[]>;
+  runMetadata: Record<string, string> | undefined;
+}): {
+  organization: { id: string; slug?: string; name?: string };
+  apiKeyName: string;
+  target: McpEndpointTarget;
+  threadId: string;
+  permissions: Record<string, string[]>;
+  runMetadata: Record<string, string> | undefined;
+} {
+  const { id, slug, name } = args.access.host;
+  return {
+    organization: { id, slug, name },
+    apiKeyName: `${SANDBOX_HOSTED_HARNESS}-run`,
+    target: "thread",
+    threadId: args.threadId,
+    permissions: runKeyPermissions({
+      toolNames: args.toolNames,
+      grants: args.grants,
+    }),
+    runMetadata: args.runMetadata,
+  };
+}
+
+/** The run's CLI surface, plus the connections it mounts and their servers. */
+export function runSurfaceFor<
+  T extends {
+    id: string;
+    title?: string | null;
+    slug?: string | null;
+    connection_url?: string | null;
+  },
+>(args: {
+  access: RunAccess;
+  /** The run's minted key, as `mintMcpEndpoint` returns it. */
+  key: { headers: Record<string, string>; expiresAt: number };
+  publicUrl: string;
+  selfTools: readonly string[];
+  connections: readonly T[];
+  ownIds: ReadonlySet<string>;
+  projectMetadata: object | null | undefined;
+}): {
+  mounted: T[];
+  servers: { name: string; url: string; headers: Record<string, string> }[];
+  studioCli?: HarnessStreamInputWire["studioCli"];
+} {
+  const { mounted, studioCli } = runStudioSurface(args);
+  const slug = args.access.host.slug;
+  const servers =
+    mounted.length > 0 && slug
+      ? orgMcpServers({
+          publicUrl: args.publicUrl,
+          organizationSlug: slug,
+          headers: args.key.headers,
+          connections: mounted,
+        })
+      : [];
+  if (!studioCli) return { mounted, servers };
+  return {
+    mounted,
+    servers,
+    studioCli: {
+      ...studioCliForRun(studioCli, args.projectMetadata),
+      orgs: studioCliOrgs(args.access, args.key),
+    },
+  };
+}
+
+/**
  * How a run reaches Studio and which of its granted connections it mounts as
  * MCP servers of their own. A sandbox sign-in server always is: the proxy
  * can't reach it. The agent's own aggregations are too, unless the run uses
- * the `decocms` CLI (every run in an org with a slug) and its key may call
+ * the `decocms` CLI (every run whose host org has a slug) and its key may call
  * them through Studio (`CONNECTION_TOOL_CALL`).
  */
 export function runStudioSurface<
   T extends { id: string; connection_url?: string | null },
 >(args: {
-  organizationSlug: string | undefined;
+  access: RunAccess;
   /** The `self` tools the run's key carries. */
   selfTools: readonly string[];
   connections: readonly T[];
   ownIds: ReadonlySet<string>;
 }): { mounted: T[]; studioCli?: { org: string } } {
-  const studioCli = args.organizationSlug
-    ? { org: args.organizationSlug }
-    : undefined;
+  const slug = args.access.host.slug;
+  const studioCli = slug ? { org: slug } : undefined;
   const ownViaStudio =
     studioCli !== undefined && args.selfTools.includes("CONNECTION_TOOL_CALL");
   const mounted = args.connections.filter(
@@ -1850,6 +1902,25 @@ export function runStudioSurface<
       signsInFromSandbox(connection.connection_url),
   );
   return studioCli ? { mounted, studioCli } : { mounted };
+}
+
+/**
+ * The CLI's credential per org slug. The run's key is minted in its host org
+ * only, so the host is the one org it can stand for; an org without a slug
+ * cannot be named by `--org`.
+ */
+function studioCliOrgs(
+  access: RunAccess,
+  key: { headers: Record<string, string>; expiresAt: number },
+): Record<string, { headers: Record<string, string>; expiresAt: number }> {
+  return Object.fromEntries(
+    access.orgs
+      .filter((org) => org.id === access.host.id && org.slug)
+      .map((org) => [
+        org.slug,
+        { headers: key.headers, expiresAt: key.expiresAt },
+      ]),
+  );
 }
 
 /**

@@ -84,6 +84,7 @@ import { getPublicUrl } from "../../core/server-constants";
 import { mintOrgFsConfigJson } from "../../file-storage/mount/provisioning";
 import { setSandboxMapEntry } from "./sandbox-map";
 import { lookupRecordedSandbox } from "./recorded-sandbox";
+import type { SandboxRunScope } from "@/harnesses/run-sandbox-scope";
 import {
   rotateReusedSandboxGitCredential,
   SandboxTokenRejectedError,
@@ -324,6 +325,13 @@ export async function ensureSandbox(
      * it.
      */
     revalidate?: boolean;
+    /**
+     * A conversation-scoped run's: its sandbox is keyed by it and mounts only
+     * its conversations, and is never recorded in or resumed from the
+     * sandboxMap, which is keyed by branch alone and shared with unscoped
+     * callers. The runner still resumes the scoped sandbox by its key.
+     */
+    runScope?: SandboxRunScope;
   },
   ctx: StudioContext,
 ): Promise<SandboxRecord> {
@@ -334,9 +342,10 @@ export async function ensureSandbox(
     metadata,
     sandboxUserId,
     recordThreadId,
-    agentEntry,
-    existing,
+    ...recorded
   } = await lookupRecordedSandbox(input, ctx);
+  const agentEntry = input.runScope ? null : recorded.agentEntry;
+  const existing = input.runScope ? null : recorded.existing;
 
   const runner = await getAgentSandboxProvider(ctx);
 
@@ -419,6 +428,7 @@ export async function ensureSandbox(
       existing: revalidate ? existing : null,
       runner,
       ...(input.purpose ? { purpose: input.purpose } : {}),
+      ...(input.runScope ? { runScope: input.runScope } : {}),
     });
   let provisioned: Awaited<ReturnType<typeof provision>>;
   try {
@@ -466,6 +476,8 @@ type StartParams = {
   purpose?: SandboxPurpose;
   /** See SANDBOX_START's `provider`. */
   provider?: SandboxProviderKind;
+  /** See `ensureSandbox`'s `runScope`. */
+  runScope?: SandboxRunScope;
 };
 
 /**
@@ -586,6 +598,7 @@ async function provisionSandbox(params: StartParams): Promise<{
     runner,
     purpose,
     provider,
+    runScope,
   } = params;
   const turnId = threadIdFromBranch(branch) ?? ctx.metadata?.threadId;
   const mark = (stage: string) =>
@@ -821,6 +834,7 @@ async function provisionSandbox(params: StartParams): Promise<{
     orgId,
     virtualMcpId,
     branch,
+    ...(runScope ? { scope: runScope.key } : {}),
   });
 
   // Org-fs mounts: mint an fs-scoped token and build the daemon config payload.
@@ -853,6 +867,7 @@ async function provisionSandbox(params: StartParams): Promise<{
         orgSlug,
         orgId,
         baseUrl: getPublicUrl(),
+        ...(runScope ? { runScope } : {}),
       });
     }
   }
@@ -929,6 +944,7 @@ async function provisionSandbox(params: StartParams): Promise<{
             ...(ctx.auth.user?.name ? { userName: ctx.auth.user.name } : {}),
           },
           ...(orgFsConfigJson ? { orgFsConfigJson } : {}),
+          ...(orgFsConfigJson && runScope ? { orgFsScoped: true } : {}),
         },
       );
     },
@@ -974,22 +990,31 @@ async function provisionSandbox(params: StartParams): Promise<{
     },
   };
 
-  await setSandboxMapEntry(
-    ctx.storage.virtualMcps,
-    virtualMcpId,
-    userId,
-    sandboxUserId,
-    branch,
-    entry,
-  );
-  // Thread-scoped branch: the agent write above is a no-op for the synthetic
-  // Decopilot agent, so also persist the record on the thread — the only place
-  // the frontend reads previewUrl/handle from for these sandboxes. Applies to
-  // EVERY provisioning path (load_repo, SANDBOX_START auto-start, fs tools).
-  // ctx fallback: a `pinnedRef` run is keyed by a real git ref, not `thread:<id>`.
-  const threadId = threadIdFromBranch(branch) ?? ctx.metadata?.threadId;
-  if (threadId) {
-    await setThreadSandboxMapEntry(ctx, threadId, sandboxUserId, branch, entry);
+  // An unscoped caller on this branch would resume a scoped run's record.
+  if (!runScope) {
+    await setSandboxMapEntry(
+      ctx.storage.virtualMcps,
+      virtualMcpId,
+      userId,
+      sandboxUserId,
+      branch,
+      entry,
+    );
+    // Thread-scoped branch: the agent write above is a no-op for the synthetic
+    // Decopilot agent, so also persist the record on the thread — the only place
+    // the frontend reads previewUrl/handle from for these sandboxes. Applies to
+    // EVERY provisioning path (load_repo, SANDBOX_START auto-start, fs tools).
+    // ctx fallback: a `pinnedRef` run is keyed by a real git ref, not `thread:<id>`.
+    const threadId = threadIdFromBranch(branch) ?? ctx.metadata?.threadId;
+    if (threadId) {
+      await setThreadSandboxMapEntry(
+        ctx,
+        threadId,
+        sandboxUserId,
+        branch,
+        entry,
+      );
+    }
   }
 
   mark("map-writes");

@@ -26,7 +26,8 @@ import type { ChannelVisibility, Database } from "./types";
  * Channels (migrations 276, 279, 284, 285, 292): connections to outside sources and what
  * their workers push through the ingestion route. Every read and write is
  * scoped by organization; ingestion is scoped by the connection its token
- * belongs to. A share key narrows reads further (`ChannelReadScope`).
+ * belongs to. A share key or a run's conversation scope narrows reads
+ * further (`ChannelReadScope`).
  */
 
 // ---------------------------------------------------------------------------
@@ -314,13 +315,24 @@ export interface ChannelParticipant {
  */
 const PARTICIPANT_SAMPLE = 300;
 
-/**
- * What a share key may read: external conversations carrying one of these
- * label values. `null` = no narrowing (the org's own members and keys).
- */
-export interface ChannelReadScope {
+/** What a share key may read: external conversations with one of these labels. */
+export interface ChannelShareReadScope {
+  kind?: "share";
   labelValueIds: string[];
 }
+
+/**
+ * What a run key with a conversation scope may read: these conversations and
+ * those with one of these labels, internal ones too. Neither reads nothing.
+ */
+export interface ChannelRunReadScope {
+  kind: "run";
+  conversations: { connectionId: string; conversationId: string }[];
+  labelValueIds: string[];
+}
+
+/** A read's narrowing. `null` = none (the org's own members and keys). */
+export type ChannelReadScope = ChannelShareReadScope | ChannelRunReadScope;
 
 /** A label to set, as the source names it. */
 export interface ChannelLabelInput {
@@ -513,9 +525,26 @@ function hasLabel(c: string, valueIds: string[]): RawBuilder<boolean> {
       and l.label_value_id in (${sql.join(valueIds)}))`;
 }
 
+/** Conversation `c` is one of these, or carries one of these label values. */
+function inRunScope(
+  c: string,
+  scope: ChannelRunReadScope,
+): RawBuilder<boolean> {
+  const listed =
+    scope.conversations.length === 0
+      ? sql<boolean>`false`
+      : sql<boolean>`(${sql.ref(`${c}.connection_id`)}, ${sql.ref(`${c}.external_id`)}) in (${sql.join(
+          scope.conversations.map(
+            (x) => sql`(${x.connectionId}, ${x.conversationId})`,
+          ),
+        )})`;
+  return sql<boolean>`(${listed} or ${hasLabel(c, scope.labelValueIds)})`;
+}
+
 /**
- * What conversation `c` must satisfy to be read: inside the share key's
- * scope (external, one of its labels) and, when asked, one of `labelValueIds`.
+ * What conversation `c` must satisfy to be read: inside the key's scope (a
+ * share key's: external, one of its labels; a run's: `inRunScope`) and, when
+ * asked, one of `labelValueIds`.
  */
 function conversationFilters(
   c: string,
@@ -523,7 +552,9 @@ function conversationFilters(
   labelValueIds?: string[],
 ): RawBuilder<boolean>[] {
   const filters: RawBuilder<boolean>[] = [];
-  if (scope) {
+  if (scope?.kind === "run") {
+    filters.push(inRunScope(c, scope));
+  } else if (scope) {
     filters.push(sql<boolean>`${sql.ref(`${c}.visibility`)} = 'external'`);
     filters.push(sql<boolean>`${sql.ref(`${c}.deleted_at`)} is null`);
     filters.push(hasLabel(c, scope.labelValueIds));
@@ -896,6 +927,32 @@ export class ChannelsStorage {
   }
 
   /**
+   * Which of these conversations a run's scope reads, each as
+   * `connectionId\0conversationId`.
+   */
+  async conversationsInScope(
+    organizationId: string,
+    conversations: { connectionId: string; conversationId: string }[],
+    scope: ChannelRunReadScope,
+  ): Promise<Set<string>> {
+    if (conversations.length === 0) return new Set();
+    const rows = await this.db
+      .selectFrom("channels.conversations as c")
+      .select(["c.connection_id", "c.external_id"])
+      .where("c.organization_id", "=", organizationId)
+      .where(
+        sql<boolean>`(c.connection_id, c.external_id) in (${sql.join(
+          conversations.map(
+            (x) => sql`(${x.connectionId}, ${x.conversationId})`,
+          ),
+        )})`,
+      )
+      .where(inRunScope("c", scope))
+      .execute();
+    return new Set(rows.map((r) => `${r.connection_id}\u0000${r.external_id}`));
+  }
+
+  /**
    * The org's connections that hold one of these conversations and can act
    * (a deployment admin linked them; none added with a key), each
    * conversation named with its connection's source, since an id is only
@@ -1044,13 +1101,14 @@ export class ChannelsStorage {
         people: row.person_count,
       },
       last_event_at: isoOrNull(row.last_event_at),
-      sync: scope
-        ? { linked_at: null, source_cursor_at: null, last_error: null }
-        : {
-            linked_at: isoOrNull(row.source_linked_at),
-            source_cursor_at: isoOrNull(row.source_cursor_at),
-            last_error: row.source_error,
-          },
+      sync:
+        scope && scope.kind !== "run"
+          ? { linked_at: null, source_cursor_at: null, last_error: null }
+          : {
+              linked_at: isoOrNull(row.source_linked_at),
+              source_cursor_at: isoOrNull(row.source_cursor_at),
+              last_error: row.source_error,
+            },
     };
   }
 
@@ -1781,7 +1839,8 @@ export class ChannelsStorage {
         last_message_at: isoOrNull(r.last_message_at),
         visibility: r.visibility,
         labels: labels.get(`${r.connection_id}\u0000${r.external_id}`) ?? [],
-        dispatcher_enabled: scope ? false : r.dispatcher_enabled,
+        dispatcher_enabled:
+          scope && scope.kind !== "run" ? false : r.dispatcher_enabled,
       })),
       nextCursor:
         rows.length > opts.limit && last
@@ -1879,7 +1938,10 @@ export class ChannelsStorage {
     );
   }
 
-  /** The labels on these conversations; under a share key, only its own. */
+  /**
+   * The labels on these conversations; under a share key, only its own. A
+   * run reads all of them: the conversations are already in its scope.
+   */
   private async labelsOf(
     organizationId: string,
     conversations: { connection_id: string; external_id: string }[],
@@ -1887,7 +1949,8 @@ export class ChannelsStorage {
   ): Promise<Map<string, ChannelConversationLabel[]>> {
     const byConversation = new Map<string, ChannelConversationLabel[]>();
     if (conversations.length === 0) return byConversation;
-    if (scope && scope.labelValueIds.length === 0) return byConversation;
+    const share = scope?.kind === "run" ? null : scope;
+    if (share && share.labelValueIds.length === 0) return byConversation;
     let q = this.db
       .selectFrom("channels.conversation_labels as l")
       .innerJoin("channels.label_values as v", "v.id", "l.label_value_id")
@@ -1907,7 +1970,7 @@ export class ChannelsStorage {
           conversations.map((c) => sql`(${c.connection_id}, ${c.external_id})`),
         )})`,
       );
-    if (scope) q = q.where("v.id", "in", scope.labelValueIds);
+    if (share) q = q.where("v.id", "in", share.labelValueIds);
     const rows = await q.orderBy("k.key").orderBy("v.value").execute();
     for (const r of rows) {
       const key = `${r.connection_id}\u0000${r.conversation_id}`;
@@ -2226,18 +2289,35 @@ export class ChannelsStorage {
   // Labels: the org's own vocabulary for who else may read a conversation.
   // -------------------------------------------------------------------------
 
-  /** The org's label keys with their values; under a share key, only its own. */
+  /**
+   * The org's label keys with their values; under a share key, only its own,
+   * and under a run's scope, only those on a conversation it reads.
+   */
   async listLabels(
     organizationId: string,
     scope: ChannelReadScope | null = null,
   ): Promise<ChannelLabelKey[]> {
-    if (scope && scope.labelValueIds.length === 0) return [];
+    if (scope && scope.kind !== "run" && scope.labelValueIds.length === 0) {
+      return [];
+    }
     let q = this.db
       .selectFrom("channels.label_keys as k")
       .leftJoin("channels.label_values as v", "v.key_id", "k.id")
       .select(["k.id as key_id", "k.key", "v.id as value_id", "v.value"])
       .where("k.organization_id", "=", organizationId);
-    if (scope) q = q.where("v.id", "in", scope.labelValueIds);
+    if (scope?.kind === "run") {
+      q = q.where(
+        sql<boolean>`exists (select 1 from channels.conversation_labels l
+          join channels.conversations c
+            on c.connection_id = l.connection_id
+            and c.external_id = l.conversation_id
+          where l.label_value_id = v.id
+            and c.organization_id = ${organizationId}
+            and ${sql.join(conversationFilters("c", scope), sql` and `)})`,
+      );
+    } else if (scope) {
+      q = q.where("v.id", "in", scope.labelValueIds);
+    }
     const rows = await q.orderBy("k.key").orderBy("v.value").execute();
     const keys = new Map<string, ChannelLabelKey>();
     for (const r of rows) {
