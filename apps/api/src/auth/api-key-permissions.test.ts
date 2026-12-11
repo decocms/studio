@@ -5,6 +5,7 @@ import type { Permission } from "../storage/types";
 import {
   checkApiKeyPermission,
   checkRolePermission,
+  intersectPermissions,
 } from "./api-key-permissions";
 
 describe("checkApiKeyPermission", () => {
@@ -253,6 +254,65 @@ describe("checkApiKeyPermission as a subset check (a child allowlist)", () => {
       }
     }
     expect(mismatches.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe("intersectPermissions", () => {
+  it("keeps only the calls the granted map allows", () => {
+    expect(
+      intersectPermissions(
+        { self: ["A", "B"], conn_a: ["READ"] },
+        { self: ["B", "C"], conn_a: ["*"], conn_b: ["*"] },
+      ),
+    ).toEqual({ self: ["B"], conn_a: ["READ"] });
+  });
+
+  it("reads the granted `*` resource, wildcards and denials", () => {
+    expect(
+      intersectPermissions(
+        { "*": ["*", "!DROP"], conn_a: ["!WRITE"] },
+        { self: ["A", "DROP"], conn_a: ["*"], conn_b: ["READ"] },
+      ),
+    ).toEqual({
+      self: ["A"],
+      conn_a: ["*", "!WRITE", "!DROP"],
+      conn_b: ["READ"],
+    });
+  });
+
+  it("reads the granted `connections` scope for connections, not `self`", () => {
+    expect(
+      intersectPermissions(
+        { connections: ["*", "!conn_b"] },
+        { self: ["A"], conn_a: ["READ"], conn_b: ["READ"] },
+      ),
+    ).toEqual({ conn_a: ["READ"] });
+  });
+
+  it("is empty when the granted map allows nothing", () => {
+    expect(intersectPermissions({}, { self: ["A"], conn_a: ["*"] })).toEqual(
+      {},
+    );
+    expect(
+      intersectPermissions({ "*": ["!*"] }, { self: ["A"], conn_a: ["*"] }),
+    ).toEqual({});
+  });
+
+  it("drops a requested `*` resource or `connections` scope", () => {
+    expect(
+      intersectPermissions(
+        { "*": ["*"] },
+        { "*": ["*"], connections: ["*"], self: ["A"] },
+      ),
+    ).toEqual({ self: ["A"] });
+  });
+
+  it("passes the subset check against the granted map", () => {
+    const granted = { "*": ["*", "!DROP"], connections: ["!conn_b"] };
+    const requested = { self: ["*"], conn_a: ["*"], conn_b: ["READ"] };
+    const both = intersectPermissions(granted, requested);
+    expect(checkApiKeyPermission(granted, requested)).toBe(false);
+    expect(checkApiKeyPermission(granted, both)).toBe(true);
   });
 });
 

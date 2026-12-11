@@ -14,5 +14,10 @@ export const API_KEY_MAX_EXPIRES_IN_DAYS = 365;
 export const API_KEY_MAX_EXPIRES_IN_SECONDS =
   API_KEY_MAX_EXPIRES_IN_DAYS * SECONDS_PER_DAY;
 
+/** The plugin's `minExpiresIn`; Better Auth refuses anything shorter. */
+export const API_KEY_MIN_EXPIRES_IN_SECONDS = 5 * 60;
+export const API_KEY_MIN_EXPIRES_IN_DAYS =
+  API_KEY_MIN_EXPIRES_IN_SECONDS / SECONDS_PER_DAY;
+
 /** What API_KEY_CREATE uses when `expiresIn` is omitted. */
 export const API_KEY_DEFAULT_EXPIRES_IN_SECONDS = 90 * SECONDS_PER_DAY;

@@ -17,9 +17,12 @@ import { CONNECTION_SCOPE_KEY } from "@decocms/shared/auth/connection-scope";
 import {
   deniedName,
   listDenies,
+  listFromFilter,
   listGrants,
   listsAllow,
   PERMISSION_WILDCARD,
+  type PermissionListFilter,
+  permissionListFilter,
 } from "@decocms/shared/auth/permission-list";
 import type { Permission } from "../storage/types";
 
@@ -148,6 +151,67 @@ function grantCovers(granted: Permission, requested: Permission): boolean {
     }
   }
   return true;
+}
+
+/**
+ * The calls both maps allow, as a map: each resource of `requested` cut to
+ * what `granted` allows on it, by the rules of {@link checkApiKeyPermission}.
+ * A resource left with nothing is dropped. `requested`'s `"*"` resource and
+ * `connections` scope are dropped too: no per-resource list says what they
+ * cover, and dropping only narrows.
+ */
+export function intersectPermissions(
+  granted: Permission,
+  requested: Permission,
+): Permission {
+  const both: Permission = {};
+  for (const [resource, tools] of Object.entries(requested)) {
+    if (resource === WILDCARD_RESOURCE || resource === CONNECTION_SCOPE_KEY) {
+      continue;
+    }
+    const filter = intersectFilters(
+      permissionListFilter(tools),
+      grantedFilter(granted, resource),
+    );
+    if (filter.kind === "only" && filter.names.length === 0) continue;
+    both[resource] = listFromFilter(filter);
+  }
+  return both;
+}
+
+/** What `map` allows on one resource, as `allowsCall` reads it. */
+function grantedFilter(
+  map: Permission,
+  resource: string,
+): PermissionListFilter {
+  const lists = [...(map[resource] ?? []), ...(map[WILDCARD_RESOURCE] ?? [])];
+  const connectionScope =
+    resource === "self" ? undefined : map[CONNECTION_SCOPE_KEY];
+  if (listDenies(connectionScope, resource)) return { kind: "only", names: [] };
+  if (listGrants(connectionScope, resource)) {
+    return permissionListFilter([
+      PERMISSION_WILDCARD,
+      ...lists.filter((entry) => deniedName(entry) !== null),
+    ]);
+  }
+  return permissionListFilter(lists);
+}
+
+function intersectFilters(
+  a: PermissionListFilter,
+  b: PermissionListFilter,
+): PermissionListFilter {
+  if (a.kind === "all") return b;
+  if (b.kind === "all") return a;
+  if (a.kind === "only" || b.kind === "only") {
+    const [only, other] = a.kind === "only" ? [a, b] : [b, a];
+    const keep =
+      other.kind === "only"
+        ? (name: string) => other.names.includes(name)
+        : (name: string) => !other.names.includes(name);
+    return { kind: "only", names: only.names.filter(keep) };
+  }
+  return { kind: "except", names: [...new Set([...a.names, ...b.names])] };
 }
 
 /** The names a list grants or denies, wildcard aside. */

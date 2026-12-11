@@ -4,6 +4,7 @@
  * Builds a StudioContext for background operations (automation recovery, cron,
  * event triggers) without an HTTP request. Verifies the user still has an
  * active membership in the organization before constructing the context.
+ * A run an API key started is rebuilt as that key, which must still be live.
  */
 
 import { AccessControl } from "@/core/access-control";
@@ -13,8 +14,9 @@ import {
   fetchRolePermissions,
   rebindOrgScope,
 } from "@/core/context-factory";
+import { getApiKeyForOrganization } from "@/core/sessionless-api-keys";
 import type { StudioContext } from "@/core/studio-context";
-import type { Database } from "@/storage/types";
+import type { Database, Permission } from "@/storage/types";
 import type { Kysely } from "kysely";
 import type { StudioContextFactory } from "@/automations/fire";
 
@@ -33,6 +35,7 @@ export function createAutomationContextFactory(
   return async (
     orgId: string,
     userId: string,
+    principal?: { apiKeyId?: string },
   ): Promise<StudioContext | null> => {
     // Verify org membership
     const membership = await deps.db
@@ -57,6 +60,26 @@ export function createAutomationContextFactory(
 
     // Create a base context (unauthenticated) and override auth/org/access fields
     const ctx = await ContextFactory.create();
+
+    // Re-read on every rebuild (resume, retry): a key revoked, disabled or
+    // expired since the run started leaves it no authority at all.
+    const apiKeyId = principal?.apiKeyId;
+    const key = apiKeyId
+      ? await getApiKeyForOrganization(ctx.authInstance, orgId, apiKeyId)
+      : null;
+    const keyExpiresAt = key?.expiresAt ? new Date(key.expiresAt) : undefined;
+    if (
+      apiKeyId &&
+      (!key ||
+        key.enabled === false ||
+        (keyExpiresAt && keyExpiresAt.getTime() <= Date.now()))
+    ) {
+      console.warn(
+        `[automationContextFactory] API key ${apiKeyId} is gone, disabled or expired in org ${orgId} — returning null`,
+      );
+      return null;
+    }
+
     ctx.auth.user = { id: userId, role: membership.role };
     ctx.organization = {
       id: membership.orgId,
@@ -72,6 +95,27 @@ export function createAutomationContextFactory(
       membership.role,
     );
 
+    // As `authenticateRequest` builds a key principal: its allowlist is the
+    // whole authorization, the owner's role never widens it.
+    const keyPermissions = key
+      ? ((key.permissions ?? {}) as Permission)
+      : undefined;
+    if (key) {
+      ctx.auth.apiKey = {
+        id: key.id,
+        name: key.name ?? "",
+        userId: key.userId,
+        metadata: (key.metadata ?? undefined) as
+          | Record<string, unknown>
+          | undefined,
+        ...(keyExpiresAt ? { expiresAt: keyExpiresAt } : {}),
+      };
+      ctx.auth.permissions = keyPermissions;
+      ctx.auth.permissionsOrganizationId = orgId;
+      ctx.auth.method = "apiKey";
+      if (keyExpiresAt) ctx.auth.credentialExpiresAt = keyExpiresAt;
+    }
+
     // Reconstruct boundAuth and access with the correct identity so that
     // permission checks use the automation user's role instead of stale
     // undefined values from the unauthenticated base context.
@@ -82,9 +126,10 @@ export function createAutomationContextFactory(
       db: deps.db,
       headers: new Headers(),
       role: membership.role,
-      permissions,
+      permissions: keyPermissions ?? permissions,
       userId,
       organizationId: orgId,
+      ...(key ? { apiKeyId: key.id, authMethod: "apiKey" as const } : {}),
     });
     ctx.access = new AccessControl(
       userId,

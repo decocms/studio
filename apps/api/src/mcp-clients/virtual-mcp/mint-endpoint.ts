@@ -23,6 +23,7 @@ import {
 import { getPublicUrl } from "@/core/server-constants";
 import { mintSignedGrant } from "@/core/signed-grant";
 import type { StudioContext } from "@/core/studio-context";
+import { childKeyUnder, parentKeyOf } from "@/tools/apiKeys/key-metadata";
 
 const MCP_KEY_TTL_SECONDS = 3600;
 
@@ -101,9 +102,18 @@ export function mcpKeyMetadata(args: {
   threadId?: string;
   runMetadata?: Record<string, string>;
   runScope?: RunScopeInput;
+  /** The key's lifetime, which its signed grants share. */
+  ttlSeconds?: number;
 }): Record<string, unknown> {
-  const { organization, target, threadId, runMetadata, runScope } = args;
-  const expiresAt = Date.now() + MCP_KEY_TTL_SECONDS * 1000;
+  const {
+    organization,
+    target,
+    threadId,
+    runMetadata,
+    runScope,
+    ttlSeconds = MCP_KEY_TTL_SECONDS,
+  } = args;
+  const expiresAt = Date.now() + ttlSeconds * 1000;
   return {
     organization: {
       id: organization.id,
@@ -162,7 +172,7 @@ export async function mintMcpEndpoint(
   url: string;
   headers: Record<string, string>;
   expiresAt: number;
-}> {
+} | null> {
   // Before minting: a throw after `apiKey.create` would leave a live 1h key
   // behind for a run that never starts.
   const url = mcpEndpointUrl({
@@ -172,20 +182,36 @@ export async function mintMcpEndpoint(
     target,
     ...(threadId ? { threadId } : {}),
   });
+  // A run started by an API key acts as that key: what it mints is cut to
+  // the key, or not minted at all (null) when nothing fits.
+  const child = childKeyUnder(parentKeyOf(ctx), {
+    permissions,
+    expiresIn: MCP_KEY_TTL_SECONDS,
+  });
+  if ("refused" in child) {
+    console.warn(
+      `[mint-endpoint] no ${apiKeyName} key minted: ${child.refused}`,
+    );
+    return null;
+  }
   const apiKey = await ctx.boundAuth.apiKey.create({
     name: apiKeyName,
     // The per-run key is the agent's own callback credential — it acts on
     // behalf of the user for the duration of the run. With no implicit default
     // (auth/index.ts), the scope must be explicit; see the parameter.
-    permissions,
-    expiresIn: MCP_KEY_TTL_SECONDS,
-    metadata: mcpKeyMetadata({
-      organization,
-      target,
-      threadId,
-      runMetadata,
-      runScope,
-    }),
+    permissions: child.permissions,
+    expiresIn: child.expiresIn,
+    metadata: {
+      ...mcpKeyMetadata({
+        organization,
+        target,
+        threadId,
+        runMetadata,
+        runScope,
+        ttlSeconds: child.expiresIn,
+      }),
+      ...child.metadata,
+    },
   });
   return {
     url,
@@ -196,6 +222,30 @@ export async function mintMcpEndpoint(
     // Wire-shape: HarnessStreamInputWire requires expiresAt for the
     // remote-cli path so the daemon can pre-empt expiry with a refresh
     // (v2 — currently only used for logging / forward-compat).
+    expiresAt: Date.now() + child.expiresIn * 1000,
+  };
+}
+
+/**
+ * A run's thread endpoint with no credential, for a run whose calling key
+ * allows none of its surface (`mintMcpEndpoint` returned null). The wire
+ * requires `mcp`; every call on this one is refused.
+ */
+export function uncredentialedRunEndpoint(args: {
+  publicUrl: string;
+  organization: { id: string; slug?: string };
+  threadId: string;
+}): { url: string; headers: Record<string, string>; expiresAt: number } {
+  const { publicUrl, organization, threadId } = args;
+  return {
+    url: mcpEndpointUrl({
+      publicUrl,
+      agentId: "",
+      organization,
+      target: "thread",
+      threadId,
+    }),
+    headers: { "x-org-id": organization.id },
     expiresAt: Date.now() + MCP_KEY_TTL_SECONDS * 1000,
   };
 }

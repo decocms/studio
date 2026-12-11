@@ -174,6 +174,8 @@ describe("hostedHarnessWorkflowFn's try/catch contract (Finding 1)", () => {
 
   function runtimeWithDispatchFn(
     dispatchRunFn: HostedHarnessRuntime["dispatchRunFn"],
+    studioContextFactory: HostedHarnessRuntime["studioContextFactory"] = async () =>
+      null,
   ) {
     const streamBuffer = {
       publishRawChunk: mock(() => Promise.resolve(true)),
@@ -181,7 +183,7 @@ describe("hostedHarnessWorkflowFn's try/catch contract (Finding 1)", () => {
     } as unknown as NonNullable<HostedHarnessRuntime["deps"]["streamBuffer"]>;
     const rt: HostedHarnessRuntime = {
       dispatchRunFn,
-      studioContextFactory: async () => null,
+      studioContextFactory,
       deps: {
         runRegistry: {} as HostedHarnessRuntime["deps"]["runRegistry"],
         cancelBroadcast: {} as HostedHarnessRuntime["deps"]["cancelBroadcast"],
@@ -210,6 +212,24 @@ describe("hostedHarnessWorkflowFn's try/catch contract (Finding 1)", () => {
     expect(dispatchRunFn).toHaveBeenCalledTimes(1);
     expect(streamBuffer.publishRawChunk).toHaveBeenCalledTimes(1);
     expect(streamBuffer.publishDone).toHaveBeenCalledTimes(1);
+  });
+
+  test("a key-started run rebuilds as its key, and does not run once the key is gone", async () => {
+    const dispatchRunFn = mock(() => Promise.resolve({ taskId: "run-1" }));
+    const principals: unknown[] = [];
+    runtimeWithDispatchFn(dispatchRunFn, async (_org, _user, principal) => {
+      principals.push(principal);
+      return null;
+    });
+
+    await expect(
+      runHostedHarness({
+        ...input,
+        request: { ...request, apiKeyId: "key-1" },
+      }),
+    ).rejects.toThrow("run principal lost mid-dispatch");
+    expect(principals).toEqual([{ apiKeyId: "key-1" }]);
+    expect(dispatchRunFn).not.toHaveBeenCalled();
   });
 
   // The prod failure of 2026-08-07: KEDA scaled in the worker holding a run,

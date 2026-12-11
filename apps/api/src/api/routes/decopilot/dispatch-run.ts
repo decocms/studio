@@ -390,6 +390,12 @@ export interface DispatchRunInput {
   mode: ChatMode;
   organizationId: string;
   userId: string;
+  /**
+   * The API key that started the run, when one did. The durable run rebuilds
+   * its context as that key (`StudioContextFactory`), so it never acts with
+   * more than the key allows; absent, it acts as `userId`.
+   */
+  apiKeyId?: string;
   taskId?: string;
   triggerId?: string;
   /** Per-run metadata forwarded to downstream MCP tool calls as the
@@ -450,6 +456,8 @@ export interface FrozenRunSnapshot {
 export interface DurableDispatchRunInput extends FrozenRunSnapshot {
   organizationId: string;
   userId: string;
+  /** See `DispatchRunInput.apiKeyId`. */
+  apiKeyId?: string;
   taskId: string;
   messageId: string;
   /** Required by the claimed execution type after the thread gate runs. */
@@ -553,6 +561,7 @@ export function buildDurableDispatchInput(
     harnessId: input.harnessId,
     organizationId: input.organizationId,
     userId: input.userId,
+    ...(input.apiKeyId !== undefined ? { apiKeyId: input.apiKeyId } : {}),
     taskId: input.taskId,
     messageId: options.messageId,
     ...(options.runFenceToken !== undefined
