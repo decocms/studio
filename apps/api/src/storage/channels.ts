@@ -173,6 +173,13 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
         .max(MAX_MENTIONS)
         .transform((ids) => [...new Set(ids.filter((m) => m.length > 0))])
         .optional(),
+      /**
+       * Brings a deleted message back. Opt-in: a source whose copies can
+       * arrive after its delete (the hub's, a worker's retry) would otherwise
+       * undo it. Only a source that re-reads the current state before each
+       * send (Jira) sets it.
+       */
+      restore: z.boolean().optional(),
     }),
   }),
   z.object({
@@ -739,6 +746,60 @@ export class ChannelsStorage {
     return connectionOf(row);
   }
 
+  /**
+   * A connection's conversations and what the source keeps on each (`raw`),
+   * for a native source to read back where an item goes.
+   */
+  async listConversationRaws(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<{ id: string; raw: Record<string, unknown> | null }[]> {
+    const rows = await this.db
+      .selectFrom("channels.conversations")
+      .select(["external_id", "raw"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("deleted_at", "is", null)
+      .orderBy("external_id")
+      .execute();
+    return rows.map((r) => ({
+      id: r.external_id,
+      raw: (r.raw as Record<string, unknown> | null) ?? null,
+    }));
+  }
+
+  /**
+   * A connection's messages not deleted, in `conversationIds`, by thread or
+   * by id: what a native source deletes when an item leaves.
+   */
+  async findMessages(
+    organizationId: string,
+    connectionId: string,
+    conversationIds: string[],
+    by: { threadId: string } | { id: string },
+  ): Promise<{ conversationId: string; id: string }[]> {
+    if (conversationIds.length === 0) return [];
+    let q = this.db
+      .selectFrom("channels.messages")
+      .select(["conversation_id", "external_id"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "in", conversationIds)
+      .where("deleted_at", "is", null);
+    q =
+      "threadId" in by
+        ? q.where("thread_id", "=", by.threadId)
+        : q.where("external_id", "=", by.id);
+    const rows = await q
+      .orderBy("conversation_id")
+      .orderBy("external_id")
+      .execute();
+    return rows.map((r) => ({
+      conversationId: r.conversation_id,
+      id: r.external_id,
+    }));
+  }
+
   /** An org's virtual connections (one, when `connectionId` is given). */
   async listVirtualConnections(
     organizationId: string,
@@ -1245,6 +1306,29 @@ export class ChannelsStorage {
   }
 
   /**
+   * Where a native source said each person's picture is (`raw.avatarUrl`,
+   * which ingestion writes), by person id.
+   */
+  async listPersonAvatarUrls(
+    connectionId: string,
+    ids: string[],
+  ): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("channels.people")
+      .select([
+        "external_id",
+        sql<string | null>`raw ->> 'avatarUrl'`.as("url"),
+      ])
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "in", ids)
+      .execute();
+    return new Map(
+      rows.flatMap((r) => (r.url ? [[r.external_id, r.url] as const] : [])),
+    );
+  }
+
+  /**
    * The pictures a worker uploaded for people of a connection, by person id:
    * the same note `recordAvatar` keeps, in one statement.
    */
@@ -1480,6 +1564,7 @@ export class ChannelsStorage {
       events.flatMap((e) => (e.type === "message.delete" ? [e.message] : [])),
       (m) => `${m.conversation_id}\u0000${m.id}`,
     );
+    const restored = messages.filter((m) => m.restore);
     const latest = new Map<string, Date>();
     for (const m of messages) {
       const prev = latest.get(m.conversation_id);
@@ -1645,6 +1730,15 @@ export class ChannelsStorage {
                 raw: keep("messages", "raw"),
                 updated_at: now,
                 ...addressedBy(connectionId),
+                ...(restored.length
+                  ? {
+                      deleted_at: sql<never>`case when (excluded.conversation_id, excluded.external_id) in (${sql.join(
+                        restored.map(
+                          (m) => sql`(${m.conversation_id}, ${m.id})`,
+                        ),
+                      )}) then null else messages.deleted_at end`,
+                    }
+                  : {}),
               }),
           )
           .returning([

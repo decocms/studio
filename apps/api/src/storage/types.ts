@@ -2922,6 +2922,18 @@ export interface OrgJiraIntegrationTable {
     string | null | undefined,
     string | null
   >;
+  /** Migration 302: vault-encrypted secret Jira signs deliveries with. */
+  webhook_signing_secret: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  /** Migration 302: the first validly signed delivery. */
+  webhook_signed_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
 }
 
 export interface OrgJiraIntegration {

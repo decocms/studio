@@ -181,6 +181,11 @@ import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
 } from "@/jira/dbos-jira-trigger-sweep";
+import {
+  JIRA_CHANNEL_QUEUE,
+  registerJiraChannelWorkflow,
+  setJiraChannelRuntime,
+} from "@/jira/dbos-jira-channel";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -1750,6 +1755,12 @@ export async function createApp(options: CreateAppOptions = {}) {
     encryptionKey: getSettings().encryptionKey,
   });
 
+  // Per Jira webhook delivery: the issue into its site's channel.
+  setJiraChannelRuntime({
+    db: database.db,
+    encryptionKey: getSettings().encryptionKey,
+  });
+
   // Every 5 minutes: email what's still unread, then prune the 30-day window.
   setNotificationDigestRuntime({ db: database.db });
 
@@ -2060,6 +2071,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
+  registerJiraChannelWorkflow();
   registerBoardTransitionWorkflows();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
@@ -2629,6 +2641,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     // the one thing an in-process token bucket could never be.
     await DBOS.registerQueue(GITHUB_READS_QUEUE, GITHUB_READS_QUEUE_PARAMS);
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
+    // One run per Jira issue at a time: an older read never lands last.
+    await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
     // The forecasting service runs one forecast per pod, on at most two pods.
     await DBOS.registerQueue(ORDER_FORECAST_QUEUE, { concurrency: 2 });
     await reconcileAutomationSchedules(automationsStorage);

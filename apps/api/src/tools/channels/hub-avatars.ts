@@ -9,6 +9,8 @@
  *   to the bearer Studio holds for it (CHANNELS_WORKER_WHATSAPP_TOKEN).
  * - The others: the hub's `channels.persons.photo_url`, a public CDN address
  *   (or `wa:<id>` when the person's best picture is their WhatsApp one).
+ * - A native source (Jira): the address its ingestion kept in the person's
+ *   `raw.avatarUrl`.
  *
  * Nothing says when a picture changed, so each person is looked at again
  * once a day and the file is rewritten only when its bytes differ. What is
@@ -20,6 +22,7 @@ import type { Kysely } from "kysely";
 import type { Pool } from "pg";
 import { sniffAvatarType } from "@/file-storage/user-fs";
 import {
+  createGuardedRedirectFetch,
   createNoRedirectFetch,
   guardAgainstPrivateUrl,
 } from "@/mcp-clients/url-security";
@@ -128,7 +131,7 @@ async function readCapped(res: Response): Promise<Uint8Array | null> {
 export function makeAvatarFetcher(deps: {
   /** The WhatsApp worker, which serves WhatsApp pictures. */
   whatsapp: ChannelWorker | undefined;
-  fetchFn?: typeof fetch;
+  fetchFn?: (url: string | URL, init?: RequestInit) => Promise<Response>;
   /** Why a URL may not be fetched, or null (`guardAgainstPrivateUrl`). */
   guard?: (url: string) => Promise<string | null>;
 }): FetchAvatar {
@@ -352,6 +355,44 @@ export async function syncConnectionAvatars(
   } catch (err) {
     console.warn(
       `[channels-forwarder] avatars of connection ${connection.id} skipped: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
+/**
+ * The avatar pass of a native connection, after an ingest: people due (at
+ * most once a day each), from the address their ingestion kept. Redirects
+ * are followed, each hop vetted: a Jira avatar address may be a Gravatar
+ * that redirects to Atlassian's default picture. Never throws.
+ */
+export async function syncNativeAvatars(
+  db: Kysely<Database>,
+  organizationId: string,
+  connection: { id: string; source: string },
+): Promise<void> {
+  const storage = new ChannelsStorage(db);
+  try {
+    const result = await syncAvatars(
+      {
+        storage,
+        photoUrls: (_source, ids) =>
+          storage.listPersonAvatarUrls(connection.id, ids),
+        fetchAvatar: makeAvatarFetcher({
+          whatsapp: undefined,
+          fetchFn: createGuardedRedirectFetch(guardAgainstPrivateUrl),
+        }),
+        files: avatarFiles(db, organizationId),
+      },
+      connection,
+    );
+    if (result.failed) {
+      console.warn(
+        `[channels-native] avatars of connection ${connection.id}: ${result.failed} of ${result.checked} failed: ${result.error}`,
+      );
+    }
+  } catch (err) {
+    console.warn(
+      `[channels-native] avatars of connection ${connection.id} skipped: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }

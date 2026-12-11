@@ -11,12 +11,13 @@
  * backlog included.
  */
 
-import { retry } from "@decocms/shared/std";
+import { RetryError, retry } from "@decocms/shared/std";
 import { getSettings } from "@/settings";
 import { type AdfMedia, markdownToAdf } from "./markdown-adf";
 import {
   collectWikiMentionAccountIds,
   mentionMarkdown,
+  plainMentionMarkdown,
   UNKNOWN_MENTION,
   wikiToMarkdown,
 } from "./wiki-markdown";
@@ -135,6 +136,33 @@ const CHANGELOG_PAGE_SIZE = 1000;
 /** An issue with more moves than this is not one a rule reasons about. */
 const MAX_CHANGELOG_PAGES = 5;
 
+/** A channel thread mirrors at most this much of an issue's history. */
+const MAX_CHANNEL_CHANGELOG_PAGES = 20;
+const MAX_CHANNEL_COMMENTS = 2_000;
+
+/** A board as its channel conversation keeps it. */
+export interface JiraChannelBoard {
+  id: string;
+  name: string;
+  type: string;
+  projectKey: string | null;
+  filterId: string | null;
+  scopeJql: string;
+  projectKeys: string[];
+  columns: Array<{ name: string; statusIds: string[] }>;
+}
+
+/**
+ * An issue read for its channel thread, as Jira sent it (the mapper
+ * validates). `commentsComplete` is false when a cap cut them short.
+ */
+export interface JiraChannelIssueRead {
+  issue: unknown;
+  comments: unknown[];
+  commentsComplete: boolean;
+  changelog: unknown[];
+}
+
 function asString(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
@@ -191,10 +219,33 @@ class JiraRequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** What `Retry-After` asked for, when Jira sent one. */
+    readonly retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = "JiraRequestError";
   }
+}
+
+/** `Retry-After` in seconds or as an HTTP date. */
+function parseRetryAfter(header: string | null): number | null {
+  if (!header) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const at = Date.parse(header);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+
+/**
+ * For a 429 or a 5xx from Jira, how long it asked to wait (0 when it named
+ * no time); null for any other failure, which waiting won't fix.
+ */
+export function jiraRetryDelayMs(error: unknown): number | null {
+  // Reads give up through `retry`, whose RetryError carries the last failure.
+  const failure = error instanceof RetryError ? error.cause : error;
+  if (!(failure instanceof JiraRequestError)) return null;
+  if (failure.status !== 429 && failure.status < 500) return null;
+  return failure.retryAfterMs ?? 0;
 }
 
 /**
@@ -359,6 +410,7 @@ export class JiraClient {
         throw new JiraRequestError(
           `Jira ${path} failed (${response.status}): ${body.slice(0, 300)}`,
           response.status,
+          parseRetryAfter(response.headers.get("retry-after")),
         );
       }
       // Transition POSTs answer 204 with an empty body.
@@ -522,7 +574,13 @@ export class JiraClient {
     const config = await this.request<{ filter?: { id?: string } | null }>(
       `/rest/agile/1.0/board/${id}/configuration`,
     );
-    const filterId = config.filter?.id;
+    return this.scopeOf(id, config.filter?.id);
+  }
+
+  private async scopeOf(
+    id: string,
+    filterId: string | undefined,
+  ): Promise<string> {
     if (filterId && /^\d+$/.test(String(filterId))) {
       let jql: string;
       try {
@@ -548,6 +606,133 @@ export class JiraClient {
       );
     }
     return `project = ${JSON.stringify(projectKey)}`;
+  }
+
+  /**
+   * What a board's channel conversation keeps of it: its name and type, its
+   * scope (by the same rule as {@link getBoardScopeJql}, so an unreadable
+   * filter fails), the projects it spans and its columns' status ids.
+   */
+  async getChannelBoard(boardId: string): Promise<JiraChannelBoard> {
+    const id = assertBoardId(boardId);
+    const config = await this.request<{
+      filter?: { id?: string } | null;
+      columnConfig?: {
+        columns?: Array<{ name?: string; statuses?: Array<{ id?: string }> }>;
+      };
+    }>(`/rest/agile/1.0/board/${id}/configuration`);
+    const filterId = config.filter?.id ? String(config.filter.id) : null;
+    const scopeJql = await this.scopeOf(id, filterId ?? undefined);
+    const board = await this.request<{
+      name?: string;
+      type?: string;
+      location?: { projectKey?: string } | null;
+    }>(`/rest/agile/1.0/board/${id}`);
+    const projectKeys = new Set<string>();
+    for (let startAt = 0; projectKeys.size < 1000; ) {
+      const page = await this.request<{
+        values?: Array<{ key?: string }>;
+        isLast?: boolean;
+      }>(
+        `/rest/agile/1.0/board/${id}/project?startAt=${startAt}&maxResults=50`,
+      );
+      const values = page.values ?? [];
+      for (const project of values) {
+        if (project.key) projectKeys.add(project.key);
+      }
+      if (page.isLast !== false || values.length === 0) break;
+      startAt += values.length;
+    }
+    const projectKey = board.location?.projectKey ?? null;
+    if (projectKey) projectKeys.add(projectKey);
+    return {
+      id,
+      name: board.name ?? `Board ${id}`,
+      type: board.type ?? "unknown",
+      projectKey,
+      filterId,
+      scopeJql,
+      projectKeys: [...projectKeys].sort(),
+      columns: (config.columnConfig?.columns ?? []).map((column) => ({
+        name: column.name ?? "",
+        statusIds: (column.statuses ?? []).flatMap((status) =>
+          status.id ? [String(status.id)] : [],
+        ),
+      })),
+    };
+  }
+
+  /**
+   * Whether an issue matches a board's scope (`getBoardScopeJql`'s answer).
+   * Unlike {@link isOnBoard}, a 400 throws: the issue was just read, so a
+   * refused query says the scope is broken, not that the issue is off it.
+   */
+  async matchesScope(scopeJql: string, issueId: string): Promise<boolean> {
+    if (!/^\d+$/.test(issueId)) {
+      throw new Error(`Invalid Jira issue id: ${issueId}`);
+    }
+    const query = new URLSearchParams({
+      jql: narrowJql(scopeJql, `id = ${issueId}`),
+      maxResults: "1",
+      fields: "id",
+    });
+    const page = await this.request<{ issues?: unknown[] }>(
+      `/rest/api/3/search/jql?${query}`,
+    );
+    return (page.issues?.length ?? 0) > 0;
+  }
+
+  /**
+   * One issue as its channel thread mirrors it: every field, the schema of
+   * each (to find the sprint field, whose id differs per site), its whole
+   * changelog and its comments. Null when Jira says it doesn't exist, which
+   * is also what it says to a credential that may no longer see it.
+   */
+  async getChannelIssue(issueId: string): Promise<JiraChannelIssueRead | null> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}`;
+    let issue: {
+      fields?: { comment?: { comments?: unknown[]; total?: number } | null };
+      changelog?: { histories?: unknown[]; total?: number } | null;
+    };
+    try {
+      issue = await this.request(`${path}?fields=*all&expand=changelog,schema`);
+    } catch (err) {
+      if (err instanceof JiraRequestError && err.status === 404) return null;
+      throw err;
+    }
+    let changelog = issue.changelog?.histories ?? [];
+    if ((issue.changelog?.total ?? 0) > changelog.length) {
+      changelog = [];
+      for (let page = 0; page < MAX_CHANNEL_CHANGELOG_PAGES; page++) {
+        const result = await this.request<{
+          values?: unknown[];
+          isLast?: boolean;
+        }>(`${path}/changelog?startAt=${changelog.length}&maxResults=100`);
+        const values = result.values ?? [];
+        changelog.push(...values);
+        if (result.isLast !== false || values.length === 0) break;
+      }
+    }
+    const embedded = issue.fields?.comment;
+    let comments = embedded?.comments ?? [];
+    let commentsComplete = comments.length >= (embedded?.total ?? 0);
+    if (!commentsComplete) {
+      comments = [];
+      for (;;) {
+        const page = await this.request<{
+          comments?: unknown[];
+          total?: number;
+        }>(
+          `${path}/comment?startAt=${comments.length}&maxResults=100&orderBy=created`,
+        );
+        const values = page.comments ?? [];
+        comments.push(...values);
+        commentsComplete = comments.length >= (page.total ?? 0);
+        if (commentsComplete || values.length === 0) break;
+        if (comments.length >= MAX_CHANNEL_COMMENTS) break;
+      }
+    }
+    return { issue, comments, commentsComplete, changelog };
   }
 
   /**
@@ -1137,6 +1322,18 @@ interface AdfNode {
   text?: string;
   attrs?: Record<string, unknown> & MentionAttrs;
   content?: unknown[];
+  marks?: unknown[];
+}
+
+/**
+ * How a body is rendered: a card's summary drops marks and media
+ * (`jiraBodyToText`), a channel message keeps them (`adfToMarkdown`).
+ */
+interface AdfRender {
+  marks: boolean;
+  mention(attrs: MentionAttrs | undefined): string;
+  /** A `media`/`mediaInline` node; "" drops it. */
+  media(attrs: Record<string, unknown> | undefined): string;
 }
 
 function adfNode(value: unknown): AdfNode | null {
@@ -1156,24 +1353,25 @@ function attrText(node: AdfNode, key: string): string {
  * The inline run of a node: text, breaks, mentions, and the small widgets ADF
  * uses for links, emoji and dates.
  *
- * Marks (bold, links, code) are dropped: the card is a summary that links back
- * to the issue, and re-deriving `[text](href)` from mark ranges is a different
- * job from keeping the body readable. Anything unrecognized recurses, so a node
- * type Atlassian adds later still contributes its text instead of vanishing.
+ * Without `r.marks`, marks (bold, links, code) are dropped: the card is a
+ * summary that links back to the issue. Anything unrecognized recurses, so a
+ * node type Atlassian adds later still contributes its text instead of
+ * vanishing.
  */
-function inlineText(
-  value: unknown,
-  names: ReadonlyMap<string, string>,
-): string {
+function inlineText(value: unknown, r: AdfRender): string {
   const node = adfNode(value);
   if (!node) return "";
   switch (node.type) {
     case "text":
-      return node.text ?? "";
+      return r.marks
+        ? markedText(node.text ?? "", marksOf(node))
+        : (node.text ?? "");
     case "hardBreak":
       return "\n";
     case "mention":
-      return mentionText(node.attrs, names);
+      return r.mention(node.attrs);
+    case "mediaInline":
+      return r.media(node.attrs);
     case "emoji":
       return attrText(node, "text") || attrText(node, "shortName");
     case "inlineCard":
@@ -1184,10 +1382,83 @@ function inlineText(
     case "status":
       return attrText(node, "text");
     default:
-      return adfChildren(node)
-        .map((child) => inlineText(child, names))
-        .join("");
+      return inlineChildren(node, r);
   }
+}
+
+interface AdfMark {
+  type: string;
+  href: string | null;
+}
+
+function marksOf(node: AdfNode): AdfMark[] {
+  return (Array.isArray(node.marks) ? node.marks : []).flatMap((value) => {
+    const mark = adfNode(value);
+    if (!mark?.type) return [];
+    const href = mark.attrs?.href;
+    return [{ type: mark.type, href: typeof href === "string" ? href : null }];
+  });
+}
+
+/** Adjacent text with the same marks renders as one run: `**a****b**` would
+ *  not read as bold. */
+function inlineChildren(node: AdfNode, r: AdfRender): string {
+  const children = adfChildren(node);
+  if (!r.marks) return children.map((child) => inlineText(child, r)).join("");
+  const runs: Array<string | { text: string; marks: AdfMark[]; key: string }> =
+    [];
+  for (const child of children) {
+    const text = adfNode(child);
+    if (text?.type !== "text") {
+      runs.push(inlineText(child, r));
+      continue;
+    }
+    const marks = marksOf(text);
+    const key = JSON.stringify(marks);
+    const last = runs.at(-1);
+    if (typeof last === "object" && last.key === key) {
+      last.text += text.text ?? "";
+    } else {
+      runs.push({ text: text.text ?? "", marks, key });
+    }
+  }
+  return runs
+    .map((run) =>
+      typeof run === "string" ? run : markedText(run.text, run.marks),
+    )
+    .join("");
+}
+
+/** Only addresses a reader can follow safely; anything else stays text. */
+function safeHref(href: string | null): string | null {
+  if (!href || !/^(https?:|mailto:)/i.test(href.trim())) return null;
+  return href.trim().replace(/[\s()<>]/g, (c) => encodeURIComponent(c));
+}
+
+function codeSpan(text: string): string {
+  const longest = Math.max(
+    0,
+    ...[...text.matchAll(/`+/g)].map((match) => match[0].length),
+  );
+  const fence = "`".repeat(longest + 1);
+  return longest ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
+/** Markers hug the text: `** bold **` is not bold, so edge spaces go outside. */
+function markedText(text: string, marks: AdfMark[]): string {
+  const [, lead = "", core = "", trail = ""] =
+    /^(\s*)([\s\S]*?)(\s*)$/.exec(text) ?? [];
+  if (core === "" || marks.length === 0) return text;
+  const has = (type: string) => marks.some((mark) => mark.type === type);
+  let out = has("code") ? codeSpan(core) : core;
+  if (has("em")) out = `*${out}*`;
+  if (has("strong")) out = `**${out}**`;
+  if (has("strike")) out = `~~${out}~~`;
+  const href = safeHref(
+    marks.find((mark) => mark.type === "link")?.href ?? null,
+  );
+  if (href) out = `[${out}](${href})`;
+  return lead + out + trail;
 }
 
 /** Indent every line but the first, so a list item's second paragraph stays
@@ -1213,7 +1484,7 @@ function prefixLines(text: string, prefix: string): string {
  *  marker. `marker` decides bullet vs number vs checkbox. */
 function listText(
   node: AdfNode,
-  names: ReadonlyMap<string, string>,
+  r: AdfRender,
   marker: (item: AdfNode, index: number) => string,
 ): string {
   const items = adfChildren(node)
@@ -1222,7 +1493,7 @@ function listText(
   return items
     .map((item, index) => {
       const bullet = marker(item, index);
-      const body = blockTexts(adfChildren(item), names).join("\n\n");
+      const body = blockTexts(adfChildren(item), r).join("\n\n");
       return bullet + hangingIndent(body, bullet.length);
     })
     .join("\n");
@@ -1237,10 +1508,10 @@ function listText(
  * pair as one literal backslash and the pipe as a live column separator — the
  * exact break the escape exists to prevent.
  */
-function cellText(value: unknown, names: ReadonlyMap<string, string>): string {
+function cellText(value: unknown, r: AdfRender): string {
   const node = adfNode(value);
   if (!node) return "";
-  return blockTexts(adfChildren(node), names)
+  return blockTexts(adfChildren(node), r)
     .join(" ")
     .replace(/\s*\n\s*/g, " ")
     .replace(/\\/g, "\\\\")
@@ -1255,11 +1526,11 @@ function cellText(value: unknown, names: ReadonlyMap<string, string>): string {
  * header cells: markdown has no way to render a table without one, and a body
  * row promoted to a header reads far better than a table that does not render.
  */
-function tableText(node: AdfNode, names: ReadonlyMap<string, string>): string {
+function tableText(node: AdfNode, r: AdfRender): string {
   const rows = adfChildren(node)
     .map(adfNode)
     .filter((row): row is AdfNode => row?.type === "tableRow")
-    .map((row) => adfChildren(row).map((cell) => cellText(cell, names)));
+    .map((row) => adfChildren(row).map((cell) => cellText(cell, r)));
   if (rows.length === 0) return "";
   const width = Math.max(...rows.map((row) => row.length));
   const line = (cells: string[]) =>
@@ -1274,12 +1545,9 @@ function tableText(node: AdfNode, names: ReadonlyMap<string, string>): string {
 
 /** The block-level nodes of one container, each rendered whole, with the empty
  *  ones dropped so a stray media node does not leave a blank paragraph. */
-function blockTexts(
-  values: unknown[],
-  names: ReadonlyMap<string, string>,
-): string[] {
+function blockTexts(values: unknown[], r: AdfRender): string[] {
   return values
-    .map((value) => blockText(value, names))
+    .map((value) => blockText(value, r))
     .filter((text) => text.trim() !== "");
 }
 
@@ -1293,55 +1561,56 @@ function blockTexts(
  * else, so a table came out as its cells run together and a list as its items
  * run together — the text was all present and none of it was readable.
  */
-function blockText(value: unknown, names: ReadonlyMap<string, string>): string {
+function blockText(value: unknown, r: AdfRender): string {
   const node = adfNode(value);
   if (!node) return "";
   switch (node.type) {
     case "doc":
-      return blockTexts(adfChildren(node), names).join("\n\n");
+      return blockTexts(adfChildren(node), r).join("\n\n");
     case "heading": {
       const level = Number(node.attrs?.level);
       const depth = Number.isInteger(level)
         ? Math.min(Math.max(level, 1), 6)
         : 1;
-      return `${"#".repeat(depth)} ${inlineText(node, names)}`;
+      return `${"#".repeat(depth)} ${inlineText(node, r)}`;
     }
     case "bulletList":
-      return listText(node, names, () => "- ");
+      return listText(node, r, () => "- ");
     case "orderedList": {
       const start = Number(node.attrs?.order);
       const first = Number.isInteger(start) && start > 0 ? start : 1;
-      return listText(node, names, (_item, index) => `${first + index}. `);
+      return listText(node, r, (_item, index) => `${first + index}. `);
     }
     case "taskList":
-      return listText(node, names, (item) =>
+      return listText(node, r, (item) =>
         attrText(item, "state") === "DONE" ? "- [x] " : "- [ ] ",
       );
-    case "codeBlock":
-      return `\`\`\`${attrText(node, "language")}\n${inlineText(node, names)}\n\`\`\``;
+    case "codeBlock": {
+      const code = inlineText(node, { ...r, marks: false });
+      // A fence the code itself contains would end the block early.
+      const fence = r.marks && code.includes("```") ? "````" : "```";
+      return `${fence}${attrText(node, "language")}\n${code}\n${fence}`;
+    }
     case "blockquote":
     case "panel":
-      return prefixLines(
-        blockTexts(adfChildren(node), names).join("\n\n"),
-        "> ",
-      );
+      return prefixLines(blockTexts(adfChildren(node), r).join("\n\n"), "> ");
     case "rule":
       return "---";
     case "table":
-      return tableText(node, names);
+      return tableText(node, r);
     case "expand":
     case "nestedExpand": {
       const title = attrText(node, "title").trim();
-      const body = blockTexts(adfChildren(node), names).join("\n\n");
+      const body = blockTexts(adfChildren(node), r).join("\n\n");
       return title ? `**${title}**\n\n${body}` : body;
     }
     case "media":
-      return "";
+      return r.media(node.attrs);
     case "mediaSingle":
     case "mediaGroup":
-      return blockTexts(adfChildren(node), names).join("\n\n");
+      return blockTexts(adfChildren(node), r).join("\n\n");
     default:
-      return inlineText(node, names);
+      return inlineText(node, r);
   }
 }
 
@@ -1357,7 +1626,48 @@ export function jiraBodyToText(
 ): string {
   if (typeof adf === "string") return wikiToMarkdown(adf, names);
   if (!adf || typeof adf !== "object") return "";
-  return blockText(adf, names);
+  return blockText(adf, {
+    marks: false,
+    mention: (attrs) => mentionText(attrs, names),
+    media: () => "",
+  });
+}
+
+/**
+ * Jira rich body → the markdown a channel message keeps: what
+ * {@link jiraBodyToText} renders, plus marks (bold, italics, code, strike,
+ * links), mentions as `@Name`, and media as a placeholder naming the
+ * attachment it shows when one of `attachments` has its file name.
+ */
+export function adfToMarkdown(
+  body: unknown,
+  opts: {
+    names?: ReadonlyMap<string, string>;
+    attachments?: ReadonlyArray<{ filename: string }>;
+  } = {},
+): string {
+  const names = opts.names ?? new Map<string, string>();
+  const mention = (id: string | undefined, label: string | undefined) =>
+    plainMentionMarkdown(label ?? (id ? names.get(id) : undefined));
+  if (typeof body === "string") return wikiToMarkdown(body, names, mention);
+  if (!body || typeof body !== "object") return "";
+  const files = new Set((opts.attachments ?? []).map((a) => a.filename));
+  return blockText(body, {
+    marks: true,
+    mention: (attrs) =>
+      mention(
+        typeof attrs?.id === "string" && attrs.id !== "" ? attrs.id : undefined,
+        mentionLabel(attrs) ?? undefined,
+      ),
+    media: (attrs) => {
+      // The node addresses a media-services id, not the attachment's; the
+      // file name in `alt` is what ties it to one.
+      const alt = typeof attrs?.alt === "string" ? attrs.alt : "";
+      return files.has(alt)
+        ? `[attachment: ${alt.replace(/([\\[\]])/g, "\\$1")}]`
+        : "[attachment]";
+    },
+  });
 }
 
 /**

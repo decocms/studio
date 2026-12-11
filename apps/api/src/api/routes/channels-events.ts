@@ -57,6 +57,7 @@ import type { StudioContext } from "@/core/studio-context";
 import { mintOrgFsUploadToken } from "@/file-storage/upload-grant";
 import {
   CHANNEL_TOKEN_PREFIX,
+  type ChannelEvent,
   ChannelEventSchema,
   type TokenConnection,
 } from "@/storage/channels";
@@ -75,8 +76,19 @@ const MAX_BODY_SIZE = 1_048_576; // 1MB
 const MAX_UPLOAD_REQUEST_SIZE = 16_384;
 const TOKEN = new RegExp(`^${CHANNEL_TOKEN_PREFIX}[0-9a-f]{64}$`);
 
+/** `restore` is for Studio's own sources only: a worker's copies of a
+ *  message can arrive after its delete. */
+function withoutRestore(event: ChannelEvent): ChannelEvent {
+  if (event.type !== "message.upsert" || event.message.restore === undefined) {
+    return event;
+  }
+  const message = { ...event.message };
+  delete message.restore;
+  return { ...event, message };
+}
+
 const ChannelEventsBodySchema = z.object({
-  events: z.array(ChannelEventSchema).min(1).max(500),
+  events: z.array(ChannelEventSchema.transform(withoutRestore)).min(1).max(500),
 });
 
 type Env = {

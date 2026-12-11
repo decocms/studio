@@ -1,7 +1,9 @@
 import { describe, expect, it, mock } from "bun:test";
 import {
+  adfToMarkdown,
   collectMentionAccountIds,
   jiraBodyToText,
+  jiraRetryDelayMs,
   assertBoardId,
   normalizeSiteUrl,
   textToAdf,
@@ -1185,6 +1187,186 @@ describe("JiraClient.isOnBoard", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("adfToMarkdown", () => {
+  const doc = (...content: unknown[]) => ({ type: "doc", version: 1, content });
+  const p = (...content: unknown[]) => ({ type: "paragraph", content });
+  const text = (value: string, ...marks: unknown[]) => ({
+    type: "text",
+    text: value,
+    ...(marks.length ? { marks } : {}),
+  });
+
+  it("keeps marks, with edge spaces outside the markers", () => {
+    const body = doc(
+      p(
+        text("Plain "),
+        text("bold ", { type: "strong" }),
+        text("italic", { type: "em" }),
+        text(" and "),
+        text("gone", { type: "strike" }),
+        text(", "),
+        text("x = 1", { type: "code" }),
+        text(", "),
+        text("a link", {
+          type: "link",
+          attrs: { href: "https://example.com/a b" },
+        }),
+      ),
+    );
+    expect(adfToMarkdown(body)).toBe(
+      "Plain **bold** *italic* and ~~gone~~, `x = 1`, [a link](https://example.com/a%20b)",
+    );
+  });
+
+  it("joins adjacent runs with the same marks, nests marks, and drops unsafe links", () => {
+    const strong = { type: "strong" };
+    const body = doc(
+      p(
+        text("one ", strong),
+        text("two", strong),
+        text(" "),
+        text("both", strong, { type: "em" }),
+        text(" "),
+        text("click", { type: "link", attrs: { href: "javascript:alert(1)" } }),
+        text(" "),
+        text("a`b", { type: "code" }),
+      ),
+    );
+    expect(adfToMarkdown(body)).toBe("**one two** ***both*** click `` a`b ``");
+  });
+
+  it("renders headings, lists, quotes and code blocks", () => {
+    const item = (value: string) => ({
+      type: "listItem",
+      content: [p(text(value))],
+    });
+    const body = doc(
+      { type: "heading", attrs: { level: 2 }, content: [text("Steps")] },
+      { type: "bulletList", content: [item("first"), item("second")] },
+      { type: "orderedList", attrs: { order: 3 }, content: [item("third")] },
+      { type: "blockquote", content: [p(text("quoted", { type: "em" }))] },
+      {
+        type: "codeBlock",
+        attrs: { language: "md" },
+        content: [text("```\nnested")],
+      },
+    );
+    expect(adfToMarkdown(body)).toBe(
+      [
+        "## Steps",
+        "- first\n- second",
+        "3. third",
+        "> *quoted*",
+        "````md\n```\nnested\n````",
+      ].join("\n\n"),
+    );
+  });
+
+  it("renders mentions as @Name, from the node or the directory", () => {
+    const body = doc(
+      p(
+        { type: "mention", attrs: { id: "acc-1", text: "@Ana Souza" } },
+        text(" and "),
+        { type: "mention", attrs: { id: "acc-2" } },
+        text(" and "),
+        { type: "mention", attrs: { id: "acc-3" } },
+      ),
+    );
+    expect(
+      adfToMarkdown(body, { names: new Map([["acc-2", "Bea_Lima"]]) }),
+    ).toBe("@Ana Souza and @Bea\\_Lima and @unknown");
+  });
+
+  it("names the attachment a media node shows, when it can tell which", () => {
+    const media = (alt?: string) => ({
+      type: "mediaSingle",
+      content: [{ type: "media", attrs: { id: "uuid", type: "file", alt } }],
+    });
+    const body = doc(media("screen [1].png"), media("other.png"), media());
+    expect(
+      adfToMarkdown(body, { attachments: [{ filename: "screen [1].png" }] }),
+    ).toBe("[attachment: screen \\[1\\].png]\n\n[attachment]\n\n[attachment]");
+  });
+
+  it("converts a wiki-markup body, mentions as @Name", () => {
+    expect(
+      adfToMarkdown("*Done* by [~accountid:acc-1]", {
+        names: new Map([["acc-1", "Ana"]]),
+      }),
+    ).toBe("**Done** by @Ana");
+  });
+
+  it("leaves jiraBodyToText as it was: no marks, no media", () => {
+    const body = doc(p(text("bold", { type: "strong" })), {
+      type: "mediaSingle",
+      content: [{ type: "media", attrs: {} }],
+    });
+    expect(jiraBodyToText(body)).toBe("bold");
+  });
+});
+
+describe("JiraClient channel reads", () => {
+  const client = () =>
+    new JiraClient("https://example.atlassian.net", "e@example.com", "tok");
+
+  async function withFetch<T>(
+    handler: (url: URL) => Response,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = mock(async (input: unknown) =>
+      handler(new URL(String(input))),
+    ) as unknown as typeof fetch;
+    try {
+      return await run();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  it("fails a board whose filter it can't read, instead of reading its project", async () => {
+    await withFetch(
+      (url) =>
+        url.pathname.endsWith("/configuration")
+          ? Response.json({ filter: { id: "77" } })
+          : url.pathname.endsWith("/filter/77")
+            ? new Response("no", { status: 403 })
+            : Response.json({ location: { projectKey: "EX" } }),
+      async () => {
+        await expect(client().getChannelBoard("42")).rejects.toThrow(
+          "cannot read",
+        );
+      },
+    );
+  });
+
+  it("says how long a 429 asked to wait, after its own retries", async () => {
+    await withFetch(
+      () =>
+        new Response("slow down", {
+          status: 429,
+          headers: { "Retry-After": "30" },
+        }),
+      async () => {
+        const err = await client()
+          .getChannelIssue("10001")
+          .catch((e: unknown) => e);
+        expect(jiraRetryDelayMs(err)).toBe(30_000);
+      },
+    );
+    expect(jiraRetryDelayMs(new Error("network"))).toBeNull();
+  });
+
+  it("reads a missing issue as null", async () => {
+    await withFetch(
+      () => new Response("Issue does not exist", { status: 404 }),
+      async () => {
+        expect(await client().getChannelIssue("10001")).toBeNull();
+      },
+    );
   });
 });
 
