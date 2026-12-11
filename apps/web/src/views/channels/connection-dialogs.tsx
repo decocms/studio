@@ -103,11 +103,14 @@ export function ConnectDialog({
     onSuccess: async ({ connection, token }) => {
       setExternalId("");
       setName("");
-      onCreated({
-        token,
-        name: connectionLabel(connection),
-        rotated: false,
-      });
+      // Every source this picker offers gets a token; only Jira gets none.
+      if (token) {
+        onCreated({
+          token,
+          name: connectionLabel(connection),
+          rotated: false,
+        });
+      }
       await queryClient.invalidateQueries({
         queryKey: KEYS.channelsConnections(org.id),
       });

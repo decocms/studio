@@ -18,12 +18,16 @@ import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
 import { syncNativeAvatars } from "@/tools/channels/hub-avatars";
+import { channelOrgFs } from "@/tools/channels/channel-org-fs";
+import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
 import {
   deleteJiraIssue,
   deleteJiraMessage,
   ingestJiraIssue,
   type JiraChannelDeps,
+  type JiraChannelTarget,
 } from "./channel-ingest";
+import { copyJiraMedia, type JiraMediaDeps } from "./channel-media";
 import { attachmentMessageId, commentMessageId } from "./channel-mapper";
 import { JiraClient, jiraRetryDelayMs, normalizeSiteUrl } from "./client";
 
@@ -103,7 +107,7 @@ export function setJiraChannelRuntime(rt: JiraChannelRuntime): void {
   runtime = rt;
 }
 
-function requireRuntime(): JiraChannelRuntime {
+export function requireJiraChannelRuntime(): JiraChannelRuntime {
   if (!runtime) {
     throw new Error(
       "[jira-channel] runtime not initialized — setJiraChannelRuntime() must run before the workflow fires",
@@ -119,49 +123,94 @@ export type JiraChannelOutcome =
   | { status: "retry"; delayMs: number; error: string }
   | { status: "error"; error: string };
 
+/** What the channel's jobs run with: the connection, its reads and writes. */
+export interface JiraChannelJob {
+  target: JiraChannelTarget;
+  channels: ChannelsStorage;
+  client: JiraClient;
+  deps: JiraChannelDeps;
+}
+
 /**
- * One delivery, folded to an outcome — the step body must never throw. An
- * org without `channels_enabled` ingests nothing, the same gate as the hub
- * forwarder's.
+ * The integration's channel job, or why there is none: an org without
+ * `channels_enabled` ingests nothing, the same gate as the hub forwarder's.
+ * `media: false` leaves files `pending` (a test without object storage).
+ */
+export async function jiraChannelJob(
+  rt: JiraChannelRuntime,
+  integrationId: string,
+  opts: { avatars?: boolean; media?: boolean } = {},
+): Promise<JiraChannelJob | { skipped: string }> {
+  const integration = await new JiraIntegrationStorage(
+    rt.db,
+    new CredentialVault(rt.encryptionKey),
+  ).getById(integrationId);
+  if (!integration?.connectionId) return { skipped: "no channel connection" };
+  const settings = await new OrganizationSettingsStorage(rt.db).get(
+    integration.organizationId,
+  );
+  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
+    return { skipped: "channels not enabled" };
+  }
+  const target = {
+    organizationId: integration.organizationId,
+    connectionId: integration.connectionId,
+    siteUrl: normalizeSiteUrl(integration.siteUrl),
+  };
+  const connection = { id: integration.connectionId, source: "jira" };
+  const channels = new ChannelsStorage(rt.db);
+  const client = new JiraClient(
+    integration.siteUrl,
+    integration.email,
+    integration.apiToken,
+  );
+  const fs =
+    opts.media === false ? null : channelOrgFs(rt.db, target.organizationId);
+  const media: JiraMediaDeps | null = fs && {
+    channels,
+    client,
+    write: async (path, bytes, contentType) => {
+      // Counted against the org's `home` quota, like any file there.
+      await fs.write(MEDIA_VOLUME, path, bytes, {
+        actor: MEDIA_ACTOR,
+        contentType,
+      });
+    },
+  };
+  return {
+    target,
+    channels,
+    client,
+    deps: {
+      channels,
+      db: rt.db,
+      orgFs: fs,
+      client,
+      afterPeople: opts.avatars
+        ? () => syncNativeAvatars(rt.db, target.organizationId, connection)
+        : undefined,
+      copyMedia: media
+        ? async (conversationId, ids) => {
+            await copyJiraMedia(media, target, conversationId, ids);
+          }
+        : undefined,
+    },
+  };
+}
+
+/**
+ * One delivery, folded to an outcome — the step body must never throw.
  */
 export async function runJiraChannelEvent(
   rt: JiraChannelRuntime,
   integrationId: string,
   event: JiraChannelEvent,
-  opts: { avatars?: boolean } = {},
+  opts: { avatars?: boolean; media?: boolean } = {},
 ): Promise<JiraChannelOutcome> {
   try {
-    const integration = await new JiraIntegrationStorage(
-      rt.db,
-      new CredentialVault(rt.encryptionKey),
-    ).getById(integrationId);
-    if (!integration?.connectionId) {
-      return { status: "skipped", reason: "no channel connection" };
-    }
-    const settings = await new OrganizationSettingsStorage(rt.db).get(
-      integration.organizationId,
-    );
-    if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
-      return { status: "skipped", reason: "channels not enabled" };
-    }
-    const target = {
-      organizationId: integration.organizationId,
-      connectionId: integration.connectionId,
-      siteUrl: normalizeSiteUrl(integration.siteUrl),
-    };
-    const connection = { id: integration.connectionId, source: "jira" };
-    const deps: JiraChannelDeps = {
-      channels: new ChannelsStorage(rt.db),
-      db: rt.db,
-      client: new JiraClient(
-        integration.siteUrl,
-        integration.email,
-        integration.apiToken,
-      ),
-      afterPeople: opts.avatars
-        ? () => syncNativeAvatars(rt.db, target.organizationId, connection)
-        : undefined,
-    };
+    const job = await jiraChannelJob(rt, integrationId, opts);
+    if ("skipped" in job) return { status: "skipped", reason: job.skipped };
+    const { deps, target } = job;
     if (event.kind === "issue") {
       const result = await ingestJiraIssue(deps, target, event.issueId);
       return {
@@ -189,7 +238,7 @@ async function jiraChannelWorkflowFn(
   integrationId: string,
   event: JiraChannelEvent,
 ): Promise<void> {
-  const rt = requireRuntime();
+  const rt = requireJiraChannelRuntime();
   for (let attempt = 1; ; attempt++) {
     const outcome = await DBOS.runStep(
       () => runJiraChannelEvent(rt, integrationId, event, { avatars: true }),

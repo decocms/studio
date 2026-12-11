@@ -499,12 +499,14 @@ export function jiraPeopleEvents(parsed: JiraParsedIssue): ChannelEvent[] {
 
 /**
  * The board as its conversation. `scopeJqlAt` dates the scope so ingestion
- * knows when to read it again.
+ * knows when to read it again. `cursor`, how far the backfill and the sweep
+ * read (`channel-sync.ts`), is carried over: the event replaces `raw` whole.
  */
 export function boardConversationEvent(
   site: { host: string },
   board: JiraChannelBoard,
   at: Date,
+  cursor?: unknown,
 ): ChannelEvent {
   const labels = [
     { key: "jira_site", value: site.host },
@@ -527,6 +529,7 @@ export function boardConversationEvent(
         scopeJqlAt: at.toISOString(),
         projectKeys: board.projectKeys,
         columns: board.columns,
+        ...(cursor && typeof cursor === "object" ? { cursor } : {}),
       },
       labels,
     },

@@ -486,8 +486,11 @@ const keepUnlessWithheld = (column: string) =>
  * message that doesn't know where its files are (the hub's) must not undo
  * what a worker stored: an attachment that names neither `path` nor `media`
  * takes both from the stored one at its position, when that is the same file
- * (same `name` and `type`). Anything else replaces the stored list as given,
- * and a withheld or deleted message keeps nothing.
+ * (same `name` and `type`). So does one that comes `pending` with no `path`
+ * over a stored one with `media`: a source re-sending the file it sent
+ * before (Jira's re-read) doesn't know whether Studio copied it, left it at
+ * the source, or how many tries it took. Anything else replaces the stored
+ * list as given, and a withheld or deleted message keeps nothing.
  */
 const mergedAttachments = sql<never>`case
   when excluded.raw @> '{"withheld": true}'::jsonb then null
@@ -501,13 +504,18 @@ const mergedAttachments = sql<never>`case
       case
         when jsonb_typeof(incoming.value) = 'object'
           and jsonb_typeof(stored.value) = 'object'
-          and stored.value ? 'path'
           and not incoming.value ? 'path'
-          and not incoming.value ? 'media'
           and incoming.value ->> 'name' is not distinct from stored.value ->> 'name'
           and incoming.value ->> 'type' is not distinct from stored.value ->> 'type'
+          and (
+            (stored.value ? 'path' and not incoming.value ? 'media')
+            or (incoming.value #>> '{media,status}' = 'pending'
+              and stored.value ? 'media')
+          )
         then incoming.value
-          || jsonb_build_object('path', stored.value -> 'path')
+          || case when stored.value ? 'path'
+            then jsonb_build_object('path', stored.value -> 'path')
+            else '{}'::jsonb end
           || case when stored.value ? 'media'
             then jsonb_build_object('media', stored.value -> 'media')
             else '{}'::jsonb end
@@ -753,19 +761,71 @@ export class ChannelsStorage {
   async listConversationRaws(
     organizationId: string,
     connectionId: string,
-  ): Promise<{ id: string; raw: Record<string, unknown> | null }[]> {
-    const rows = await this.db
+    opts: { deleted?: boolean } = {},
+  ): Promise<
+    { id: string; raw: Record<string, unknown> | null; deleted: boolean }[]
+  > {
+    let q = this.db
       .selectFrom("channels.conversations")
-      .select(["external_id", "raw"])
+      .select(["external_id", "raw", "deleted_at"])
       .where("organization_id", "=", organizationId)
-      .where("connection_id", "=", connectionId)
-      .where("deleted_at", "is", null)
-      .orderBy("external_id")
-      .execute();
+      .where("connection_id", "=", connectionId);
+    if (!opts.deleted) q = q.where("deleted_at", "is", null);
+    const rows = await q.orderBy("external_id").execute();
     return rows.map((r) => ({
       id: r.external_id,
       raw: (r.raw as Record<string, unknown> | null) ?? null,
+      deleted: r.deleted_at !== null,
     }));
+  }
+
+  /**
+   * Soft-deletes a connection's conversations (`deleted`), keeping their
+   * messages, or brings them back. Returns the ids that changed.
+   */
+  async setConversationsDeleted(
+    organizationId: string,
+    connectionId: string,
+    conversationIds: string[],
+    deleted: boolean,
+  ): Promise<string[]> {
+    if (conversationIds.length === 0) return [];
+    const rows = await this.db
+      .updateTable("channels.conversations")
+      .set({ deleted_at: deleted ? sql`now()` : null, updated_at: sql`now()` })
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "in", conversationIds)
+      .where("deleted_at", deleted ? "is" : "is not", null)
+      .returning("external_id")
+      .execute();
+    return rows.map((r) => r.external_id);
+  }
+
+  /**
+   * Merges `patch` into a conversation's `raw.cursor`, where a native source
+   * keeps how far it has read. `at` only moves forward.
+   */
+  async mergeConversationCursor(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    patch: Record<string, unknown> & { at?: string },
+  ): Promise<void> {
+    const cursor = sql`coalesce(conversations.raw -> 'cursor', '{}'::jsonb)`;
+    const at =
+      patch.at === undefined
+        ? sql`'{}'::jsonb`
+        : sql`jsonb_build_object('at', greatest(${cursor} ->> 'at', ${patch.at}::text))`;
+    await this.db
+      .updateTable("channels.conversations")
+      .set({
+        raw: sql`coalesce(conversations.raw, '{}'::jsonb) || jsonb_build_object('cursor', ${cursor} || ${JSON.stringify(patch)}::jsonb || ${at})`,
+      })
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", conversationId)
+      .execute();
   }
 
   /**
@@ -776,12 +836,15 @@ export class ChannelsStorage {
     organizationId: string,
     connectionId: string,
     conversationIds: string[],
-    by: { threadId: string } | { id: string },
-  ): Promise<{ conversationId: string; id: string }[]> {
+    by: { threadId: string } | { threadIds: string[] } | { id: string },
+  ): Promise<
+    { conversationId: string; id: string; threadId: string | null }[]
+  > {
     if (conversationIds.length === 0) return [];
+    if ("threadIds" in by && by.threadIds.length === 0) return [];
     let q = this.db
       .selectFrom("channels.messages")
-      .select(["conversation_id", "external_id"])
+      .select(["conversation_id", "external_id", "thread_id"])
       .where("organization_id", "=", organizationId)
       .where("connection_id", "=", connectionId)
       .where("conversation_id", "in", conversationIds)
@@ -789,7 +852,9 @@ export class ChannelsStorage {
     q =
       "threadId" in by
         ? q.where("thread_id", "=", by.threadId)
-        : q.where("external_id", "=", by.id);
+        : "threadIds" in by
+          ? q.where("thread_id", "in", by.threadIds)
+          : q.where("external_id", "=", by.id);
     const rows = await q
       .orderBy("conversation_id")
       .orderBy("external_id")
@@ -797,7 +862,140 @@ export class ChannelsStorage {
     return rows.map((r) => ({
       conversationId: r.conversation_id,
       id: r.external_id,
+      threadId: r.thread_id,
     }));
+  }
+
+  /**
+   * When each of `ids` in a connection's conversation was last written,
+   * deleted ones included: what a native source compares a read with, so an
+   * older read doesn't land over a newer one.
+   */
+  async messageWrittenAt(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    ids: string[],
+  ): Promise<Map<string, Date>> {
+    if (ids.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "updated_at"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("external_id", "in", ids)
+      .execute();
+    return new Map(
+      rows.map((r) => [r.external_id, new Date(r.updated_at as Date | string)]),
+    );
+  }
+
+  /**
+   * A conversation's thread roots not deleted (a message whose id is its
+   * thread's) with an id starting with `prefix`, last written before
+   * `writtenBefore`.
+   */
+  async listThreadRoots(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    prefix: string,
+    writtenBefore: Date,
+  ): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select("external_id")
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("deleted_at", "is", null)
+      .whereRef("thread_id", "=", "external_id")
+      .where(sql<boolean>`starts_with(external_id, ${prefix})`)
+      .where("updated_at", "<", writtenBefore)
+      .orderBy("external_id")
+      .execute();
+    return rows.map((r) => r.external_id);
+  }
+
+  /**
+   * Messages of a conversation, not deleted, with an attachment whose file
+   * is still `pending`: what Studio copies for a native source.
+   */
+  async listPendingMediaMessages(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    limit: number,
+  ): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select("external_id")
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("deleted_at", "is", null)
+      .where(
+        sql<boolean>`jsonb_typeof(attachments) = 'array' and attachments @> '[{"media": {"status": "pending"}}]'::jsonb`,
+      )
+      .orderBy("external_id")
+      .limit(limit)
+      .execute();
+    return rows.map((r) => r.external_id);
+  }
+
+  /** The stored attachments of messages of one conversation, not deleted. */
+  async listMessageAttachments(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    ids: string[],
+  ): Promise<{ id: string; attachments: ChannelAttachment[] }[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "attachments"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("external_id", "in", ids)
+      .where("deleted_at", "is", null)
+      .orderBy("external_id")
+      .execute();
+    return rows.map((r) => ({
+      id: r.external_id,
+      attachments: Array.isArray(r.attachments)
+        ? (r.attachments as ChannelAttachment[])
+        : [],
+    }));
+  }
+
+  /**
+   * Replaces the attachments of a message not deleted, as Studio settled
+   * their files. False when the message is gone.
+   */
+  async setMessageAttachments(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    id: string,
+    attachments: ChannelAttachment[],
+  ): Promise<boolean> {
+    const res = await this.db
+      .updateTable("channels.messages")
+      .set({
+        attachments: JSON.stringify(
+          z.array(AttachmentSchema).parse(attachments),
+        ),
+        updated_at: sql`now()`,
+      })
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("external_id", "=", id)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows) > 0;
   }
 
   /** An org's virtual connections (one, when `connectionId` is given). */
@@ -1234,7 +1432,7 @@ export class ChannelsStorage {
   /** A clean sync: the cursor moves (when given) and the last error clears. */
   async recordSourceSync(
     connectionId: string,
-    cursor: { at: string; id: string } | null,
+    cursor: { at: string; id: string | null } | null,
   ): Promise<void> {
     await this.db
       .updateTable("channels.connections")

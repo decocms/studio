@@ -1,0 +1,565 @@
+/**
+ * Connecting a Jira site as a channel and its setup actions, through the
+ * channel tools, against real Postgres with Jira faked at its HTTP
+ * boundary. Backfills are recorded instead of started: no DBOS here
+ * (`channel-sync.integration.test.ts` runs them).
+ */
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+} from "bun:test";
+import { sql } from "kysely";
+import {
+  getCachedBuiltinRoleStatements,
+  resolveBuiltinRolePermission,
+} from "../../../auth/builtin-role-permission";
+import { AccessControl } from "../../../core/access-control";
+import type {
+  BoundAuthClient,
+  StudioContext,
+} from "../../../core/studio-context";
+import type { StudioDatabase } from "../../../database";
+import {
+  closeTestPgDatabase,
+  connectTestPgDatabase,
+  resetTestPgDatabase,
+  seedCommonTestPgFixtures,
+} from "../../../database/test-db-pg";
+import { CredentialVault } from "../../../encryption/credential-vault";
+import { ChannelsStorage } from "../../../storage/channels";
+import { JiraIntegrationStorage } from "../../../storage/jira-integrations";
+import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
+import type { Permission } from "../../../storage/types";
+import { UserStorage } from "../../../storage/user";
+import {
+  CHANNELS_ACTION_CALL,
+  CHANNELS_CONNECTION_CREATE,
+  NOT_ITS_CONVERSATION,
+} from "../index";
+import { ChannelRefusal } from "../refusal";
+import { __setJiraBackfillStarterForTesting } from "./jira";
+
+const ORG = "org_1";
+const USER = "user_1";
+const KEY = "0".repeat(64);
+const HOST = "example.atlassian.net";
+const CLOUD_ID = "0b1c2d3e-0000-4000-8000-000000000042";
+
+const BOARDS: Record<
+  string,
+  { name: string; type: string; filter: string; jql: string }
+> = {
+  "42": {
+    name: "Team board",
+    type: "scrum",
+    filter: "77",
+    jql: 'project = "EX"',
+  },
+  "43": {
+    name: "Ops board",
+    type: "kanban",
+    filter: "78",
+    jql: 'project = "EX" AND labels = "ops"',
+  },
+};
+
+function fakeJira() {
+  const state = {
+    token: "good-token",
+    cloudId: CLOUD_ID as string | null,
+    unreadableBoard: null as string | null,
+  };
+  const calls: string[] = [];
+  const handle = (url: URL, auth: string | null): unknown => {
+    const path = url.pathname;
+    const expected = `Basic ${Buffer.from(`bot@example.com:${state.token}`).toString("base64")}`;
+    if (path === "/_edge/tenant_info") {
+      return state.cloudId
+        ? { cloudId: state.cloudId }
+        : new Response("no", { status: 404 });
+    }
+    if (auth !== expected) return new Response("Unauthorized", { status: 401 });
+    if (path === "/rest/api/3/myself") {
+      return { accountId: "acc-bot", displayName: "Bot" };
+    }
+    if (path === "/rest/agile/1.0/board") {
+      return {
+        values: Object.entries(BOARDS).map(([id, b]) => ({
+          id: Number(id),
+          name: b.name,
+          type: b.type,
+          location: { projectKey: "EX", projectName: "Example" },
+        })),
+        isLast: true,
+      };
+    }
+    const board = path.match(/^\/rest\/agile\/1\.0\/board\/(\d+)(\/.*)?$/);
+    if (board?.[1]) {
+      const b = BOARDS[board[1]];
+      if (!b || board[1] === state.unreadableBoard) {
+        return new Response("Board does not exist", { status: 404 });
+      }
+      if (board[2] === "/configuration") {
+        return {
+          filter: { id: b.filter },
+          columnConfig: {
+            columns: [
+              { name: "To Do", statuses: [{ id: "10000" }] },
+              { name: "Done", statuses: [{ id: "10001" }, { id: "10002" }] },
+            ],
+          },
+        };
+      }
+      if (board[2] === "/project")
+        return { values: [{ key: "EX" }], isLast: true };
+      return { name: b.name, type: b.type, location: { projectKey: "EX" } };
+    }
+    const filter = path.match(/^\/rest\/api\/3\/filter\/(\d+)$/)?.[1];
+    if (filter) {
+      const b = Object.values(BOARDS).find((x) => x.filter === filter);
+      return { jql: `${b?.jql} ORDER BY Rank ASC` };
+    }
+    return new Response(`not stubbed: ${path}`, { status: 404 });
+  };
+  const fetchMock = mock(async (input: unknown, init?: RequestInit) => {
+    const url = new URL(String(input));
+    calls.push(`${url.pathname}${url.search}`);
+    const headers = new Headers(init?.headers);
+    const out = handle(url, headers.get("authorization"));
+    return out instanceof Response ? out : Response.json(out);
+  });
+  return { state, calls, fetchMock };
+}
+
+function boundAuth(): BoundAuthClient {
+  return {
+    isApiKeyPrincipal: false,
+    hasPermission: async (requested: Permission) =>
+      resolveBuiltinRolePermission(
+        "owner",
+        requested,
+        getCachedBuiltinRoleStatements(),
+      ) === "grant",
+  } as unknown as BoundAuthClient;
+}
+
+describe("Jira as a channel connection (real Postgres)", () => {
+  let database: StudioDatabase;
+  let channels: ChannelsStorage;
+  let jiraIntegrations: JiraIntegrationStorage;
+  let jira: ReturnType<typeof fakeJira>;
+  let backfills: Array<Record<string, unknown>>;
+  const originalFetch = globalThis.fetch;
+
+  const ctx = (tool: string): StudioContext =>
+    ({
+      auth: { user: { id: USER, email: "member@example.com", role: "owner" } },
+      organization: { id: ORG, slug: ORG, name: ORG },
+      access: new AccessControl(
+        USER,
+        tool,
+        boundAuth(),
+        "owner",
+        "self",
+        undefined,
+        ORG,
+      ),
+      storage: {
+        channels,
+        jiraIntegrations,
+        users: new UserStorage(database.db),
+        organizationSettings: new OrganizationSettingsStorage(database.db),
+      },
+    }) as unknown as StudioContext;
+
+  const connect = (token = "good-token", site = HOST) =>
+    CHANNELS_CONNECTION_CREATE.handler(
+      {
+        source: "jira",
+        credentials: {
+          site_url: site,
+          email: "bot@example.com",
+          api_token: token,
+        },
+      },
+      ctx("CHANNELS_CONNECTION_CREATE"),
+    );
+
+  const action = (
+    connectionId: string,
+    tool: string,
+    args: Record<string, unknown> = {},
+  ) =>
+    CHANNELS_ACTION_CALL.handler(
+      { connection_id: connectionId, tool, arguments: args },
+      ctx("CHANNELS_ACTION_CALL"),
+    ).then((out) => out.result as Record<string, unknown>);
+
+  const jiraConnections = () =>
+    database.db
+      .selectFrom("channels.connections")
+      .selectAll()
+      .where("organization_id", "=", ORG)
+      .where("source", "=", "jira")
+      .execute();
+
+  const conversations = () =>
+    database.db
+      .selectFrom("channels.conversations")
+      .select(["external_id", "kind", "title", "space", "raw", "deleted_at"])
+      .where("organization_id", "=", ORG)
+      .orderBy("external_id")
+      .execute();
+
+  beforeEach(async () => {
+    database ??= await connectTestPgDatabase();
+    await resetTestPgDatabase(database);
+    await seedCommonTestPgFixtures(database);
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('mem-jira', ${USER}, ${ORG}, 'owner', ${new Date().toISOString()})
+    `.execute(database.db);
+    channels = new ChannelsStorage(database.db);
+    jiraIntegrations = new JiraIntegrationStorage(
+      database.db,
+      new CredentialVault(KEY),
+    );
+    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
+      flags: { channels_enabled: true },
+    });
+    jira = fakeJira();
+    globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
+    backfills = [];
+    __setJiraBackfillStarterForTesting(async (args) => {
+      backfills.push(args);
+      return `wf-${args.conversationId}-${args.days}`;
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    __setJiraBackfillStarterForTesting(null);
+  });
+
+  afterAll(async () => {
+    await closeTestPgDatabase(database);
+  });
+
+  describe("connecting a site", () => {
+    it("creates the connection, named by the site's cloud id, and its credential, with no token", async () => {
+      const out = await connect();
+      expect(out.token).toBeUndefined();
+      expect(out.connection).toMatchObject({
+        source: "jira",
+        external_id: CLOUD_ID,
+        name: HOST,
+        virtual: false,
+      });
+      const [connection] = await jiraConnections();
+      expect(connection?.source_linked_at).not.toBeNull();
+      const row = await database.db
+        .selectFrom("org_jira_integrations")
+        .selectAll()
+        .where("organization_id", "=", ORG)
+        .executeTakeFirstOrThrow();
+      expect(row).toMatchObject({
+        connection_id: out.connection.id,
+        site_url: `https://${HOST}`,
+        email: "bot@example.com",
+        board_id: null,
+        enabled: false,
+      });
+      // Stored encrypted, and the webhook's signing secret made.
+      expect(row.api_token).not.toContain("good-token");
+      expect(row.webhook_signing_secret).not.toBeNull();
+      expect((await jiraIntegrations.getByOrg(ORG))?.apiToken).toBe(
+        "good-token",
+      );
+    });
+
+    it("refuses a credential Jira doesn't accept, keeping nothing", async () => {
+      await expect(connect("wrong-token")).rejects.toThrow(
+        "Could not authenticate with Jira",
+      );
+      expect(await jiraConnections()).toEqual([]);
+      expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
+    });
+
+    it("names the connection by the site's host when the cloud id can't be read", async () => {
+      jira.state.cloudId = null;
+      const out = await connect();
+      expect(out.connection.external_id).toBe(HOST);
+    });
+
+    it("connecting the same site again updates its credential", async () => {
+      const first = await connect();
+      jira.state.token = "rotated-token";
+      const second = await connect("rotated-token", `https://${HOST}/`);
+      expect(second.connection.id).toBe(first.connection.id);
+      expect(await jiraConnections()).toHaveLength(1);
+      expect((await jiraIntegrations.getByOrg(ORG))?.apiToken).toBe(
+        "rotated-token",
+      );
+    });
+
+    it("refuses a second site while one is connected", async () => {
+      await connect();
+      await expect(
+        connect("good-token", "other.atlassian.net"),
+      ).rejects.toThrow("disconnect it before connecting another site");
+      expect(await jiraConnections()).toHaveLength(1);
+    });
+
+    it("keeps its connection when the run trigger's settings save the same site", async () => {
+      const { connection } = await connect();
+      const saved = await jiraIntegrations.upsert({
+        organizationId: ORG,
+        siteUrl: `https://${HOST}`,
+        email: "bot@example.com",
+        apiToken: "good-token",
+        boardId: "42",
+        boardName: "Team board",
+        enabled: true,
+        createdBy: USER,
+      });
+      expect(saved.connectionId).toBe(connection.id);
+      expect((await jiraConnections()).map((c) => c.id)).toEqual([
+        connection.id,
+      ]);
+    });
+  });
+
+  describe("its setup actions", () => {
+    let connectionId: string;
+
+    beforeEach(async () => {
+      connectionId = (await connect()).connection.id;
+    });
+
+    it("lists the site's boards and which are selected", async () => {
+      await action(connectionId, "save_board_selection", { board_ids: ["42"] });
+      expect(
+        await action(connectionId, "list_boards", { refresh: true }),
+      ).toEqual({
+        boards: [
+          {
+            id: "42",
+            name: "Team board",
+            type: "scrum",
+            project_key: "EX",
+            project_name: "Example",
+            selected: true,
+          },
+          {
+            id: "43",
+            name: "Ops board",
+            type: "kanban",
+            project_key: "EX",
+            project_name: "Example",
+            selected: false,
+          },
+        ],
+        truncated: false,
+      });
+    });
+
+    it("saving a selection creates each board's conversation and starts its backfill", async () => {
+      const out = await action(connectionId, "save_board_selection", {
+        board_ids: ["42", 43],
+      });
+      expect(out).toEqual({
+        selected: ["board:42", "board:43"],
+        removed: [],
+        backfills: [
+          {
+            conversation_id: "board:42",
+            days: 90,
+            workflow_id: "wf-board:42-90",
+          },
+          {
+            conversation_id: "board:43",
+            days: 90,
+            workflow_id: "wf-board:43-90",
+          },
+        ],
+      });
+      const integration = await jiraIntegrations.getByOrg(ORG);
+      expect(backfills).toEqual([
+        {
+          integrationId: integration?.id,
+          connectionId,
+          conversationId: "board:42",
+          days: 90,
+        },
+        {
+          integrationId: integration?.id,
+          connectionId,
+          conversationId: "board:43",
+          days: 90,
+        },
+      ]);
+      const [board42, board43] = await conversations();
+      expect(board42).toMatchObject({
+        external_id: "board:42",
+        kind: "scrum",
+        title: "Team board",
+        space: "EX",
+        deleted_at: null,
+      });
+      expect(board43).toMatchObject({ kind: "kanban", title: "Ops board" });
+      expect(board42?.raw).toEqual({
+        boardId: "42",
+        type: "scrum",
+        filterId: "77",
+        scopeJql: 'project = "EX"',
+        scopeJqlAt: expect.any(String),
+        projectKeys: ["EX"],
+        columns: [
+          { name: "To Do", statusIds: ["10000"] },
+          { name: "Done", statusIds: ["10001", "10002"] },
+        ],
+      });
+      const {
+        conversations: [listed],
+      } = await channels.listConversations(ORG, {
+        connectionId,
+        conversationId: "board:42",
+        limit: 1,
+      });
+      expect(
+        listed?.labels.map((l) => [l.key, l.value, l.source]).sort(),
+      ).toEqual([
+        ["jira_project", "EX", "ingest"],
+        ["jira_site", HOST, "ingest"],
+      ]);
+    });
+
+    it("unpicking a board soft-deletes it with its messages kept; picking it again restores it", async () => {
+      await action(connectionId, "save_board_selection", {
+        board_ids: ["42", "43"],
+      });
+      await channels.ingest(ORG, connectionId, [
+        {
+          type: "message.upsert",
+          message: {
+            id: "issue:10001",
+            conversation_id: "board:43",
+            thread_id: "issue:10001",
+            ts: new Date("2026-11-02T12:00:00.000Z"),
+            text: "EX-1",
+          },
+        },
+      ]);
+      await channels.mergeConversationCursor(ORG, connectionId, "board:43", {
+        at: "2026-11-02T12:00:00.000Z",
+      });
+      backfills = [];
+
+      const unpicked = await action(connectionId, "save_board_selection", {
+        board_ids: ["42"],
+      });
+      expect(unpicked).toMatchObject({ removed: ["board:43"], backfills: [] });
+      let [, board43] = await conversations();
+      expect(board43?.deleted_at).not.toBeNull();
+      const kept = await database.db
+        .selectFrom("channels.messages")
+        .select(["external_id", "deleted_at"])
+        .where("conversation_id", "=", "board:43")
+        .execute();
+      expect(kept).toEqual([{ external_id: "issue:10001", deleted_at: null }]);
+      // A webhook no longer writes to it.
+      expect(
+        (await channels.listConversationRaws(ORG, connectionId)).map(
+          (r) => r.id,
+        ),
+      ).toEqual(["board:42"]);
+
+      const repicked = await action(connectionId, "save_board_selection", {
+        board_ids: ["42", "43"],
+      });
+      expect(repicked).toMatchObject({
+        removed: [],
+        backfills: [{ conversation_id: "board:43" }],
+      });
+      [, board43] = await conversations();
+      expect(board43?.deleted_at).toBeNull();
+      // Where the sweep had got to survives the refresh of its raw.
+      expect(
+        (board43?.raw as { cursor?: unknown } | undefined)?.cursor,
+      ).toEqual({
+        at: "2026-11-02T12:00:00.000Z",
+      });
+      expect(backfills.map((b) => b.conversationId)).toEqual(["board:43"]);
+    });
+
+    it("a board the credential can't read fails the save before anything changes", async () => {
+      await action(connectionId, "save_board_selection", { board_ids: ["42"] });
+      jira.state.unreadableBoard = "43";
+      backfills = [];
+      const refused = await action(connectionId, "save_board_selection", {
+        board_ids: ["43"],
+      }).catch((e: unknown) => e);
+      // Jira's 404 is the channel's refusal: logged, redacted, masked for a key.
+      expect(refused).toBeInstanceOf(ChannelRefusal);
+      expect((refused as ChannelRefusal).detail).toContain("404");
+      const rows = await conversations();
+      expect(rows.map((r) => [r.external_id, r.deleted_at])).toEqual([
+        ["board:42", null],
+      ]);
+      expect(backfills).toEqual([]);
+    });
+
+    it("backfills one selected board again, over a window it is given", async () => {
+      await action(connectionId, "save_board_selection", { board_ids: ["42"] });
+      backfills = [];
+      expect(
+        await action(connectionId, "backfill_board", {
+          conversation_id: "board:42",
+          days: 7,
+        }),
+      ).toEqual({
+        conversation_id: "board:42",
+        days: 7,
+        workflow_id: "wf-board:42-7",
+      });
+      await expect(
+        action(connectionId, "backfill_board", {
+          conversation_id: "board:42",
+          days: 0,
+        }),
+      ).rejects.toThrow("days");
+      await expect(
+        action(connectionId, "backfill_board", {
+          conversation_id: "board:43",
+          days: 7,
+        }),
+      ).rejects.toThrow(NOT_ITS_CONVERSATION);
+      await expect(
+        action(connectionId, "backfill_board", {
+          conversation_id: "board:42",
+          days: 7,
+          jql: "project = OTHER",
+        }),
+      ).rejects.toThrow("doesn't take 'jql'");
+      expect(backfills).toHaveLength(1);
+    });
+
+    it("disconnects only when confirmed, deleting the credential and the channel", async () => {
+      await action(connectionId, "save_board_selection", { board_ids: ["42"] });
+      await expect(
+        action(connectionId, "disconnect", { confirm: false }),
+      ).rejects.toThrow("confirm");
+      const out = await action(connectionId, "disconnect", { confirm: true });
+      expect(out.disconnected).toBe(true);
+      expect(String(out.note)).toContain("webhook");
+      expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
+      expect(await jiraConnections()).toEqual([]);
+      expect(await conversations()).toEqual([]);
+    });
+  });
+});

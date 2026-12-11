@@ -22,10 +22,12 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
+import { CredentialVault } from "../../encryption/credential-vault";
 import { OrgFs } from "../../file-storage/org-fs";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
+import { JiraIntegrationStorage } from "../../storage/jira-integrations";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import type { Permission } from "../../storage/types";
@@ -103,6 +105,7 @@ describe("CHANNELS_ACTION tools", () => {
   let channels: ChannelsStorage;
   let users: UserStorage;
   let organizationSettings: OrganizationSettingsStorage;
+  let jiraIntegrations: JiraIntegrationStorage;
   let worker: ReturnType<typeof Bun.serve>;
   let connectionId: string;
   let foreignConnectionId: string;
@@ -169,7 +172,7 @@ describe("CHANNELS_ACTION tools", () => {
         undefined,
         ORG_ID,
       ),
-      storage: { channels, users, organizationSettings },
+      storage: { channels, users, organizationSettings, jiraIntegrations },
       orgFs: orgFsOf(ORG_ID),
     } as unknown as StudioContext;
   }
@@ -330,6 +333,10 @@ describe("CHANNELS_ACTION tools", () => {
     channels = new ChannelsStorage(database.db);
     users = new UserStorage(database.db);
     organizationSettings = new OrganizationSettingsStorage(database.db);
+    jiraIntegrations = new JiraIntegrationStorage(
+      database.db,
+      new CredentialVault("0".repeat(64)),
+    );
     await organizationSettings.upsert(ORG_ID, {
       flags: { channels_enabled: true },
     });
@@ -1089,23 +1096,31 @@ describe("CHANNELS_ACTION tools", () => {
     let jiraId: string;
 
     beforeAll(async () => {
-      jiraId = (
-        await channels.createNativeConnection(ORG_ID, {
-          source: "jira",
-          externalId: "example.atlassian.net",
-          name: "example.atlassian.net",
-          kind: "api_token",
-          createdBy: USER_ID,
-        })
-      ).id;
+      // Saving the credential creates the site's connection.
+      const integration = await jiraIntegrations.upsert({
+        organizationId: ORG_ID,
+        siteUrl: "https://example.atlassian.net",
+        email: "bot@example.com",
+        apiToken: "token",
+        boardId: null,
+        boardName: null,
+        enabled: true,
+        createdBy: USER_ID,
+      });
+      if (!integration.connectionId) throw new Error("no connection");
+      jiraId = integration.connectionId;
     });
 
-    it("lists its provider's actions, none yet, with no worker configured", async () => {
+    it("lists its provider's actions with no worker configured", async () => {
       configure({});
-      expect(await list(undefined, jiraId)).toEqual({
-        actions: [],
-        owner: null,
-      });
+      const { actions, owner } = await list(undefined, jiraId);
+      expect(owner).toBeNull();
+      expect(actions.map((a) => [a.name, a.scope, a.owner_only])).toEqual([
+        ["list_boards", "channels:manage", false],
+        ["save_board_selection", "channels:manage", false],
+        ["backfill_board", "channels:manage", false],
+        ["disconnect", "channels:manage", false],
+      ]);
     });
 
     it("refuses an unknown action as the provider's, never asking for a worker", async () => {
@@ -1130,7 +1145,20 @@ describe("CHANNELS_ACTION tools", () => {
           { source: "jira", external_id: "other.atlassian.net" },
           makeCtx("CHANNELS_CONNECTION_CREATE"),
         ),
-      ).rejects.toThrow("created by Studio");
+      ).rejects.toThrow("connected with `credentials`");
+      await expect(
+        CHANNELS_CONNECTION_CREATE.handler(
+          {
+            source: "slack",
+            credentials: {
+              site_url: "example.atlassian.net",
+              email: "bot@example.com",
+              api_token: "token",
+            },
+          },
+          makeCtx("CHANNELS_CONNECTION_CREATE"),
+        ),
+      ).rejects.toThrow("not `credentials`");
       await expect(
         CHANNELS_CONNECTION_ROTATE_TOKEN.handler(
           { id: jiraId },
@@ -1154,6 +1182,23 @@ describe("CHANNELS_ACTION tools", () => {
       ).toContainEqual([true, "org-integration"]);
       for (const c of connections.filter((c) => c.source !== "jira")) {
         expect(c.credential, c.id).toBe("connection-token");
+      }
+    });
+
+    it("acts only while the site's credential is saved", async () => {
+      const bare = await channels.createNativeConnection(ORG_ID, {
+        source: "jira",
+        externalId: "gone.atlassian.net",
+        name: "gone.atlassian.net",
+        kind: "api_token",
+        createdBy: USER_ID,
+      });
+      try {
+        await expect(list(undefined, bare.id)).rejects.toThrow(
+          "connect the site again",
+        );
+      } finally {
+        await channels.deleteConnection(ORG_ID, bare.id);
       }
     });
   });

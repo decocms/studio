@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
+import { isNativeSource, NATIVE_SOURCES } from "@/storage/channels";
 import {
   actionOf,
   bindAction,
@@ -21,14 +22,28 @@ const SEND_IMAGE_NOTE =
   "Through Studio, send a JPEG, PNG or WebP image by its path in the organization's home folder as 'image_path'; 'image' in base64 isn't taken.";
 
 describe("the inventory", () => {
-  test("covers exactly the sources Studio reads a worker for", () => {
+  test("covers exactly the sources Studio reads a worker for, and its native ones", () => {
     const sources = new Set(inventory().map(({ source }) => source));
-    expect([...sources].sort()).toEqual([...CHANNEL_WORKER_SOURCES].sort());
+    expect([...sources].sort()).toEqual(
+      [...CHANNEL_WORKER_SOURCES, ...NATIVE_SOURCES].sort(),
+    );
   });
 
-  test("every open tool names the account, or a queued message checked against it", () => {
+  test("a native tool names no account: its provider is handed the connection", () => {
+    const native = inventory().filter(({ source }) => isNativeSource(source));
+    expect(native.length).toBeGreaterThan(0);
+    for (const { source, tool, decision } of native) {
+      expect(typeof decision, `${source}.${tool}`).toBe("object");
+      if (typeof decision === "object") {
+        expect(decision.account, `${source}.${tool}`).toBeUndefined();
+        expect(decision.scope, `${source}.${tool}`).toBe("channels:manage");
+      }
+    }
+  });
+
+  test("every open worker tool names the account, or a queued message checked against it", () => {
     for (const { source, tool, decision } of inventory()) {
-      if (typeof decision === "string") continue;
+      if (typeof decision === "string" || isNativeSource(source)) continue;
       expect(
         Boolean(decision.account) || Boolean(decision.outbox),
         `${source}.${tool}`,

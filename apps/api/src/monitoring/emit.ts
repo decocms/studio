@@ -29,6 +29,8 @@ const redactor = new RegexRedactor();
  */
 const SECRET_ARGUMENTS: Record<string, readonly string[]> = {
   CHANNELS_CONNECTION_ADD: ["key"],
+  // A Jira site's API token, inside `credentials`.
+  CHANNELS_CONNECTION_CREATE: ["credentials"],
 };
 
 /** A gateway may prefix a tool's name; the tool is its last part. */
