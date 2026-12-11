@@ -2,7 +2,7 @@
  * JIRA_AUTOMATION_* — which Jira statuses fire an automation when an issue
  * enters them, and with what instruction. A rule here is an automation on the
  * Super Agent with one `jira_transition` trigger: these tools are the Jira
- * settings page's view of those, keyed by status and origin
+ * settings page's view of those, keyed by board, status and origin
  * (`jira/rule-from.ts`) the way the page edits them.
  */
 
@@ -25,6 +25,8 @@ import {
   ruleConflict,
   ruleFromColumns,
 } from "@/jira/rule-from";
+import { resolveTriggerBoard } from "@/jira/trigger-board";
+import type { JiraTriggerBoard } from "@/storage/automations";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { MAX_AUTOMATION_PROMPT_LENGTH } from "@/tools/task-board/schema";
 
@@ -34,6 +36,9 @@ const AutomationSchema = z.object({
   from: RuleFromSchema,
   prompt: z.string().nullable(),
   active: z.boolean(),
+  /** The board it watches; null when it reads the org's integration. */
+  connection_id: z.string().nullable(),
+  conversation_id: z.string().nullable(),
 });
 
 type JiraRule = z.infer<typeof AutomationSchema>;
@@ -41,11 +46,11 @@ type JiraRule = z.infer<typeof AutomationSchema>;
 async function listRules(
   ctx: StudioContext,
   organizationId: string,
-  jiraStatus?: string,
+  on?: { jiraStatus: string; board: JiraTriggerBoard },
 ): Promise<(JiraRule & { triggerId: string })[]> {
   const triggers = await ctx.storage.automations.listJiraTransitionTriggers(
     organizationId,
-    jiraStatus === undefined ? undefined : { jiraStatus },
+    on,
   );
   return triggers
     .map((trigger) => ({
@@ -55,6 +60,8 @@ async function listRules(
       from: ruleFromColumns(trigger),
       prompt: automationInstruction(trigger.automation.messages) || null,
       active: trigger.automation.active,
+      connection_id: trigger.channel_connection_id,
+      conversation_id: trigger.channel_conversation_id,
     }))
     .sort(
       (a, b) =>
@@ -117,7 +124,9 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
     "that status for the same origin. Omit `prompt` for the agent's own " +
     "instruction. The issue itself is always in the run's message, so the " +
     "prompt is the instruction, not the whole message. A run on an issue that " +
-    "links an open pull request continues it.",
+    "links an open pull request continues it. The rule watches one board: " +
+    "`connection_id` (the site's Jira channel connection) and " +
+    "`conversation_id` (`board:<id>`), by default the org's one board.",
   inputSchema: z.object({
     jiraStatus: JiraStatusNameSchema.describe(
       "A status name of the board — see JIRA_BOARD_COLUMNS_LIST.",
@@ -129,6 +138,22 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
       .nullable()
       .optional()
       .describe("What to do with an issue landing here; null for the default."),
+    connection_id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "The Jira channel connection whose board it watches. Defaults to the " +
+          "org's one Jira integration with a board.",
+      ),
+    conversation_id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "The board's conversation on that connection, e.g. board:42. " +
+          "Defaults to the connection's board.",
+      ),
   }),
   outputSchema: z.object({ automation: AutomationSchema }),
   handler: async (input, ctx) => {
@@ -140,7 +165,11 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
     const prompt = input.prompt?.trim() ? input.prompt.trim() : null;
     const { jiraStatus } = input;
     const from = normalizeFrom(input.from ?? { kind: "any" });
-    const rules = await listRules(ctx, organization.id, jiraStatus);
+    const board = await resolveTriggerBoard(ctx, organization.id, {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+    });
+    const rules = await listRules(ctx, organization.id, { jiraStatus, board });
     const same = rules.find((rule) => fromKey(rule.from) === fromKey(from));
     const conflict = ruleConflict(
       jiraStatus,
@@ -174,6 +203,8 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
       column_key: jiraStatus,
       from_kind: from.kind,
       from_statuses: from.kind === "statuses" ? from.statuses : [],
+      channel_connection_id: board.connectionId,
+      channel_conversation_id: board.conversationId,
     });
     return {
       automation: {
@@ -182,6 +213,8 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
         from,
         prompt,
         active: true,
+        connection_id: board.connectionId,
+        conversation_id: board.conversationId,
       },
     };
   },

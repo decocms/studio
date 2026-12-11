@@ -86,6 +86,18 @@ const ThreadMetadataSchema = z
       .describe(
         "The Jira issues a 'jira' run created itself, so a repeated create returns the one it made.",
       ),
+    jira_connection_id: z
+      .string()
+      .optional()
+      .describe(
+        "The Jira channel connection whose credential a 'jira' run's tools use. Absent on a run from before triggers named one: the org's integration.",
+      ),
+    jira_board_id: z
+      .string()
+      .optional()
+      .describe(
+        "The Jira board a 'jira' run's tools reach beyond its own issues. Absent: the integration's board.",
+      ),
   })
   .catchall(z.unknown());
 

@@ -18,6 +18,8 @@ import { CredentialVault } from "../encryption/credential-vault";
 import { createAutomationsStorage } from "../storage/automations";
 import { JiraIntegrationStorage } from "../storage/jira-integrations";
 import { TaskBoardStorage } from "../storage/task-board";
+import type { StudioContext } from "../core/studio-context";
+import { integrationForTrigger } from "./trigger-board";
 
 const ORG = "org_jira_trigger";
 const USER = "user_jira_trigger";
@@ -164,5 +166,78 @@ describe("Jira trigger storage (real Postgres)", () => {
         jiraStatus: "Doing",
       }),
     ).toHaveLength(2);
+  });
+
+  it("lists one board's triggers, and reads a trigger's credential from its connection", async () => {
+    const automations = createAutomationsStorage(database.db);
+    const integration = await jira.upsert({
+      organizationId: ORG,
+      siteUrl: "https://example.atlassian.net",
+      email: "bot@example.com",
+      apiToken: "token",
+      boardId: "42",
+      boardName: "Example board",
+      enabled: true,
+      createdBy: USER,
+    });
+    const connectionId = integration.connectionId;
+    if (!connectionId) throw new Error("saving gave the site no connection");
+    const automation = await automations.create({
+      organization_id: ORG,
+      name: "boards",
+      active: true,
+      created_by: USER,
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: `decopilot_${ORG}`,
+    });
+    const add = (conversation: string | null, connection: string | null) =>
+      automations.addTrigger({
+        automation_id: automation.id,
+        type: "jira_transition",
+        column_key: "Review",
+        from_kind: "any",
+        channel_connection_id: connection,
+        channel_conversation_id: conversation,
+      });
+    const onA = await add("board:42", connectionId);
+    const onB = await add("board:7", connectionId);
+    const legacy = await add(null, null);
+    const onBoard = async (board: {
+      connectionId: string | null;
+      conversationId: string | null;
+    }) =>
+      (
+        await automations.listJiraTransitionTriggers(ORG, {
+          jiraStatus: "Review",
+          board,
+        })
+      ).map((t) => t.id);
+
+    expect(await onBoard({ connectionId, conversationId: "board:42" })).toEqual(
+      [onA.id],
+    );
+    expect(await onBoard({ connectionId, conversationId: "board:7" })).toEqual([
+      onB.id,
+    ]);
+    expect(await onBoard({ connectionId: null, conversationId: null })).toEqual(
+      [legacy.id],
+    );
+
+    // What the automation's run resolves (`jira-run.ts`).
+    const ctx = {
+      storage: { jiraIntegrations: jira },
+    } as unknown as StudioContext;
+    expect(await integrationForTrigger(ctx, ORG, onB)).toMatchObject({
+      integration: { id: integration.id, apiToken: "token" },
+      boardId: "7",
+    });
+    // No channel: the org's integration and its board, as before.
+    expect(await integrationForTrigger(ctx, ORG, legacy)).toMatchObject({
+      integration: { id: integration.id },
+      boardId: "42",
+    });
+    // Another org's run never reads this org's credential.
+    expect(await integrationForTrigger(ctx, "org_other", onA)).toBeNull();
   });
 });

@@ -2,8 +2,8 @@
  * The Jira tools a Jira-triggered run is served instead of the board tools.
  *
  * The run works on an ISSUE — or, when a person started it on a batch, on a
- * SET of issues — and reaches the rest of the integration's board from
- * there: it reads them, searches them, comments on them, moves them, creates
+ * SET of issues — and reaches the rest of its board (the one its trigger
+ * watches) from there: it reads them, searches them, comments on them, moves them, creates
  * them and fetches their files, all through Studio with the integration's
  * own credential, which never reaches the sandbox. `issueKey` on each tool
  * picks the issue; a run on one issue can leave it out. Any issue on the
@@ -12,6 +12,7 @@
  * organization connected.
  */
 
+import type { ThreadMetadata } from "@decocms/shared/entities";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { requireOrganization, type StudioContext } from "@/core/studio-context";
@@ -32,6 +33,7 @@ import {
   requireIssueKey,
   runCreatedIssueKeys,
   runIssueKeys,
+  runJiraReach,
 } from "@/jira/run-issue-scope";
 import { taskRunContextStore } from "@/tools/task-board/task-run-context";
 import type { OrgJiraIntegration } from "@/storage/types";
@@ -43,6 +45,26 @@ interface RunIssue {
   client: JiraClient;
   /** The key, which Jira's endpoints take in place of the id. */
   issueKey: string;
+}
+
+/**
+ * The credential and board a call reaches: the ones the run's trigger named,
+ * else the org's integration and its board (a chat, or an older run).
+ */
+async function runIntegration(
+  ctx: StudioContext,
+  organizationId: string,
+  metadata: ThreadMetadata | null | undefined,
+): Promise<{ integration: OrgJiraIntegration; boardId: string | null }> {
+  const reach = runJiraReach(metadata);
+  const integration = reach.connectionId
+    ? await ctx.storage.jiraIntegrations.getByConnection(
+        organizationId,
+        reach.connectionId,
+      )
+    : await ctx.storage.jiraIntegrations.getByOrg(organizationId);
+  if (!integration) throw new Error("Jira is not connected for this org");
+  return { integration, boardId: reach.boardId ?? integration.boardId };
 }
 
 const issueKeyInput = z
@@ -69,38 +91,39 @@ async function resolveRunIssue(
   threadId = taskRunContextStore.getStore()?.threadId,
 ): Promise<RunIssue> {
   const organization = requireOrganization(ctx);
-  const integration = await ctx.storage.jiraIntegrations.getByOrg(
+  const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
+  const { integration, boardId } = await runIntegration(
+    ctx,
     organization.id,
+    thread?.metadata,
   );
-  if (!integration) throw new Error("Jira is not connected for this org");
   const client = new JiraClient(
     integration.siteUrl,
     integration.email,
     integration.apiToken,
   );
-  const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
   const runKeys = runIssueKeys(thread?.metadata);
   if (runKeys.length === 0) {
     const issueKey = requireIssueKey(requestedKey);
-    await assertOnBoard(client, integration, issueKey);
+    await assertOnBoard(client, boardId, issueKey);
     return { integration, client, issueKey };
   }
   const picked = pickIssue(runKeys, requestedKey);
-  if (!picked.inRun) await assertOnBoard(client, integration, picked.key);
+  if (!picked.inRun) await assertOnBoard(client, boardId, picked.key);
   return { integration, client, issueKey: picked.key };
 }
 
 async function assertOnBoard(
   client: JiraClient,
-  integration: OrgJiraIntegration,
+  boardId: string | null,
   issueKey: string,
 ): Promise<void> {
-  if (!integration.boardId) {
+  if (!boardId) {
     throw new Error(
       `Jira has no board connected, so ${issueKey} cannot be checked — only this run's issues are reachable`,
     );
   }
-  if (!(await client.isOnBoard(integration.boardId, issueKey))) {
+  if (!(await client.isOnBoard(boardId, issueKey))) {
     throw new Error(`${issueKey} is not on the connected Jira board`);
   }
 }
@@ -292,11 +315,14 @@ export const JIRA_ISSUE_SEARCH = defineTool({
   handler: async (input, ctx) => {
     await ctx.access.check();
     const organization = requireOrganization(ctx);
-    const integration = await ctx.storage.jiraIntegrations.getByOrg(
+    const threadId = taskRunContextStore.getStore()?.threadId;
+    const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
+    const { integration, boardId } = await runIntegration(
+      ctx,
       organization.id,
+      thread?.metadata,
     );
-    if (!integration) throw new Error("Jira is not connected for this org");
-    if (!integration.boardId) {
+    if (!boardId) {
       throw new Error("Jira has no board connected to search");
     }
     const client = new JiraClient(
@@ -304,7 +330,7 @@ export const JIRA_ISSUE_SEARCH = defineTool({
       integration.email,
       integration.apiToken,
     );
-    const scope = await client.getBoardScopeJql(integration.boardId);
+    const scope = await client.getBoardScopeJql(boardId);
     const page = await client.searchIssues({
       jql: narrowJql(scope, input.jql),
     });
@@ -400,16 +426,17 @@ export const JIRA_ISSUE_CREATE = defineTool({
     await ctx.access.check();
     const organization = requireOrganization(ctx);
     const threadId = taskRunContextStore.getStore()?.threadId;
-    const integration = await ctx.storage.jiraIntegrations.getByOrg(
+    const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
+    const { integration, boardId } = await runIntegration(
+      ctx,
       organization.id,
+      thread?.metadata,
     );
-    if (!integration) throw new Error("Jira is not connected for this org");
     const client = new JiraClient(
       integration.siteUrl,
       integration.email,
       integration.apiToken,
     );
-    const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
     const runKeys = runIssueKeys(thread?.metadata);
     // A chat's thread is not a Jira run: no run issue, no per-run cap or record.
     const jiraRunThreadId = runKeys.length > 0 ? threadId : undefined;
@@ -423,12 +450,12 @@ export const JIRA_ISSUE_CREATE = defineTool({
         );
       }
     } else {
-      if (!integration.boardId) {
+      if (!boardId) {
         throw new Error(
           "Jira has no board connected, so there is no project to create in",
         );
       }
-      projectKey = await client.getBoardProjectKey(integration.boardId);
+      projectKey = await client.getBoardProjectKey(boardId);
     }
     if (!projectKey || !PROJECT_KEY.test(projectKey)) {
       throw new Error(`"${projectKey}" is not a Jira project key`);
@@ -441,7 +468,7 @@ export const JIRA_ISSUE_CREATE = defineTool({
         ? pickIssue(runKeys, requested)
         : { key: requireIssueKey(requested), inRun: false };
       if (relatesTo.includes(picked.key)) continue;
-      if (!picked.inRun) await assertOnBoard(client, integration, picked.key);
+      if (!picked.inRun) await assertOnBoard(client, boardId, picked.key);
       relatesTo.push(picked.key);
     }
 
@@ -470,12 +497,12 @@ export const JIRA_ISSUE_CREATE = defineTool({
         fields[meta.storyPointsFieldId] = input.storyPoints;
       }
       if (input.sprint === "active") {
-        if (!integration.boardId || !meta.sprintFieldId) {
+        if (!boardId || !meta.sprintFieldId) {
           throw new Error(
             `${meta.issueTypeName} in ${projectKey} cannot go in a sprint — pass sprint: "none"`,
           );
         }
-        const sprint = await client.getActiveSprint(integration.boardId);
+        const sprint = await client.getActiveSprint(boardId);
         if (!sprint) {
           throw new Error(
             `The board has no active sprint — pass sprint: "none"`,

@@ -40,6 +40,7 @@ import {
   ruleConflict,
   ruleFromColumns,
 } from "../../jira/rule-from";
+import { resolveTriggerBoard } from "../../jira/trigger-board";
 import { AutomationTriggerTypeSchema } from "./trigger-schema";
 import { GithubPullRequestEventSchema } from "../../automations/github-pull-request";
 
@@ -64,7 +65,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
     "a few seconds), with the card as the run's task. A jira_transition " +
-    "trigger runs it on each issue of the org's Jira board that enters " +
+    "trigger runs it on each issue of a Jira board that enters " +
     "`jira_status`, with the issue in the run's message. A " +
     "github_pull_request trigger runs it on a pull request event " +
     "(`event_type`: github.pull_request.opened, .reopened, .synchronize, " +
@@ -102,6 +103,22 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         "by where the card came from (board column keys, or Jira status " +
         "names). Defaults to any.",
     ),
+    channel_connection_id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "For jira_transition: the Jira channel connection whose board it " +
+          "watches. Defaults to the org's one Jira integration with a board.",
+      ),
+    channel_conversation_id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "For jira_transition: the board's conversation on that connection, " +
+          "e.g. board:42. Defaults to the connection's board.",
+      ),
   }),
   outputSchema: z.object({
     id: z.string(),
@@ -206,6 +223,8 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         from_kind: null,
         from_statuses: [],
         created_at: "",
+        channel_connection_id: null,
+        channel_conversation_id: null,
       };
 
       // Fail-atomic: if TRIGGER_CONFIGURE fails, do NOT insert trigger
@@ -272,6 +291,13 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       input.type === "jira_transition"
         ? normalizeFrom(input.from ?? { kind: "any" })
         : null;
+    const jiraBoard =
+      input.type === "jira_transition"
+        ? await resolveTriggerBoard(ctx, organization.id, {
+            connectionId: input.channel_connection_id,
+            conversationId: input.channel_conversation_id,
+          })
+        : null;
     if (input.type === "jira_transition" && input.jira_status && from) {
       const conflict = ruleConflict(
         input.jira_status,
@@ -279,7 +305,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         (
           await ctx.storage.automations.listJiraTransitionTriggers(
             organization.id,
-            { jiraStatus: input.jira_status },
+            { jiraStatus: input.jira_status, board: jiraBoard ?? undefined },
           )
         ).map(ruleFromColumns),
       );
@@ -310,6 +336,8 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
             : null,
       from_kind: from?.kind ?? null,
       from_statuses: from?.kind === "statuses" ? from.statuses : [],
+      channel_connection_id: jiraBoard?.connectionId ?? null,
+      channel_conversation_id: jiraBoard?.conversationId ?? null,
     });
 
     // For webhook triggers, mint a Better Auth API key now that we know

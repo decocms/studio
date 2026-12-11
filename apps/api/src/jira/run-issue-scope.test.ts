@@ -3,6 +3,7 @@ import {
   pickIssue,
   runCreatedIssueKeys,
   runIssueKeys,
+  runJiraReach,
 } from "./run-issue-scope";
 
 describe("runCreatedIssueKeys", () => {
@@ -80,5 +81,27 @@ describe("pickIssue", () => {
       expect(() => pickIssue(["EX-1"], bad)).toThrow(/not a Jira issue key/);
     }
     expect(() => pickIssue([], "EX-1")).toThrow(/not working on a Jira/);
+  });
+});
+
+describe("runJiraReach", () => {
+  it("is the connection and board the run was stamped with", () => {
+    expect(
+      runJiraReach({
+        source: "jira",
+        jira_issue_keys: ["EX-1"],
+        jira_connection_id: "chan_1",
+        jira_board_id: "42",
+      }),
+    ).toEqual({ connectionId: "chan_1", boardId: "42" });
+  });
+
+  it("is empty for an older run and for a thread that is not a Jira run", () => {
+    const none = { connectionId: null, boardId: null };
+    expect(runJiraReach({ source: "jira", jira_issue_keys: ["EX-1"] })).toEqual(
+      none,
+    );
+    expect(runJiraReach({ jira_connection_id: "chan_1" })).toEqual(none);
+    expect(runJiraReach(null)).toEqual(none);
   });
 });

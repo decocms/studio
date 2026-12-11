@@ -75,6 +75,7 @@ import {
   useUpsertJiraIntegration,
 } from "@/hooks/use-jira-integration";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { useOrgFlagState } from "@/hooks/use-organization-settings";
 import { useAutomationActions, useAutomations } from "@/hooks/use-automations";
 import { getDecopilotId, useProjectContext } from "@/sdk";
 import { TaskSystemPromptSettings } from "./task-system-prompt";
@@ -232,6 +233,30 @@ function ConnectionRow({ integration }: { integration: JiraIntegration }) {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** Jira is becoming a channel: where this site's connection lives there. */
+function ChannelNoticeRow({ connectionId }: { connectionId: string }) {
+  const t = useT();
+  const { org } = useProjectContext();
+
+  return (
+    <SettingsCardItem
+      title={t("settings.jira.channelNoticeTitle")}
+      description={t("settings.jira.channelNoticeDescription")}
+      action={
+        <Link
+          to="/$org/library"
+          params={{ org: org.slug }}
+          search={{ section: "channels", connection: connectionId }}
+          className="flex w-fit items-center gap-1 text-xs text-muted-foreground underline hover:text-foreground"
+        >
+          {t("settings.jira.channelNoticeLink")}
+          <ArrowUpRight size={12} />
+        </Link>
+      }
+    />
   );
 }
 
@@ -931,6 +956,7 @@ function WebhookRow({ integration }: { integration: JiraIntegration }) {
 function JiraContent() {
   const t = useT();
   const integration = useJiraIntegration();
+  const channelsEnabled = useOrgFlagState("channels_enabled");
 
   if (integration.isPending) {
     return (
@@ -959,6 +985,9 @@ function JiraContent() {
   return (
     <SettingsCard>
       <ConnectionRow integration={data} />
+      {data.connectionId && channelsEnabled && (
+        <ChannelNoticeRow connectionId={data.connectionId} />
+      )}
       <BoardRow integration={data} />
       {data.boardId && <AutomationsRow boardId={data.boardId} />}
       <TestRunRow />
