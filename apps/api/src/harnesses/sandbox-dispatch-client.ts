@@ -76,6 +76,7 @@ import {
   runKeyPermissions,
 } from "@/mcp-clients/virtual-mcp/mint-endpoint";
 import { type RunAccess, runAccessFor } from "@/harnesses/run-access";
+import { sandboxRunScope } from "@/harnesses/run-sandbox-scope";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import {
   getDecopilotId,
@@ -515,6 +516,7 @@ export class SandboxDispatchClient {
    * Only Claude Code has one; Codex gets no field.
    */
   private async memoryForRun(
+    access: RunAccess,
     userId: string,
     threadRead: Promise<Thread | null>,
     settingsRead: Promise<OrganizationSettings | null>,
@@ -526,6 +528,7 @@ export class SandboxDispatchClient {
       orgFsMounted: !getSettings().orgFsMountsDisabled,
       userId,
       thread,
+      scoped: access.conversations !== undefined,
     });
     return memory ? { memory } : {};
   }
@@ -669,7 +672,12 @@ export class SandboxDispatchClient {
       // The org's own MCP connections come alongside it (`orgMcps`), behind
       // the `coding_agent_org_mcps` flag — see `mcpForRun`.
       ...studioSurface,
-      ...(await this.memoryForRun(input.user.id, threadRead, settingsRead)),
+      ...(await this.memoryForRun(
+        access,
+        input.user.id,
+        threadRead,
+        settingsRead,
+      )),
       // Hosted Decopilot mounts no working directory; this harness edits the
       // checkout the daemon prepared.
       workspace: await this.resolveWorkspace(input.threadId, agent),
@@ -685,6 +693,7 @@ export class SandboxDispatchClient {
     const runId = daemonRunId(input.threadId, this.fenceToken);
     const { ctx, harnessId, virtualMcpId, branch, interactive, streamBuffer } =
       this;
+    const runScope = sandboxRunScope(access, input.threadId);
     const credentialProviderId = this.credential.providerId;
     // The repo the sandbox pushes to, whose token must outlive a long run.
     const repository =
@@ -720,6 +729,7 @@ export class SandboxDispatchClient {
             purpose: interactive ? "interactive" : "harness-run",
             // A continuation lost this sandbox; its claim surviving proves nothing.
             revalidate,
+            ...(runScope ? { runScope } : {}),
             // The longest silence in the run: pod boot, clone, and
             // (interactive) install. The chat has no per-thread stream here, so
             // this rides the org `/watch`. Only on a cold start — an

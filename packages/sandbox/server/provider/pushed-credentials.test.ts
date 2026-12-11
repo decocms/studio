@@ -195,6 +195,23 @@ describe("PushedCredentials", () => {
     store.seed({ tenant: B, repo: noExpiry }, undefined);
     expect(store.cloneUrl(B, SITE)).toBeNull();
   });
+
+  // The store hands a tenant's config to every sandbox of the tenant; a
+  // scoped run's narrower one would replace theirs, and theirs its.
+  it("keeps a config scoped to one run out of its tenant's entry", () => {
+    const t = clock();
+    const store = new PushedCredentials({ now: t.now });
+    store.seed(
+      { tenant: A, orgFsConfigJson: "{scoped}", orgFsScoped: true },
+      { orgFsConfig: t.now() + 60 * MIN },
+    );
+    expect(store.orgFsConfig(A)).toBeNull();
+    store.seed(
+      { tenant: A, orgFsConfigJson: "{tenant}" },
+      { orgFsConfig: t.now() + 60 * MIN },
+    );
+    expect(store.orgFsConfig(A)).toBe("{tenant}");
+  });
 });
 
 describe("pushedCredentialOptions", () => {

@@ -1,6 +1,7 @@
 /**
  * Single source of truth for the agent sandbox's opaque `projectRef`:
- *   `agent:<orgId>:<virtualMcpId>:<branch>`.
+ *   `agent:<orgId>:<virtualMcpId>:<branch>`, or
+ *   `agent:<orgId>:<virtualMcpId>:<branch>@<scope>` for a scoped run.
  * Runners never parse the ref; they hash it for their routing key.
  */
 
@@ -8,6 +9,11 @@ type SandboxRefInput = {
   orgId: string;
   virtualMcpId: string;
   branch: string;
+  /**
+   * Keeps a scoped run's sandbox apart from every other sandbox on the same
+   * branch: one that reaches other conversations' files, or is another's.
+   */
+  scope?: string;
 };
 
 export function composeSandboxRef(input: SandboxRefInput): string {
@@ -16,7 +22,8 @@ export function composeSandboxRef(input: SandboxRefInput): string {
       "composeSandboxRef: orgId, virtualMcpId and branch are all required for agent refs",
     );
   }
-  return `agent:${input.orgId}:${input.virtualMcpId}:${input.branch}`;
+  const ref = `agent:${input.orgId}:${input.virtualMcpId}:${input.branch}`;
+  return input.scope ? `${ref}@${input.scope}` : ref;
 }
 
 /**

@@ -77,6 +77,17 @@ describe("stripEnsureOpts", () => {
     expect(stripEnsureOpts(opts)).toEqual({ orgFsConfigJson: '{"mounts":[]}' });
   });
 
+  it("retains orgFsScoped so recovery keeps a scoped mount scoped", () => {
+    const opts: EnsureOptions = {
+      orgFsConfigJson: '{"mounts":[]}',
+      orgFsScoped: true,
+    };
+    expect(stripEnsureOpts(opts)).toEqual(opts);
+    expect(withoutCredentials(opts, false).ensureOpts).toEqual({
+      orgFsScoped: true,
+    });
+  });
+
   // The handle no longer depends on this (it comes from `projectRef`), so
   // losing it can't fork a claim the way it once did. Still persisted so a
   // resurrected claim carries the same operator-facing `git-branch` annotation:
@@ -239,5 +250,26 @@ describe("freshOrgFsConfigJson", () => {
     });
     expect(fresh).toBe('{"token":"old"}');
     expect(called).toBe(false);
+  });
+
+  // The minter mints per tenant: its config would reach every conversation.
+  it("never re-mints a config scoped to one run's conversations", async () => {
+    let called = false;
+    const fresh = await freshOrgFsConfigJson(
+      { ...stale, orgFsScoped: true },
+      async () => {
+        called = true;
+        return '{"token":"tenant-wide"}';
+      },
+    );
+    expect(fresh).toBe(stale.orgFsConfigJson);
+    expect(called).toBe(false);
+    // Redacted on a host that stores no credentials: no mount, not a wider one.
+    expect(
+      await freshOrgFsConfigJson(
+        { tenant, orgFsScoped: true },
+        async () => '{"token":"tenant-wide"}',
+      ),
+    ).toBeUndefined();
   });
 });

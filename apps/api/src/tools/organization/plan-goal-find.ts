@@ -6,6 +6,7 @@ import { PLAN_OBJECTIVE_MAX_LENGTH } from "@decocms/shared/organization/schema";
 import { openJev } from "../../core/evaluate-decisions";
 import { resolveTier } from "../../core/resolve-tier";
 import type { StudioContext } from "../../core/studio-context";
+import { runFsCanRead, runFsScopeOf } from "../../file-storage/run-fs-scope";
 import { retryGenerateObject } from "../blog/generate-object";
 import { reachableConnections } from "../connection/gateway";
 import { connectionTools, storeConnections } from "./plan-goal-connections";
@@ -140,7 +141,11 @@ async function readHome(
     .read("home", "MEMORY.md")
     .then((bytes) => decoder.decode(bytes))
     .catch(() => "");
-  const entries = await orgFs.listVolumeFiles("home").catch(() => []);
+  const [all, scope] = await Promise.all([
+    orgFs.listVolumeFiles("home").catch(() => []),
+    runFsScopeOf(ctx),
+  ]);
+  const entries = all.filter((e) => runFsCanRead(scope, "home", e.path));
   const files = filesToRead(entries);
   const texts = await Promise.allSettled(
     files.map((file) => orgFs.read("home", file.path)),

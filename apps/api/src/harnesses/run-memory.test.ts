@@ -8,6 +8,18 @@ const base = { enabled: true, orgFsMounted: true, userId: "user_1" };
 const OFF = { enabled: false as const };
 
 describe("resolveRunMemory", () => {
+  test("a run with a conversation scope gets no member memory, flag on or off", () => {
+    for (const enabled of [true, false]) {
+      expect(
+        resolveRunMemory({ ...base, enabled, thread: chat, scoped: true }),
+      ).toEqual(OFF);
+    }
+    expect(resolveRunMemory({ ...base, thread: chat, scoped: false })).toEqual({
+      enabled: true,
+      directory: "users/user_1",
+    });
+  });
+
   test("a chat the member opened gets that member's folder", () => {
     expect(resolveRunMemory({ ...base, thread: chat })).toEqual({
       enabled: true,

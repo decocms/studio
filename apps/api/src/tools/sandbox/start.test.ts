@@ -789,6 +789,102 @@ describe("SANDBOX_START", () => {
     expect(entry.createdAt).toBe(1_000);
   });
 
+  describe("a conversation-scoped run", () => {
+    const runScope = {
+      key: "run-0123456789abcdef",
+      conversations: [{ connectionId: "conn_a", conversationId: "conv_1" }],
+      threadId: "thrd_1",
+    };
+
+    /** A ctx that mints org-fs keys, recording the metadata each carries. */
+    function mintingCtx(virtualMcp: ReturnType<typeof makeVirtualMcp>) {
+      const updateSpy = mock(async () => {});
+      const keys: Record<string, unknown>[] = [];
+      const ctx = {
+        ...makeCtx({ virtualMcp, updateSpy }),
+        boundAuth: {
+          apiKey: {
+            create: async (data: { metadata?: Record<string, unknown> }) => {
+              keys.push(data.metadata ?? {});
+              return { key: "orgfs_key" };
+            },
+          },
+        },
+      } as unknown as StudioContext;
+      Object.assign(ctx.storage, {
+        orgRepoSyncs: { listEnabledVolumes: async () => [] },
+      });
+      return { ctx, updateSpy, keys };
+    }
+
+    const recorded = { ...CACHED_ENTRY, createdAt: 1_000 };
+    const withRecord = () =>
+      makeVirtualMcp(ORG_ID, {
+        ...BASE_METADATA,
+        sandboxMap: { [USER_ID]: { [BRANCH]: { "agent-sandbox": recorded } } },
+      });
+
+    it("gets its own sandbox key and scoped mount, and is never recorded", async () => {
+      const { ctx, updateSpy, keys } = mintingCtx(withRecord());
+
+      await ensureSandbox(
+        { virtualMcpId: VMCP_ID, branch: BRANCH, runScope },
+        ctx,
+      );
+
+      // The unscoped sandbox recorded on this branch is not resumed.
+      expect(mockEnsure).toHaveBeenCalledTimes(1);
+      const [id, opts] = mockEnsure.mock.calls[0]! as [
+        SandboxId,
+        EnsureOptions,
+      ];
+      expect(id).toEqual({
+        userId: USER_ID,
+        projectRef: `${EXPECTED_REF}@${runScope.key}`,
+      });
+      expect(opts.orgFsScoped).toBe(true);
+      expect(JSON.parse(opts.orgFsConfigJson!).token).toBe("orgfs_key");
+      expect(keys).toHaveLength(1);
+      expect(Object.keys(keys[0]!).sort()).toEqual([
+        "organization",
+        "runScope",
+        "threadGrant",
+      ]);
+      expect(updateSpy).not.toHaveBeenCalled();
+    });
+
+    it("leaves an unscoped run's key, mount and record as they were", async () => {
+      const { ctx, updateSpy, keys } = mintingCtx(
+        makeVirtualMcp(ORG_ID, BASE_METADATA),
+      );
+
+      await ensureSandbox({ virtualMcpId: VMCP_ID, branch: BRANCH }, ctx);
+
+      const [id, opts] = mockEnsure.mock.calls[0]! as [
+        SandboxId,
+        EnsureOptions,
+      ];
+      expect(id).toEqual({ userId: USER_ID, projectRef: EXPECTED_REF });
+      expect(opts.orgFsScoped).toBeUndefined();
+      const { mounts } = JSON.parse(opts.orgFsConfigJson!) as {
+        mounts: { volume: string; path: string; readonly?: boolean }[];
+      };
+      expect(mounts.slice(0, 3)).toEqual([
+        { volume: "home", path: "home" },
+        { volume: "outputs", path: ".outputs" },
+        { volume: "uploads", path: ".uploads" },
+      ]);
+      // The rest are the deployment's public skill sets, read-only.
+      for (const mount of mounts.slice(3)) {
+        expect(mount.volume.startsWith("public-") && mount.readonly).toBe(true);
+      }
+      expect(keys).toEqual([
+        { organization: { id: ORG_ID, slug: "test-org" } },
+      ]);
+      expect(updateSpy).toHaveBeenCalled();
+    });
+  });
+
   it("ensureSandbox rebinds a live sandbox whose daemon rejects Studio's token", async () => {
     const recorded = { ...CACHED_ENTRY, createdAt: 1_000 };
     mockEnsure.mockImplementation(async () => ({
