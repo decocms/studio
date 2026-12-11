@@ -17,7 +17,9 @@ import {
   runConnectionCandidates,
   sandboxStateInstruction,
   selectRunConnections,
+  runKeyRequest,
   runStudioSurface,
+  runSurfaceFor,
   studioCliForRun,
   isUnreachableStatus,
   ndjsonLines,
@@ -25,6 +27,11 @@ import {
   RunSupersededError,
   SandboxUnreachableError,
 } from "./sandbox-dispatch-client";
+import { runAccessFor } from "./run-access";
+import {
+  mcpEndpointHeaders,
+  mcpKeyMetadata,
+} from "@/mcp-clients/virtual-mcp/mint-endpoint";
 import { AUTOMATION_THREAD_KEY } from "@/storage/automations";
 import { sandboxPathsAsUploads } from "@/tools/task-board/description-uploads";
 
@@ -365,10 +372,15 @@ describe("runStudioSurface", () => {
   const surface = (
     overrides: { selfTools?: string[]; organizationSlug?: string } = {},
   ) => {
+    const { organizationSlug = "acme", ...others } = overrides;
     const { mounted, ...rest } = runStudioSurface({
-      organizationSlug: "acme",
+      access: runAccessFor({
+        organization: { id: "org_1", slug: organizationSlug },
+        runClass: undefined,
+        threadId: "thrd_1",
+      }),
       selfTools: ["CONNECTION_TOOL_CALL"],
-      ...overrides,
+      ...others,
       connections,
       ownIds: new Set(["conn_own"]),
     });
@@ -391,8 +403,178 @@ describe("runStudioSurface", () => {
   });
 
   test("no slug, no CLI", () => {
-    expect(surface({ organizationSlug: undefined })).toEqual({
+    expect(surface({ organizationSlug: "" })).toEqual({
       mounted: ["conn_own", "conn_figma"],
+    });
+  });
+});
+
+/**
+ * The org, key and CLI surface of a run, assembled the way `mcpForRun` does it.
+ * The expected values are what the run got when it took the org off the
+ * context, so a trigger reading differently from `RunAccess` breaks here.
+ */
+describe("run surface assembly", () => {
+  const organization = {
+    id: "org_example",
+    slug: "example-org",
+    name: "Example Org",
+  };
+  const publicUrl = "https://studio.example.test";
+  const connections = [
+    { id: "conn_own", title: "Own", slug: "own" },
+    { id: "conn_other", title: "Other", slug: "other" },
+    {
+      id: "conn_figma",
+      title: "Figma",
+      slug: "figma",
+      connection_url: "https://mcp.figma.com/mcp",
+    },
+  ];
+  const key = {
+    headers: mcpEndpointHeaders("key_run", organization),
+    expiresAt: 1_900_000_000_000,
+  };
+  const assemble = (runClass: string | undefined, selfTools: string[]) => {
+    const access = runAccessFor({
+      organization,
+      runClass,
+      threadId: "thrd_example",
+    });
+    const request = runKeyRequest({
+      access,
+      threadId: "thrd_example",
+      toolNames: [...selfTools, "cms:read"],
+      grants: { conn_own: ["*"], conn_figma: ["*"] },
+      runMetadata: { runClass: runClass ?? "" },
+    });
+    const { threadGrant, ...metadata } = mcpKeyMetadata({
+      organization: request.organization,
+      target: request.target,
+      threadId: request.threadId,
+      runMetadata: request.runMetadata,
+    });
+    const surface = runSurfaceFor({
+      access,
+      key,
+      publicUrl,
+      selfTools,
+      connections,
+      ownIds: new Set(["conn_own"]),
+      projectMetadata: null,
+    });
+    return {
+      request: { ...request, runMetadata: undefined },
+      metadata,
+      hasThreadGrant: typeof threadGrant === "string",
+      orgHeader: mcpEndpointHeaders("key_run", request.organization)[
+        "x-org-id"
+      ],
+      mounted: surface.mounted.map((connection) => connection.id),
+      servers: surface.servers,
+      studioCli: surface.studioCli,
+    };
+  };
+  const selfTools = ["TASK_BOARD_ITEM_LIST", "CONNECTION_TOOL_CALL"];
+
+  test("a chat run gets the host org's key, CLI and servers", () => {
+    expect(assemble(undefined, selfTools)).toEqual({
+      request: {
+        organization,
+        apiKeyName: "claude-code-run",
+        target: "thread",
+        threadId: "thrd_example",
+        permissions: {
+          self: ["TASK_BOARD_ITEM_LIST", "CONNECTION_TOOL_CALL", "cms:read"],
+          conn_own: ["*"],
+          conn_figma: ["*"],
+        },
+        runMetadata: undefined,
+      },
+      metadata: { organization, runMetadata: { runClass: "" } },
+      hasThreadGrant: true,
+      orgHeader: "org_example",
+      mounted: ["conn_figma"],
+      servers: [
+        {
+          name: "figma",
+          url: "https://studio.example.test/api/example-org/mcp/conn_figma",
+          headers: key.headers,
+        },
+      ],
+      studioCli: {
+        org: "example-org",
+        orgs: { "example-org": key },
+      },
+    });
+  });
+
+  // A channel message runs as a card (`new_task`) or as the bot's chat.
+  test("a channel card run gets the same org, key, CLI and servers as a chat", () => {
+    const chat = assemble(undefined, selfTools);
+    const channel = assemble("new_task", selfTools);
+    expect({
+      ...channel,
+      metadata: { ...channel.metadata, runMetadata: undefined },
+    }).toEqual({
+      ...chat,
+      metadata: { ...chat.metadata, runMetadata: undefined },
+    });
+    expect(channel.metadata.runMetadata).toEqual({ runClass: "new_task" });
+  });
+
+  test("without CONNECTION_TOOL_CALL the agent's own is mounted under the host slug", () => {
+    const run = assemble("new_task", ["TASK_BOARD_ITEM_LIST"]);
+    expect(run.mounted).toEqual(["conn_own", "conn_figma"]);
+    expect(run.servers.map((server) => server.url)).toEqual([
+      "https://studio.example.test/api/example-org/mcp/conn_own",
+      "https://studio.example.test/api/example-org/mcp/conn_figma",
+    ]);
+    expect(run.studioCli).toEqual({
+      org: "example-org",
+      orgs: { "example-org": key },
+    });
+  });
+
+  test("an org without a slug gets no CLI and no servers", () => {
+    const access = runAccessFor({
+      organization: { id: "org_example" },
+      runClass: undefined,
+      threadId: "thrd_example",
+    });
+    const surface = runSurfaceFor({
+      access,
+      key,
+      publicUrl,
+      selfTools,
+      connections,
+      ownIds: new Set(["conn_own"]),
+      projectMetadata: null,
+    });
+    expect(surface).toEqual({
+      mounted: [connections[0]!, connections[2]!],
+      servers: [],
+    });
+  });
+
+  test("an Editor v8 project keeps connectionApps beside the org tokens", () => {
+    const surface = runSurfaceFor({
+      access: runAccessFor({
+        organization,
+        runClass: undefined,
+        threadId: "thrd_example",
+      }),
+      key,
+      publicUrl,
+      selfTools,
+      connections: [],
+      ownIds: new Set(),
+      projectMetadata: { editorV8: true },
+    });
+    expect(surface.studioCli).toEqual({
+      org: "example-org",
+      connectionApps: true,
+      orgs: { "example-org": key },
     });
   });
 });
@@ -426,6 +608,27 @@ describe("harnessSessionKey", () => {
         }),
       ),
     ).toBe(harnessSessionKey(turn()));
+  });
+
+  test("a new run key in the CLI's org tokens keeps the session, as it does in `mcp`", () => {
+    const cli = (bearer: string) => ({
+      org: "example-org",
+      orgs: {
+        "example-org": {
+          headers: { Authorization: `Bearer ${bearer}` },
+          expiresAt: 1,
+        },
+      },
+    });
+    expect(harnessSessionKey(turn({ studioCli: cli("key_second") }))).toBe(
+      harnessSessionKey(turn({ studioCli: cli("key_first") })),
+    );
+    expect(harnessSessionKey(turn({ studioCli: cli("key_first") }))).toBe(
+      harnessSessionKey(turn({ studioCli: { org: "example-org" } })),
+    );
+    expect(
+      harnessSessionKey(turn({ studioCli: { org: "example-org" } })),
+    ).not.toBe(harnessSessionKey(turn()));
   });
 
   test("anything that shapes the session gets a new one", () => {

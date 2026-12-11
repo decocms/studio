@@ -401,6 +401,30 @@ describe("toolsCommand call", () => {
     expect(stdout()).toBe('{"id":"t_1"}');
   });
 
+  it("authenticates with the session's token for --org, else accessToken", async () => {
+    await writeSession(dir, {
+      target: "https://studio.example.com",
+      clientId: "studio-sandbox-run",
+      user: { sub: "u_1" },
+      accessToken: "at_123",
+      createdAt: "2026-05-04T00:00:00.000Z",
+      orgTokens: { "my org": { accessToken: "at_org" } },
+    });
+    for (const org of ["my org", "other-org"]) {
+      await toolsCommand({
+        dataDir: dir,
+        subcommand: "call",
+        arg: "THREAD_GET",
+        org,
+        fetch: respondWith({}),
+        output,
+      });
+    }
+    expect(
+      calls.map((call) => new Headers(call.init.headers).get("authorization")),
+    ).toEqual(["Bearer at_org", "Bearer at_123"]);
+  });
+
   it("exits 1 on a result that is itself an error, with the result still on stdout", async () => {
     const result = {
       content: [

@@ -123,6 +123,57 @@ describe("studioFetch", () => {
     );
   });
 
+  describe("with per-org tokens", () => {
+    const run: Session = {
+      ...session,
+      orgTokens: {
+        "example-org": { accessToken: "at_org", expiresAt: 1_900_000_000 },
+      },
+    };
+    const bearerFor = async (target: Session, path: string) => {
+      const { calls, fetchImpl } = recordingFetch();
+      await studioFetch(target, path, { method: "GET", fetch: fetchImpl });
+      return new Headers(calls[0]!.init.headers).get("authorization");
+    };
+
+    it("uses the token of the org in the path", async () => {
+      expect(await bearerFor(run, "/api/example-org/tools")).toBe(
+        "Bearer at_org",
+      );
+      expect(await bearerFor(run, "/api/example-org")).toBe("Bearer at_org");
+      expect(await bearerFor(run, "/api/example%2Dorg/tools/X")).toBe(
+        "Bearer at_org",
+      );
+    });
+
+    it("uses accessToken for another org, or a path with no org", async () => {
+      for (const path of [
+        "/api/other-org/tools",
+        "/api/example-org-2/tools",
+        "/api/_admin/x",
+        "/mcp/self",
+        "/api/%E0%A4%A/tools",
+      ]) {
+        expect(await bearerFor(run, path)).toBe("Bearer at_123");
+      }
+    });
+
+    it("reads the org from where the request goes, not the raw path", async () => {
+      expect(await bearerFor(run, "/api/other-org/../example-org/tools")).toBe(
+        "Bearer at_org",
+      );
+      expect(await bearerFor(run, "/api/example-org/../other-org/tools")).toBe(
+        "Bearer at_123",
+      );
+    });
+
+    it("a session without orgTokens uses accessToken", async () => {
+      expect(await bearerFor(session, "/api/example-org/tools")).toBe(
+        "Bearer at_123",
+      );
+    });
+  });
+
   for (const path of [
     "https://evil.example.net/steal",
     "//evil.example.net/steal",

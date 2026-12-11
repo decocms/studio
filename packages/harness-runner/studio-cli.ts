@@ -20,6 +20,7 @@ export interface StudioCliSession {
   accessToken: string;
   expiresAt: number;
   createdAt: string;
+  orgTokens?: Record<string, { accessToken: string; expiresAt: number }>;
 }
 
 const STUDIO_CLI_HOME_ENV = "DECOCMS_HOME";
@@ -53,11 +54,9 @@ export function studioCliSession(
   } catch {
     throw new Error("studio CLI: the run's Studio endpoint is not a URL");
   }
-  const authorization = Object.entries(input.mcp.headers).find(
-    ([name]) => name.toLowerCase() === "authorization",
-  )?.[1];
-  const token = /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
+  const token = bearerOf(input.mcp.headers);
   if (!token) throw new Error("studio CLI: the run has no bearer credential");
+  const orgTokens = studioCliOrgTokens(input.studioCli?.orgs);
   return {
     target,
     clientId: "studio-sandbox-run",
@@ -74,7 +73,38 @@ export function studioCliSession(
     accessToken: token,
     expiresAt: Math.floor(input.mcp.expiresAt / 1000),
     createdAt: new Date(now).toISOString(),
+    ...(orgTokens ? { orgTokens } : {}),
   };
+}
+
+function bearerOf(headers: Record<string, string>): string | undefined {
+  const authorization = Object.entries(headers).find(
+    ([name]) => name.toLowerCase() === "authorization",
+  )?.[1];
+  return /^Bearer\s+(\S+)$/i.exec(authorization ?? "")?.[1];
+}
+
+/** The CLI's token per org slug; an org with no bearer is left to `accessToken`. */
+function studioCliOrgTokens(
+  orgs: NonNullable<HarnessStreamInputWire["studioCli"]>["orgs"],
+): StudioCliSession["orgTokens"] {
+  if (!orgs) return undefined;
+  return Object.fromEntries(
+    Object.entries(orgs).flatMap(([slug, credential]) => {
+      const accessToken = bearerOf(credential.headers);
+      return accessToken
+        ? [
+            [
+              slug,
+              {
+                accessToken,
+                expiresAt: Math.floor(credential.expiresAt / 1000),
+              },
+            ],
+          ]
+        : [];
+    }),
+  );
 }
 
 /** The CLI's file name for a target: `session.<host>.json`. */

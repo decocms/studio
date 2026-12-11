@@ -3,6 +3,7 @@ import { chmod, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  accessTokenFor,
   type Session,
   readSession,
   writeSession,
@@ -146,6 +147,72 @@ describe("readSession", () => {
       { mode: 0o600 },
     );
     expect(await readSession(dir, sample.target)).toBeNull();
+  });
+});
+
+describe("orgTokens", () => {
+  const write = (session: unknown) =>
+    writeFile(sessionPath(dir, sample.target), JSON.stringify(session), {
+      mode: 0o600,
+    });
+
+  it("an old session file, with no orgTokens, loads as before", async () => {
+    await write(sample);
+    const session = await readSession(dir, sample.target);
+    expect(session).toEqual(sample);
+    expect(session).not.toHaveProperty("orgTokens");
+  });
+
+  it("round-trips a sandbox run's per-org tokens", async () => {
+    const run: Session = {
+      ...sample,
+      orgTokens: {
+        "example-org": { accessToken: "tok_org", expiresAt: 1_900_000_000 },
+      },
+    };
+    await writeSession(dir, run);
+    expect(await readSession(dir, sample.target)).toEqual(run);
+  });
+
+  for (const [label, orgTokens] of [
+    ["a string", "tok_org"],
+    ["an array", [{ accessToken: "tok_org" }]],
+    ["null", null],
+    ["a map of non-tokens", { "example-org": "tok_org", other: {} }],
+    ["an empty token", { "example-org": { accessToken: "" } }],
+  ] as const) {
+    it(`ignores orgTokens that is ${label} and keeps the session`, async () => {
+      await write({ ...sample, orgTokens });
+      const session = await readSession(dir, sample.target);
+      expect(session).toEqual(sample);
+      expect(accessTokenFor(session!, "example-org")).toBe("tok_abc");
+    });
+  }
+
+  it("keeps the valid entries and drops the rest", async () => {
+    await write({
+      ...sample,
+      orgTokens: {
+        "example-org": { accessToken: "tok_org", expiresAt: "soon" },
+        broken: { accessToken: 42 },
+      },
+    });
+    const session = await readSession(dir, sample.target);
+    expect(session?.orgTokens).toEqual({
+      "example-org": { accessToken: "tok_org" },
+    });
+  });
+
+  it("accessTokenFor uses the org's own token, else accessToken", () => {
+    const run: Session = {
+      ...sample,
+      orgTokens: { "example-org": { accessToken: "tok_org" } },
+    };
+    expect(accessTokenFor(run, "example-org")).toBe("tok_org");
+    expect(accessTokenFor(run, "other-org")).toBe("tok_abc");
+    expect(accessTokenFor(run, "toString")).toBe("tok_abc");
+    expect(accessTokenFor(run, undefined)).toBe("tok_abc");
+    expect(accessTokenFor(sample, "example-org")).toBe("tok_abc");
   });
 });
 

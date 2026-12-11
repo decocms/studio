@@ -1,6 +1,6 @@
 import { getValidSession, SessionExpiredError } from "./get-valid-session";
 import { RefreshFailedError } from "./refresh-session";
-import type { Session } from "./session";
+import { accessTokenFor, type Session } from "./session";
 
 export interface SessionOptions {
   dataDir: string;
@@ -97,9 +97,22 @@ export async function readDataArg(
   return { bytes: data, contentType: JSON_TYPE };
 }
 
+/** The org slug of an org-scoped route (`/api/<slug>/...`), if `pathname` is one. */
+function orgOfApiPath(pathname: string): string | undefined {
+  const segment = /^\/api\/([^/]+)/.exec(pathname)?.[1];
+  if (!segment) return undefined;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Sends an authenticated request to the session's studio. `path` must resolve
  * to the same origin as the session, so the token never leaves that studio.
+ * The token is the one the session holds for the path's org (see
+ * `accessTokenFor`).
  */
 export async function studioFetch(
   session: Session,
@@ -122,7 +135,10 @@ export async function studioFetch(
   if (init.body && !headers.has("content-type")) {
     headers.set("content-type", init.body.contentType);
   }
-  headers.set("authorization", `Bearer ${session.accessToken}`);
+  headers.set(
+    "authorization",
+    `Bearer ${accessTokenFor(session, orgOfApiPath(url.pathname))}`,
+  );
   return (init.fetch ?? fetch)(url, {
     method: init.method,
     headers,
