@@ -20,6 +20,7 @@ import { allEnabledReviewersVerifiedApproved } from "./merge-pr";
 import { verifyReviewToken } from "./review-token";
 import { ensureReviewerCommented } from "./reviewer-comment";
 import { taskRunContextStore } from "./task-run-context";
+import { assertVisibleToRunScope } from "./run-scope-filter";
 
 /** `notes` is mirrored verbatim into a card comment (`ensureReviewerCommented`),
  *  same cap as a regular comment body so a reviewer can't grow one without
@@ -157,6 +158,7 @@ export const TASK_BOARD_REVIEW_DECISION = defineTool({
     if (!item) {
       throw new Error(`Task board item not found: ${taskBoardItemId}`);
     }
+    await assertVisibleToRunScope(ctx, organizationId, [taskBoardItemId]);
 
     // Verify the caller is the reviewer it claims to be, against THIS task's
     // CURRENT cycle: the reviewToken must be the HMAC over (task, reviewer,

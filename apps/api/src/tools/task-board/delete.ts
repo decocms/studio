@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import { emitTaskBoardDeleted } from "./run-reactions";
+import { assertVisibleToRunScope } from "./run-scope-filter";
 
 export const TASK_BOARD_ITEM_DELETE = defineTool({
   name: "TASK_BOARD_ITEM_DELETE",
@@ -28,6 +29,7 @@ export const TASK_BOARD_ITEM_DELETE = defineTool({
       );
     }
 
+    await assertVisibleToRunScope(ctx, organizationId, [input.id]);
     // Storage dismisses a reports task instead of dropping the row.
     const deleted = await ctx.storage.taskBoard.delete(
       input.id,

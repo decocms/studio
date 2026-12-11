@@ -57,6 +57,7 @@ import { fireImplementer } from "@/automations/fire-implementer";
 import { allEnabledReviewersVerifiedApproved } from "./merge-pr";
 import { fetchPrConflict, pickActivePr } from "./prs-get";
 import { conflictResolutionCapReached } from "./conflict-reaction";
+import { assertVisibleToRunScope } from "./run-scope-filter";
 
 /** Recorded on a thread this re-run took over. */
 const SUPERSEDED_FAILURE_REASON = "Superseded by a manual re-run of this task";
@@ -363,6 +364,7 @@ export const TASK_BOARD_ITEM_RERUN = defineTool({
 
     const item = await ctx.storage.taskBoard.getById(id, organizationId);
     if (!item) throw new Error(`Task board item not found: ${id}`);
+    await assertVisibleToRunScope(ctx, organizationId, [id]);
 
     // A re-run is a Super Agent run, so the task must be the Super Agent's.
     // Re-assigning a human's task away from them as a side effect of "retry"
