@@ -340,6 +340,38 @@ export function runRootCommentId(threadId: string): string {
   return `cmt_run_${threadId}`;
 }
 
+/** A channel conversation a card belongs to. */
+export interface ItemConversation {
+  connectionId: string;
+  conversationId: string;
+}
+
+/** Far past the three nesting levels the board allows. */
+const CONVERSATION_PATH_MAX_DEPTH = 32;
+
+/** One card's conversations: its epic key's, then its origin's. */
+function conversationsOfRow(
+  key: string | null,
+  origin: unknown,
+): (ItemConversation | null)[] {
+  const found: (ItemConversation | null)[] = [];
+  if (key?.startsWith(CONVERSATION_EPIC_KEY_PREFIX)) {
+    const epic = parseConversationEpicKey(key);
+    found.push(
+      epic ? { connectionId: epic.conn, conversationId: epic.conv } : null,
+    );
+  }
+  if (origin !== null && origin !== undefined) {
+    const parsed = ChannelOriginSchema.safeParse(origin);
+    found.push(
+      parsed.success
+        ? { connectionId: parsed.data.conn, conversationId: parsed.data.conv }
+        : null,
+    );
+  }
+  return found;
+}
+
 export class TaskBoardStorage {
   constructor(private db: Kysely<Database>) {}
 
@@ -951,60 +983,73 @@ export class TaskBoardStorage {
   }
 
   /**
-   * The channel conversation each of these items belongs to, for those that
-   * belong to one: a conversation epic (its `external_key`), a card a channel
-   * opened (`channel_origin`), and a card filed under either. Keyed by item
-   * id; null for one that belongs to a conversation it doesn't name readably.
+   * The channel conversations on each item's path, nearest first: per card,
+   * its conversation epic key and its `channel_origin`, then the same for each
+   * ancestor. Only items with at least one are keyed. A null entry is one it
+   * can't name readably, or a walk cut short (depth cap, cycle, a parent
+   * that isn't there): the caller reads both as "not in scope".
    */
   async conversationsOfItems(
     organizationId: string,
     itemIds: readonly string[],
-  ): Promise<
-    Map<string, { connectionId: string; conversationId: string } | null>
-  > {
-    const found = new Map<
-      string,
-      { connectionId: string; conversationId: string } | null
-    >();
+  ): Promise<Map<string, (ItemConversation | null)[]>> {
+    const found = new Map<string, (ItemConversation | null)[]>();
     if (itemIds.length === 0) return found;
-    const rows = await this.db
-      .selectFrom("task_board_items as i")
-      .leftJoin("task_board_items as p", (join) =>
-        join
-          .onRef("p.id", "=", "i.parent_id")
-          .onRef("p.organization_id", "=", "i.organization_id"),
+    // `seen` stops a cycle; the cap stops a chain no nesting rule allows.
+    const { rows } = await sql<{
+      item_id: string;
+      parent_id: string | null;
+      external_key: string | null;
+      channel_origin: unknown;
+      depth: number;
+    }>`
+      WITH RECURSIVE chain AS (
+        SELECT i.id AS item_id, i.parent_id, i.external_key, i.channel_origin,
+          0 AS depth, ARRAY[i.id] AS seen
+        FROM task_board_items i
+        WHERE i.organization_id = ${organizationId}
+          AND i.id IN (${sql.join([...itemIds])})
+        UNION ALL
+        SELECT c.item_id, p.parent_id, p.external_key, p.channel_origin,
+          c.depth + 1, c.seen || p.id
+        FROM chain c
+        JOIN task_board_items p
+          ON p.id = c.parent_id AND p.organization_id = ${organizationId}
+        WHERE c.depth < ${CONVERSATION_PATH_MAX_DEPTH}
+          AND NOT p.id = ANY(c.seen)
       )
-      .select([
-        "i.id",
-        "i.external_key",
-        "i.channel_origin",
-        "p.external_key as parent_key",
-        "p.channel_origin as parent_origin",
-      ])
-      .where("i.organization_id", "=", organizationId)
-      .where("i.id", "in", itemIds)
-      .execute();
-    // undefined: no conversation; null: one, unreadable.
-    const conversationOf = (key: string | null, origin: unknown) => {
-      if (key?.startsWith(CONVERSATION_EPIC_KEY_PREFIX)) {
-        const epic = parseConversationEpicKey(key);
-        return epic
-          ? { connectionId: epic.conn, conversationId: epic.conv }
-          : null;
-      }
-      if (origin === null || origin === undefined) return undefined;
-      const parsed = ChannelOriginSchema.safeParse(origin);
-      return parsed.success
-        ? { connectionId: parsed.data.conn, conversationId: parsed.data.conv }
-        : null;
-    };
+      SELECT item_id, parent_id, external_key, channel_origin, depth
+      FROM chain ORDER BY item_id, depth
+    `.execute(this.db);
+    const byItem = new Map<string, typeof rows>();
     for (const r of rows) {
-      const own = conversationOf(r.external_key, r.channel_origin);
-      const conversation =
-        own !== undefined ? own : conversationOf(r.parent_key, r.parent_origin);
-      if (conversation !== undefined) found.set(r.id, conversation);
+      const chain = byItem.get(r.item_id) ?? [];
+      chain.push(r);
+      byItem.set(r.item_id, chain);
+    }
+    for (const [id, chain] of byItem) {
+      const path: (ItemConversation | null)[] = chain.flatMap((r) =>
+        conversationsOfRow(r.external_key, r.channel_origin),
+      );
+      // The walk ends at a card with no parent; one that still names a
+      // parent was cut short, and what lies above it is unknown.
+      if (chain[chain.length - 1]?.parent_id) path.push(null);
+      if (path.length > 0) found.set(id, path);
     }
     return found;
+  }
+
+  /**
+   * The conversation nearest to an item: its own (epic key, then origin),
+   * else its closest ancestor's. Null when there is none on its path, or the
+   * nearest one isn't readable.
+   */
+  async nearestConversationOf(
+    organizationId: string,
+    itemId: string,
+  ): Promise<ItemConversation | null> {
+    const path = await this.conversationsOfItems(organizationId, [itemId]);
+    return path.get(itemId)?.[0] ?? null;
   }
 
   async listDismissedFindings(
@@ -2110,6 +2155,25 @@ export class TaskBoardStorage {
       .where("organization_id", "=", organizationId)
       .execute();
     return rows.map((r) => r.taskId);
+  }
+
+  /** `linkedTaskIds` for many threads in one query, keyed by thread id. */
+  async linkedTaskIdsOfThreads(
+    threadIds: readonly string[],
+    organizationId: string,
+  ): Promise<Map<string, string[]>> {
+    const linked = new Map<string, string[]>();
+    if (threadIds.length === 0) return linked;
+    const rows = await this.db
+      .selectFrom("task_board_item_threads")
+      .select(["thread_id as threadId", "task_board_item_id as taskId"])
+      .where("thread_id", "in", [...threadIds])
+      .where("organization_id", "=", organizationId)
+      .execute();
+    for (const r of rows) {
+      linked.set(r.threadId, [...(linked.get(r.threadId) ?? []), r.taskId]);
+    }
+    return linked;
   }
 
   /**

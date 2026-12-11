@@ -1430,9 +1430,46 @@ describe("CHANNELS_ACTION tools", () => {
       await expect(call("restart_number", {}, wildcard)).rejects.toThrow(
         "limited to its conversations",
       );
-      await expect(list(wildcard)).rejects.toThrow(
+      // Listing is a read: refused only where the scope holds nothing.
+      await expect(list(wildcard, secondConnectionId)).rejects.toThrow(
         "limited to its conversations",
       );
+      expect(calls).toEqual([]);
+    });
+
+    it("lists the send actions of a connection holding a conversation in scope, and no other's", async () => {
+      const lister = (scope: RunScopeInput) =>
+        runKey(scope, { self: ["CHANNELS_ACTION_LIST"] });
+      const internal = lister({
+        conversations: [{ connectionId, conversationId: "internal@g.us" }],
+        canSend: false,
+      });
+      expect(await list(internal)).toEqual({
+        actions: [
+          {
+            name: "send_message",
+            description: `Send a message ${SEND_IMAGE_NOTE}`,
+            scope: "channels:send",
+            owner_only: false,
+            input_schema: null,
+          },
+        ],
+        owner: null,
+      });
+      expect(
+        (await list(lister({ labelValueIds: [acmeValueId], canSend: false })))
+          .actions,
+      ).toHaveLength(1);
+      for (const [principal, id] of [
+        [internal, secondConnectionId],
+        [internal, unlinkedConnectionId],
+        [internal, foreignConnectionId],
+        [lister({ canSend: false }), connectionId],
+      ] as const) {
+        await expect(list(principal, id)).rejects.toThrow(
+          "limited to its conversations",
+        );
+      }
       expect(calls).toEqual([]);
     });
   });

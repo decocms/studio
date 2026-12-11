@@ -101,6 +101,7 @@ import { markTurn, startTurnClock } from "@/harnesses/turn-latency";
 import { publishUserMessage } from "./user-message-stream";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildHistoryPrefix } from "./history-prefix";
+import { threadHiddenByRunScope } from "@/tools/thread/run-scope";
 
 /** Newest messages scanned for a re-pinned thread's history; the token budget
  *  in `buildHistoryPrefix` trims further. */
@@ -494,6 +495,10 @@ async function validate(
   const lockedThread = taskIdInput
     ? await ctx.storage.threads.get(taskIdInput)
     : null;
+  // A thread out of a run's scope answers as one that isn't there.
+  if (lockedThread && (await threadHiddenByRunScope(ctx, lockedThread.id))) {
+    throw new HTTPException(404, { message: "Thread not found" });
+  }
   assertThreadOwnedByCaller(lockedThread, userId);
   const { harnessId: effectiveHarnessId, branch: effectiveBranch } =
     applyThreadLock({

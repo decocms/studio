@@ -56,6 +56,7 @@ import {
 import { AGENT_SANDBOX_KIND } from "../sandbox/sandbox-map";
 import { startThreadSandbox } from "../../harnesses/sandbox-only-chats";
 import { agentSandboxEnabled, getSettings } from "../../settings";
+import { threadHiddenByRunScope } from "./run-scope";
 
 const CreateInputSchema = z.object({
   data: ThreadCreateDataSchema.describe(
@@ -125,6 +126,13 @@ export const COLLECTION_THREADS_CREATE = defineTool({
 
     const { data } = input;
     const taskId = data.id ?? generatePrefixedId("thrd");
+    // Creating an existing id returns that thread: under a run's scope, one
+    // it doesn't read answers as another org's id does.
+    if (data.id && (await threadHiddenByRunScope(ctx, data.id))) {
+      if (await ctx.storage.threads.get(data.id)) {
+        throw new Error(`Thread id "${data.id}" is already in use`);
+      }
+    }
 
     const vmcp = await requireOwnedVirtualMcp(
       ctx.storage.virtualMcps,

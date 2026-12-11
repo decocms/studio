@@ -1372,6 +1372,28 @@ describe("a channel added with a share key", () => {
         expect(calls).toEqual([]);
       });
 
+      it("lists no actions of it under a run's conversation scope naming it", async () => {
+        const run: Principal = {
+          kind: "apiKey",
+          allowlist: { self: ["CHANNELS_ACTION_LIST"] },
+          metadata: {
+            runScope: mintRunScopeGrant(
+              {
+                conversations: [
+                  { connectionId: sending, conversationId: "client@g.us" },
+                ],
+                canSend: true,
+              },
+              RECEIVER,
+              Date.now() + 60_000,
+            ),
+          },
+        };
+        await expect(
+          receive(CHANNELS_ACTION_LIST, { connection_id: sending }, run),
+        ).rejects.toThrow("limited to its conversations");
+      });
+
       it("refuses an image sent in base64", async () => {
         await expect(
           send(sending, "send_message", {

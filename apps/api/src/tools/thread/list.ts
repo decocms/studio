@@ -10,10 +10,12 @@ import {
   createCollectionListOutputSchema,
 } from "@decocms/bindings/collections";
 import { defineTool } from "../../core/define-tool";
+import { runScopeFromApiKey } from "../../core/run-scope";
 import { requireOrganization } from "../../core/studio-context";
 import { normalizeThreadForResponse } from "./helpers";
 import { ThreadEntitySchema } from "@decocms/shared/thread/schema";
 import { z } from "zod";
+import { threadsHiddenByRunScope } from "./run-scope";
 
 const ThreadListInputSchema = CollectionListInputSchema.extend({
   where: z
@@ -120,9 +122,20 @@ export const COLLECTION_THREADS_LIST = defineTool({
 
     const now = Date.now();
 
+    // Filtered per page: a run pages on `hasMore`, and its total counts what
+    // it has seen, not the threads it doesn't read.
+    const scoped =
+      runScopeFromApiKey(ctx.auth.apiKey?.metadata, ctx.organization?.id) !==
+      null;
+    const hidden = await threadsHiddenByRunScope(
+      ctx,
+      threads.map((thread) => thread.id),
+    );
+    const visible = threads.filter((thread) => !hidden.has(thread.id));
+
     return {
-      items: threads.map((thread) => normalizeThreadForResponse(thread, now)),
-      totalCount: total,
+      items: visible.map((thread) => normalizeThreadForResponse(thread, now)),
+      totalCount: scoped ? offset + visible.length : total,
       hasMore,
     };
   },

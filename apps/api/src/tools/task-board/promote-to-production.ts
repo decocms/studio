@@ -5,6 +5,7 @@ import { LANES } from "@decocms/shared/task-board";
 import { TaskBoardItemStatusSchema } from "./schema";
 import { shipFromReadyForDeployment } from "./merge-pr";
 import { taskRunContextStore } from "./task-run-context";
+import { assertVisibleToRunScope } from "./run-scope-filter";
 
 export const TASK_BOARD_PROMOTE_TO_PRODUCTION = defineTool({
   name: "TASK_BOARD_PROMOTE_TO_PRODUCTION",
@@ -43,6 +44,7 @@ export const TASK_BOARD_PROMOTE_TO_PRODUCTION = defineTool({
     if (!item) {
       throw new Error(`Task board item not found: ${taskBoardItemId}`);
     }
+    await assertVisibleToRunScope(ctx, organizationId, [taskBoardItemId]);
 
     // The lane is the gate: a card reaches Ready for Deployment past the
     // reviewer, QA and the customer's approval. The board only offers the
