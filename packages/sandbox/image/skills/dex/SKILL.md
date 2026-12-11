@@ -53,6 +53,13 @@ close: there is no chat to answer, and nobody reads the run.
    Compare the alert's window with the same hours on the previous days, and
    break it down (payment method, product, region, channel, device) until one
    part explains the change. A few queries; stop when one explains it.
+   The hours in an alert's title and body are local: a store alert uses
+   that store's `connections.timezone`, a site traffic alert the first store
+   timezone the organization has (UTC when it has none).
+   The lake stores UTC, so convert with `toTimeZone` before you compare.
+   Read the traffic and metrics tables with `FINAL`, which dedupes the hours
+   that were pulled again. Reproduce the alert's own number first; until
+   you can, don't call it a false alarm.
 2. Post it in the organization's own WhatsApp groups: the conversations of
    kind `group` of its `whatsapp` channel connection of kind `bot`
    (`CHANNELS_CONNECTION_LIST`, then `CHANNELS_CONVERSATION_LIST` with that
