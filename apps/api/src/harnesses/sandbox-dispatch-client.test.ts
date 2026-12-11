@@ -28,6 +28,7 @@ import {
   SandboxUnreachableError,
 } from "./sandbox-dispatch-client";
 import { runAccessFor } from "./run-access";
+import { runScopeFromApiKey } from "@/core/run-scope";
 import {
   mcpEndpointHeaders,
   mcpKeyMetadata,
@@ -378,6 +379,7 @@ describe("runStudioSurface", () => {
         organization: { id: "org_1", slug: organizationSlug },
         runClass: undefined,
         threadId: "thrd_1",
+        includeSameLabel: false,
       }),
       selfTools: ["CONNECTION_TOOL_CALL"],
       ...others,
@@ -440,6 +442,7 @@ describe("run surface assembly", () => {
       organization,
       runClass,
       threadId: "thrd_example",
+      includeSameLabel: false,
     });
     const request = runKeyRequest({
       access,
@@ -541,6 +544,7 @@ describe("run surface assembly", () => {
       organization: { id: "org_example" },
       runClass: undefined,
       threadId: "thrd_example",
+      includeSameLabel: false,
     });
     const surface = runSurfaceFor({
       access,
@@ -563,6 +567,7 @@ describe("run surface assembly", () => {
         organization,
         runClass: undefined,
         threadId: "thrd_example",
+        includeSameLabel: false,
       }),
       key,
       publicUrl,
@@ -576,6 +581,94 @@ describe("run surface assembly", () => {
       connectionApps: true,
       orgs: { "example-org": key },
     });
+  });
+});
+
+/**
+ * A run's conversation scope reaches its key: what `mcpForRun` mints is
+ * `runKeyRequest`'s output through `mcpKeyMetadata`. The sandbox's tool
+ * catalog is synced with this same endpoint (the daemon's before-run step),
+ * so the run's scripted tool calls carry the scope too.
+ */
+describe("run key conversation scope", () => {
+  const organization = {
+    id: "org_example",
+    slug: "example-org",
+    name: "Example Org",
+  };
+  const keyFor = (origins?: Parameters<typeof runAccessFor>[0]["origins"]) => {
+    const request = runKeyRequest({
+      access: runAccessFor({
+        organization,
+        runClass: "new_task",
+        threadId: "thrd_example",
+        origins,
+        includeSameLabel: false,
+      }),
+      threadId: "thrd_example",
+      toolNames: ["TASK_BOARD_ITEM_LIST"],
+      grants: {},
+      runMetadata: undefined,
+    });
+    const metadata = mcpKeyMetadata({
+      organization: request.organization,
+      target: request.target,
+      threadId: request.threadId,
+      runMetadata: request.runMetadata,
+      runScope: request.runScope,
+    });
+    return { request, metadata };
+  };
+
+  test("a run from a conversation gets a signed scope of it, with send", () => {
+    const { request, metadata } = keyFor([
+      { connectionId: "conn_a", conversationId: "conv_1@g.us" },
+    ]);
+    expect(request.runScope).toEqual({
+      conversations: [
+        { connectionId: "conn_a", conversationId: "conv_1@g.us" },
+      ],
+      canSend: true,
+    });
+    expect(typeof metadata.runScope).toBe("string");
+    expect(runScopeFromApiKey(metadata, "org_example")).toEqual({
+      kind: "run",
+      conversations: [
+        { connectionId: "conn_a", conversationId: "conv_1@g.us" },
+      ],
+      labelValueIds: [],
+      canSend: true,
+    });
+    // Bound to the run's org: another org reads nothing through it.
+    expect(runScopeFromApiKey(metadata, "org_other")).toEqual({
+      kind: "run",
+      conversations: [],
+      labelValueIds: [],
+      canSend: false,
+    });
+  });
+
+  test("a run whose origins disagree gets a key that reads no conversation", () => {
+    const { metadata } = keyFor([
+      { connectionId: "conn_a", conversationId: "conv_1@g.us" },
+      { connectionId: "conn_a", conversationId: "conv_2@g.us" },
+    ]);
+    expect(runScopeFromApiKey(metadata, "org_example")).toEqual({
+      kind: "run",
+      conversations: [],
+      labelValueIds: [],
+      canSend: false,
+    });
+  });
+
+  test("a run from no conversation gets the key it got before", () => {
+    const { request, metadata } = keyFor(undefined);
+    expect(request).not.toHaveProperty("runScope");
+    const { threadGrant, ...rest } = metadata;
+    expect(typeof threadGrant).toBe("string");
+    expect(rest).toStrictEqual({ organization });
+    expect(runScopeFromApiKey(metadata, "org_example")).toBeNull();
+    expect(keyFor([]).request).not.toHaveProperty("runScope");
   });
 });
 

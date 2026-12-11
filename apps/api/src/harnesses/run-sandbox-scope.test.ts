@@ -31,6 +31,7 @@ describe("sandboxRunScope", () => {
       organization: { id: host.id },
       runClass: undefined,
       threadId: THREAD,
+      includeSameLabel: false,
     });
     expect(sandboxRunScope(access, THREAD)).toBeUndefined();
     expect(handle(access)).toBe(

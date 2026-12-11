@@ -75,7 +75,7 @@ import {
   orgMcpServers,
   runKeyPermissions,
 } from "@/mcp-clients/virtual-mcp/mint-endpoint";
-import { type RunAccess, runAccessFor } from "@/harnesses/run-access";
+import { type RunAccess, runScopeInputOf } from "@/harnesses/run-access";
 import { sandboxRunScope } from "@/harnesses/run-sandbox-scope";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import {
@@ -100,6 +100,7 @@ import {
   resolveRunScopedToolNames,
   resolveThreadToolNames,
 } from "@/tools/task-board/task-run-context";
+import type { RunScopeInput } from "@/core/run-scope";
 import { getPublicUrl } from "@/core/server-constants";
 import { getAgentSandboxProvider } from "@/sandbox/lifecycle";
 import { getSettings } from "@/settings";
@@ -263,6 +264,7 @@ export function harnessRunsInSandbox(
 
 export class SandboxDispatchClient {
   private readonly ctx: StudioContext;
+  private readonly access: RunAccess;
   private readonly harnessId: HarnessId;
   private readonly virtualMcpId: string;
   private readonly branch: string;
@@ -274,6 +276,8 @@ export class SandboxDispatchClient {
 
   constructor(args: {
     ctx: StudioContext;
+    /** What the run may reach (`resolveRunAccess`), read once per run. */
+    access: RunAccess;
     /** The thread's pinned harness; the runner in the sandbox switches on it. */
     harnessId: HarnessId;
     virtualMcpId: string;
@@ -304,6 +308,7 @@ export class SandboxDispatchClient {
     interactive?: boolean;
   }) {
     this.ctx = args.ctx;
+    this.access = args.access;
     this.harnessId = args.harnessId;
     this.virtualMcpId = args.virtualMcpId;
     this.branch = args.branch;
@@ -461,6 +466,7 @@ export class SandboxDispatchClient {
       key.threadId,
       key.permissions,
       key.runMetadata,
+      key.runScope,
     );
     const ownIds = new Set(
       (ownAgent?.connections ?? []).map(
@@ -621,11 +627,7 @@ export class SandboxDispatchClient {
           `to mint its MCP endpoint; this run has none`,
       );
     }
-    const access = runAccessFor({
-      organization: this.ctx.organization,
-      runClass: this.ctx.metadata?.runMetadata?.[RUN_CLASS_METADATA_KEY],
-      threadId: input.threadId,
-    });
+    const { access } = this;
 
     // Resolved before the pod exists; model credential wins — see `mergeRunEnv`.
     const runEnv = mergeRunEnv(await resolveOrgRunEnv(this.ctx), modelEnv);
@@ -1817,8 +1819,11 @@ export function runKeyRequest(args: {
   threadId: string;
   permissions: Record<string, string[]>;
   runMetadata: Record<string, string> | undefined;
+  /** The run's conversation scope; absent for a run without one. */
+  runScope?: RunScopeInput;
 } {
   const { id, slug, name } = args.access.host;
+  const runScope = runScopeInputOf(args.access);
   return {
     organization: { id, slug, name },
     apiKeyName: `${SANDBOX_HOSTED_HARNESS}-run`,
@@ -1829,6 +1834,7 @@ export function runKeyRequest(args: {
       grants: args.grants,
     }),
     runMetadata: args.runMetadata,
+    ...(runScope ? { runScope } : {}),
   };
 }
 

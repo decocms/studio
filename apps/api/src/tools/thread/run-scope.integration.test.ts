@@ -1,8 +1,8 @@
 /**
  * Studio threads under a run's conversation scope, against real Postgres: a
- * run reads its own thread and the threads of cards it sees in a
- * conversation; any other thread, one on no card included, answers as an
- * unknown id.
+ * run reads its own thread, the bot chats of its conversation and the threads
+ * of cards it sees in a conversation; any other thread, one on no card
+ * included, answers as an unknown id.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -37,6 +37,14 @@ describe("threads under a run's conversation scope", () => {
     outOfScope: "thrd_scope_out",
     plainCard: "thrd_scope_plain",
     noCard: "thrd_scope_none",
+  };
+  // Titles outside the "scope " search, so the lists above stay as they are.
+  const botChats = {
+    in: "thrd_bot_in",
+    out: "thrd_bot_out",
+    outOnInCard: "thrd_bot_out_on_in_card",
+    inOnOutCard: "thrd_bot_in_on_out_card",
+    unreadable: "thrd_bot_unreadable",
   };
   const cards = {} as Record<"epicIn" | "plain", string>;
 
@@ -122,6 +130,33 @@ describe("threads under a run's conversation scope", () => {
     await taskBoard.linkThread(subIn, threads.deep, env.orgId);
     await taskBoard.linkThread(cardOut, threads.outOfScope, env.orgId);
     await taskBoard.linkThread(cards.plain, threads.plainCard, env.orgId);
+
+    const origins: Record<string, unknown> = {
+      [botChats.in]: { connection: connectionId, conversation: "in@g.us" },
+      [botChats.out]: { connection: connectionId, conversation: "out@g.us" },
+      [botChats.outOnInCard]: {
+        connection: connectionId,
+        conversation: "out@g.us",
+      },
+      [botChats.inOnOutCard]: {
+        connection: connectionId,
+        conversation: "in@g.us",
+      },
+      [botChats.unreadable]: { connection: connectionId },
+    };
+    for (const [id, origin] of Object.entries(origins)) {
+      await env.ctx.storage.threads.create({
+        id,
+        title: `bot chat ${id}`,
+        created_by: env.userId,
+      });
+      await env.ctx.storage.threads.update(id, {
+        metadata: { channel_origin: origin },
+      });
+    }
+    await taskBoard.linkThread(cardIn, botChats.outOnInCard, env.orgId);
+    await taskBoard.linkThread(cardOut, botChats.inOnOutCard, env.orgId);
+    await taskBoard.linkThread(cardIn, botChats.unreadable, env.orgId);
   });
 
   afterAll(async () => {
@@ -167,6 +202,32 @@ describe("threads under a run's conversation scope", () => {
     expect((await threadsHiddenByRunScope(ctxFor(), hiddenThreads)).size).toBe(
       0,
     );
+  });
+
+  it("reads a bot chat of its own conversation, never one of another", async () => {
+    const hiddenChats = [
+      botChats.out,
+      botChats.outOnInCard,
+      botChats.inOnOutCard,
+      botChats.unreadable,
+    ];
+    expect(
+      [
+        ...(await threadsHiddenByRunScope(scoped(), Object.values(botChats))),
+      ].sort(),
+    ).toEqual([...hiddenChats].sort());
+    expect(
+      (await COLLECTION_THREADS_GET.handler({ id: botChats.in }, scoped())).item
+        ?.id,
+    ).toBe(botChats.in);
+    for (const id of hiddenChats) {
+      expect(
+        (await COLLECTION_THREADS_GET.handler({ id }, scoped())).item,
+      ).toBeNull();
+    }
+    expect(
+      (await threadsHiddenByRunScope(ctxFor(), Object.values(botChats))).size,
+    ).toBe(0);
   });
 
   it("reads a hidden thread and its messages as unknown ids", async () => {
