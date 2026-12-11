@@ -15,6 +15,11 @@ import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import type { ThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import type { RepositoryBinding } from "@decocms/shared/sdk";
 import { DEFAULT_THREAD_TITLE } from "@/api/routes/decopilot/constants";
+import {
+  THREAD_CHANNEL_ORIGIN_FIELD,
+  storedChannelOrigin,
+  type ThreadChannelOrigin,
+} from "@/core/thread-channel-origin";
 import type {
   ThreadCreateData,
   ThreadRuntimePin,
@@ -139,6 +144,16 @@ export class OrgScopedThreadStorage {
 
   stampRuntimeIfAbsent(id: string, runtime: ThreadRuntime): Promise<boolean> {
     return this.inner.stampRuntimeIfAbsent(id, this.requireOrg(), runtime);
+  }
+
+  bindChannelOrigin(id: string, origin: ThreadChannelOrigin): Promise<unknown> {
+    return this.inner.bindChannelOrigin(id, this.requireOrg(), origin);
+  }
+
+  channelOriginsOf(
+    ids: readonly string[],
+  ): Promise<Map<string, ThreadChannelOrigin | null>> {
+    return this.inner.channelOriginsOf(ids, this.requireOrg());
   }
 
   completeRunIfNotCompleted(id: string): Promise<Thread | null> {
@@ -684,6 +699,71 @@ export class SqlThreadStorage implements ThreadStoragePort {
       .returning("id")
       .executeTakeFirst();
     return !!row;
+  }
+
+  /**
+   * Bind the thread to a channel conversation unless it is bound already, in
+   * one guarded statement so two first messages can't both bind it. Returns
+   * the stored `metadata.channel_origin` afterwards (this one or the one that
+   * was there), undefined when the thread isn't the org's.
+   */
+  async bindChannelOrigin(
+    id: string,
+    organizationId: string,
+    origin: ThreadChannelOrigin,
+  ): Promise<unknown> {
+    const field = THREAD_CHANNEL_ORIGIN_FIELD;
+    await this.db
+      .updateTable("threads")
+      .set({
+        metadata: sql`coalesce(${sql.ref("metadata")}, '{}'::jsonb)
+          || jsonb_build_object(${field}::text, jsonb_build_object(
+            'connection', ${origin.connection}::text,
+            'conversation', ${origin.conversation}::text))`,
+      })
+      .where("id", "=", id)
+      .where("organization_id", "=", organizationId)
+      .where(
+        sql<boolean>`coalesce(${sql.ref("metadata")} -> ${field}::text, 'null'::jsonb) = 'null'::jsonb`,
+      )
+      .execute();
+    const row = await this.db
+      .selectFrom("threads")
+      .select(
+        sql<unknown>`${sql.ref("metadata")} -> ${field}::text`.as("origin"),
+      )
+      .where("id", "=", id)
+      .where("organization_id", "=", organizationId)
+      .executeTakeFirst();
+    return row?.origin;
+  }
+
+  /**
+   * The channel origin stored on each listed thread in the org, null for one
+   * stored in a shape that can't be read. Threads with none, and unknown ids,
+   * are skipped.
+   */
+  async channelOriginsOf(
+    ids: readonly string[],
+    organizationId: string,
+  ): Promise<Map<string, ThreadChannelOrigin | null>> {
+    const found = new Map<string, ThreadChannelOrigin | null>();
+    if (ids.length === 0) return found;
+    const field = THREAD_CHANNEL_ORIGIN_FIELD;
+    const rows = await this.db
+      .selectFrom("threads")
+      .select([
+        "id",
+        sql<unknown>`${sql.ref("metadata")} -> ${field}::text`.as("origin"),
+      ])
+      .where("organization_id", "=", organizationId)
+      .where("id", "in", [...ids])
+      .execute();
+    for (const row of rows) {
+      const origin = storedChannelOrigin({ [field]: row.origin });
+      if (origin !== undefined) found.set(row.id, origin);
+    }
+    return found;
   }
 
   async completeRunIfNotCompleted(

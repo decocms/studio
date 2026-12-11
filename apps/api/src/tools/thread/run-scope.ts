@@ -1,9 +1,11 @@
 /**
- * Which Studio threads a run's conversation scope reads. A thread names no
- * conversation itself; it reaches one through a card it is linked to, and
- * the card through its path (`conversationsOfItems`). A scoped run reads its
- * own thread and the threads of cards it sees that belong to a conversation;
- * every other thread, one on no card included, answers as an unknown id.
+ * Which Studio threads a run's conversation scope reads. A bot chat names its
+ * conversation itself (`metadata.channel_origin`); any other thread reaches
+ * one through a card it is linked to, and the card through its path
+ * (`conversationsOfItems`). A scoped run reads its own thread, the bot chats
+ * of its conversations and the threads of cards it sees that belong to a
+ * conversation; every other thread, one on no card included, answers as an
+ * unknown id.
  */
 
 import { runScopeFromApiKey } from "@/core/run-scope";
@@ -12,14 +14,25 @@ import type { ItemConversation } from "@/storage/task-board";
 import { runScopeViewOf } from "../task-board/run-scope-filter";
 
 /**
- * The conversation a thread records about itself, keyed by thread id. None
- * does yet: this is where a thread's own channel origin will be read.
+ * The conversation a thread records about itself (its stored channel origin),
+ * keyed by thread id; null for one that can't be read.
  */
 async function conversationsRecordedOnThreads(
-  _ctx: StudioContext,
-  _threadIds: readonly string[],
-): Promise<Map<string, ItemConversation>> {
-  return new Map();
+  ctx: StudioContext,
+  threadIds: readonly string[],
+): Promise<Map<string, ItemConversation | null>> {
+  const found = new Map<string, ItemConversation | null>();
+  const origins = await ctx.storage.threads.channelOriginsOf(threadIds);
+  for (const [threadId, origin] of origins) {
+    found.set(
+      threadId,
+      origin && {
+        connectionId: origin.connection,
+        conversationId: origin.conversation,
+      },
+    );
+  }
+  return found;
 }
 
 /**
@@ -39,20 +52,16 @@ export async function threadsHiddenByRunScope(
   const rest = [...new Set(threadIds)].filter((id) => id !== own);
   if (rest.length === 0) return new Set();
 
-  const visible = new Set<string>();
   const recorded = await conversationsRecordedOnThreads(ctx, rest);
-  if (recorded.size > 0) {
-    const read = await ctx.storage.channels.conversationsInScope(
-      organizationId,
-      [...recorded.values()],
-      scope,
-    );
-    for (const [threadId, c] of recorded) {
-      if (read.has(`${c.connectionId}\u0000${c.conversationId}`)) {
-        visible.add(threadId);
-      }
-    }
-  }
+  const named = [...recorded.values()].flatMap((c) => (c ? [c] : []));
+  const read =
+    named.length > 0
+      ? await ctx.storage.channels.conversationsInScope(
+          organizationId,
+          named,
+          scope,
+        )
+      : new Set<string>();
 
   const linked = await ctx.storage.taskBoard.linkedTaskIdsOfThreads(
     rest,
@@ -61,10 +70,26 @@ export async function threadsHiddenByRunScope(
   const view = await runScopeViewOf(ctx, organizationId, [
     ...new Set([...linked.values()].flat()),
   ]);
-  for (const [threadId, itemIds] of linked) {
-    // A card of no conversation is visible, but says nothing about a
-    // conversation the thread serves: it doesn't open the thread.
-    if (itemIds.some((id) => view?.tied.has(id) && !view.hidden.has(id))) {
+  const visible = new Set<string>();
+  for (const threadId of rest) {
+    const itemIds = linked.get(threadId) ?? [];
+    if (recorded.has(threadId)) {
+      // A chat that names its conversation is decided by it: an in-scope card
+      // doesn't open another conversation's chat, and a hidden card on it
+      // closes one of this conversation.
+      const c = recorded.get(threadId);
+      if (
+        c &&
+        read.has(`${c.connectionId}\u0000${c.conversationId}`) &&
+        !itemIds.some((id) => view?.hidden.has(id))
+      ) {
+        visible.add(threadId);
+      }
+    } else if (
+      // A card of no conversation is visible, but says nothing about a
+      // conversation the thread serves: it doesn't open the thread.
+      itemIds.some((id) => view?.tied.has(id) && !view.hidden.has(id))
+    ) {
       visible.add(threadId);
     }
   }

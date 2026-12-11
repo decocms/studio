@@ -37,6 +37,7 @@ import { Hono } from "hono";
 import { MAX_CHAT_MESSAGE_BODY_BYTES } from "@decocms/shared/chat";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
+import { bindMessageChannelOrigin } from "./channel-origin";
 import { DEFAULT_WINDOW_SIZE } from "./constants";
 import { splitRequestMessages } from "./conversation";
 import {
@@ -773,6 +774,13 @@ export function createDecopilotRoutes(deps: DecopilotDeps) {
       if (!existingThread) {
         throw new HTTPException(404, { message: "Thread not found" });
       }
+      // Before the runtime pins: a refused origin leaves the thread as it was.
+      const originBound = await bindMessageChannelOrigin(ctx, {
+        organizationId: input.organizationId,
+        thread: existingThread,
+        messageMetadata: input.messages.find((m) => m.role !== "system")
+          ?.metadata,
+      });
 
       // Fall back to the "ephemeral" synthetic branch when neither the
       // thread row nor the request body pins one. Synthetic branches
@@ -893,8 +901,9 @@ export function createDecopilotRoutes(deps: DecopilotDeps) {
         thread: existingThread,
         message: { ...materializedRequestMessage, id: messageId },
         // An answer to a tool call resumes the run it belongs to; it never
-        // goes live.
-        mode: answer === null ? "live_or_queue" : "queue",
+        // goes live. Nor does the message that scoped the thread: a run already
+        // going has no scope, the next one does.
+        mode: answer === null && !originBound ? "live_or_queue" : "queue",
         live: {
           userId: input.userId,
           agentId: input.agent.id,

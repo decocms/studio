@@ -220,7 +220,7 @@ function shareOnly(scope: ChannelReadScope | null): boolean {
  * everything; so does a key holding both, whose child of a run key could
  * otherwise trade the run's scope for a share key's.
  */
-function readScopeOf(ctx: StudioContext): CallerScope | null {
+export function readScopeOf(ctx: StudioContext): CallerScope | null {
   const metadata = ctx.auth.apiKey?.metadata;
   const run = runScopeFromApiKey(metadata, ctx.organization?.id);
   const raw = metadata?.channelsScope;

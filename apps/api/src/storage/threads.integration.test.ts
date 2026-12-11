@@ -443,4 +443,46 @@ describe("SqlThreadStorage", () => {
       ).toBeUndefined();
     });
   });
+
+  describe("channelOriginsOf", () => {
+    const newThread = async (metadata?: Record<string, unknown>) => {
+      const thread = await storage.create({
+        organization_id: "org_1",
+        created_by: "user_1",
+        title: "t",
+      });
+      if (metadata) await storage.update(thread.id, "org_1", { metadata });
+      return thread.id;
+    };
+
+    it("reads each thread's origin, null for one it can't read", async () => {
+      const bound = await newThread({
+        channel_origin: { connection: "conn_a", conversation: "conv_1" },
+      });
+      const broken = await newThread({
+        channel_origin: { connection: "conn_a" },
+      });
+      const cleared = await newThread({ channel_origin: null });
+      const plain = await newThread({ read_only: true });
+      const none = await newThread();
+      const origins = await storage.channelOriginsOf(
+        [bound, broken, cleared, plain, none, "missing"],
+        "org_1",
+      );
+      expect(origins).toEqual(
+        new Map([
+          [bound, { connection: "conn_a", conversation: "conv_1" }],
+          [broken, null],
+        ]),
+      );
+      expect(await storage.channelOriginsOf([], "org_1")).toEqual(new Map());
+    });
+
+    it("is tenant-scoped", async () => {
+      const bound = await newThread({
+        channel_origin: { connection: "conn_a", conversation: "conv_1" },
+      });
+      expect((await storage.channelOriginsOf([bound], "org_2")).size).toBe(0);
+    });
+  });
 });
