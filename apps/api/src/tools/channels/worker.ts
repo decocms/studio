@@ -237,12 +237,14 @@ const NOTIFY_TIMEOUT_MS = 5_000;
 /**
  * Tells the WhatsApp worker a connection was just authorized (its OAuth
  * token saved, or a connect-wp link finished), so a conversation that sent
- * its connect link can go on. Never throws: nothing
+ * its connect link can go on. `app` names the flow that authorized it, when
+ * the worker can't tell from the connection. Never throws: nothing
  * is sent when this Studio has no WhatsApp worker, and a failure is logged.
  */
 export async function notifyConnected(
   orgId: string,
   connectionId: string,
+  app?: string,
 ): Promise<void> {
   let worker: { origin: string; token: string };
   try {
@@ -261,6 +263,7 @@ export async function notifyConnected(
         org_id: orgId,
         connection_id: connectionId,
         token_at: new Date().toISOString(),
+        app,
       }),
       redirect: "error",
       signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),

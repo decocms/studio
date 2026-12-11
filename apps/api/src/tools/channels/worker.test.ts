@@ -245,6 +245,18 @@ describe("notifyConnected", () => {
     );
   });
 
+  test("names the app that authorized the connection only when given", async () => {
+    configure({ whatsapp: { url: worker.url.origin, token: "wa-token" } });
+    await notifyConnected("org_1", "conn_1", "wordpress-selfhosted");
+    await notifyConnected("org_1", "conn_2");
+    const [withApp, withoutApp] = received.map(
+      (r) => r.body as Record<string, unknown>,
+    );
+    expect(withApp?.app).toBe("wordpress-selfhosted");
+    expect(withoutApp).toBeDefined();
+    expect("app" in (withoutApp ?? {})).toBe(false);
+  });
+
   test("sends nothing when this Studio has no WhatsApp worker", async () => {
     configure({ discord: { url: worker.url.origin, token: "discord-token" } });
     await notifyConnected("org_1", "conn_1");
