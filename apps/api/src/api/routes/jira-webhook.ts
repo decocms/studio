@@ -4,9 +4,9 @@
  * Two consumers:
  *  - The trigger: an `issue_updated` event whose changelog carries a status
  *    change starts a durable wait for the card to settle; once it has, the
- *    status it rests in is checked against the org's `jira_transition`
- *    triggers and, when one matches, its automation fires on the issue
- *    (`jira/trigger.ts`).
+ *    status it rests in is checked against the `jira_transition` triggers
+ *    of the boards the issue is on and, when one matches, its automation
+ *    fires on the issue (`jira/trigger.ts`).
  *  - The channel: issue, comment and attachment events re-read the issue and
  *    ingest it into the site's channel connection (`jira/dbos-jira-channel.ts`),
  *    when the org has channels on. One workflow per delivery, keyed by
@@ -42,6 +42,7 @@ import {
 } from "@/jira/dbos-jira-channel";
 import { enqueueJiraSettle } from "@/jira/dbos-jira-trigger-sweep";
 import { parseWebhookTransition } from "@/jira/trigger";
+import { triggerReads } from "@/jira/trigger-board";
 import { createAutomationsStorage } from "@/storage/automations";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
@@ -99,11 +100,12 @@ export function createJiraWebhookRoutes(deps: {
     const integration = await storage.getByWebhookSecret(secret);
     if (!integration?.enabled) return;
     // Any status's trigger, not this one's: the card may settle somewhere else.
+    // Which board it moved on is checked once it settles.
     const triggers = await automations.listJiraTransitionTriggers(
       integration.organizationId,
       { activeOnly: true },
     );
-    if (triggers.length === 0) return;
+    if (!triggers.some((trigger) => triggerReads(trigger, integration))) return;
     await enqueueSettle(integration.id, transition);
   }
 

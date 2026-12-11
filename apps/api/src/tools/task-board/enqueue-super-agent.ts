@@ -73,8 +73,16 @@ export type SuperAgentPromptOpts = {
    *  card's description in the prompt, `title` names the thread, and the
    *  thread is stamped with `issueKeys` so its Jira tools know which issue
    *  a call without a key means and the monitoring filter can tell it
-   *  apart. */
-  source?: { kind: "jira"; issueKeys: string[]; title: string; body: string };
+   *  apart. `connectionId` and `boardId` are the Jira credential and board
+   *  its tools reach, from the trigger that fired it. */
+  source?: {
+    kind: "jira";
+    issueKeys: string[];
+    title: string;
+    body: string;
+    connectionId?: string | null;
+    boardId?: string | null;
+  };
   /** An automation fired this run on the card: its agent runs it, the thread
    *  is named after it and listed in its history, and `fence` makes the fire
    *  start one run however many times it is replayed. */
@@ -248,6 +256,10 @@ export async function enqueueSuperAgentForTask(
         ...(opts.source.issueKeys.length === 1
           ? { jira_issue_key: opts.source.issueKeys[0] }
           : {}),
+        ...(opts.source.connectionId
+          ? { jira_connection_id: opts.source.connectionId }
+          : {}),
+        ...(opts.source.boardId ? { jira_board_id: opts.source.boardId } : {}),
       }
     : undefined;
 

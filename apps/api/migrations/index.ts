@@ -53,6 +53,7 @@ import * as migration313channelsegmentturns from "./313-channel-segment-turns";
 import * as migration314orgingestionconsent from "./314-org-ingestion-consent";
 import * as migration316alertemailfilters from "./316-alert-email-filters";
 import * as migration317mcpoauthprovider from "./317-mcp-oauth-provider";
+import * as migration318jiratriggerboard from "./318-jira-trigger-board";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -669,6 +670,7 @@ const migrations: Record<string, Migration> = {
   "315-channel-offered-at": migration315channelofferedat,
   "316-alert-email-filters": migration316alertemailfilters,
   "317-mcp-oauth-provider": migration317mcpoauthprovider,
+  "318-jira-trigger-board": migration318jiratriggerboard,
 };
 
 export default migrations;

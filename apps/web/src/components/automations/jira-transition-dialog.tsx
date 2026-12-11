@@ -37,11 +37,15 @@ const isOriginKind = (value: string): value is OriginKind =>
 export function JiraTransitionDialog({
   automationId,
   boardId,
+  connectionId,
   open,
   onOpenChange,
 }: {
   automationId: string;
   boardId: string;
+  /** The board's Jira channel connection; null until the integration is
+   *  saved again, and the starter then reads the org's integration. */
+  connectionId: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -80,6 +84,10 @@ export function JiraTransitionDialog({
         type: "jira_transition",
         jira_status: status,
         from: kind === "statuses" ? { kind, statuses: chosen } : { kind },
+        ...(connectionId && {
+          channel_connection_id: connectionId,
+          channel_conversation_id: `board:${boardId}`,
+        }),
       });
       toast.success(t("automations.addStarterPopover.starterAdded"));
       close(false);

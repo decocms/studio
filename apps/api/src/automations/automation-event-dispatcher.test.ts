@@ -24,6 +24,8 @@ const trigger: AutomationTrigger & { automation: Automation } = {
   from_kind: null,
   from_statuses: [],
   created_at: new Date().toISOString(),
+  channel_connection_id: null,
+  channel_conversation_id: null,
   automation,
 };
 

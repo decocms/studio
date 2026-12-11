@@ -7,7 +7,8 @@
  * changelog entry, so a redelivered webhook joins the wait already running.
  *
  * The safety net: every five minutes, ask each enabled integration which issues
- * changed status recently and settle each one's latest move. A webhook the
+ * changed status recently on each board its triggers watch, and settle each
+ * one's latest move. A webhook the
  * tenant never configured, or one Jira dropped, costs latency instead of a
  * missed fire; the per-transition claim makes the overlap free. Same shape as
  * `dbos-archive-sweep.ts`: one pod per tick, the work list read inside a step,
@@ -27,6 +28,7 @@ import {
   type TriggerOutcome,
   triggerRunForSettledMove,
 } from "./trigger";
+import { triggersByBoard } from "./trigger-board";
 
 /** Every five minutes. */
 const SWEEP_CRONTAB = "*/5 * * * *";
@@ -73,15 +75,15 @@ function storage(): JiraIntegrationStorage {
   );
 }
 
-/** One integration, folded to a result — the step body must never throw. */
+/** One integration, folded to a result — the step body must never throw.
+ *  Each board its triggers watch is swept on its own: one that fails (a
+ *  filter the account can't read) does not cost the others their tick. */
 async function sweepOneIntegration(
   integrationId: string,
 ): Promise<{ integrationId: string; fired: number; error?: string }> {
   try {
     const integration = await storage().getById(integrationId);
-    if (!integration?.enabled || !integration.boardId) {
-      return { integrationId, fired: 0 };
-    }
+    if (!integration?.enabled) return { integrationId, fired: 0 };
     const ctx = await buildOrgContext(
       requireRuntime().db,
       integration.organizationId,
@@ -91,32 +93,48 @@ async function sweepOneIntegration(
       integration.organizationId,
       { activeOnly: true },
     );
-    if (triggers.length === 0) return { integrationId, fired: 0 };
+    const boards = [...triggersByBoard(triggers, integration).keys()].filter(
+      (board): board is string => board !== null,
+    );
+    if (boards.length === 0) return { integrationId, fired: 0 };
 
     const client = new JiraClient(
       integration.siteUrl,
       integration.email,
       integration.apiToken,
     );
-    const scope = await client.getBoardScopeJql(integration.boardId);
-    const jql = `(${scope}) AND status CHANGED AFTER "-${LOOKBACK_MINUTES}m"`;
     let fired = 0;
-    let nextPageToken: string | undefined;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const result = await client.searchIssues({ jql, nextPageToken });
-      for (const issue of result.issues) {
-        // Only the latest move can still start anything; one younger than
-        // the window is the webhook's wait's to decide, or the next tick's.
-        const outcome = await triggerRunForSettledMove(ctx, integration, {
-          issueId: issue.id,
-          now: Date.now(),
-        });
-        if (outcome === "fired") fired++;
+    const errors: string[] = [];
+    for (const boardId of boards) {
+      try {
+        const scope = await client.getBoardScopeJql(boardId);
+        const jql = `(${scope}) AND status CHANGED AFTER "-${LOOKBACK_MINUTES}m"`;
+        let nextPageToken: string | undefined;
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const result = await client.searchIssues({ jql, nextPageToken });
+          for (const issue of result.issues) {
+            // Only the latest move can still start anything; one younger than
+            // the window is the webhook's wait's to decide, or the next tick's.
+            const outcome = await triggerRunForSettledMove(ctx, integration, {
+              issueId: issue.id,
+              issueKey: issue.key,
+              now: Date.now(),
+              boardId,
+            });
+            if (outcome === "fired") fired++;
+          }
+          nextPageToken = result.nextPageToken ?? undefined;
+          if (!nextPageToken) break;
+        }
+      } catch (err) {
+        errors.push(
+          `board ${boardId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
-      nextPageToken = result.nextPageToken ?? undefined;
-      if (!nextPageToken) break;
     }
-    return { integrationId, fired };
+    return errors.length > 0
+      ? { integrationId, fired, error: errors.join("; ") }
+      : { integrationId, fired };
   } catch (err) {
     return {
       integrationId,
@@ -169,6 +187,7 @@ async function settleReportedMove(
     if (!ctx) return "disabled";
     const outcome = await triggerRunForSettledMove(ctx, integration, {
       issueId: transition.issueId,
+      issueKey: transition.issueKey,
       changelogId: transition.changelogId,
     });
     if (outcome === "fired") {
