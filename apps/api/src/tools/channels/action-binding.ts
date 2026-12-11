@@ -75,11 +75,12 @@ export interface ActionSpec {
   /** A file the caller may name by path; its worker arguments stay Studio's. */
   file?: FileArg;
   /**
-   * The worker acts only for the organization whose channel asks (`_org`):
-   * run only from a virtual connection, never by a member or with the key
-   * alone, whose organization is the issuer's.
+   * Run only from a virtual connection (a channel added with a key), never
+   * by a member nor with the key alone. The key's scope is the whole
+   * authorization: the conversation must be one the key reads, and the
+   * worker takes who acts from it. No organization is sent.
    */
-  callerOrg?: true;
+  virtualOnly?: true;
   /** What else a caller may set. */
   args: readonly string[];
   /**
@@ -228,12 +229,6 @@ export interface BoundAction {
   picks: string[] | null;
   /** The file `spec.file` names, to read for the worker (`withSentFile`). */
   filePath: string | null;
-  /**
-   * The worker is told the organization whose virtual connection asks:
-   * `spec.callerOrg`, or a conversation reached only on the account's kind
-   * (`shapeOn`, a Cloud API number's customer DM).
-   */
-  callerOrg: boolean;
 }
 
 /** Whether a share key, or a virtual connection that stores one, runs `tool`. */
@@ -274,7 +269,7 @@ export function bindAction(
     );
   }
   const spec = actionOf(source, tool);
-  if (spec.callerOrg && !share) {
+  if (spec.virtualOnly && !share) {
     throw new Error(
       `'${tool}' runs only from a channel added in the organization whose conversation it is.`,
     );
@@ -320,7 +315,6 @@ export function bindAction(
 
   let conversationId: string | null = null;
   let messageId: string | null = null;
-  let callerOrg = spec.callerOrg === true;
   if (spec.conversation) {
     const {
       arg,
@@ -334,13 +328,10 @@ export function bindAction(
       throw new Error(`'${arg}' must name the conversation.`);
     }
     const alsoOn = kind && shapeOn ? shapeOn[kind] : undefined;
-    if (shape && !shape.test(named)) {
-      if (!alsoOn?.test(named)) {
-        throw new Error(
-          `'${tool}' through Studio doesn't reach '${arg}' of that kind.`,
-        );
-      }
-      callerOrg = true;
+    if (shape && !shape.test(named) && !alsoOn?.test(named)) {
+      throw new Error(
+        `'${tool}' through Studio doesn't reach '${arg}' of that kind.`,
+      );
     }
     conversationId = named;
     const idArg = messageArg ?? replyArg;
@@ -382,7 +373,6 @@ export function bindAction(
     outboxId,
     picks,
     filePath,
-    callerOrg,
   };
 }
 
@@ -558,7 +548,7 @@ export function listedActions(
   }: {
     share?: boolean;
     kind?: string | null;
-    /** A virtual connection's list: the only one with `callerOrg` tools. */
+    /** A virtual connection's list: the only one with `virtualOnly` tools. */
     virtual?: boolean;
   } = {},
 ) {
@@ -566,7 +556,7 @@ export function listedActions(
     const spec = entryOf(source, tool.name);
     if (typeof spec !== "object") return [];
     if (share && !spec.share) return [];
-    if (spec.callerOrg && !virtual) return [];
+    if (spec.virtualOnly && !virtual) return [];
     return [
       {
         name: tool.name,

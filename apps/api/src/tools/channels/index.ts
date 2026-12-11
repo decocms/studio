@@ -1775,9 +1775,8 @@ async function sendThroughShareKey(
     target.account,
     { share: true, who: key.who, kind: target.kind },
   );
-  // Only a virtual connection says which organization asks.
-  const callerOrg = bound.callerOrg ? key.files?.organization?.id : undefined;
-  if (bound.spec.callerOrg && !callerOrg) {
+  // A key used directly has no organization's files: not a virtual connection.
+  if (bound.spec.virtualOnly && !key.files) {
     throw new Error(
       `${key.who} can only run '${input.tool}' from a channel added in an organization.`,
     );
@@ -1823,9 +1822,7 @@ async function sendThroughShareKey(
             : {}),
         },
       },
-      callerOrg
-        ? async () => ({ ...(await key.actor()), org: callerOrg })
-        : key.actor,
+      key.actor,
     );
   } catch (error) {
     // Another organization holds the key: it learns that the send failed,
@@ -1833,7 +1830,7 @@ async function sendThroughShareKey(
     // about that organization's own DM: what to tell the founder, ids out.
     if (error instanceof ChannelRefusal) {
       throw new Error(
-        bound.spec.callerOrg
+        bound.spec.virtualOnly
           ? error.message
           : "The channel didn't take this message.",
       );

@@ -31,9 +31,9 @@ const manage = (
 /**
  * What the bot's agent does in a founder's DM on a Cloud API number
  * (`<digits>@s.whatsapp.net`), from the founder's organization: invite
- * someone, send the morning's improvement, stop or resume the mornings. The
- * worker takes the founder from that chat and acts only while that
- * organization's agent answers it (`_org`).
+ * someone, send the morning's improvement, stop or resume the mornings.
+ * Only from the DM's channel added with a key: the key reaches only that DM,
+ * and the worker takes the founder from it. No organization is sent.
  */
 const founderDm = (args: readonly string[]): ActionSpec => ({
   scope: "channels:send",
@@ -46,7 +46,7 @@ const founderDm = (args: readonly string[]): ActionSpec => ({
   },
   args,
   share: args,
-  callerOrg: true,
+  virtualOnly: true,
 });
 
 /** `spec`, run only by whoever connected a person's own account. */

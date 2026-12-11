@@ -247,8 +247,8 @@ describe("bindAction", () => {
         }),
       ).toMatchObject({
         conversationId: dm,
+        // No organization: the key's DM is the whole scope.
         arguments: { chat: dm, ...args, bot: ACCOUNT },
-        callerOrg: true,
       });
       // A member of the number's own organization doesn't run them.
       expect(() =>
@@ -281,23 +281,17 @@ describe("bindAction", () => {
           { share: true, kind: "cloud" },
         ),
       ).toThrow("can't set 'inviter'");
+      // Nor which organization asks: a caller's `_org` never reaches the worker.
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          tool,
+          { chat: dm, ...args, _org: "another-org" },
+          ACCOUNT,
+          { share: true, kind: "cloud" },
+        ),
+      ).toThrow("can't set '_org'");
     }
-  });
-
-  test("tells the worker the asking organization for a customer's DM, not a group", () => {
-    const send = (group_jid: string) =>
-      bindAction(
-        "whatsapp",
-        "send_message",
-        { group_jid, text: "hi" },
-        ACCOUNT,
-        {
-          share: true,
-          kind: "cloud",
-        },
-      ).callerOrg;
-    expect(send("5500000000000@s.whatsapp.net")).toBe(true);
-    expect(send("g@g.us")).toBe(false);
   });
 
   test("sends to a Cloud API number's customer chat on that number's connection", () => {

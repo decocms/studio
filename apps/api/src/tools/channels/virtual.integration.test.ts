@@ -1615,18 +1615,13 @@ describe("a channel added with a share key", () => {
           });
         });
 
-        it("tells the worker the organization whose channel asks", async () => {
+        it("sends the founder's tools with no organization: the key's DM is the scope", async () => {
           expect(
             await send(sending, "invite", { chat: DM, phone: "+55 21 9999" }),
           ).toEqual({ result: { id: 7, status: "queued" } });
           await send(sending, "send_message", { group_jid: DM, text: "oi" });
-          await send(sending, "send_message", {
-            group_jid: "client@g.us",
-            text: "oi",
-          });
           expect(calls.map((c) => [c.name, c.arguments?._org])).toEqual([
-            ["invite", RECEIVER],
-            ["send_message", RECEIVER],
+            ["invite", undefined],
             ["send_message", undefined],
           ]);
           expect(calls[0]?.arguments).toEqual({
@@ -1635,8 +1630,18 @@ describe("a channel added with a share key", () => {
             bot: "+5500000009001",
             _viewer: `${OWNER_USER}@test.com`,
             _on_behalf_of: ASKED_BY,
-            _org: RECEIVER,
           });
+        });
+
+        it("refuses an organization the caller names", async () => {
+          await expect(
+            send(sending, "invite", {
+              chat: DM,
+              phone: "+55 21 9999",
+              _org: "another-org",
+            }),
+          ).rejects.toThrow("can't set '_org'");
+          expect(calls).toEqual([]);
         });
 
         it("says why the worker refused a founder's tool", async () => {
@@ -1645,13 +1650,25 @@ describe("a channel added with a share key", () => {
           ).rejects.toThrow("Esse número já tem acesso ao Dex.");
         });
 
-        it("runs the founder's tools only in a DM the key reads", async () => {
-          await expect(
-            send(sending, "daily_mute", {
-              chat: "5500000000002@s.whatsapp.net",
-              muted: true,
-            }),
-          ).rejects.toThrow("That conversation isn't in this channel.");
+        it("runs the founder's tools only in a DM the key reads: never as another founder", async () => {
+          // Another founder's DM, which this key doesn't read.
+          const other = "5500000000002@s.whatsapp.net";
+          for (const [tool, args] of [
+            ["invite", { phone: "+55 21 9999" }],
+            [
+              "daily_ready",
+              {
+                image_url: "https://i",
+                preview_url: "https://p",
+                summary: "s",
+              },
+            ],
+            ["daily_mute", { muted: true }],
+          ] as const) {
+            await expect(
+              send(sending, tool, { chat: other, ...args }),
+            ).rejects.toThrow("That conversation isn't in this channel.");
+          }
           await expect(
             send(sending, "daily_mute", { chat: "client@g.us", muted: true }),
           ).rejects.toThrow("doesn't reach");
