@@ -206,6 +206,10 @@ export const monitor = {
   "monitor.sales.y1": "Ano-1",
   "monitor.sales.projection": "Projeção para {to}",
   "monitor.sales.opened": "abriu em {amount}",
+  "monitor.sales.projectedAtOpen": "Previsto antes do dia começar",
+  "monitor.sales.projectionHint":
+    "Estimativa feita com o histórico da loja. Não são vendas.",
+  "monitor.sales.vsProjection": "vendido vs. previsto",
   "monitor.sales.chart": "Vendas até agora, hoje contra Sem-1, e a projeção",
   "monitor.sales.stackedChart":
     "Vendas por hora por loja: captado, depois projetado, contra Sem-1",
