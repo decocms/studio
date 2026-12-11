@@ -123,6 +123,15 @@ describe("payloadOf", () => {
 });
 
 describe("forwardedArguments", () => {
+  test("stamps the organization whose channel asks, never the caller's", () => {
+    expect(
+      forwardedArguments(
+        { chat: "c1", _org: "org_claimed" },
+        { viewer: "me@example.com", org: "org_founder" },
+      ),
+    ).toEqual({ chat: "c1", _viewer: "me@example.com", _org: "org_founder" });
+  });
+
   test("drops every field only Studio writes and stamps the viewer", () => {
     const args = {
       chat: "c1",

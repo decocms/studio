@@ -74,6 +74,12 @@ export interface ActionSpec {
   };
   /** A file the caller may name by path; its worker arguments stay Studio's. */
   file?: FileArg;
+  /**
+   * The worker acts only for the organization whose channel asks (`_org`):
+   * run only from a virtual connection, never by a member or with the key
+   * alone, whose organization is the issuer's.
+   */
+  callerOrg?: true;
   /** What else a caller may set. */
   args: readonly string[];
   /**
@@ -222,6 +228,12 @@ export interface BoundAction {
   picks: string[] | null;
   /** The file `spec.file` names, to read for the worker (`withSentFile`). */
   filePath: string | null;
+  /**
+   * The worker is told the organization whose virtual connection asks:
+   * `spec.callerOrg`, or a conversation reached only on the account's kind
+   * (`shapeOn`, a Cloud API number's customer DM).
+   */
+  callerOrg: boolean;
 }
 
 /** Whether a share key, or a virtual connection that stores one, runs `tool`. */
@@ -262,6 +274,11 @@ export function bindAction(
     );
   }
   const spec = actionOf(source, tool);
+  if (spec.callerOrg && !share) {
+    throw new Error(
+      `'${tool}' runs only from a channel added in the organization whose conversation it is.`,
+    );
+  }
   const file = spec.file;
   if (
     file &&
@@ -303,6 +320,7 @@ export function bindAction(
 
   let conversationId: string | null = null;
   let messageId: string | null = null;
+  let callerOrg = spec.callerOrg === true;
   if (spec.conversation) {
     const {
       arg,
@@ -316,10 +334,13 @@ export function bindAction(
       throw new Error(`'${arg}' must name the conversation.`);
     }
     const alsoOn = kind && shapeOn ? shapeOn[kind] : undefined;
-    if (shape && !shape.test(named) && !alsoOn?.test(named)) {
-      throw new Error(
-        `'${tool}' through Studio doesn't reach '${arg}' of that kind.`,
-      );
+    if (shape && !shape.test(named)) {
+      if (!alsoOn?.test(named)) {
+        throw new Error(
+          `'${tool}' through Studio doesn't reach '${arg}' of that kind.`,
+        );
+      }
+      callerOrg = true;
     }
     conversationId = named;
     const idArg = messageArg ?? replyArg;
@@ -361,6 +382,7 @@ export function bindAction(
     outboxId,
     picks,
     filePath,
+    callerOrg,
   };
 }
 
@@ -537,7 +559,7 @@ export function listedActions(
   return tools.flatMap((tool) => {
     const spec = entryOf(source, tool.name);
     if (typeof spec !== "object") return [];
-    if (share && !spec.share) return [];
+    if (share ? !spec.share : spec.callerOrg) return [];
     return [
       {
         name: tool.name,
@@ -557,14 +579,15 @@ export function listedActions(
 /** What a share key learns of a send: its outcome, never the sending account. */
 export function shareSendResult(result: unknown): Record<string, unknown> {
   if (typeof result !== "object" || result === null) return {};
-  const { id, status, eta_seconds, ok }: Record<string, unknown> = {
-    ...result,
-  };
+  const { id, status, eta_seconds, ok, invites_left }: Record<string, unknown> =
+    { ...result };
   return {
     ...(typeof id === "number" || typeof id === "string" ? { id } : {}),
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
     ...(typeof ok === "boolean" ? { ok } : {}),
+    // How many invites the founder has left (`invite`).
+    ...(typeof invites_left === "number" ? { invites_left } : {}),
   };
 }
 

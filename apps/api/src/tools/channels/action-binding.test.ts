@@ -229,6 +229,77 @@ describe("bindAction", () => {
     ).toThrow("doesn't reach");
   });
 
+  test("runs a founder's DM tools only in a Cloud API number's DM, as that number", () => {
+    const dm = "5500000000000@s.whatsapp.net";
+    const cases = [
+      ["invite", { phone: "+55 21 99999-9999" }],
+      [
+        "daily_ready",
+        { image_url: "https://i", preview_url: "https://p", summary: "s" },
+      ],
+      ["daily_mute", { muted: true }],
+    ] as const;
+    for (const [tool, args] of cases) {
+      expect(
+        bindAction("whatsapp", tool, { chat: dm, ...args }, ACCOUNT, {
+          share: true,
+          kind: "cloud",
+        }),
+      ).toMatchObject({
+        conversationId: dm,
+        arguments: { chat: dm, ...args, bot: ACCOUNT },
+        callerOrg: true,
+      });
+      // A member of the number's own organization doesn't run them.
+      expect(() =>
+        bindAction("whatsapp", tool, { chat: dm, ...args }, ACCOUNT, {
+          kind: "cloud",
+        }),
+      ).toThrow("runs only from a channel added in the organization");
+      // Never a group, nor a DM on a number that isn't a Cloud API one.
+      expect(() =>
+        bindAction("whatsapp", tool, { chat: "g@g.us", ...args }, ACCOUNT, {
+          share: true,
+          kind: "cloud",
+        }),
+      ).toThrow("doesn't reach");
+      for (const kind of [null, "bot", "indexer"]) {
+        expect(() =>
+          bindAction("whatsapp", tool, { chat: dm, ...args }, ACCOUNT, {
+            share: true,
+            kind,
+          }),
+        ).toThrow("doesn't reach");
+      }
+      // Who is invited or acts is the worker's to say, never the caller's.
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          tool,
+          { chat: dm, ...args, inviter: "5511" },
+          ACCOUNT,
+          { share: true, kind: "cloud" },
+        ),
+      ).toThrow("can't set 'inviter'");
+    }
+  });
+
+  test("tells the worker the asking organization for a customer's DM, not a group", () => {
+    const send = (group_jid: string) =>
+      bindAction(
+        "whatsapp",
+        "send_message",
+        { group_jid, text: "hi" },
+        ACCOUNT,
+        {
+          share: true,
+          kind: "cloud",
+        },
+      ).callerOrg;
+    expect(send("5500000000000@s.whatsapp.net")).toBe(true);
+    expect(send("g@g.us")).toBe(false);
+  });
+
   test("sends to a Cloud API number's customer chat on that number's connection", () => {
     for (const share of [false, true]) {
       expect(
@@ -630,6 +701,7 @@ describe("listedActions", () => {
           },
         },
         { name: "restart_number" },
+        { name: "invite", description: "from a founder's DM channel only" },
         { name: "start_pairing", description: "closed: creates an account" },
         { name: "list_numbers", description: "closed: every account" },
         { name: "open_whatsapp", description: "a view" },
@@ -684,6 +756,7 @@ describe("listedActions", () => {
           { name: "list_outbox" },
           { name: "wait_for" },
           { name: "restart_number" },
+          { name: "invite", inputSchema: schema("chat", "bot", "phone") },
         ],
         { share: true },
       ).map((a) => [a.name, a.input_schema]),
@@ -691,6 +764,7 @@ describe("listedActions", () => {
       ["send_message", schema("group_jid", "text")],
       ["react_message", schema("chat", "message_id", "emoji")],
       ["bot_say", null],
+      ["invite", schema("chat", "phone")],
     ]);
   });
 });
@@ -920,6 +994,9 @@ describe("shareSendResult", () => {
     expect(shareSendResult({ ok: true, bot: "account-1" })).toEqual({
       ok: true,
     });
+    expect(
+      shareSendResult({ invitee: "5521999999999", invites_left: 2 }),
+    ).toEqual({ invites_left: 2 });
     expect(shareSendResult("done")).toEqual({});
     expect(shareSendResult(null)).toEqual({});
   });

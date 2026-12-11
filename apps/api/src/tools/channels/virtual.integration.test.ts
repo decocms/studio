@@ -291,6 +291,14 @@ describe("a channel added with a share key", () => {
             ],
           });
         }
+        if (body.params.arguments?.phone === "taken") {
+          return answer({
+            isError: true,
+            content: [
+              { type: "text", text: "Esse número já tem acesso ao Dex." },
+            ],
+          });
+        }
         if (body.params.arguments?.text === "break") {
           return new Response("account +5500000009001 is banned", {
             status: 500,
@@ -1577,6 +1585,77 @@ describe("a channel added with a share key", () => {
           } finally {
             await channels.setSourceLink(RECEIVER, ownConnection, null);
           }
+        });
+      });
+
+      describe("in a Cloud API number's customer DM", () => {
+        const DM = "5500000000001@s.whatsapp.net";
+
+        beforeAll(async () => {
+          await channels.recordSourceAccount(whatsappOrigin, {
+            kind: "cloud",
+            ownerEmail: null,
+          });
+          await channels.ingest(OWNER, whatsappOrigin, [
+            {
+              type: "conversation.upsert",
+              conversation: {
+                id: DM,
+                visibility: "external",
+                labels: [{ key: "account", value: "acme" }],
+              },
+            },
+          ]);
+        });
+
+        afterAll(async () => {
+          await channels.recordSourceAccount(whatsappOrigin, {
+            kind: null,
+            ownerEmail: null,
+          });
+        });
+
+        it("tells the worker the organization whose channel asks", async () => {
+          expect(
+            await send(sending, "invite", { chat: DM, phone: "+55 21 9999" }),
+          ).toEqual({ result: { id: 7, status: "queued" } });
+          await send(sending, "send_message", { group_jid: DM, text: "oi" });
+          await send(sending, "send_message", {
+            group_jid: "client@g.us",
+            text: "oi",
+          });
+          expect(calls.map((c) => [c.name, c.arguments?._org])).toEqual([
+            ["invite", RECEIVER],
+            ["send_message", RECEIVER],
+            ["send_message", undefined],
+          ]);
+          expect(calls[0]?.arguments).toEqual({
+            chat: DM,
+            phone: "+55 21 9999",
+            bot: "+5500000009001",
+            _viewer: `${OWNER_USER}@test.com`,
+            _on_behalf_of: ASKED_BY,
+            _org: RECEIVER,
+          });
+        });
+
+        it("says why the worker refused a founder's tool", async () => {
+          await expect(
+            send(sending, "invite", { chat: DM, phone: "taken" }),
+          ).rejects.toThrow("Esse número já tem acesso ao Dex.");
+        });
+
+        it("runs the founder's tools only in a DM the key reads", async () => {
+          await expect(
+            send(sending, "daily_mute", {
+              chat: "5500000000002@s.whatsapp.net",
+              muted: true,
+            }),
+          ).rejects.toThrow("That conversation isn't in this channel.");
+          await expect(
+            send(sending, "daily_mute", { chat: "client@g.us", muted: true }),
+          ).rejects.toThrow("doesn't reach");
+          expect(calls).toEqual([]);
         });
       });
     });

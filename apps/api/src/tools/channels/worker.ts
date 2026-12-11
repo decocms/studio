@@ -36,22 +36,25 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 /**
  * Who the worker is told acts (`viewer`, an email) and, when that person is
  * not the caller, who asked and from which org (`onBehalfOf`), which the
- * worker only records next to what it sends.
+ * worker only records next to what it sends. `org`: the organization whose
+ * channel asks, when the worker scopes the action to it (`BoundAction.callerOrg`).
  */
 export interface WorkerActor {
   viewer: string;
   onBehalfOf?: string;
+  org?: string;
 }
 
 /** The caller's arguments, with only Studio saying who acts. */
 export function forwardedArguments(
   args: Record<string, unknown>,
-  { viewer, onBehalfOf }: WorkerActor,
+  { viewer, onBehalfOf, org }: WorkerActor,
 ): Record<string, unknown> {
   const forward = { ...args };
   for (const key of STAMPED) delete forward[key];
   forward._viewer = viewer;
   if (onBehalfOf) forward._on_behalf_of = onBehalfOf;
+  if (org) forward._org = org;
   return forward;
 }
 

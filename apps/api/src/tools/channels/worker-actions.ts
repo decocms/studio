@@ -28,6 +28,27 @@ const manage = (
   ...(omit ? { omit } : {}),
 });
 
+/**
+ * What the bot's agent does in a founder's DM on a Cloud API number
+ * (`<digits>@s.whatsapp.net`), from the founder's organization: invite
+ * someone, send the morning's improvement, stop or resume the mornings. The
+ * worker takes the founder from that chat and acts only while that
+ * organization's agent answers it (`_org`).
+ */
+const founderDm = (args: readonly string[]): ActionSpec => ({
+  scope: "channels:send",
+  account: "bot",
+  // Never a group, and only a Cloud number's DM.
+  conversation: {
+    arg: "chat",
+    shape: /(?!)/,
+    shapeOn: { cloud: /^\d+@s\.whatsapp\.net$/ },
+  },
+  args,
+  share: args,
+  callerOrg: true,
+});
+
 /** `spec`, run only by whoever connected a person's own account. */
 const personal = (spec: ActionSpec): ActionSpec => ({
   ...spec,
@@ -104,6 +125,9 @@ export const WORKER_ACTIONS: Record<ChannelWorkerSource, ActionInventory> = {
       args: ["participant", "emoji"],
       share: ["participant", "emoji"],
     },
+    invite: founderDm(["phone"]),
+    daily_ready: founderDm(["image_url", "preview_url", "summary"]),
+    daily_mute: founderDm(["muted"]),
     list_outbox: {
       scope: "channels:send",
       account: "account",
