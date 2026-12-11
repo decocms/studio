@@ -17,10 +17,10 @@ import {
 } from "@/jira/client";
 import { enqueueJiraBackfill } from "@/jira/dbos-jira-channel-sync";
 import type { OrgJiraIntegration } from "@/storage/types";
-import type { ActionInventory } from "../action-binding";
+import type { ActionInventory, ActionSpec } from "../action-binding";
 import type { ChannelProvider, ChannelTarget } from "../provider";
 import { ChannelRefusal } from "../refusal";
-import type { WorkerTool } from "../worker";
+import type { WorkerActor, WorkerTool } from "../worker";
 
 const BOARD_ID = /^board:(\d+)$/;
 
@@ -44,90 +44,6 @@ export const JiraCredentialsSchema = z.object({
   email: z.string().trim().min(1).max(320),
   api_token: z.string().trim().min(1).max(1000),
 });
-
-const ListBoardsArgs = z.object({ refresh: z.boolean().optional() }).strict();
-const SaveSelectionArgs = z
-  .object({
-    board_ids: z
-      .array(
-        z.union([z.string().regex(/^\d{1,18}$/), z.number().int().positive()]),
-      )
-      .max(MAX_SELECTED_BOARDS),
-  })
-  .strict();
-const BackfillArgs = z
-  .object({
-    conversation_id: z.string().regex(BOARD_ID),
-    days: z.number().int().min(1).max(3650),
-  })
-  .strict();
-const DisconnectArgs = z.object({ confirm: z.literal(true) }).strict();
-
-/**
- * What Studio runs of the setup tools below (`action-binding.ts`), on the
- * site's own credential: none takes an account argument.
- */
-const SETUP_ACTIONS: ActionInventory = {
-  list_boards: { scope: "channels:manage", args: ["refresh"] },
-  save_board_selection: { scope: "channels:manage", args: ["board_ids"] },
-  backfill_board: {
-    scope: "channels:manage",
-    conversation: { arg: "conversation_id", shape: BOARD_ID },
-    args: ["days"],
-  },
-  disconnect: { scope: "channels:manage", args: ["confirm"] },
-};
-
-const TOOLS: WorkerTool[] = [
-  {
-    name: "list_boards",
-    description:
-      "The Jira boards the site's credential sees (at most 1000), with whether each is selected as a conversation of this channel. Read again from Jira with `refresh`; otherwise what was read in the last five minutes.",
-    inputSchema: {
-      type: "object",
-      properties: { refresh: { type: "boolean" } },
-    },
-  },
-  {
-    name: "save_board_selection",
-    description:
-      "Pick the boards this channel holds, by id (list_boards): each becomes a conversation `board:<id>`, and a newly picked one gets its last 90 days of issues. A board left out stops being read; its messages are kept and come back if it is picked again.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        board_ids: {
-          type: "array",
-          items: { type: "string" },
-          maxItems: MAX_SELECTED_BOARDS,
-        },
-      },
-      required: ["board_ids"],
-    },
-  },
-  {
-    name: "backfill_board",
-    description:
-      "Read one selected board's issues updated in the last `days` (1 to 3650) again. Asked twice within the hour, the second joins the first.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        conversation_id: { type: "string" },
-        days: { type: "integer", minimum: 1, maximum: 3650 },
-      },
-      required: ["conversation_id", "days"],
-    },
-  },
-  {
-    name: "disconnect",
-    description:
-      "Disconnect the Jira site: its credential and this channel, with everything it brought in, are deleted. Remove the webhook in Jira afterwards.",
-    inputSchema: {
-      type: "object",
-      properties: { confirm: { type: "boolean", const: true } },
-      required: ["confirm"],
-    },
-  },
-];
 
 const parse = <T>(schema: z.ZodType<T>, tool: string, args: unknown): T => {
   const parsed = schema.safeParse(args);
@@ -193,14 +109,10 @@ async function boardConversations(ctx: StudioContext, target: ChannelTarget) {
 async function listBoards(
   ctx: StudioContext,
   target: ChannelTarget,
-  args: z.infer<typeof ListBoardsArgs>,
+  refresh: boolean,
 ) {
   const client = clientOf(await integrationOf(ctx, target));
-  const { boards, truncated } = await cachedBoards(
-    target,
-    client,
-    args.refresh === true,
-  );
+  const { boards, truncated } = await cachedBoards(target, client, refresh);
   const selected = new Set(
     (await boardConversations(ctx, target))
       .filter((row) => !row.deleted)
@@ -243,11 +155,11 @@ async function startBackfill(
 async function saveBoardSelection(
   ctx: StudioContext,
   target: ChannelTarget,
-  args: z.infer<typeof SaveSelectionArgs>,
+  boardIds: readonly (string | number)[],
 ) {
   const integration = await integrationOf(ctx, target);
   const client = clientOf(integration);
-  const picked = [...new Set(args.board_ids.map(String))];
+  const picked = [...new Set(boardIds.map(String))];
   const now = new Date();
   const boards = [];
   for (const id of picked) boards.push(await client.getChannelBoard(id));
@@ -297,10 +209,11 @@ async function saveBoardSelection(
 async function backfillBoard(
   ctx: StudioContext,
   target: ChannelTarget,
-  args: z.infer<typeof BackfillArgs>,
+  conversationId: string,
+  days: number,
 ) {
   const integration = await integrationOf(ctx, target);
-  return startBackfill(target, integration.id, args.conversation_id, args.days);
+  return startBackfill(target, integration.id, conversationId, days);
 }
 
 async function disconnect(ctx: StudioContext, target: ChannelTarget) {
@@ -340,6 +253,118 @@ export function __setJiraBackfillStarterForTesting(
   backfillStarter = starter ?? enqueueJiraBackfill;
 }
 
+/**
+ * One channel action, declared once: what Studio checks before running it
+ * (`action-binding.ts`), what the caller reads, the arguments it takes, and
+ * what it runs. `jiraProvider`'s inventory, its tools and its dispatch all
+ * come from these. `On` is what the action runs against.
+ */
+interface JiraAction<On> {
+  spec: ActionSpec;
+  description: string;
+  input: z.ZodType<Record<string, unknown>>;
+  /** Called with `input`'s output (`parse`). */
+  run(
+    ctx: StudioContext,
+    on: On,
+    args: Record<string, unknown>,
+    actor: WorkerActor,
+  ): Promise<unknown>;
+}
+
+function action<On, S extends z.ZodType<Record<string, unknown>>>(
+  spec: ActionSpec,
+  description: string,
+  input: S,
+  run: (
+    ctx: StudioContext,
+    on: On,
+    args: z.output<S>,
+    actor: WorkerActor,
+  ) => Promise<unknown>,
+): JiraAction<On> {
+  return {
+    spec,
+    description,
+    input,
+    run: (ctx, on, args, actor) => run(ctx, on, args as z.output<S>, actor),
+  };
+}
+
+type ActionGroup = Record<string, Omit<JiraAction<unknown>, "run">>;
+
+/** The groups' specs, for `action-binding.ts`. */
+const specsOf = (...groups: ActionGroup[]): ActionInventory =>
+  Object.fromEntries(
+    groups.flatMap((group) =>
+      Object.entries(group).map(([name, a]) => [name, a.spec]),
+    ),
+  );
+
+/** The groups' tools, each schema from its arguments. */
+const toolsOf = (...groups: ActionGroup[]): WorkerTool[] =>
+  groups.flatMap((group) =>
+    Object.entries(group).map(([name, a]) => ({
+      name,
+      description: a.description,
+      inputSchema: z.toJSONSchema(a.input, { io: "input" }),
+    })),
+  );
+
+/**
+ * The setup actions (`channels:manage`), on the site's own credential: none
+ * takes an account argument.
+ */
+const SETUP_ACTIONS: Record<string, JiraAction<ChannelTarget>> = {
+  list_boards: action(
+    { scope: "channels:manage", args: ["refresh"] },
+    "The Jira boards the site's credential sees (at most 1000), with whether each is selected as a conversation of this channel. Read again from Jira with `refresh`; otherwise what was read in the last five minutes.",
+    z.object({ refresh: z.boolean().optional() }).strict(),
+    (ctx, target, args) => listBoards(ctx, target, args.refresh === true),
+  ),
+  save_board_selection: action(
+    { scope: "channels:manage", args: ["board_ids"] },
+    "Pick the boards this channel holds, by id (list_boards): each becomes a conversation `board:<id>`, and a newly picked one gets its last 90 days of issues. A board left out stops being read; its messages are kept and come back if it is picked again.",
+    z
+      .object({
+        board_ids: z
+          .array(
+            z.union([
+              z.string().regex(/^\d{1,18}$/),
+              z.number().int().positive(),
+            ]),
+          )
+          .max(MAX_SELECTED_BOARDS),
+      })
+      .strict(),
+    (ctx, target, args) => saveBoardSelection(ctx, target, args.board_ids),
+  ),
+  backfill_board: action(
+    {
+      scope: "channels:manage",
+      conversation: { arg: "conversation_id", shape: BOARD_ID },
+      args: ["days"],
+    },
+    "Read one selected board's issues updated in the last `days` (1 to 3650) again. Asked twice within the hour, the second joins the first.",
+    z
+      .object({
+        conversation_id: z.string().regex(BOARD_ID),
+        days: z.number().int().min(1).max(3650),
+      })
+      .strict(),
+    (ctx, target, args) =>
+      backfillBoard(ctx, target, args.conversation_id, args.days),
+  ),
+  disconnect: action(
+    { scope: "channels:manage", args: ["confirm"] },
+    "Disconnect the Jira site: its credential and this channel, with everything it brought in, are deleted. Remove the webhook in Jira afterwards.",
+    z.object({ confirm: z.literal(true) }).strict(),
+    (ctx, target) => disconnect(ctx, target),
+  ),
+};
+
+const TOOLS = toolsOf(SETUP_ACTIONS);
+
 /** Jira's own refusal (a 4xx) is the channel's: logged, redacted, masked for a key. */
 async function refusing<T>(run: () => Promise<T>): Promise<T> {
   try {
@@ -355,37 +380,26 @@ function runAction(
   target: ChannelTarget,
   tool: string,
   args: Record<string, unknown>,
+  actor: WorkerActor,
 ): Promise<unknown> {
-  switch (tool) {
-    case "list_boards":
-      return listBoards(ctx, target, parse(ListBoardsArgs, tool, args));
-    case "save_board_selection":
-      return saveBoardSelection(
-        ctx,
-        target,
-        parse(SaveSelectionArgs, tool, args),
-      );
-    case "backfill_board":
-      return backfillBoard(ctx, target, parse(BackfillArgs, tool, args));
-    case "disconnect":
-      parse(DisconnectArgs, tool, args);
-      return disconnect(ctx, target);
-    default:
-      throw new Error(`'${tool}' is an unknown action on jira.`);
-  }
+  const setup = Object.hasOwn(SETUP_ACTIONS, tool)
+    ? SETUP_ACTIONS[tool]
+    : undefined;
+  if (!setup) throw new Error(`'${tool}' is an unknown action on jira.`);
+  return setup.run(ctx, target, parse(setup.input, tool, args), actor);
 }
 
 export const jiraProvider: ChannelProvider = {
   source: "jira",
   runtime: "native",
   credential: "org-integration",
-  actions: SETUP_ACTIONS,
+  actions: specsOf(SETUP_ACTIONS),
   ready: async (ctx, target) => {
     await integrationOf(ctx, target);
   },
   listTools: async () => TOOLS,
-  callTool: ({ ctx, target, tool, args }) =>
-    refusing(() => runAction(ctx, target, tool, args)),
+  callTool: ({ ctx, target, tool, args, actor }) =>
+    refusing(() => runAction(ctx, target, tool, args, actor)),
 };
 
 /**

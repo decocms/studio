@@ -34,8 +34,6 @@ describe("native providers", () => {
       "backfill_board",
       "disconnect",
     ]);
-    // Its inventory is the tools it has, each one run.
-    expect(Object.keys(jiraProvider.actions)).toEqual(tools);
     expect(listedActions("jira", await jiraProvider.listTools())).toHaveLength(
       tools.length,
     );
@@ -49,5 +47,14 @@ describe("native providers", () => {
         signal: new AbortController().signal,
       }),
     ).rejects.toThrow("unknown action");
+  });
+
+  test("jira's inventory and its tools come from one list of actions", async () => {
+    const tools = await jiraProvider.listTools();
+    expect(Object.keys(jiraProvider.actions)).toEqual(tools.map((t) => t.name));
+    for (const tool of tools) {
+      expect(tool.description, tool.name).toBeTruthy();
+      expect(tool.inputSchema, tool.name).toMatchObject({ type: "object" });
+    }
   });
 });
