@@ -75,14 +75,33 @@ export function checkApiKeyPermission(
 
 /** One (resource, tool) call under a map, by the rules above. */
 function allowsCall(map: Permission, resource: string, tool: string): boolean {
-  const lists = [map[resource], map[WILDCARD_RESOURCE]];
-  const connectionScope =
-    resource === "self" ? undefined : map[CONNECTION_SCOPE_KEY];
-  if (listDenies(connectionScope, resource)) return false;
-  if (listGrants(connectionScope, resource)) {
-    return !lists.some((list) => listDenies(list, tool));
-  }
-  return listsAllow(lists, tool);
+  if (deniesCall(map, resource, tool)) return false;
+  return (
+    listGrants(connectionScope(map, resource), resource) ||
+    listsAllow([map[resource], map[WILDCARD_RESOURCE]], tool)
+  );
+}
+
+/**
+ * Whether a map explicitly denies one (resource, tool) call, whatever else it
+ * grants. Exported for grants reached through another resource (an agent's
+ * connections), where such a denial still has to win.
+ */
+export function deniesCall(
+  map: Permission,
+  resource: string,
+  tool: string,
+): boolean {
+  return (
+    listDenies(connectionScope(map, resource), resource) ||
+    [map[resource], map[WILDCARD_RESOURCE]].some((list) =>
+      listDenies(list, tool),
+    )
+  );
+}
+
+function connectionScope(map: Permission, resource: string) {
+  return resource === "self" ? undefined : map[CONNECTION_SCOPE_KEY];
 }
 
 function isCallRequest(requested: Permission): boolean {

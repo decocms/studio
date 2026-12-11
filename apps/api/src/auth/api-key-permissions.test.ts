@@ -5,6 +5,7 @@ import type { Permission } from "../storage/types";
 import {
   checkApiKeyPermission,
   checkRolePermission,
+  deniesCall,
 } from "./api-key-permissions";
 
 describe("checkApiKeyPermission", () => {
@@ -327,5 +328,25 @@ describe("checkRolePermission", () => {
       }
     }
     expect(mismatches.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe("deniesCall", () => {
+  it("sees denials only, not missing grants", () => {
+    expect(deniesCall({}, "conn_a", "x")).toBe(false);
+    expect(deniesCall({ conn_a: ["y"] }, "conn_a", "x")).toBe(false);
+    expect(deniesCall({ conn_a: ["*", "!x"] }, "conn_a", "y")).toBe(false);
+  });
+
+  it("finds a denial in the resource, `*` or `connections` list", () => {
+    expect(deniesCall({ conn_a: ["*", "!x"] }, "conn_a", "x")).toBe(true);
+    expect(deniesCall({ conn_a: ["!*"] }, "conn_a", "x")).toBe(true);
+    expect(deniesCall({ "*": ["*", "!x"] }, "conn_a", "x")).toBe(true);
+    expect(deniesCall({ connections: ["!conn_a"] }, "conn_a", "x")).toBe(true);
+    expect(deniesCall({ connections: ["!conn_a"] }, "conn_b", "x")).toBe(false);
+  });
+
+  it("never reads the connections scope for self", () => {
+    expect(deniesCall({ connections: ["!*"] }, "self", "x")).toBe(false);
   });
 });
