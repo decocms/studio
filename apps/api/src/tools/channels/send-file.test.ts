@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { mintRunScopeGrant } from "@/core/run-scope";
 import type { StudioContext } from "@/core/studio-context";
 import { OrgFsNotFoundError } from "@/file-storage/org-fs";
 import { bindAction } from "./action-binding";
@@ -118,11 +119,29 @@ describe("withSentFile", () => {
   /** A context whose home folder holds `files`, read by `userId`. */
   function filesOf(
     files: Record<string, Uint8Array | "dir" | "vanished">,
-    { canRead = true, userId = "user_1", orgFs = true } = {},
+    {
+      canRead = true,
+      userId = "user_1",
+      orgFs = true,
+      apiKeyMetadata = undefined as Record<string, unknown> | undefined,
+    } = {},
   ) {
     const reads: string[] = [];
     const ctx = {
-      auth: { user: { id: userId } },
+      auth: {
+        user: { id: userId },
+        ...(apiKeyMetadata
+          ? {
+              apiKey: {
+                id: "key_1",
+                name: "run",
+                userId,
+                metadata: apiKeyMetadata,
+              },
+            }
+          : {}),
+      },
+      organization: { id: "org_example" },
       access: {
         can: async (resource: string) => canRead && resource === "ORG_FS_READ",
       },
@@ -277,5 +296,34 @@ describe("withSentFile", () => {
         filesOf(files, { orgFs: false }).ctx,
       ),
     ).rejects.toThrow("no organization files");
+  });
+
+  // No conversation in the scope, so no channel connection is looked up.
+  test("a conversation-scoped run sends nothing from another conversation's folder", async () => {
+    const files = {
+      "dex/conversations/conn_a~~conv_2/a.png": bytesOf(PNG),
+      "charts/a.png": bytesOf(PNG),
+    };
+    const { ctx, reads } = filesOf(files, {
+      apiKeyMetadata: {
+        runScope: mintRunScopeGrant(
+          { canSend: true },
+          "org_example",
+          Date.now() + 60_000,
+        ),
+      },
+    });
+    await expect(
+      withSentFile(
+        sendWith({ image_path: "dex/conversations/conn_a~~conv_2/a.png" }),
+        ctx,
+        0,
+      ),
+    ).rejects.toThrow("File not found");
+    expect(reads).toEqual([]);
+    expect(
+      (await withSentFile(sendWith({ image_path: "charts/a.png" }), ctx))
+        .arguments.mimetype,
+    ).toBe("image/png");
   });
 });

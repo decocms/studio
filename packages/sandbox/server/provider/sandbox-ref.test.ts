@@ -23,6 +23,17 @@ describe("composeSandboxRef", () => {
     ).toBe("agent:o:v:feat/abc-123_x.y");
   });
 
+  it("adds a scoped run's key, and leaves every other ref as it was", () => {
+    const base = { orgId: "org_1", virtualMcpId: "vm_2", branch: "thread:t_1" };
+    expect(composeSandboxRef(base)).toBe("agent:org_1:vm_2:thread:t_1");
+    expect(composeSandboxRef({ ...base, scope: "run-abc" })).toBe(
+      "agent:org_1:vm_2:thread:t_1@run-abc",
+    );
+    expect(composeSandboxRef({ ...base, scope: "" })).toBe(
+      composeSandboxRef(base),
+    );
+  });
+
   it("rejects empty agent fields", () => {
     expect(() =>
       composeSandboxRef({ orgId: "", virtualMcpId: "v", branch: "b" }),
