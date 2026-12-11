@@ -542,7 +542,7 @@ export const createWordpressConnectRoutes = () => {
       );
     }
     // A channel bot that sent the link goes on without waiting.
-    void notifyConnected(org.id, connection.id);
+    void notifyConnected(org.id, connection.id, "wordpress-selfhosted");
     return back(granted ? "connected" : "connected_no_dex");
   });
 
