@@ -82,6 +82,47 @@ describe("studioCliSession", () => {
   });
 });
 
+describe("studioCliSession org tokens", () => {
+  const withOrgs = (
+    orgs: NonNullable<HarnessStreamInputWire["studioCli"]>["orgs"],
+  ) => ({ ...input(), studioCli: { org: "example-org", orgs } });
+
+  test("carries the run token for the host slug next to accessToken", () => {
+    const session = studioCliSession(
+      withOrgs({
+        "example-org": {
+          headers: { Authorization: "Bearer key_first", "x-org-id": "org_1" },
+          expiresAt: 1_900_000_000_999,
+        },
+      }),
+      0,
+    );
+    expect(session).toEqual({
+      ...studioCliSession(input(), 0),
+      orgTokens: {
+        "example-org": { accessToken: "key_first", expiresAt: 1_900_000_000 },
+      },
+    });
+  });
+
+  test("an input without studioCli.orgs writes the session it always did", () => {
+    expect(studioCliSession(input(), 0)).not.toHaveProperty("orgTokens");
+    expect(studioCliSession(input(), 0)).toEqual(
+      studioCliSession({ ...input(), studioCli: undefined }, 0),
+    );
+  });
+
+  test("leaves out an org with no bearer, which then uses accessToken", () => {
+    const session = studioCliSession(
+      withOrgs({
+        "example-org": { headers: { "x-org-id": "org_1" }, expiresAt: 1 },
+      }),
+    );
+    expect(session.orgTokens).toEqual({});
+    expect(session.accessToken).toBe("key_first");
+  });
+});
+
 describe("writeStudioCliSession", () => {
   test("writes an owner-only file the CLI finds by host, and rewrites it each turn", async () => {
     const parent = await mkdtemp(join(tmpdir(), "studio-cli-test-"));
@@ -94,6 +135,9 @@ describe("writeStudioCliSession", () => {
       expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
         accessToken: "key_first",
       });
+      expect(JSON.parse(await readFile(path, "utf8"))).not.toHaveProperty(
+        "orgTokens",
+      );
 
       await writeStudioCliSession(
         home,
@@ -107,6 +151,28 @@ describe("writeStudioCliSession", () => {
         expiresAt: 1_900_003_600,
       });
       expect((await stat(path)).mode & 0o777).toBe(0o600);
+
+      await writeStudioCliSession(home, {
+        ...input(),
+        studioCli: {
+          org: "example-org",
+          orgs: {
+            "example-org": {
+              headers: { Authorization: "Bearer key_first" },
+              expiresAt: 1_900_000_000_999,
+            },
+          },
+        },
+      });
+      expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
+        accessToken: "key_first",
+        orgTokens: {
+          "example-org": {
+            accessToken: "key_first",
+            expiresAt: 1_900_000_000,
+          },
+        },
+      });
       // One session, no temp files left behind for `readSession` to trip on.
       expect(await readdir(home)).toEqual([
         "session.tunnel.example.test_8443.json",

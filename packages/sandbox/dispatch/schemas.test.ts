@@ -297,6 +297,26 @@ describe("harnessStreamInputSchema (v3)", () => {
     expect(harnessStreamInputSchema.safeParse(minimalV3).success).toBe(true);
   });
 
+  it("carries an optional credential per org slug on studioCli", () => {
+    const parse = (orgs: unknown) =>
+      harnessStreamInputSchema.safeParse({
+        ...minimalV3,
+        studioCli: { org: "acme", orgs },
+      }).success;
+    const credential = {
+      headers: { Authorization: "Bearer key_run", "x-org-id": "org_1" },
+      expiresAt: 1_900_000_000_000,
+    };
+    expect(parse({ acme: credential })).toBe(true);
+    expect(parse({})).toBe(true);
+    expect(parse(undefined)).toBe(true);
+    expect(parse({ "": credential })).toBe(false);
+    expect(parse({ acme: { headers: credential.headers } })).toBe(false);
+    expect(parse({ acme: { ...credential, expiresAt: 0 } })).toBe(false);
+    expect(parse({ acme: { ...credential, token: "secret" } })).toBe(false);
+    expect(parse([credential])).toBe(false);
+  });
+
   it("carries memory as off, or on with a directory, and nothing else", () => {
     const parse = (memory: unknown) =>
       harnessStreamInputSchema.safeParse({ ...minimalV3, memory }).success;
