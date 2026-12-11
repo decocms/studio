@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { BASIC_USAGE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
+  agentSurfaceGrantsFor,
   cmsKeyGrantsFor,
   connectionGrantsFor,
   selfToolGrantsFor,
@@ -249,5 +251,87 @@ describe("cmsKeyGrantsFor", () => {
         keys: ["CMS_READ"],
       }),
     ).toEqual(["CMS_READ"]);
+  });
+});
+
+describe("agentSurfaceGrantsFor", () => {
+  const selfConnectionId = "org_example_self";
+  const exposed = {
+    conn_a: null,
+    conn_b: ["READ", "WRITE"],
+    [selfConnectionId]: [
+      "TASK_BOARD_ITEM_LIST",
+      "COLLECTION_VIRTUAL_MCP_DELETE",
+    ],
+  };
+
+  it("gives an admin every tool the surface exposes, and nothing more", () => {
+    const grants = agentSurfaceGrantsFor({
+      role: "admin",
+      roleStatements: [],
+      exposed,
+      selfConnectionId,
+    });
+    expect(grants).toEqual({
+      conn_a: ["*"],
+      conn_b: ["READ", "WRITE"],
+      [selfConnectionId]: [
+        "TASK_BOARD_ITEM_LIST",
+        "COLLECTION_VIRTUAL_MCP_DELETE",
+      ],
+    });
+    expect(grants).not.toHaveProperty("*");
+  });
+
+  it("gives a member only the exposed tools their role allows", () => {
+    expect(
+      agentSurfaceGrantsFor({
+        role: "support",
+        roleStatements: [{ conn_a: ["LIST"], conn_b: ["READ", "DELETE"] }],
+        exposed,
+        selfConnectionId,
+      }),
+    ).toEqual({
+      conn_a: ["LIST"],
+      conn_b: ["READ"],
+      [selfConnectionId]: ["TASK_BOARD_ITEM_LIST"],
+    });
+  });
+
+  it("keeps a role's denials on a connection that exposes every tool", () => {
+    expect(
+      agentSurfaceGrantsFor({
+        role: "support",
+        roleStatements: [{ connections: ["*"], conn_a: ["!DELETE"] }],
+        exposed: { conn_a: null },
+        selfConnectionId,
+      }),
+    ).toEqual({ conn_a: ["*", "!DELETE"] });
+  });
+
+  it("lets basic-usage tools through for any member, as a session does", () => {
+    const basic = "TASK_BOARD_ITEM_LIST";
+    expect(BASIC_USAGE_TOOLS.has(basic)).toBe(true);
+    expect(BASIC_USAGE_TOOLS.has("COLLECTION_VIRTUAL_MCP_DELETE")).toBe(false);
+    const grants = agentSurfaceGrantsFor({
+      role: "user",
+      roleStatements: [],
+      exposed: { ...exposed, [selfConnectionId]: null },
+      selfConnectionId,
+    });
+    expect(Object.keys(grants)).toEqual([selfConnectionId]);
+    expect(grants[selfConnectionId]).toContain(basic);
+    expect(grants[selfConnectionId]).not.toContain("*");
+  });
+
+  it("gives a non-member nothing", () => {
+    expect(
+      agentSurfaceGrantsFor({
+        role: undefined,
+        roleStatements: [],
+        exposed,
+        selfConnectionId,
+      }),
+    ).toEqual({});
   });
 });

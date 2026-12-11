@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { WellKnownOrgMCPId } from "@decocms/shared/sdk";
+import type { StudioContext } from "../../core/studio-context";
 import type { VirtualMCPEntity } from "../../tools/virtual/schema";
-import { codeAgentBoardConnection } from "./index";
+import { codeAgentBoardConnection, virtualMcpExposedTools } from "./index";
 
 type VmcpArg = Pick<
   VirtualMCPEntity,
@@ -57,5 +58,42 @@ describe("codeAgentBoardConnection", () => {
       }),
     );
     expect(conn).toBeNull();
+  });
+});
+
+describe("virtualMcpExposedTools", () => {
+  const ctx = (items: unknown[]) =>
+    ({
+      storage: { connections: { list: async () => ({ items }) } },
+    }) as unknown as StudioContext;
+
+  test("follows the connections the agent surface adds at runtime", async () => {
+    const agent = {
+      ...vmcp({
+        connections: [
+          { connection_id: "conn_github", selected_tools: ["READ"] },
+        ],
+      }),
+      id: "vmcp_1",
+    } as VirtualMCPEntity;
+    const exposed = await virtualMcpExposedTools(
+      agent,
+      ctx([
+        { id: "conn_shared", status: "active", metadata: { orgShared: true } },
+        { id: "conn_private", status: "active", metadata: {} },
+        { id: "conn_github", status: "active", metadata: { orgShared: true } },
+      ]),
+    );
+    expect(exposed).toEqual({
+      conn_github: ["READ"],
+      conn_shared: null,
+      [WellKnownOrgMCPId.SELF("org_1")]: [
+        "TASK_BOARD_ITEM_LIST",
+        "TASK_BOARD_ITEM_CREATE",
+        "TASK_BOARD_ITEM_UPDATE",
+        "TASK_BOARD_COMMENT_CREATE",
+      ],
+      dev_vmcp_1: null,
+    });
   });
 });

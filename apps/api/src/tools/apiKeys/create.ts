@@ -9,6 +9,7 @@ import { API_KEY_DEFAULT_EXPIRES_IN_SECONDS } from "../../auth/api-key-expiry";
 import { posthog } from "../../posthog";
 import { defineTool } from "../../core/define-tool";
 import { getUserId, requireAuth } from "../../core/studio-context";
+import { inheritedKeyMetadata } from "./key-metadata";
 import { ApiKeyCreateInputSchema, ApiKeyCreateOutputSchema } from "./schema";
 
 /** Omitted gets the default lifetime; null asks for a key that never expires. */
@@ -56,6 +57,8 @@ export const API_KEY_CREATE = defineTool({
       expiresIn: resolveExpiresIn(input.expiresIn),
       metadata: {
         ...input.metadata,
+        // Set only for an API-key principal: its child keeps its narrowing.
+        ...inheritedKeyMetadata(ctx.auth.apiKey?.metadata),
         organization: ctx.organization, // Embed org context for multi-tenancy
       },
     });

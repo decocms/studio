@@ -7,6 +7,7 @@
 
 import { defineTool } from "../../core/define-tool";
 import { getUserId, requireAuth } from "../../core/studio-context";
+import { inheritedKeyMetadata } from "./key-metadata";
 import { ApiKeyUpdateInputSchema, ApiKeyUpdateOutputSchema } from "./schema";
 
 // Type for API key metadata with organization
@@ -71,19 +72,18 @@ export const API_KEY_UPDATE = defineTool({
     }
 
     // Update the API key via Better Auth
-    // Preserve the organization in metadata to prevent org change, and a
-    // channels share key's scope: dropping it would widen the key to the
-    // whole org (see CHANNELS_SHARE_KEY_CREATE).
-    const stored = targetKey.metadata as Record<string, unknown> | undefined;
+    // Preserve the organization in metadata to prevent org change, and the
+    // key's narrowing (a channels share key's scope): dropping it would widen
+    // the key (see CHANNELS_SHARE_KEY_CREATE).
     const result = await ctx.boundAuth.apiKey.update({
       keyId: input.keyId,
       name: input.name,
       permissions: input.permissions,
       metadata: {
         ...input.metadata,
-        ...(stored?.channelsScope !== undefined
-          ? { channelsScope: stored.channelsScope }
-          : {}),
+        ...inheritedKeyMetadata(
+          targetKey.metadata as Record<string, unknown> | undefined,
+        ),
         organization: ctx.organization, // Preserve org context
       },
     });

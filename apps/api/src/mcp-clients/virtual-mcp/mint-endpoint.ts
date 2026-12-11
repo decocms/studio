@@ -119,17 +119,16 @@ export async function mintMcpEndpoint(
   agentId: string,
   organization: { id: string; slug?: string; name?: string },
   apiKeyName: string,
-  target: McpEndpointTarget = "agent-tools",
+  target: McpEndpointTarget,
   /** Required by `target: "thread"`. */
-  threadId?: string,
+  threadId: string | undefined,
   /**
-   * The key's allowlist. Defaults to full access, which is what a caller whose
-   * surface is the agent's own virtual MCP needs. A caller that knows exactly
-   * which tools its surface exposes should pass that instead — the key is a
-   * live credential handed to an autonomous run, and "every tool in Studio" is
-   * not a scope anyone chose, it is one nobody narrowed.
+   * The key's allowlist: exactly what the run may call on its surface. No
+   * default — the key is a live credential handed to an autonomous run, and
+   * "every tool in Studio" is not a scope anyone chose, it is one nobody
+   * narrowed.
    */
-  permissions: Record<string, string[]> = { "*": ["*"] },
+  permissions: Record<string, string[]>,
   /**
    * The run's metadata, stored on the key so the run's tool calls carry it.
    * An out-of-process run reaches Studio only through this key, so without it
@@ -182,9 +181,9 @@ export function mcpEndpointHeaders(
  * connections on top of its own Studio surface (`orgMcps` on the wire).
  *
  * Every entry points at Studio's per-connection proxy and reuses the run's
- * already-minted credential — the key is minted with full access, so it
- * authorizes every connection in the org; a key per connection would be N live
- * credentials nobody revokes for one run.
+ * already-minted credential — the key names every connection it mounts
+ * (`runKeyPermissions`); a key per connection would be N live credentials
+ * nobody revokes for one run.
  *
  * Names are the client's tool namespace (`mcp__<name>__<tool>`), so they are
  * sanitized to what an MCP client accepts and deduped — two connections with
