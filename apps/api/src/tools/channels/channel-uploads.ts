@@ -279,7 +279,7 @@ interface ResolvedFiles {
   pending: number;
 }
 
-type FileIssue = { path: (string | number)[]; message: string };
+export type FileIssue = { path: (string | number)[]; message: string };
 
 /**
  * Checks every file path a batch of events names against the one Studio

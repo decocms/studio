@@ -152,6 +152,7 @@ export async function runJiraChannelEvent(
     const connection = { id: integration.connectionId, source: "jira" };
     const deps: JiraChannelDeps = {
       channels: new ChannelsStorage(rt.db),
+      db: rt.db,
       client: new JiraClient(
         integration.siteUrl,
         integration.email,

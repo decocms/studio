@@ -10,8 +10,14 @@
  * issue that comes back to a board shows again.
  */
 
+import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { ChannelEvent, ChannelsStorage } from "@/storage/channels";
+import type { Database } from "@/storage/types";
+import {
+  type ChannelIngestDeps,
+  ingestChannelEvents,
+} from "@/tools/channels/ingest-events";
 import { type JiraClient, jiraRetryDelayMs, JiraUserDirectory } from "./client";
 import {
   boardConversationEvent,
@@ -40,8 +46,12 @@ const BoardRawSchema = z.object({
 export interface JiraChannelDeps {
   channels: Pick<
     ChannelsStorage,
-    "ingest" | "listConversationRaws" | "findMessages"
+    "ingest" | "recordAvatarPaths" | "listConversationRaws" | "findMessages"
   >;
+  /** What every source's events go through (`ingestChannelEvents`). */
+  db: Kysely<Database>;
+  /** The org's files, where a deleted message's copies go from; null keeps them. */
+  orgFs?: ChannelIngestDeps["orgFs"];
   client: JiraClient;
   /** Runs once people were stored (the avatar pass). */
   afterPeople?: () => Promise<void>;
@@ -145,11 +155,22 @@ async function ingestInBatches(
   events: ChannelEvent[],
 ): Promise<void> {
   for (let at = 0; at < events.length; at += INGEST_BATCH_SIZE) {
-    await deps.channels.ingest(
-      target.organizationId,
-      target.connectionId,
+    const result = await ingestChannelEvents(
+      { db: deps.db, channels: deps.channels, orgFs: deps.orgFs ?? null },
+      {
+        organizationId: target.organizationId,
+        id: target.connectionId,
+        source: "jira",
+      },
       events.slice(at, at + INGEST_BATCH_SIZE),
     );
+    if (!result.ok) {
+      throw new Error(
+        result.blocked
+          ? "The organization is blocked: nothing is ingested."
+          : `Studio refused the issue's events: ${result.issues.map((i) => i.message).join("; ")}`,
+      );
+    }
   }
 }
 

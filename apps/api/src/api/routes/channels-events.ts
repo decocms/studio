@@ -64,10 +64,8 @@ import {
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
-  removeMediaDirs,
-  resolveEventFiles,
 } from "@/tools/channels/channel-uploads";
-import { AVATAR_RECHECK_MS } from "@/tools/channels/hub-avatars";
+import { ingestChannelEvents } from "@/tools/channels/ingest-events";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 import { bindOrganization } from "../middleware/resolve-org-from-path";
 import { bearerToken } from "./credential-vault";
@@ -163,36 +161,23 @@ async function ingestEvents(c: Ctx) {
   if (!parsed.success) {
     return c.json({ error: "Invalid body", details: parsed.error.issues }, 400);
   }
-  const { orgFs } = ctx;
-  const resolved = await resolveEventFiles(
-    owner.source,
+  // A failure after the messages answers 500, and the worker's retry of
+  // the batch does what is left.
+  const result = await ingestChannelEvents(
+    { db: ctx.db, channels: ctx.storage.channels, orgFs: ctx.orgFs },
+    owner,
     parsed.data.events,
-    async (volume, paths) =>
-      orgFs ? orgFs.filesExist(volume, paths) : new Set<string>(),
   );
-  if (!resolved.ok) {
-    return c.json({ error: "Invalid body", details: resolved.issues }, 400);
+  if (!result.ok) {
+    return result.blocked
+      ? c.json(ORG_BLOCKED_BODY, 403)
+      : c.json({ error: "Invalid body", details: result.issues }, 400);
   }
-  const { files } = resolved;
-
-  await ctx.storage.channels.ingest(
-    owner.organizationId,
-    owner.id,
-    files.events,
-  );
-  await ctx.storage.channels.recordAvatarPaths(
-    owner.id,
-    files.avatars,
-    new Date(Date.now() + AVATAR_RECHECK_MS),
-  );
-  // After the messages: a failure here answers 500 and the worker's
-  // retry of the batch removes what is left.
-  if (orgFs) await removeMediaDirs(orgFs, files.removed);
-  const named = files.copied + files.pending;
+  const named = result.copied + result.pending;
   return c.json({
     accepted: parsed.data.events.length,
     ...(named > 0
-      ? { media: { copied: files.copied, pending: files.pending } }
+      ? { media: { copied: result.copied, pending: result.pending } }
       : {}),
   });
 }

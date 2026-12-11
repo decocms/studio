@@ -12,6 +12,7 @@ import {
   it,
   mock,
 } from "bun:test";
+import { invalidateOrgNoticeCache } from "../core/org-notice-gate";
 import type { StudioDatabase } from "../database";
 import {
   closeTestPgDatabase,
@@ -22,6 +23,7 @@ import {
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "../storage/channels";
 import { JiraIntegrationStorage } from "../storage/jira-integrations";
+import { OrganizationNoticeStorage } from "../storage/organization-notices";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import { ingestJiraIssue } from "./channel-ingest";
 import { JiraClient } from "./client";
@@ -267,6 +269,7 @@ describe("Jira issue → channel (real Postgres)", () => {
     expect(configReads()).toBe(2);
     const deps = {
       channels,
+      db: database.db,
       client: new JiraClient(SITE, "bot@example.com", "token"),
       now: () => new Date(Date.now() + 61 * 60 * 1000),
     };
@@ -380,5 +383,23 @@ describe("Jira issue → channel (real Postgres)", () => {
     });
     expect(await threads()).toEqual({});
     expect(jira.calls).toEqual([]);
+  });
+
+  it("writes nothing for a blocked org, as a worker's post isn't taken", async () => {
+    await new OrganizationNoticeStorage(database.db).setActive({
+      organizationId: ORG,
+      notice: { severity: "block", title: "Blocked", message: "Blocked" },
+      by: "user_1",
+    });
+    invalidateOrgNoticeCache(ORG);
+    try {
+      expect(await run()).toEqual({
+        status: "error",
+        error: "The organization is blocked: nothing is ingested.",
+      });
+      expect(await threads()).toEqual({});
+    } finally {
+      invalidateOrgNoticeCache(ORG);
+    }
   });
 });
