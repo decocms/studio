@@ -36,6 +36,7 @@ export {
   useMCPToolsList,
   useMCPToolsListQuery,
   useMCPToolCall,
+  useMCPToolCallQuery,
   type UseMcpToolsListOptions,
   type UseMcpToolsListQueryOptions,
   type UseMcpToolCallOptions,
