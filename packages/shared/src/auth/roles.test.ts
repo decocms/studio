@@ -3,6 +3,8 @@ import {
   canAssignRole,
   hasAdminRole,
   hasBotRole,
+  isRoleList,
+  isSingleRole,
   isValidRoleName,
   roleNameFromLabel,
   rolesOf,
@@ -58,6 +60,33 @@ describe("canAssignRole", () => {
     expect(canAssignRole("admin", ["user", "admin"])).toBe(true);
   });
 
+  // Better Auth joins the array with "," before storing it, so an entry that
+  // itself holds a comma becomes several roles once stored.
+  it("refuses a role entry that holds a comma", () => {
+    expect(canAssignRole("admin", ["user,owner"])).toBe(false);
+    expect(canAssignRole("admin", ["admin,owner"])).toBe(false);
+    expect(canAssignRole("admin", ["user", "admin,owner"])).toBe(false);
+    expect(canAssignRole("admin", "user,owner")).toBe(false);
+    expect(canAssignRole("admin", ["support, owner"])).toBe(false);
+    expect(canAssignRole("admin", "support, owner")).toBe(false);
+    expect(canAssignRole("admin", ["user,admin"])).toBe(false);
+    expect(canAssignRole("owner", ["admin,owner"])).toBe(false);
+  });
+
+  it("refuses empty or padded role entries", () => {
+    expect(canAssignRole("admin", [" owner"])).toBe(false);
+    expect(canAssignRole("admin", ["owner "])).toBe(false);
+    expect(canAssignRole("admin", ["user", ""])).toBe(false);
+    expect(canAssignRole("admin", [" "])).toBe(false);
+    expect(canAssignRole("admin", ",")).toBe(false);
+    expect(canAssignRole("owner", [" admin"])).toBe(false);
+  });
+
+  it("still allows a normal multi-role assignment", () => {
+    expect(canAssignRole("admin", ["user", "billing-manager"])).toBe(true);
+    expect(canAssignRole("owner", ["owner", "billing-manager"])).toBe(true);
+  });
+
   it("owner can assign a multi-role array, empty array is denied", () => {
     expect(canAssignRole("owner", ["admin", "owner"])).toBe(true);
     expect(canAssignRole("admin", [])).toBe(false);
@@ -74,6 +103,37 @@ describe("canAssignRole", () => {
     expect(canAssignRole("admin,billing-manager", "user")).toBe(true);
     expect(canAssignRole("admin,billing-manager", "owner")).toBe(false);
     expect(canAssignRole("billing-manager,user", "admin")).toBe(false);
+  });
+});
+
+describe("isSingleRole", () => {
+  it("accepts one role name", () => {
+    expect(isSingleRole("owner")).toBe(true);
+    expect(isSingleRole("billing-manager")).toBe(true);
+  });
+
+  it("rejects commas, padding, and empty names", () => {
+    expect(isSingleRole("user,owner")).toBe(false);
+    expect(isSingleRole("support, owner")).toBe(false);
+    expect(isSingleRole(" owner")).toBe(false);
+    expect(isSingleRole("owner ")).toBe(false);
+    expect(isSingleRole("")).toBe(false);
+    expect(isSingleRole(",")).toBe(false);
+  });
+});
+
+describe("isRoleList", () => {
+  it("accepts one role or several joined by commas", () => {
+    expect(isRoleList("owner")).toBe(true);
+    expect(isRoleList("bot,bot-extras")).toBe(true);
+  });
+
+  it("rejects empty or padded entries", () => {
+    expect(isRoleList("")).toBe(false);
+    expect(isRoleList(" owner")).toBe(false);
+    expect(isRoleList("user, owner")).toBe(false);
+    expect(isRoleList("user,,owner")).toBe(false);
+    expect(isRoleList("user,")).toBe(false);
   });
 });
 
