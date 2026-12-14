@@ -21,6 +21,8 @@ import {
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
 import { createAutomationsStorage } from "../storage/automations";
+import { ChannelsStorage } from "../storage/channels";
+import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import { builtinOwningStarter, ensureBuiltinAutomations } from "./builtin";
 
 describe("built-in automations (real Postgres)", () => {
@@ -317,5 +319,60 @@ describe("built-in automations (real Postgres)", () => {
     });
     await ensureBuiltinAutomations(database.db);
     expect(await dexAlertsActive()).toEqual({ org_1: true, org_test: true });
+  });
+
+  it("seeds Dex: channels off, only where channels are on and a bot is connected", async () => {
+    await member("org_1", "user_1", "2026-01-01T00:00:00Z");
+    await member("org_123", "user_123", "2026-01-01T00:00:00Z");
+    await member("org_test", "user_test", "2026-01-01T00:00:00Z");
+    const settings = new OrganizationSettingsStorage(database.db);
+    const channels = new ChannelsStorage(database.db);
+    // org_1: channels on and a bot. org_123: channels on, only a personal
+    // number. org_test: a bot, channels off.
+    await settings.upsert("org_1", { flags: { channels_enabled: true } });
+    await settings.upsert("org_123", { flags: { channels_enabled: true } });
+    await channels.createConnection({
+      organizationId: "org_1",
+      source: "whatsapp",
+      externalId: "+5500001",
+      kind: "bot",
+    });
+    await channels.createConnection({
+      organizationId: "org_123",
+      source: "whatsapp",
+      externalId: "+5500002",
+      kind: "personal",
+    });
+    await channels.createConnection({
+      organizationId: "org_test",
+      source: "slack",
+      externalId: "T1",
+      kind: "bot",
+    });
+
+    await ensureBuiltinAutomations(database.db);
+    await ensureBuiltinAutomations(database.db);
+
+    const { rows } = await sql<{
+      organization_id: string;
+      active: boolean;
+      type: string;
+      params: string | null;
+    }>`
+      select a.organization_id, a.active, t.type, t.params
+        from automations a
+        join automation_triggers t on t.automation_id = a.id
+       where a.system_key = 'dex_channels'
+    `.execute(database.db);
+    expect(rows).toEqual([
+      {
+        organization_id: "org_1",
+        active: false,
+        type: "channel_message",
+        params: JSON.stringify({ addressed: "addressed" }),
+      },
+    ]);
+    // Its starter stays open to people's automations.
+    expect(builtinOwningStarter("channel_message")).toBeUndefined();
   });
 });

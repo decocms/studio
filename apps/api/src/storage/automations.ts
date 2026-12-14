@@ -12,6 +12,7 @@
 
 import { type Kysely, sql } from "kysely";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
+import { DEX_CHANNELS_SYSTEM_KEY } from "@/automations/builtin";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
 import type {
   Automation,
@@ -748,7 +749,13 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .where("t.type", "=", "channel_message")
       .where("a.organization_id", "=", organizationId)
       .where("a.active", "=", true)
-      .where("a.system_key", "is", null)
+      // People's, and Dex: channels, the one built-in on this starter.
+      .where((eb) =>
+        eb.or([
+          eb("a.system_key", "is", null),
+          eb("a.system_key", "=", DEX_CHANNELS_SYSTEM_KEY),
+        ]),
+      )
       .execute();
     return rows.map((row) => ({
       ...triggerFromDbRow(row),

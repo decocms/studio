@@ -38,6 +38,13 @@
  *   Dex is a member of; elsewhere its fires skip (`withRunner`,
  *   `fireContext`). It is the one built-in with its own prompt, and its
  *   starter, `alert_opened`, stays open to people.
+ * - Dex: channels runs as Dex too (`runsAsDex`). It is seeded off, and only
+ *   in an org with `channels_enabled` and a bot connection; on, it still
+ *   answers only in a conversation whose dispatcher switch is on
+ *   (`CHANNELS_CONVERSATION_DISPATCHER_SET`). Its starter, `channel_message`,
+ *   stays open to people. Its segment pump runs the channel dispatcher instead
+ *   of delivering a turn to a thread (`channel-segment-pump.ts` →
+ *   `channel-dispatch/dex-channels.ts`).
  *
  * A new built-in adds its special case to this list. Its board run takes its
  * instructions from the board's column prompts, which is where an org
@@ -47,10 +54,12 @@
  * never turns one on or off.
  */
 
+import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import { LANES, reviewerEnabled } from "@decocms/shared/task-board";
 import { sql, type Kysely } from "kysely";
 import type { StudioContext } from "@/core/studio-context";
+import type { AutomationsStorage } from "@/storage/automations";
 import type { Database } from "@/storage/types";
 
 /** The board's implementer: picks up an unassigned card that lands in In
@@ -78,7 +87,30 @@ export const MENTIONS_SYSTEM_KEY = "agent_mentions";
 
 /** Dex looks into each Monitor alert; what it does lives in the `dex`
  *  skill's Alerts section. */
-export const DEX_ALERTS_SYSTEM_KEY = "dex_alerts";
+const DEX_ALERTS_SYSTEM_KEY = "dex_alerts";
+
+/** Dex answers messages addressed to a channel's bot, in the conversations
+ *  whose dispatcher is on. */
+export const DEX_CHANNELS_SYSTEM_KEY = "dex_channels";
+
+/** The built-ins that run as Dex rather than with the org's context. */
+const DEX_RUNS: readonly string[] = [
+  DEX_ALERTS_SYSTEM_KEY,
+  DEX_CHANNELS_SYSTEM_KEY,
+];
+
+/** Whether a built-in runs as Dex, in an org Dex is a member of. */
+export function runsAsDex(systemKey: string | null): boolean {
+  return systemKey !== null && DEX_RUNS.includes(systemKey);
+}
+
+/** The member a Dex built-in runs as; null where Dex isn't a member. */
+export function dexMemberId(
+  storage: Pick<AutomationsStorage, "memberIdByEmail">,
+  organizationId: string,
+): Promise<string | null> {
+  return storage.memberIdByEmail(organizationId, DEX_EMAIL);
+}
 
 const DEX_ALERTS_PROMPT =
   "A Monitor alert opened; it is in the event below. " +
@@ -135,12 +167,24 @@ const BUILTINS = [
     fromKind: null,
     prompt: DEX_ALERTS_PROMPT,
   },
+  {
+    key: DEX_CHANNELS_SYSTEM_KEY,
+    name: "Dex: channels",
+    triggerType: "channel_message",
+    columnKey: null,
+    fromKind: null,
+    // The trigger's defaults fill the rest (segments, debounce, limits).
+    params: JSON.stringify({ addressed: "addressed" }),
+    active: false,
+    channelsOnly: true,
+  },
 ] as const;
 
 /** Built-ins whose starter people's automations can use too. */
 const SHARED_STARTERS: string[] = [
   IMPLEMENTER_SYSTEM_KEY,
   DEX_ALERTS_SYSTEM_KEY,
+  DEX_CHANNELS_SYSTEM_KEY,
 ];
 
 /** The agent every built-in runs as: the org's Super Agent. */
@@ -169,22 +213,41 @@ export async function ensureBuiltinAutomations(
             { role: "user", parts: [{ type: "text", text: builtin.prompt }] },
           ])
         : "[]";
+    const active = "active" in builtin ? builtin.active : true;
+    const params = "params" in builtin ? builtin.params : null;
+    // A channels built-in only where there is a bot to answer as: channels
+    // on, and a connection of a shared account (`personalAccount` is false
+    // for `bot` and `cloud`), not one added with a key.
+    const eligible =
+      "channelsOnly" in builtin
+        ? sql`select o.org_id, o.user_id from owners o
+               where exists (
+                 select 1 from organization_settings s
+                  where s."organizationId" = o.org_id
+                    and (s.flags::jsonb ->> 'channels_enabled') = 'true')
+                 and exists (
+                 select 1 from channels.connections k
+                  where k.organization_id = o.org_id
+                    and k.kind in ('bot', 'cloud')
+                    and k.virtual_origin_id is null)`
+        : sql`select o.org_id, o.user_id from owners o`;
     await sql`
-      with owners as (${owners}), seeded as (
+      with owners as (${owners}), eligible as (${eligible}), seeded as (
         insert into automations
           (id, organization_id, name, active, created_by, messages, models,
            virtual_mcp_id, system_key)
         select 'auto_' || ${builtin.key} || '_' || org_id, org_id,
-               ${builtin.name}, true, user_id, ${messages}, '{"tier":"smart"}',
+               ${builtin.name}, ${active}::boolean, user_id, ${messages}, '{"tier":"smart"}',
                ${SUPER_AGENT_PREFIX} || org_id, ${builtin.key}
-          from owners
+          from eligible
         on conflict (organization_id, system_key)
           where system_key is not null do nothing
         returning id
       )
-      insert into automation_triggers (id, automation_id, type, column_key, from_kind)
+      insert into automation_triggers
+        (id, automation_id, type, column_key, from_kind, params)
       select 'trg_' || id, id, ${builtin.triggerType}, ${builtin.columnKey},
-             ${builtin.fromKind}
+             ${builtin.fromKind}, ${params}::text
         from seeded
     `.execute(db);
   }

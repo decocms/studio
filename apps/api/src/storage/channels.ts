@@ -2912,6 +2912,68 @@ export class ChannelsStorage {
     return Number(res.numUpdatedRows) > 0;
   }
 
+  /**
+   * What the dispatcher reads of a conversation before answering in it: its
+   * switch, its title, and the source of the connection holding it. Null
+   * when the organization holds no such conversation there.
+   */
+  async dispatchConversation(
+    organizationId: string,
+    input: { connectionId: string; conversationId: string },
+  ): Promise<{
+    source: string;
+    title: string | null;
+    dispatcherEnabled: boolean;
+  } | null> {
+    const row = await this.db
+      .selectFrom("channels.conversations as c")
+      .innerJoin("channels.connections as k", "k.id", "c.connection_id")
+      .select(["k.source", "c.title", "c.dispatcher_enabled"])
+      .where("c.organization_id", "=", organizationId)
+      .where("k.organization_id", "=", organizationId)
+      .where("c.connection_id", "=", input.connectionId)
+      .where("c.external_id", "=", input.conversationId)
+      .where("c.deleted_at", "is", null)
+      .executeTakeFirst();
+    return row
+      ? {
+          source: row.source,
+          title: row.title,
+          dispatcherEnabled: row.dispatcher_enabled,
+        }
+      : null;
+  }
+
+  /**
+   * Move a conversation's dispatcher position forward to a message just
+   * handed to the dispatcher, never back: two segments of one conversation
+   * handing over at once leave it at the later one. A dispatcher turned off
+   * meanwhile keeps its position.
+   */
+  async advanceDispatched(
+    organizationId: string,
+    input: {
+      connectionId: string;
+      conversationId: string;
+      ts: Date;
+      id: string;
+    },
+  ): Promise<void> {
+    await this.db
+      .updateTable("channels.conversations")
+      .set({ dispatched_through_ts: input.ts, dispatched_through_id: input.id })
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", input.connectionId)
+      .where("external_id", "=", input.conversationId)
+      .where("dispatcher_enabled", "=", true)
+      .where(
+        sql<boolean>`(dispatched_through_ts IS NULL OR
+          (dispatched_through_ts, coalesce(dispatched_through_id, '')) <
+          (${input.ts}::timestamptz, ${input.id}))`,
+      )
+      .execute();
+  }
+
   private async writeConversationLabels(
     organizationId: string,
     input: {

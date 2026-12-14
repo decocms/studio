@@ -16,9 +16,20 @@
  *
  * The run acts as the automation's creator, who must still read the
  * conversation.
+ *
+ * Dex: channels, the one built-in on this starter, runs the channel
+ * dispatcher instead (`channel-dispatch/dex-channels.ts`): the delivery step
+ * prepares one dispatcher call from the database as Dex, and the dispatcher's
+ * model and tool calls run as this workflow's next steps, before the next
+ * pump of the segment starts.
  */
 
 import { DBOS, DBOSClient } from "@dbos-inc/dbos-sdk";
+import {
+  type DexDispatch,
+  prepareDexDispatch,
+  runDexDispatch,
+} from "@/channel-dispatch/dex-channels";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
@@ -33,6 +44,7 @@ import type {
 import type { Automation } from "@/storage/types";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
+import { DEX_CHANNELS_SYSTEM_KEY, dexMemberId } from "./builtin";
 import {
   channelMessageConfig,
   debounceWaitMs,
@@ -63,6 +75,7 @@ export interface ChannelSegmentPumpRuntime {
     | "findTriggerById"
     | "createAutomationRunThread"
     | "updateTriggerLastRunAt"
+    | "memberIdByEmail"
   >;
   studioContextFactory: StudioContextFactory;
   systemDatabaseUrl: string;
@@ -128,6 +141,7 @@ function textParts(parts: readonly unknown[]): ContextMessagePart[] {
 
 type TurnOutcome =
   | { delivered: number; threadId: string }
+  | { delivered: number; dispatch: DexDispatch }
   | { skipped: string };
 
 type DeliverOutcome = TurnOutcome & {
@@ -157,11 +171,18 @@ async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
   const config = channelMessageConfig(trigger?.params ?? null);
-  if (!automation?.active || automation.system_key || !trigger || !config) {
+  const dex = automation?.system_key === DEX_CHANNELS_SYSTEM_KEY;
+  if (
+    !automation?.active ||
+    (automation.system_key && !dex) ||
+    !trigger ||
+    !config
+  ) {
     // Nobody to run it: what was said is dropped, not kept for later.
     await rt.segments.markDelivered(segment.id, through);
     return { skipped: "automation_off" };
   }
+  if (dex) return prepareDexTurn(rt, segment, messages, trigger.id);
   const ctx = await rt.studioContextFactory(
     automation.organization_id,
     automation.created_by,
@@ -252,6 +273,57 @@ async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   return { delivered: messages.length, threadId: thread.id };
 }
 
+/** Dex: channels' turn: one dispatcher call, prepared as Dex. Its messages
+ *  are marked delivered whether or not a call came of them. */
+async function prepareDexTurn(
+  rt: ChannelSegmentPumpRuntime,
+  segment: PumpSegment,
+  messages: UndeliveredMessage[],
+  triggerId: string,
+): Promise<TurnOutcome> {
+  const last = messages.at(-1);
+  if (!last) return { skipped: "nothing_to_deliver" };
+  const through = { ts: last.ts, id: last.id };
+  const runnerId = await dexMemberId(rt.automations, segment.organizationId);
+  const ctx = runnerId
+    ? await rt.studioContextFactory(segment.organizationId, runnerId)
+    : null;
+  if (!runnerId || !ctx || !(await readsConversation(ctx, segment))) {
+    await rt.segments.markDelivered(segment.id, through);
+    return { skipped: "dex_unavailable" };
+  }
+  const prepared = await prepareDexDispatch(ctx, {
+    runnerId,
+    segment,
+    messages,
+  });
+  if ("skipped" in prepared) {
+    await rt.segments.markDelivered(segment.id, through);
+    return prepared;
+  }
+  // Delivered last: a step retried before it prepares the call again.
+  await ctx.storage.channels.advanceDispatched(segment.organizationId, {
+    connectionId: segment.connectionId,
+    conversationId: segment.conversationId,
+    ...through,
+  });
+  await rt.automations
+    .updateTriggerLastRunAt(triggerId, new Date().toISOString())
+    .catch(() => {});
+  await rt.segments.markDelivered(segment.id, through);
+  return { delivered: messages.length, dispatch: prepared };
+}
+
+/** The dispatcher's model and tool calls, each a step of the pump. */
+const dispatcherStep = <T>(name: string, fn: () => Promise<T>) =>
+  DBOS.runStep(fn, {
+    name,
+    retriesAllowed: true,
+    maxAttempts: 3,
+    intervalSeconds: 2,
+    backoffRate: 2,
+  });
+
 async function nextUndelivered(segmentId: string): Promise<string | null> {
   const rest = runtime ? await runtime.segments.undelivered(segmentId, 1) : [];
   return rest[0]?.id ?? null;
@@ -309,6 +381,22 @@ async function channelSegmentPumpWorkflowFn(input: PumpInput): Promise<void> {
     console.log(
       `[automations] channel segment ${input.segmentId} not delivered: ${outcome.skipped}`,
     );
+  }
+  if ("dispatch" in outcome && runtime) {
+    try {
+      await runDexDispatch(
+        runtime.studioContextFactory,
+        input.organizationId,
+        outcome.dispatch,
+        dispatcherStep,
+      );
+    } catch (err) {
+      // Its messages are delivered; the segment's next turn still runs.
+      console.error(
+        `[automations] channel segment ${input.segmentId} dispatch failed`,
+        err,
+      );
+    }
   }
   // Queued behind this one on the segment's partition.
   if (outcome.next && registered) {
