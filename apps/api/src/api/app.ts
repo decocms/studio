@@ -2733,6 +2733,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     await DBOS.registerQueue(GITHUB_READS_QUEUE, GITHUB_READS_QUEUE_PARAMS);
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
     // One pump per channel segment at a time; none waits on another segment.
+    // Partitioned by segment, not by org: an org partition would let two
+    // pumps of one segment deliver at once. What one org can put here is
+    // bounded before the enqueue instead: no new segment or turn past its
+    // hourly caps (`storage/channel-segments.ts`), so no pump starts.
     await DBOS.registerQueue(CHANNEL_SEGMENTS_QUEUE, {
       partitionQueue: true,
       concurrency: 1,

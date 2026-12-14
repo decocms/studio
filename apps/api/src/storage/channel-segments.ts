@@ -1,7 +1,19 @@
 /**
  * Segments of channel conversations for `channel_message` automations
- * (migration 305): which segment a matched message joins, the Studio thread
- * each segment's turns go to, and what the segment's pump has delivered.
+ * (migrations 305 and 313): which segment a matched message joins, the
+ * Studio thread each segment's turns go to, and what the segment's pump has
+ * delivered.
+ *
+ * The pump delivers a segment's messages in the order they arrived here, not
+ * by the timestamp their source gave them: a late copy with an older
+ * timestamp than what was delivered still goes out, and a timestamp in the
+ * future can't hold the segment's delivery back.
+ *
+ * Hourly caps bound what one automation and one organization can start (new
+ * segments, turns), so a flood in one organization can't open pumps without
+ * end. Each placement also prunes its conversation's old rows (as
+ * `claimTriggerFire` prunes its own), and each claimed turn the
+ * organization's old turn rows.
  */
 
 import {
@@ -18,6 +30,35 @@ import type { Database } from "./types";
 
 /** Open segments segmentation reads per conversation, newest first. */
 const OPEN_SEGMENTS = 50;
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** A segment with no message for this long is deleted (its Studio thread
+ *  stays), and a message older than this leaves its segment. */
+const SEGMENT_RETENTION_MS = 30 * DAY_MS;
+/** Turn rows are only read for the last hour. */
+const TURN_RETENTION_MS = DAY_MS;
+/** Rows one prune deletes at most; the next placement takes the rest. */
+const PRUNE_BATCH = 500;
+
+/** What one automation and one organization may start in an hour. */
+export interface ChannelSegmentCaps {
+  turnsPerSegmentPerHour: number;
+  turnsPerAutomationPerHour: number;
+  turnsPerOrgPerHour: number;
+  newSegmentsPerAutomationPerHour: number;
+  newSegmentsPerOrgPerHour: number;
+}
+
+export const CHANNEL_SEGMENT_CAPS: ChannelSegmentCaps = {
+  turnsPerSegmentPerHour: 30,
+  turnsPerAutomationPerHour: 200,
+  turnsPerOrgPerHour: 600,
+  newSegmentsPerAutomationPerHour: 100,
+  newSegmentsPerOrgPerHour: 300,
+};
 
 export interface SegmentedMessage {
   organizationId: string;
@@ -47,10 +88,49 @@ export interface SegmentPlacement {
   firstUndeliveredId: string;
 }
 
-/** A position in a segment: a message's timestamp and id. */
+/**
+ * A position in a segment: when a message arrived and its id. `at` is the
+ * arrival as Postgres prints it, so the cursor keeps its microseconds.
+ */
 export interface SegmentCursor {
-  ts: Date;
+  at: string;
   id: string;
+}
+
+/** What a placement is held to besides segmentation. */
+export interface PlacementLimits {
+  /** Messages the automation takes from one conversation per minute. */
+  perConversationPerMinute: number;
+  now: Date;
+}
+
+/** Why a message was not placed. */
+export type PlacementRefusal =
+  | "conversation_rate"
+  | "automation_segments"
+  | "org_segments"
+  | "automation_turns"
+  | "org_turns";
+
+export type PlaceOutcome =
+  | ({ placed: true } & SegmentPlacement)
+  | { placed: false; why: PlacementRefusal };
+
+/** Why a turn was not claimed. */
+export type TurnRefusal = "segment_turns" | "automation_turns" | "org_turns";
+
+export interface TurnClaim {
+  /** The turn's message id: a retried delivery claims the same turn. */
+  turnId: string;
+  segmentId: string;
+  automationId: string;
+  organizationId: string;
+}
+
+/** The account a channel connection ingests as. */
+export interface ConnectionAccountRow {
+  externalId: string;
+  name: string | null;
 }
 
 export interface PumpSegment {
@@ -74,6 +154,8 @@ export interface PumpSegment {
 export interface UndeliveredMessage {
   id: string;
   ts: Date;
+  /** Where it is in the segment's delivery order. */
+  cursor: SegmentCursor;
   authorId: string | null;
   authorName: string | null;
   text: string | null;
@@ -112,12 +194,34 @@ export interface HandedOver {
 /** How long a hand-over's take is kept: far past the source's retries. */
 const HANDOVER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Undelivered: after the segment's `delivered_through`, by (ts, id). */
+/** Undelivered: after the segment's `delivered_through`, by arrival and id. */
 const PENDING = sql<boolean>`(s.delivered_through_ts IS NULL
-  OR (m.ts, m.message_id) > (s.delivered_through_ts, coalesce(s.delivered_through_id, '')))`;
+  OR (m.created_at, m.message_id) > (s.delivered_through_ts, coalesce(s.delivered_through_id, '')))`;
 
 export class ChannelSegmentsStorage {
-  constructor(private readonly db: Kysely<Database>) {}
+  constructor(
+    private readonly db: Kysely<Database>,
+    private readonly caps: ChannelSegmentCaps = CHANNEL_SEGMENT_CAPS,
+  ) {}
+
+  /** Each connection's own account, by connection id. */
+  async connectionAccounts(
+    organizationId: string,
+    connectionIds: string[],
+  ): Promise<Map<string, ConnectionAccountRow>> {
+    const found = new Map<string, ConnectionAccountRow>();
+    if (connectionIds.length === 0) return found;
+    const rows = await this.db
+      .selectFrom("channels.connections")
+      .select(["id", "external_id", "name"])
+      .where("organization_id", "=", organizationId)
+      .where("id", "in", connectionIds)
+      .execute();
+    for (const row of rows) {
+      found.set(row.id, { externalId: row.external_id, name: row.name });
+    }
+    return found;
+  }
 
   /** Each conversation's kind and label values, keyed by connection and
    *  conversation (`<connection>\0<conversation>`). */
@@ -155,35 +259,25 @@ export class ChannelSegmentsStorage {
     return found;
   }
 
-  /** Messages the automation took from the conversation since `since`. */
-  async recentCount(
-    automationId: string,
-    connectionId: string,
-    conversationId: string,
-    since: Date,
-  ): Promise<number> {
-    const row = await this.db
-      .selectFrom("channel_segment_messages as m")
-      .innerJoin("channel_segments as s", "s.id", "m.segment_id")
-      .select(sql<number>`count(*)::int`.as("n"))
-      .where("s.automation_id", "=", automationId)
-      .where("m.connection_id", "=", connectionId)
-      .where("m.conversation_id", "=", conversationId)
-      .where("m.created_at", ">=", since)
-      .executeTakeFirst();
-    return row?.n ?? 0;
-  }
-
   /**
    * Put a message in its segment: decide with `segmentMessage`, create or
    * extend the segment, record the message in it. One placement at a time per
    * automation and conversation, since each reads the segments the last one
-   * wrote.
+   * wrote; the per-conversation rate is counted under the same lock, so two
+   * placements never both take the last slot.
+   *
+   * Refused, and nothing written, past the conversation's rate, past the
+   * hour's new segments of the automation or the organization (for a message
+   * that opens one), or once the automation or the organization spent the
+   * hour's turns. Without `limits` (a copy of a message placed before, held
+   * to them then) none of these applies.
    */
   async place(
     config: SegmentationConfig,
     message: SegmentedMessage,
-  ): Promise<SegmentPlacement> {
+    limits?: PlacementLimits,
+  ): Promise<PlaceOutcome> {
+    const now = limits?.now.getTime() ?? Date.now();
     // Inside the caller's transaction when it runs in one.
     const within = <T>(fn: (trx: Kysely<Database>) => Promise<T>) =>
       this.db.isTransaction ? fn(this.db) : this.db.transaction().execute(fn);
@@ -191,6 +285,35 @@ export class ChannelSegmentsStorage {
       await sql`SELECT pg_advisory_xact_lock(hashtext(${`chseg:${message.automationId}:${message.connectionId}:${message.conversationId}`}))`.execute(
         trx,
       );
+      await this.pruneConversation(trx, message, new Date(now));
+
+      const hourAgo = new Date(now - HOUR_MS);
+      if (limits) {
+        const recent = await trx
+          .selectFrom("channel_segment_messages as m")
+          .innerJoin("channel_segments as s", "s.id", "m.segment_id")
+          .select(sql<number>`count(*)::int`.as("n"))
+          .where("s.automation_id", "=", message.automationId)
+          .where("m.connection_id", "=", message.connectionId)
+          .where("m.conversation_id", "=", message.conversationId)
+          .where("m.created_at", ">=", new Date(now - MINUTE_MS))
+          .executeTakeFirst();
+        if ((recent?.n ?? 0) >= limits.perConversationPerMinute) {
+          return { placed: false, why: "conversation_rate" } as const;
+        }
+        const turns = await this.turnCounts(trx, {
+          automationId: message.automationId,
+          organizationId: message.organizationId,
+          since: hourAgo,
+        });
+        if (turns.automation >= this.caps.turnsPerAutomationPerHour) {
+          return { placed: false, why: "automation_turns" } as const;
+        }
+        if (turns.org >= this.caps.turnsPerOrgPerHour) {
+          return { placed: false, why: "org_turns" } as const;
+        }
+      }
+
       const segments = trx
         .selectFrom("channel_segments as s")
         .leftJoin("threads as t", "t.id", "s.thread_id")
@@ -284,6 +407,36 @@ export class ChannelSegmentsStorage {
                 AND t.virtual_mcp_id = a.virtual_mcp_id
                 AND t.created_by = a.created_by)`
           : sql<null>`NULL::text`;
+
+      if (
+        limits &&
+        decision.kind === "new" &&
+        !rows.some((s) => s.segment_key === decision.key)
+      ) {
+        const opened = await trx
+          .selectFrom("channel_segments")
+          .select([
+            sql<number>`count(*)::int`.as("org"),
+            sql<number>`(count(*) FILTER (WHERE automation_id = ${message.automationId}))::int`.as(
+              "automation",
+            ),
+          ])
+          .where("organization_id", "=", message.organizationId)
+          .where("opened_at", ">=", hourAgo)
+          .executeTakeFirst();
+        if (
+          (opened?.automation ?? 0) >= this.caps.newSegmentsPerAutomationPerHour
+        ) {
+          return { placed: false, why: "automation_segments" } as const;
+        }
+        if ((opened?.org ?? 0) >= this.caps.newSegmentsPerOrgPerHour) {
+          return { placed: false, why: "org_segments" } as const;
+        }
+      }
+
+      // A source's clock ahead of ours never pushes the segment's activity
+      // into the future (the dispatcher already drops one far ahead).
+      const lastMessageAt = new Date(Math.min(message.ts.getTime(), now));
       const segment = await trx
         .insertInto("channel_segments")
         .values({
@@ -304,7 +457,7 @@ export class ChannelSegmentsStorage {
           thread_id: sql<
             string | null
           >`coalesce(${adopt(message.agentThreadId)}, ${adopt(message.adoptThreadId)})`,
-          last_message_at: message.ts,
+          last_message_at: lastMessageAt,
           delivered_through_id: null,
           closed_why: null,
         })
@@ -333,6 +486,10 @@ export class ChannelSegmentsStorage {
           conversation_id: message.conversationId,
           message_id: message.messageId,
           ts: message.ts,
+          // The clock now, not the transaction's start: placements of one
+          // conversation are serialized by the lock above, so arrival order
+          // is commit order and the pump never skips past an uncommitted row.
+          created_at: sql<Date>`clock_timestamp()`,
         })
         .onConflict((oc) => oc.doNothing())
         .execute();
@@ -341,10 +498,11 @@ export class ChannelSegmentsStorage {
         SELECT m.message_id FROM channel_segment_messages m
         JOIN channel_segments s ON s.id = m.segment_id
         WHERE m.segment_id = ${segment.id} AND ${PENDING}
-        ORDER BY m.ts, m.message_id
+        ORDER BY m.created_at, m.message_id
         LIMIT 1
       `.execute(trx);
       return {
+        placed: true as const,
         segmentId: segment.id,
         segmentKey: decision.key,
         decision,
@@ -404,9 +562,9 @@ export class ChannelSegmentsStorage {
     };
   }
 
-  /** The segment's messages after what it delivered, oldest first, as the
-   *  conversation stores them now (no text for a deleted or withheld one).
-   *  `from`: where they are stored, when not under the segment's own
+  /** The segment's messages after what it delivered, in arrival order, as
+   *  the conversation stores them now (no text for a deleted or withheld
+   *  one). `from`: where they are stored, when not under the segment's own
    *  organization and connection. */
   async undelivered(
     segmentId: string,
@@ -416,6 +574,7 @@ export class ChannelSegmentsStorage {
     const { rows } = await sql<{
       message_id: string;
       ts: Date;
+      arrived_at: string;
       author_id: string | null;
       author_name: string | null;
       text: string | null;
@@ -423,7 +582,7 @@ export class ChannelSegmentsStorage {
       reply_to: string | null;
       thread_id: string | null;
     }>`
-      SELECT m.message_id, m.ts, c.author_id,
+      SELECT m.message_id, m.ts, m.created_at::text AS arrived_at, c.author_id,
         coalesce(c.author_name, p.name) AS author_name,
         CASE WHEN c.deleted_at IS NULL
           AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
@@ -443,12 +602,13 @@ export class ChannelSegmentsStorage {
         ON p.connection_id = c.connection_id
         AND p.external_id = c.author_id
       WHERE m.segment_id = ${segmentId} AND ${PENDING}
-      ORDER BY m.ts, m.message_id
+      ORDER BY m.created_at, m.message_id
       LIMIT ${limit}
     `.execute(this.db);
     return rows.map((r) => ({
       id: r.message_id,
       ts: new Date(r.ts),
+      cursor: { at: r.arrived_at, id: r.message_id },
       authorId: r.author_id,
       authorName: r.author_name,
       text: r.text,
@@ -536,14 +696,142 @@ export class ChannelSegmentsStorage {
     await this.db
       .updateTable("channel_segments")
       .set({
-        delivered_through_ts: through.ts,
+        delivered_through_ts: sql<Date>`${through.at}::timestamptz`,
         delivered_through_id: through.id,
       })
       .where("id", "=", segmentId)
       .where(
         sql<boolean>`(delivered_through_ts IS NULL
-          OR (delivered_through_ts, coalesce(delivered_through_id, '')) < (${through.ts}::timestamptz, ${through.id}))`,
+          OR (delivered_through_ts, coalesce(delivered_through_id, '')) < (${through.at}::timestamptz, ${through.id}))`,
       )
       .execute();
+  }
+
+  /**
+   * Claim one turn of a segment against the hourly caps of the segment, its
+   * automation and its organization. Claims of one organization run one at a
+   * time, so two pumps never both take the last turn. A turn already claimed
+   * (a retried delivery) stays claimed.
+   */
+  async claimTurn(
+    claim: TurnClaim,
+    now: Date = new Date(),
+  ): Promise<{ claimed: true } | { claimed: false; why: TurnRefusal }> {
+    return await this.db.transaction().execute(async (trx) => {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`chseg-turns:${claim.organizationId}`}))`.execute(
+        trx,
+      );
+      await sql`
+        DELETE FROM channel_segment_turns WHERE id IN (
+          SELECT id FROM channel_segment_turns
+          WHERE organization_id = ${claim.organizationId}
+            AND created_at < ${new Date(now.getTime() - TURN_RETENTION_MS)}
+          LIMIT ${PRUNE_BATCH})
+      `.execute(trx);
+      const claimed = await trx
+        .selectFrom("channel_segment_turns")
+        .select("id")
+        .where("id", "=", claim.turnId)
+        .executeTakeFirst();
+      if (claimed) return { claimed: true } as const;
+      const since = new Date(now.getTime() - HOUR_MS);
+      const counts = await this.turnCounts(trx, {
+        automationId: claim.automationId,
+        organizationId: claim.organizationId,
+        since,
+        segmentId: claim.segmentId,
+      });
+      if (counts.segment >= this.caps.turnsPerSegmentPerHour) {
+        return { claimed: false, why: "segment_turns" } as const;
+      }
+      if (counts.automation >= this.caps.turnsPerAutomationPerHour) {
+        return { claimed: false, why: "automation_turns" } as const;
+      }
+      if (counts.org >= this.caps.turnsPerOrgPerHour) {
+        return { claimed: false, why: "org_turns" } as const;
+      }
+      await trx
+        .insertInto("channel_segment_turns")
+        .values({
+          id: claim.turnId,
+          segment_id: claim.segmentId,
+          automation_id: claim.automationId,
+          organization_id: claim.organizationId,
+          created_at: now,
+        })
+        .onConflict((oc) => oc.column("id").doNothing())
+        .execute();
+      return { claimed: true } as const;
+    });
+  }
+
+  /** Turns of the organization since `since`: its own, the automation's and
+   *  (with `segmentId`) the segment's. */
+  private async turnCounts(
+    db: Kysely<Database>,
+    q: {
+      organizationId: string;
+      automationId: string;
+      since: Date;
+      segmentId?: string;
+    },
+  ): Promise<{ org: number; automation: number; segment: number }> {
+    const row = await db
+      .selectFrom("channel_segment_turns")
+      .select([
+        sql<number>`count(*)::int`.as("org"),
+        sql<number>`(count(*) FILTER (WHERE automation_id = ${q.automationId}))::int`.as(
+          "automation",
+        ),
+        sql<number>`(count(*) FILTER (WHERE segment_id = ${q.segmentId ?? null}))::int`.as(
+          "segment",
+        ),
+      ])
+      .where("organization_id", "=", q.organizationId)
+      .where("created_at", ">=", q.since)
+      .executeTakeFirst();
+    return {
+      org: row?.org ?? 0,
+      automation: row?.automation ?? 0,
+      segment: row?.segment ?? 0,
+    };
+  }
+
+  /**
+   * Prune-on-write for one automation's conversation: segments with no
+   * message for `SEGMENT_RETENTION_MS` go (their messages and turns with
+   * them; their Studio thread stays), and so do older messages of the ones
+   * still going. A batch at a time.
+   */
+  private async pruneConversation(
+    db: Kysely<Database>,
+    message: Pick<
+      SegmentedMessage,
+      "automationId" | "connectionId" | "conversationId"
+    >,
+    now: Date,
+  ): Promise<void> {
+    const before = new Date(now.getTime() - SEGMENT_RETENTION_MS);
+    await sql`
+      DELETE FROM channel_segments WHERE id IN (
+        SELECT id FROM channel_segments
+        WHERE automation_id = ${message.automationId}
+          AND connection_id = ${message.connectionId}
+          AND conversation_id = ${message.conversationId}
+          AND last_message_at < ${before}
+        LIMIT ${PRUNE_BATCH})
+    `.execute(db);
+    await sql`
+      DELETE FROM channel_segment_messages
+      WHERE (connection_id, conversation_id, message_id, segment_id) IN (
+        SELECT m.connection_id, m.conversation_id, m.message_id, m.segment_id
+        FROM channel_segment_messages m
+        JOIN channel_segments s ON s.id = m.segment_id
+        WHERE s.automation_id = ${message.automationId}
+          AND s.connection_id = ${message.connectionId}
+          AND s.conversation_id = ${message.conversationId}
+          AND m.created_at < ${before}
+        LIMIT ${PRUNE_BATCH})
+    `.execute(db);
   }
 }

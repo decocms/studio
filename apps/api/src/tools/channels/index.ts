@@ -71,6 +71,8 @@ import {
   virtualMessages,
 } from "./virtual";
 import { displaysOf } from "./conversation-display";
+import { channelRunPins, checkChannelRunCall, PINNED_REFUSAL } from "./run-pin";
+import type { ChannelRunTool } from "./run-pin-tools";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
   type ChannelProvider,
@@ -256,14 +258,31 @@ export function readScopeOf(ctx: StudioContext): ShareScope | null {
     : { labelValueIds: [], canSend: false };
 }
 
-/** Access first, then the product flag: the flag never widens access. */
-async function channelsOrg(ctx: StudioContext) {
+/**
+ * The conversations the caller's run is pinned to (`run-pin.ts`), from the
+ * thread it runs on: a sandbox run's key is bound to its thread, an
+ * in-process run sets it. None outside a run.
+ */
+async function runPinsOf(ctx: StudioContext, organizationId: string) {
+  const threadId = ctx.auth?.boundThreadId ?? ctx.metadata?.threadId;
+  return threadId ? channelRunPins(ctx.db, organizationId, threadId) : [];
+}
+
+/**
+ * Access first, then the product flag: the flag never widens access. A run
+ * pinned to a conversation gets only the tools that check the pin
+ * (`pinnable`).
+ */
+async function channelsOrg(ctx: StudioContext, pinnable = false) {
   requireAuth(ctx);
   const org = requireOrganization(ctx);
   await ctx.access.check();
   const settings = await ctx.storage.organizationSettings.get(org.id);
   if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
     throw new Error("Channels are not enabled for this organization");
+  }
+  if (!pinnable && (await runPinsOf(ctx, org.id)).length > 0) {
+    throw new Error(PINNED_REFUSAL);
   }
   return org;
 }
@@ -272,6 +291,23 @@ async function channelsOrg(ctx: StudioContext) {
 async function channelsRead(ctx: StudioContext) {
   const org = await channelsOrg(ctx);
   return { org, scope: readScopeOf(ctx) };
+}
+
+/** A read or send a pinned run may make, held to its conversation: the
+ *  input to run. */
+async function channelsPinnable<T>(
+  ctx: StudioContext,
+  tool: ChannelRunTool,
+  input: T,
+) {
+  const org = await channelsOrg(ctx, true);
+  const pins = await runPinsOf(ctx, org.id);
+  return {
+    org,
+    scope: readScopeOf(ctx),
+    input:
+      pins.length > 0 ? (checkChannelRunCall(pins, tool, input) as T) : input,
+  };
 }
 
 /**
@@ -940,8 +976,12 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
     messages: z.array(MessageSchema),
     next_before: z.string().nullable(),
   }),
-  handler: async (input, ctx) => {
-    const { org, scope } = await channelsRead(ctx);
+  handler: async (requested, ctx) => {
+    const { org, scope, input } = await channelsPinnable(
+      ctx,
+      "CHANNELS_MESSAGE_LIST",
+      requested,
+    );
     const { rows, origins } = await virtualConnections(
       ctx,
       org.id,
@@ -2177,8 +2217,12 @@ export const CHANNELS_ACTION_SEND = defineTool({
   },
   inputSchema: SendInput,
   outputSchema: ActionOutput,
-  handler: async (sent, ctx) => {
-    const { org, scope } = await channelsRead(ctx);
+  handler: async (requested, ctx) => {
+    const {
+      org,
+      scope,
+      input: sent,
+    } = await channelsPinnable(ctx, "CHANNELS_ACTION_SEND", requested);
     if (scope && !scope.canSend) {
       throw new Error("A shared channels key can only read.");
     }

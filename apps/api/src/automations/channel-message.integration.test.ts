@@ -1,8 +1,10 @@
 /**
  * Real-Postgres coverage for `channel_message` triggers: which messages a
  * trigger takes (filter, age, claim, rate), the segment each joins, and the
- * pump each burst opens. The pump's enqueue is the one boundary replaced: it
- * records the pump instead of starting a DBOS workflow.
+ * pump each burst opens, and the hardening around them (own-account and
+ * future messages, caps, arrival order, pruning, the conversation a run on a
+ * segment's thread is pinned to). The pump's enqueue is the one boundary
+ * replaced: it records the pump instead of starting a DBOS workflow.
  */
 
 import {
@@ -28,7 +30,10 @@ import {
   type AutomationsStorage,
   createAutomationsStorage,
 } from "../storage/automations";
-import { ChannelSegmentsStorage } from "../storage/channel-segments";
+import {
+  CHANNEL_SEGMENT_CAPS,
+  ChannelSegmentsStorage,
+} from "../storage/channel-segments";
 import {
   type ChannelEvent,
   ChannelsStorage,
@@ -46,6 +51,7 @@ import {
 } from "../tools/channel-accounts/dm-channel";
 import { dexUserId } from "../auth/bot-role";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
+import { channelRunPins } from "../tools/channels/run-pin";
 import {
   eventReadSource,
   eventShares,
@@ -207,10 +213,8 @@ describe("channel_message triggers (real Postgres)", () => {
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
     const [first] = pumps;
     // The pump delivered m-1 (a run is now working on the thread).
-    await segments.markDelivered(first!.segmentId, {
-      ts: new Date(base),
-      id: "m-1",
-    });
+    const [delivered] = await segments.undelivered(first!.segmentId, 50);
+    await segments.markDelivered(first!.segmentId, delivered!.cursor);
     for (let i = 2; i <= 4; i++) {
       await dispatch(
         [inserted(connection.id, `m-${i}`, base, i * 1000)],
@@ -475,12 +479,10 @@ describe("channel_message triggers (real Postgres)", () => {
       channel_origin: { connection: connection.id, conversation: "group-1" },
     });
 
+    const [delivered] = await segments.undelivered(pump!.segmentId, 50);
+    await segments.markDelivered(pump!.segmentId, delivered!.cursor);
     await segments.markDelivered(pump!.segmentId, {
-      ts: new Date(base),
-      id: "m-1",
-    });
-    await segments.markDelivered(pump!.segmentId, {
-      ts: new Date(base - MINUTE),
+      at: new Date(base - MINUTE).toISOString(),
       id: "m-0",
     });
     expect(await segments.undelivered(pump!.segmentId, 50)).toEqual([]);
@@ -737,6 +739,153 @@ describe("channel_message triggers (real Postgres)", () => {
         [message],
       ),
     ).toEqual([{ ...message, derivedText: null }]);
+  });
+
+  it("skips what the connection's own account wrote", async () => {
+    const connection = await connect();
+    await trigger();
+    const base = Date.now();
+    await dispatch(
+      [
+        inserted(connection.id, "m-1", base, 0, {
+          authorId: connection.external_id,
+        }),
+      ],
+      base,
+    );
+    expect(pumps).toEqual([]);
+    await dispatch([inserted(connection.id, "m-2", base, 1)], base + 1);
+    expect(pumps).toHaveLength(1);
+  });
+
+  it("skips a message dated ahead of now, and a trigger on every message", async () => {
+    const connection = await connect();
+    await trigger({ addressed: "any" });
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-1", base, 0)], base);
+    expect(pumps).toEqual([]);
+    await trigger();
+    await dispatch(
+      [inserted(connection.id, "m-2", base, 10 * MINUTE)],
+      base + 1000,
+    );
+    expect(pumps).toEqual([]);
+    await dispatch([inserted(connection.id, "m-3", base, 30_000)], base + 1000);
+    expect(pumps).toHaveLength(1);
+  });
+
+  it("counts the per-conversation rate under the placement lock", async () => {
+    const connection = await connect();
+    await trigger({ per_conversation_per_minute: 2 });
+    const base = Date.now();
+    await Promise.all(
+      [1, 2, 3, 4, 5].map((i) =>
+        dispatch([inserted(connection.id, `m-${i}`, base, i)], base + 10),
+      ),
+    );
+    const [pump] = pumps;
+    expect(await segments.undelivered(pump!.segmentId, 50)).toHaveLength(2);
+  });
+
+  it("delivers a late copy dated before what was delivered", async () => {
+    const connection = await connect();
+    await trigger();
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-2", base, 2000)], base + 2000);
+    const [pump] = pumps;
+    const [delivered] = await segments.undelivered(pump!.segmentId, 50);
+    await segments.markDelivered(pump!.segmentId, delivered!.cursor);
+    // m-1 was said first but reaches Studio after m-2 was delivered.
+    await dispatch([inserted(connection.id, "m-1", base, 1000)], base + 3000);
+    expect(
+      (await segments.undelivered(pump!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-1"]);
+    expect(pumps.at(-1)?.firstMessageId).toBe("m-1");
+  });
+
+  it("caps the new segments of an automation in an hour", async () => {
+    const connection = await connect();
+    await trigger();
+    const capped = new ChannelSegmentsStorage(database.db, {
+      ...CHANNEL_SEGMENT_CAPS,
+      newSegmentsPerAutomationPerHour: 2,
+    });
+    deps = { ...deps, segments: capped };
+    const base = Date.now();
+    await dispatch(
+      [1, 2, 3].map((i) =>
+        inserted(connection.id, `m-${i}`, base, i, { threadId: `t-${i}` }),
+      ),
+      base + 10,
+    );
+    expect(new Set(pumps.map((p) => p.segmentId)).size).toBe(2);
+    // The open segments still take their messages.
+    await dispatch(
+      [inserted(connection.id, "m-4", base, 4, { threadId: "t-1" })],
+      base + 10,
+    );
+    expect(new Set(pumps.map((p) => p.segmentId)).size).toBe(2);
+    expect(pumps).toHaveLength(3);
+  });
+
+  it("claims each turn once, within the segment's, automation's and org's hourly caps", async () => {
+    const connection = await connect();
+    const { automation_id } = await trigger();
+    const capped = new ChannelSegmentsStorage(database.db, {
+      ...CHANNEL_SEGMENT_CAPS,
+      turnsPerSegmentPerHour: 2,
+      turnsPerOrgPerHour: 3,
+    });
+    const base = Date.now();
+    await dispatch(
+      [
+        inserted(connection.id, "m-1", base, 0, { threadId: "t-1" }),
+        inserted(connection.id, "m-2", base, 1, { threadId: "t-2" }),
+      ],
+      base,
+    );
+    const [one, two] = [...new Set(pumps.map((p) => p.segmentId))];
+    const claim = (segmentId: string, turnId: string) =>
+      capped.claimTurn({
+        turnId,
+        segmentId,
+        automationId: automation_id,
+        organizationId: ORG,
+      });
+    expect(await claim(one!, "turn-1")).toEqual({ claimed: true });
+    expect(await claim(one!, "turn-1")).toEqual({ claimed: true });
+    expect(await claim(one!, "turn-2")).toEqual({ claimed: true });
+    expect(await claim(one!, "turn-3")).toEqual({
+      claimed: false,
+      why: "segment_turns",
+    });
+    expect(await claim(two!, "turn-4")).toEqual({ claimed: true });
+    expect(await claim(two!, "turn-5")).toEqual({
+      claimed: false,
+      why: "org_turns",
+    });
+    // An org that spent its turns opens no more pumps.
+    deps = { ...deps, segments: capped };
+    pumps = [];
+    await dispatch([inserted(connection.id, "m-3", base, 2)], base + 10);
+    expect(pumps).toEqual([]);
+  });
+
+  it("prunes a conversation's segments idle past the retention", async () => {
+    const connection = await connect();
+    await trigger({ segmentation: { idle_gap_s: 600 } });
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-1", base, 0)], base);
+    const [old] = pumps;
+    await sql`UPDATE channel_segments SET last_message_at = now() - interval '40 days'
+      WHERE id = ${old!.segmentId}`.execute(database.db);
+    await dispatch([inserted(connection.id, "m-2", base, 1000)], base + 1000);
+    const rows = await database.db
+      .selectFrom("channel_segments")
+      .select("id")
+      .execute();
+    expect(rows.map((r) => r.id)).not.toContain(old!.segmentId);
+    expect(rows).toHaveLength(1);
   });
 });
 

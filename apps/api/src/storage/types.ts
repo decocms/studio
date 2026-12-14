@@ -2052,6 +2052,11 @@ export interface ChannelSegmentTable {
   thread_id: string | null;
   opened_at: ColumnType<Date, Date | string | undefined, never>;
   last_message_at: ColumnType<Date, Date | string, Date | string>;
+  /**
+   * The last delivered message, by when it arrived (its
+   * `channel_segment_messages.created_at`) and its id: the pump delivers in
+   * arrival order, so a late copy with an older source timestamp still goes.
+   */
   delivered_through_ts: ColumnType<
     Date | null,
     Date | string | null | undefined,
@@ -2082,6 +2087,16 @@ export interface ChannelHandoverTable {
   organization_id: string;
   trigger_id: string;
   pump: ColumnType<unknown, string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A turn a segment's pump delivered, for the hourly caps (migration 313). */
+export interface ChannelSegmentTurnTable {
+  /** The turn's message id (`turnMessageId`): a retried delivery counts once. */
+  id: string;
+  segment_id: string;
+  automation_id: string;
+  organization_id: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
@@ -3352,6 +3367,7 @@ export interface Database {
   channel_segments: ChannelSegmentTable;
   channel_segment_messages: ChannelSegmentMessageTable;
   channel_handovers: ChannelHandoverTable;
+  channel_segment_turns: ChannelSegmentTurnTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;
