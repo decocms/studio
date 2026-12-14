@@ -32,7 +32,9 @@ import {
   ChannelsStorage,
   type InsertedMessage,
 } from "../storage/channels";
+import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
+import { ensureBuiltinAutomations } from "./builtin";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
@@ -357,5 +359,138 @@ describe("channel_message triggers (real Postgres)", () => {
       id: "m-0",
     });
     expect(await segments.undelivered(pump!.segmentId, 50)).toEqual([]);
+  });
+
+  describe("Dex: channels", () => {
+    /** An org where Dex: channels is seeded (channels on, a bot connection)
+     *  and turned on, with one stored message in `group-1`. */
+    const dexOrg = async (base: number) => {
+      await sql`
+        insert into member (id, "organizationId", "userId", role, "createdAt")
+        values ('mem_dex_1', ${ORG}, 'user_1', 'owner', ${new Date(0).toISOString()})
+      `.execute(database.db);
+      await new OrganizationSettingsStorage(database.db).upsert(ORG, {
+        flags: { channels_enabled: true },
+      });
+      const created = await channels.createConnection({
+        organizationId: ORG,
+        source: "whatsapp",
+        externalId: `+55000${++n}`,
+        kind: "bot",
+      });
+      if (!created) throw new Error("connection not created");
+      const connection = created.connection;
+      await ensureBuiltinAutomations(database.db);
+      await sql`update automations set active = true
+                 where system_key = 'dex_channels'`.execute(database.db);
+      await channels.ingest(ORG, connection.id, [
+        {
+          type: "message.upsert",
+          message: {
+            id: "m-0",
+            conversation_id: "group-1",
+            ts: new Date(base),
+            text: "earlier",
+          },
+        } as ChannelEvent,
+      ]);
+      return connection;
+    };
+
+    const dexTrigger = async () =>
+      (await automations.findActiveChannelMessageTriggers(ORG)).find(
+        (t) => t.automation.system_key === "dex_channels",
+      );
+
+    it("is found as an active channel_message trigger once turned on", async () => {
+      await dexOrg(Date.now());
+      const found = await dexTrigger();
+      expect(found?.params).toBe(JSON.stringify({ addressed: "addressed" }));
+    });
+
+    it("takes nothing while the conversation's dispatcher is off", async () => {
+      const base = Date.now() + 1000;
+      const connection = await dexOrg(base);
+      await dispatch([inserted(connection.id, "m-1", base, 1000)], base + 1000);
+      expect(pumps).toEqual([]);
+    });
+
+    it("takes what comes after the switch went on, never what was said before", async () => {
+      const base = Date.now() + 1000;
+      const connection = await dexOrg(base);
+      expect(
+        await channels.setConversationDispatcher(ORG, {
+          connectionId: connection.id,
+          conversationId: "group-1",
+          enabled: true,
+        }),
+      ).toBe(true);
+
+      // A late copy of something said before the switch went on.
+      await dispatch([inserted(connection.id, "m-a", base, -1)], base + 1000);
+      expect(pumps).toEqual([]);
+
+      await dispatch(
+        [
+          inserted(connection.id, "m-1", base, 1000),
+          inserted(connection.id, "m-2", base, 2000, {
+            addressedConnectionId: null,
+          }),
+        ],
+        base + 2000,
+      );
+      expect(pumps).toHaveLength(1);
+      expect(
+        (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+      ).toEqual(["m-1"]);
+    });
+
+    it("moves the dispatcher position forward only, while the switch is on", async () => {
+      const base = Date.now() + 1000;
+      const connection = await dexOrg(base);
+      const facts = async () =>
+        (
+          await segments.conversationFacts(ORG, [
+            { connectionId: connection.id, conversationId: "group-1" },
+          ])
+        ).get(`${connection.id}\u0000group-1`);
+      const advance = (ts: number, id: string) =>
+        channels.advanceDispatched(ORG, {
+          connectionId: connection.id,
+          conversationId: "group-1",
+          ts: new Date(ts),
+          id,
+        });
+
+      await advance(base + 5000, "m-5");
+      expect(await facts()).toMatchObject({
+        dispatcherEnabled: false,
+        dispatchedThrough: null,
+      });
+
+      await channels.setConversationDispatcher(ORG, {
+        connectionId: connection.id,
+        conversationId: "group-1",
+        enabled: true,
+      });
+      await advance(base + 5000, "m-5");
+      await advance(base + 4000, "m-4");
+      expect(await facts()).toMatchObject({
+        dispatcherEnabled: true,
+        dispatchedThrough: { ts: new Date(base + 5000), id: "m-5" },
+      });
+      expect(
+        await channels.dispatchConversation(ORG, {
+          connectionId: connection.id,
+          conversationId: "group-1",
+        }),
+      ).toEqual({ source: "whatsapp", title: null, dispatcherEnabled: true });
+      expect(
+        await channels.dispatchConversation("org_123", {
+          connectionId: connection.id,
+          conversationId: "group-1",
+        }),
+      ).toBeNull();
+    });
   });
 });

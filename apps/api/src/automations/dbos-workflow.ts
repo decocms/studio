@@ -72,8 +72,7 @@ import {
   contextMessageId,
   type ResolvedAutomationModel,
 } from "./build-stream-request";
-import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
-import { DEX_ALERTS_SYSTEM_KEY } from "./builtin";
+import { dexMemberId, runsAsDex } from "./builtin";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
 import { agentSandboxEnabled } from "@/settings";
 
@@ -164,31 +163,26 @@ export function automationSystemDatabaseUrl(): string | undefined {
   return runtime?.systemDatabaseUrl;
 }
 
-/** `automation` with the member its run acts as in `created_by`: Dex for
- *  Dex: alerts, null where Dex isn't a member. The steps after prepare read
- *  the journaled result, so the lookup runs once per fire. */
+/** `automation` with the member its run acts as in `created_by`: Dex for a
+ *  built-in that runs as Dex (`runsAsDex`), null where Dex isn't a member.
+ *  The steps after prepare read the journaled result, so the lookup runs
+ *  once per fire. */
 async function withRunner(
   rt: AutomationRuntime,
   automation: Automation,
 ): Promise<Automation | null> {
-  if (automation.system_key !== DEX_ALERTS_SYSTEM_KEY) return automation;
-  const dex = await rt.storage.memberIdByEmail(
-    automation.organization_id,
-    DEX_EMAIL,
-  );
+  if (!runsAsDex(automation.system_key)) return automation;
+  const dex = await dexMemberId(rt.storage, automation.organization_id);
   return dex ? { ...automation, created_by: dex } : null;
 }
 
 /** The context a fire runs with: the creator's, or the org's for a built-in
- *  (Dex: alerts runs as Dex, put in `created_by` by `withRunner`). */
+ *  (one that runs as Dex has Dex in `created_by`, put there by `withRunner`). */
 async function fireContext(
   rt: AutomationRuntime,
   automation: Automation,
 ): Promise<StudioContext | null> {
-  if (
-    automation.system_key &&
-    automation.system_key !== DEX_ALERTS_SYSTEM_KEY
-  ) {
+  if (automation.system_key && !runsAsDex(automation.system_key)) {
     return (await rt.orgContextFactory?.(automation.organization_id)) ?? null;
   }
   return await rt.studioContextFactory(

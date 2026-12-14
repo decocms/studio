@@ -80,6 +80,10 @@ export interface UndeliveredMessage {
 export interface ConversationFacts {
   kind: string | null;
   labelValueIds: Set<string>;
+  /** Its dispatcher's switch, which Dex: channels answers by. */
+  dispatcherEnabled: boolean;
+  /** The last message handed to the dispatcher; null before any. */
+  dispatchedThrough: SegmentCursor | null;
 }
 
 /** Undelivered: after the segment's `delivered_through`, by (ts, id). */
@@ -107,8 +111,12 @@ export class ChannelSegmentsStorage {
       external_id: string;
       kind: string | null;
       label_value_ids: string[] | null;
+      dispatcher_enabled: boolean;
+      dispatched_through_ts: Date | null;
+      dispatched_through_id: string | null;
     }>`
-      SELECT c.connection_id, c.external_id, c.kind,
+      SELECT c.connection_id, c.external_id, c.kind, c.dispatcher_enabled,
+        c.dispatched_through_ts, c.dispatched_through_id,
         (SELECT array_agg(l.label_value_id) FROM channels.conversation_labels l
           WHERE l.connection_id = c.connection_id
             AND l.conversation_id = c.external_id) AS label_value_ids
@@ -120,6 +128,13 @@ export class ChannelSegmentsStorage {
       found.set(`${row.connection_id}\u0000${row.external_id}`, {
         kind: row.kind,
         labelValueIds: new Set(row.label_value_ids ?? []),
+        dispatcherEnabled: row.dispatcher_enabled,
+        dispatchedThrough: row.dispatched_through_ts
+          ? {
+              ts: row.dispatched_through_ts,
+              id: row.dispatched_through_id ?? "",
+            }
+          : null,
       });
     }
     return found;

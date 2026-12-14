@@ -137,5 +137,15 @@
  * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
  * file changes too, but only to export the model resolution its prepare step
  * already ran: the same steps, recording the same output.
+ *
+ * Version 21 lets `channelSegmentPumpWorkflow` run Dex: channels: its
+ * `deliverSegmentTurn` step may now record a prepared dispatcher call, and
+ * the channel dispatcher's model and tool steps (`dispatcher-*`) follow it
+ * before the next pump starts. A v20 pump replayed against v21 would meet
+ * steps it never recorded. Cheap to strand: a pump lives for a debounce
+ * window, and the segment's next message opens the next one.
+ * `fireAutomationWorkflow`'s file changes too, but only in which built-ins
+ * `withRunner` and `fireContext` run as Dex: the same steps, recording the
+ * same output.
  */
-export const DBOS_WORKFLOW_VERSION = "20";
+export const DBOS_WORKFLOW_VERSION = "21";

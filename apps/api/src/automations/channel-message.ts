@@ -11,7 +11,8 @@
  *
  * A message older than its trigger, or than the trigger's `max_age_s` when it
  * arrives, starts nothing; neither does one past the trigger's
- * `per_conversation_per_minute`.
+ * `per_conversation_per_minute`. Dex: channels takes a message only where the
+ * conversation's dispatcher is on (`dispatcherTakes`).
  */
 
 import { createHash } from "node:crypto";
@@ -22,6 +23,7 @@ import {
   type DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
 import type { AutomationsStorage } from "@/storage/automations";
+import { DEX_CHANNELS_SYSTEM_KEY } from "./builtin";
 import type {
   ChannelSegmentsStorage,
   ConversationFacts,
@@ -95,6 +97,27 @@ export function channelMessageConfig(
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * Whether Dex: channels takes a message: its conversation's dispatcher is on
+ * and the message comes after the last one handed to it, by (ts, id). Turned
+ * on, the switch starts after the conversation's newest message, so nothing
+ * said before is answered.
+ */
+export function dispatcherTakes(
+  conversation: Pick<
+    ConversationFacts,
+    "dispatcherEnabled" | "dispatchedThrough"
+  >,
+  message: Pick<InsertedMessage, "ts" | "externalId">,
+): boolean {
+  if (!conversation.dispatcherEnabled) return false;
+  const through = conversation.dispatchedThrough;
+  if (!through) return true;
+  const ts = message.ts.getTime();
+  const at = through.ts.getTime();
+  return ts > at || (ts === at && message.externalId > through.id);
+}
+
 const conversationRef = (connectionId: string, conversationId: string) =>
   `${connectionId}\u0000${conversationId}`;
 
@@ -137,7 +160,12 @@ export async function dispatchChannelMessages(
   const facts = await deps.segments.conversationFacts(organizationId, [
     ...conversations.values(),
   ]);
-  const none: ConversationFacts = { kind: null, labelValueIds: new Set() };
+  const none: ConversationFacts = {
+    kind: null,
+    labelValueIds: new Set(),
+    dispatcherEnabled: false,
+    dispatchedThrough: null,
+  };
 
   const pumps = new Map<string, PumpInput>();
   const ordered = [...inserted].sort(
@@ -163,6 +191,12 @@ export async function dispatchChannelMessages(
             addressedConnectionId: message.addressedConnectionId,
             labelValueIds: conversation.labelValueIds,
           })
+        ) {
+          continue;
+        }
+        if (
+          trigger.automation.system_key === DEX_CHANNELS_SYSTEM_KEY &&
+          !dispatcherTakes(conversation, message)
         ) {
           continue;
         }

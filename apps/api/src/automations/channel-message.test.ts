@@ -3,6 +3,7 @@ import {
   channelMessageConfig,
   channelMessageEventKey,
   debounceWaitMs,
+  dispatcherTakes,
   pumpWorkflowId,
   segmentTurnParts,
   topLevelThreads,
@@ -175,5 +176,39 @@ describe("segmentTurnParts", () => {
     expect(parts[0]?.type === "text" && parts[0].text).toContain(
       "New messages in a channel conversation",
     );
+  });
+});
+
+describe("dispatcherTakes", () => {
+  const message = (s: number, externalId: string) => ({
+    ts: at(s),
+    externalId,
+  });
+
+  it("takes nothing while the conversation's dispatcher is off", () => {
+    expect(
+      dispatcherTakes(
+        { dispatcherEnabled: false, dispatchedThrough: null },
+        message(1, "m-1"),
+      ),
+    ).toBe(false);
+  });
+
+  it("takes what comes after the position, by ts then id", () => {
+    const on = {
+      dispatcherEnabled: true,
+      dispatchedThrough: { ts: at(5), id: "m-b" },
+    };
+    expect(dispatcherTakes(on, message(4, "m-z"))).toBe(false);
+    expect(dispatcherTakes(on, message(5, "m-b"))).toBe(false);
+    expect(dispatcherTakes(on, message(5, "m-a"))).toBe(false);
+    expect(dispatcherTakes(on, message(5, "m-c"))).toBe(true);
+    expect(dispatcherTakes(on, message(6, "m-a"))).toBe(true);
+    expect(
+      dispatcherTakes(
+        { dispatcherEnabled: true, dispatchedThrough: null },
+        message(0, "m-0"),
+      ),
+    ).toBe(true);
   });
 });

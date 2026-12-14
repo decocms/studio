@@ -2363,7 +2363,7 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
 export const CHANNELS_CONVERSATION_DISPATCHER_SET = defineTool({
   name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
   description:
-    "Turn a channel conversation's dispatcher on or off. With it on, and the organization's channel dispatcher enabled, messages addressed to the channel's bot in it (a DM, a mention, a reply to it) are handed to an agent. Turned on, it starts after the conversation's newest message: what was said before is not answered. Nothing dispatches yet; the switch is stored.",
+    "Turn a channel conversation's dispatcher on or off. With it on, and the organization's Dex: channels automation on, messages addressed to the channel's bot in it (a DM, a mention, a reply to it) are answered by Dex: it replies, or opens a card for the Super Agent under the conversation's epic. Turned on, it starts after the conversation's newest message: what was said before is not answered.",
   annotations: {
     title: "Set Channel Conversation Dispatcher",
     readOnlyHint: false,
