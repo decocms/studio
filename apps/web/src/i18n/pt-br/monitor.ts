@@ -130,6 +130,18 @@ export const monitor = {
   "monitor.alerts.ack.failed": "Não deu para marcar como ciente: {what}",
   "monitor.alerts.ack.undo": "Desfazer",
   "monitor.alerts.status.calm": "Tudo normal agora",
+  "monitor.alerts.blind.title":
+    "Nenhum alerta aberto, mas nem tudo está sendo vigiado:",
+  "monitor.alerts.blind.orders":
+    "Vendas: nenhuma loja conectada. Conecte a VTEX ou a Shopify para receber alertas quando os pedidos caírem.",
+  "monitor.alerts.blind.traffic":
+    "Visitas: o Deco Analytics não está registrando visitas nos sites, então uma queda de tráfego não gera alerta.",
+  "monitor.alerts.blind.connectVtex": "Conectar VTEX",
+  "monitor.alerts.blind.connectShopify": "Conectar Shopify",
+  "monitor.alerts.blind.analytics": "Instalar com o agente",
+  "monitor.alerts.blind.analyticsPrompt":
+    "Instale o Deco Analytics nos sites deste Monitor que ainda não contam visitas, para que quedas de tráfego gerem alerta.",
+  "monitor.alerts.status.blind": "Nada aberto, mas nem tudo é vigiado",
   "monitor.alerts.status.stores": "{count} lojas monitoradas",
   "monitor.alerts.status.rules": "{count} regras ativas",
   "monitor.alerts.status.checked": "verificado {ago}",

@@ -126,6 +126,18 @@ export const monitor = {
   "monitor.alerts.ack.failed": "Could not mark as seen: {what}",
   "monitor.alerts.ack.undo": "Undo",
   "monitor.alerts.status.calm": "All normal right now",
+  "monitor.alerts.blind.title":
+    "No open alerts, but not everything is being watched:",
+  "monitor.alerts.blind.orders":
+    "Sales: no store is connected. Connect VTEX or Shopify to get alerts when orders drop.",
+  "monitor.alerts.blind.traffic":
+    "Visits: Deco Analytics isn't recording visits on the sites, so a traffic drop raises no alert.",
+  "monitor.alerts.blind.connectVtex": "Connect VTEX",
+  "monitor.alerts.blind.connectShopify": "Connect Shopify",
+  "monitor.alerts.blind.analytics": "Install with the agent",
+  "monitor.alerts.blind.analyticsPrompt":
+    "Install Deco Analytics on the sites in this Monitor that don't count visits yet, so traffic drops raise alerts.",
+  "monitor.alerts.status.blind": "Nothing open, but not everything is watched",
   "monitor.alerts.status.stores": "{count} stores monitored",
   "monitor.alerts.status.rules": "{count} active rules",
   "monitor.alerts.status.checked": "checked {ago}",

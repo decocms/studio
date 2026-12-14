@@ -6,7 +6,7 @@
  */
 
 import { type ReactNode, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, type LinkProps } from "@tanstack/react-router";
 import {
   AlertCircle,
   AlertTriangle,
@@ -56,6 +56,7 @@ import { type HistoryFilter, matchesFilter, NO_FILTER } from "./history-filter";
 import { HistoryFilters } from "./history-filters";
 import { type MonitorBoard, type MonitoredStore, storeTimezone } from "./board";
 import { localDay } from "./parts";
+import { ConnectButton } from "./locked";
 
 /** Where "Ver" lands: the store or the site's day, at the alert's hour. */
 export interface AlertTarget {
@@ -515,6 +516,7 @@ function Summary({
   stores,
   rules,
   checkedAt,
+  blind,
   onSettings,
 }: {
   loading: boolean;
@@ -526,6 +528,8 @@ function Summary({
   stores: number;
   rules: number;
   checkedAt: string | null;
+  /** Some source can't raise alerts, so none open isn't all clear. */
+  blind: boolean;
   onSettings: () => void;
 }) {
   const t = useT();
@@ -595,7 +599,7 @@ function Summary({
           <Kpi
             label={t("monitor.alerts.kpi.openNow")}
             value={open}
-            tone={critical > 0 ? "bad" : open > 0 ? "muted" : "good"}
+            tone={critical > 0 ? "bad" : open > 0 || blind ? "muted" : "good"}
             note={
               critical > 0
                 ? t(
@@ -606,7 +610,9 @@ function Summary({
                   )
                 : open > 0
                   ? t("monitor.alerts.kpi.noneCritical")
-                  : t("monitor.alerts.status.calm")
+                  : blind
+                    ? t("monitor.alerts.status.blind")
+                    : t("monitor.alerts.status.calm")
             }
           />
           <Kpi
@@ -1213,6 +1219,7 @@ export function AlertsView({
         stores={board.stores.length}
         rules={rules.rules.length}
         checkedAt={board.checkedAt}
+        blind={blindSpots(board).length > 0}
         onSettings={() => setSettings(true)}
       />
 
@@ -1228,12 +1235,7 @@ export function AlertsView({
         {openQuery.loading ? (
           <Skeleton className="h-40" />
         ) : open.length === 0 ? (
-          <div className="surface flex items-center gap-3 px-5 py-4">
-            <CheckCircle size={18} className="shrink-0 text-success" />
-            <span className="text-sm text-muted-foreground">
-              {t("monitor.alerts.openEmptyCalm")}
-            </span>
-          </div>
+          <QuietOrBlind board={board} />
         ) : (
           <div className="flex flex-col gap-3">
             {(allOpen ? open : open.slice(0, OPEN_SHOWN)).map((r) => {
@@ -1371,6 +1373,89 @@ export function AlertsView({
         open={settings}
         onOpenChange={setSettings}
       />
+    </div>
+  );
+}
+
+/** Orders connect in their own dialog; the link is never followed. */
+const ORDERS_FALLBACK: LinkProps = {};
+
+type BlindSpot = "orders" | "traffic";
+
+/** The alert sources that can't raise an alert now. */
+function blindSpots(board: MonitorBoard): BlindSpot[] {
+  const spots: BlindSpot[] = [];
+  if (board.stores.length === 0) spots.push("orders");
+  if (!board.kpis.some((k) => k.id === "audience")) spots.push("traffic");
+  return spots;
+}
+
+/**
+ * No open alert reads as calm only when every alert source is read. A source
+ * that isn't connected can't raise one, so say which, and connect it from
+ * right here.
+ */
+function QuietOrBlind({ board }: { board: MonitorBoard }) {
+  const t = useT();
+  const ask = useAskInChat();
+  const spots = blindSpots(board);
+  if (spots.length === 0) {
+    return (
+      <div className="surface flex items-center gap-3 px-5 py-4">
+        <CheckCircle size={18} className="shrink-0 text-success" />
+        <span className="text-sm text-muted-foreground">
+          {t("monitor.alerts.openEmptyCalm")}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="surface flex flex-col gap-4 px-5 py-4">
+      <div className="flex items-center gap-3">
+        <AlertCircle size={18} className="shrink-0 text-warning" />
+        <span className="text-sm font-medium text-foreground">
+          {t("monitor.alerts.blind.title")}
+        </span>
+      </div>
+      <div className="flex flex-col gap-4 sm:pl-7">
+        {spots.map((spot) => (
+          <div key={spot} className="flex flex-col gap-2">
+            <span className="text-sm text-muted-foreground">
+              {spot === "orders"
+                ? t("monitor.alerts.blind.orders")
+                : t("monitor.alerts.blind.traffic")}
+            </span>
+            {spot === "orders" && (
+              <div className="flex flex-wrap gap-2">
+                <ConnectButton
+                  label={t("monitor.alerts.blind.connectVtex")}
+                  link={ORDERS_FALLBACK}
+                  source="orders"
+                  platform="vtex"
+                  quiet
+                />
+                <ConnectButton
+                  label={t("monitor.alerts.blind.connectShopify")}
+                  link={ORDERS_FALLBACK}
+                  source="orders"
+                  platform="shopify"
+                  quiet
+                />
+              </div>
+            )}
+            {spot === "traffic" && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="self-start"
+                onClick={() => ask(t("monitor.alerts.blind.analyticsPrompt"))}
+              >
+                {t("monitor.alerts.blind.analytics")}
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
