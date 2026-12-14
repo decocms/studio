@@ -74,6 +74,13 @@ export interface ActionSpec {
   };
   /** A file the caller may name by path; its worker arguments stay Studio's. */
   file?: FileArg;
+  /**
+   * Run only from a virtual connection (a channel added with a key), never
+   * by a member nor with the key alone. The key's scope is the whole
+   * authorization: the conversation must be one the key reads, and the
+   * worker takes who acts from it. No organization is sent.
+   */
+  virtualOnly?: true;
   /** What else a caller may set. */
   args: readonly string[];
   /**
@@ -262,6 +269,11 @@ export function bindAction(
     );
   }
   const spec = actionOf(source, tool);
+  if (spec.virtualOnly && !share) {
+    throw new Error(
+      `'${tool}' runs only from a channel added in the organization whose conversation it is.`,
+    );
+  }
   const file = spec.file;
   if (
     file &&
@@ -532,12 +544,19 @@ export function listedActions(
   {
     share = false,
     kind = null,
-  }: { share?: boolean; kind?: string | null } = {},
+    virtual = false,
+  }: {
+    share?: boolean;
+    kind?: string | null;
+    /** A virtual connection's list: the only one with `virtualOnly` tools. */
+    virtual?: boolean;
+  } = {},
 ) {
   return tools.flatMap((tool) => {
     const spec = entryOf(source, tool.name);
     if (typeof spec !== "object") return [];
     if (share && !spec.share) return [];
+    if (spec.virtualOnly && !virtual) return [];
     return [
       {
         name: tool.name,
@@ -557,14 +576,25 @@ export function listedActions(
 /** What a share key learns of a send: its outcome, never the sending account. */
 export function shareSendResult(result: unknown): Record<string, unknown> {
   if (typeof result !== "object" || result === null) return {};
-  const { id, status, eta_seconds, ok }: Record<string, unknown> = {
-    ...result,
-  };
+  const {
+    id,
+    status,
+    eta_seconds,
+    ok,
+    invites_left,
+    link,
+  }: Record<string, unknown> = { ...result };
   return {
     ...(typeof id === "number" || typeof id === "string" ? { id } : {}),
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
     ...(typeof ok === "boolean" ? { ok } : {}),
+    // How many invites the founder has left (`invite`); null: no limit.
+    ...(typeof invites_left === "number" || invites_left === null
+      ? { invites_left }
+      : {}),
+    // A preview's short link (`preview_link`), the worker's public /p/ page.
+    ...(typeof link === "string" ? { link } : {}),
   };
 }
 
