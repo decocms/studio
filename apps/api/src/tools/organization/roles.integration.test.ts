@@ -11,6 +11,7 @@ import { sql } from "kysely";
 import { API_KEY_CREATE } from "../apiKeys/create";
 import { AccessControl } from "../../core/access-control";
 import { createBoundAuthClient } from "../../core/context-factory";
+import { InvalidInputError } from "../../core/invalid-input-error";
 import type {
   BetterAuthInstance,
   StudioContext,
@@ -587,6 +588,13 @@ describe("custom roles through the tools", () => {
         cliOwner,
       ),
     ).rejects.toThrow("Unknown Studio tool: NEW_UNKNOWN.");
+    // The REST route answers 400 for it, not 500.
+    await expect(
+      update(
+        { role: "support", permission: { self: ["NEW_UNKNOWN"] } },
+        cliOwner,
+      ),
+    ).rejects.toBeInstanceOf(InvalidInputError);
     expect(await stored(ORG_ID, "support")).toEqual({ self: ["OLD_TOOL"] });
     expect(
       ORGANIZATION_ROLE_UPDATE.inputSchema.safeParse({

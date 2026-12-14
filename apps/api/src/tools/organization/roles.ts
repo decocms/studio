@@ -24,7 +24,9 @@ import {
 import { z } from "zod";
 import { checkRolePermission } from "@/auth/api-key-permissions";
 import { ForbiddenError } from "@/core/access-control";
+import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
+import { InvalidInputError } from "@/core/invalid-input-error";
 import {
   getUserId,
   requireAuth,
@@ -159,7 +161,7 @@ function toolsOf(
   for (const id of capabilityIds ?? []) {
     const capability = capabilities.get(id);
     if (!capability) {
-      throw new Error(
+      throw new InvalidInputError(
         `Unknown capability "${id}". Known: ${[...capabilities.keys()].join(", ")}.`,
       );
     }
@@ -197,7 +199,7 @@ function refuseUnknownStudioTools(
     (entry) => !onRole.has(toolOf(entry)),
   );
   if (unknown.length > 0) {
-    throw new Error(`Unknown Studio tool: ${unknown.join(", ")}.`);
+    throw new InvalidInputError(`Unknown Studio tool: ${unknown.join(", ")}.`);
   }
 }
 
@@ -264,14 +266,14 @@ export function applyRoleChange(
       resource !== "self" &&
       listsAllow([current[CONNECTION_SCOPE_KEY]], resource)
     ) {
-      throw new Error(
+      throw new ConflictError(
         `The role grants every tool of "${resource}" through its "${CONNECTION_SCOPE_KEY}" list; edit it in Settings → Roles to take tools away.`,
       );
     }
     const list = next[resource];
     if (!list) continue;
     if (list.includes("*")) {
-      throw new Error(
+      throw new ConflictError(
         `The role grants every tool of "${resource}"; edit it in Settings → Roles to take tools away.`,
       );
     }
@@ -510,7 +512,7 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
       for (const [resource, tools] of Object.entries(add)) {
         const both = tools.filter((tool) => remove[resource]?.includes(tool));
         if (both.length > 0) {
-          throw new Error(
+          throw new InvalidInputError(
             `Both added and removed on "${resource}": ${both.join(", ")}.`,
           );
         }
