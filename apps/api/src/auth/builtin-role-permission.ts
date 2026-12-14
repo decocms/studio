@@ -88,6 +88,18 @@ import { botRolePermission } from "./bot-role";
  * (admin/owner bypass earlier), but encoding all three keeps this in lock-step
  * with the auth config.
  */
+/** An org-plugin role's statements (typed read-only upstream) as a `Permission`. */
+function orgStatements(role: {
+  statements: Record<string, readonly string[]>;
+}): Permission {
+  return Object.fromEntries(
+    Object.entries(role.statements).map(([resource, actions]) => [
+      resource,
+      [...actions],
+    ]),
+  );
+}
+
 export function getBuiltinRoleStatements(
   allTools: string[],
 ): Record<string, Permission> {
@@ -95,15 +107,15 @@ export function getBuiltinRoleStatements(
   return {
     user: {
       self: [...USER_ROLE_TOOLS],
-      ...memberAc.statements,
+      ...orgStatements(memberAc),
     },
     admin: {
       self: creatorSelf,
-      ...adminAc.statements,
+      ...orgStatements(adminAc),
     },
     owner: {
       self: creatorSelf,
-      ...adminAc.statements,
+      ...orgStatements(adminAc),
     },
     [BOT_ROLE]: botRolePermission(),
   };
