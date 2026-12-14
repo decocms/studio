@@ -52,6 +52,7 @@ import {
   channelClaimSignIn,
 } from "./channel-claim-sign-in";
 import { seedOrgDb } from "./org";
+import { assertRoleList, roleEntryGuard } from "./role-entries";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
 import {
@@ -306,11 +307,13 @@ const plugins = [
     organizationHooks: {
       // However it's added (a tool, an invitation, a join request).
       beforeAddMember: async ({ member, user }) => {
+        assertRoleList(member.role);
         await refuseSecondOrg(user, member.organizationId);
       },
       // Setting a role replaces all of a member's roles; a bot's are Studio's
       // to set, and losing `bot` would quietly strip its grants.
       beforeUpdateMemberRole: async ({ member, newRole }) => {
+        assertRoleList(newRole);
         if (hasBotRole(member.role) && !hasBotRole(newRole)) {
           throw new APIError("BAD_REQUEST", {
             message: "A bot member keeps its bot role; Studio manages it.",
@@ -324,6 +327,9 @@ const plugins = [
             message: "Bot members can't be removed; Studio manages them.",
           });
         }
+      },
+      beforeCreateInvitation: async ({ invitation }) => {
+        assertRoleList(invitation.role);
       },
       beforeAcceptInvitation: async ({ invitation, user }) => {
         await refuseSecondOrg(user, invitation.organizationId);
@@ -485,6 +491,9 @@ const plugins = [
 
   // A provisional user's one way in: a connect link sent to its account.
   channelClaimSignIn(),
+
+  // Role entries on Better Auth's own role routes name one role each.
+  roleEntryGuard(),
 ];
 
 const databaseUrl = getDatabaseUrl();

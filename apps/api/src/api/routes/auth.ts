@@ -28,7 +28,12 @@ import {
   findEmailProvider,
 } from "../../auth/email-providers";
 import { emailButton, emailTemplate } from "../../auth/email-template";
-import { ADMIN_ROLES, hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
+import {
+  ADMIN_ROLES,
+  hasAdminRole,
+  isSingleRole,
+  rolesOf,
+} from "@decocms/shared/auth/roles";
 import { fetchRolePermissions } from "../../core/context-factory";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { getBaseUrl } from "../../core/server-constants";
@@ -864,11 +869,15 @@ async function resolveInviteLink(token: string): Promise<InviteLinkResolution> {
     .executeTakeFirst();
   if (!org || isOrgArchived(org)) return { status: "not-found" };
 
-  const status = link.revokedAt
-    ? "revoked"
-    : link.expiresAt.getTime() <= Date.now()
-      ? "expired"
-      : "valid";
+  // A link grants one role, never owner. One stored before that was checked
+  // at creation (a comma-joined or padded role) reads as revoked.
+  const grantable = isSingleRole(link.role) && link.role !== "owner";
+  const status =
+    link.revokedAt || !grantable
+      ? "revoked"
+      : link.expiresAt.getTime() <= Date.now()
+        ? "expired"
+        : "valid";
   return {
     status,
     linkId: link.id,
