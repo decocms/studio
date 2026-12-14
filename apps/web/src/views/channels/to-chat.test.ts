@@ -4,6 +4,7 @@ import { interpolate } from "@/i18n/interpolate.ts";
 import type { TFunction } from "@/i18n/use-t.ts";
 import {
   homeFileUrl,
+  issueStage,
   type MessageRow,
   toChat as toChatWith,
   toMedia,
@@ -33,6 +34,7 @@ const row = (over: Partial<MessageRow>): MessageRow => ({
   withheld: false,
   author_avatar_path: null,
   author_avatar_url: null,
+  issue: null,
   ...over,
 });
 
@@ -240,5 +242,96 @@ describe("toMedia", () => {
 
   test("reads no attachments as no media", () => {
     expect(toMedia(null)).toEqual([]);
+  });
+});
+
+describe("toChat: Jira", () => {
+  const issue: NonNullable<MessageRow["issue"]> = {
+    key: "EX-1",
+    url: "https://example.atlassian.net/browse/EX-1",
+    status: "In Progress",
+    status_category: "indeterminate",
+    assignee: { id: "acct-bob", name: "Bob" },
+    issue_type: "Bug",
+    priority: "High",
+  };
+  const root = row({
+    id: "issue:10001",
+    thread_id: "issue:10001",
+    kind: "issue",
+    author_id: "acct-alice",
+    author_name: "Alice",
+    text: "**EX-1** Checkout button does nothing\n\nSteps:\n\n1. Open the cart",
+    issue,
+  });
+
+  test("an issue's root reads as its card, the description as its text", () => {
+    const [m] = toChat([root]);
+    expect(m?.issue).toEqual({
+      key: "EX-1",
+      url: "https://example.atlassian.net/browse/EX-1",
+      summary: "Checkout button does nothing",
+      status: "In Progress",
+      stage: "doing",
+      assignee: { id: "acct-bob", name: "Bob" },
+      type: "Bug",
+      priority: "High",
+    });
+    expect(m?.text).toBe("Steps:\n\n1. Open the cart");
+  });
+
+  test("an issue without a description has no text", () => {
+    const [m] = toChat([
+      { ...root, text: "**EX-1** Checkout button does nothing" },
+    ]);
+    expect(m?.issue?.summary).toBe("Checkout button does nothing");
+    expect(m?.text).toBeNull();
+  });
+
+  test("the assignee's picture comes from a loaded message of theirs", () => {
+    const comment = row({
+      id: "comment:1",
+      kind: "comment",
+      author_id: "acct-bob",
+      author_name: "Bob",
+      author_avatar_path: "channels/media/people/bob.png",
+      text: "On it",
+    });
+    // Newest first in, oldest first out: the issue comes back first.
+    const [card] = toChat([comment, root], (path) => `/files/${path}`);
+    expect(card?.issue?.assignee?.photo).toBe(
+      "/files/channels/media/people/bob.png",
+    );
+  });
+
+  test("a withheld or deleted issue keeps no card", () => {
+    expect(toChat([{ ...root, withheld: true }])[0]?.issue).toBeNull();
+    expect(
+      toChat([{ ...root, deleted_at: "2026-11-28T00:00:00.000Z" }])[0]?.issue,
+    ).toBeNull();
+  });
+
+  test("a field change is a change line; a comment isn't", () => {
+    const [change, comment] = toChat([
+      row({ id: "comment:1", kind: "comment", text: "On it" }),
+      row({
+        id: "change:1",
+        kind: "event",
+        author_name: "Alice",
+        text: "status: To Do → In Progress",
+      }),
+    ]);
+    expect(change?.change).toBe(true);
+    expect(change?.text).toBe("status: To Do → In Progress");
+    expect(comment?.change).toBe(false);
+  });
+
+  test("status categories map to the badge's stage", () => {
+    expect(issueStage("new")).toBe("todo");
+    expect(issueStage("indeterminate")).toBe("doing");
+    expect(issueStage("done")).toBe("done");
+    expect(issueStage("undefined")).toBeNull();
+    expect(issueStage("toString")).toBeNull();
+    expect(issueStage(null)).toBeNull();
   });
 });

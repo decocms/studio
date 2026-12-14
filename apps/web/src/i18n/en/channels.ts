@@ -43,6 +43,47 @@ export const channels = {
   "channels.form.name": "Name (optional)",
   "channels.form.submit": "Connect",
   "channels.form.submitting": "Connecting…",
+  "channels.jira.formDescription":
+    "Studio reads the Jira site itself, with an Atlassian account's API token. No worker or token to set up.",
+  "channels.jira.siteUrl": "Jira site",
+  "channels.jira.email": "Atlassian account email",
+  "channels.jira.apiToken": "API token",
+  "channels.jira.apiTokenHint":
+    "Studio reads the boards and issues this account can see.",
+  "channels.jira.createToken": "Create an API token",
+  "channels.jira.boardsTitle": "{name} is connected",
+  "channels.jira.boardsDescription":
+    "Pick the boards to bring in. Each board becomes a conversation, and each issue a thread with its comments, attachments and changes.",
+  "channels.jira.backfillTitle": "Backfill",
+  "channels.jira.backfillDescription":
+    "Read a board's issues again, as far back as you choose. A newly picked board already gets its last 90 days.",
+  "channels.jira.noBoards": "No board picked yet.",
+  "channels.jira.backfillDays": "How far back",
+  "channels.jira.lastDays": "Last {days} days",
+  "channels.jira.backfill": "Backfill",
+  "channels.jira.backfillStarted":
+    "Backfill of {name} started: the last {days} days",
+  "channels.jira.webhook.title": "Instant updates (webhook)",
+  "channels.jira.webhook.description":
+    "Optional. Without it, Studio picks up changes on its next sweep; with it, they arrive in seconds.",
+  "channels.jira.webhook.url": "Webhook URL",
+  "channels.jira.webhook.secret": "Secret",
+  "channels.jira.webhook.noIntegration":
+    "This Jira site has no credential any more: connect it again.",
+  "channels.jira.webhook.secretAdmins":
+    "Only an owner or admin of this organization sees the secret.",
+  "channels.jira.webhook.step1":
+    "In Jira, open Settings (gear icon) → System → WebHooks. This needs a Jira admin.",
+  "channels.jira.webhook.step2":
+    "Click “Create a WebHook” and paste the URL above.",
+  "channels.jira.webhook.step3":
+    "Paste the secret above in the “Secret” field.",
+  "channels.jira.webhook.step4": "Under Events, tick:",
+  "channels.jira.webhook.eventsIssue": "Issue: created, updated, deleted",
+  "channels.jira.webhook.eventsComment": "Comment: created, updated, deleted",
+  "channels.jira.webhook.eventsAttachment": "Attachment: created, deleted",
+  "channels.jira.webhook.step5":
+    "Save. Studio refuses unsigned deliveries once the first signed one arrives.",
   "channels.token.title": "{name} is connected",
   "channels.token.rotatedTitle": "New token for {name}",
   "channels.token.description":

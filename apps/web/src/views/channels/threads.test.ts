@@ -35,6 +35,7 @@ const row = (over: Partial<MessageRow>): MessageRow => ({
   withheld: false,
   author_avatar_path: null,
   author_avatar_url: null,
+  issue: null,
   ...over,
 });
 
@@ -243,6 +244,37 @@ describe("mergeThreadRows", () => {
       "edited",
       "a.r0",
       "a.a",
+    ]);
+  });
+});
+
+describe("Jira issues as threads", () => {
+  const BOARD = "board:1";
+  const jira = (id: string, ts: string, over: Partial<MessageRow> = {}) =>
+    row({
+      conversation_id: BOARD,
+      id,
+      thread_id: "issue:10001",
+      ts,
+      text: id,
+      ...over,
+    });
+
+  test("an issue's root is its thread's first message: the rest fold under it", () => {
+    const rows = newestFirst([
+      jira("issue:10001", "2026-11-23T10:00:00.000Z", { kind: "issue" }),
+      jira("comment:1", "2026-11-24T10:00:00.000Z", { kind: "comment" }),
+      jira("change:1", "2026-11-25T10:00:00.000Z", { kind: "event" }),
+      jira("issue:10002", "2026-11-26T10:00:00.000Z", {
+        kind: "issue",
+        thread_id: "issue:10002",
+      }),
+    ]);
+    const { stream, threads } = groupThreads(rows);
+    expect(shape(stream)).toEqual(["issue:10001 (2)", "issue:10002"]);
+    expect(threads.get("issue:10001")?.replies.map((m) => m.kind)).toEqual([
+      "comment",
+      "event",
     ]);
   });
 });

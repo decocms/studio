@@ -37,6 +37,7 @@ import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
+import { IngestPanel } from "./ingest-panel.tsx";
 
 export type Connection =
   StudioToolIO["CHANNELS_CONNECTION_LIST"]["output"]["connections"][number];
@@ -57,8 +58,67 @@ const SOURCES = [
   "gchat",
   "grain",
   "teams",
+  "jira",
 ] as const;
 type Source = (typeof SOURCES)[number];
+
+/** Where Atlassian makes the API token the Jira form asks for. */
+const JIRA_TOKEN_URL =
+  "https://id.atlassian.com/manage-profile/security/api-tokens";
+
+export interface ConnectFields {
+  externalId: string;
+  name: string;
+  siteUrl: string;
+  email: string;
+  apiToken: string;
+}
+
+const EMPTY_FIELDS: ConnectFields = {
+  externalId: "",
+  name: "",
+  siteUrl: "",
+  email: "",
+  apiToken: "",
+};
+
+/** A Jira site as typed: a host, with or without `https://`. */
+const isSiteUrl = (value: string) => {
+  try {
+    const url = new URL(
+      /^https?:\/\//i.test(value) ? value : `https://${value}`,
+    );
+    return url.hostname.includes(".");
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * What the form sends, or null while it can't be sent. A worker's source
+ * names its account; Jira sends the site's credential, which the server
+ * checks against Jira (its error says what was wrong).
+ */
+export function connectInput(
+  source: Source,
+  fields: ConnectFields,
+): StudioToolIO["CHANNELS_CONNECTION_CREATE"]["input"] | null {
+  if (source === "jira") {
+    const site_url = fields.siteUrl.trim();
+    const email = fields.email.trim();
+    const api_token = fields.apiToken.trim();
+    if (!isSiteUrl(site_url) || !/^[^\s@]+@[^\s@]+$/.test(email)) return null;
+    if (!api_token) return null;
+    return { source, credentials: { site_url, email, api_token } };
+  }
+  const externalId = fields.externalId.trim();
+  if (!externalId) return null;
+  return {
+    source,
+    external_id: externalId,
+    name: fields.name.trim() || undefined,
+  };
+}
 
 /** A connection added with a key has no account id of its own to show. */
 export const connectionLabel = (c: Connection) =>
@@ -80,29 +140,35 @@ export function ConnectDialog({
   open,
   onOpenChange,
   onCreated,
+  onDone,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (secret: Secret) => void;
+  /** A Jira site is connected and its boards picked: open it. */
+  onDone?: (connection: Connection) => void;
 }) {
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
   const [source, setSource] = useState<Source>("whatsapp");
-  const [externalId, setExternalId] = useState("");
-  const [name, setName] = useState("");
+  const [fields, setFields] = useState<ConnectFields>(EMPTY_FIELDS);
+  // A Jira site, once connected: the dialog goes on to its boards.
+  const [connected, setConnected] = useState<Connection | null>(null);
+  const input = connectInput(source, fields);
+  const set =
+    (key: keyof ConnectFields) => (e: { target: { value: string } }) => {
+      const { value } = e.target;
+      setFields((was) => ({ ...was, [key]: value }));
+    };
 
   const create = useMutation({
-    mutationFn: () =>
-      studio.call("CHANNELS_CONNECTION_CREATE", {
-        source,
-        external_id: externalId.trim(),
-        name: name.trim() || undefined,
-      }),
+    mutationFn: (
+      request: StudioToolIO["CHANNELS_CONNECTION_CREATE"]["input"],
+    ) => studio.call("CHANNELS_CONNECTION_CREATE", request),
     onSuccess: async ({ connection, token }) => {
-      setExternalId("");
-      setName("");
+      setFields(EMPTY_FIELDS);
       // Every source this picker offers gets a token; only Jira gets none.
       if (token) {
         onCreated({
@@ -110,6 +176,8 @@ export function ConnectDialog({
           name: connectionLabel(connection),
           rotated: false,
         });
+      } else {
+        setConnected(connection);
       }
       await queryClient.invalidateQueries({
         queryKey: KEYS.channelsConnections(org.id),
@@ -117,26 +185,62 @@ export function ConnectDialog({
     },
   });
 
+  const close = (o: boolean) => {
+    if (!o) {
+      create.reset();
+      setConnected(null);
+    }
+    onOpenChange(o);
+  };
+
+  if (connected) {
+    return (
+      <Dialog open={open} onOpenChange={close}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {t("channels.jira.boardsTitle", {
+                name: connectionLabel(connected),
+              })}
+            </DialogTitle>
+            <DialogDescription>
+              {t("channels.jira.boardsDescription")}
+            </DialogDescription>
+          </DialogHeader>
+          <IngestPanel connection={connected} />
+          <DialogFooter>
+            <Button
+              onClick={() => {
+                close(false);
+                onDone?.(connected);
+              }}
+            >
+              {t("channels.token.done")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(o) => {
-        if (!o) create.reset();
-        onOpenChange(o);
-      }}
-    >
+    <Dialog open={open} onOpenChange={close}>
       <DialogContent className="sm:max-w-lg">
         <form
           className="flex flex-col gap-5"
           onSubmit={(e) => {
             e.preventDefault();
-            if (externalId.trim()) create.mutate();
+            if (input) create.mutate(input);
           }}
         >
           <DialogHeader>
             <DialogTitle>{t("channels.form.title")}</DialogTitle>
             <DialogDescription>
-              {t("channels.form.description")}
+              {t(
+                source === "jira"
+                  ? "channels.jira.formDescription"
+                  : "channels.form.description",
+              )}
             </DialogDescription>
           </DialogHeader>
           <fieldset className="flex flex-col gap-2">
@@ -159,7 +263,10 @@ export function ConnectDialog({
                     name="channel-source"
                     value={s}
                     checked={source === s}
-                    onChange={() => setSource(s)}
+                    onChange={() => {
+                      setSource(s);
+                      create.reset();
+                    }}
                     className="sr-only"
                   />
                   <ChannelMark source={s} className="size-6" />
@@ -168,30 +275,89 @@ export function ConnectDialog({
               ))}
             </div>
           </fieldset>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="channel-external-id">
-              {t("channels.form.externalId")}
-            </Label>
-            <Input
-              id="channel-external-id"
-              required
-              maxLength={512}
-              value={externalId}
-              onChange={(e) => setExternalId(e.target.value)}
-            />
-            <p className="text-xs text-muted-foreground">
-              {t("channels.form.externalIdHint")}
-            </p>
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="channel-name">{t("channels.form.name")}</Label>
-            <Input
-              id="channel-name"
-              maxLength={200}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </div>
+          {source === "jira" ? (
+            <>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="channel-jira-site">
+                  {t("channels.jira.siteUrl")}
+                </Label>
+                <Input
+                  id="channel-jira-site"
+                  required
+                  maxLength={255}
+                  placeholder="example.atlassian.net"
+                  value={fields.siteUrl}
+                  onChange={set("siteUrl")}
+                />
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="channel-jira-email">
+                  {t("channels.jira.email")}
+                </Label>
+                <Input
+                  id="channel-jira-email"
+                  type="email"
+                  required
+                  maxLength={320}
+                  autoComplete="off"
+                  value={fields.email}
+                  onChange={set("email")}
+                />
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="channel-jira-token">
+                  {t("channels.jira.apiToken")}
+                </Label>
+                <Input
+                  id="channel-jira-token"
+                  type="password"
+                  required
+                  maxLength={1000}
+                  autoComplete="off"
+                  value={fields.apiToken}
+                  onChange={set("apiToken")}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t("channels.jira.apiTokenHint")}{" "}
+                  <a
+                    href={JIRA_TOKEN_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-foreground underline underline-offset-2"
+                  >
+                    {t("channels.jira.createToken")}
+                  </a>
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="channel-external-id">
+                  {t("channels.form.externalId")}
+                </Label>
+                <Input
+                  id="channel-external-id"
+                  required
+                  maxLength={512}
+                  value={fields.externalId}
+                  onChange={set("externalId")}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t("channels.form.externalIdHint")}
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="channel-name">{t("channels.form.name")}</Label>
+                <Input
+                  id="channel-name"
+                  maxLength={200}
+                  value={fields.name}
+                  onChange={set("name")}
+                />
+              </div>
+            </>
+          )}
           {create.isError && (
             <p role="alert" className="text-sm text-destructive">
               {create.error.message}
@@ -201,7 +367,7 @@ export function ConnectDialog({
             <Button
               type="submit"
               variant="brand"
-              disabled={!externalId.trim() || create.isPending}
+              disabled={!input || create.isPending}
             >
               {create.isPending
                 ? t("channels.form.submitting")
