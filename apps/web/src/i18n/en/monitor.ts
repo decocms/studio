@@ -1,5 +1,6 @@
 export const monitor = {
-  "monitor.statusOk": "OK",
+  "monitor.statusOk": "Normal",
+  "monitor.statusLowVolume": "Little activity",
   "monitor.signals.allClear": "Nothing needs attention",
   "monitor.signals.watching":
     "Watching orders, cancellations and payment denials",
@@ -240,6 +241,7 @@ export const monitor = {
   "monitor.store.channels": "By sales channel",
   "monitor.store.expected": "Expected",
   "monitor.store.yesterday": "Yesterday",
+  "monitor.store.tooFew": "{observed} in the last hour",
   "monitor.store.verdict": "{observed} vs {expected} expected in the last hour",
   "monitor.store.cardsVerdict":
     "{observed} of {tried} card customers through in 45 minutes",
