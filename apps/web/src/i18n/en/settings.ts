@@ -931,6 +931,10 @@ export const settings = {
   "settings.orgRoleDetail.cancel": "Cancel",
   "settings.orgRoleDetail.createRole": "Create role",
   "settings.orgRoleDetail.enabledCount": "{enabledCount}/{total} enabled",
+  "settings.orgRoleDetail.excluded": "Excluded",
+  "settings.orgRoleDetail.excludedTools": "Excluded tools",
+  "settings.orgRoleDetail.excludedToolsDescription":
+    "Denied to this role even where a grant covers them: {tools}",
   "settings.orgRoleDetail.failedToSaveRole": "Failed to save role",
   "settings.orgRoleDetail.general": "General",
   "settings.orgRoleDetail.grantFullAccessToAllFeaturesBelow":

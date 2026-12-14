@@ -3056,35 +3056,6 @@ export function getCapabilitySections(): Array<{
 }
 
 /**
- * Check whether all tools in a capability are granted.
- */
-export function isCapabilityEnabled(
-  cap: PermissionCapability,
-  enabledTools: string[],
-  allowAll: boolean,
-): boolean {
-  if (allowAll) return true;
-  const enabledSet = new Set(enabledTools);
-  return cap.tools.every((tool) => enabledSet.has(tool));
-}
-
-/**
- * Enable or disable all tools in a capability within a tool set.
- */
-export function toggleCapabilityInTools(
-  cap: PermissionCapability,
-  currentTools: string[],
-  enable: boolean,
-): string[] {
-  const toolSet = new Set(currentTools);
-  for (const tool of cap.tools) {
-    if (enable) toolSet.add(tool);
-    else toolSet.delete(tool);
-  }
-  return Array.from(toolSet);
-}
-
-/**
  * Map of gated capability id → granted, for the privileged built-in roles
  * (owner / admin) which bypass every permission check. The hidden basic-usage
  * capability is never part of the map — it's always-on and not UI-gated. (memoized)

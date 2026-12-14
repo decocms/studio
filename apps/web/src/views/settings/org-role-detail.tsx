@@ -1,26 +1,17 @@
 import type { PermissionCapability } from "@decocms/shared/tools/registry-metadata";
 import type { OrganizationRole } from "@/hooks/use-organization-roles";
-import type { ConnectionEntity } from "@/sdk";
 import type { AiProviderKey } from "@/hooks/collections/use-ai-providers";
 import type { TFunction } from "@/i18n/use-t.ts";
 import { Panel } from "@/components/panel";
+import { getCapabilitySections } from "@decocms/shared/tools/registry-metadata";
 import {
-  getCapabilitySections,
-  isCapabilityEnabled,
-  toggleCapabilityInTools,
-} from "@decocms/shared/tools/registry-metadata";
-import { CONNECTION_SCOPE_KEY } from "@decocms/shared/auth/connection-scope";
-import {
-  denyEntry,
-  listFromFilter,
-  PERMISSION_WILDCARD,
-  permissionListFilter,
-} from "@decocms/shared/auth/permission-list";
-import {
-  getProjectScope,
-  PROJECT_SCOPE_KEY,
-  projectScopeFilter,
-} from "@decocms/shared/auth/project-scope";
+  buildPermission,
+  type PermissionMap,
+  permissionToFields,
+  selfDeniedTools,
+  selfGrantsAll,
+  setSelfTools,
+} from "./role-permission-form";
 import { DEFAULT_LOGO, PROVIDER_LOGOS } from "@/utils/ai-providers-logos";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { ToolSetSelector } from "@/components/tool-set-selector.tsx";
@@ -66,7 +57,13 @@ import {
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, Suspense, useDeferredValue, useState } from "react";
+import {
+  type ReactNode,
+  Suspense,
+  useDeferredValue,
+  useRef,
+  useState,
+} from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -182,24 +179,25 @@ function OrgPermissionsTab({
   const t = useT();
   const deferredQuery = useDeferredValue(searchQuery.trim().toLowerCase());
   const sections = getCapabilitySections();
+  const selfTools = {
+    allowAll: allowAllStaticPermissions,
+    entries: staticPermissions,
+  };
+  const deniedTools = selfDeniedTools(selfTools);
 
   const toggleCapability = (
     cap: PermissionCapability,
     currentEnabled: boolean,
   ) => {
     if (readOnly) return;
-    if (allowAllStaticPermissions && currentEnabled) {
-      const allTools = sections
-        .flatMap((s) => s.capabilities)
-        .flatMap((c) => c.tools);
-      onAllowAllChange(false);
-      onPermissionsChange(allTools.filter((t) => !cap.tools.includes(t)));
-      return;
+    const allTools = sections
+      .flatMap((s) => s.capabilities)
+      .flatMap((c) => c.tools);
+    const next = setSelfTools(selfTools, cap.tools, !currentEnabled, allTools);
+    if (next.allowAll !== allowAllStaticPermissions) {
+      onAllowAllChange(next.allowAll);
     }
-    if (allowAllStaticPermissions) return;
-    onPermissionsChange(
-      toggleCapabilityInTools(cap, staticPermissions, !currentEnabled),
-    );
+    onPermissionsChange(next.entries);
   };
 
   const filteredSections = sections
@@ -237,6 +235,15 @@ function OrgPermissionsTab({
                     }
               }
             />
+            {deniedTools.length > 0 && (
+              <SettingsCardItem
+                title={t("settings.orgRoleDetail.excludedTools")}
+                description={t(
+                  "settings.orgRoleDetail.excludedToolsDescription",
+                  { tools: deniedTools.join(", ") },
+                )}
+              />
+            )}
           </SettingsCard>
         </SettingsSection>
 
@@ -249,10 +256,9 @@ function OrgPermissionsTab({
             <SettingsSection key={section} title={section}>
               <SettingsCard>
                 {capabilities.map((cap) => {
-                  const enabled = isCapabilityEnabled(
-                    cap,
-                    staticPermissions,
-                    allowAllStaticPermissions,
+                  const enabled = selfGrantsAll(selfTools, cap.tools);
+                  const excluded = cap.tools.some((tool) =>
+                    deniedTools.includes(tool),
                   );
                   return (
                     <SettingsCardItem
@@ -265,6 +271,11 @@ function OrgPermissionsTab({
                               size={12}
                               className="text-warning shrink-0"
                             />
+                          )}
+                          {excluded && (
+                            <Badge variant="outline">
+                              {t("settings.orgRoleDetail.excluded")}
+                            </Badge>
                           )}
                         </span>
                       }
@@ -1328,26 +1339,11 @@ type MemberLike = { id: string; role: string };
 function loadBuiltinRoleIntoForm(
   role: "owner" | "admin" | "user",
   members: Array<{ id: string; role: string }>,
-  storedData?: { id?: string; permission?: Record<string, string[]> },
-  connections?: ConnectionEntity[],
 ): RoleFormData {
-  if (storedData?.permission != null && connections) {
-    return convertRoleToFormData(
-      {
-        id: storedData.id,
-        role,
-        label: role.charAt(0).toUpperCase() + role.slice(1),
-        isBuiltin: true,
-        permission: storedData.permission,
-      },
-      members,
-      connections,
-    );
-  }
   const isOwnerOrAdmin = role === "owner" || role === "admin";
   return {
     role: {
-      id: storedData?.id,
+      id: undefined,
       slug: role,
       label: role.charAt(0).toUpperCase() + role.slice(1),
     },
@@ -1370,159 +1366,29 @@ function loadBuiltinRoleIntoForm(
 function convertRoleToFormData(
   role: OrganizationRole,
   members: MemberLike[],
-  connections: ConnectionEntity[],
 ): RoleFormData {
-  const permission = role.permission || {};
-  const selfPerms = permission["self"] || [];
-  const hasAllStaticPerms = selfPerms.includes("*");
-  const staticPerms = hasAllStaticPerms
-    ? []
-    : selfPerms.filter((p) => p !== "*");
-
-  const toolSet: Record<string, string[]> = {};
-  for (const [key, tools] of Object.entries(permission)) {
-    if (
-      key === "self" ||
-      key === "models" ||
-      key === PROJECT_SCOPE_KEY ||
-      key === CONNECTION_SCOPE_KEY
-    )
-      continue;
-    if (key === "*") {
-      for (const conn of connections) {
-        toolSet[conn.id] = tools.includes("*")
-          ? (conn.tools?.map((t) => t.name) ?? [])
-          : tools;
-      }
-    } else {
-      const conn = connections.find((c) => c.id === key);
-      if (conn) {
-        toolSet[key] = tools.includes("*")
-          ? (conn.tools?.map((t) => t.name) ?? [])
-          : tools;
-      }
-    }
-  }
-
-  const modelsEntries = permission["models"] || [];
-  const hasAllModels =
-    modelsEntries.length === 0 || modelsEntries.includes("*:*");
-  const modelSet: Record<string, string[]> = {};
-  if (!hasAllModels) {
-    for (const entry of modelsEntries) {
-      const colonIdx = entry.indexOf(":");
-      if (colonIdx === -1) continue;
-      const keyId = entry.slice(0, colonIdx);
-      const modelId = entry.slice(colonIdx + 1);
-      if (!modelSet[keyId]) modelSet[keyId] = [];
-      modelSet[keyId].push(modelId);
-    }
-  }
-
-  const projectFilter = projectScopeFilter(getProjectScope(permission));
-  const connectionFilter = permissionListFilter(
-    permission[CONNECTION_SCOPE_KEY] ?? [],
-  );
-
   return {
     role: { id: role.id, slug: role.role, label: role.label },
-    allowAllStaticPermissions: hasAllStaticPerms,
-    staticPermissions: staticPerms,
-    toolSet,
-    allowAllModels: hasAllModels,
-    modelSet,
-    allowAllProjects: projectFilter.kind !== "only",
-    projectSet: projectFilter.kind === "only" ? projectFilter.names : [],
-    projectExceptions:
-      projectFilter.kind === "except" ? projectFilter.names : [],
-    allowAllConnections: connectionFilter.kind !== "only",
-    connectionExceptions:
-      connectionFilter.kind === "except" ? connectionFilter.names : [],
+    ...permissionToFields(role.permission),
     memberIds: members
       .filter((m) => rolesOf(m.role).includes(role.role))
       .map((m) => m.id),
   };
 }
 
-function buildPermission(
-  data: RoleFormData,
-  connections: ConnectionEntity[],
-): Record<string, string[]> {
-  const permission: Record<string, string[]> = {};
-  if (data.allowAllStaticPermissions) {
-    permission["self"] = ["*"];
-  } else if (data.staticPermissions.length > 0) {
-    // Basic-usage tools are granted at runtime by AccessControl, so they are
-    // intentionally NOT persisted here — only the role's explicit grants are.
-    permission["self"] = data.staticPermissions;
-  }
-  for (const [connectionId, tools] of Object.entries(data.toolSet)) {
-    if (tools.length > 0) {
-      const conn = connections.find((c) => c.id === connectionId);
-      const allTools = conn?.tools?.map((t) => t.name) ?? [];
-      permission[connectionId] =
-        allTools.length > 0 && allTools.every((t) => tools.includes(t))
-          ? ["*"]
-          : tools;
-    }
-  }
-  if (data.allowAllModels) {
-    permission["models"] = ["*:*"];
-  } else {
-    const modelEntries: string[] = [];
-    for (const [keyId, models] of Object.entries(data.modelSet)) {
-      for (const modelId of models) {
-        modelEntries.push(`${keyId}:${modelId}`);
-      }
-    }
-    if (modelEntries.length > 0) permission["models"] = modelEntries;
-  }
-  // Omit key = all projects; present = scoped (project-scope.ts).
-  if (!data.allowAllProjects) {
-    permission[PROJECT_SCOPE_KEY] = data.projectSet;
-  } else if (data.projectExceptions.length > 0) {
-    permission[PROJECT_SCOPE_KEY] = listFromFilter({
-      kind: "except",
-      names: data.projectExceptions,
-    });
-  }
-  if (data.allowAllConnections) {
-    permission[CONNECTION_SCOPE_KEY] = [
-      PERMISSION_WILDCARD,
-      ...data.connectionExceptions.map(denyEntry),
-    ];
-  }
-  return permission;
-}
-
 function getInitialFormValues(
   target: RoleEditorTarget,
   members: MemberLike[],
-  connections: ConnectionEntity[],
 ): RoleFormData {
   if (target.kind === "builtin") {
-    return loadBuiltinRoleIntoForm(
-      target.role,
-      members,
-      undefined,
-      connections,
-    );
+    return loadBuiltinRoleIntoForm(target.role, members);
   }
   if (target.kind === "custom") {
-    return convertRoleToFormData(target.role, members, connections);
+    return convertRoleToFormData(target.role, members);
   }
   return {
     role: { id: undefined, slug: undefined, label: "" },
-    allowAllStaticPermissions: false,
-    staticPermissions: [],
-    toolSet: {},
-    allowAllModels: true,
-    modelSet: {},
-    allowAllProjects: true,
-    projectSet: [],
-    projectExceptions: [],
-    allowAllConnections: false,
-    connectionExceptions: [],
+    ...permissionToFields({}),
     memberIds: [],
   };
 }
@@ -1581,14 +1447,13 @@ interface RoleDetailPageProps {
 export function RoleDetailPage(props: RoleDetailPageProps) {
   const { locator } = useProjectContext();
   const orgAuth = useOrgAuthClient();
-  const connections = useConnections();
 
   const { data: membersData, isPending: membersPending } = useQuery({
     queryKey: KEYS.members(locator),
     queryFn: () => orgAuth.organization.listMembers(),
   });
 
-  if (membersPending || !connections) {
+  if (membersPending) {
     return (
       <Page>
         <div className="flex items-center justify-center h-full">
@@ -1599,13 +1464,7 @@ export function RoleDetailPage(props: RoleDetailPageProps) {
   }
 
   const members: MemberLike[] = membersData?.data?.members ?? [];
-  return (
-    <RoleDetailPageInner
-      {...props}
-      members={members}
-      connections={connections}
-    />
-  );
+  return <RoleDetailPageInner {...props} members={members} />;
 }
 
 function RoleDetailPageInner({
@@ -1613,10 +1472,8 @@ function RoleDetailPageInner({
   onBack,
   onSaved,
   members,
-  connections,
 }: RoleDetailPageProps & {
   members: MemberLike[];
-  connections: ConnectionEntity[];
 }) {
   const t = useT();
   const { locator } = useProjectContext();
@@ -1634,15 +1491,20 @@ function RoleDetailPageInner({
 
   const form = useForm<RoleFormData>({
     resolver: zodResolver(roleFormSchema),
-    defaultValues: getInitialFormValues(target, members, connections),
+    defaultValues: getInitialFormValues(target, members),
   });
+  // The stored map a save starts from, so entries the form doesn't show
+  // survive. Moves to what the server stored after each save.
+  const savedPermission = useRef<PermissionMap>(
+    target.kind === "custom" ? (target.role.permission ?? {}) : {},
+  );
 
   const isFormValid = form.formState.isValid;
   const isFormDirty = form.formState.isDirty;
 
   const saveMutation = useMutation({
     mutationFn: async (formData: RoleFormData) => {
-      const permission = buildPermission(formData, connections);
+      const permission = buildPermission(formData, savedPermission.current);
       const roleSlug =
         formData.role.slug || roleNameFromLabel(formData.role.label);
       const isBuiltinSave =
@@ -1707,6 +1569,7 @@ function RoleDetailPageInner({
           permission,
           ...(slugChanged ? { rename_to: newSlug } : {}),
         });
+        savedPermission.current = updated.role.permission;
         if (updated.removed_unknown_tools.length > 0) {
           toast.warning(
             t("settings.orgRoleDetail.removedUnknownTools", {
@@ -1726,6 +1589,7 @@ function RoleDetailPageInner({
           role: roleSlug,
           permission,
         });
+        savedPermission.current = created.role.permission;
         for (const memberId of formData.memberIds) {
           const mr = await orgAuth.organization.updateMemberRole({
             memberId,
