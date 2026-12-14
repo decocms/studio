@@ -2009,24 +2009,56 @@ export interface AutomationTriggerTable {
   from_kind: BoardTransitionFromKind | null;
   from_statuses: ColumnType<string[], string[] | undefined, string[]>;
   created_at: ColumnType<Date, Date | string, never>;
-  /** Migration 305, channel_event: the channel connection it watches (null
-   *  once that connection is deleted) and, optionally, one conversation of
-   *  it (null watches all of them). */
-  channel_connection_id: ColumnType<
-    string | null,
-    string | null | undefined,
-    string | null
-  >;
-  channel_conversation_id: ColumnType<
-    string | null,
-    string | null | undefined,
-    string | null
-  >;
 }
 
 /** Which moves into a column a `board_column_transition` trigger answers, by
  *  where the card came from. */
 export type BoardTransitionFromKind = "any" | "earlier" | "later" | "statuses";
+
+/**
+ * A `channel_message` automation's segment of a channel conversation, and the
+ * Studio thread its turns go to (migration 305). One per (automation, segment
+ * key): each automation has its own threads.
+ */
+export interface ChannelSegmentTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  /** The trigger whose config (debounce, delivery) the segment last matched. */
+  trigger_id: string | null;
+  /** `chseg:<connection>:<conversation>:<anchor message>`. */
+  segment_key: string;
+  connection_id: string;
+  conversation_id: string;
+  anchor_message_id: string;
+  scope_author_id: string | null;
+  native_thread: boolean;
+  thread_id: string | null;
+  opened_at: ColumnType<Date, Date | string | undefined, never>;
+  last_message_at: ColumnType<Date, Date | string, Date | string>;
+  delivered_through_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  delivered_through_id: string | null;
+  closed_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  closed_why: string | null;
+}
+
+/** A channel message's segment, for the reply chain and the pump's read. */
+export interface ChannelSegmentMessageTable {
+  segment_id: string;
+  connection_id: string;
+  conversation_id: string;
+  message_id: string;
+  ts: ColumnType<Date, Date | string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
 
 /** One fire claimed per (trigger, event) — see migration 241. */
 export interface AutomationTriggerFireTable {
@@ -2053,10 +2085,6 @@ export interface AutomationTrigger {
   from_kind: BoardTransitionFromKind | null;
   from_statuses: string[];
   created_at: string;
-  /** channel_event: the channel connection it watches, and the one
-   *  conversation of it when it names one. Null for the other types. */
-  channel_connection_id: string | null;
-  channel_conversation_id: string | null;
 }
 
 export type AutomationTriggerType =
@@ -2072,7 +2100,7 @@ export type AutomationTriggerType =
   | "jira_transition"
   | "github_pull_request"
   | "alert_opened"
-  | "channel_event";
+  | "channel_message";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks
@@ -3294,6 +3322,8 @@ export interface Database {
   automations: AutomationTable;
   automation_triggers: AutomationTriggerTable;
   automation_trigger_fires: AutomationTriggerFireTable;
+  channel_segments: ChannelSegmentTable;
+  channel_segment_messages: ChannelSegmentMessageTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;

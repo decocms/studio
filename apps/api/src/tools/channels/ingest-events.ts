@@ -6,11 +6,11 @@
  * one Studio builds (`resolveEventFiles`); people's pictures are noted and
  * the folders of messages that keep no file removed, after the messages.
  * The messages a batch stores for the first time start the org's
- * `channel_event` automations (`automations/channel-event.ts`).
+ * `channel_message` automations (`automations/channel-message.ts`).
  */
 
 import type { Kysely } from "kysely";
-import { emitChannelEvents } from "@/automations/channel-event";
+import { dispatchIngestedMessages } from "@/automations/channel-message";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import type { OrgFs } from "@/file-storage/org-fs";
 import type { ChannelEvent, ChannelsStorage } from "@/storage/channels";
@@ -58,7 +58,11 @@ export async function ingestChannelEvents(
     connection.id,
     files.events,
   );
-  await emitChannelEvents(connection.organizationId, connection.source, stored);
+  await dispatchIngestedMessages(
+    connection.organizationId,
+    connection.source,
+    stored,
+  );
   await deps.channels.recordAvatarPaths(
     connection.id,
     files.avatars,

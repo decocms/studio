@@ -245,8 +245,8 @@ export interface AddressedMessage {
 
 /**
  * A message this batch stored for the first time, neither deleted nor
- * withheld: what starts a `channel_event` automation. An upsert of a stored
- * message (an edit, a retried batch, the hub's later copy) is not one.
+ * withheld: what starts a `channel_message` automation. An upsert of a
+ * stored message (an edit, a retried batch, the hub's later copy) is not one.
  */
 export interface InsertedMessage {
   /** The connection holding its conversation, where its rows are stored. */
@@ -260,6 +260,10 @@ export interface InsertedMessage {
   kind: string | null;
   /** Its text, or the text derived from it (a transcription) without one. */
   text: string | null;
+  /** The message it replies to or quotes. */
+  replyTo: string | null;
+  /** The source ids it mentions. */
+  mentions: string[];
   /** The connection whose account it is addressed to; null when it isn't. */
   addressedConnectionId: string | null;
 }
@@ -2092,6 +2096,8 @@ export class ChannelsStorage {
               authorName: event.author_name ?? null,
               kind: event.kind ?? null,
               text: event.text ?? event.derived_text ?? null,
+              replyTo: event.reply_to ?? null,
+              mentions: event.mentions ?? [],
               addressedConnectionId: m.addressed
                 ? m.addressed_connection_id
                 : null,

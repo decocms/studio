@@ -52,6 +52,19 @@ export interface UpdateAutomationInput {
   max_agent_steps?: number | null;
 }
 
+/** The channel conversation a run belongs to, as thread metadata keeps it
+ *  (`channel_origin`): a channel connection id and one of its conversations. */
+export interface RunChannelOrigin {
+  connection: string;
+  conversation: string;
+}
+
+/** What a run's thread is created with besides the automation. */
+export interface RunThreadOptions {
+  channelOrigin?: RunChannelOrigin;
+  title?: string;
+}
+
 export interface CreateTriggerInput {
   automation_id: string;
   type: AutomationTriggerType;
@@ -64,19 +77,7 @@ export interface CreateTriggerInput {
   column_key?: string | null;
   from_kind?: BoardTransitionFromKind | null;
   from_statuses?: string[];
-  channel_connection_id?: string | null;
-  channel_conversation_id?: string | null;
 }
-
-/** The channel conversation a run belongs to, as thread metadata keeps it
- *  (`channel_origin`): a channel connection id and one of its conversations. */
-export interface RunChannelOrigin {
-  connection: string;
-  conversation: string;
-}
-
-/** Thread metadata key of a run's channel conversation. */
-const THREAD_CHANNEL_ORIGIN_KEY = "channel_origin";
 
 // ============================================================================
 // AutomationsStorage Interface
@@ -143,11 +144,10 @@ export interface AutomationsStorage {
   findActiveAlertOpenedTriggers(
     organizationId: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
-  /** Active `channel_event` triggers of the org's automations watching one
-   *  of these channel connections. */
-  findActiveChannelEventTriggers(
+  /** Active `channel_message` triggers of the org's automations; never a
+   *  built-in's. */
+  findActiveChannelMessageTriggers(
     organizationId: string,
-    channelConnectionIds: string[],
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
   findActiveBoardColumnTriggers(): Promise<
@@ -182,7 +182,7 @@ export interface AutomationsStorage {
     automation: Automation,
     triggerId: string | null,
     harnessId: HostedHarnessId,
-    channelOrigin?: RunChannelOrigin,
+    opts?: RunThreadOptions,
   ): Promise<string>;
   markRunFailed(taskId: string, reason?: string, kind?: string): Promise<void>;
   markRunCompleted(taskId: string): Promise<void>;
@@ -274,8 +274,6 @@ function triggerFromDbRow(row: {
   from_kind?: string | null;
   from_statuses?: string[] | null;
   created_at: Date | string;
-  channel_connection_id?: string | null;
-  channel_conversation_id?: string | null;
 }): AutomationTrigger {
   return {
     id: row.id,
@@ -292,8 +290,6 @@ function triggerFromDbRow(row: {
     from_kind: (row.from_kind as BoardTransitionFromKind | null) ?? null,
     from_statuses: row.from_statuses ?? [],
     created_at: toIsoString(row.created_at),
-    channel_connection_id: row.channel_connection_id ?? null,
-    channel_conversation_id: row.channel_conversation_id ?? null,
   };
 }
 
@@ -548,8 +544,6 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       column_key: input.column_key ?? null,
       from_kind: input.from_kind ?? null,
       from_statuses: input.from_statuses ?? [],
-      channel_connection_id: input.channel_connection_id ?? null,
-      channel_conversation_id: input.channel_conversation_id ?? null,
       created_at: now,
     };
 
@@ -732,11 +726,9 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     }));
   }
 
-  async findActiveChannelEventTriggers(
+  async findActiveChannelMessageTriggers(
     organizationId: string,
-    channelConnectionIds: string[],
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
-    if (channelConnectionIds.length === 0) return [];
     const rows = await this.db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
@@ -751,14 +743,12 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "t.last_run_at",
         "t.api_key_id",
         "t.created_at",
-        "t.channel_connection_id",
-        "t.channel_conversation_id",
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
-      .where("t.type", "=", "channel_event")
-      .where("t.channel_connection_id", "in", channelConnectionIds)
+      .where("t.type", "=", "channel_message")
       .where("a.organization_id", "=", organizationId)
       .where("a.active", "=", true)
+      .where("a.system_key", "is", null)
       .execute();
     return rows.map((row) => ({
       ...triggerFromDbRow(row),
@@ -1013,7 +1003,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     automation: Automation,
     triggerId: string | null,
     harnessId: HostedHarnessId,
-    channelOrigin?: RunChannelOrigin,
+    opts: RunThreadOptions = {},
   ): Promise<string> {
     const taskId = generatePrefixedId("thrd");
     const now = new Date().toISOString();
@@ -1022,7 +1012,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .values({
         id: taskId,
         organization_id: automation.organization_id,
-        title: `Automation: ${automation.name}`,
+        title: opts.title ?? `Automation: ${automation.name}`,
         description: null,
         status: "in_progress",
         trigger_id: triggerId,
@@ -1032,9 +1022,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         metadata: JSON.stringify({
           runtime: "sandbox",
           [AUTOMATION_THREAD_KEY]: automation.id,
-          ...(channelOrigin
-            ? { [THREAD_CHANNEL_ORIGIN_KEY]: channelOrigin }
-            : {}),
+          ...(opts.channelOrigin ? { channel_origin: opts.channelOrigin } : {}),
         }),
         hidden: false,
         // Pin v2 (the only write path). Automation runs don't go through the

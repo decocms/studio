@@ -8302,7 +8302,7 @@ export interface StudioToolIO {
             | "jira_transition"
             | "github_pull_request"
             | "alert_opened"
-            | "channel_event";
+            | "channel_message";
           cron_expression: string | null;
           connection_id: string | null;
           event_type: string | null;
@@ -8316,8 +8316,6 @@ export interface StudioToolIO {
             | { kind: "later" }
             | { kind: "statuses"; statuses: string[] }
             | null;
-          channel_connection_id: string | null;
-          channel_conversation_id: string | null;
           created_at: string;
         }[];
       } | null;
@@ -8392,7 +8390,7 @@ export interface StudioToolIO {
         | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_event";
+        | "channel_message";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
       event_type?: string | undefined;
@@ -8416,19 +8414,7 @@ export interface StudioToolIO {
         | { kind: "later" }
         | { kind: "statuses"; statuses: string[] }
         | undefined;
-      channel_connection_id?: string | undefined;
-      channel_conversation_id?: string | undefined;
-      filter?:
-        | Record<
-            string,
-            | string
-            | number
-            | boolean
-            | { op: "eq"; value: string | number | boolean }
-            | { op: "contains"; value: string }
-            | { op: "in"; value: (string | number | boolean)[] }
-          >
-        | undefined;
+      channel_message?: Record<string, unknown> | undefined;
     };
     output: {
       id: string;
@@ -8446,7 +8432,7 @@ export interface StudioToolIO {
         | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_event";
+        | "channel_message";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
     };

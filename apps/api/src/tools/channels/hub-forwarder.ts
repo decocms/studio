@@ -23,7 +23,7 @@
  */
 
 import type { Pool } from "pg";
-import { emitChannelEvents } from "@/automations/channel-event";
+import { dispatchIngestedMessages } from "@/automations/channel-message";
 import type {
   ChannelEvent,
   ChannelSourceSync,
@@ -423,7 +423,7 @@ export async function forwardConnection(
     );
     if (batch.cursor) {
       // The hub's copy may be the first Studio sees of a message.
-      await emitChannelEvents(
+      await dispatchIngestedMessages(
         connection.organizationId,
         connection.source,
         await storage.ingest(connection.organizationId, connection.id, events),

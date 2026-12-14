@@ -141,7 +141,8 @@ function channelContext(
   opts: {
     canRead?: boolean;
     channelsEnabled?: boolean;
-    connection?: { organizationId: string; virtual: boolean } | null;
+    /** Connection id → its organization; missing means not found. */
+    connections?: Record<string, string>;
     conversations?: string[];
     /** The share key's narrowing, when the caller holds one. */
     channelsScope?: unknown;
@@ -149,6 +150,7 @@ function channelContext(
 ) {
   const added: CreateTriggerInput[] = [];
   const holds: { scope: unknown }[] = [];
+  const connections = opts.connections ?? { chan_1: ORG };
   const ctx = {
     auth: {
       user: { id: "user_1" },
@@ -190,22 +192,25 @@ function channelContext(
         }),
       },
       channels: {
-        connectionById: async (id: string) => {
-          const connection =
-            opts.connection === undefined
-              ? { organizationId: ORG, virtual: false }
-              : opts.connection;
-          return connection
-            ? { id, source: "slack", linked: true, ...connection }
-            : null;
-        },
+        connectionById: async (id: string) =>
+          connections[id]
+            ? {
+                id,
+                organizationId: connections[id],
+                source: "whatsapp",
+                linked: true,
+                virtual: false,
+              }
+            : null,
         holdsConversation: async (
           _org: string,
           target: { conversationId: string },
           scope: unknown,
         ) => {
           holds.push({ scope });
-          return (opts.conversations ?? ["C1"]).includes(target.conversationId);
+          return (opts.conversations ?? ["group-1"]).includes(
+            target.conversationId,
+          );
         },
       },
     },
@@ -213,111 +218,100 @@ function channelContext(
   return { ctx, added, holds };
 }
 
-describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
+describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
   const add = (ctx: StudioContext, extra: Record<string, unknown> = {}) =>
     AUTOMATION_TRIGGER_ADD.handler(
       {
         automation_id: "auto_1",
-        type: "channel_event",
-        channel_connection_id: "chan_1",
+        type: "channel_message",
         ...extra,
       } as Parameters<typeof AUTOMATION_TRIGGER_ADD.handler>[0],
       ctx,
     );
 
-  it("stores the connection, the event and the filter; message by default", async () => {
+  it("stores the config as written; every default may be omitted", async () => {
     const { ctx, added } = channelContext();
     await add(ctx);
-    await add(ctx, {
-      event_type: "addressed",
-      channel_conversation_id: "C1",
-      filter: { text: { op: "contains", value: "deploy" } },
-    });
+    const config = {
+      connection_ids: ["chan_1"],
+      addressed: "any",
+      segmentation: { idle_gap_s: null },
+    };
+    await add(ctx, { channel_message: config });
     expect(added).toEqual([
       expect.objectContaining({
-        type: "channel_event",
-        event_type: "message",
-        params: null,
+        type: "channel_message",
+        params: "{}",
         connection_id: null,
-        channel_connection_id: "chan_1",
-        channel_conversation_id: null,
+        event_type: null,
       }),
-      expect.objectContaining({
-        event_type: "addressed",
-        params: '{"text":{"op":"contains","value":"deploy"}}',
-        channel_connection_id: "chan_1",
-        channel_conversation_id: "C1",
-      }),
+      expect.objectContaining({ params: JSON.stringify(config) }),
     ]);
   });
 
-  it("refuses a missing connection, an unknown event or params", async () => {
+  it("refuses a config that doesn't parse, and params or event_type beside it", async () => {
     const { ctx, added } = channelContext();
     await expect(
-      add(ctx, { channel_connection_id: undefined }),
-    ).rejects.toThrow(/channel_connection_id is required/);
-    await expect(add(ctx, { event_type: "state_change" })).rejects.toThrow(
-      /event_type must be one of message, addressed/,
+      add(ctx, { channel_message: { addressed: "never" } }),
+    ).rejects.toThrow(/Invalid channel_message config: addressed/);
+    await expect(add(ctx, { channel_message: { regex: "x" } })).rejects.toThrow(
+      /Invalid channel_message config/,
     );
     await expect(add(ctx, { params: { text: "x" } })).rejects.toThrow(
-      /with `filter`, not `params`/,
+      /takes its config in `channel_message`/,
     );
-    expect(added).toHaveLength(0);
-  });
-
-  it("refuses a caller who can't read the channel", async () => {
-    for (const [opts, error] of [
-      [{ canRead: false }, /can't read channel messages/],
-      [{ channelsEnabled: false }, /Channels are not enabled/],
-      [{ connection: null }, /Channel connection not found/],
-      [
-        { connection: { organizationId: "org_other", virtual: false } },
-        /Channel connection not found/,
-      ],
-      [
-        { connection: { organizationId: ORG, virtual: true } },
-        /added with a key/,
-      ],
-    ] as const) {
-      const { ctx, added } = channelContext(opts);
-      await expect(add(ctx)).rejects.toThrow(error);
-      expect(added).toHaveLength(0);
-    }
-  });
-
-  it("refuses a conversation the caller doesn't read", async () => {
-    const { ctx, added } = channelContext({ conversations: ["C1"] });
-    await expect(add(ctx, { channel_conversation_id: "C9" })).rejects.toThrow(
-      /Channel conversation not found/,
-    );
-    expect(added).toHaveLength(0);
-  });
-
-  it("under a share key narrowed to some conversations, needs one it reads", async () => {
-    const scope = { labelValueIds: ["lv_1"], visibility: "external" };
-    const { ctx, added, holds } = channelContext({ channelsScope: scope });
-    await expect(add(ctx)).rejects.toThrow(
-      /name one in channel_conversation_id/,
-    );
-    await add(ctx, { channel_conversation_id: "C1" });
-    expect(holds).toEqual([
-      { scope: { labelValueIds: ["lv_1"], canSend: false } },
-    ]);
-    expect(added).toHaveLength(1);
-  });
-
-  it("refuses channel fields on another type", async () => {
-    const { ctx, added } = channelContext();
     await expect(
       AUTOMATION_TRIGGER_ADD.handler(
         {
           automation_id: "auto_1",
           type: "alert_opened",
-          filter: { text: "x" },
+          channel_message: {},
         },
         ctx,
       ),
-    ).rejects.toThrow(/are for channel_event triggers/);
+    ).rejects.toThrow(/channel_message is for channel_message triggers/);
     expect(added).toHaveLength(0);
+  });
+
+  it("refuses a caller who can't read the channels it names", async () => {
+    for (const [opts, error] of [
+      [{ canRead: false }, /can't read channel messages/],
+      [{ channelsEnabled: false }, /Channels are not enabled/],
+      [{ connections: {} }, /Channel connection chan_1 not found/],
+      [
+        { connections: { chan_1: "org_other" } },
+        /Channel connection chan_1 not found/,
+      ],
+    ] as const) {
+      const { ctx, added } = channelContext(opts);
+      await expect(
+        add(ctx, { channel_message: { connection_ids: ["chan_1"] } }),
+      ).rejects.toThrow(error);
+      expect(added).toHaveLength(0);
+    }
+  });
+
+  it("under a share key narrowed to some conversations, needs ones it reads", async () => {
+    const scope = { labelValueIds: ["lv_1"], visibility: "external" };
+    const { ctx, added, holds } = channelContext({ channelsScope: scope });
+    await expect(add(ctx)).rejects.toThrow(/name them in connection_ids/);
+    await expect(
+      add(ctx, {
+        channel_message: {
+          connection_ids: ["chan_1"],
+          conversation_ids: ["group-9"],
+        },
+      }),
+    ).rejects.toThrow(/Channel conversation group-9 not found/);
+    await add(ctx, {
+      channel_message: {
+        connection_ids: ["chan_1"],
+        conversation_ids: ["group-1"],
+      },
+    });
+    expect(holds.at(-1)).toEqual({
+      scope: { labelValueIds: ["lv_1"], canSend: false },
+    });
+    expect(added).toHaveLength(1);
   });
 });
