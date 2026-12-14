@@ -278,7 +278,7 @@ export class AutomationEventDispatcher {
  * `["INBOX", "IMPORTANT"]` — without breaking any existing strict-
  * equal usage (an array would never `===` a scalar).
  */
-export function paramsMatch(
+function paramsMatch(
   triggerParams: string | null,
   eventData: unknown,
 ): boolean {
