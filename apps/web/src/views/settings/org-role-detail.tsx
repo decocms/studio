@@ -28,6 +28,7 @@ import { useMembers } from "@/hooks/use-members";
 
 import { useOrgAuthClient } from "@/hooks/use-org-auth-client";
 import { KEYS } from "@/lib/query-keys";
+import { useStudioTools } from "@/lib/studio-tools";
 import { track } from "@/lib/posthog-client";
 import { getRoleColor, getRoleDotColor } from "@/lib/role-color";
 import { useConnections, useProjectContext } from "@/sdk";
@@ -38,7 +39,11 @@ import {
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { Badge } from "@decocms/ui/components/badge.tsx";
 import { BotBadge } from "@/components/user/bot-badge.tsx";
-import { hasBotRole, rolesOf } from "@decocms/shared/auth/roles";
+import {
+  hasBotRole,
+  roleNameFromLabel,
+  rolesOf,
+} from "@decocms/shared/auth/roles";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import {
@@ -1616,6 +1621,7 @@ function RoleDetailPageInner({
   const t = useT();
   const { locator } = useProjectContext();
   const orgAuth = useOrgAuthClient();
+  const studio = useStudioTools();
   const queryClient = useQueryClient();
 
   const isBuiltin = target.kind === "builtin";
@@ -1638,8 +1644,7 @@ function RoleDetailPageInner({
     mutationFn: async (formData: RoleFormData) => {
       const permission = buildPermission(formData, connections);
       const roleSlug =
-        formData.role.slug ||
-        formData.role.label.toLowerCase().replace(/\s+/g, "-");
+        formData.role.slug || roleNameFromLabel(formData.role.label);
       const isBuiltinSave =
         (formData.role.slug === "owner" ||
           formData.role.slug === "admin" ||
@@ -1686,20 +1691,29 @@ function RoleDetailPageInner({
         await syncMembers(formData.role.slug!);
         return formData;
       } else if (formData.role.id) {
-        const newSlug = formData.role.label.toLowerCase().replace(/\s+/g, "-");
         const oldSlug = formData.role.slug!;
+        // An older name outside the role-name pattern is kept until the
+        // label itself changes.
+        const typedSlug = roleNameFromLabel(formData.role.label);
+        const newSlug =
+          typedSlug && typedSlug !== roleNameFromLabel(oldSlug)
+            ? typedSlug
+            : oldSlug;
         const slugChanged = newSlug !== oldSlug;
-        const r = await orgAuth.organization.updateRole({
-          roleId: formData.role.id,
-          data: {
-            permission,
-            ...(slugChanged ? { roleName: newSlug } : {}),
-          },
+        // Better Auth's updateRole refuses resources outside its static
+        // statement (connections, models, projects); the tool takes them.
+        const updated = await studio.call("ORGANIZATION_ROLE_UPDATE", {
+          role: oldSlug,
+          permission,
+          ...(slugChanged ? { rename_to: newSlug } : {}),
         });
-        if (r?.error)
-          throw new Error(
-            r.error.message ?? t("settings.orgRoleDetail.somethingWentWrong"),
+        if (updated.removed_unknown_tools.length > 0) {
+          toast.warning(
+            t("settings.orgRoleDetail.removedUnknownTools", {
+              tools: updated.removed_unknown_tools.join(", "),
+            }),
           );
+        }
         await syncMembers(
           slugChanged ? newSlug : oldSlug,
           slugChanged ? oldSlug : undefined,
@@ -1708,18 +1722,14 @@ function RoleDetailPageInner({
           ? { ...formData, role: { ...formData.role, slug: newSlug } }
           : formData;
       } else {
-        const r = await orgAuth.organization.createRole({
+        const created = await studio.call("ORGANIZATION_ROLE_CREATE", {
           role: roleSlug,
           permission,
         });
-        if (r?.error)
-          throw new Error(
-            r.error.message ?? t("settings.orgRoleDetail.somethingWentWrong"),
-          );
         for (const memberId of formData.memberIds) {
           const mr = await orgAuth.organization.updateMemberRole({
             memberId,
-            role: [roleSlug],
+            role: [created.role.role],
           });
           if (mr?.error) throw new Error(mr.error.message);
         }
@@ -1727,8 +1737,8 @@ function RoleDetailPageInner({
           ...formData,
           role: {
             ...formData.role,
-            id: r.data?.roleData?.id,
-            slug: roleSlug,
+            id: created.role.id,
+            slug: created.role.role,
           },
         };
       }

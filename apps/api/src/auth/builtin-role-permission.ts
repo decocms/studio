@@ -18,27 +18,44 @@
  * staleness risk over the existing flow: the role assignment is the only fresh
  * input, and we already have it.
  *
- * PARITY WITH BETTER AUTH (verified against installed @decocms/better-auth@1.5.x)
- * -----------------------------------------------------------------------------
- * Better Auth's `authorize(request)` (access.mjs `role()`) matches actions
- * LITERALLY: `allowedActions.includes(action)`, no wildcard expansion; a
- * missing resource key denies. The org-plugin `hasPermissionFn`
- * (permission.mjs) splits `member.role` on "," and ORs each role's
- * `authorize()`. The `/organization/has-permission` endpoint resolves the
- * member's role for `organizationId ?? session.activeOrganizationId` — the
- * SAME effective org we key on here.
+ * PARITY WITH BETTER AUTH (checked against better-auth@1.4.22)
+ * ------------------------------------------------------------
+ * Better Auth's `authorize(request)` (`better-auth/plugins/access`, `role()`)
+ * matches actions LITERALLY: `allowedActions.includes(action)`, no wildcard
+ * expansion; a missing resource key denies. The org-plugin `hasPermissionFn`
+ * splits `member.role` on "," and ORs each role's `authorize()`. A stored
+ * `organizationRole` row named like a static role is skipped, so the static
+ * statement is the whole answer. The `/organization/has-permission` endpoint
+ * resolves the member's role for `organizationId ??
+ * session.activeOrganizationId` — the SAME effective org we key on here.
  *
  * The current two-probe flow is exactly: `authorize({key:[resource]}).success
  * || authorize({key:["*"]}).success`. For a single built-in role with a static
  * statement S, that reduces to `S[key]?.includes(resource) ||
  * S[key]?.includes("*")` — which is what `matchStatement` computes. This is the
- * same wildcard logic as `checkApiKeyPermission`.
+ * same wildcard logic as `checkApiKeyPermission`. At the edges:
+ *   - An empty request `{}`: Better Auth denies ("Not authorized"); this grants,
+ *     like `checkApiKeyPermission` and `checkRolePermission` do for keys and
+ *     custom roles.
+ *   - A request with an empty action list (`{ member: [] }`): granted when
+ *     the key exists, the same as Better Auth 1.4.22.
+ *   - Several resources, one granted by the role's `"*"` and another by a
+ *     literal action: each Better Auth probe needs every resource, so it
+ *     denies; this grants. Only a statement holding `"*"` tells them apart.
+ *     Among the static statements this matcher reads, only owner/admin hold
+ *     one, and they bypass before Flow 2. Custom roles do hold `"*"` (on
+ *     connections, `self` and the scope keys), but they never reach this
+ *     matcher: Flow 2 decides them with `checkRolePermission`.
+ * Newer Better Auth (1.7.x) denies a request with an empty action list (a
+ * stored empty list still grants nothing), merges a stored row into the
+ * static role of the same name, skips unknown resources under the "OR"
+ * connector (Studio never passes one) and caches roles per request.
  *
  * FALL-BACK (fail-safe to existing behavior)
  * ------------------------------------------
  * Anything that is NOT a single static role (STATIC_ROLES) returns "fallback":
  *   - custom/dynamic roles (rows in `organizationRole`) — role → statement is
- *     DATA merged at runtime by `getOrganizationStatements`; not resolvable here
+ *     DATA read at runtime; not resolvable here
  *   - comma-joined multi-role strings — the OR-over-roles may include a custom
  *     role whose statement we don't have
  *   - any unexpected/empty role
@@ -51,10 +68,7 @@
  */
 
 import type { Permission } from "@/storage/types";
-import {
-  adminAc,
-  memberAc,
-} from "@decocms/better-auth/plugins/organization/access";
+import { adminAc, memberAc } from "better-auth/plugins/organization/access";
 import {
   getToolsByCategory,
   USER_ROLE_TOOLS,
@@ -78,6 +92,18 @@ import { botRolePermission } from "./bot-role";
  * (admin/owner bypass earlier), but encoding all three keeps this in lock-step
  * with the auth config.
  */
+/** An org-plugin role's statements (typed read-only upstream) as a `Permission`. */
+function orgStatements(role: {
+  statements: Record<string, readonly string[]>;
+}): Permission {
+  return Object.fromEntries(
+    Object.entries(role.statements).map(([resource, actions]) => [
+      resource,
+      [...actions],
+    ]),
+  );
+}
+
 export function getBuiltinRoleStatements(
   allTools: string[],
 ): Record<string, Permission> {
@@ -85,15 +111,15 @@ export function getBuiltinRoleStatements(
   return {
     user: {
       self: [...USER_ROLE_TOOLS],
-      ...memberAc.statements,
+      ...orgStatements(memberAc),
     },
     admin: {
       self: creatorSelf,
-      ...adminAc.statements,
+      ...orgStatements(adminAc),
     },
     owner: {
       self: creatorSelf,
-      ...adminAc.statements,
+      ...orgStatements(adminAc),
     },
     [BOT_ROLE]: botRolePermission(),
   };

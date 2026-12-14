@@ -993,6 +993,8 @@ export const settings = {
   "settings.orgRoleDetail.removeMember": "Remover {name} do papel",
   "settings.orgRoleDetail.roleCreatedSuccessfully": "Papel criado com sucesso!",
   "settings.orgRoleDetail.roleName": "Nome do papel",
+  "settings.orgRoleDetail.removedUnknownTools":
+    "Ferramentas que o Studio n\u00e3o tem mais foram removidas: {tools}",
   "settings.orgRoleDetail.roleNameIsRequired":
     "Nome do papel \u00e9 obrigat\u00f3rio",
   "settings.orgRoleDetail.roleUpdatedSuccessfully":

@@ -82,6 +82,40 @@ export function rolesOf(role: string | null | undefined): string[] {
 }
 
 /**
+ * What a custom role's name may be: lower-case letters, digits, `-` and `_`,
+ * starting with a letter or digit, at most 100 characters. `member.role`
+ * holds several roles comma-joined, so a comma would let one name stand for
+ * several roles; a space or upper-case letter would not survive Better Auth's
+ * own handling of the name.
+ */
+export const ROLE_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,99}$/;
+
+/**
+ * Whether `name` can be given to a new or renamed custom role. Names of
+ * `Object.prototype` members (`constructor`) are refused too: role statements
+ * are looked up by name in plain objects.
+ */
+export function isValidRoleName(name: string): boolean {
+  return ROLE_NAME_PATTERN.test(name) && !(name in Object.prototype);
+}
+
+/**
+ * The role name Settings → Roles derives from the label a person types:
+ * accents dropped, lower-cased, every run of other characters turned into
+ * one `-`. Empty when the label has no letter or digit to keep.
+ */
+export function roleNameFromLabel(label: string): string {
+  return label
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 100)
+    .replace(/-+$/, "");
+}
+
+/**
  * Validate that the caller's role is allowed to assign the target role(s).
  * Owners can assign any role. Admins can assign "user" or "admin" but NOT
  * "owner" — preventing vertical privilege escalation.

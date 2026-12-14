@@ -1,8 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { organization } from "@decocms/better-auth/plugins";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey } from "better-auth/plugins";
+import { apiKey, organization } from "better-auth/plugins";
 import { createBoundAuthClient } from "../core/context-factory";
 import type { BetterAuthInstance } from "../core/studio-context";
 import { apiKeyForSessionCall } from "./api-key-permissions";

@@ -100,6 +100,7 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_MEMBER_LIST",
   "ORGANIZATION_MEMBER_UPDATE_ROLE",
   "ORGANIZATION_ROLE_GET",
+  "ORGANIZATION_ROLE_CREATE",
   "ORGANIZATION_ROLE_UPDATE",
   "ORGANIZATION_BILLING_CHECKOUT_START",
   "ORGANIZATION_BILLING_GET",
@@ -704,6 +705,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "ORGANIZATION_ROLE_GET",
     description: "Read a custom role's permissions",
     category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_ROLE_CREATE",
+    description: "Create a custom role",
+    category: "Organizations",
+    dangerous: true,
   },
   {
     name: "ORGANIZATION_ROLE_UPDATE",
@@ -2567,6 +2574,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_MEMBER_UPDATE_ROLE",
       // Editing a custom role also needs owner or admin, as in Settings → Roles.
       "ORGANIZATION_ROLE_GET",
+      "ORGANIZATION_ROLE_CREATE",
       "ORGANIZATION_ROLE_UPDATE",
       // The org's plan subscription and billing — the same trust tier as
       // adding/removing a member.
