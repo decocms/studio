@@ -271,6 +271,7 @@ import { registerMonitoringRetentionWorkflow } from "../monitoring/dbos-retentio
 import "../auth/install-studio-pack-workflow";
 import { cleanupOldMonitoringFiles } from "../monitoring/ndjson-retention";
 import { setAlertOpenedDispatcher } from "@/tools/alerts/events";
+import { setChannelEventDispatcher } from "@/automations/channel-event";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -2120,6 +2121,10 @@ export async function createApp(options: CreateAppOptions = {}) {
   setAlertOpenedDispatcher((alert) =>
     automationEventDispatcher.dispatchAlertOpened(alert),
   );
+  setChannelEventDispatcher({
+    automations: automationsStorage,
+    fire: enqueueAutomationFire,
+  });
 
   // Orphan/crash recovery is owned by the external DBOS Conductor now: it
   // recovers a dead executor's PENDING workflows (incl. the thread-gate

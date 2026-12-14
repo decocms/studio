@@ -43,6 +43,12 @@ import {
   runAutomationOnCard,
 } from "./card-run";
 import {
+  type ChannelTarget,
+  channelOriginOf,
+  channelRunContext,
+  readsChannelConversation,
+} from "./channel-run";
+import {
   type JiraRunOutcome,
   type JiraRunSkip,
   type JiraTarget,
@@ -235,8 +241,9 @@ export interface FireAutomationContext {
    *  from `contextMessages`, which is untrusted payload shown to the model. */
   runMetadata?: Record<string, string>;
   /** The card or Jira issues the fire is about: it runs on them instead of
-   *  in a thread of its own. */
-  target?: CardTarget | JiraTarget;
+   *  in a thread of its own. A channel message runs in a thread of its own
+   *  that belongs to its conversation, opening with the conversation. */
+  target?: CardTarget | JiraTarget | ChannelTarget;
 }
 
 export type FireAutomationOutcome =
@@ -250,6 +257,7 @@ export type FireAutomationOutcome =
         | "org_unavailable"
         | "agent_not_found"
         | "dex_not_member"
+        | "channel_unreadable"
         | CardRunSkip
         | JiraRunSkip;
       /** Why a card or Jira run was refused. */
@@ -274,7 +282,8 @@ type PrepareOutcome =
         | "creator_invalid"
         | "org_unavailable"
         | "agent_not_found"
-        | "dex_not_member";
+        | "dex_not_member"
+        | "channel_unreadable";
     }
   /** A card run resolves its own model (`enqueueAgentRunForTask`). */
   | { automation: Automation; onCard: CardTarget }
@@ -293,7 +302,9 @@ async function prepareFireStep(
   if (!found) return { skip: "not_found" };
   // A run someone asked for runs whether or not the automation fires on its
   // own: off means its starters don't fire.
-  if (!found.active && !ctx.target?.manual) return { skip: "inactive" };
+  const manual =
+    ctx.target && ctx.target.kind !== "channel" ? ctx.target.manual : undefined;
+  if (!found.active && !manual) return { skip: "inactive" };
   const automation = await withRunner(rt, found);
   if (!automation) return { skip: "dex_not_member" };
 
@@ -319,7 +330,19 @@ async function prepareFireStep(
     return { skip: "agent_not_found" };
   }
   if (ctx.target?.kind === "jira") return { automation, onJira: ctx.target };
-  if (ctx.target) return { automation, onCard: ctx.target };
+  if (ctx.target?.kind === "card") return { automation, onCard: ctx.target };
+  // The run reads the conversation as its creator, who may have lost it
+  // since the trigger was added.
+  if (
+    ctx.target?.kind === "channel" &&
+    !(await readsChannelConversation(
+      studioCtx,
+      automation.organization_id,
+      ctx.target,
+    ))
+  ) {
+    return { skip: "channel_unreadable" };
+  }
 
   const parsedModels = JSON.parse(automation.models) as {
     tier?: SimpleModeTier;
@@ -414,12 +437,14 @@ async function prepareFireStep(
 async function createRunThreadStep(
   automation: Automation,
   triggerId: string | null,
+  target: FireAutomationContext["target"],
 ): Promise<string> {
   const rt = requireRuntime();
   return await rt.storage.createAutomationRunThread(
     automation,
     triggerId,
     agentSandboxEnabled() ? "claude-code" : "decopilot",
+    target?.kind === "channel" ? channelOriginOf(target) : undefined,
   );
 }
 
@@ -485,13 +510,23 @@ async function buildDispatchRequestStep(
     ctx.runMetadata,
     thread?.harness_id === "claude-code" ? "claude-code" : "decopilot",
   );
-  if (ctx.contextMessages && ctx.contextMessages.length > 0) {
+  const contextMessages = [
+    ...(ctx.target?.kind === "channel"
+      ? await channelRunContext(
+          studioCtx,
+          automation.organization_id,
+          ctx.target,
+        )
+      : []),
+    ...(ctx.contextMessages ?? []),
+  ];
+  if (contextMessages.length > 0) {
     // The dispatch path (`dispatch-run.ts`) persists and forwards only the
     // FIRST non-system message plus all system messages — any extra non-system
     // message is dropped. So the event parts must ride ON the request message,
     // not be appended as a separate one (which would vanish). Prepended so the
     // event card/context precedes the automation's own instruction.
-    const extraParts = ctx.contextMessages.flatMap((m) => m.parts);
+    const extraParts = contextMessages.flatMap((m) => m.parts);
     const target = request.messages.find((m) => m.role !== "system");
     if (target) {
       target.parts = [...extraParts, ...target.parts] as typeof target.parts;
@@ -636,7 +671,7 @@ export async function fireAutomationWorkflowFn(
   }
 
   const taskId = await DBOS.runStep(
-    () => createRunThreadStep(prep.automation, ctx.triggerId),
+    () => createRunThreadStep(prep.automation, ctx.triggerId, ctx.target),
     { name: "createRunThread" },
   );
 

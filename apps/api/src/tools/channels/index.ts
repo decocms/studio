@@ -244,7 +244,7 @@ const LabelValueIds = z.array(z.string().min(1).max(100)).min(1).max(50);
  * caller without one. Malformed narrowing reads nothing and sends nothing,
  * never everything.
  */
-function readScopeOf(ctx: StudioContext): ShareScope | null {
+export function readScopeOf(ctx: StudioContext): ShareScope | null {
   const raw = ctx.auth.apiKey?.metadata?.channelsScope;
   if (raw === undefined) return null;
   const parsed = ChannelsScopeSchema.safeParse(raw);

@@ -301,7 +301,9 @@ describe("the channel ingestion route", () => {
         expect(res.status).toBe(200);
       }
 
-      expect(await results()).toEqual([
+      expect(
+        (await results()).map((r) => ({ addressed: r.addressed })),
+      ).toEqual([
         { addressed: [] },
         { addressed: [at(second.id, second.id, "m-2")] },
         // Under the second, but addressed to the first's account.

@@ -18,15 +18,30 @@
  *   org's GitHub repositories, from the GitHub App webhook
  *   (`automations/github-pull-request.ts`). The repository must be among the
  *   org's `repositories`, linked through a GitHub account.
+ * - Channel event triggers: fire on new messages of a channel connection, or
+ *   of one of its conversations (`automations/channel-event.ts`). The caller
+ *   must read the connection's messages, and a share key narrowed to some
+ *   conversations must name one of them.
  */
 
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { builtinOwningStarter } from "../../automations/builtin";
+import {
+  ChannelEventFilterSchema,
+  type ChannelTriggerEvent,
+  ChannelTriggerEventSchema,
+} from "../../automations/channel-event";
 import { computeNextRunAt } from "../../automations/fire";
 import { syncTriggerCreated } from "../../automations/dbos-sync";
 import { Cron } from "croner";
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
-import { requireAuth, requireOrganization } from "../../core/studio-context";
+import {
+  requireAuth,
+  requireOrganization,
+  type StudioContext,
+} from "../../core/studio-context";
+import { readScopeOf } from "../channels";
 import { configureTriggerOnMcp } from "./configure-trigger";
 import { webhookPermissionResource, webhookUrl } from "./webhook-trigger";
 import {
@@ -56,6 +71,53 @@ const AUTOMATION_CRON_MIN_INTERVAL_MS = 5 * 60 * 1000;
 // the first one.
 const CRON_PROBE_RUNS = 10;
 
+/**
+ * Refuse a channel the caller doesn't read as the channels read tools decide
+ * it: their permission, the product flag, a connection of this org that
+ * stores messages here, and, under a share key, a conversation it reads.
+ */
+async function assertReadsChannel(
+  ctx: StudioContext,
+  organizationId: string,
+  connectionId: string,
+  conversationId: string | null,
+): Promise<void> {
+  if (!(await ctx.access.can("CHANNELS_MESSAGE_LIST"))) {
+    throw new Error("This caller can't read channel messages");
+  }
+  const settings = await ctx.storage.organizationSettings.get(organizationId);
+  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
+    throw new Error("Channels are not enabled for this organization");
+  }
+  const connection = await ctx.storage.channels.connectionById(connectionId);
+  if (!connection || connection.organizationId !== organizationId) {
+    throw new Error("Channel connection not found");
+  }
+  if (connection.virtual) {
+    throw new Error(
+      "A channel connection added with a key stores no messages here, so none of them can start an automation",
+    );
+  }
+  const scope = readScopeOf(ctx);
+  if (conversationId === null) {
+    if (scope) {
+      throw new Error(
+        "This key reads only some conversations: name one in channel_conversation_id",
+      );
+    }
+    return;
+  }
+  if (
+    !(await ctx.storage.channels.holdsConversation(
+      organizationId,
+      { connectionId, conversationId },
+      scope,
+    ))
+  ) {
+    throw new Error("Channel conversation not found");
+  }
+}
+
 export const AUTOMATION_TRIGGER_ADD = defineTool({
   name: "AUTOMATION_TRIGGER_ADD",
   description:
@@ -75,7 +137,18 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "opens, with the alert (id, source, rule, subjectId, title, body, link, " +
     "createdAt) in the run's message; `params` optionally filters on those " +
     "fields, " +
-    'e.g. {"rule":"cancel_spike"}.',
+    'e.g. {"rule":"cancel_spike"}. A channel_event trigger runs it on each ' +
+    "new message of the channel connection `channel_connection_id` (only " +
+    "of its conversation `channel_conversation_id` when given), in a chat " +
+    "of its own that opens with the conversation's latest messages; " +
+    "`event_type` `message` (the default) answers every new message, " +
+    "`addressed` only the ones addressed to the connection's bot. " +
+    "`filter` optionally matches the message's fields (source, " +
+    "conversationId, threadId, messageId, kind, authorId, authorName, " +
+    "text, addressed), each with a value or " +
+    '{"op":"eq"|"contains"|"in","value":…}, e.g. ' +
+    '{"text":{"op":"contains","value":"deploy"}}. Edits and replays of a ' +
+    "message don't start it.",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -101,6 +174,24 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       "For board_column_transition and jira_transition: which moves count, " +
         "by where the card came from (board column keys, or Jira status " +
         "names). Defaults to any.",
+    ),
+    channel_connection_id: z
+      .string()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe("For channel_event: the channel connection it watches."),
+    channel_conversation_id: z
+      .string()
+      .min(1)
+      .max(512)
+      .optional()
+      .describe(
+        "For channel_event: one conversation of that connection; omitted " +
+          "watches all of them.",
+      ),
+    filter: ChannelEventFilterSchema.optional().describe(
+      "For channel_event: the message fields it must match.",
     ),
   }),
   outputSchema: z.object({
@@ -138,6 +229,52 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     const owner = builtinOwningStarter(input.type);
     if (owner) {
       throw new Error(`This starter belongs to the built-in ${owner} for now.`);
+    }
+
+    let channel: {
+      connectionId: string;
+      conversationId: string | null;
+      event: ChannelTriggerEvent;
+    } | null = null;
+    if (input.type === "channel_event") {
+      if (!input.channel_connection_id) {
+        throw new Error(
+          "channel_connection_id is required for channel_event triggers",
+        );
+      }
+      const event = ChannelTriggerEventSchema.safeParse(
+        input.event_type ?? "message",
+      );
+      if (!event.success) {
+        throw new Error(
+          `event_type must be one of ${ChannelTriggerEventSchema.options.join(", ")} for channel_event triggers`,
+        );
+      }
+      if (input.params) {
+        throw new Error(
+          "A channel_event trigger matches messages with `filter`, not `params`",
+        );
+      }
+      const conversationId = input.channel_conversation_id ?? null;
+      await assertReadsChannel(
+        ctx,
+        organization.id,
+        input.channel_connection_id,
+        conversationId,
+      );
+      channel = {
+        connectionId: input.channel_connection_id,
+        conversationId,
+        event: event.data,
+      };
+    } else if (
+      input.channel_connection_id ||
+      input.channel_conversation_id ||
+      input.filter
+    ) {
+      throw new Error(
+        "channel_connection_id, channel_conversation_id and filter are for channel_event triggers",
+      );
     }
 
     if (input.type === "cron") {
@@ -206,6 +343,8 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         from_kind: null,
         from_statuses: [],
         created_at: "",
+        channel_connection_id: null,
+        channel_conversation_id: null,
       };
 
       // Fail-atomic: if TRIGGER_CONFIGURE fails, do NOT insert trigger
@@ -299,8 +438,14 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       event_type:
         input.type === "event" || input.type === "github_pull_request"
           ? input.event_type
+          : (channel?.event ?? null),
+      params: channel
+        ? input.filter && Object.keys(input.filter).length > 0
+          ? JSON.stringify(input.filter)
+          : null
+        : params
+          ? JSON.stringify(params)
           : null,
-      params: params ? JSON.stringify(params) : null,
       next_run_at: nextRunAt?.toISOString() ?? null,
       column_key:
         input.type === "board_column_transition"
@@ -310,6 +455,8 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
             : null,
       from_kind: from?.kind ?? null,
       from_statuses: from?.kind === "statuses" ? from.statuses : [],
+      channel_connection_id: channel?.connectionId ?? null,
+      channel_conversation_id: channel?.conversationId ?? null,
     });
 
     // For webhook triggers, mint a Better Auth API key now that we know

@@ -54,6 +54,10 @@ export const AUTOMATION_GET = defineTool({
             api_key_id: z.string().nullable(),
             column_key: z.string().nullable(),
             from: RuleFromSchema.nullable(),
+            /** channel_event: the channel connection and, when it names
+             *  one, the conversation it watches. */
+            channel_connection_id: z.string().nullable(),
+            channel_conversation_id: z.string().nullable(),
             created_at: z.string(),
           }),
         ),
@@ -109,6 +113,8 @@ export const AUTOMATION_GET = defineTool({
               : t.type === "jira_transition"
                 ? ruleFromColumns(t)
                 : null,
+          channel_connection_id: t.channel_connection_id,
+          channel_conversation_id: t.channel_conversation_id,
           created_at: t.created_at,
         })),
       },

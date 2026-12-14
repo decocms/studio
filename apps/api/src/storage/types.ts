@@ -2009,6 +2009,19 @@ export interface AutomationTriggerTable {
   from_kind: BoardTransitionFromKind | null;
   from_statuses: ColumnType<string[], string[] | undefined, string[]>;
   created_at: ColumnType<Date, Date | string, never>;
+  /** Migration 305, channel_event: the channel connection it watches (null
+   *  once that connection is deleted) and, optionally, one conversation of
+   *  it (null watches all of them). */
+  channel_connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  channel_conversation_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
 }
 
 /** Which moves into a column a `board_column_transition` trigger answers, by
@@ -2040,6 +2053,10 @@ export interface AutomationTrigger {
   from_kind: BoardTransitionFromKind | null;
   from_statuses: string[];
   created_at: string;
+  /** channel_event: the channel connection it watches, and the one
+   *  conversation of it when it names one. Null for the other types. */
+  channel_connection_id: string | null;
+  channel_conversation_id: string | null;
 }
 
 export type AutomationTriggerType =
@@ -2054,7 +2071,8 @@ export type AutomationTriggerType =
   | "card_mention"
   | "jira_transition"
   | "github_pull_request"
-  | "alert_opened";
+  | "alert_opened"
+  | "channel_event";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks

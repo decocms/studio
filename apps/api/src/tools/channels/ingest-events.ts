@@ -5,9 +5,12 @@
  * writes are refused; every file path an event names is checked against the
  * one Studio builds (`resolveEventFiles`); people's pictures are noted and
  * the folders of messages that keep no file removed, after the messages.
+ * The messages a batch stores for the first time start the org's
+ * `channel_event` automations (`automations/channel-event.ts`).
  */
 
 import type { Kysely } from "kysely";
+import { emitChannelEvents } from "@/automations/channel-event";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import type { OrgFs } from "@/file-storage/org-fs";
 import type { ChannelEvent, ChannelsStorage } from "@/storage/channels";
@@ -50,11 +53,12 @@ export async function ingestChannelEvents(
     return { ok: false, blocked: false, issues: resolved.issues };
   }
   const { files } = resolved;
-  await deps.channels.ingest(
+  const stored = await deps.channels.ingest(
     connection.organizationId,
     connection.id,
     files.events,
   );
+  await emitChannelEvents(connection.organizationId, connection.source, stored);
   await deps.channels.recordAvatarPaths(
     connection.id,
     files.avatars,

@@ -23,6 +23,7 @@
  */
 
 import type { Pool } from "pg";
+import { emitChannelEvents } from "@/automations/channel-event";
 import type {
   ChannelEvent,
   ChannelSourceSync,
@@ -421,7 +422,12 @@ export async function forwardConnection(
       opts.maxRemovals,
     );
     if (batch.cursor) {
-      await storage.ingest(connection.organizationId, connection.id, events);
+      // The hub's copy may be the first Studio sees of a message.
+      await emitChannelEvents(
+        connection.organizationId,
+        connection.source,
+        await storage.ingest(connection.organizationId, connection.id, events),
+      );
     }
     // After the messages, like the workers' route. A folder that can't be
     // removed stays: the cursor moves on all the same.

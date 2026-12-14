@@ -136,3 +136,188 @@ describe("AUTOMATION_TRIGGER_ADD github_pull_request", () => {
     expect(added).toHaveLength(0);
   });
 });
+
+function channelContext(
+  opts: {
+    canRead?: boolean;
+    channelsEnabled?: boolean;
+    connection?: { organizationId: string; virtual: boolean } | null;
+    conversations?: string[];
+    /** The share key's narrowing, when the caller holds one. */
+    channelsScope?: unknown;
+  } = {},
+) {
+  const added: CreateTriggerInput[] = [];
+  const holds: { scope: unknown }[] = [];
+  const ctx = {
+    auth: {
+      user: { id: "user_1" },
+      ...(opts.channelsScope
+        ? { apiKey: { metadata: { channelsScope: opts.channelsScope } } }
+        : {}),
+    },
+    organization: { id: ORG, slug: "org-1" },
+    access: {
+      check: async () => {},
+      can: async (resource: string) =>
+        resource === "CHANNELS_MESSAGE_LIST" && (opts.canRead ?? true),
+    },
+    storage: {
+      automations: {
+        findById: async (id: string) => ({
+          id,
+          organization_id: ORG,
+          name: "On messages",
+          system_key: null,
+        }),
+        addTrigger: async (input: CreateTriggerInput) => {
+          added.push(input);
+          return {
+            id: "trg_1",
+            automation_id: input.automation_id,
+            type: input.type,
+            cron_expression: null,
+            connection_id: null,
+            event_type: input.event_type ?? null,
+            params: input.params ?? null,
+            created_at: "2026-01-01T00:00:00.000Z",
+          };
+        },
+      },
+      organizationSettings: {
+        get: async () => ({
+          flags: { channels_enabled: opts.channelsEnabled ?? true },
+        }),
+      },
+      channels: {
+        connectionById: async (id: string) => {
+          const connection =
+            opts.connection === undefined
+              ? { organizationId: ORG, virtual: false }
+              : opts.connection;
+          return connection
+            ? { id, source: "slack", linked: true, ...connection }
+            : null;
+        },
+        holdsConversation: async (
+          _org: string,
+          target: { conversationId: string },
+          scope: unknown,
+        ) => {
+          holds.push({ scope });
+          return (opts.conversations ?? ["C1"]).includes(target.conversationId);
+        },
+      },
+    },
+  } as unknown as StudioContext;
+  return { ctx, added, holds };
+}
+
+describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
+  const add = (ctx: StudioContext, extra: Record<string, unknown> = {}) =>
+    AUTOMATION_TRIGGER_ADD.handler(
+      {
+        automation_id: "auto_1",
+        type: "channel_event",
+        channel_connection_id: "chan_1",
+        ...extra,
+      } as Parameters<typeof AUTOMATION_TRIGGER_ADD.handler>[0],
+      ctx,
+    );
+
+  it("stores the connection, the event and the filter; message by default", async () => {
+    const { ctx, added } = channelContext();
+    await add(ctx);
+    await add(ctx, {
+      event_type: "addressed",
+      channel_conversation_id: "C1",
+      filter: { text: { op: "contains", value: "deploy" } },
+    });
+    expect(added).toEqual([
+      expect.objectContaining({
+        type: "channel_event",
+        event_type: "message",
+        params: null,
+        connection_id: null,
+        channel_connection_id: "chan_1",
+        channel_conversation_id: null,
+      }),
+      expect.objectContaining({
+        event_type: "addressed",
+        params: '{"text":{"op":"contains","value":"deploy"}}',
+        channel_connection_id: "chan_1",
+        channel_conversation_id: "C1",
+      }),
+    ]);
+  });
+
+  it("refuses a missing connection, an unknown event or params", async () => {
+    const { ctx, added } = channelContext();
+    await expect(
+      add(ctx, { channel_connection_id: undefined }),
+    ).rejects.toThrow(/channel_connection_id is required/);
+    await expect(add(ctx, { event_type: "state_change" })).rejects.toThrow(
+      /event_type must be one of message, addressed/,
+    );
+    await expect(add(ctx, { params: { text: "x" } })).rejects.toThrow(
+      /with `filter`, not `params`/,
+    );
+    expect(added).toHaveLength(0);
+  });
+
+  it("refuses a caller who can't read the channel", async () => {
+    for (const [opts, error] of [
+      [{ canRead: false }, /can't read channel messages/],
+      [{ channelsEnabled: false }, /Channels are not enabled/],
+      [{ connection: null }, /Channel connection not found/],
+      [
+        { connection: { organizationId: "org_other", virtual: false } },
+        /Channel connection not found/,
+      ],
+      [
+        { connection: { organizationId: ORG, virtual: true } },
+        /added with a key/,
+      ],
+    ] as const) {
+      const { ctx, added } = channelContext(opts);
+      await expect(add(ctx)).rejects.toThrow(error);
+      expect(added).toHaveLength(0);
+    }
+  });
+
+  it("refuses a conversation the caller doesn't read", async () => {
+    const { ctx, added } = channelContext({ conversations: ["C1"] });
+    await expect(add(ctx, { channel_conversation_id: "C9" })).rejects.toThrow(
+      /Channel conversation not found/,
+    );
+    expect(added).toHaveLength(0);
+  });
+
+  it("under a share key narrowed to some conversations, needs one it reads", async () => {
+    const scope = { labelValueIds: ["lv_1"], visibility: "external" };
+    const { ctx, added, holds } = channelContext({ channelsScope: scope });
+    await expect(add(ctx)).rejects.toThrow(
+      /name one in channel_conversation_id/,
+    );
+    await add(ctx, { channel_conversation_id: "C1" });
+    expect(holds).toEqual([
+      { scope: { labelValueIds: ["lv_1"], canSend: false } },
+    ]);
+    expect(added).toHaveLength(1);
+  });
+
+  it("refuses channel fields on another type", async () => {
+    const { ctx, added } = channelContext();
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        {
+          automation_id: "auto_1",
+          type: "alert_opened",
+          filter: { text: "x" },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/are for channel_event triggers/);
+    expect(added).toHaveLength(0);
+  });
+});

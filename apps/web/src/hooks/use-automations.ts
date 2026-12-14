@@ -137,11 +137,13 @@ export interface AutomationTrigger {
     | "card_mention"
     | "jira_transition"
     | "github_pull_request"
-    | "alert_opened";
+    | "alert_opened"
+    | "channel_event";
   cron_expression: string | null;
   connection_id: string | null;
   event_type: string | null;
-  params: Record<string, string> | null;
+  /** A filter's values may be `{ op, value }` matchers, not only strings. */
+  params: Record<string, unknown> | null;
   last_run_at: string | null;
   next_run_at: string | null;
   api_key_id: string | null;
@@ -153,6 +155,10 @@ export interface AutomationTrigger {
     | { kind: "any" | "earlier" | "later" }
     | { kind: "statuses"; statuses: string[] }
     | null;
+  /** For `channel_event`: the channel connection it watches, and the one
+   *  conversation of it when it names one. */
+  channel_connection_id: string | null;
+  channel_conversation_id: string | null;
   created_at: string;
 }
 
