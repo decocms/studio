@@ -30,7 +30,10 @@ export function useScheduleStatusLabel(): (status: ScheduleStatus) => string {
         : t("sectionsEditor.variantSchedule.ended");
 }
 
-/** A dated variant's second line: its status and its whole dates, unclipped. */
+/**
+ * A dated variant's second line: its status and, for a campaign, its whole
+ * dates, unclipped.
+ */
 export function VariantScheduleDetails({
   schedule,
   className,
@@ -46,10 +49,11 @@ export function VariantScheduleDetails({
         className,
       )}
     >
-      <span className="mt-1.5">
+      {/* As tall as the first line, so the dot sits on its middle. */}
+      <span className="flex h-4 shrink-0 items-center">
         <ScheduleStatusDot status={schedule.status} />
       </span>
-      <span className="min-w-0 break-words">
+      <span className="min-w-0 break-words leading-4">
         <span
           className={cn(
             schedule.status === "live" && "font-medium text-success",
@@ -57,7 +61,8 @@ export function VariantScheduleDetails({
         >
           {statusLabel(schedule.status)}
         </span>
-        {schedule.dates && <> · {schedule.dates}</>}
+        {/* A date rule's own label already is its dates. */}
+        {schedule.name !== null && schedule.dates && <> · {schedule.dates}</>}
       </span>
     </span>
   );

@@ -5119,7 +5119,7 @@ export function SectionsEditor({
                     </TooltipContent>
                   </Tooltip>
                 )}
-                <div className="flex min-w-0 flex-1 flex-col leading-tight">
+                <div className="flex min-w-16 flex-1 flex-col leading-tight">
                   <span className="truncate text-sm font-semibold">
                     {headerTitle}
                   </span>

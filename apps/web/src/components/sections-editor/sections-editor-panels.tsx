@@ -584,11 +584,18 @@ export function HeaderSelectTrigger({
       <button
         type="button"
         title={title}
-        className={HEADER_SELECT_TRIGGER_CLASS}
+        className={cn(
+          HEADER_SELECT_TRIGGER_CLASS,
+          // A long campaign name gives way before the page's name does.
+          wide && "min-w-0 shrink",
+        )}
       >
         {icon}
         <span
-          className={cn("truncate", wide ? "max-w-[200px]" : "max-w-[120px]")}
+          className={cn(
+            "truncate",
+            wide ? "min-w-0 max-w-[200px]" : "max-w-[120px]",
+          )}
         >
           {label}
         </span>
