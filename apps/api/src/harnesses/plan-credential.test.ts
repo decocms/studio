@@ -167,6 +167,15 @@ describe("isPlanAuthRejection", () => {
     );
   });
 
+  test("matches the error the harness runner ends a run with at the CLI's first 401 retry", () => {
+    // packages/harness-runner/claude-code.ts `linkedPlanAuthRetryError`.
+    expect(
+      isPlanAuthRejection(
+        "harness_crashed: Failed to authenticate. API Error: 401 authentication_error: the linked plan's token was refused (GitHub Copilot); stopped at the CLI's first retry",
+      ),
+    ).toBe(true);
+  });
+
   test("needs both the 401 and the token wording", () => {
     expect(isPlanAuthRejection("API Error: 401 Unauthorized")).toBe(false);
     expect(isPlanAuthRejection("token authentication failed")).toBe(false);
