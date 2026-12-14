@@ -1693,11 +1693,18 @@ function RoleDetailPageInner({
         const slugChanged = newSlug !== oldSlug;
         // Better Auth's updateRole refuses resources outside its static
         // statement (connections, models, projects); the tool takes them.
-        await studio.call("ORGANIZATION_ROLE_UPDATE", {
+        const updated = await studio.call("ORGANIZATION_ROLE_UPDATE", {
           role: oldSlug,
           permission,
           ...(slugChanged ? { rename_to: newSlug } : {}),
         });
+        if (updated.removed_unknown_tools.length > 0) {
+          toast.warning(
+            t("settings.orgRoleDetail.removedUnknownTools", {
+              tools: updated.removed_unknown_tools.join(", "),
+            }),
+          );
+        }
         await syncMembers(
           slugChanged ? newSlug : oldSlug,
           slugChanged ? oldSlug : undefined,

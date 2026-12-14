@@ -250,11 +250,28 @@ describe("custom roles through the tools", () => {
     await setRole(ORG_ID, "bot-extras", {
       self: ["MONITORING_STATS", "OLD_TOOL"],
     });
-    await update(
+    const result = await update(
       { role: "bot-extras", remove_tools: { self: ["OLD_TOOL"] } },
       cliAdmin,
     );
     expect(await stored()).toEqual({ self: ["MONITORING_STATS"] });
+    expect(result.removed_unknown_tools).toEqual([]);
+  });
+
+  it("drops tools Studio no longer has on any change and reports them", async () => {
+    await setRole(ORG_ID, "bot-extras", {
+      self: ["MONITORING_STATS", "OLD_TOOL"],
+      conn_a: ["X"],
+    });
+    const result = await update(
+      { role: "bot-extras", add_tools: { self: ["CHANNELS_ACTION_SEND"] } },
+      cliAdmin,
+    );
+    expect(result.removed_unknown_tools).toEqual(["OLD_TOOL"]);
+    expect(await stored()).toEqual({
+      self: ["CHANNELS_ACTION_SEND", "MONITORING_STATS"],
+      conn_a: ["X"],
+    });
   });
 
   it("an API key can't grant more than its own allowlist", async () => {
@@ -535,24 +552,42 @@ describe("custom roles through the tools", () => {
 
   it("replaces a role's whole permission map", async () => {
     await setRole(ORG_ID, "support", {
-      self: ["MONITORING_STATS", "OLD_TOOL"],
+      self: ["MONITORING_STATS", "OLD_TOOL", "!OLD_DENIED"],
     });
-    const { role } = await update(
-      { role: "support", permission: { ...FULL_MAP, self: ["OLD_TOOL"] } },
+    const { role, removed_unknown_tools } = await update(
+      {
+        role: "support",
+        permission: {
+          ...FULL_MAP,
+          self: [...(FULL_MAP.self ?? []), "OLD_TOOL", "!OLD_DENIED"],
+        },
+      },
       cliOwner,
     );
-    // A tool name already on the role is kept even when Studio no longer has it.
-    expect(role.permission).toEqual({ ...FULL_MAP, self: ["OLD_TOOL"] });
-    expect(await stored(ORG_ID, "support")).toEqual({
-      ...FULL_MAP,
-      self: ["OLD_TOOL"],
-    });
+    // Tools already on the role that Studio no longer has are dropped and
+    // reported instead of blocking the save.
+    expect(removed_unknown_tools).toEqual(["OLD_TOOL", "!OLD_DENIED"]);
+    expect(role.permission).toEqual(FULL_MAP);
+    expect(await stored(ORG_ID, "support")).toEqual(FULL_MAP);
+
+    // A role left with only stale tools loses its self list.
+    await setRole(ORG_ID, "support", { self: ["OLD_TOOL"], models: ["*:*"] });
+    const onlyStale = await update(
+      { role: "support", permission: { self: ["OLD_TOOL"], models: ["*:*"] } },
+      cliOwner,
+    );
+    expect(onlyStale.removed_unknown_tools).toEqual(["OLD_TOOL"]);
+    expect(await stored(ORG_ID, "support")).toEqual({ models: ["*:*"] });
+
+    // An unknown tool the role didn't hold is refused, and nothing changes.
+    await setRole(ORG_ID, "support", { self: ["OLD_TOOL"] });
     await expect(
       update(
-        { role: "support", permission: { self: ["NEW_UNKNOWN"] } },
+        { role: "support", permission: { self: ["OLD_TOOL", "NEW_UNKNOWN"] } },
         cliOwner,
       ),
-    ).rejects.toThrow("Unknown Studio tool");
+    ).rejects.toThrow("Unknown Studio tool: NEW_UNKNOWN.");
+    expect(await stored(ORG_ID, "support")).toEqual({ self: ["OLD_TOOL"] });
     expect(
       ORGANIZATION_ROLE_UPDATE.inputSchema.safeParse({
         role: "support",
@@ -560,6 +595,58 @@ describe("custom roles through the tools", () => {
         add_capabilities: ["channels:read"],
       }).success,
     ).toBe(false);
+  });
+
+  it("saves the resource keys stored roles use, empty lists included", async () => {
+    // Virtual MCP ids, org-prefixed connection ids and Better Auth's own
+    // statements sit next to `conn_…` keys in stored roles; only `self`
+    // names are checked against Studio's tools.
+    const shapes: Permission = {
+      self: ["*", "!API_KEY_CREATE"],
+      conn_a: ["*"],
+      vir_example: ["*"],
+      org_example_self: ["*"],
+      "org_example_community-registry": ["SOME_TOOL"],
+      organization: [],
+      member: [],
+      invitation: [],
+      team: [],
+      ac: ["read"],
+      connections: ["*"],
+      projects: ["*"],
+      models: ["*:*"],
+    };
+    await create({ role: "legacy", permission: shapes }, cliOwner);
+    expect(await stored(ORG_ID, "legacy")).toEqual(shapes);
+    const { role, removed_unknown_tools } = await update(
+      { role: "legacy", permission: shapes },
+      cliAdmin,
+    );
+    expect(removed_unknown_tools).toEqual([]);
+    expect(role.permission).toEqual(shapes);
+    expect(await stored(ORG_ID, "legacy")).toEqual(shapes);
+  });
+
+  it("edits a bot-extras role stored as an empty map", async () => {
+    await setRole(ORG_ID, "bot-extras", {});
+    expect(
+      (
+        await ORGANIZATION_ROLE_GET.handler(
+          { role: "bot-extras" },
+          makeCtx("ORGANIZATION_ROLE_GET", cliOwner),
+        )
+      ).role.permission,
+    ).toEqual({});
+    await update(
+      { role: "bot-extras", add_tools: { self: ["MONITORING_STATS"] } },
+      cliOwner,
+    );
+    expect(await stored()).toEqual({ self: ["MONITORING_STATS"] });
+    await update({ role: "bot-extras", permission: {} }, cliOwner);
+    expect(await stored()).toEqual({});
+    await expect(
+      create({ role: "bot-extras", permission: {} }, cliOwner),
+    ).rejects.toThrow("already exists");
   });
 
   it("renames a role and the members holding it", async () => {

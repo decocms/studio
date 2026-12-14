@@ -171,24 +171,53 @@ function toolsOf(
   return out;
 }
 
+/** The tool an entry names: `!name` denies `name`. */
+function toolOf(entry: string): string {
+  return entry.startsWith("!") ? entry.slice(1) : entry;
+}
+
+/** `self` entries naming a tool Studio doesn't have. */
+function unknownStudioTools(permission: Permission): string[] {
+  return (permission.self ?? []).filter((entry) => {
+    const name = toolOf(entry);
+    return name !== "*" && !studioToolNames().has(name);
+  });
+}
+
 /**
  * Only Studio's own tools can be named under `self`, as in Better Auth's
- * statement. Names in `keep` (already on the role) pass, so a tool Studio
- * dropped doesn't block saving the role.
+ * statement. A tool already on the role passes here; the save drops it.
  */
 function refuseUnknownStudioTools(
   permission: Permission,
-  keep: readonly string[] = [],
+  current: Permission = {},
 ): void {
-  const unknown = (permission.self ?? []).filter((entry) => {
-    const name = entry.startsWith("!") ? entry.slice(1) : entry;
-    return (
-      name !== "*" && !studioToolNames().has(name) && !keep.includes(entry)
-    );
-  });
+  const onRole = new Set((current.self ?? []).map(toolOf));
+  const unknown = unknownStudioTools(permission).filter(
+    (entry) => !onRole.has(toolOf(entry)),
+  );
   if (unknown.length > 0) {
     throw new Error(`Unknown Studio tool: ${unknown.join(", ")}.`);
   }
+}
+
+/**
+ * `permission` without the `self` entries naming tools Studio no longer has,
+ * and those entries. The caller has refused unknown tools that weren't on
+ * the role already, so only stale ones are left to drop.
+ */
+export function dropUnknownStudioTools(permission: Permission): {
+  permission: Permission;
+  removed: string[];
+} {
+  const removed = unknownStudioTools(permission);
+  if (removed.length === 0) return { permission, removed };
+  const { self = [], ...rest } = permission;
+  const kept = self.filter((entry) => !removed.includes(entry));
+  return {
+    permission: kept.length > 0 ? { ...rest, self: kept } : rest,
+    removed,
+  };
 }
 
 /** What a permission map grants: `!` entries and empty lists grant nothing. */
@@ -401,7 +430,7 @@ export const ORGANIZATION_ROLE_CREATE = defineTool({
 export const ORGANIZATION_ROLE_UPDATE = defineTool({
   name: "ORGANIZATION_ROLE_UPDATE",
   description:
-    'Add or remove permissions on a custom role of this organization, as Settings → Roles does. Give capability ids (e.g. ["channels:read", "channels:send"]) and/or tools by resource (e.g. {"self": ["CHANNELS_ACTION_SEND"]}, {"conn_abc123": ["SOME_TOOL"]}); everything else on the role stays as it is. Or give `permission` to replace the whole map. `rename_to` renames the role, members holding it included. Only an owner or admin can, only for custom roles, and only with permissions they hold themselves. Every member with the role gets the change at once.',
+    'Add or remove permissions on a custom role of this organization, as Settings → Roles does. Give capability ids (e.g. ["channels:read", "channels:send"]) and/or tools by resource (e.g. {"self": ["CHANNELS_ACTION_SEND"]}, {"conn_abc123": ["SOME_TOOL"]}); everything else on the role stays as it is. Or give `permission` to replace the whole map. `rename_to` renames the role, members holding it included. Studio tools on the role that Studio no longer has are taken off on save and listed in `removed_unknown_tools`. Only an owner or admin can, only for custom roles, and only with permissions they hold themselves. Every member with the role gets the change at once.',
   annotations: {
     title: "Update Role",
     readOnlyHint: false,
@@ -448,7 +477,14 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
           "Give either the whole permission map or add_*/remove_* changes, not both.",
       },
     ),
-  outputSchema: z.object({ role: RoleSchema }),
+  outputSchema: z.object({
+    role: RoleSchema,
+    removed_unknown_tools: z
+      .array(z.string())
+      .describe(
+        "Studio tools (`self` entries) the role held that Studio no longer has; they were taken off the role.",
+      ),
+  }),
   handler: async (input, ctx) => {
     const org = await caller(ctx);
     refuseNonEditor(ctx);
@@ -482,13 +518,18 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
       await refuseUngrantable(ctx, add);
     }
 
+    let removedUnknownTools: string[] = [];
     const result = await ctx.storage.organizationRoles.updatePermission(
       org.id,
       input.role,
       (current) => {
-        if (!replace) return applyRoleChange(current, add, remove);
-        refuseUnknownStudioTools(replace, current.self);
-        return replace;
+        // New unknown tools are refused; ones already on the role are
+        // dropped and reported, so a tool Studio removed doesn't block a save.
+        if (replace) refuseUnknownStudioTools(replace, current);
+        const next = replace ?? applyRoleChange(current, add, remove);
+        const dropped = dropUnknownStudioTools(next);
+        removedUnknownTools = dropped.removed;
+        return dropped.permission;
       },
       input.rename_to,
     );
@@ -500,12 +541,14 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
       ...(name !== input.role ? { renamed_to: name } : {}),
       added: replace ? null : add,
       removed: replace ? null : remove,
+      removed_unknown_tools: removedUnknownTools,
       permission_before: result.before.permission,
       permission_after: result.after,
     });
 
     return {
       role: viewOf({ ...result.before, role: name, permission: result.after }),
+      removed_unknown_tools: removedUnknownTools,
     };
   },
 });

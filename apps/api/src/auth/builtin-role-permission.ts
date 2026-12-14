@@ -37,15 +37,19 @@
  *   - An empty request `{}`: Better Auth denies ("Not authorized"); this grants,
  *     like `checkApiKeyPermission` and `checkRolePermission` do for keys and
  *     custom roles.
- *   - An empty action list (`{ member: [] }`): granted when the key exists,
- *     the same as Better Auth 1.4.22.
+ *   - A request with an empty action list (`{ member: [] }`): granted when
+ *     the key exists, the same as Better Auth 1.4.22.
  *   - Several resources, one granted by the role's `"*"` and another by a
  *     literal action: each Better Auth probe needs every resource, so it
- *     denies; this grants. Only a statement holding `"*"` tells them apart,
- *     and only owner/admin hold one, which bypass before Flow 2.
- * Newer Better Auth (1.7.x) denies an empty action list, merges a stored row
- * into the static role of the same name, skips unknown resources under the
- * "OR" connector (Studio never passes one) and caches roles per request.
+ *     denies; this grants. Only a statement holding `"*"` tells them apart.
+ *     Among the static statements this matcher reads, only owner/admin hold
+ *     one, and they bypass before Flow 2. Custom roles do hold `"*"` (on
+ *     connections, `self` and the scope keys), but they never reach this
+ *     matcher: Flow 2 decides them with `checkRolePermission`.
+ * Newer Better Auth (1.7.x) denies a request with an empty action list (a
+ * stored empty list still grants nothing), merges a stored row into the
+ * static role of the same name, skips unknown resources under the "OR"
+ * connector (Studio never passes one) and caches roles per request.
  *
  * FALL-BACK (fail-safe to existing behavior)
  * ------------------------------------------

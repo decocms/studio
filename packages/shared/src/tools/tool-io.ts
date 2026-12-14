@@ -3760,6 +3760,7 @@ export interface StudioToolIO {
         permission: Record<string, string[]>;
         capabilities: string[];
       };
+      removed_unknown_tools: string[];
     };
   };
   ORGANIZATION_BILLING_CHECKOUT_START: {

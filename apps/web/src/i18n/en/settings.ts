@@ -960,6 +960,8 @@ export const settings = {
   "settings.orgRoleDetail.roleCreatedSuccessfully":
     "Role created successfully!",
   "settings.orgRoleDetail.roleName": "Role name",
+  "settings.orgRoleDetail.removedUnknownTools":
+    "Removed tools Studio no longer has: {tools}",
   "settings.orgRoleDetail.roleNameIsRequired": "Role name is required",
   "settings.orgRoleDetail.roleUpdatedSuccessfully":
     "Role updated successfully!",
