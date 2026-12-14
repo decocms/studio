@@ -116,6 +116,27 @@ export function roleNameFromLabel(label: string): string {
 }
 
 /**
+ * True if `role` names exactly one role: not empty, no comma, no surrounding
+ * whitespace. Better Auth joins a role array with "," before storing it, so an
+ * entry like `"user,owner"` is stored as two roles while a check that compares
+ * whole entries sees neither.
+ */
+export function isSingleRole(role: string): boolean {
+  const roles = rolesOf(role);
+  return roles.length === 1 && roles[0] === role;
+}
+
+/**
+ * True if `role` is a well-formed `member.role` value: one or more single
+ * roles joined by ",", none empty or padded (`" owner"` is rejected, since
+ * `rolesOf` would later read it as `owner`).
+ */
+export function isRoleList(role: string): boolean {
+  const roles = rolesOf(role);
+  return roles.length > 0 && roles.join(",") === role;
+}
+
+/**
  * Validate that the caller's role is allowed to assign the target role(s).
  * Owners can assign any role. Admins can assign "user" or "admin" but NOT
  * "owner" — preventing vertical privilege escalation.
@@ -124,6 +145,10 @@ export function roleNameFromLabel(label: string): string {
  * multi-role members (stored comma-joined), so every entry must be checked —
  * validating only the first element would let an admin smuggle "owner" in
  * alongside an allowed role (e.g. `["user", "owner"]`).
+ *
+ * Each entry must be a single role (`isSingleRole`): `["user,owner"]` would
+ * pass a whole-entry `!== "owner"` check and still be stored as owner, and
+ * `"support, owner"` or `" owner"` would be read as owner once trimmed.
  *
  * `callerRole` can ALSO be that same comma-joined string (Better Auth's
  * `parseRoles` joins an assigned role array before storing `member.role`), so
@@ -135,11 +160,13 @@ export function canAssignRole(
   targetRole: string | string[],
 ): boolean {
   const targetRoles = Array.isArray(targetRole) ? targetRole : [targetRole];
-  if (targetRoles.length === 0) return false;
+  if (targetRoles.length === 0 || !targetRoles.every(isSingleRole)) {
+    return false;
+  }
   const callerRoles = callerRole ? callerRole.split(",") : [];
   if (callerRoles.includes("owner")) return true;
   if (callerRoles.includes("admin")) {
-    return targetRoles.every((r) => r !== "owner");
+    return !targetRoles.flatMap(rolesOf).includes("owner");
   }
   return false;
 }
