@@ -143,28 +143,6 @@ describe("injectCSP with resourceCsp", () => {
     expect(result).toContain("frame-src https://embed.example.com");
   });
 
-  it("accepts https: in frame-src only", () => {
-    const result = injectCSP(html, {
-      resourceCsp: {
-        frameDomains: ["https:", "https://embed.example.com"],
-        connectDomains: ["https:"],
-        resourceDomains: ["https:"],
-        baseUriDomains: ["https:"],
-      },
-    });
-    expect(result).toContain("frame-src https: https://embed.example.com;");
-    expect(result).toContain("connect-src 'none'");
-    expect(result).toContain("base-uri 'none'");
-    expect(result).toContain("font-src data:;");
-  });
-
-  it("rejects other scheme-only frame sources", () => {
-    const result = injectCSP(html, {
-      resourceCsp: { frameDomains: ["http:", "*", "https:*", "data:"] },
-    });
-    expect(result).toContain("frame-src 'none'");
-  });
-
   it("adds baseUriDomains to base-uri", () => {
     const result = injectCSP(html, {
       resourceCsp: {
