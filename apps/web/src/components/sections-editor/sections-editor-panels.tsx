@@ -49,6 +49,12 @@ import { validatePagePath } from "./page-path-utils";
 import { useNewBlocksEditor } from "@/hooks/use-new-blocks-editor";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useT } from "@/i18n/use-t.ts";
+import type { VariantSchedule } from "./variant-schedule";
+import {
+  ScheduleStatusDot,
+  useScheduleStatusLabel,
+  VariantScheduleDetails,
+} from "./variant-schedule-view";
 
 /**
  * A default of `[]` is a NEW array on every render, so anything derived from
@@ -560,15 +566,40 @@ export const HEADER_SELECT_TRIGGER_CLASS = cn(
 export function HeaderSelectTrigger({
   icon,
   label,
+  status,
+  title,
+  wide,
 }: {
   icon: ReactNode;
   label: string;
+  /** Trails the label: e.g. whether the chosen variant is live. */
+  status?: ReactNode;
+  /** The whole choice, for when the pill clips it. */
+  title?: string;
+  /** Room for a longer name, such as a campaign's. */
+  wide?: boolean;
 }) {
   return (
     <DropdownMenuTrigger asChild>
-      <button type="button" className={HEADER_SELECT_TRIGGER_CLASS}>
+      <button
+        type="button"
+        title={title}
+        className={cn(
+          HEADER_SELECT_TRIGGER_CLASS,
+          // A long campaign name gives way before the page's name does.
+          wide && "min-w-0 shrink",
+        )}
+      >
         {icon}
-        <span className="max-w-[120px] truncate">{label}</span>
+        <span
+          className={cn(
+            "truncate",
+            wide ? "min-w-0 max-w-[200px]" : "max-w-[120px]",
+          )}
+        >
+          {label}
+        </span>
+        {status}
         <ChevronDown className="size-3 shrink-0" />
       </button>
     </DropdownMenuTrigger>
@@ -582,7 +613,8 @@ export function HeaderSelectOptions({
   onSelect,
 }: {
   heading: string;
-  options: Array<{ label: string }>;
+  /** `details` renders under the label, unclipped. */
+  options: Array<{ label: string; details?: ReactNode }>;
   activeIndex: number;
   onSelect: (index: number) => void;
 }) {
@@ -599,10 +631,18 @@ export function HeaderSelectOptions({
           <Check
             className={cn(
               "size-3.5",
+              option.details && "mt-0.5 self-start",
               index === activeIndex ? "opacity-100" : "opacity-0",
             )}
           />
-          <span className="truncate">{option.label}</span>
+          {option.details ? (
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate">{option.label}</span>
+              {option.details}
+            </span>
+          ) : (
+            <span className="truncate">{option.label}</span>
+          )}
         </DropdownMenuItem>
       ))}
     </>
@@ -611,31 +651,57 @@ export function HeaderSelectOptions({
 
 export function VariantSelect({
   variants,
+  schedules,
   activeIndex,
   onSelect,
   onManage,
   onRemoveAll,
 }: {
   variants: Array<{ label: string }>;
+  /** Per variant, its dates when it is scheduled (`variantSchedule`). */
+  schedules?: ReadonlyArray<VariantSchedule | null>;
   activeIndex: number;
   onSelect: (index: number) => void;
   onManage: () => void;
   onRemoveAll: () => void;
 }) {
   const t = useT();
+  const statusLabel = useScheduleStatusLabel();
   const active = variants[activeIndex];
   if (!active) return null;
+  const activeSchedule = schedules?.[activeIndex] ?? null;
+  const anyScheduled = !!schedules?.some((schedule) => schedule !== null);
 
   return (
     <DropdownMenu>
       <HeaderSelectTrigger
         icon={<LayersThree01 className="size-3.5 shrink-0" />}
-        label={active.label}
+        label={activeSchedule?.name ?? active.label}
+        status={
+          activeSchedule && <ScheduleStatusDot status={activeSchedule.status} />
+        }
+        title={
+          activeSchedule
+            ? [active.label, statusLabel(activeSchedule.status)].join(" · ")
+            : active.label
+        }
+        wide={anyScheduled}
       />
-      <DropdownMenuContent align="end" className="w-52">
+      <DropdownMenuContent
+        align="end"
+        className={cn(anyScheduled ? "w-80" : "w-52")}
+      >
         <HeaderSelectOptions
           heading={t("sectionsEditor.pageVariantTabs.variantsLabel")}
-          options={variants}
+          options={variants.map((variant, index) => {
+            const schedule = schedules?.[index] ?? null;
+            return schedule
+              ? {
+                  label: schedule.name ?? variant.label,
+                  details: <VariantScheduleDetails schedule={schedule} />,
+                }
+              : { label: variant.label };
+          })}
           activeIndex={activeIndex}
           onSelect={onSelect}
         />
