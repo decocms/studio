@@ -4835,7 +4835,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -5435,7 +5434,6 @@ export interface StudioToolIO {
                 | null
                 | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
-              pullRequestDrafts?: boolean | null | undefined;
             }
           | null
           | undefined;
@@ -5663,7 +5661,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -5937,7 +5934,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -6202,7 +6198,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -6475,7 +6470,6 @@ export interface StudioToolIO {
                 | null
                 | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
-              pullRequestDrafts?: boolean | null | undefined;
             }
           | null
           | undefined;
@@ -6711,7 +6705,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -6974,7 +6967,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -8691,7 +8683,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
