@@ -101,9 +101,10 @@ async function dexPrompt(ctx: StudioContext): Promise<string> {
     : base;
 }
 
-/** A comment's text without its origin marker or other HTML comments. */
+/** A comment's text up to its origin marker, which only routes it. */
 function plainComment(body: string): string {
-  return body.replace(/<!--[\s\S]*?-->/g, "").trim();
+  const marker = body.indexOf("<!-- deco:origin ");
+  return (marker === -1 ? body : body.slice(0, marker)).trim();
 }
 
 async function activeCards(
