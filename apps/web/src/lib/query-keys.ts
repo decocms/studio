@@ -1000,9 +1000,12 @@ export const KEYS = {
     ["monitor", org, "source-icons"] as const,
   /** Every alerts read of the org, so one event refreshes them all. */
   alertsAll: (org: string) => ["alerts", org] as const,
-  /** The org's open or acked alerts (`ALERTS_LIST`). */
-  alerts: (org: string, status: "open" | "acked") =>
+  /** The org's open, acked or latest alerts (`ALERTS_LIST`). */
+  alerts: (org: string, status: "open" | "recent") =>
     ["alerts", org, status] as const,
+  /** Acked alerts created between two local days (empty = no bound). */
+  alertsHistory: (org: string, from: string, to: string) =>
+    ["alerts", org, "acked", from, to] as const,
   alertRules: (org: string) => ["alert-rules", org] as const,
   alertEmails: (org: string, userId: string) =>
     ["alert-emails", org, userId] as const,

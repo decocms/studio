@@ -380,6 +380,8 @@ export interface AlertEmailSubscriptionsTable {
   organization_id: string;
   user_id: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
+  /** Only critical alerts (migration 303). */
+  only_critical: ColumnType<boolean, boolean | undefined, boolean>;
 }
 
 /** An outside channel's account and the Studio user it is (migration 271). */

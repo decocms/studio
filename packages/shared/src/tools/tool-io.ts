@@ -522,6 +522,8 @@ export interface StudioToolIO {
       status?: "open" | "acked" | "all" | undefined;
       limit?: number | undefined;
       cursor?: string | undefined;
+      since?: string | undefined;
+      until?: string | undefined;
     };
     output: {
       alerts: {

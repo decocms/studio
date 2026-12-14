@@ -42,6 +42,7 @@ import * as migration299dexeveryorg from "./299-dex-every-org";
 import * as migration300wordpressconnectstates from "./300-wordpress-connect-states";
 import * as migration301jirachannelconnections from "./301-jira-channel-connections";
 import * as migration302jirawebhooksigning from "./302-jira-webhook-signing";
+import * as migration303alertemailfilters from "./303-alert-email-filters";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -645,6 +646,7 @@ const migrations: Record<string, Migration> = {
   "300-wordpress-connect-states": migration300wordpressconnectstates,
   "301-jira-channel-connections": migration301jirachannelconnections,
   "302-jira-webhook-signing": migration302jirawebhooksigning,
+  "303-alert-email-filters": migration303alertemailfilters,
 };
 
 export default migrations;

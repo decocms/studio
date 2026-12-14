@@ -859,6 +859,10 @@ export function DayInput({
     month: "short",
     year: "numeric",
   });
+  const short = date.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+  });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -869,8 +873,17 @@ export function DayInput({
           className="tnum gap-1 font-normal"
         >
           <Calendar size={14} />
-          {value === max ? `${t("orderMonitor.today")} · ${label}` : label}
-          <ChevronDown size={14} className="text-muted-foreground" />
+          {/* A phone's top bar has room for the day alone. */}
+          <span className="sm:hidden">
+            {value === max ? t("orderMonitor.today") : short}
+          </span>
+          <span className="hidden sm:inline">
+            {value === max ? `${t("orderMonitor.today")} · ${label}` : label}
+          </span>
+          <ChevronDown
+            size={14}
+            className="hidden text-muted-foreground sm:block"
+          />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-auto p-0">

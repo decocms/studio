@@ -11,11 +11,16 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+import { z } from "zod";
 import { toast } from "sonner";
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import { authClient } from "@/lib/auth-client";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
+import {
+  type DayRange,
+  rangeBounds,
+} from "@/components/monitor/history-filter";
 import { alertsWatchView } from "./watch-sse-pool";
 
 export type Alert = StudioToolIO["ALERTS_LIST"]["output"]["alerts"][number];
@@ -64,8 +69,9 @@ export function useAlerts(orgSlug: string) {
   useLiveAlerts(orgSlug);
 
   const ack = useMutation({
-    mutationFn: (id: string) => studio.call("ALERT_ACK", { id }),
-    onMutate: async (id) => {
+    mutationFn: ({ id, note }: { id: string; note?: string }) =>
+      studio.call("ALERT_ACK", note ? { id, note } : { id }),
+    onMutate: async ({ id }) => {
       // Cancel a stale in-flight refetch, or it can bring the row back.
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData<Alert[]>(queryKey, (alerts) =>
@@ -79,36 +85,72 @@ export function useAlerts(orgSlug: string) {
   return {
     alerts: query.data ?? [],
     loading: query.isLoading,
-    ack: (id: string) => ack.mutate(id),
+    ack: (id: string, note?: string, onFailed?: () => void) =>
+      ack.mutate({ id, note }, { onError: () => onFailed?.() }),
   };
 }
 
-/** The acked alerts, newest first, a page at a time. */
-export function useAckedAlerts(orgSlug: string) {
+/** Acked alerts, newest first; `range` (local days, both included) bounds them. */
+export function useAckedAlerts(orgSlug: string, range: DayRange | null = null) {
   const studio = useStudioTools();
   const query = useInfiniteQuery({
-    queryKey: KEYS.alerts(orgSlug, "acked"),
+    queryKey: KEYS.alertsHistory(orgSlug, range?.from ?? "", range?.to ?? ""),
     queryFn: ({ pageParam }) =>
       studio.call("ALERTS_LIST", {
         status: "acked",
         limit: PAGE,
+        ...(range ? rangeBounds(range) : {}),
         ...(pageParam ? { cursor: pageParam } : {}),
       }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
   useLiveAlerts(orgSlug);
+  // Not while a live event refetches the loaded pages: a next page would
+  // cancel that refetch and append to the stale list.
+  const loadMore = () => {
+    if (query.hasNextPage && !query.isFetching) {
+      void query.fetchNextPage({ cancelRefetch: false });
+    }
+  };
   return {
+    pages: query.data?.pages.map((p) => p.alerts) ?? [],
     alerts: query.data?.pages.flatMap((p) => p.alerts) ?? [],
     loading: query.isLoading,
     hasMore: query.hasNextPage,
     loadingMore: query.isFetchingNextPage,
-    loadMore: () => {
-      if (query.hasNextPage && !query.isFetchingNextPage) {
-        void query.fetchNextPage();
-      }
-    },
+    loadMore,
   };
+}
+
+/** Most alerts a 30-day count reads; past it the counts are a floor. */
+const RECENT_MAX = 1_000;
+
+/** The org's alerts of the last 30 days, open and acked, for how often each
+ * rule fires. */
+export function useRecentAlerts(orgSlug: string) {
+  const studio = useStudioTools();
+  const query = useQuery({
+    queryKey: KEYS.alerts(orgSlug, "recent"),
+    queryFn: async () => {
+      const since = new Date(Date.now() - 30 * 24 * 3_600_000).toISOString();
+      const alerts: Alert[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await studio.call("ALERTS_LIST", {
+          status: "all",
+          limit: OPEN_LIMIT,
+          since,
+          ...(cursor ? { cursor } : {}),
+        });
+        alerts.push(...page.alerts);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor && alerts.length < RECENT_MAX);
+      return alerts;
+    },
+  });
+  useLiveAlerts(orgSlug);
+  return { alerts: query.data ?? [], loading: query.isLoading };
 }
 
 /** The rules' thresholds, the org's own or the defaults. */
@@ -133,7 +175,16 @@ export function useAlertRules(orgSlug: string) {
   };
 }
 
-/** Whether the user gets the org's new alerts by email. */
+/**
+ * Which of the org's new alerts reach the user by email. `onlyCritical`
+ * stays undefined against a server that only knows on/off.
+ */
+const AlertEmailSettings = z.object({
+  subscribed: z.boolean(),
+  onlyCritical: z.boolean().optional(),
+});
+type AlertEmailSettings = z.infer<typeof AlertEmailSettings>;
+
 export function useAlertEmails(orgSlug: string) {
   const url = `/api/${encodeURIComponent(orgSlug)}/order-monitor/alert-emails`;
   const queryClient = useQueryClient();
@@ -145,26 +196,27 @@ export function useAlertEmails(orgSlug: string) {
     queryFn: async ({ signal }) => {
       const res = await fetch(url, { signal });
       if (!res.ok) throw new Error(`request failed (${res.status})`);
-      return ((await res.json()) as { subscribed: boolean }).subscribed;
+      return AlertEmailSettings.parse(await res.json());
     },
     enabled: !!orgSlug && !!userId,
     retry: false,
   });
   const set = useMutation({
-    mutationFn: async (subscribed: boolean) => {
+    mutationFn: async (next: Partial<AlertEmailSettings>) => {
       const res = await fetch(url, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ subscribed }),
+        body: JSON.stringify({ ...query.data, ...next }),
       });
       if (!res.ok) throw new Error(`request failed (${res.status})`);
-      return ((await res.json()) as { subscribed: boolean }).subscribed;
+      return AlertEmailSettings.parse(await res.json());
     },
-    onSuccess: (subscribed) => queryClient.setQueryData(queryKey, subscribed),
+    onSuccess: (saved) => queryClient.setQueryData(queryKey, saved),
     onError: (err) => toast.error(err.message),
   });
   return {
-    subscribed: query.data,
+    settings: query.data,
+    subscribed: query.data?.subscribed,
     failed: query.isError,
     retry: () => void query.refetch(),
     set: set.mutate,

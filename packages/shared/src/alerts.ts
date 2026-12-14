@@ -20,3 +20,22 @@ export const SITE_TRAFFIC_DEFAULT_THRESHOLDS: SiteTrafficThresholds = {
   visitors_drop: { threshold: 30, minVolume: 100 },
   pageviews_drop: { threshold: 30, minVolume: 300 },
 };
+
+export type AlertSeverity = "critical" | "warning";
+
+/**
+ * How bad an alert is, by its rule: a rule about money not coming in (orders
+ * falling, payments or checkouts failing) is critical; traffic and
+ * cancellations are a warning to look at.
+ */
+export function alertSeverity(rule: string): AlertSeverity {
+  switch (rule) {
+    case "orders_drop":
+    case "card_failures":
+    case "checkout_failures":
+    case "denied_spike":
+      return "critical";
+    default:
+      return "warning";
+  }
+}
