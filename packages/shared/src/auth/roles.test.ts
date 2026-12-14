@@ -1,5 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { canAssignRole, hasAdminRole, hasBotRole, rolesOf } from "./roles.ts";
+import {
+  canAssignRole,
+  hasAdminRole,
+  hasBotRole,
+  isValidRoleName,
+  roleNameFromLabel,
+  rolesOf,
+} from "./roles.ts";
 
 describe("canAssignRole", () => {
   it("owner can assign any role", () => {
@@ -116,5 +123,67 @@ describe("hasBotRole", () => {
     for (const role of ["bot-extras", "robot", "user", "", null, undefined]) {
       expect(hasBotRole(role)).toBe(false);
     }
+  });
+});
+
+describe("isValidRoleName", () => {
+  it("accepts lower-case letters, digits, hyphens and underscores", () => {
+    for (const name of ["support", "support-agents", "tier_2", "7days"]) {
+      expect(isValidRoleName(name)).toBe(true);
+    }
+    expect(isValidRoleName("a".repeat(100))).toBe(true);
+  });
+
+  it("refuses a comma, which would join several roles in member.role", () => {
+    expect(isValidRoleName("x,owner")).toBe(false);
+    expect(isValidRoleName("support,admin")).toBe(false);
+  });
+
+  it("refuses spaces, upper case, a leading separator and long names", () => {
+    for (const name of [
+      "",
+      "support agents",
+      "Support",
+      "-support",
+      "_support",
+      " support",
+      "a".repeat(101),
+      "suporte-técnico",
+    ]) {
+      expect(isValidRoleName(name)).toBe(false);
+    }
+  });
+
+  it("refuses Object.prototype member names", () => {
+    for (const name of ["constructor", "__proto__", "toString", "valueOf"]) {
+      expect(isValidRoleName(name)).toBe(false);
+    }
+  });
+});
+
+describe("roleNameFromLabel", () => {
+  it("turns a typed label into a valid role name", () => {
+    expect(roleNameFromLabel("Support Agents")).toBe("support-agents");
+    expect(roleNameFromLabel("  Suporte Técnico ")).toBe("suporte-tecnico");
+    expect(roleNameFromLabel("x,owner")).toBe("x-owner");
+    expect(roleNameFromLabel("Tier_2 / Ops!")).toBe("tier_2-ops");
+    expect(roleNameFromLabel("-- Lead --")).toBe("lead");
+  });
+
+  it("keeps a name that is already valid", () => {
+    for (const name of ["support-agents", "bot-extras", "tier_2"]) {
+      expect(roleNameFromLabel(name)).toBe(name);
+    }
+  });
+
+  it("is empty when nothing in the label can be kept", () => {
+    expect(roleNameFromLabel("")).toBe("");
+    expect(roleNameFromLabel("!!!")).toBe("");
+  });
+
+  it("never produces more than 100 characters or a trailing hyphen", () => {
+    const name = roleNameFromLabel(`${"a".repeat(99)} b`);
+    expect(name).toBe("a".repeat(99));
+    expect(isValidRoleName(roleNameFromLabel("A ".repeat(80)))).toBe(true);
   });
 });

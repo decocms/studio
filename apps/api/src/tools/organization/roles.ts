@@ -16,13 +16,17 @@ import {
   BOT_EXTRAS_ROLE,
   hasAdminRole,
   isStaticRole,
+  isValidRoleName,
+  rolesOf,
 } from "@decocms/shared/auth/roles";
 import {
   getCapabilitySections,
   getToolsByCategory,
 } from "@decocms/shared/tools/registry-metadata";
+import { defaultStatements } from "better-auth/plugins/organization/access";
 import { z } from "zod";
 import { checkRolePermission } from "@/auth/api-key-permissions";
+import { getBuiltinRoleStatements } from "@/auth/builtin-role-permission";
 import { ForbiddenError } from "@/core/access-control";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -37,11 +41,19 @@ import { posthog } from "@/posthog";
 import type { OrganizationRoleView } from "@/storage/organization-roles";
 import type { Permission } from "@/storage/types";
 
+/**
+ * An existing role's name. Older roles may predate the new-name pattern, so
+ * only what can never name a single role is refused: a comma (`member.role`
+ * joins roles with commas) and `Object.prototype` member names.
+ */
 const RoleNameSchema = z
   .string()
   .trim()
   .min(1)
   .max(100)
+  .refine((name) => !name.includes(",") && !(name in Object.prototype), {
+    message: "Not a role name.",
+  })
   .describe('The custom role\'s name, e.g. "bot-extras".');
 
 /**
@@ -70,13 +82,20 @@ const ToolsByResourceSchema = z.record(
 
 const CapabilityIdsSchema = z.array(z.string().min(1).max(100)).min(1).max(50);
 
-/** A name for a new or renamed role, stored lower-case as Better Auth does. */
+/**
+ * A name for a new or renamed role, stored lower-case as Better Auth does:
+ * lower-case letters, digits, `-` and `_` (see `isValidRoleName`).
+ */
 const NewRoleNameSchema = z
   .string()
   .trim()
   .toLowerCase()
   .min(1)
   .max(100)
+  .refine(isValidRoleName, {
+    message:
+      "Role names use lower-case letters, digits, hyphens and underscores, starting with a letter or digit.",
+  })
   .describe('Role name, e.g. "support-agents". Stored lower-case.');
 
 const MAX_PERMISSION_RESOURCES = 1000;
@@ -337,10 +356,54 @@ function refuseBuiltinName(name: string): void {
   }
 }
 
+/**
+ * Better Auth's own statement keys. They gate its organization endpoints
+ * (the organization itself, members, invitations, teams, roles), not Studio
+ * tools, so the owner/admin bypass in `canGrant` doesn't apply to them.
+ */
+const BETTER_AUTH_RESOURCES: ReadonlySet<string> = new Set(
+  Object.keys(defaultStatements),
+);
+
+/**
+ * Refuse Better Auth statement actions the caller's built-in roles don't hold
+ * (custom roles the caller holds don't count). Owner and admin both hold the
+ * org plugin's admin statement here, so neither can hand out
+ * `organization: ["delete"]` through a custom role.
+ */
+function refuseBeyondBuiltinStatement(
+  callerRole: string | undefined,
+  grants: Permission,
+): void {
+  const statements = getBuiltinRoleStatements([]);
+  const held = new Map<string, Set<string>>();
+  for (const role of rolesOf(callerRole)) {
+    if (!isStaticRole(role)) continue;
+    for (const [resource, actions] of Object.entries(statements[role] ?? {})) {
+      const set = held.get(resource) ?? new Set<string>();
+      for (const action of actions) set.add(action);
+      held.set(resource, set);
+    }
+  }
+  const beyond = Object.entries(grants).flatMap(([resource, actions]) =>
+    BETTER_AUTH_RESOURCES.has(resource)
+      ? actions
+          .filter((action) => !held.get(resource)?.has(action))
+          .map((action) => `${resource}:${action}`)
+      : [],
+  );
+  if (beyond.length > 0) {
+    throw new ForbiddenError(
+      `Insufficient privileges: a role cannot grant ${beyond.join(", ")}, which your role doesn't hold.`,
+    );
+  }
+}
+
 async function refuseUngrantable(
   ctx: StudioContext,
   grants: Permission,
 ): Promise<void> {
+  refuseBeyondBuiltinStatement(ctx.access.getRole(), grants);
   if (Object.keys(grants).length > 0 && !(await ctx.access.canGrant(grants))) {
     throw new ForbiddenError(
       "Insufficient privileges: a role cannot grant permissions beyond your own.",
@@ -432,7 +495,7 @@ export const ORGANIZATION_ROLE_CREATE = defineTool({
 export const ORGANIZATION_ROLE_UPDATE = defineTool({
   name: "ORGANIZATION_ROLE_UPDATE",
   description:
-    'Add or remove permissions on a custom role of this organization, as Settings → Roles does. Give capability ids (e.g. ["channels:read", "channels:send"]) and/or tools by resource (e.g. {"self": ["CHANNELS_ACTION_SEND"]}, {"conn_abc123": ["SOME_TOOL"]}); everything else on the role stays as it is. Or give `permission` to replace the whole map. `rename_to` renames the role, members holding it included. Studio tools on the role that Studio no longer has are taken off on save and listed in `removed_unknown_tools`. Only an owner or admin can, only for custom roles, and only with permissions they hold themselves. Every member with the role gets the change at once.',
+    'Add or remove permissions on a custom role of this organization, as Settings → Roles does. Give capability ids (e.g. ["channels:read", "channels:send"]) and/or tools by resource (e.g. {"self": ["CHANNELS_ACTION_SEND"]}, {"conn_abc123": ["SOME_TOOL"]}); everything else on the role stays as it is. Or give `permission` to replace the whole map. `rename_to` renames the role (lower-case letters, digits, hyphens and underscores), members, pending invitations and invite links holding it included. Studio tools on the role that Studio no longer has are taken off on save and listed in `removed_unknown_tools`. Only an owner or admin can, only for custom roles, and only with permissions they hold themselves. Every member with the role gets the change at once.',
   annotations: {
     title: "Update Role",
     readOnlyHint: false,
@@ -537,6 +600,10 @@ export const ORGANIZATION_ROLE_UPDATE = defineTool({
     );
     if (!result) throw new Error(`Role "${input.role}" not found.`);
     const name = input.rename_to ?? result.before.role;
+    // Their cached `member.role` still names the old role.
+    for (const userId of result.renamedMemberUserIds) {
+      ctx.invalidateMemberRole?.(userId, org.id);
+    }
 
     audit(ctx, org.id, "organization_role_updated", {
       role: input.role,

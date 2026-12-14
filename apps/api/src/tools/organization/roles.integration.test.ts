@@ -89,6 +89,8 @@ const ownerKey = (allowlist: Permission): Caller => ({
 describe("custom roles through the tools", () => {
   let database: StudioDatabase;
   let organizationRoles: OrganizationRoleStorage;
+  /** `userId@organizationId` of each cached member role invalidated. */
+  let invalidated: string[] = [];
 
   function makeCtx(toolName: string, caller: Caller): StudioContext {
     const boundAuth = createBoundAuthClient({
@@ -120,6 +122,9 @@ describe("custom roles through the tools", () => {
       ),
       boundAuth,
       storage: { organizationRoles },
+      invalidateMemberRole: (userId: string, organizationId: string) => {
+        invalidated.push(`${userId}@${organizationId}`);
+      },
     } as unknown as StudioContext;
   }
 
@@ -175,6 +180,7 @@ describe("custom roles through the tools", () => {
   });
 
   beforeEach(async () => {
+    invalidated = [];
     await sql`
       DELETE FROM "organizationRole"
       WHERE role NOT IN ('bot-extras', ${MEMBERS_MANAGE_ROLE})
@@ -671,6 +677,27 @@ describe("custom roles through the tools", () => {
         ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role
       `.execute(database.db);
     }
+    await sql`
+      INSERT INTO invitation (id, "organizationId", email, role, status, "expiresAt", "inviterId", "createdAt")
+      VALUES
+        ('inv_pending', ${ORG_ID}, 'pending@example.com', 'support', 'pending', ${now}, 'user_1', ${now}),
+        ('inv_accepted', ${ORG_ID}, 'accepted@example.com', 'support', 'accepted', ${now}, 'user_1', ${now}),
+        ('inv_other_org', ${OTHER_ORG_ID}, 'other@example.com', 'support', 'pending', ${now}, 'user_1', ${now})
+    `.execute(database.db);
+    await database.db
+      .insertInto("organization_invite_links")
+      .values(
+        ["oil_support", "oil_other_org"].map((id) => ({
+          id,
+          organization_id: id === "oil_support" ? ORG_ID : OTHER_ORG_ID,
+          token_hash: `hash_${id}`,
+          role: "support",
+          redirect_path: null,
+          created_by: null,
+          expires_at: new Date(Date.now() + 86_400_000),
+        })),
+      )
+      .execute();
     try {
       const { role } = await update(
         { role: "support", rename_to: "Help-Desk" },
@@ -691,6 +718,32 @@ describe("custom roles through the tools", () => {
         { id: "m_2", role: "help-desk,billing" },
         { id: "m_3", role: "supporters" },
       ]);
+      // Renamed members' cached roles go; m_3 never held the role.
+      expect(invalidated.sort()).toEqual(
+        [`test_user@${ORG_ID}`, `user_test@${ORG_ID}`].sort(),
+      );
+      // Pending invitations and invite links follow the rename; an accepted
+      // invitation and other organizations keep their role.
+      const { rows: invitations } = await sql<{ id: string; role: string }>`
+        SELECT id, role FROM invitation
+        WHERE id IN ('inv_pending', 'inv_accepted', 'inv_other_org')
+        ORDER BY id
+      `.execute(database.db);
+      expect(invitations).toEqual([
+        { id: "inv_accepted", role: "support" },
+        { id: "inv_other_org", role: "support" },
+        { id: "inv_pending", role: "help-desk" },
+      ]);
+      const links = await database.db
+        .selectFrom("organization_invite_links")
+        .select(["id", "role"])
+        .where("id", "in", ["oil_support", "oil_other_org"])
+        .orderBy("id")
+        .execute();
+      expect(links).toEqual([
+        { id: "oil_other_org", role: "support" },
+        { id: "oil_support", role: "help-desk" },
+      ]);
 
       await expect(
         update({ role: "help-desk", rename_to: MEMBERS_MANAGE_ROLE }, cliOwner),
@@ -705,6 +758,114 @@ describe("custom roles through the tools", () => {
       await sql`DELETE FROM "member" WHERE id IN ('m_1', 'm_2', 'm_3')`.execute(
         database.db,
       );
+      await sql`
+        DELETE FROM invitation
+        WHERE id IN ('inv_pending', 'inv_accepted', 'inv_other_org')
+      `.execute(database.db);
+      await sql`
+        DELETE FROM organization_invite_links
+        WHERE id IN ('oil_support', 'oil_other_org')
+      `.execute(database.db);
     }
+  });
+
+  it("refuses to rename a role onto a name a member already holds", async () => {
+    await setRole(ORG_ID, "support", { self: ["MONITORING_STATS"] });
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('m_ghost', 'user_test', ${ORG_ID}, 'user,ghost', ${new Date().toISOString()})
+      ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role
+    `.execute(database.db);
+    try {
+      await expect(
+        update({ role: "support", rename_to: "ghost" }, cliOwner),
+      ).rejects.toThrow("still held");
+      expect(await stored(ORG_ID, "support")).toEqual({
+        self: ["MONITORING_STATS"],
+      });
+    } finally {
+      await sql`DELETE FROM "member" WHERE id = 'm_ghost'`.execute(database.db);
+    }
+  });
+
+  it("accepts only one lower-case role name on create and rename", () => {
+    const createName = (role: string) =>
+      ORGANIZATION_ROLE_CREATE.inputSchema.safeParse({ role, permission: {} });
+    const renameTo = (rename_to: string) =>
+      ORGANIZATION_ROLE_UPDATE.inputSchema.safeParse({
+        role: "support",
+        rename_to,
+      }).success;
+    for (const name of [
+      "x,owner",
+      "support,admin",
+      "constructor",
+      "__proto__",
+      "support agents",
+      "-support",
+      "suporte técnico",
+      "a".repeat(101),
+    ]) {
+      expect(createName(name).success).toBe(false);
+      expect(renameTo(name)).toBe(false);
+    }
+    // Upper case and surrounding spaces are normalized, not refused.
+    expect(createName("  Support-Agents ").data?.role).toBe("support-agents");
+    expect(createName("TIER_2").data?.role).toBe("tier_2");
+    expect(renameTo("Help-Desk")).toBe(true);
+    // An existing role's name may predate the pattern, but never names
+    // several roles or an Object.prototype member.
+    const existing = (role: string) =>
+      ORGANIZATION_ROLE_GET.inputSchema.safeParse({ role }).success;
+    expect(existing("x,owner")).toBe(false);
+    expect(existing("constructor")).toBe(false);
+    expect(existing("Legacy Name")).toBe(true);
+  });
+
+  it("never grants Better Auth org actions beyond the caller's built-in role", async () => {
+    for (const caller of [cliAdmin, cliOwner]) {
+      await expect(
+        create(
+          { role: "org-deleters", permission: { organization: ["delete"] } },
+          caller,
+        ),
+      ).rejects.toThrow("organization:delete");
+      await expect(
+        create(
+          { role: "org-deleters", permission: { organization: ["*"] } },
+          caller,
+        ),
+      ).rejects.toThrow("organization:*");
+    }
+    await setRole(ORG_ID, "support", { self: ["MONITORING_STATS"] });
+    await expect(
+      update(
+        {
+          role: "support",
+          permission: { self: ["MONITORING_STATS"], organization: ["delete"] },
+        },
+        cliAdmin,
+      ),
+    ).rejects.toThrow("organization:delete");
+    expect(await stored(ORG_ID, "support")).toEqual({
+      self: ["MONITORING_STATS"],
+    });
+    // A custom role the caller also holds doesn't widen what they can grant.
+    await expect(
+      create(
+        { role: "org-deleters", permission: { organization: ["delete"] } },
+        { ...cliAdmin, role: `admin,${MEMBERS_MANAGE_ROLE}` },
+      ),
+    ).rejects.toThrow("organization:delete");
+
+    // What the built-in admin statement holds can still be granted.
+    const orgManagers: Permission = {
+      organization: ["update"],
+      member: ["create", "update", "delete"],
+      invitation: ["create", "cancel"],
+      ac: ["read"],
+    };
+    await create({ role: "org-managers", permission: orgManagers }, cliAdmin);
+    expect(await stored(ORG_ID, "org-managers")).toEqual(orgManagers);
   });
 });

@@ -95,18 +95,25 @@ export class OrganizationRoleStorage {
 
   /**
    * Replace a custom role's permissions with `change(current)`, and rename it
-   * to `rename` when given, members holding it included. The row is locked
+   * to `rename` when given: members holding it, pending invitations and
+   * invite links follow it, in the same transaction. The row is locked
    * meanwhile, so two edits of the same role can't drop each other's
-   * changes. Null when the role doesn't exist.
+   * changes. Null when the role doesn't exist. `renamedMemberUserIds` lists
+   * the users whose `member.role` changed, so their cached role can go.
    */
   async updatePermission(
     organizationId: string,
     role: string,
     change: (current: Permission) => Permission,
     rename?: string,
-  ): Promise<{ before: OrganizationRoleView; after: Permission } | null> {
+  ): Promise<{
+    before: OrganizationRoleView;
+    after: Permission;
+    renamedMemberUserIds: string[];
+  } | null> {
     return this.db.transaction().execute(async (trx) => {
-      if (rename !== undefined && rename !== role) {
+      const renaming = rename !== undefined && rename !== role;
+      if (renaming) {
         await lockRoleNames(trx, organizationId);
         await refuseTakenName(trx, organizationId, rename);
       }
@@ -123,6 +130,7 @@ export class OrganizationRoleStorage {
         role: row.role,
         permission: parsePermission(row.role, row.permission),
       };
+      if (renaming) await refuseHeldName(trx, organizationId, rename);
       const after = change(before.permission);
       await trx
         .updateTable("organizationRole")
@@ -130,10 +138,16 @@ export class OrganizationRoleStorage {
         .where("id", "=", row.id)
         .where("organizationId", "=", organizationId)
         .execute();
-      if (rename !== undefined && rename !== row.role) {
-        await renameMemberRoles(trx, organizationId, row.role, rename);
+      let renamedMemberUserIds: string[] = [];
+      if (renaming) {
+        renamedMemberUserIds = await renameHeldRole(
+          trx,
+          organizationId,
+          row.role,
+          rename,
+        );
       }
-      return { before, after };
+      return { before, after, renamedMemberUserIds };
     });
   }
 }
@@ -165,31 +179,92 @@ async function refuseTakenName(
   if (taken) throw new Error(`A role named "${role}" already exists.`);
 }
 
-/** Members hold roles by name, comma-joined; keep their other roles as they are. */
-async function renameMemberRoles(
+/**
+ * Where a role is held by name, comma-joined like `member.role`: members,
+ * pending invitations (accepting one gives its role) and invite links.
+ */
+const ROLE_HOLDERS = [
+  { table: "member", organizationColumn: "organizationId", pending: sql`true` },
+  {
+    table: "invitation",
+    organizationColumn: "organizationId",
+    pending: sql`status = 'pending'`,
+  },
+  {
+    table: "organization_invite_links",
+    organizationColumn: "organization_id",
+    pending: sql`true`,
+  },
+] as const;
+
+type RoleHolder = (typeof ROLE_HOLDERS)[number];
+
+/** Rows of `holder` in the organization whose role list includes `role`. */
+async function holding(
+  trx: Transaction<Database>,
+  holder: RoleHolder,
+  organizationId: string,
+  role: string,
+): Promise<{ id: string; role: string }[]> {
+  // LIKE only narrows the scan (`_` matches any character); rolesOf decides.
+  const { rows } = await sql<{ id: string; role: string }>`
+    select id, role from ${sql.table(holder.table)}
+    where ${sql.ref(holder.organizationColumn)} = ${organizationId}
+      and role like ${`%${role}%`}
+      and ${holder.pending}
+  `.execute(trx);
+  return rows.filter((row) => rolesOf(row.role).includes(role));
+}
+
+/**
+ * A role must not be renamed onto a name someone already holds without a
+ * role row behind it: they would get the renamed role's permissions.
+ */
+async function refuseHeldName(
+  trx: Transaction<Database>,
+  organizationId: string,
+  role: string,
+): Promise<void> {
+  for (const holder of ROLE_HOLDERS) {
+    if ((await holding(trx, holder, organizationId, role)).length > 0) {
+      throw new Error(
+        `The role name "${role}" is still held by a member, invitation or invite link.`,
+      );
+    }
+  }
+}
+
+/**
+ * Rename `from` to `to` wherever it is held, keeping the other roles in each
+ * list. Returns the user ids of the members whose role changed.
+ */
+async function renameHeldRole(
   trx: Transaction<Database>,
   organizationId: string,
   from: string,
   to: string,
-): Promise<void> {
+): Promise<string[]> {
+  const renamedMemberIds: string[] = [];
+  for (const holder of ROLE_HOLDERS) {
+    for (const row of await holding(trx, holder, organizationId, from)) {
+      const roles = rolesOf(row.role);
+      const renamed = [
+        ...new Set(roles.map((one) => (one === from ? to : one))),
+      ].join(",");
+      await sql`
+        update ${sql.table(holder.table)} set role = ${renamed}
+        where id = ${row.id}
+          and ${sql.ref(holder.organizationColumn)} = ${organizationId}
+      `.execute(trx);
+      if (holder.table === "member") renamedMemberIds.push(row.id);
+    }
+  }
+  if (renamedMemberIds.length === 0) return [];
   const members = await trx
     .selectFrom("member")
-    .select(["id", "role"])
+    .select("userId")
     .where("organizationId", "=", organizationId)
-    .where("role", "like", `%${from}%`)
+    .where("id", "in", renamedMemberIds)
     .execute();
-  for (const member of members) {
-    const roles = rolesOf(member.role);
-    if (!roles.includes(from)) continue;
-    await trx
-      .updateTable("member")
-      .set({
-        role: [...new Set(roles.map((one) => (one === from ? to : one)))].join(
-          ",",
-        ),
-      })
-      .where("id", "=", member.id)
-      .where("organizationId", "=", organizationId)
-      .execute();
-  }
+  return members.map((member) => member.userId);
 }

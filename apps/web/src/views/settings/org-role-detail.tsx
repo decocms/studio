@@ -39,7 +39,11 @@ import {
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { Badge } from "@decocms/ui/components/badge.tsx";
 import { BotBadge } from "@/components/user/bot-badge.tsx";
-import { hasBotRole, rolesOf } from "@decocms/shared/auth/roles";
+import {
+  hasBotRole,
+  roleNameFromLabel,
+  rolesOf,
+} from "@decocms/shared/auth/roles";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import {
@@ -1640,8 +1644,7 @@ function RoleDetailPageInner({
     mutationFn: async (formData: RoleFormData) => {
       const permission = buildPermission(formData, connections);
       const roleSlug =
-        formData.role.slug ||
-        formData.role.label.toLowerCase().replace(/\s+/g, "-");
+        formData.role.slug || roleNameFromLabel(formData.role.label);
       const isBuiltinSave =
         (formData.role.slug === "owner" ||
           formData.role.slug === "admin" ||
@@ -1688,8 +1691,14 @@ function RoleDetailPageInner({
         await syncMembers(formData.role.slug!);
         return formData;
       } else if (formData.role.id) {
-        const newSlug = formData.role.label.toLowerCase().replace(/\s+/g, "-");
         const oldSlug = formData.role.slug!;
+        // An older name outside the role-name pattern is kept until the
+        // label itself changes.
+        const typedSlug = roleNameFromLabel(formData.role.label);
+        const newSlug =
+          typedSlug && typedSlug !== roleNameFromLabel(oldSlug)
+            ? typedSlug
+            : oldSlug;
         const slugChanged = newSlug !== oldSlug;
         // Better Auth's updateRole refuses resources outside its static
         // statement (connections, models, projects); the tool takes them.
