@@ -1050,33 +1050,54 @@ export function SectionsEditor({
   };
 
   const namedRuleValues = readNamedRuleValues(decofile);
-  const pageVariantSchedules = pageVariants.map((variant) =>
-    variantSchedule(
-      resolveEffectiveMatcherRule(variant.rule, decofile, meta),
-      namedRuleValues,
-      protocolProject,
-      clockNow,
-    ),
+  const effectivePageRules = pageVariants.map((variant) =>
+    resolveEffectiveMatcherRule(variant.rule, decofile, meta),
   );
+  const pageVariantSchedules = effectivePageRules.map((rule) =>
+    variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
+  );
+  // A campaign's dates live in the site's campaigns block, which a hosted
+  // site loads on demand.
+  const pageNamesCampaigns =
+    protocolProject &&
+    hasMultipleVariants &&
+    effectivePageRules.some((rule) => rule?.__resolveType === "campaign");
+  if (pageNamesCampaigns && !namedRuleBlocksWanted) {
+    setNamedRuleBlocksWanted(true);
+  }
 
   // A page opens on the variant visitors see now when that is a running
   // campaign; its first variant is often one that has ended. Not in the
   // render that resets the previous page's state: it still reads that page's.
   let openVariantIndex = safeVariantIndex;
+  // A preview click-through opens a section of the variant already shown.
+  const externalSelectionPending =
+    externalSelection !== undefined &&
+    (externalSelection?.seq ?? null) !== prevExternalSeq;
   if (
     !pageChanged &&
     activePageKey &&
-    scheduleOpenedPageKey !== activePageKey
+    scheduleOpenedPageKey !== activePageKey &&
+    (!pageNamesCampaigns || namedRuleLoad.ready || namedRuleLoad.failed) &&
+    !externalSelectionPending
   ) {
     setScheduleOpenedPageKey(activePageKey);
     const liveIndex = hasMultipleVariants
       ? liveScheduledVariantIndex(pageVariantSchedules)
       : null;
-    if (liveIndex !== null && selectedSectionIndex === null) {
+    // Not over a variant or section the user opened while campaigns loaded.
+    if (
+      liveIndex !== null &&
+      safeVariantIndex === 0 &&
+      selectedSectionIndex === null
+    ) {
       openVariantIndex = liveIndex;
       setActiveVariantIndex(liveIndex);
       setRuleResolveType(null);
       setRuleFormValue(null);
+      // The preview may have been seeded before the campaigns loaded.
+      const variantRules = pageVariants.map((v) => ({ rule: v.rule }));
+      queueMicrotask(() => emitPageVariantOverride(variantRules, liveIndex));
     }
   }
 
@@ -2860,7 +2881,9 @@ export function SectionsEditor({
     hasMultipleVariants &&
     selectedSectionIndex === null &&
     ruleResolveType === null &&
-    activeRule
+    activeRule &&
+    // A jump to the running campaign this render: init from it on the next.
+    openVariantIndex === safeVariantIndex
   ) {
     const { resolveType, formValue } = readMatcherRuleFormState(
       activeRule,
