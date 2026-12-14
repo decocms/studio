@@ -77,7 +77,9 @@ export const thread = {
   "thread.cmsActions.gettingLatest": "Getting latest…",
   "thread.cmsActions.retry": "Retry",
   "thread.cmsActions.resolveOnProvider": "Resolve on provider",
-  "thread.cmsActions.reviewAndPublish": "Review & Publish",
+  "thread.cmsActions.reviewChanges": "Review changes",
+  "thread.cmsActions.reviewChangesCount": "Review {count} changes",
+  "thread.cmsActions.reviewChangesOne": "Review 1 change",
   "thread.cmsActions.viewOnProvider": "View on provider",
   "thread.cmsActions.waitingForReview": "Waiting for review",
   "thread.headerActions.addressFeedback": "Address feedback",
@@ -115,7 +117,7 @@ export const thread = {
   "thread.headerActions.pushFailing":
     "Changes since {since} are not saved to GitHub yet. Last attempt: {error}",
   "thread.headerActions.reconnectGithub": "Reconnect GitHub",
-  "thread.headerActions.review": "Review",
+  "thread.headerActions.review": "Ask the agent to review",
   "thread.headerActions.saving": "Saving…",
   "thread.deletedBlocks.title": "Blocks deleted on {base}",
   "thread.deletedBlocks.description":
