@@ -407,7 +407,7 @@ func (d *daemon) onProbeChange(s probe.State) {
 		// pending timer never got to. It is deliberately NOT cleared here: a
 		// dead dev server says nothing about which paths are the user's work,
 		// and dropping the baseline reported a pristine branch as dirty — which
-		// the header reads as "Review & Publish".
+		// the header reads as "Review changes".
 	}
 }
 

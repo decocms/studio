@@ -27,7 +27,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { GitPullRequest, RefreshCw01, Rocket02 } from "@untitledui/icons";
+import { Eye, GitPullRequest, RefreshCw01 } from "@untitledui/icons";
 import { GitHubIcon } from "@/components/icons/github-icon.tsx";
 import { useT } from "@/i18n/use-t";
 import { track } from "@/lib/posthog-client";
@@ -98,7 +98,7 @@ function actionIcon(action: CmsAction, key?: string) {
   if (action === "open-pr" || key === "resolve-on-provider") {
     return <GitHubIcon size={16} />;
   }
-  if (action === "publish") return <Rocket02 className="size-4" />;
+  if (action === "publish") return <Eye className="size-4" />;
   if (action === "get-latest" || action === "retry-status") {
     return <RefreshCw01 className="size-4" />;
   }
@@ -373,7 +373,7 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
    * push → rebase → open PR → squash-merge sequence, and it sits over this
    * button. Treating "dialog open" as publishing would label the button
    * "Publishing…" the whole time the editor is still *reading* the diff and
-   * deciding, which is precisely what "Review & Publish" promises they get to
+   * deciding, which is precisely what "Review changes" promises they get to
    * do first.
    */
   const publishing = publishCompletion.isPending;
