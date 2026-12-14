@@ -12,6 +12,7 @@ import {
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
 import { ChannelCredentialStorage } from "../../storage/channel-credentials";
+import { getSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
 import { __setNativeProviderForTesting } from "../../tools/channels/native";
 import { hmacSha256Matches } from "../../tools/channels/native/webhook";
@@ -129,7 +130,7 @@ describe("the native channel webhook route", () => {
     channels = new ChannelsStorage(database.db);
     credentials = new ChannelCredentialStorage(
       database.db,
-      new CredentialVault(process.env.ENCRYPTION_KEY ?? ""),
+      new CredentialVault(getSettings().encryptionKey),
     );
     handled = [];
     failNext = { on: false };
