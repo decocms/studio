@@ -961,6 +961,10 @@ export const settings = {
   "settings.orgRoleDetail.cancel": "Cancelar",
   "settings.orgRoleDetail.createRole": "Criar função",
   "settings.orgRoleDetail.enabledCount": "{enabledCount}/{total} ativados",
+  "settings.orgRoleDetail.excluded": "Excluída",
+  "settings.orgRoleDetail.excludedTools": "Ferramentas excluídas",
+  "settings.orgRoleDetail.excludedToolsDescription":
+    "Negadas a este papel mesmo onde uma permissão as cobre: {tools}",
   "settings.orgRoleDetail.failedToSaveRole": "Falha ao salvar papel",
   "settings.orgRoleDetail.general": "Geral",
   "settings.orgRoleDetail.grantFullAccessToAllFeaturesBelow":
