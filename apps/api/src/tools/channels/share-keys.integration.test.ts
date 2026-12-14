@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { organization } from "@decocms/better-auth/plugins";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey } from "better-auth/plugins";
+import { apiKey, organization } from "better-auth/plugins";
 import { sql } from "kysely";
 import {
   apiKeyForSessionCall,

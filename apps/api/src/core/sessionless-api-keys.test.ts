@@ -1,8 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { organization } from "@decocms/better-auth/plugins";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey } from "better-auth/plugins";
+import { apiKey, organization } from "better-auth/plugins";
 import { apiKeyForSessionCall } from "../auth/api-key-permissions";
 import { API_KEY_DELETE } from "../tools/apiKeys/delete";
 import { API_KEY_LIST } from "../tools/apiKeys/list";

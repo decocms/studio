@@ -24,7 +24,11 @@ import {
 } from "../../database/test-db-pg";
 import { OrganizationRoleStorage } from "../../storage/organization-roles";
 import type { Permission } from "../../storage/types";
-import { ORGANIZATION_ROLE_GET, ORGANIZATION_ROLE_UPDATE } from "./roles";
+import {
+  ORGANIZATION_ROLE_CREATE,
+  ORGANIZATION_ROLE_GET,
+  ORGANIZATION_ROLE_UPDATE,
+} from "./roles";
 
 /**
  * Custom role editing through the tools, against real Postgres and the real
@@ -123,8 +127,17 @@ describe("custom roles through the tools", () => {
     caller: Caller,
   ) =>
     ORGANIZATION_ROLE_UPDATE.handler(
-      input,
+      ORGANIZATION_ROLE_UPDATE.inputSchema.parse(input),
       makeCtx("ORGANIZATION_ROLE_UPDATE", caller),
+    );
+
+  const create = (
+    input: Parameters<typeof ORGANIZATION_ROLE_CREATE.handler>[0],
+    caller: Caller,
+  ) =>
+    ORGANIZATION_ROLE_CREATE.handler(
+      ORGANIZATION_ROLE_CREATE.inputSchema.parse(input),
+      makeCtx("ORGANIZATION_ROLE_CREATE", caller),
     );
 
   const stored = async (organizationId = ORG_ID, role = "bot-extras") => {
@@ -161,6 +174,10 @@ describe("custom roles through the tools", () => {
   });
 
   beforeEach(async () => {
+    await sql`
+      DELETE FROM "organizationRole"
+      WHERE role NOT IN ('bot-extras', ${MEMBERS_MANAGE_ROLE})
+    `.execute(database.db);
     await setRole(ORG_ID, "bot-extras", EXTRAS_START);
     await setRole(OTHER_ORG_ID, "bot-extras", EXTRAS_START);
     await setRole(ORG_ID, MEMBERS_MANAGE_ROLE, {
@@ -168,6 +185,7 @@ describe("custom roles through the tools", () => {
         "ORGANIZATION_MEMBER_LIST",
         "ORGANIZATION_MEMBER_UPDATE_ROLE",
         "ORGANIZATION_ROLE_GET",
+        "ORGANIZATION_ROLE_CREATE",
         "ORGANIZATION_ROLE_UPDATE",
       ],
     });
@@ -444,5 +462,154 @@ describe("custom roles through the tools", () => {
     expect(
       parse({ role: "bot-extras", add_capabilities: ["channels:read"] }),
     ).toBe(true);
+  });
+  // Settings → Roles saves whole maps with resources Better Auth's own
+  // create-role/update-role refuse: connections, `models`, `projects`.
+  const FULL_MAP: Permission = {
+    self: ["CHANNELS_MESSAGE_LIST", "MONITORING_STATS"],
+    conn_a: ["*"],
+    models: ["*:*"],
+    projects: [],
+    connections: ["*", "!conn_b"],
+  };
+
+  it("an owner creates a role with connection, model and project scopes", async () => {
+    const { role } = await create(
+      { role: "  Support-Agents ", permission: FULL_MAP },
+      cliOwner,
+    );
+    expect(role.role).toBe("support-agents");
+    expect(await stored(ORG_ID, "support-agents")).toEqual(FULL_MAP);
+    await expect(
+      create({ role: "support-agents", permission: {} }, cliAdmin),
+    ).rejects.toThrow('A role named "support-agents" already exists');
+  });
+
+  it("creates only as an owner or admin, never a built-in name, within the caller's grants", async () => {
+    await expect(
+      create({ role: "user", permission: {} }, cliOwner),
+    ).rejects.toThrow("built-in role name");
+    await expect(
+      create({ role: "bot", permission: {} }, cliOwner),
+    ).rejects.toThrow("built-in role name");
+    await expect(
+      create({ role: "ops", permission: {} }, peopleOps),
+    ).rejects.toThrow("Only an owner or admin");
+    await expect(
+      create(
+        { role: "ops", permission: {} },
+        { ...cliOwner, method: "studioJwt" },
+      ),
+    ).rejects.toThrow("Studio-issued connection token");
+    await expect(
+      create({ role: "ops", permission: { self: ["NOT_A_TOOL"] } }, cliOwner),
+    ).rejects.toThrow("Unknown Studio tool");
+    const key = ownerKey({
+      self: ["ORGANIZATION_ROLE_CREATE", ...CHANNELS_READ],
+    });
+    await expect(
+      create({ role: "ops", permission: { conn_a: ["X"] } }, key),
+    ).rejects.toThrow("Insufficient privileges");
+    // A denial grants nothing, so it needs no grant.
+    await create(
+      {
+        role: "ops",
+        permission: { self: ["CHANNELS_MESSAGE_LIST", "!CHANNELS_LABEL_LIST"] },
+      },
+      key,
+    );
+    expect(await stored(ORG_ID, "ops")).toEqual({
+      self: ["CHANNELS_MESSAGE_LIST", "!CHANNELS_LABEL_LIST"],
+    });
+  });
+
+  it("rejects resource names outside letters, digits, hyphens and underscores", () => {
+    const parse = (permission: unknown) =>
+      ORGANIZATION_ROLE_CREATE.inputSchema.safeParse({ role: "r", permission })
+        .success;
+    expect(parse({ "*": ["X"] })).toBe(false);
+    expect(parse({ "conn a": ["X"] })).toBe(false);
+    expect(parse({ conn_a: [""] })).toBe(false);
+    expect(parse(FULL_MAP)).toBe(true);
+  });
+
+  it("replaces a role's whole permission map", async () => {
+    await setRole(ORG_ID, "support", {
+      self: ["MONITORING_STATS", "OLD_TOOL"],
+    });
+    const { role } = await update(
+      { role: "support", permission: { ...FULL_MAP, self: ["OLD_TOOL"] } },
+      cliOwner,
+    );
+    // A tool name already on the role is kept even when Studio no longer has it.
+    expect(role.permission).toEqual({ ...FULL_MAP, self: ["OLD_TOOL"] });
+    expect(await stored(ORG_ID, "support")).toEqual({
+      ...FULL_MAP,
+      self: ["OLD_TOOL"],
+    });
+    await expect(
+      update(
+        { role: "support", permission: { self: ["NEW_UNKNOWN"] } },
+        cliOwner,
+      ),
+    ).rejects.toThrow("Unknown Studio tool");
+    expect(
+      ORGANIZATION_ROLE_UPDATE.inputSchema.safeParse({
+        role: "support",
+        permission: {},
+        add_capabilities: ["channels:read"],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("renames a role and the members holding it", async () => {
+    await setRole(ORG_ID, "support", { self: ["MONITORING_STATS"] });
+    const now = new Date().toISOString();
+    for (const [id, userId, role] of [
+      ["m_1", "user_test", "support"],
+      ["m_2", "test_user", "support,billing"],
+      ["m_3", "user_123", "supporters"],
+    ]) {
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES (${id}, ${userId}, ${ORG_ID}, ${role}, ${now})
+        ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role
+      `.execute(database.db);
+    }
+    try {
+      const { role } = await update(
+        { role: "support", rename_to: "Help-Desk" },
+        cliAdmin,
+      );
+      expect(role.role).toBe("help-desk");
+      expect(await stored(ORG_ID, "help-desk")).toEqual({
+        self: ["MONITORING_STATS"],
+      });
+      const members = await database.db
+        .selectFrom("member")
+        .select(["id", "role"])
+        .where("id", "in", ["m_1", "m_2", "m_3"])
+        .orderBy("id")
+        .execute();
+      expect(members).toEqual([
+        { id: "m_1", role: "help-desk" },
+        { id: "m_2", role: "help-desk,billing" },
+        { id: "m_3", role: "supporters" },
+      ]);
+
+      await expect(
+        update({ role: "help-desk", rename_to: MEMBERS_MANAGE_ROLE }, cliOwner),
+      ).rejects.toThrow("already exists");
+      await expect(
+        update({ role: "help-desk", rename_to: "admin" }, cliOwner),
+      ).rejects.toThrow("built-in role name");
+      await expect(
+        update({ role: "bot-extras", rename_to: "bot-more" }, cliOwner),
+      ).rejects.toThrow("can't be renamed");
+    } finally {
+      await sql`DELETE FROM "member" WHERE id IN ('m_1', 'm_2', 'm_3')`.execute(
+        database.db,
+      );
+    }
   });
 });

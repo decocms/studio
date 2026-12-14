@@ -69,8 +69,6 @@ export function useOrgAuthClient() {
       removeMember: withBodyOrgId("removeMember"),
       updateMemberRole: withBodyOrgId("updateMemberRole"),
       addMember: withBodyOrgId("addMember"),
-      createRole: withBodyOrgId("createRole"),
-      updateRole: withBodyOrgId("updateRole"),
       deleteRole: withBodyOrgId("deleteRole"),
       cancelInvitation: withBodyOrgId("cancelInvitation"),
       update: withBodyOrgId("update"),

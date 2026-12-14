@@ -1,14 +1,15 @@
 /**
  * Pure-logic unit tests for the in-memory built-in-role permission matcher.
  *
- * No mocks, no DB, no network (TESTING.md "Unit" tier). These assert the
- * matcher's logic in isolation; end-to-end PARITY with the live Better Auth
- * path is covered by the e2e spec (member-permission-parity.spec.ts) and was
- * additionally verified offline against the real `authorize()` (1056 probes,
- * zero mismatches — see PR description / parity argument).
+ * No mocks, no DB, no network (TESTING.md "Unit" tier). Parity is checked
+ * in-process against Better Auth's real `role().authorize()`; end-to-end
+ * parity with the live Better Auth path is covered by the e2e spec
+ * (member-permission-parity.spec.ts).
  */
 
 import { describe, expect, it } from "bun:test";
+import { role } from "better-auth/plugins/access";
+import { buildWildcardPermission } from "@/core/permission-wildcard";
 import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
@@ -77,6 +78,72 @@ describe("matchStatement", () => {
     expect(matchStatement(stmt, { self: ["TOOL_A"], member: ["write"] })).toBe(
       false,
     );
+  });
+});
+
+describe("matchStatement parity with Better Auth", () => {
+  // The two-probe Better Auth flow: exact, then the `*` wildcard.
+  const betterAuth = (statement: Permission, requested: Permission) => {
+    const r = role(statement);
+    return (
+      r.authorize(requested).success ||
+      r.authorize(buildWildcardPermission(requested)).success
+    );
+  };
+
+  it("agrees on every non-empty request", () => {
+    const statements: Permission[] = [
+      { self: ["TOOL_A"] },
+      { self: ["*"] },
+      { self: ["*", "TOOL_A"], member: ["read"] },
+      { self: [], ac: ["read"] },
+      { conn_x: ["TOOL_A", "TOOL_B"] },
+      getBuiltinRoleStatements(["TOOL_A"]).user as Permission,
+    ];
+    const requests: Permission[] = [
+      { self: ["TOOL_A"] },
+      { self: ["TOOL_B"] },
+      { self: ["*"] },
+      { self: ["TOOL_A", "TOOL_B"] },
+      { conn_x: ["TOOL_A"] },
+      { member: ["read"] },
+      { ac: ["read"] },
+      { self: ["TOOL_A"], member: ["read"] },
+      { self: [] },
+      { member: [] },
+    ];
+    for (const statement of statements) {
+      for (const requested of requests) {
+        expect({
+          statement,
+          requested,
+          granted: matchStatement(statement, requested),
+        }).toEqual({
+          statement,
+          requested,
+          granted: betterAuth(statement, requested),
+        });
+      }
+    }
+  });
+
+  it("grants an empty request, which Better Auth denies", () => {
+    expect(betterAuth({ self: ["TOOL_A"] }, {})).toBe(false);
+    expect(matchStatement({ self: ["TOOL_A"] }, {})).toBe(true);
+  });
+
+  it("grants resources split across '*' and a literal action, which Better Auth denies", () => {
+    const statement = { self: ["*"], member: ["read"] };
+    const requested = { self: ["TOOL_B"], member: ["read"] };
+    expect(betterAuth(statement, requested)).toBe(false);
+    expect(matchStatement(statement, requested)).toBe(true);
+    // No static role that reaches the matcher holds a "*".
+    const statements = getCachedBuiltinRoleStatements();
+    for (const name of ["user", "bot"]) {
+      for (const actions of Object.values(statements[name] ?? {})) {
+        expect(actions).not.toContain("*");
+      }
+    }
   });
 });
 

@@ -282,7 +282,7 @@ function getOrgSlugFromRequestPath(req: Request): string | undefined {
   return undefined;
 }
 
-// Type for the hasPermission API (from @decocms/better-auth organization plugin)
+// Type for the hasPermission API (from the Better Auth organization plugin)
 type HasPermissionAPI = (params: {
   headers: Headers;
   body: { permission: Permission; organizationId?: string };

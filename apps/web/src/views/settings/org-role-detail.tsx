@@ -28,6 +28,7 @@ import { useMembers } from "@/hooks/use-members";
 
 import { useOrgAuthClient } from "@/hooks/use-org-auth-client";
 import { KEYS } from "@/lib/query-keys";
+import { useStudioTools } from "@/lib/studio-tools";
 import { track } from "@/lib/posthog-client";
 import { getRoleColor, getRoleDotColor } from "@/lib/role-color";
 import { useConnections, useProjectContext } from "@/sdk";
@@ -1616,6 +1617,7 @@ function RoleDetailPageInner({
   const t = useT();
   const { locator } = useProjectContext();
   const orgAuth = useOrgAuthClient();
+  const studio = useStudioTools();
   const queryClient = useQueryClient();
 
   const isBuiltin = target.kind === "builtin";
@@ -1689,17 +1691,13 @@ function RoleDetailPageInner({
         const newSlug = formData.role.label.toLowerCase().replace(/\s+/g, "-");
         const oldSlug = formData.role.slug!;
         const slugChanged = newSlug !== oldSlug;
-        const r = await orgAuth.organization.updateRole({
-          roleId: formData.role.id,
-          data: {
-            permission,
-            ...(slugChanged ? { roleName: newSlug } : {}),
-          },
+        // Better Auth's updateRole refuses resources outside its static
+        // statement (connections, models, projects); the tool takes them.
+        await studio.call("ORGANIZATION_ROLE_UPDATE", {
+          role: oldSlug,
+          permission,
+          ...(slugChanged ? { rename_to: newSlug } : {}),
         });
-        if (r?.error)
-          throw new Error(
-            r.error.message ?? t("settings.orgRoleDetail.somethingWentWrong"),
-          );
         await syncMembers(
           slugChanged ? newSlug : oldSlug,
           slugChanged ? oldSlug : undefined,
@@ -1708,18 +1706,14 @@ function RoleDetailPageInner({
           ? { ...formData, role: { ...formData.role, slug: newSlug } }
           : formData;
       } else {
-        const r = await orgAuth.organization.createRole({
+        const created = await studio.call("ORGANIZATION_ROLE_CREATE", {
           role: roleSlug,
           permission,
         });
-        if (r?.error)
-          throw new Error(
-            r.error.message ?? t("settings.orgRoleDetail.somethingWentWrong"),
-          );
         for (const memberId of formData.memberIds) {
           const mr = await orgAuth.organization.updateMemberRole({
             memberId,
-            role: [roleSlug],
+            role: [created.role.role],
           });
           if (mr?.error) throw new Error(mr.error.message);
         }
@@ -1727,8 +1721,8 @@ function RoleDetailPageInner({
           ...formData,
           role: {
             ...formData.role,
-            id: r.data?.roleData?.id,
-            slug: roleSlug,
+            id: created.role.id,
+            slug: created.role.role,
           },
         };
       }

@@ -3732,6 +3732,17 @@ export interface StudioToolIO {
       };
     };
   };
+  ORGANIZATION_ROLE_CREATE: {
+    input: { role: string; permission: Record<string, string[]> };
+    output: {
+      role: {
+        id: string;
+        role: string;
+        permission: Record<string, string[]>;
+        capabilities: string[];
+      };
+    };
+  };
   ORGANIZATION_ROLE_UPDATE: {
     input: {
       role: string;
@@ -3739,6 +3750,8 @@ export interface StudioToolIO {
       remove_capabilities?: string[] | undefined;
       add_tools?: Record<string, string[]> | undefined;
       remove_tools?: Record<string, string[]> | undefined;
+      permission?: Record<string, string[]> | undefined;
+      rename_to?: string | undefined;
     };
     output: {
       role: {
