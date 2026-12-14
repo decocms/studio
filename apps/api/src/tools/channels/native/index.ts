@@ -12,9 +12,25 @@ const PROVIDERS: Record<NativeSource, ChannelProvider> = {
   jira: jiraProvider,
 };
 
+let testProvider: ChannelProvider | null = null;
+
 /** `source`'s provider; undefined for a source a worker serves. */
 export function nativeProviderOf(source: string): ChannelProvider | undefined {
+  if (testProvider?.source === source) return testProvider;
   return Object.hasOwn(PROVIDERS, source)
     ? PROVIDERS[source as NativeSource]
     : undefined;
+}
+
+/**
+ * Tests of what every native provider goes through (the webhook route)
+ * register one of their own, under a source no provider has; null removes it.
+ */
+export function __setNativeProviderForTesting(
+  provider: ChannelProvider | null,
+): void {
+  if (provider && Object.hasOwn(PROVIDERS, provider.source)) {
+    throw new Error(`'${provider.source}' already has a native provider.`);
+  }
+  testProvider = provider;
 }
