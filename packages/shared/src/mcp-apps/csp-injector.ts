@@ -74,6 +74,18 @@ function validateDomains(domains: string[] | undefined): string[] {
 }
 
 /**
+ * frame-src alone also accepts `https:` (any https page). An app can frame a page whose host it cannot know ahead,
+ * such as a site preview on the store's own domain. Other directives keep exact hosts only.
+ */
+function validateFrameDomains(domains: string[] | undefined): string[] {
+  if (!domains || domains.length === 0) return [];
+  return [
+    ...(domains.includes("https:") ? ["https:"] : []),
+    ...validateDomains(domains),
+  ];
+}
+
+/**
  * CSP `connect-src` does not treat an `https:` source as covering `wss:` (a
  * WebSocket to a host listed only as `https://host` is blocked — verified in
  * Chrome). So for each connect domain also authorize its WebSocket scheme:
@@ -92,7 +104,7 @@ function buildCSPPolicy(options: CSPInjectorOptions): string {
 
   const resourceDomains = validateDomains(rc.resourceDomains);
   const connectDomains = validateDomains(rc.connectDomains);
-  const frameDomains = validateDomains(rc.frameDomains);
+  const frameDomains = validateFrameDomains(rc.frameDomains);
   const baseUriDomains = validateDomains(rc.baseUriDomains);
 
   const hasResourceDomains = resourceDomains.length > 0;
