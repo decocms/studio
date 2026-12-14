@@ -61,7 +61,7 @@ function exampleProvider(handled: unknown[], failNext: { on: boolean }) {
           message: {
             id,
             conversation_id: "room-1",
-            ts: "2026-01-01T00:00:00.000Z",
+            ts: new Date("2026-01-01T00:00:00.000Z"),
             text,
           },
         },
