@@ -18,6 +18,7 @@ import type { StudioContext } from "@/core/studio-context";
 import type {
   ChannelConversation,
   ChannelReadScope,
+  ChannelsStorage,
   ChannelVirtualConnection,
 } from "@/storage/channels";
 import { channelOrgFs } from "./channel-org-fs";
@@ -29,6 +30,11 @@ export const ChannelsScopeSchema = z.object({
   visibility: z.literal("external"),
   /** Also post to the conversations it reads; keys without it only read. */
   canSend: z.boolean().optional(),
+  /**
+   * Also start the `channel_message` automations of the organization that
+   * added it, on new messages of the conversations it reads.
+   */
+  events: z.boolean().optional(),
 });
 
 /** The read-only tools every share key gets. */
@@ -54,12 +60,13 @@ export const SHARE_KEY_SEND_TOOL = "CHANNELS_ACTION_SEND";
 export function shareKeyMetadata(
   organization: unknown,
   labelValueIds: string[],
-  canSend: boolean,
+  { canSend, events }: { canSend: boolean; events: boolean },
 ) {
   const channelsScope: z.infer<typeof ChannelsScopeSchema> = {
     labelValueIds,
     visibility: "external",
     ...(canSend ? { canSend: true } : {}),
+    ...(events ? { events: true } : {}),
   };
   return { channelsScope, organization };
 }
@@ -74,6 +81,8 @@ export interface OpenedShareKey {
   keyId: string;
   /** Who created the key: a send goes out under their name. */
   keyUserId: string;
+  /** New messages it reads start the holder's `channel_message` triggers. */
+  events: boolean;
   /** Whether the key's own permission list lets it run this tool. */
   permits(tool: string): boolean;
 }
@@ -113,6 +122,7 @@ export async function openShareKey(
     },
     keyId: verified.id,
     keyUserId: verified.userId,
+    events: scope.data.events === true,
     permits: (tool) =>
       checkApiKeyPermission(verified.permissions, { self: [tool] }),
   };
@@ -185,6 +195,122 @@ export async function resolveVirtual(
     origins.set(connection.id, { ...key, connectionId: connection.originId });
   }
   return origins;
+}
+
+/** A virtual connection whose key grants `events`, and the batch's
+ *  conversations it reads now. */
+export interface EventShare {
+  /** The organization that added it. */
+  organizationId: string;
+  connectionId: string;
+  originId: string;
+  conversationIds: Set<string>;
+}
+
+/**
+ * Where messages `organizationId` just stored are also offered: virtual
+ * connections in other organizations over the connections holding them,
+ * whose key `organizationId` issued, still opens, reads messages and grants
+ * `events`, with only the conversations that key reads now. A context to
+ * open keys with is made only when there is one to open.
+ */
+export async function eventShares(
+  deps: {
+    channels: Pick<ChannelsStorage, "virtualConnectionsOver">;
+    context: () => Promise<StudioContext | null>;
+  },
+  organizationId: string,
+  conversations: { connectionId: string; conversationId: string }[],
+): Promise<EventShare[]> {
+  const virtuals = await deps.channels.virtualConnectionsOver([
+    ...new Set(conversations.map((c) => c.connectionId)),
+  ]);
+  if (virtuals.length === 0) return [];
+  const ctx = await deps.context();
+  if (!ctx) return [];
+  const shares: EventShare[] = [];
+  for (const virtual of virtuals) {
+    const origin = (
+      await resolveVirtual(
+        ctx,
+        virtual.organizationId,
+        [virtual],
+        "CHANNELS_MESSAGE_LIST",
+      )
+    ).get(virtual.id);
+    if (!origin?.events || origin.organizationId !== organizationId) continue;
+    const conversationIds = new Set<string>();
+    for (const c of conversations) {
+      if (
+        c.connectionId === virtual.originId &&
+        !conversationIds.has(c.conversationId) &&
+        (await ctx.storage.channels.holdsConversation(
+          organizationId,
+          { connectionId: virtual.originId, conversationId: c.conversationId },
+          origin.scope,
+        ))
+      ) {
+        conversationIds.add(c.conversationId);
+      }
+    }
+    if (conversationIds.size > 0) {
+      shares.push({
+        organizationId: virtual.organizationId,
+        connectionId: virtual.id,
+        originId: virtual.originId,
+        conversationIds,
+      });
+    }
+  }
+  return shares;
+}
+
+/**
+ * Where `organizationId` reads a conversation's messages for its
+ * `channel_message` triggers: its own connection's rows, or, for a virtual
+ * connection, the issuing organization's, while the key still opens, grants
+ * `events` and reads that conversation. Null when it reads nothing there.
+ */
+export async function eventReadSource(
+  ctx: StudioContext,
+  organizationId: string,
+  target: { connectionId: string; conversationId: string },
+): Promise<{ organizationId: string; connectionId: string } | null> {
+  const [virtual] = await ctx.storage.channels.listVirtualConnections(
+    organizationId,
+    target.connectionId,
+  );
+  if (!virtual) {
+    return (await ctx.storage.channels.holdsConversation(
+      organizationId,
+      target,
+      null,
+    ))
+      ? { organizationId, connectionId: target.connectionId }
+      : null;
+  }
+  const origin = (
+    await resolveVirtual(
+      ctx,
+      organizationId,
+      [virtual],
+      "CHANNELS_MESSAGE_LIST",
+    )
+  ).get(virtual.id);
+  if (!origin?.events) return null;
+  return (await ctx.storage.channels.holdsConversation(
+    origin.organizationId,
+    {
+      connectionId: origin.connectionId,
+      conversationId: target.conversationId,
+    },
+    origin.scope,
+  ))
+    ? {
+        organizationId: origin.organizationId,
+        connectionId: origin.connectionId,
+      }
+    : null;
 }
 
 /**

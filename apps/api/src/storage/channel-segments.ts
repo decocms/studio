@@ -76,6 +76,13 @@ export interface UndeliveredMessage {
   threadId: string | null;
 }
 
+/** Where a segment's messages are stored: its own organization's
+ *  connection, or the one a virtual connection reads through its key. */
+export interface ReadSource {
+  organizationId: string;
+  connectionId: string;
+}
+
 /** What a conversation brings to the filter and to segmentation. */
 export interface ConversationFacts {
   kind: string | null;
@@ -351,10 +358,13 @@ export class ChannelSegmentsStorage {
   }
 
   /** The segment's messages after what it delivered, oldest first, as the
-   *  conversation stores them now (no text for a deleted or withheld one). */
+   *  conversation stores them now (no text for a deleted or withheld one).
+   *  `from`: where they are stored, when not under the segment's own
+   *  organization and connection. */
   async undelivered(
     segmentId: string,
     limit: number,
+    from?: ReadSource,
   ): Promise<UndeliveredMessage[]> {
     const { rows } = await sql<{
       message_id: string;
@@ -374,8 +384,8 @@ export class ChannelSegmentsStorage {
       FROM channel_segment_messages m
       JOIN channel_segments s ON s.id = m.segment_id
       LEFT JOIN channels.messages c
-        ON c.organization_id = s.organization_id
-        AND c.connection_id = m.connection_id
+        ON c.organization_id = ${from ? from.organizationId : sql.ref("s.organization_id")}
+        AND c.connection_id = ${from ? from.connectionId : sql.ref("m.connection_id")}
         AND c.conversation_id = m.conversation_id
         AND c.external_id = m.message_id
       LEFT JOIN channels.people p

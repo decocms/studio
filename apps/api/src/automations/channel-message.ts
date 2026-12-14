@@ -30,6 +30,7 @@ import type {
 } from "@/storage/channel-segments";
 import type { IngestResult, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger } from "@/storage/types";
+import type { EventShare } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type { ContextMessagePart } from "./dbos-workflow";
 
@@ -74,6 +75,12 @@ export interface ChannelMessageDeps {
   >;
   /** Enqueue the segment's pump; a second call for the same pump is a no-op. */
   startPump: (input: PumpInput) => Promise<void>;
+  /** Where these conversations are shared with `events` (`eventShares`).
+   *  Unset, only the ingesting org's triggers are offered messages. */
+  shares?: (
+    organizationId: string,
+    conversations: { connectionId: string; conversationId: string }[],
+  ) => Promise<EventShare[]>;
 }
 
 type ChannelTrigger = AutomationTrigger & { automation: Automation };
@@ -99,8 +106,11 @@ const conversationRef = (connectionId: string, conversationId: string) =>
   `${connectionId}\u0000${conversationId}`;
 
 /**
- * Offer a batch's new messages to the org's `channel_message` triggers and
- * start the pumps of the segments they joined. Returns the pumps started.
+ * Offer a batch's new messages to the org's `channel_message` triggers and,
+ * through each virtual connection over the connections holding them whose
+ * key grants `events` (`deps.shares`), to the triggers of the organization
+ * that added it: only the conversations that key reads, under the virtual
+ * connection's id. Returns the pumps started.
  */
 export async function dispatchChannelMessages(
   deps: ChannelMessageDeps,
@@ -110,6 +120,106 @@ export async function dispatchChannelMessages(
   now = Date.now(),
 ): Promise<PumpInput[]> {
   if (inserted.length === 0) return [];
+  const conversations = [
+    ...new Map(
+      inserted.map((m) => [
+        conversationRef(m.connectionId, m.conversationId),
+        { connectionId: m.connectionId, conversationId: m.conversationId },
+      ]),
+    ).values(),
+  ];
+  // Read once, and only when some trigger is offered a message.
+  let read: Promise<Map<string, ConversationFacts>> | undefined;
+  const factsOf = async (connectionId: string, conversationId: string) =>
+    (
+      await (read ??= deps.segments.conversationFacts(
+        organizationId,
+        conversations,
+      ))
+    ).get(conversationRef(connectionId, conversationId)) ?? {
+      kind: null,
+      labelValueIds: new Set<string>(),
+    };
+  const pumps = new Map<string, PumpInput>();
+  await offer(
+    deps,
+    organizationId,
+    source,
+    inserted,
+    (m) => factsOf(m.connectionId, m.conversationId),
+    now,
+    pumps,
+  );
+
+  let shares: EventShare[] = [];
+  try {
+    shares = deps.shares
+      ? await deps.shares(organizationId, conversations)
+      : [];
+  } catch (err) {
+    console.error(
+      "[automations] channel_message shared connections not read",
+      err,
+    );
+  }
+  for (const share of shares) {
+    const shared = inserted.flatMap((m) =>
+      m.connectionId === share.originId &&
+      share.conversationIds.has(m.conversationId)
+        ? [
+            {
+              ...m,
+              connectionId: share.connectionId,
+              // Addressed here only when addressed to the shared account.
+              addressedConnectionId:
+                m.addressedConnectionId === share.originId
+                  ? share.connectionId
+                  : null,
+            },
+          ]
+        : [],
+    );
+    await offer(
+      deps,
+      share.organizationId,
+      source,
+      shared,
+      // Labels are the issuing organization's: none are shown here.
+      async (m) => ({
+        kind: (await factsOf(share.originId, m.conversationId)).kind,
+        labelValueIds: new Set<string>(),
+      }),
+      now,
+      pumps,
+    );
+  }
+
+  const started: PumpInput[] = [];
+  for (const pump of pumps.values()) {
+    try {
+      await deps.startPump(pump);
+      started.push(pump);
+    } catch (err) {
+      console.error(
+        `[automations] channel segment pump ${pumpWorkflowId(pump)} not enqueued`,
+        err,
+      );
+    }
+  }
+  return started;
+}
+
+/** Offer messages to one org's triggers, adding the pumps to start. */
+async function offer(
+  deps: ChannelMessageDeps,
+  organizationId: string,
+  source: string,
+  inserted: InsertedMessage[],
+  factsOf: (m: InsertedMessage) => Promise<ConversationFacts>,
+  now: number,
+  pumps: Map<string, PumpInput>,
+): Promise<void> {
+  if (inserted.length === 0) return;
   const triggers: {
     trigger: ChannelTrigger;
     config: ChannelMessageTriggerConfig;
@@ -126,29 +236,14 @@ export async function dispatchChannelMessages(
       );
     }
   }
-  if (triggers.length === 0) return [];
+  if (triggers.length === 0) return;
 
-  const conversations = new Map(
-    inserted.map((m) => [
-      conversationRef(m.connectionId, m.conversationId),
-      { connectionId: m.connectionId, conversationId: m.conversationId },
-    ]),
-  );
-  const facts = await deps.segments.conversationFacts(organizationId, [
-    ...conversations.values(),
-  ]);
-  const none: ConversationFacts = { kind: null, labelValueIds: new Set() };
-
-  const pumps = new Map<string, PumpInput>();
   const ordered = [...inserted].sort(
     (a, b) =>
       a.ts.getTime() - b.ts.getTime() || (a.externalId < b.externalId ? -1 : 1),
   );
   for (const message of ordered) {
-    const conversation =
-      facts.get(
-        conversationRef(message.connectionId, message.conversationId),
-      ) ?? none;
+    const conversation = await factsOf(message);
     for (const { trigger, config } of triggers) {
       try {
         if (
@@ -220,20 +315,6 @@ export async function dispatchChannelMessages(
       }
     }
   }
-
-  const started: PumpInput[] = [];
-  for (const pump of pumps.values()) {
-    try {
-      await deps.startPump(pump);
-      started.push(pump);
-    } catch (err) {
-      console.error(
-        `[automations] channel segment pump ${pumpWorkflowId(pump)} not enqueued`,
-        err,
-      );
-    }
-  }
-  return started;
 }
 
 /** Characters of each message's text in a turn; the tools read more. */

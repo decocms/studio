@@ -2398,7 +2398,7 @@ export const CHANNELS_CONVERSATION_DISPATCHER_SET = defineTool({
 export const CHANNELS_SHARE_KEY_CREATE = defineTool({
   name: "CHANNELS_SHARE_KEY_CREATE",
   description:
-    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. With `can_send` the key also posts messages to those same conversations through CHANNELS_ACTION_SEND; they go out as the channel's bot, recorded under your name. Revoke it like any API key. The key is shown only this once.",
+    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. With `can_send` the key also posts messages to those same conversations through CHANNELS_ACTION_SEND; they go out as the channel's bot, recorded under your name. With `events`, new messages there also start the channel_message automations of the organization that adds the key. Revoke it like any API key. The key is shown only this once.",
   annotations: {
     title: "Create Channel Share Key",
     readOnlyHint: false,
@@ -2414,6 +2414,12 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       .optional()
       .describe(
         "Also let the key send messages to the conversations it reads. Off: read only.",
+      ),
+    events: z
+      .boolean()
+      .optional()
+      .describe(
+        "Also let new messages in the conversations it reads start the channel_message automations of the organization that adds the key. Off: that organization only reads.",
       ),
     expires_in_days: z
       .number()
@@ -2459,11 +2465,10 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       expiresIn: input.expires_in_days
         ? input.expires_in_days * 24 * 60 * 60
         : undefined,
-      metadata: shareKeyMetadata(
-        ctx.organization,
-        labelValueIds,
-        input.can_send === true,
-      ),
+      metadata: shareKeyMetadata(ctx.organization, labelValueIds, {
+        canSend: input.can_send === true,
+        events: input.events === true,
+      }),
     });
     const expiresAt = created.expiresAt
       ? new Date(created.expiresAt).toISOString()
@@ -2483,6 +2488,7 @@ const ShareKeySchema = z.object({
   /** The label value ids in its scope, including ones deleted since. */
   label_value_ids: z.array(z.string()),
   can_send: z.boolean(),
+  events: z.boolean(),
   expires_at: z.string().nullable(),
   created_at: z.string().nullable(),
   /** The member who created it; null only when the row names no user. */
@@ -2517,6 +2523,7 @@ function asShareKey(key: ApiKeyRecord, orgId: string) {
     // A malformed scope reads nothing, and is listed as reading nothing.
     label_value_ids: scope.success ? scope.data.labelValueIds : [],
     can_send: scope.success && scope.data.canSend === true,
+    events: scope.success && scope.data.events === true,
     expires_at: isoOf(key.expiresAt),
     created_at: isoOf(key.createdAt),
   };

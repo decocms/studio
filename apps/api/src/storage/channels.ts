@@ -1117,6 +1117,38 @@ export class ChannelsStorage {
     );
   }
 
+  /** The virtual connections, in any organization, over these connections. */
+  async virtualConnectionsOver(
+    originIds: string[],
+  ): Promise<(ChannelVirtualConnection & { organizationId: string })[]> {
+    if (originIds.length === 0) return [];
+    const rows = await this.db
+      .selectFrom("channels.connections")
+      .select([
+        "id",
+        "organization_id",
+        "source",
+        "virtual_key",
+        "virtual_origin_id",
+      ])
+      .where("virtual_origin_id", "in", originIds)
+      .orderBy("id")
+      .execute();
+    return rows.flatMap((r) =>
+      r.virtual_key && r.virtual_origin_id
+        ? [
+            {
+              id: r.id,
+              organizationId: r.organization_id,
+              source: r.source,
+              encryptedKey: r.virtual_key,
+              originId: r.virtual_origin_id,
+            },
+          ]
+        : [],
+    );
+  }
+
   /**
    * A new token for a connection; the old one stops working at once. A
    * virtual or native connection has none to rotate.

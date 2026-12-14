@@ -278,6 +278,8 @@ import {
   startChannelSegmentPump,
 } from "@/automations/channel-segment-pump";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
+import { ChannelsStorage } from "@/storage/channels";
+import { eventShares } from "@/tools/channels/virtual";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -2141,10 +2143,20 @@ export async function createApp(options: CreateAppOptions = {}) {
       getSettings().databasePgSsl,
     ),
   });
+  const channelsForShares = new ChannelsStorage(database.db);
   setChannelMessageDispatcher({
     automations: automationsStorage,
     segments: channelSegments,
     startPump: startChannelSegmentPump,
+    shares: (organizationId, conversations) =>
+      eventShares(
+        {
+          channels: channelsForShares,
+          context: () => buildOrgContext(database.db, organizationId),
+        },
+        organizationId,
+        conversations,
+      ),
   });
 
   // Orphan/crash recovery is owned by the external DBOS Conductor now: it
