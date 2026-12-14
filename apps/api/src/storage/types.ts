@@ -559,6 +559,22 @@ export interface ChannelsConversationLabelTable {
   created_at: ChannelsStamp;
 }
 
+/** Migration 308: a native connection's credential, vault-encrypted. */
+export interface ChannelsConnectionCredentialTable {
+  connection_id: string;
+  organization_id: string;
+  encrypted_value: string;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 308: a webhook delivery a native connection already took in. */
+export interface ChannelsWebhookDeliveryTable {
+  connection_id: string;
+  delivery_id: string;
+  received_at: ChannelsStamp;
+}
+
 export interface ChannelsPersonTable {
   connection_id: string;
   organization_id: string;
@@ -3304,6 +3320,8 @@ export interface Database {
   "channels.label_keys": ChannelsLabelKeyTable;
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
+  "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
   alert_rule_settings: AlertRuleSettingsTable;
   alert_email_subscriptions: AlertEmailSubscriptionsTable;
   plan_goals: PlanGoalTable;

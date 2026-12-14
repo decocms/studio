@@ -109,6 +109,7 @@ import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
 import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
 import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
 import { createChannelIngestRoutes } from "./routes/channels-events";
+import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
 import {
@@ -2517,6 +2518,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Instance-level because the worker holds nothing else; registered before
   // the `:org` catch-all, so it wins over an org whose slug is `channels`.
   app.route("/api/channels/ingest", createChannelIngestRoutes());
+
+  // A native channel source's webhook deliveries, verified by its provider
+  // against the connection's credential, which names the org. Needs the
+  // context, so it is mounted here rather than with the other intakes.
+  app.route("/api/_channels", createNativeChannelWebhookRoutes());
 
   // Provisioning a channel account that has no user: the org doesn't exist
   // yet, so it can't sit under `/api/:org`. Registered before the catch-all,

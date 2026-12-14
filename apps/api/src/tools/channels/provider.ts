@@ -4,13 +4,20 @@
  * (`native/`). Each provider declares its actions (`action-binding.ts`
  * binds a caller's arguments to them), says whether it can act now, and runs
  * an action already bound. Messages come in outside it: a worker pushes
- * them with its connection's token, a native source through its own route.
+ * them with its connection's token, a native source through its own route
+ * or through the native webhook route (`verifyWebhook`, `handleWebhook`).
  */
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
-import { NATIVE_SOURCES } from "@/storage/channels";
+import type { NativeCredential } from "@/storage/channel-credentials";
+import { type ChannelEvent, NATIVE_SOURCES } from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
 import { nativeProviderOf } from "./native";
+import type {
+  NativeWebhookContext,
+  WebhookDelivery,
+  WebhookVerdict,
+} from "./native/webhook";
 import { ChannelRefusal } from "./refusal";
 import {
   callWorkerTool,
@@ -41,7 +48,9 @@ export interface ChannelProvider {
    * How the connection authenticates: a worker posts events with the
    * connection's own token (`connection-token`, which can be rotated); a
    * native source is read with a credential the org saved
-   * (`org-integration`), and has no token.
+   * (`org-integration`), and has no token: in its own table (Jira's
+   * integration) or as the connection's credential
+   * (`ctx.storage.channelCredentials`).
    */
   credential: "connection-token" | "org-integration";
   /** Every tool the source has, with what Studio does with it. */
@@ -64,6 +73,23 @@ export interface ChannelProvider {
     connectionId: string,
     app?: string,
   ): Promise<void>;
+  /**
+   * A native source that receives webhooks
+   * (`POST /api/_channels/native/:source/:connectionId/webhook`) has both
+   * hooks; with only one it receives none. `verifyWebhook` checks the
+   * delivery against the connection's credential (null when it has none),
+   * over the exact bytes, before anything is parsed, and names the
+   * delivery's id for dedupe. `handleWebhook` maps the verified payload to
+   * the events to ingest; it may run again for a delivery that failed.
+   */
+  verifyWebhook?(
+    delivery: WebhookDelivery,
+    credential: NativeCredential | null,
+  ): Promise<WebhookVerdict>;
+  handleWebhook?(
+    payload: unknown,
+    webhook: NativeWebhookContext,
+  ): Promise<ChannelEvent[]>;
 }
 
 export interface ProviderCall {
