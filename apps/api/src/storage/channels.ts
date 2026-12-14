@@ -243,8 +243,34 @@ export interface AddressedMessage {
   inserted: boolean;
 }
 
+/**
+ * A message this batch stored for the first time, neither deleted nor
+ * withheld: what starts a `channel_message` automation. An upsert of a
+ * stored message (an edit, a retried batch, the hub's later copy) is not one.
+ */
+export interface InsertedMessage {
+  /** The connection holding its conversation, where its rows are stored. */
+  connectionId: string;
+  conversationId: string;
+  externalId: string;
+  ts: Date;
+  threadId: string | null;
+  authorId: string | null;
+  authorName: string | null;
+  kind: string | null;
+  /** Its text, or the text derived from it (a transcription) without one. */
+  text: string | null;
+  /** The message it replies to or quotes. */
+  replyTo: string | null;
+  /** The source ids it mentions. */
+  mentions: string[];
+  /** The connection whose account it is addressed to; null when it isn't. */
+  addressedConnectionId: string | null;
+}
+
 export interface IngestResult {
   addressed: AddressedMessage[];
+  inserted: InsertedMessage[];
 }
 
 /** What a connection's token resolves to: the connection and its organization. */
@@ -1949,6 +1975,7 @@ export class ChannelsStorage {
       }
 
       let addressed: AddressedMessage[] = [];
+      let inserted: InsertedMessage[] = [];
       if (messages.length) {
         const stored = await trx
           .insertInto("channels.messages")
@@ -2043,6 +2070,40 @@ export class ChannelsStorage {
               ]
             : [],
         );
+        const sent = new Map(
+          messages.map((m) => [`${m.conversation_id}\u0000${m.id}`, m]),
+        );
+        inserted = stored.flatMap((m) => {
+          const key = `${m.conversation_id}\u0000${m.external_id}`;
+          const event = sent.get(key);
+          if (
+            !m.inserted ||
+            m.deleted_at ||
+            m.withheld ||
+            deleted.has(key) ||
+            !event
+          ) {
+            return [];
+          }
+          return [
+            {
+              connectionId: m.connection_id,
+              conversationId: m.conversation_id,
+              externalId: m.external_id,
+              ts: m.ts,
+              threadId: event.thread_id ?? null,
+              authorId: event.author_id ?? null,
+              authorName: event.author_name ?? null,
+              kind: event.kind ?? null,
+              text: event.text ?? event.derived_text ?? null,
+              replyTo: event.reply_to ?? null,
+              mentions: event.mentions ?? [],
+              addressedConnectionId: m.addressed
+                ? m.addressed_connection_id
+                : null,
+            },
+          ];
+        });
 
         // A stub for a conversation not seen yet, and activity that only
         // ever moves forward.
@@ -2113,7 +2174,7 @@ export class ChannelsStorage {
         .where("id", "=", connectionId)
         .where("organization_id", "=", organizationId)
         .execute();
-      return { addressed };
+      return { addressed, inserted };
     });
   }
 

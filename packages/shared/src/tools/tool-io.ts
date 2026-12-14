@@ -8301,7 +8301,8 @@ export interface StudioToolIO {
             | "card_mention"
             | "jira_transition"
             | "github_pull_request"
-            | "alert_opened";
+            | "alert_opened"
+            | "channel_message";
           cron_expression: string | null;
           connection_id: string | null;
           event_type: string | null;
@@ -8388,7 +8389,8 @@ export interface StudioToolIO {
         | "card_mention"
         | "jira_transition"
         | "github_pull_request"
-        | "alert_opened";
+        | "alert_opened"
+        | "channel_message";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
       event_type?: string | undefined;
@@ -8412,6 +8414,7 @@ export interface StudioToolIO {
         | { kind: "later" }
         | { kind: "statuses"; statuses: string[] }
         | undefined;
+      channel_message?: Record<string, unknown> | undefined;
     };
     output: {
       id: string;
@@ -8428,7 +8431,8 @@ export interface StudioToolIO {
         | "card_mention"
         | "jira_transition"
         | "github_pull_request"
-        | "alert_opened";
+        | "alert_opened"
+        | "channel_message";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
     };

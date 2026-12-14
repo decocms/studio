@@ -2015,6 +2015,51 @@ export interface AutomationTriggerTable {
  *  where the card came from. */
 export type BoardTransitionFromKind = "any" | "earlier" | "later" | "statuses";
 
+/**
+ * A `channel_message` automation's segment of a channel conversation, and the
+ * Studio thread its turns go to (migration 305). One per (automation, segment
+ * key): each automation has its own threads.
+ */
+export interface ChannelSegmentTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  /** The trigger whose config (debounce, delivery) the segment last matched. */
+  trigger_id: string | null;
+  /** `chseg:<connection>:<conversation>:<anchor message>`. */
+  segment_key: string;
+  connection_id: string;
+  conversation_id: string;
+  anchor_message_id: string;
+  scope_author_id: string | null;
+  native_thread: boolean;
+  thread_id: string | null;
+  opened_at: ColumnType<Date, Date | string | undefined, never>;
+  last_message_at: ColumnType<Date, Date | string, Date | string>;
+  delivered_through_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  delivered_through_id: string | null;
+  closed_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  closed_why: string | null;
+}
+
+/** A channel message's segment, for the reply chain and the pump's read. */
+export interface ChannelSegmentMessageTable {
+  segment_id: string;
+  connection_id: string;
+  conversation_id: string;
+  message_id: string;
+  ts: ColumnType<Date, Date | string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
 /** One fire claimed per (trigger, event) — see migration 241. */
 export interface AutomationTriggerFireTable {
   trigger_id: string;
@@ -2054,7 +2099,8 @@ export type AutomationTriggerType =
   | "card_mention"
   | "jira_transition"
   | "github_pull_request"
-  | "alert_opened";
+  | "alert_opened"
+  | "channel_message";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks
@@ -3276,6 +3322,8 @@ export interface Database {
   automations: AutomationTable;
   automation_triggers: AutomationTriggerTable;
   automation_trigger_fires: AutomationTriggerFireTable;
+  channel_segments: ChannelSegmentTable;
+  channel_segment_messages: ChannelSegmentMessageTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;

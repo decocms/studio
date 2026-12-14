@@ -13,6 +13,7 @@ import {
   AUTOMATIONS_QUEUE,
   BACKGROUND_TOOLS_QUEUE,
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
@@ -89,6 +90,8 @@ const RUN_QUEUES = [
   GITHUB_READS_QUEUE,
   // A board settle wait ends by dispatching an automation run.
   BOARD_TRANSITIONS_QUEUE,
+  // A channel segment's pump ends by delivering a turn to its thread.
+  CHANNEL_SEGMENTS_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
   // Board→Jira comment pushes are outbound I/O, i.e. worker load.

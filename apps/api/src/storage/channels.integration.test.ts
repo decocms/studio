@@ -357,14 +357,14 @@ describe("ChannelsStorage", () => {
             mentions: ["bot"],
           }),
         ]),
-      ).toEqual(addressed(true));
+      ).toMatchObject(addressed(true));
 
       // The hub's copy, a minute later: neither field.
       expect(
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", ts, { text: "@bot hi (edited)" }),
         ]),
-      ).toEqual(addressed(false));
+      ).toMatchObject(addressed(false));
       expect(await stored(connection.id)).toEqual([
         {
           external_id: "m-1",
@@ -380,7 +380,7 @@ describe("ChannelsStorage", () => {
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", ts, { addressed: false, mentions: [] }),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       expect(await stored(connection.id)).toEqual([
         expect.objectContaining({
           addressed: false,
@@ -454,7 +454,7 @@ describe("ChannelsStorage", () => {
             mentions: ["someone"],
           }),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       expect(
         await channels.ingest(orgId, connection.id, [
           {
@@ -462,7 +462,7 @@ describe("ChannelsStorage", () => {
             conversation: { id: "chat-1", title: "No messages here" },
           },
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
     });
 
     test("a deleted or withheld message is not reported, and a withheld one keeps no mentions", async () => {
@@ -478,13 +478,13 @@ describe("ChannelsStorage", () => {
             message: { id: "m-1", conversation_id: "chat-1" },
           },
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       // Deleted before, upserted again.
       expect(
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", at, said),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       // Withheld from the start, and withheld later.
       expect(
         await channels.ingest(orgId, connection.id, [
@@ -496,7 +496,7 @@ describe("ChannelsStorage", () => {
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-3", at, { raw: { withheld: true } }),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       expect(
         (await stored(connection.id)).map((m) => [m.external_id, m.mentions]),
       ).toEqual([

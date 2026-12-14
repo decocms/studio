@@ -271,6 +271,13 @@ import { registerMonitoringRetentionWorkflow } from "../monitoring/dbos-retentio
 import "../auth/install-studio-pack-workflow";
 import { cleanupOldMonitoringFiles } from "../monitoring/ndjson-retention";
 import { setAlertOpenedDispatcher } from "@/tools/alerts/events";
+import { setChannelMessageDispatcher } from "@/automations/channel-message";
+import {
+  registerChannelSegmentPumpWorkflow,
+  setChannelSegmentPumpRuntime,
+  startChannelSegmentPump,
+} from "@/automations/channel-segment-pump";
+import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -293,6 +300,7 @@ import {
 } from "../dispatch-queue";
 import {
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
@@ -2079,6 +2087,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerJiraChannelWorkflow();
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
+  registerChannelSegmentPumpWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
@@ -2120,6 +2129,23 @@ export async function createApp(options: CreateAppOptions = {}) {
   setAlertOpenedDispatcher((alert) =>
     automationEventDispatcher.dispatchAlertOpened(alert),
   );
+  // `channel_message` starters: ingestion places matched messages in their
+  // segments, and each segment's pump delivers a debounced turn to its thread.
+  const channelSegments = new ChannelSegmentsStorage(database.db);
+  setChannelSegmentPumpRuntime({
+    segments: channelSegments,
+    automations: automationsStorage,
+    studioContextFactory: automationContextFactory,
+    systemDatabaseUrl: withSslmode(
+      getSettings().databaseUrl,
+      getSettings().databasePgSsl,
+    ),
+  });
+  setChannelMessageDispatcher({
+    automations: automationsStorage,
+    segments: channelSegments,
+    startPump: startChannelSegmentPump,
+  });
 
   // Orphan/crash recovery is owned by the external DBOS Conductor now: it
   // recovers a dead executor's PENDING workflows (incl. the thread-gate
@@ -2647,6 +2673,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     // the one thing an in-process token bucket could never be.
     await DBOS.registerQueue(GITHUB_READS_QUEUE, GITHUB_READS_QUEUE_PARAMS);
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
+    // One pump per channel segment at a time; none waits on another segment.
+    await DBOS.registerQueue(CHANNEL_SEGMENTS_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,

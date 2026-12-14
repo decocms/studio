@@ -1,0 +1,360 @@
+/**
+ * `channel_message` starters, after a batch is stored: every source writes
+ * through the same ingestion (a worker's route, Jira, the hub forwarder),
+ * and the messages a batch stored for the first time are offered to the
+ * org's `channel_message` triggers. A message a trigger's filter accepts is
+ * claimed once per trigger (`claimTriggerFire`, so the real-time route and
+ * the forwarder's later copy never both fire), placed in its segment
+ * (`segmentMessage`, one Studio thread per segment), and handed to the
+ * segment's pump (`channel-segment-pump.ts`), which debounces a burst into
+ * one turn on that thread.
+ *
+ * A message older than its trigger, or than the trigger's `max_age_s` when it
+ * arrives, starts nothing; neither does one past the trigger's
+ * `per_conversation_per_minute`.
+ */
+
+import { createHash } from "node:crypto";
+import {
+  type ChannelMessageTriggerConfig,
+  ChannelMessageTriggerConfigSchema,
+  channelMessageMatches,
+  type DebounceConfig,
+} from "@decocms/shared/automations/channel-message";
+import type { AutomationsStorage } from "@/storage/automations";
+import type {
+  ChannelSegmentsStorage,
+  ConversationFacts,
+  PumpSegment,
+  UndeliveredMessage,
+} from "@/storage/channel-segments";
+import type { IngestResult, InsertedMessage } from "@/storage/channels";
+import type { Automation, AutomationTrigger } from "@/storage/types";
+import { triggerEventContext } from "./automation-event-dispatcher";
+import type { ContextMessagePart } from "./dbos-workflow";
+
+export interface PumpInput {
+  organizationId: string;
+  segmentId: string;
+  /** The segment's first undelivered message: a burst opens one pump. */
+  firstMessageId: string;
+}
+
+/** `chseg-pump:<segment>:<first undelivered message>`. */
+export const pumpWorkflowId = (input: PumpInput) =>
+  `chseg-pump:${input.segmentId}:${input.firstMessageId}`;
+
+/** The claim of one message for one trigger. */
+export const channelMessageEventKey = (m: {
+  connectionId: string;
+  conversationId: string;
+  externalId: string;
+}) => `msg:${m.connectionId}:${m.conversationId}:${m.externalId}`;
+
+/** Kinds of a Slack conversation that is not a channel: a top-level message
+ *  there starts no platform thread. */
+const SLACK_DIRECT_KINDS = new Set(["dm", "im", "mpim", "direct", "private"]);
+
+/** Whether a top-level message starts its own platform thread (a Slack
+ *  channel): segmentation then anchors a segment at each one. */
+export function topLevelThreads(source: string, kind: string | null): boolean {
+  return (
+    source === "slack" && !!kind && !SLACK_DIRECT_KINDS.has(kind.toLowerCase())
+  );
+}
+
+export interface ChannelMessageDeps {
+  automations: Pick<
+    AutomationsStorage,
+    "findActiveChannelMessageTriggers" | "claimTriggerFire"
+  >;
+  segments: Pick<
+    ChannelSegmentsStorage,
+    "conversationFacts" | "recentCount" | "place"
+  >;
+  /** Enqueue the segment's pump; a second call for the same pump is a no-op. */
+  startPump: (input: PumpInput) => Promise<void>;
+}
+
+type ChannelTrigger = AutomationTrigger & { automation: Automation };
+
+/** The trigger's config with its defaults, or null when what is stored
+ *  doesn't parse. */
+export function channelMessageConfig(
+  params: string | null,
+): ChannelMessageTriggerConfig | null {
+  let raw: unknown = {};
+  if (params) {
+    try {
+      raw = JSON.parse(params);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = ChannelMessageTriggerConfigSchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+const conversationRef = (connectionId: string, conversationId: string) =>
+  `${connectionId}\u0000${conversationId}`;
+
+/**
+ * Offer a batch's new messages to the org's `channel_message` triggers and
+ * start the pumps of the segments they joined. Returns the pumps started.
+ */
+export async function dispatchChannelMessages(
+  deps: ChannelMessageDeps,
+  organizationId: string,
+  source: string,
+  inserted: InsertedMessage[],
+  now = Date.now(),
+): Promise<PumpInput[]> {
+  if (inserted.length === 0) return [];
+  const triggers: {
+    trigger: ChannelTrigger;
+    config: ChannelMessageTriggerConfig;
+  }[] = [];
+  for (const trigger of await deps.automations.findActiveChannelMessageTriggers(
+    organizationId,
+  )) {
+    const config = channelMessageConfig(trigger.params);
+    if (config) {
+      triggers.push({ trigger, config });
+    } else {
+      console.warn(
+        `[automations] channel_message trigger ${trigger.id} has a config that doesn't parse; skipped`,
+      );
+    }
+  }
+  if (triggers.length === 0) return [];
+
+  const conversations = new Map(
+    inserted.map((m) => [
+      conversationRef(m.connectionId, m.conversationId),
+      { connectionId: m.connectionId, conversationId: m.conversationId },
+    ]),
+  );
+  const facts = await deps.segments.conversationFacts(organizationId, [
+    ...conversations.values(),
+  ]);
+  const none: ConversationFacts = { kind: null, labelValueIds: new Set() };
+
+  const pumps = new Map<string, PumpInput>();
+  const ordered = [...inserted].sort(
+    (a, b) =>
+      a.ts.getTime() - b.ts.getTime() || (a.externalId < b.externalId ? -1 : 1),
+  );
+  for (const message of ordered) {
+    const conversation =
+      facts.get(
+        conversationRef(message.connectionId, message.conversationId),
+      ) ?? none;
+    for (const { trigger, config } of triggers) {
+      try {
+        if (
+          !channelMessageMatches(config, {
+            connectionId: message.connectionId,
+            conversationId: message.conversationId,
+            authorId: message.authorId,
+            kind: message.kind,
+            text: message.text,
+            replyTo: message.replyTo,
+            mentions: message.mentions,
+            addressedConnectionId: message.addressedConnectionId,
+            labelValueIds: conversation.labelValueIds,
+          })
+        ) {
+          continue;
+        }
+        const ts = message.ts.getTime();
+        if (
+          ts < Date.parse(trigger.created_at) ||
+          now - ts > config.max_age_s * 1000
+        ) {
+          continue;
+        }
+        const recent = await deps.segments.recentCount(
+          trigger.automation_id,
+          message.connectionId,
+          message.conversationId,
+          new Date(now - 60_000),
+        );
+        if (recent >= config.per_conversation_per_minute) {
+          console.warn(
+            `[automations] channel_message trigger ${trigger.id} is over ${config.per_conversation_per_minute} messages a minute in one conversation; message skipped`,
+          );
+          continue;
+        }
+        if (
+          !(await deps.automations.claimTriggerFire(
+            trigger.id,
+            channelMessageEventKey(message),
+          ))
+        ) {
+          continue;
+        }
+        const placed = await deps.segments.place(config.segmentation, {
+          organizationId,
+          automationId: trigger.automation_id,
+          triggerId: trigger.id,
+          connectionId: message.connectionId,
+          conversationId: message.conversationId,
+          messageId: message.externalId,
+          authorId: message.authorId,
+          ts: message.ts,
+          threadId: message.threadId,
+          replyTo: message.replyTo,
+          topLevelThreads: topLevelThreads(source, conversation.kind),
+        });
+        const pump = {
+          organizationId,
+          segmentId: placed.segmentId,
+          firstMessageId: placed.firstUndeliveredId,
+        };
+        pumps.set(pumpWorkflowId(pump), pump);
+      } catch (err) {
+        console.error(
+          `[automations] channel_message trigger ${trigger.id} failed on a message`,
+          err,
+        );
+      }
+    }
+  }
+
+  const started: PumpInput[] = [];
+  for (const pump of pumps.values()) {
+    try {
+      await deps.startPump(pump);
+      started.push(pump);
+    } catch (err) {
+      console.error(
+        `[automations] channel segment pump ${pumpWorkflowId(pump)} not enqueued`,
+        err,
+      );
+    }
+  }
+  return started;
+}
+
+/** Characters of each message's text in a turn; the tools read more. */
+const MESSAGE_TEXT_LIMIT = 4000;
+/** Thread statuses with a run working (or waiting on input). */
+const BUSY_STATUSES = new Set(["in_progress", "requires_action"]);
+
+/**
+ * How long a pump waits before delivering: until `quiet_ms` after the newest
+ * undelivered message arrived, at most `max_wait_ms` after the first did.
+ * Zero when the thread has a run working: the turn queues behind it anyway.
+ */
+export function debounceWaitMs(
+  segment: Pick<
+    PumpSegment,
+    "firstPendingAt" | "lastPendingAt" | "threadStatus"
+  >,
+  debounce: DebounceConfig,
+  now: number,
+): number {
+  if (!segment.firstPendingAt || !segment.lastPendingAt) return 0;
+  if (segment.threadStatus && BUSY_STATUSES.has(segment.threadStatus)) {
+    return 0;
+  }
+  const deadline = Math.min(
+    segment.lastPendingAt.getTime() + debounce.quiet_ms,
+    segment.firstPendingAt.getTime() + debounce.max_wait_ms,
+  );
+  return Math.max(0, deadline - now);
+}
+
+/** A turn's id: one per segment and last message, so a retried delivery
+ *  collapses onto the turn it already queued. */
+export function turnMessageId(segmentKey: string, lastMessageId: string) {
+  const hash = createHash("sha256")
+    .update(`${segmentKey}\u0000${lastMessageId}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `chmsg-${hash}`;
+}
+
+/**
+ * A turn's parts: the automation's own instruction on the thread's first
+ * turn, then the messages as untrusted event data with where to reply.
+ */
+export function segmentTurnParts(input: {
+  instruction: ContextMessagePart[];
+  connectionId: string;
+  conversationId: string;
+  segmentKey: string;
+  messages: UndeliveredMessage[];
+}): ContextMessagePart[] {
+  const last = input.messages.at(-1);
+  const [event] = triggerEventContext({
+    source: "channels",
+    type: "channel.message",
+    data: {
+      connection_id: input.connectionId,
+      conversation_id: input.conversationId,
+      segment_key: input.segmentKey,
+      // Where a reply goes: CHANNELS_ACTION_SEND send_message with reply_to.
+      reply: last
+        ? {
+            connection_id: input.connectionId,
+            conversation_id: input.conversationId,
+            message_id: last.id,
+          }
+        : null,
+      messages: input.messages.map((m) => ({
+        id: m.id,
+        ts: m.ts.toISOString(),
+        author: m.authorName ?? m.authorId,
+        text:
+          m.text && m.text.length > MESSAGE_TEXT_LIMIT
+            ? `${m.text.slice(0, MESSAGE_TEXT_LIMIT)}[…]`
+            : m.text,
+        ...(m.replyTo ? { reply_to: m.replyTo } : {}),
+        ...(m.threadId ? { thread_id: m.threadId } : {}),
+      })),
+    },
+  });
+  const intro: ContextMessagePart = {
+    type: "text",
+    text: "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
+  };
+  return [...input.instruction, intro, ...(event?.parts ?? [])];
+}
+
+let wired: ChannelMessageDeps | null = null;
+
+/** Wire the `channel_message` dispatch (app.ts). Unset, ingestion starts
+ *  nothing. */
+export function setChannelMessageDispatcher(
+  deps: ChannelMessageDeps | null,
+): void {
+  wired = deps;
+}
+
+/**
+ * Offer what an ingested batch stored for the first time to the org's
+ * `channel_message` triggers. Never throws: the batch is stored, and a retry
+ * of it would store nothing new, so a failure here is logged.
+ */
+export async function dispatchIngestedMessages(
+  organizationId: string,
+  source: string,
+  result: IngestResult,
+): Promise<void> {
+  const deps = wired;
+  if (!deps || result.inserted.length === 0) return;
+  try {
+    await dispatchChannelMessages(
+      deps,
+      organizationId,
+      source,
+      result.inserted,
+    );
+  } catch (err) {
+    console.error(
+      `[automations] channel_message dispatch failed for ${result.inserted.length} messages:`,
+      err,
+    );
+  }
+}

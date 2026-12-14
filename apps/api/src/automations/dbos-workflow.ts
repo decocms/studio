@@ -284,43 +284,15 @@ type PrepareOutcome =
       resolvedModel: ResolvedAutomationModel;
     };
 
-async function prepareFireStep(
-  ctx: FireAutomationContext,
-): Promise<PrepareOutcome> {
-  const rt = requireRuntime();
-
-  const found = await rt.storage.findById(ctx.automationId, ctx.organizationId);
-  if (!found) return { skip: "not_found" };
-  // A run someone asked for runs whether or not the automation fires on its
-  // own: off means its starters don't fire.
-  if (!found.active && !ctx.target?.manual) return { skip: "inactive" };
-  const automation = await withRunner(rt, found);
-  if (!automation) return { skip: "dex_not_member" };
-
-  const studioCtx = await fireContext(rt, automation);
-  if (!studioCtx && automation.system_key) return { skip: "org_unavailable" };
-  if (!studioCtx) {
-    console.warn(
-      `[fireAutomationWorkflow] deactivating "${automation.name}" — creator ${automation.created_by} no longer in org ${automation.organization_id}`,
-    );
-    await rt.storage.deactivateAutomation(automation.id);
-    return { skip: "creator_invalid" };
-  }
-  // Hosted runs report a missing agent as a stream error, not a PermanentRunError.
-  const agent = await studioCtx.storage.virtualMcps.findById(
-    automation.virtual_mcp_id,
-    automation.organization_id,
-  );
-  if (!agent || agent.organization_id !== automation.organization_id) {
-    console.warn(
-      `[fireAutomationWorkflow] deactivating "${automation.name}" (${automation.id}) — agent ${automation.virtual_mcp_id} no longer exists`,
-    );
-    await rt.storage.deactivateAutomation(automation.id);
-    return { skip: "agent_not_found" };
-  }
-  if (ctx.target?.kind === "jira") return { automation, onJira: ctx.target };
-  if (ctx.target) return { automation, onCard: ctx.target };
-
+/**
+ * The models an automation's run uses: its pinned model, or its tier, plus
+ * the image and web research models the org has, as the chat POST resolves
+ * them. Shared by the fire workflow and the channel segment pump.
+ */
+export async function resolveAutomationModel(
+  studioCtx: StudioContext,
+  automation: Automation,
+): Promise<ResolvedAutomationModel> {
   const parsedModels = JSON.parse(automation.models) as {
     tier?: SimpleModeTier;
     modelId?: string;
@@ -408,6 +380,47 @@ async function prepareFireStep(
       : {}),
   };
 
+  return resolvedModel;
+}
+
+async function prepareFireStep(
+  ctx: FireAutomationContext,
+): Promise<PrepareOutcome> {
+  const rt = requireRuntime();
+
+  const found = await rt.storage.findById(ctx.automationId, ctx.organizationId);
+  if (!found) return { skip: "not_found" };
+  // A run someone asked for runs whether or not the automation fires on its
+  // own: off means its starters don't fire.
+  if (!found.active && !ctx.target?.manual) return { skip: "inactive" };
+  const automation = await withRunner(rt, found);
+  if (!automation) return { skip: "dex_not_member" };
+
+  const studioCtx = await fireContext(rt, automation);
+  if (!studioCtx && automation.system_key) return { skip: "org_unavailable" };
+  if (!studioCtx) {
+    console.warn(
+      `[fireAutomationWorkflow] deactivating "${automation.name}" — creator ${automation.created_by} no longer in org ${automation.organization_id}`,
+    );
+    await rt.storage.deactivateAutomation(automation.id);
+    return { skip: "creator_invalid" };
+  }
+  // Hosted runs report a missing agent as a stream error, not a PermanentRunError.
+  const agent = await studioCtx.storage.virtualMcps.findById(
+    automation.virtual_mcp_id,
+    automation.organization_id,
+  );
+  if (!agent || agent.organization_id !== automation.organization_id) {
+    console.warn(
+      `[fireAutomationWorkflow] deactivating "${automation.name}" (${automation.id}) — agent ${automation.virtual_mcp_id} no longer exists`,
+    );
+    await rt.storage.deactivateAutomation(automation.id);
+    return { skip: "agent_not_found" };
+  }
+  if (ctx.target?.kind === "jira") return { automation, onJira: ctx.target };
+  if (ctx.target) return { automation, onCard: ctx.target };
+
+  const resolvedModel = await resolveAutomationModel(studioCtx, automation);
   return { automation, resolvedModel };
 }
 

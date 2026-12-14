@@ -18,15 +18,30 @@
  *   org's GitHub repositories, from the GitHub App webhook
  *   (`automations/github-pull-request.ts`). The repository must be among the
  *   org's `repositories`, linked through a GitHub account.
+ * - Channel message triggers: run the automation on channel messages, one
+ *   thread per segment of a conversation (`automations/channel-message.ts`).
+ *   The config is validated and stored in `params`; the caller must read
+ *   the channel connections it names, and a share key narrowed to some
+ *   conversations must name them.
  */
 
+import {
+  type ChannelMessageTriggerConfig,
+  ChannelMessageTriggerConfigSchema,
+} from "@decocms/shared/automations/channel-message";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { builtinOwningStarter } from "../../automations/builtin";
 import { computeNextRunAt } from "../../automations/fire";
 import { syncTriggerCreated } from "../../automations/dbos-sync";
 import { Cron } from "croner";
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
-import { requireAuth, requireOrganization } from "../../core/studio-context";
+import {
+  requireAuth,
+  requireOrganization,
+  type StudioContext,
+} from "../../core/studio-context";
+import { readScopeOf } from "../channels";
 import { configureTriggerOnMcp } from "./configure-trigger";
 import { webhookPermissionResource, webhookUrl } from "./webhook-trigger";
 import {
@@ -56,6 +71,56 @@ const AUTOMATION_CRON_MIN_INTERVAL_MS = 5 * 60 * 1000;
 // the first one.
 const CRON_PROBE_RUNS = 10;
 
+/**
+ * Refuse channels the caller doesn't read, as the channels read tools decide
+ * it: their permission, the product flag, connections of this org, and,
+ * under a share key, the conversations it reads.
+ */
+async function assertReadsChannels(
+  ctx: StudioContext,
+  organizationId: string,
+  config: ChannelMessageTriggerConfig,
+): Promise<void> {
+  if (!(await ctx.access.can("CHANNELS_MESSAGE_LIST"))) {
+    throw new Error("This caller can't read channel messages");
+  }
+  const settings = await ctx.storage.organizationSettings.get(organizationId);
+  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
+    throw new Error("Channels are not enabled for this organization");
+  }
+  for (const id of config.connection_ids ?? []) {
+    const connection = await ctx.storage.channels.connectionById(id);
+    if (!connection || connection.organizationId !== organizationId) {
+      throw new Error(`Channel connection ${id} not found`);
+    }
+  }
+  const scope = readScopeOf(ctx);
+  if (!scope) return;
+  if (!config.connection_ids || !config.conversation_ids) {
+    throw new Error(
+      "This key reads only some conversations: name them in connection_ids and conversation_ids",
+    );
+  }
+  for (const conversationId of config.conversation_ids) {
+    let reads = false;
+    for (const connectionId of config.connection_ids) {
+      if (
+        await ctx.storage.channels.holdsConversation(
+          organizationId,
+          { connectionId, conversationId },
+          scope,
+        )
+      ) {
+        reads = true;
+        break;
+      }
+    }
+    if (!reads) {
+      throw new Error(`Channel conversation ${conversationId} not found`);
+    }
+  }
+}
+
 export const AUTOMATION_TRIGGER_ADD = defineTool({
   name: "AUTOMATION_TRIGGER_ADD",
   description:
@@ -75,7 +140,19 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "opens, with the alert (id, source, rule, subjectId, title, body, link, " +
     "createdAt) in the run's message; `params` optionally filters on those " +
     "fields, " +
-    'e.g. {"rule":"cancel_spike"}.',
+    'e.g. {"rule":"cancel_spike"}. A channel_message trigger runs it on ' +
+    "channel messages, one chat per segment of a conversation (a platform " +
+    "thread, a reply chain, or messages less than `idle_gap_s` apart); a " +
+    "burst becomes one turn, and turns of a segment queue on its chat, " +
+    "never in parallel. Its `channel_message` config (all optional): " +
+    "connection_ids, conversation_ids, label_value_ids, addressed " +
+    '("addressed" default: a DM, mention or reply to the account; ' +
+    '"mention_or_reply"; "any"), author {ids}, text {contains}, ' +
+    "message_kinds, max_age_s (300), segmentation {native_threads, " +
+    "follow_replies, idle_gap_s (2700, null never splits), scope " +
+    '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
+    '(10000)}, delivery ("queue"|"live_or_queue"), ' +
+    "per_conversation_per_minute (6).",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -102,6 +179,13 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         "by where the card came from (board column keys, or Jira status " +
         "names). Defaults to any.",
     ),
+    channel_message: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe(
+        "For channel_message: its config (see the description); omitted " +
+          "uses every default.",
+      ),
   }),
   outputSchema: z.object({
     id: z.string(),
@@ -138,6 +222,27 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     const owner = builtinOwningStarter(input.type);
     if (owner) {
       throw new Error(`This starter belongs to the built-in ${owner} for now.`);
+    }
+
+    if (input.type === "channel_message") {
+      const parsed = ChannelMessageTriggerConfigSchema.safeParse(
+        input.channel_message ?? {},
+      );
+      if (!parsed.success) {
+        throw new Error(
+          `Invalid channel_message config: ${parsed.error.issues
+            .map((i) => `${i.path.join(".") || "config"}: ${i.message}`)
+            .join("; ")}`,
+        );
+      }
+      if (input.params || input.event_type || input.connection_id) {
+        throw new Error(
+          "A channel_message trigger takes its config in `channel_message`",
+        );
+      }
+      await assertReadsChannels(ctx, organization.id, parsed.data);
+    } else if (input.channel_message) {
+      throw new Error("channel_message is for channel_message triggers");
     }
 
     if (input.type === "cron") {
@@ -300,7 +405,14 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         input.type === "event" || input.type === "github_pull_request"
           ? input.event_type
           : null,
-      params: params ? JSON.stringify(params) : null,
+      // What was written, not the defaults: a later default change reaches
+      // the triggers that didn't set it.
+      params:
+        input.type === "channel_message"
+          ? JSON.stringify(input.channel_message ?? {})
+          : params
+            ? JSON.stringify(params)
+            : null,
       next_run_at: nextRunAt?.toISOString() ?? null,
       column_key:
         input.type === "board_column_transition"

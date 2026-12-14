@@ -389,7 +389,7 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
         conversation(id),
         message(id, "m-2", { addressed: true }),
       ]),
-    ).toEqual({ addressed: [addressed(b, b, "m-2")] });
+    ).toMatchObject({ addressed: [addressed(b, b, "m-2")] });
 
     // The first right after: applied where it lives, so under the second.
     const warn = spyOn(console, "warn").mockImplementation(() => {});
@@ -399,7 +399,7 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
           message(id, "m-3", { addressed: true }),
           message(id, "m-4", { addressed: false }),
         ]),
-      ).toEqual({ addressed: [addressed(b, a, "m-3")] });
+      ).toMatchObject({ addressed: [addressed(b, a, "m-3")] });
     } finally {
       warn.mockRestore();
     }
