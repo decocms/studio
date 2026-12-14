@@ -7,6 +7,7 @@ import { useState, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useT } from "@/i18n/use-t";
 import { KEYS } from "@/lib/query-keys";
+import { useClockTick } from "@/lib/use-clock-tick.ts";
 import { useVirtualMCPNonBlocking } from "@/sdk";
 import {
   ChevronDown,
@@ -130,7 +131,9 @@ import {
   namedRuleKindInfo,
   namedRuleOf,
   readNamedRuleBlock,
+  readNamedRuleValues,
 } from "./named-rules";
+import { liveScheduledVariantIndex, variantSchedule } from "./variant-schedule";
 import { useApplyNamedRule } from "./use-apply-named-rule";
 import { AddSectionModal } from "./add-section-modal";
 import { useSectionPreviewBase } from "./use-section-preview-base";
@@ -455,6 +458,10 @@ export function SectionsEditor({
     null,
   );
   const [activeVariantIndex, setActiveVariantIndex] = useState(0);
+  /** The page last opened on its running campaign: done once per visit. */
+  const [scheduleOpenedPageKey, setScheduleOpenedPageKey] = useState<
+    string | null
+  >(null);
   const [prevExternalSeq, setPrevExternalSeq] = useState<
     number | null | undefined
   >(undefined);
@@ -636,11 +643,11 @@ export function SectionsEditor({
   const [prevPageBlockKey, setPrevPageBlockKey] = useState(activePageBlockKey);
   const [prevGlobalBlockKey, setPrevGlobalBlockKey] =
     useState(activeGlobalBlockKey);
-  if (
+  const pageChanged =
     prevPath !== currentPath ||
     prevPageBlockKey !== activePageBlockKey ||
-    prevGlobalBlockKey !== activeGlobalBlockKey
-  ) {
+    prevGlobalBlockKey !== activeGlobalBlockKey;
+  if (pageChanged) {
     queueMicrotask(() => pageBlockSave.flush());
     setPrevPath(currentPath);
     setPrevPageBlockKey(activePageBlockKey);
@@ -649,6 +656,7 @@ export function SectionsEditor({
     setFormValue(null);
     setActiveResolveType(null);
     setActiveVariantIndex(0);
+    setScheduleOpenedPageKey(null);
     setRuleFormValue(null);
     setRuleResolveType(null);
     setActiveSectionVariantIndex(0);
@@ -789,6 +797,10 @@ export function SectionsEditor({
   const [prevPageVariantSeedKey, setPrevPageVariantSeedKey] = useState<
     string | null
   >(null);
+  // Whether each dated variant is running, refreshed as time passes. The tick
+  // can predate this mount when nothing else listened to it.
+  const [mountedAt] = useState(() => Date.now());
+  const clockNow = Math.max(useClockTick(), mountedAt);
   // Bumped by a content change this form didn't make (content-sync.ts).
   const contentEpoch = useContentSyncState(orgSlug, virtualMcpId).epoch;
   const [seenContentEpoch, setSeenContentEpoch] = useState(contentEpoch);
@@ -1037,6 +1049,37 @@ export function SectionsEditor({
     onVariantPreviewOverride(params.length > 0 ? params : null);
   };
 
+  const namedRuleValues = readNamedRuleValues(decofile);
+  const pageVariantSchedules = pageVariants.map((variant) =>
+    variantSchedule(
+      resolveEffectiveMatcherRule(variant.rule, decofile, meta),
+      namedRuleValues,
+      protocolProject,
+      clockNow,
+    ),
+  );
+
+  // A page opens on the variant visitors see now when that is a running
+  // campaign; its first variant is often one that has ended. Not in the
+  // render that resets the previous page's state: it still reads that page's.
+  let openVariantIndex = safeVariantIndex;
+  if (
+    !pageChanged &&
+    activePageKey &&
+    scheduleOpenedPageKey !== activePageKey
+  ) {
+    setScheduleOpenedPageKey(activePageKey);
+    const liveIndex = hasMultipleVariants
+      ? liveScheduledVariantIndex(pageVariantSchedules)
+      : null;
+    if (liveIndex !== null && selectedSectionIndex === null) {
+      openVariantIndex = liveIndex;
+      setActiveVariantIndex(liveIndex);
+      setRuleResolveType(null);
+      setRuleFormValue(null);
+    }
+  }
+
   // Seed the override on page load so the iframe opens on the selected variant.
   const pageVariantSeedKey =
     onVariantPreviewOverride &&
@@ -1051,7 +1094,7 @@ export function SectionsEditor({
     setPrevPageVariantSeedKey(pageVariantSeedKey);
     if (pageVariantSeedKey) {
       const seedVariants = pageVariants.map((v) => ({ rule: v.rule }));
-      const seedIndex = safeVariantIndex;
+      const seedIndex = openVariantIndex;
       queueMicrotask(() => emitPageVariantOverride(seedVariants, seedIndex));
     }
   }
@@ -4673,6 +4716,7 @@ export function SectionsEditor({
         <PageVariantTabs
           listKey={activePageKey}
           variants={pageVariants}
+          schedules={pageVariantSchedules}
           activeIndex={safeVariantIndex}
           decofile={decofile ?? {}}
           meta={meta}
@@ -4913,6 +4957,7 @@ export function SectionsEditor({
         <PageVariantTabs
           listKey={activePageKey}
           variants={pageVariants}
+          schedules={pageVariantSchedules}
           activeIndex={safeVariantIndex}
           decofile={decofile ?? {}}
           meta={meta}
@@ -5067,6 +5112,7 @@ export function SectionsEditor({
                 {atPanelRoot && hasMultipleVariants && activeVariant && (
                   <VariantSelect
                     variants={pageVariants}
+                    schedules={pageVariantSchedules}
                     activeIndex={safeVariantIndex}
                     onSelect={selectPageVariant}
                     onManage={openVariantManager}
