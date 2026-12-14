@@ -271,7 +271,10 @@ import { registerMonitoringRetentionWorkflow } from "../monitoring/dbos-retentio
 import "../auth/install-studio-pack-workflow";
 import { cleanupOldMonitoringFiles } from "../monitoring/ndjson-retention";
 import { setAlertOpenedDispatcher } from "@/tools/alerts/events";
-import { setChannelMessageDispatcher } from "@/automations/channel-message";
+import {
+  listeningConnections,
+  setChannelMessageDispatcher,
+} from "@/automations/channel-message";
 import {
   registerChannelSegmentPumpWorkflow,
   setChannelSegmentPumpRuntime,
@@ -2152,6 +2155,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       eventShares(
         {
           channels: channelsForShares,
+          listening: (virtuals) =>
+            listeningConnections(automationsStorage, virtuals),
           context: () => buildOrgContext(database.db, organizationId),
         },
         organizationId,

@@ -14,6 +14,19 @@ import {
 import { up as up306 } from "./306-share-key-events";
 
 const ORG = "org_1";
+const DEX = "user_dex";
+const DM_TOOLS = {
+  self: [
+    "CHANNELS_CONNECTION_LIST",
+    "CHANNELS_CONNECTION_GET",
+    "CHANNELS_CONVERSATION_LIST",
+    "CHANNELS_MESSAGE_LIST",
+    "CHANNELS_MESSAGE_SEARCH",
+    "CHANNELS_LABEL_LIST",
+    "CHANNELS_ACTION_SEND",
+    "CHANNELS_MESSAGE_FEED",
+  ],
+};
 
 describe("migration 306 — share key events", () => {
   let database: StudioDatabase;
@@ -22,6 +35,10 @@ describe("migration 306 — share key events", () => {
     database ??= await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${DEX}, 'dex@deco.bot', true, 'Dex', now(), now())
+    `.execute(database.db);
     await sql`
       INSERT INTO channels.label_keys (id, organization_id, key) VALUES
         ('chlk_dm', ${ORG}, 'channel-account'),
@@ -48,11 +65,17 @@ describe("migration 306 — share key events", () => {
     },
   });
 
-  const key = async (id: string, name: string, metadata: string) => {
+  const key = async (
+    id: string,
+    name: string,
+    metadata: string,
+    opts: { userId?: string; permissions?: unknown } = {},
+  ) => {
     const now = new Date().toISOString();
     await sql`
-      INSERT INTO apikey (id, name, key, "userId", "createdAt", "updatedAt", metadata)
-      VALUES (${id}, ${name}, ${`hash-${id}`}, 'user_1', ${now}, ${now}, ${metadata})
+      INSERT INTO apikey (id, name, key, "userId", "createdAt", "updatedAt", metadata, permissions)
+      VALUES (${id}, ${name}, ${`hash-${id}`}, ${opts.userId ?? DEX}, ${now}, ${now}, ${metadata},
+        ${JSON.stringify(opts.permissions ?? DM_TOOLS)})
     `.execute(database.db);
   };
 
@@ -116,6 +139,22 @@ describe("migration 306 — share key events", () => {
       ["k_garbage", "DM garbage", "{not json"],
     ];
     for (const [id, name, metadata] of others) await key(id, name, metadata);
+    // Built like one by hand: not Dex's, or not exactly its tools.
+    const dm = JSON.stringify(scope(["chlv_dm"]));
+    await key("k_by_person", "DM whatsapp:5511999990000", dm, {
+      userId: "user_1",
+    });
+    await key("k_other_tools", "DM whatsapp:5511999990000", dm, {
+      permissions: { self: [...DM_TOOLS.self, "CHANNELS_LABEL_SET"] },
+    });
+    await key("k_fewer_tools", "DM whatsapp:5511999990000", dm, {
+      permissions: { self: DM_TOOLS.self.slice(1) },
+    });
+    others.push(
+      ["k_by_person", "", dm],
+      ["k_other_tools", "", dm],
+      ["k_fewer_tools", "", dm],
+    );
     await up306(database.db as unknown as Kysely<unknown>);
     for (const [id, , metadata] of others) {
       expect(await metadataOf(id)).toBe(metadata);

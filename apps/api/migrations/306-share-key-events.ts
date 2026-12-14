@@ -4,7 +4,8 @@
  * have no such option and keep not starting them, except the keys Studio
  * minted for a provisioned account's direct chat (`shareDmChannel`), which
  * now get it at creation: those already minted get it here. One is
- * recognized by what `shareDmChannel` writes: a key that sends, named
+ * recognized by everything `shareDmChannel` writes: issued by Dex, with
+ * exactly the read, send and feed tools, a key that sends, named
  * `DM <value>`, whose only label value is that value of the issuing
  * organization's `channel-account` label.
  *
@@ -17,6 +18,31 @@
 import { type Kysely, sql } from "kysely";
 
 const DM_LABEL_KEY = "channel-account";
+const DEX_EMAIL = "dex@deco.bot";
+/** The tools `shareDmChannel` gives the key, in any order. */
+const DM_KEY_TOOLS = [
+  "CHANNELS_CONNECTION_LIST",
+  "CHANNELS_CONNECTION_GET",
+  "CHANNELS_CONVERSATION_LIST",
+  "CHANNELS_MESSAGE_LIST",
+  "CHANNELS_MESSAGE_SEARCH",
+  "CHANNELS_LABEL_LIST",
+  "CHANNELS_ACTION_SEND",
+  "CHANNELS_MESSAGE_FEED",
+].sort();
+
+/** Exactly `{ self: DM_KEY_TOOLS }`. */
+function isDmKeyPermissions(raw: unknown): boolean {
+  const { value } = decode(raw);
+  if (!isRecord(value) || Object.keys(value).length !== 1) return false;
+  const self = value.self;
+  if (!Array.isArray(self)) return false;
+  const tools = [...self].sort();
+  return (
+    tools.length === DM_KEY_TOOLS.length &&
+    tools.every((t, i) => t === DM_KEY_TOOLS[i])
+  );
+}
 
 /** Better Auth stores metadata as JSON text, possibly encoded twice. */
 function decode(raw: unknown): { value: unknown; depth: number } {
@@ -58,10 +84,15 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     id: string;
     name: string | null;
     metadata: unknown;
+    permissions: unknown;
   }>`
-    SELECT id, name, metadata FROM apikey WHERE name LIKE 'DM %'
+    SELECT a.id, a.name, a.metadata, a.permissions FROM apikey a
+    JOIN "user" u ON u.id = a."userId"
+    WHERE a.name LIKE 'DM %'
+      AND lower(u.email) = ${DEX_EMAIL} AND u."emailVerified" IS TRUE
   `.execute(db);
   for (const row of rows) {
+    if (!isDmKeyPermissions(row.permissions)) continue;
     const { value, depth } = decode(row.metadata);
     if (!isRecord(value) || depth === 0) continue;
     const scope = value.channelsScope;

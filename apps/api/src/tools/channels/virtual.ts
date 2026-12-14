@@ -12,6 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { defaultKeyHasher } from "better-auth/plugins";
 import { z } from "zod";
 import { checkApiKeyPermission } from "@/auth/api-key-permissions";
 import type { StudioContext } from "@/core/studio-context";
@@ -204,32 +205,105 @@ export interface EventShare {
   organizationId: string;
   connectionId: string;
   originId: string;
+  /** The account the origin connection ingests as: its own messages are
+   *  not offered, so a reply sent through the share never comes back. */
+  originAccountId: string | null;
   conversationIds: Set<string>;
+}
+
+/** Key metadata as Better Auth stores it: JSON text, at times twice over. */
+function keyScope(raw: unknown): { labelValueIds: string[] } | null {
+  let value = raw;
+  for (let i = 0; i < 2 && typeof value === "string"; i++) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = z
+    .object({ channelsScope: ChannelsScopeSchema })
+    .safeParse(value);
+  return parsed.success ? parsed.data.channelsScope : null;
 }
 
 /**
  * Where messages `organizationId` just stored are also offered: virtual
  * connections in other organizations over the connections holding them,
  * whose key `organizationId` issued, still opens, reads messages and grants
- * `events`, with only the conversations that key reads now. A context to
- * open keys with is made only when there is one to open.
+ * `events`, with only the conversations that key reads now.
+ *
+ * Every provisioned account's direct chat shares one source, so a key is
+ * opened (decrypted, verified, which Better Auth records as a use) only
+ * after two cheap checks pass: its organization has a `channel_message`
+ * trigger that may take the virtual connection (`listening`), and one of
+ * the key's labels is on one of the batch's external conversations, read
+ * from the stored key row by its hash. The checks that decide stay on the
+ * opened key.
  */
 export async function eventShares(
   deps: {
-    channels: Pick<ChannelsStorage, "virtualConnectionsOver">;
+    channels: Pick<
+      ChannelsStorage,
+      | "virtualConnectionsOver"
+      | "externalConversationLabels"
+      | "apiKeyMetadataByHash"
+      | "connectionAccounts"
+    >;
+    /** Of these virtual connections, the ids a `channel_message` trigger of
+     *  their organization may take messages from. */
+    listening: (
+      virtuals: { organizationId: string; id: string }[],
+    ) => Promise<Set<string>>;
     context: () => Promise<StudioContext | null>;
   },
   organizationId: string,
   conversations: { connectionId: string; conversationId: string }[],
 ): Promise<EventShare[]> {
-  const virtuals = await deps.channels.virtualConnectionsOver([
+  const all = await deps.channels.virtualConnectionsOver([
     ...new Set(conversations.map((c) => c.connectionId)),
   ]);
+  if (all.length === 0) return [];
+  const heard = await deps.listening(all);
+  const virtuals = all.filter((v) => heard.has(v.id));
   if (virtuals.length === 0) return [];
+  const origins = new Set(virtuals.map((v) => v.originId));
+  const labels = await deps.channels.externalConversationLabels(
+    organizationId,
+    conversations.filter((c) => origins.has(c.connectionId)),
+  );
+  if (labels.size === 0) return [];
+
   const ctx = await deps.context();
   if (!ctx) return [];
+  const hashOf = new Map<string, string>();
+  for (const virtual of virtuals) {
+    const plain = await ctx.vault
+      .decrypt(virtual.encryptedKey)
+      .catch(() => null);
+    if (plain) hashOf.set(virtual.id, await defaultKeyHasher(plain));
+  }
+  const stored = await deps.channels.apiKeyMetadataByHash([
+    ...new Set(hashOf.values()),
+  ]);
+  const accounts = await deps.channels.connectionAccounts(organizationId, [
+    ...origins,
+  ]);
+
   const shares: EventShare[] = [];
   for (const virtual of virtuals) {
+    const hash = hashOf.get(virtual.id);
+    const keyLabels = new Set(
+      keyScope(hash ? stored.get(hash) : null)?.labelValueIds ?? [],
+    );
+    const candidates = conversations.filter(
+      (c) =>
+        c.connectionId === virtual.originId &&
+        [...(labels.get(conversationKey(c)) ?? [])].some((l) =>
+          keyLabels.has(l),
+        ),
+    );
+    if (candidates.length === 0) continue;
     const origin = (
       await resolveVirtual(
         ctx,
@@ -240,15 +314,13 @@ export async function eventShares(
     ).get(virtual.id);
     if (!origin?.events || origin.organizationId !== organizationId) continue;
     const conversationIds = new Set<string>();
-    for (const c of conversations) {
+    for (const c of candidates) {
       if (
-        c.connectionId === virtual.originId &&
-        !conversationIds.has(c.conversationId) &&
-        (await ctx.storage.channels.holdsConversation(
+        await ctx.storage.channels.holdsConversation(
           organizationId,
           { connectionId: virtual.originId, conversationId: c.conversationId },
           origin.scope,
-        ))
+        )
       ) {
         conversationIds.add(c.conversationId);
       }
@@ -258,11 +330,40 @@ export async function eventShares(
         organizationId: virtual.organizationId,
         connectionId: virtual.id,
         originId: virtual.originId,
+        originAccountId: accounts.get(virtual.originId)?.externalId ?? null,
         conversationIds,
       });
     }
   }
   return shares;
+}
+
+const conversationKey = (c: { connectionId: string; conversationId: string }) =>
+  `${c.connectionId}\u0000${c.conversationId}`;
+
+/**
+ * Whether a message was written by the connection's own account: its id is
+ * the account's (or ends with it), or both are the same phone number.
+ */
+export function isOwnAuthor(
+  accountId: string | null,
+  authorId: string | null,
+): boolean {
+  const account = accountId?.trim();
+  if (!account || !authorId) return false;
+  if (
+    authorId === account ||
+    authorId.endsWith(`/${account}`) ||
+    authorId.endsWith(`:${account}`)
+  ) {
+    return true;
+  }
+  const phone = (id: string) => {
+    const digits = id.split("@")[0]?.replace(/\D/g, "") ?? "";
+    return digits.length >= 8 ? digits : null;
+  };
+  const own = phone(account);
+  return own !== null && own === phone(authorId);
 }
 
 /**

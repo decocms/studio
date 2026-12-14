@@ -43,9 +43,11 @@ import {
   SHARE_KEY_TOOLS,
   shareKeyMetadata,
 } from "../tools/channels/virtual";
+import { defaultKeyHasher } from "better-auth/plugins";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
+  listeningConnections,
   type PumpInput,
   pumpWorkflowId,
   setChannelMessageDispatcher,
@@ -380,10 +382,13 @@ describe("channel_message triggers (real Postgres)", () => {
 describe("channel_message triggers through a shared channel (real Postgres)", () => {
   const SOURCE_ORG = "org_1";
   const SHARED_ORG = "org_456";
-  const NO_EVENTS_ORG = "org_123";
+  const OTHER_ORG = "org_123";
+  const THIRD_ORG = "org_test";
   const vault = new CredentialVault("channel-message-shares-test");
-  /** The keys Better Auth would verify right now. */
+  /** The keys Better Auth would verify right now, and those it was asked
+   *  to verify. */
   const keys = new Map<string, VerifiedApiKey>();
+  const verified: string[] = [];
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
@@ -397,7 +402,12 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     ({
       vault,
       boundAuth: {
-        apiKey: { verify: async (k: string) => keys.get(k) ?? null },
+        apiKey: {
+          verify: async (k: string) => {
+            verified.push(k);
+            return keys.get(k) ?? null;
+          },
+        },
       },
       storage: { channels, organizationSettings },
     }) as unknown as StudioContext;
@@ -414,9 +424,10 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     keys.clear();
+    verified.length = 0;
     forgetOpenedShareKeys();
     pumps = [];
-    for (const org of [SOURCE_ORG, SHARED_ORG, NO_EVENTS_ORG]) {
+    for (const org of [SOURCE_ORG, SHARED_ORG, OTHER_ORG, THIRD_ORG]) {
       await organizationSettings.upsert(org, {
         flags: { channels_enabled: true },
       });
@@ -429,7 +440,12 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       },
       shares: (organizationId, conversations) =>
         eventShares(
-          { channels, context: async () => ctx() },
+          {
+            channels,
+            listening: (virtuals) =>
+              listeningConnections(automations, virtuals),
+            context: async () => ctx(),
+          },
           organizationId,
           conversations,
         ),
@@ -450,7 +466,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     const created = await channels.createConnection({
       organizationId: SOURCE_ORG,
       source: "whatsapp",
-      externalId: `+55111${++n}`,
+      externalId: `+55119${String(++n).padStart(8, "0")}`,
     });
     if (!created) throw new Error("connection not created");
     const connection = created.connection;
@@ -464,6 +480,10 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       key: "customer",
       value: `acme-${n}`,
     });
+    const other = await channels.createLabel(SOURCE_ORG, {
+      key: "customer",
+      value: `globex-${n}`,
+    });
     await channels.labelConversation(SOURCE_ORG, {
       connectionId: connection.id,
       conversationId: "group-1",
@@ -471,28 +491,40 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       remove: [],
       visibility: "external",
     });
-    return { connection, labelValueId: label.value!.id };
+    return {
+      connection,
+      labelValueId: label.value!.id,
+      otherLabelValueId: other.value!.id,
+    };
   };
 
   /** A virtual connection in `organizationId` over `originId`, holding a
-   *  share key for `labelValueId`. */
+   *  share key for `labelValueId`, stored as Better Auth stores it. */
   const share = async (
     organizationId: string,
     originId: string,
     labelValueId: string,
     events: boolean,
+    issuer = SOURCE_ORG,
   ) => {
     const plain = `share-key-${++n}`;
+    const metadata = shareKeyMetadata(
+      { id: issuer, slug: issuer, name: issuer },
+      [labelValueId],
+      { canSend: true, events },
+    );
     keys.set(plain, {
       id: `key_${n}`,
       userId: "user_1",
       permissions: { self: SHARE_KEY_TOOLS },
-      metadata: shareKeyMetadata(
-        { id: SOURCE_ORG, slug: SOURCE_ORG, name: SOURCE_ORG },
-        [labelValueId],
-        { canSend: true, events },
-      ),
+      metadata,
     });
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO apikey (id, name, key, "userId", "createdAt", "updatedAt", metadata)
+      VALUES (${`key_${n}`}, ${`key ${n}`}, ${await defaultKeyHasher(plain)},
+        'user_1', ${now}, ${now}, ${JSON.stringify(metadata)})
+    `.execute(database.db);
     const created = await channels.createVirtualConnection({
       organizationId,
       source: "whatsapp",
@@ -505,7 +537,10 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     return { connectionId: created.id, plain };
   };
 
-  const trigger = async (organizationId: string) => {
+  const trigger = async (
+    organizationId: string,
+    config: Record<string, unknown> = {},
+  ) => {
     const automation = await automations.create({
       organization_id: organizationId,
       name: "On shared channel messages",
@@ -517,16 +552,19 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     return automations.addTrigger({
       automation_id: automation.id,
       type: "channel_message",
-      params: "{}",
+      params: JSON.stringify(config),
     });
   };
 
-  const ingest = (connectionId: string, messages: [string, string][]) =>
+  const ingest = (
+    connectionId: string,
+    messages: [string, string, string?][],
+  ) =>
     ingestChannelEvents(
       { db: database.db, channels, orgFs: null },
       { organizationId: SOURCE_ORG, id: connectionId, source: "whatsapp" },
       messages.map(
-        ([id, conversationId]) =>
+        ([id, conversationId, authorId]) =>
           ({
             type: "message.upsert",
             message: {
@@ -534,7 +572,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
               conversation_id: conversationId,
               ts: new Date(),
               text: `said in ${conversationId}`,
-              author_id: "u-1",
+              author_id: authorId ?? "u-1",
               addressed: true,
             },
           }) as ChannelEvent,
@@ -544,9 +582,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   it("starts the sharing org's trigger, only for what its key reads and only with events", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
-    await share(NO_EVENTS_ORG, connection.id, labelValueId, false);
+    await share(OTHER_ORG, connection.id, labelValueId, false);
     await trigger(SHARED_ORG);
-    await trigger(NO_EVENTS_ORG);
+    await trigger(OTHER_ORG);
 
     await ingest(connection.id, [
       ["m-in", "group-1"],
@@ -581,24 +619,98 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     ]);
   });
 
-  it("a revoked key starts nothing", async () => {
+  it("opens no key of an org without a trigger, nor one whose labels the batch doesn't carry", async () => {
+    const { connection, labelValueId, otherLabelValueId } = await source();
+    const untriggered = await share(
+      OTHER_ORG,
+      connection.id,
+      labelValueId,
+      true,
+    );
+    const elsewhere = await share(
+      SHARED_ORG,
+      connection.id,
+      otherLabelValueId,
+      true,
+    );
+    const narrowed = await share(THIRD_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG);
+    // Narrowed to another connection: it can't take this one's messages.
+    await trigger(THIRD_ORG, { connection_ids: ["chan_elsewhere"] });
+
+    await ingest(connection.id, [["m-1", "group-1"]]);
+
+    expect(pumps).toEqual([]);
+    expect(verified).not.toContain(untriggered.plain);
+    expect(verified).not.toContain(elsewhere.plain);
+    expect(verified).not.toContain(narrowed.plain);
+  });
+
+  it("an org with two shares of the conversation takes each message once", async () => {
+    const { connection, labelValueId } = await source();
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG);
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    expect(pumps).toHaveLength(1);
+    expect(pumps[0]?.organizationId).toBe(SHARED_ORG);
+  });
+
+  it("a key another org issued over this connection's labels starts nothing", async () => {
+    const { connection, labelValueId } = await source();
+    // Names this org's label, but the source org didn't issue it.
+    const foreign = await share(
+      SHARED_ORG,
+      connection.id,
+      labelValueId,
+      true,
+      THIRD_ORG,
+    );
+    await trigger(SHARED_ORG);
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    expect(verified).toContain(foreign.plain);
+    expect(pumps).toEqual([]);
+  });
+
+  it("never offers the account's own messages, so a reply through the share doesn't come back", async () => {
+    const { connection, labelValueId } = await source();
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG, { addressed: "any" });
+    const account = connection.external_id.replace(/\D/g, "");
+    await ingest(connection.id, [
+      ["m-own", "group-1", connection.external_id],
+      ["m-own-jid", "group-1", `${account}@s.whatsapp.net`],
+      ["m-theirs", "group-1", "u-1"],
+    ]);
+    expect(pumps).toHaveLength(1);
+    expect(
+      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-theirs"]);
+  });
+
+  it("a key revoked between the message and its turn leaves nothing to read", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
     await trigger(SHARED_ORG);
-    keys.delete(shared.plain);
     await ingest(connection.id, [["m-1", "group-1"]]);
-    expect(pumps).toEqual([]);
+    expect(pumps).toHaveLength(1);
+    const target = {
+      connectionId: shared.connectionId,
+      conversationId: "group-1",
+    };
+    forgetOpenedShareKeys();
+    expect(await eventReadSource(ctx(), SHARED_ORG, target)).not.toBeNull();
+
+    keys.delete(shared.plain);
+    forgetOpenedShareKeys();
+    // The pump drops the batch as unreadable.
+    expect(await eventReadSource(ctx(), SHARED_ORG, target)).toBeNull();
   });
 
   it("the pump reads the shared conversation through the key", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
-    const plain = await share(
-      NO_EVENTS_ORG,
-      connection.id,
-      labelValueId,
-      false,
-    );
+    const plain = await share(OTHER_ORG, connection.id, labelValueId, false);
     await trigger(SHARED_ORG);
     await ingest(connection.id, [["m-in", "group-1"]]);
     const [pump] = pumps;
@@ -623,7 +735,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       }),
     ).toBeNull();
     expect(
-      await eventReadSource(ctx(), NO_EVENTS_ORG, {
+      await eventReadSource(ctx(), OTHER_ORG, {
         connectionId: plain.connectionId,
         conversationId: "group-1",
       }),

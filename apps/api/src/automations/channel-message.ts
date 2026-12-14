@@ -30,7 +30,7 @@ import type {
 } from "@/storage/channel-segments";
 import type { IngestResult, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger } from "@/storage/types";
-import type { EventShare } from "@/tools/channels/virtual";
+import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type { ContextMessagePart } from "./dbos-workflow";
 
@@ -102,6 +102,35 @@ export function channelMessageConfig(
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * Of these virtual connections, the ids a `channel_message` trigger of their
+ * organization may take messages from (one not narrowed to other
+ * connections), read for all their organizations in one query.
+ */
+export async function listeningConnections(
+  automations: Pick<AutomationsStorage, "findActiveChannelMessageTriggers">,
+  virtuals: { organizationId: string; id: string }[],
+): Promise<Set<string>> {
+  const triggers = await automations.findActiveChannelMessageTriggers([
+    ...new Set(virtuals.map((v) => v.organizationId)),
+  ]);
+  const heard = new Set<string>();
+  for (const virtual of virtuals) {
+    if (
+      triggers.some((t) => {
+        if (t.automation.organization_id !== virtual.organizationId) {
+          return false;
+        }
+        const ids = channelMessageConfig(t.params)?.connection_ids;
+        return !ids || ids.includes(virtual.id);
+      })
+    ) {
+      heard.add(virtual.id);
+    }
+  }
+  return heard;
+}
+
 const conversationRef = (connectionId: string, conversationId: string) =>
   `${connectionId}\u0000${conversationId}`;
 
@@ -147,6 +176,7 @@ export async function dispatchChannelMessages(
     source,
     inserted,
     (m) => factsOf(m.connectionId, m.conversationId),
+    channelMessageEventKey,
     now,
     pumps,
   );
@@ -165,7 +195,9 @@ export async function dispatchChannelMessages(
   for (const share of shares) {
     const shared = inserted.flatMap((m) =>
       m.connectionId === share.originId &&
-      share.conversationIds.has(m.conversationId)
+      share.conversationIds.has(m.conversationId) &&
+      // A reply sent through the share comes back as the account's own.
+      !isOwnAuthor(share.originAccountId, m.authorId)
         ? [
             {
               ...m,
@@ -189,6 +221,9 @@ export async function dispatchChannelMessages(
         kind: (await factsOf(share.originId, m.conversationId)).kind,
         labelValueIds: new Set<string>(),
       }),
+      // Claimed by the source's message: an org holding two shares of one
+      // conversation takes each message once.
+      (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
       now,
       pumps,
     );
@@ -216,6 +251,7 @@ async function offer(
   source: string,
   inserted: InsertedMessage[],
   factsOf: (m: InsertedMessage) => Promise<ConversationFacts>,
+  claimKey: (m: InsertedMessage) => string,
   now: number,
   pumps: Map<string, PumpInput>,
 ): Promise<void> {
@@ -283,7 +319,7 @@ async function offer(
         if (
           !(await deps.automations.claimTriggerFire(
             trigger.id,
-            channelMessageEventKey(message),
+            claimKey(message),
           ))
         ) {
           continue;

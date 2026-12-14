@@ -146,8 +146,9 @@ export interface AutomationsStorage {
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   /** Active `channel_message` triggers of the org's automations; never a
    *  built-in's. */
+  /** One organization's, or several organizations' in one query. */
   findActiveChannelMessageTriggers(
-    organizationId: string,
+    organizationId: string | string[],
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
   findActiveBoardColumnTriggers(): Promise<
@@ -727,8 +728,11 @@ class KyselyAutomationsStorage implements AutomationsStorage {
   }
 
   async findActiveChannelMessageTriggers(
-    organizationId: string,
+    organizationId: string | string[],
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
+    const orgs =
+      typeof organizationId === "string" ? [organizationId] : organizationId;
+    if (orgs.length === 0) return [];
     const rows = await this.db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
@@ -746,7 +750,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
       .where("t.type", "=", "channel_message")
-      .where("a.organization_id", "=", organizationId)
+      .where("a.organization_id", "in", orgs)
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)
       .execute();

@@ -1150,6 +1150,59 @@ export class ChannelsStorage {
   }
 
   /**
+   * The label values on these conversations of the org, keyed by
+   * `<connection>\0<conversation>`, for those a share key could read
+   * (external, not deleted, labeled).
+   */
+  async externalConversationLabels(
+    organizationId: string,
+    conversations: { connectionId: string; conversationId: string }[],
+  ): Promise<Map<string, Set<string>>> {
+    const found = new Map<string, Set<string>>();
+    if (conversations.length === 0) return found;
+    const pairs = sql.join(
+      conversations.map(
+        (c) => sql`(${c.connectionId}::text, ${c.conversationId}::text)`,
+      ),
+    );
+    const { rows } = await sql<{
+      connection_id: string;
+      conversation_id: string;
+      label_value_id: string;
+    }>`
+      SELECT l.connection_id, l.conversation_id, l.label_value_id
+      FROM channels.conversation_labels l
+      JOIN channels.conversations c
+        ON c.connection_id = l.connection_id
+        AND c.external_id = l.conversation_id
+      WHERE c.organization_id = ${organizationId}
+        AND c.visibility = 'external'
+        AND c.deleted_at IS NULL
+        AND (l.connection_id, l.conversation_id) IN (${pairs})
+    `.execute(this.db);
+    for (const row of rows) {
+      const key = `${row.connection_id}\u0000${row.conversation_id}`;
+      const labels = found.get(key) ?? new Set<string>();
+      labels.add(row.label_value_id);
+      found.set(key, labels);
+    }
+    return found;
+  }
+
+  /**
+   * The stored metadata of the API keys with these hashes, as Better Auth
+   * keeps it. Read without verifying, so no use is recorded: only to rule
+   * keys out before opening them.
+   */
+  async apiKeyMetadataByHash(hashes: string[]): Promise<Map<string, unknown>> {
+    if (hashes.length === 0) return new Map();
+    const { rows } = await sql<{ key: string; metadata: unknown }>`
+      SELECT key, metadata FROM apikey WHERE key IN (${sql.join(hashes)})
+    `.execute(this.db);
+    return new Map(rows.map((r) => [r.key, r.metadata]));
+  }
+
+  /**
    * A new token for a connection; the old one stops working at once. A
    * virtual or native connection has none to rotate.
    */
