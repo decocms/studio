@@ -39,12 +39,13 @@ describe("a native connection's credential", () => {
   });
 
   test("is refused before encryption when a name or a value is off", async () => {
-    for (const credential of [
+    const refused: Record<string, string>[] = [
       { "Bot-Token": "x" },
       { "": "x" },
       { bot_token: "" },
       { bot_token: "x".repeat(8193) },
-    ]) {
+    ];
+    for (const credential of refused) {
       await expect(sealCredential(vault, credential)).rejects.toThrow();
     }
   });
