@@ -89,6 +89,7 @@ export const channelsSharing = {
   "channelsSharing.newShareKey": "Nova chave de compartilhamento",
   "channelsSharing.readOnly": "Somente leitura",
   "channelsSharing.readAndSend": "Leitura e envio",
+  "channelsSharing.events": "Dispara automações",
   "channelsSharing.readsNothing":
     "Não lê nada: os rótulos dela foram excluídos",
   "channelsSharing.deletedLabel": "Rótulo excluído",
@@ -116,6 +117,9 @@ export const channelsSharing = {
   "channelsSharing.form.readOnlyHint": "Lê conversas e mensagens.",
   "channelsSharing.form.readAndSendHint":
     "Também publica mensagens nessas conversas. Elas saem como o bot do canal, registradas no seu nome.",
+  "channelsSharing.form.events": "Disparar as automações dela",
+  "channelsSharing.form.eventsHint":
+    "Mensagens novas nessas conversas também disparam as automações de mensagens de canal da organização que adicionar a chave.",
   "channelsSharing.form.expiry": "Expira",
   "channelsSharing.form.days": "Em {count} dias",
   "channelsSharing.form.year": "Em 1 ano",

@@ -1139,6 +1139,7 @@ export interface StudioToolIO {
       name: string;
       label_value_ids: string[];
       can_send?: boolean | undefined;
+      events?: boolean | undefined;
       expires_in_days?: number | undefined;
     };
     output: {
@@ -1156,6 +1157,7 @@ export interface StudioToolIO {
         name: string;
         label_value_ids: string[];
         can_send: boolean;
+        events: boolean;
         expires_at: string | null;
         created_at: string | null;
         created_by: {

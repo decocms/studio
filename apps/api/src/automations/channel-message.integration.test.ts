@@ -15,6 +15,7 @@ import {
   it,
 } from "bun:test";
 import { sql } from "kysely";
+import type { StudioContext, VerifiedApiKey } from "../core/studio-context";
 import type { StudioDatabase } from "../database";
 import {
   closeTestPgDatabase,
@@ -22,6 +23,7 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
+import { CredentialVault } from "../encryption/credential-vault";
 import {
   type AutomationsStorage,
   createAutomationsStorage,
@@ -32,10 +34,20 @@ import {
   ChannelsStorage,
   type InsertedMessage,
 } from "../storage/channels";
+import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
+import {
+  eventReadSource,
+  eventShares,
+  forgetOpenedShareKeys,
+  SHARE_KEY_TOOLS,
+  shareKeyMetadata,
+} from "../tools/channels/virtual";
+import { defaultKeyHasher } from "better-auth/plugins";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
+  listeningConnections,
   type PumpInput,
   pumpWorkflowId,
   setChannelMessageDispatcher,
@@ -357,5 +369,383 @@ describe("channel_message triggers (real Postgres)", () => {
       id: "m-0",
     });
     expect(await segments.undelivered(pump!.segmentId, 50)).toEqual([]);
+  });
+});
+
+/**
+ * A conversation shared with another organization through a share key
+ * (a virtual connection there): a message ingested under the source
+ * connection starts that organization's `channel_message` triggers, under
+ * the virtual connection's id, only when the key grants `events` and reads
+ * the conversation; and the pump reads the messages through the key.
+ */
+describe("channel_message triggers through a shared channel (real Postgres)", () => {
+  const SOURCE_ORG = "org_1";
+  const SHARED_ORG = "org_456";
+  const OTHER_ORG = "org_123";
+  const THIRD_ORG = "org_test";
+  const vault = new CredentialVault("channel-message-shares-test");
+  /** The keys Better Auth would verify right now, and those it was asked
+   *  to verify. */
+  const keys = new Map<string, VerifiedApiKey>();
+  const verified: string[] = [];
+  let database: StudioDatabase;
+  let automations: AutomationsStorage;
+  let channels: ChannelsStorage;
+  let segments: ChannelSegmentsStorage;
+  let organizationSettings: OrganizationSettingsStorage;
+  let pumps: PumpInput[];
+  let n = 0;
+
+  /** What opens keys: the boundary is Better Auth's verify. */
+  const ctx = () =>
+    ({
+      vault,
+      boundAuth: {
+        apiKey: {
+          verify: async (k: string) => {
+            verified.push(k);
+            return keys.get(k) ?? null;
+          },
+        },
+      },
+      storage: { channels, organizationSettings },
+    }) as unknown as StudioContext;
+
+  beforeAll(async () => {
+    database = await connectTestPgDatabase();
+    automations = createAutomationsStorage(database.db);
+    channels = new ChannelsStorage(database.db);
+    segments = new ChannelSegmentsStorage(database.db);
+    organizationSettings = new OrganizationSettingsStorage(database.db);
+  });
+
+  beforeEach(async () => {
+    await resetTestPgDatabase(database);
+    await seedCommonTestPgFixtures(database);
+    keys.clear();
+    verified.length = 0;
+    forgetOpenedShareKeys();
+    pumps = [];
+    for (const org of [SOURCE_ORG, SHARED_ORG, OTHER_ORG, THIRD_ORG]) {
+      await organizationSettings.upsert(org, {
+        flags: { channels_enabled: true },
+      });
+    }
+    setChannelMessageDispatcher({
+      automations,
+      segments,
+      startPump: async (pump) => {
+        pumps.push(pump);
+      },
+      shares: (organizationId, conversations) =>
+        eventShares(
+          {
+            channels,
+            listening: (virtuals) =>
+              listeningConnections(automations, virtuals),
+            context: async () => ctx(),
+          },
+          organizationId,
+          conversations,
+        ),
+    });
+  });
+
+  afterEach(() => {
+    setChannelMessageDispatcher(null);
+  });
+
+  afterAll(async () => {
+    await closeTestPgDatabase(database);
+  });
+
+  /** The source connection, with `group-1` shared through a label and
+   *  `group-2` not. */
+  const source = async () => {
+    const created = await channels.createConnection({
+      organizationId: SOURCE_ORG,
+      source: "whatsapp",
+      externalId: `+55119${String(++n).padStart(8, "0")}`,
+    });
+    if (!created) throw new Error("connection not created");
+    const connection = created.connection;
+    for (const id of ["group-1", "group-2"]) {
+      await channels.ensureConversation(SOURCE_ORG, connection.id, {
+        id,
+        kind: "group",
+      });
+    }
+    const label = await channels.createLabel(SOURCE_ORG, {
+      key: "customer",
+      value: `acme-${n}`,
+    });
+    const other = await channels.createLabel(SOURCE_ORG, {
+      key: "customer",
+      value: `globex-${n}`,
+    });
+    await channels.labelConversation(SOURCE_ORG, {
+      connectionId: connection.id,
+      conversationId: "group-1",
+      add: [label.value!.id],
+      remove: [],
+      visibility: "external",
+    });
+    return {
+      connection,
+      labelValueId: label.value!.id,
+      otherLabelValueId: other.value!.id,
+    };
+  };
+
+  /** A virtual connection in `organizationId` over `originId`, holding a
+   *  share key for `labelValueId`, stored as Better Auth stores it. */
+  const share = async (
+    organizationId: string,
+    originId: string,
+    labelValueId: string,
+    events: boolean,
+    issuer = SOURCE_ORG,
+  ) => {
+    const plain = `share-key-${++n}`;
+    const metadata = shareKeyMetadata(
+      { id: issuer, slug: issuer, name: issuer },
+      [labelValueId],
+      { canSend: true, events },
+    );
+    keys.set(plain, {
+      id: `key_${n}`,
+      userId: "user_1",
+      permissions: { self: SHARE_KEY_TOOLS },
+      metadata,
+    });
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO apikey (id, name, key, "userId", "createdAt", "updatedAt", metadata)
+      VALUES (${`key_${n}`}, ${`key ${n}`}, ${await defaultKeyHasher(plain)},
+        'user_1', ${now}, ${now}, ${JSON.stringify(metadata)})
+    `.execute(database.db);
+    const created = await channels.createVirtualConnection({
+      organizationId,
+      source: "whatsapp",
+      externalId: `key_${n}`,
+      createdBy: "user_123",
+      encryptedKey: await vault.encrypt(plain),
+      originId,
+    });
+    if (!created) throw new Error("virtual connection not created");
+    return { connectionId: created.id, plain };
+  };
+
+  const trigger = async (
+    organizationId: string,
+    config: Record<string, unknown> = {},
+  ) => {
+    const automation = await automations.create({
+      organization_id: organizationId,
+      name: "On shared channel messages",
+      created_by: "user_123",
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: `vir_${organizationId}`,
+    });
+    return automations.addTrigger({
+      automation_id: automation.id,
+      type: "channel_message",
+      params: JSON.stringify(config),
+    });
+  };
+
+  const ingest = (
+    connectionId: string,
+    messages: [string, string, string?][],
+  ) =>
+    ingestChannelEvents(
+      { db: database.db, channels, orgFs: null },
+      { organizationId: SOURCE_ORG, id: connectionId, source: "whatsapp" },
+      messages.map(
+        ([id, conversationId, authorId]) =>
+          ({
+            type: "message.upsert",
+            message: {
+              id,
+              conversation_id: conversationId,
+              ts: new Date(),
+              text: `said in ${conversationId}`,
+              author_id: authorId ?? "u-1",
+              addressed: true,
+            },
+          }) as ChannelEvent,
+      ),
+    );
+
+  it("starts the sharing org's trigger, only for what its key reads and only with events", async () => {
+    const { connection, labelValueId } = await source();
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    await share(OTHER_ORG, connection.id, labelValueId, false);
+    await trigger(SHARED_ORG);
+    await trigger(OTHER_ORG);
+
+    await ingest(connection.id, [
+      ["m-in", "group-1"],
+      ["m-out", "group-2"],
+    ]);
+
+    expect(pumps).toHaveLength(1);
+    const [pump] = pumps;
+    expect(pump?.organizationId).toBe(SHARED_ORG);
+    expect(pump?.firstMessageId).toBe("m-in");
+    expect(await segments.pumpSegment(pump!.segmentId)).toMatchObject({
+      organizationId: SHARED_ORG,
+      connectionId: shared.connectionId,
+      conversationId: "group-1",
+    });
+    expect(
+      (await segments.undelivered(pump!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-in"]);
+  });
+
+  it("the source org's own triggers still fire, once each, beside the shared one", async () => {
+    const { connection, labelValueId } = await source();
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SOURCE_ORG);
+    await trigger(SHARED_ORG);
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    // The hub forwarder's later copy stores nothing new.
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    expect(pumps.map((p) => p.organizationId).sort()).toEqual([
+      SOURCE_ORG,
+      SHARED_ORG,
+    ]);
+  });
+
+  it("opens no key of an org without a trigger, nor one whose labels the batch doesn't carry", async () => {
+    const { connection, labelValueId, otherLabelValueId } = await source();
+    const untriggered = await share(
+      OTHER_ORG,
+      connection.id,
+      labelValueId,
+      true,
+    );
+    const elsewhere = await share(
+      SHARED_ORG,
+      connection.id,
+      otherLabelValueId,
+      true,
+    );
+    const narrowed = await share(THIRD_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG);
+    // Narrowed to another connection: it can't take this one's messages.
+    await trigger(THIRD_ORG, { connection_ids: ["chan_elsewhere"] });
+
+    await ingest(connection.id, [["m-1", "group-1"]]);
+
+    expect(pumps).toEqual([]);
+    expect(verified).not.toContain(untriggered.plain);
+    expect(verified).not.toContain(elsewhere.plain);
+    expect(verified).not.toContain(narrowed.plain);
+  });
+
+  it("an org with two shares of the conversation takes each message once", async () => {
+    const { connection, labelValueId } = await source();
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG);
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    expect(pumps).toHaveLength(1);
+    expect(pumps[0]?.organizationId).toBe(SHARED_ORG);
+  });
+
+  it("a key another org issued over this connection's labels starts nothing", async () => {
+    const { connection, labelValueId } = await source();
+    // Names this org's label, but the source org didn't issue it.
+    const foreign = await share(
+      SHARED_ORG,
+      connection.id,
+      labelValueId,
+      true,
+      THIRD_ORG,
+    );
+    await trigger(SHARED_ORG);
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    expect(verified).toContain(foreign.plain);
+    expect(pumps).toEqual([]);
+  });
+
+  it("never offers the account's own messages, so a reply through the share doesn't come back", async () => {
+    const { connection, labelValueId } = await source();
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG, { addressed: "any" });
+    const account = connection.external_id.replace(/\D/g, "");
+    await ingest(connection.id, [
+      ["m-own", "group-1", connection.external_id],
+      ["m-own-jid", "group-1", `${account}@s.whatsapp.net`],
+      ["m-theirs", "group-1", "u-1"],
+    ]);
+    expect(pumps).toHaveLength(1);
+    expect(
+      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-theirs"]);
+  });
+
+  it("a key revoked between the message and its turn leaves nothing to read", async () => {
+    const { connection, labelValueId } = await source();
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG);
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    expect(pumps).toHaveLength(1);
+    const target = {
+      connectionId: shared.connectionId,
+      conversationId: "group-1",
+    };
+    forgetOpenedShareKeys();
+    expect(await eventReadSource(ctx(), SHARED_ORG, target)).not.toBeNull();
+
+    keys.delete(shared.plain);
+    forgetOpenedShareKeys();
+    // The pump drops the batch as unreadable.
+    expect(await eventReadSource(ctx(), SHARED_ORG, target)).toBeNull();
+  });
+
+  it("the pump reads the shared conversation through the key", async () => {
+    const { connection, labelValueId } = await source();
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    const plain = await share(OTHER_ORG, connection.id, labelValueId, false);
+    await trigger(SHARED_ORG);
+    await ingest(connection.id, [["m-in", "group-1"]]);
+    const [pump] = pumps;
+
+    const from = await eventReadSource(ctx(), SHARED_ORG, {
+      connectionId: shared.connectionId,
+      conversationId: "group-1",
+    });
+    expect(from).toEqual({
+      organizationId: SOURCE_ORG,
+      connectionId: connection.id,
+    });
+    expect(
+      await segments.undelivered(pump!.segmentId, 50, from!),
+    ).toMatchObject([{ id: "m-in", text: "said in group-1", authorId: "u-1" }]);
+
+    // Outside the key's scope, or without events: nothing to read.
+    expect(
+      await eventReadSource(ctx(), SHARED_ORG, {
+        connectionId: shared.connectionId,
+        conversationId: "group-2",
+      }),
+    ).toBeNull();
+    expect(
+      await eventReadSource(ctx(), OTHER_ORG, {
+        connectionId: plain.connectionId,
+        conversationId: "group-1",
+      }),
+    ).toBeNull();
+    // A connection of the org's own reads its own rows.
+    expect(
+      await eventReadSource(ctx(), SOURCE_ORG, {
+        connectionId: connection.id,
+        conversationId: "group-2",
+      }),
+    ).toEqual({ organizationId: SOURCE_ORG, connectionId: connection.id });
   });
 });

@@ -28,7 +28,10 @@ import {
   CHANNELS_ACTION_SEND,
   CHANNELS_CONVERSATION_LIST,
 } from "../../tools/channels";
-import { forgetOpenedShareKeys } from "../../tools/channels/virtual";
+import {
+  eventReadSource,
+  forgetOpenedShareKeys,
+} from "../../tools/channels/virtual";
 import { createApp } from "../app";
 
 const DEX_ID = "user_dex";
@@ -597,6 +600,14 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(listed.conversations.map((c) => [c.connection_id, c.id])).toEqual([
       [channel?.id ?? "", DM],
     ]);
+    // Its key starts the org's channel_message automations on the chat.
+    forgetOpenedShareKeys();
+    expect(
+      await eventReadSource(ctx, founder.org_id, {
+        connectionId: channel?.id ?? "",
+        conversationId: DM,
+      }),
+    ).toEqual({ organizationId: SOURCE_ORG, connectionId: source });
 
     await ctx.orgFs?.write("home", "shots/plan.png", PNG, {
       actor: "system:test",

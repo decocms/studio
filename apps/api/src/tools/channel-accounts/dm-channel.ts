@@ -62,8 +62,9 @@ export function dmConversationId(account: ChannelAccountRef): string | null {
  * number as a channel, the way a group is shared with a customer's org: in
  * the organization that holds the number's connection
  * (`CHANNELS_PROVISION_DM_CONNECTION_ID`), the chat gets a label value of
- * its own and external visibility; a share key that reads and sends there
- * is minted; and the account's org stores it as a virtual connection. The
+ * its own and external visibility; a share key that reads and sends there,
+ * and starts the org's `channel_message` automations on its messages, is
+ * minted; and the account's org stores it as a virtual connection. The
  * chat is stored empty first when the source hasn't sent it yet, so the
  * channel works before the hub forwarder copies the first message.
  *
@@ -164,7 +165,10 @@ export async function shareDmChannel(
       permissions: {
         self: [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL, SHARE_KEY_FEED_TOOL],
       },
-      metadata: shareKeyMetadata(sourceOrg, [labelValueId], true),
+      metadata: shareKeyMetadata(sourceOrg, [labelValueId], {
+        canSend: true,
+        events: true,
+      }),
     },
   });
   const revoke = () => sql`DELETE FROM apikey WHERE id = ${key.id}`.execute(db);

@@ -28,9 +28,11 @@ import type { AutomationsStorage } from "@/storage/automations";
 import type {
   ChannelSegmentsStorage,
   PumpSegment,
+  ReadSource,
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { Automation } from "@/storage/types";
+import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
 import {
@@ -87,25 +89,22 @@ async function waitStep(input: PumpInput): Promise<number> {
   return config ? debounceWaitMs(segment, config.debounce, Date.now()) : 0;
 }
 
-/** Whether the creator reads the conversation, as the channels read tools
- *  decide it: their permission, the product flag, a connection holding it. */
-async function readsConversation(
+/** Where the creator reads the conversation, as the channels read tools
+ *  decide it: their permission, the product flag, a connection holding it
+ *  (a virtual one through its key). Null when they don't. */
+async function readSource(
   ctx: StudioContext,
   segment: PumpSegment,
-): Promise<boolean> {
-  if (!(await ctx.access.can("CHANNELS_MESSAGE_LIST"))) return false;
+): Promise<ReadSource | null> {
+  if (!(await ctx.access.can("CHANNELS_MESSAGE_LIST"))) return null;
   const settings = await ctx.storage.organizationSettings.get(
     segment.organizationId,
   );
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return false;
-  return ctx.storage.channels.holdsConversation(
-    segment.organizationId,
-    {
-      connectionId: segment.connectionId,
-      conversationId: segment.conversationId,
-    },
-    null,
-  );
+  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
+  return eventReadSource(ctx, segment.organizationId, {
+    connectionId: segment.connectionId,
+    conversationId: segment.conversationId,
+  });
 }
 
 function threadTitle(automation: Automation, first: UndeliveredMessage) {
@@ -143,11 +142,10 @@ async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   if (!rt) return { skipped: "not_wired" };
   const segment = await rt.segments.pumpSegment(input.segmentId);
   if (!segment) return { skipped: "segment_gone" };
-  const messages = await rt.segments.undelivered(segment.id, TURN_MESSAGES);
-  const [first] = messages;
-  const last = messages.at(-1);
-  if (!first || !last) return { skipped: "nothing_to_deliver" };
-  const through = { ts: last.ts, id: last.id };
+  const pending = await rt.segments.undelivered(segment.id, TURN_MESSAGES);
+  const pendingLast = pending.at(-1);
+  if (!pendingLast) return { skipped: "nothing_to_deliver" };
+  const through = { ts: pendingLast.ts, id: pendingLast.id };
 
   const automation = await rt.automations.findById(
     segment.automationId,
@@ -166,10 +164,19 @@ async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
     automation.organization_id,
     automation.created_by,
   );
-  if (!ctx || !(await readsConversation(ctx, segment))) {
+  const from = ctx ? await readSource(ctx, segment) : null;
+  if (!ctx || !from) {
     await rt.segments.markDelivered(segment.id, through);
     return { skipped: "channel_unreadable" };
   }
+  const messages = await rt.segments.undelivered(
+    segment.id,
+    TURN_MESSAGES,
+    from,
+  );
+  const [first] = messages;
+  const last = messages.at(-1);
+  if (!first || !last) return { skipped: "nothing_to_deliver" };
 
   let thread = segment.threadId
     ? await ctx.storage.threads.get(segment.threadId)
