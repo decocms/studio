@@ -5,6 +5,7 @@ import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import { isNotConfigured } from "@/layouts/main-panel-tabs/analytics-tab";
+import { ContactDecoButton, LinkSiteButton } from "./notice-actions";
 import { type SkeletonShape, SkeletonNotice } from "./skeleton-notice";
 
 export type ReadProblem = "plan" | "no-site" | "not-configured" | "failed";
@@ -47,6 +48,7 @@ export function ReadProblemState({
   shape,
   failedTitle,
   onRetry,
+  projectId,
 }: {
   error: Error;
   icon: ReactNode;
@@ -56,6 +58,8 @@ export function ReadProblemState({
   failedTitle: string;
   /** Read again; offered only for a real failure, the one a retry can fix. */
   onRetry?: () => void;
+  /** The project read, when there is one: a missing site is linked in its settings. */
+  projectId?: string;
 }) {
   const t = useT();
   const problem = readProblem(error);
@@ -67,6 +71,7 @@ export function ReadProblemState({
           illustration={<FeedbackIllustration kind="monitoringNotInPlan" />}
           title={t("monitor.read.plan.title")}
           description={t("monitor.read.plan.description")}
+          action={<ContactDecoButton />}
         />
       );
     case "no-site":
@@ -76,6 +81,9 @@ export function ReadProblemState({
           illustration={<FeedbackIllustration kind="noSite" />}
           title={t("mainPanelTabs.cdnTab.noSiteTitle")}
           description={t("monitor.read.noSite.description")}
+          action={
+            projectId ? <LinkSiteButton projectId={projectId} /> : undefined
+          }
         />
       );
     case "not-configured":

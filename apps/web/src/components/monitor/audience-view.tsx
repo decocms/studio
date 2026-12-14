@@ -25,7 +25,6 @@ import {
   ChartTooltip,
   ChartTooltipContent,
 } from "@decocms/ui/components/chart.tsx";
-import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { Page } from "@/components/page";
@@ -43,17 +42,19 @@ import { useProjectContext } from "@/sdk";
 import { TopbarSelect } from "./topbar-select";
 import type { SiteProject } from "./org-insights";
 import { weightedMean } from "./aggregate";
-import { AnalyticsSoon } from "./locked";
+import { AnalyticsInstall } from "./locked";
 import { Spread, Trend } from "./parts";
 import {
   ConfigureButton,
   ConfigureDialog,
   useAnalyticsStatus,
 } from "./deco-analytics";
-import { Group } from "./analytics/panels";
+import { firstRow, Group, num } from "./analytics/panels";
 import { DecoSection } from "./analytics/sections";
 import { SegmentActions, SegmentChips } from "./analytics/segment-bar";
-import { useAnalyticsSegment } from "./analytics/segment";
+import { useAnalyticsSegment, useDecoView } from "./analytics/segment";
+import { NoVisitsNotice } from "./no-visits-notice";
+import { NoSite } from "./notice-actions";
 import { ReadProblemState } from "./read-problem";
 
 const COLOR_VISITORS = "var(--chart-1)";
@@ -517,6 +518,13 @@ function AudienceOverview({
     return empty;
   }
   const summaryData = summaryOf(body);
+  if (
+    summaryData &&
+    summaryData.summary.visitors === 0 &&
+    summaryData.summary.pageviews === 0
+  ) {
+    return <NoVisitsNotice site={project.analyticsSite} />;
+  }
 
   const points =
     timeline.data?.available && timeline.data.data.view === "timeline"
@@ -612,6 +620,23 @@ function ProjectAudience({
     !!deco && legacy?.available === true && legacy.source === "onedollar";
   const [source, setSource] = useState<AudienceSource>("deco-analytics");
   const onDeco = !!deco && (!both || source === "deco-analytics");
+  // Zero visitors across the whole site (no segment) means nothing is counting.
+  const probe = useDecoView({
+    orgSlug: org.slug,
+    site: project.analyticsSite,
+    view: "overview",
+    range: decoRange === "5m" ? "24h" : decoRange,
+    segment,
+    enabled: onDeco && segment.filters.length === 0,
+  });
+  const probeKpis = firstRow(probe.data?.data, "kpis");
+  const noVisits =
+    onDeco &&
+    segment.filters.length === 0 &&
+    !!probeKpis &&
+    (num(probeKpis.sessions_built) ?? 1) > 0 &&
+    !num(probeKpis.visitors) &&
+    !num(probeKpis.pageviews);
 
   return (
     <>
@@ -661,7 +686,12 @@ function ProjectAudience({
         )}
       </RangeAction>
       {onDeco && <SegmentChips />}
-      {onDeco && deco ? (
+      {noVisits ? (
+        <NoVisitsNotice
+          site={project.analyticsSite}
+          onConfigure={configurable ? () => setDialog("configure") : undefined}
+        />
+      ) : onDeco && deco ? (
         <>
           {(
             [
@@ -698,7 +728,9 @@ function ProjectAudience({
         <AudienceOverview
           project={project}
           range={range}
-          empty={<AnalyticsSoon />}
+          empty={
+            <AnalyticsInstall illustration="analytics" projects={[project]} />
+          }
           source={both ? "onedollar" : undefined}
         />
       )}
@@ -948,7 +980,7 @@ function OrgAudience({
     return (
       <>
         {action}
-        <AnalyticsSoon />
+        <AnalyticsInstall illustration="analytics" projects={projects} />
       </>
     );
   }
@@ -1131,16 +1163,12 @@ export function AudienceScreen({
   scopeId: string | null;
   onOpen: (next: AnalyticsTarget) => void;
 }) {
-  const t = useT();
   const [range, setRange] = useState<AudienceRange>("7d");
   const project = projects.find((p) => p.id === scopeId);
   if (scopeId && !project) {
     return (
       <Frame>
-        <EmptyState
-          icon={<BarChart10 size={20} />}
-          title={t("mainPanelTabs.cdnTab.noSiteTitle")}
-        />
+        <NoSite projectId={scopeId} />
       </Frame>
     );
   }

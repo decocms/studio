@@ -171,7 +171,7 @@ function OrgExperiments({
     const first = projectLink(org.slug, projects[0]?.id ?? "", "experiments");
     return (
       <Locked
-        kind="metrics"
+        illustration="experiments"
         title={t("monitor.locked.firstExperiment.title")}
         steps={[
           {
@@ -276,7 +276,7 @@ function ExperimentsLocked({ scopeId }: { scopeId: string | null }) {
   return (
     <div className="px-4 pt-6 pb-10 md:px-10">
       <Locked
-        kind="metrics"
+        illustration="experiments"
         title={t("monitor.locked.experiments.title")}
         steps={[
           {

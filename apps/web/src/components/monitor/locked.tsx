@@ -11,7 +11,6 @@
 import { type ReactNode, useState } from "react";
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { Plus } from "@untitledui/icons";
-import { Badge } from "@decocms/ui/components/badge.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Check } from "@untitledui/icons";
 import { ListRow } from "@decocms/ui/components/list-row.tsx";
@@ -23,6 +22,10 @@ import {
   PopoverTrigger,
 } from "@decocms/ui/components/popover.tsx";
 import { toast } from "sonner";
+import {
+  FeedbackIllustration,
+  type FeedbackIllustrationKind,
+} from "@/components/feedback-illustration";
 import { IntegrationIcon } from "@/components/integration-icon";
 import { ProjectIcon } from "@/components/project-icon";
 import { useRepositories } from "@/hooks/use-git-providers";
@@ -62,7 +65,6 @@ const FADED =
  * A site opens the New project dialog; the rest go to where they are set up.
  */
 const CONNECT_FIELD: Partial<Record<SourceId, string>> = {
-  deploys: "github",
   analytics: "ga4",
   search: "gsc",
 };
@@ -87,6 +89,7 @@ function ConnectButton({
   const look = quiet
     ? ({ variant: "outline", className: "gap-1" } as const)
     : ({ className: "gap-1 shadow-sm" } as const);
+  const { org } = useProjectContext();
   const [open, setOpen] = useState(false);
   const field = source ? CONNECT_FIELD[source] : undefined;
   // A site is a project: connecting one is creating it, in the app's own
@@ -100,6 +103,21 @@ function ConnectButton({
       >
         <Plus size={14} />
         {label}
+      </Button>
+    );
+  }
+  // Deploys are read from the org's repositories, connected in Context.
+  if (source === "deploys") {
+    return (
+      <Button asChild size="sm" {...look}>
+        <Link
+          to="/$org/library"
+          params={{ org: org.slug }}
+          search={{ section: "repositories" }}
+        >
+          <Plus size={14} />
+          {label}
+        </Link>
       </Button>
     );
   }
@@ -133,118 +151,6 @@ function ConnectButton({
         <ConnectSourceDialog field={field} onClose={() => setOpen(false)} />
       )}
     </>
-  );
-}
-
-/** Which tab a panel stands in for, so its picture can show that tab. */
-export type LockedKind = "metrics" | "analytics";
-
-/**
- * What each tab shows once connected, drawn small (160×72) in the chart
- * colours the tab itself uses: the picture at the top of its panel.
- */
-function Vignette({ kind }: { kind: LockedKind }) {
-  switch (kind) {
-    case "metrics":
-      return (
-        <>
-          <defs>
-            <linearGradient id="vig-metrics" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.28} />
-              <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0} />
-            </linearGradient>
-          </defs>
-          <line x1={4} x2={156} y1={66} y2={66} className="stroke-border" />
-          <path
-            d="M4 58 C26 57 38 50 54 38 S80 18 98 24"
-            fill="none"
-            className="stroke-muted-foreground/35"
-            strokeWidth={1.5}
-            strokeLinecap="round"
-          />
-          <path
-            d="M4 60 C26 59 38 53 54 42 S80 26 98 32 L98 66 L4 66 Z"
-            fill="url(#vig-metrics)"
-          />
-          <path
-            d="M4 60 C26 59 38 53 54 42 S80 26 98 32"
-            fill="none"
-            className="stroke-chart-1"
-            strokeWidth={2.5}
-            strokeLinecap="round"
-          />
-          <path
-            d="M98 32 C116 38 128 22 156 14"
-            fill="none"
-            className="stroke-chart-1/55"
-            strokeWidth={2.5}
-            strokeLinecap="round"
-            strokeDasharray="1 6"
-          />
-          <circle cx={98} cy={32} r={9} className="fill-chart-1/15" />
-          <circle
-            cx={98}
-            cy={32}
-            r={4}
-            className="fill-chart-1 stroke-background"
-            strokeWidth={2}
-          />
-        </>
-      );
-    case "analytics":
-      return (
-        <>
-          <defs>
-            <linearGradient id="vig-analytics" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.3} />
-              <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0} />
-            </linearGradient>
-          </defs>
-          <path
-            d="M4 34 C24 24 36 12 56 18 S88 38 108 22 S144 10 156 16 L156 44 L4 44 Z"
-            fill="url(#vig-analytics)"
-          />
-          <path
-            d="M4 34 C24 24 36 12 56 18 S88 38 108 22 S144 10 156 16"
-            fill="none"
-            className="stroke-chart-1"
-            strokeWidth={2.5}
-            strokeLinecap="round"
-          />
-          {[112, 80, 48].map((w, row) => (
-            <rect
-              key={w}
-              x={80 - w / 2}
-              y={50 + row * 7}
-              width={w}
-              height={4}
-              rx={2}
-              className={cn(
-                row === 0 && "fill-chart-1/60",
-                row === 1 && "fill-chart-1/40",
-                row === 2 && "fill-chart-1/25",
-              )}
-            />
-          ))}
-        </>
-      );
-    default: {
-      const unhandled: never = kind;
-      return unhandled;
-    }
-  }
-}
-
-/** The panel's picture: what the tab shows once its sources are in. */
-function ConnectGlyph({ kind }: { kind: LockedKind }) {
-  return (
-    <svg
-      aria-hidden
-      viewBox="0 0 160 72"
-      className="h-[4.5rem] w-40 self-center overflow-visible"
-    >
-      <Vignette kind={kind} />
-    </svg>
   );
 }
 
@@ -340,14 +246,15 @@ export function ConnectMore({
 }
 
 export function Locked({
-  kind,
+  illustration,
   title,
   steps = NO_STEPS,
   guide,
   link,
   children,
 }: {
-  kind: LockedKind;
+  /** The screen's capybara: what the tab does once it has data. */
+  illustration: FeedbackIllustrationKind;
   title: string;
   /** In the order to take them; the first not connected leads. */
   steps?: readonly SourceStep[];
@@ -359,7 +266,7 @@ export function Locked({
   children: ReactNode;
 }) {
   return (
-    <div className="relative h-[calc(100dvh-11rem)] min-h-[520px] overflow-hidden">
+    <div className="relative h-[calc(100dvh-11rem)] min-h-[680px] overflow-hidden">
       <div
         aria-hidden
         className={cn(
@@ -374,7 +281,7 @@ export function Locked({
           reads as a grey slab rather than a dimmed screen. */}
       <div className="absolute inset-0 flex items-center justify-center p-4">
         <div className="glass flex max-h-full w-full max-w-md flex-col gap-5 overflow-y-auto rounded-2xl p-6">
-          <ConnectGlyph kind={kind} />
+          <FeedbackIllustration kind={illustration} className="max-w-none" />
           <div className="flex flex-col gap-1">
             <p className="text-[1.375rem] leading-tight font-medium tracking-[-0.02em] text-foreground">
               {title}
@@ -433,6 +340,7 @@ export function AnalyticsGuide({
   more?: readonly SiteProject[];
 }) {
   const t = useT();
+  const { org } = useProjectContext();
   const install = useInstallAnalytics();
   const installable = useInstallableProjects(projects);
   const installableMore = useInstallableProjects(more);
@@ -441,6 +349,43 @@ export function AnalyticsGuide({
   const [asking, setAsking] = useState<string | null>(null);
   const pendingSite = install.isPending ? install.variables?.site : null;
   if (!installable) return null;
+  // Sites already here but none with a repository: connect one, then install.
+  if (installable.length === 0 && projects.length > 0) {
+    return (
+      <div className="flex flex-col gap-4">
+        <p className="text-sm text-muted-foreground">
+          {t("monitor.analyticsGuide.noRepository")}
+        </p>
+        <div className={LIST}>
+          {projects.map((project) => (
+            <ListRow
+              key={project.id}
+              variant="divided"
+              lead={<ProjectIcon icon={project.icon} name={project.title} />}
+              title={project.title}
+              meta={project.site}
+              trailing={
+                <Button
+                  asChild
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0"
+                >
+                  <Link
+                    to="/$org/projects/$agentId/settings"
+                    params={{ org: org.slug, agentId: project.id }}
+                    search={{ section: "repository" }}
+                  >
+                    {t("monitor.analyticsGuide.connectRepository")}
+                  </Link>
+                </Button>
+              }
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
   if (installable.length === 0) {
     return (
       <div className="flex flex-col gap-4">
@@ -657,10 +602,13 @@ export function AnalyticsPreview() {
 
 /** A tab read one project at a time, before one is picked: the connect card, a row per project. */
 export function PickProject({
+  illustration,
   projects,
   onProject,
   children,
 }: {
+  /** The capybara of the tab the project opens in. */
+  illustration: FeedbackIllustrationKind;
   projects: readonly SiteProject[];
   onProject: (projectId: string) => void;
   /** The tab as it will look, faded behind. */
@@ -670,7 +618,7 @@ export function PickProject({
   const { org } = useProjectContext();
   return (
     <Locked
-      kind="analytics"
+      illustration={illustration}
       title={t("monitor.deco.pickProject")}
       link={connectLink(org.slug, null)}
       guide={
@@ -702,37 +650,27 @@ export function PickProject({
   );
 }
 
-/** A site without Deco Analytics yet: the same card, saying it is on its way. */
-export function AnalyticsSoon() {
+/** Sites without Deco Analytics yet: install it on them, from here. */
+export function AnalyticsInstall({
+  illustration,
+  projects,
+}: {
+  illustration: FeedbackIllustrationKind;
+  /** The sites to install on. */
+  projects: readonly SiteProject[];
+}) {
   const t = useT();
   const { org } = useProjectContext();
   return (
     <Locked
-      kind="analytics"
-      title={t("monitor.analyticsSoon.title")}
-      link={connectLink(org.slug, null)}
-      guide={
-        <div>
-          <ListRow
-            variant="divided"
-            lead={
-              <IntegrationIcon
-                icon="/logos/deco%20logo.svg"
-                name={t("monitor.audience.source.decoAnalytics")}
-                size="xs"
-                fit="contain"
-              />
-            }
-            title={t("monitor.audience.source.decoAnalytics")}
-            meta={t("monitor.analyticsSoon.powers")}
-            trailing={
-              <Badge variant="outline" className="shrink-0">
-                {t("monitor.analyticsSoon.badge")}
-              </Badge>
-            }
-          />
-        </div>
+      illustration={illustration}
+      title={
+        illustration === "heatmap"
+          ? t("monitor.locked.heatmap.title")
+          : t("monitor.locked.analytics.title")
       }
+      link={connectLink(org.slug, null)}
+      guide={<AnalyticsGuide projects={projects} />}
     >
       <AnalyticsPreview />
     </Locked>

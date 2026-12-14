@@ -13,7 +13,10 @@ import { Page } from "@/components/page";
 import { Panel } from "@/components/panel";
 import { useControlPlaneViews } from "@/hooks/use-organization-settings";
 import { usePublicConfig } from "@/hooks/use-public-config";
-import { useT, type TFunction } from "@/i18n/use-t.ts";
+import { type TFunction, type TranslationKey, useT } from "@/i18n/use-t.ts";
+import { Plus } from "@untitledui/icons";
+import { Button } from "@decocms/ui/components/button.tsx";
+import { openNewProjectDialog } from "@/components/projects/new-project-store";
 import { fetchJson } from "@/layouts/main-panel-tabs/cdn-tab";
 import { KEYS } from "@/lib/query-keys";
 import {
@@ -27,6 +30,7 @@ import { PerformanceScreen } from "./performance-view";
 import { AnalyticsGuide, AnalyticsPreview, Locked } from "./locked";
 import type { SiteProject } from "./org-insights";
 import { connectLink } from "./parts";
+import { ContactDecoButton, NoSite } from "./notice-actions";
 import { SkeletonNotice } from "./skeleton-notice";
 
 export type MonitorView =
@@ -183,12 +187,47 @@ export function useMonitorOff(needsWarehouse = false): MonitorOff | null {
   return null;
 }
 
+/** The tabs read from a site, each with its own empty card. */
+type SiteScreen = "performance" | "logs" | "analytics" | "heatmap";
+
+const SITE_SCREEN_TITLE = {
+  performance: "monitor.locked.performance.title",
+  logs: "monitor.locked.logs.title",
+  analytics: "monitor.locked.analytics.title",
+  heatmap: "monitor.locked.heatmap.title",
+} as const satisfies Record<SiteScreen, TranslationKey>;
+
+/** Performance and Logs read a deco site: with none yet, add one. */
+function AddSiteGuide({ screen }: { screen: "performance" | "logs" }) {
+  const t = useT();
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-sm text-muted-foreground">
+        {screen === "performance"
+          ? t("monitor.locked.performance.description")
+          : t("monitor.locked.logs.description")}
+      </p>
+      <Button
+        size="sm"
+        className="gap-1 self-center shadow-sm"
+        onClick={() => openNewProjectDialog("monitor")}
+      >
+        <Plus size={14} />
+        {t("monitor.analyticsGuide.add")}
+      </Button>
+    </div>
+  );
+}
+
 /** One project's screen, or every site project's across the org; the connect card when none. */
 export function ProjectScreen({
+  screen,
   scopeId,
   off,
   children,
 }: {
+  /** The tab, for its own capybara, title and way in. */
+  screen: SiteScreen;
   scopeId: string | null;
   /** Why this screen is off, or null when it's on. */
   off: MonitorOff | null;
@@ -214,6 +253,7 @@ export function ProjectScreen({
               ? t("monitor.off.org.description")
               : t("monitor.read.notConfigured.description")
           }
+          action={off === "org" ? <ContactDecoButton /> : undefined}
         />
       </div>
     );
@@ -222,9 +262,15 @@ export function ProjectScreen({
     return (
       <div className="px-4 pt-6 pb-10 md:px-10">
         <Locked
-          kind="analytics"
-          title={t("monitor.locked.analytics.title")}
-          guide={<AnalyticsGuide />}
+          illustration={screen}
+          title={t(SITE_SCREEN_TITLE[screen])}
+          guide={
+            screen === "analytics" || screen === "heatmap" ? (
+              <AnalyticsGuide />
+            ) : (
+              <AddSiteGuide screen={screen} />
+            )
+          }
           link={connectLink(org.slug, scopeId)}
         >
           <AnalyticsPreview />
@@ -241,17 +287,6 @@ export function ProjectScreen({
 }
 
 /** A project route on an agent without a site: nothing to read, and no other project to pick. */
-export function NoSite() {
-  const t = useT();
-  return (
-    <SkeletonNotice
-      shape="page"
-      illustration={<FeedbackIllustration kind="noSite" />}
-      title={t("mainPanelTabs.cdnTab.noSiteTitle")}
-    />
-  );
-}
-
 /** Requests, cache and errors: the CDN on v7 sites, the site's own telemetry on v8. */
 export function PerformanceView({
   scopeId,
@@ -263,7 +298,7 @@ export function PerformanceView({
   const off = useMonitorOff(true);
   const projects = useSiteProjects();
   return (
-    <ProjectScreen scopeId={scopeId} off={off}>
+    <ProjectScreen screen="performance" scopeId={scopeId} off={off}>
       <PerformanceScreen
         projects={projects}
         scopeId={scopeId}
@@ -285,10 +320,10 @@ export function MonitorHeatmap({
   const projects = useSiteProjects();
   const project = projects.find((p) => p.id === scopeId);
   return (
-    <ProjectScreen scopeId={scopeId} off={off}>
+    <ProjectScreen screen="heatmap" scopeId={scopeId} off={off}>
       {scopeId && !project ? (
         <div className="mx-auto w-full max-w-[1200px] px-4 pt-6 pb-10 md:px-10">
-          <NoSite />
+          <NoSite projectId={scopeId} />
         </div>
       ) : (
         <HeatmapScreen
@@ -312,7 +347,7 @@ export function AudienceView({
   const off = useMonitorOff();
   const projects = useSiteProjects();
   return (
-    <ProjectScreen scopeId={scopeId} off={off}>
+    <ProjectScreen screen="analytics" scopeId={scopeId} off={off}>
       <AudienceScreen projects={projects} scopeId={scopeId} onOpen={onOpen} />
     </ProjectScreen>
   );

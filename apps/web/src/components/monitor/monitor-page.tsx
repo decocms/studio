@@ -314,7 +314,7 @@ export function MonitorPage({
             />
           ) : (
             <Locked
-              kind="metrics"
+              illustration="deploys"
               title={t("monitor.locked.deploys.title")}
               {...(deploysState === "partial"
                 ? { guide: <MonitoredRepos /> }
@@ -341,6 +341,9 @@ export function MonitorPage({
           stores={new Set(board.stores.map((s) => s.store.connectionId))}
           nothingMonitored={board.sources.every((s) => s.state === "off")}
           scoped={scopeId !== null}
+          onConnect={() =>
+            onSelect({ project: selection.project, view: "metrics" })
+          }
           onOpenStore={(store) =>
             onSelect({ project: selection.project, store })
           }
@@ -444,7 +447,7 @@ export function MonitorPage({
   } else if (unconnected) {
     body = (
       <Locked
-        kind="metrics"
+        illustration="connectSources"
         title={t("monitor.locked.metrics.title")}
         steps={steps}
         link={connectLink(orgSlug, scopeId)}
