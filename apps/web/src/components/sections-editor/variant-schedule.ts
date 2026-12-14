@@ -1,17 +1,37 @@
 import { formatCampaignWindow, formatDateRange } from "./format-matcher";
-import type { NamedRuleValues } from "./named-rules";
+import {
+  experimentStatus,
+  type ExperimentStatus,
+  type NamedRuleValues,
+} from "./named-rules";
 
 /** Where a dated variant stands against the current time. */
 export type ScheduleStatus = "live" | "upcoming" | "ended";
 
 /** A variant that shows only between dates: a campaign, or a date rule. */
-export interface VariantSchedule {
+export interface DatedVariantSchedule {
+  kind: "dated";
   /** The campaign's name; null for a rule that holds its own dates. */
   name: string | null;
   /** The dates as the editor shows them; null when the campaign has none. */
   dates: string | null;
   status: ScheduleStatus;
 }
+
+/** A variant that shows to a share of visitors: a v8 A/B test. */
+export interface ExperimentVariantSchedule {
+  kind: "experiment";
+  name: string;
+  /** Whole percentage of visitors in the test, as the experiments block holds it. */
+  share: number;
+  status: ExperimentStatus;
+}
+
+/**
+ * When a variant shows, beyond its rule's label: its dates or its test's
+ * share, and where that stands now.
+ */
+export type VariantSchedule = DatedVariantSchedule | ExperimentVariantSchedule;
 
 const DATE_RULE_TYPES = new Set([
   "website/matchers/date.ts",
@@ -56,10 +76,18 @@ export function variantSchedule(
     if (!name || !Object.hasOwn(named.campaigns, name)) return null;
     const window = named.campaigns[name]!;
     return {
+      kind: "dated",
       name,
       dates: formatCampaignWindow(window),
       status: windowStatus(toTime(window.start), toTime(window.end), now, true),
     };
+  }
+
+  if (v8 && rt === "experiment") {
+    const name = typeof rule.name === "string" ? rule.name.trim() : "";
+    if (!name || !Object.hasOwn(named.experiments, name)) return null;
+    const share = named.experiments[name]!;
+    return { kind: "experiment", name, share, status: experimentStatus(share) };
   }
 
   if (DATE_RULE_TYPES.has(rt) || (v8 && rt === "date")) {
@@ -67,6 +95,7 @@ export function variantSchedule(
     const end = toTime(rule.end);
     if (start === null && end === null) return null;
     return {
+      kind: "dated",
       name: null,
       dates: formatDateRange(rule),
       status: windowStatus(start, end, now, false),
@@ -77,13 +106,16 @@ export function variantSchedule(
 }
 
 /**
- * The variant to open a page on: the first one whose schedule is running now
- * (the runtime takes the first variant that matches, so an earlier running
- * one wins an overlap). Null when none is scheduled and running.
+ * The variant to open a page on: the first dated one running now (the
+ * runtime takes the first variant that matches, so an earlier running one
+ * wins an overlap). A running A/B test doesn't count: only part of the
+ * visitors see it. Null when no dated variant is running.
  */
 export function liveScheduledVariantIndex(
   schedules: ReadonlyArray<VariantSchedule | null>,
 ): number | null {
-  const index = schedules.findIndex((s) => s?.status === "live");
+  const index = schedules.findIndex(
+    (s) => s?.kind === "dated" && s.status === "live",
+  );
   return index === -1 ? null : index;
 }

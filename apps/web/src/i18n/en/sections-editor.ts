@@ -312,6 +312,7 @@ export const sectionsEditor = {
   "sectionsEditor.variantSchedule.live": "Live now",
   "sectionsEditor.variantSchedule.upcoming": "Scheduled",
   "sectionsEditor.variantSchedule.ended": "Ended",
+  "sectionsEditor.variantSchedule.shareOfVisitors": "{share}% of visitors",
   "sectionsEditor.pageVariantTabs.variantsLabel": "Variants",
   "sectionsEditor.panelSections.seo": "SEO & metadata",
   "sectionsEditor.richTextColorControl.colorButtonLabel": "Text color",
