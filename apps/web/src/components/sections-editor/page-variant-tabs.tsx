@@ -43,7 +43,10 @@ import { resolveMatcherIconName } from "./matcher-icons";
 import { useBlocksSiteEditor } from "./blocks-site-editor";
 import type { PageVariant } from "./page-variants";
 import type { VariantSchedule } from "./variant-schedule";
-import { VariantScheduleDetails } from "./variant-schedule-view";
+import {
+  useScheduleTitle,
+  VariantScheduleDetails,
+} from "./variant-schedule-view";
 import type { LiveMeta } from "./resolve-schema";
 import { EditorRowActionsTrigger, editorRowClassName } from "./editor-list-row";
 
@@ -161,6 +164,7 @@ function PageVariantRowContent({
   onDelete?: () => void;
 }) {
   const t = useT();
+  const scheduleTitle = useScheduleTitle();
   const compact = useNewBlocksEditor();
   return (
     <>
@@ -196,7 +200,7 @@ function PageVariantRowContent({
       {schedule ? (
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5">
           <span className="truncate text-sm font-medium" title={label}>
-            {schedule.name ?? label}
+            {scheduleTitle(schedule) ?? label}
           </span>
           <VariantScheduleDetails schedule={schedule} />
         </span>

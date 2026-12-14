@@ -1056,13 +1056,17 @@ export function SectionsEditor({
   const pageVariantSchedules = effectivePageRules.map((rule) =>
     variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
   );
-  // A campaign's dates live in the site's campaigns block, which a hosted
-  // site loads on demand.
-  const pageNamesCampaigns =
+  // A campaign's dates and a test's share live in the site's campaigns and
+  // experiments blocks, which a hosted site loads on demand.
+  const pageNamesNamedRules =
     protocolProject &&
     hasMultipleVariants &&
-    effectivePageRules.some((rule) => rule?.__resolveType === "campaign");
-  if (pageNamesCampaigns && !namedRuleBlocksWanted) {
+    effectivePageRules.some(
+      (rule) =>
+        rule?.__resolveType === "campaign" ||
+        rule?.__resolveType === "experiment",
+    );
+  if (pageNamesNamedRules && !namedRuleBlocksWanted) {
     setNamedRuleBlocksWanted(true);
   }
 
@@ -1078,7 +1082,7 @@ export function SectionsEditor({
     !pageChanged &&
     activePageKey &&
     scheduleOpenedPageKey !== activePageKey &&
-    (!pageNamesCampaigns || namedRuleLoad.ready || namedRuleLoad.failed) &&
+    (!pageNamesNamedRules || namedRuleLoad.ready || namedRuleLoad.failed) &&
     !externalSelectionPending
   ) {
     setScheduleOpenedPageKey(activePageKey);
@@ -3517,6 +3521,25 @@ export function SectionsEditor({
   const sectionFlagVariants = sectionMvObj
     ? parseSectionFlagVariants(sectionMvObj, formatMatcher, protocolProject)
     : [];
+  // The open section's tests and campaigns, as the page's variants show them.
+  const sectionVariantSchedules = sectionFlagVariants.map((variant) =>
+    variantSchedule(
+      resolveEffectiveMatcherRule(variant.rule, decofile, meta),
+      namedRuleValues,
+      protocolProject,
+      clockNow,
+    ),
+  );
+  const sectionNamesNamedRules =
+    protocolProject &&
+    sectionFlagVariants.some(
+      (variant) =>
+        variant.rule?.__resolveType === "campaign" ||
+        variant.rule?.__resolveType === "experiment",
+    );
+  if (sectionNamesNamedRules && !namedRuleBlocksWanted) {
+    setNamedRuleBlocksWanted(true);
+  }
   const safeSectionVariantIndex = Math.min(
     activeSectionVariantIndex,
     Math.max(sectionFlagVariants.length - 1, 0),
@@ -5148,6 +5171,7 @@ export function SectionsEditor({
                 {showSectionVariantSelect && (
                   <VariantSelect
                     variants={sectionFlagVariants}
+                    schedules={sectionVariantSchedules}
                     activeIndex={safeSectionVariantIndex}
                     onSelect={handleSelectSectionVariant}
                     onManage={openSectionVariantManager}

@@ -9,7 +9,7 @@ import type { NamedRuleValues } from "./named-rules";
 const NOW = Date.parse("2026-12-10T15:00:00Z");
 
 const named: NamedRuleValues = {
-  experiments: {},
+  experiments: { Hero: 30, Off: 0, Everyone: 100 },
   campaigns: {
     Past: { start: "2026-11-27T03:00:00Z", end: "2026-12-02T12:00:00Z" },
     Running: { start: "2026-12-02T12:00:00Z", end: "2026-12-16T03:00:00Z" },
@@ -36,10 +36,16 @@ describe("variantSchedule", () => {
   });
 
   test("names the campaign and shows its dates", () => {
-    const schedule = v8Schedule(campaign(" Running "));
-    expect(schedule?.name).toBe("Running");
-    expect(schedule?.dates).toBeString();
-    expect(v8Schedule(campaign("Forever"))?.dates).toBeNull();
+    expect(v8Schedule(campaign(" Running "))).toEqual(
+      expect.objectContaining({
+        kind: "dated",
+        name: "Running",
+        dates: expect.any(String),
+      }),
+    );
+    expect(v8Schedule(campaign("Forever"))).toEqual(
+      expect.objectContaining({ dates: null }),
+    );
   });
 
   test("a campaign missing from the site's campaigns has no schedule", () => {
@@ -78,12 +84,42 @@ describe("variantSchedule", () => {
     expect(v8Schedule(undefined)).toBeNull();
     expect(v8Schedule({ __resolveType: "always" })).toBeNull();
     expect(v8Schedule({ __resolveType: "device", mobile: true })).toBeNull();
-    expect(v8Schedule({ __resolveType: "experiment", name: "A" })).toBeNull();
+  });
+
+  test("an A/B test's status follows its share", () => {
+    const experiment = (name: string) => ({
+      __resolveType: "experiment",
+      name,
+    });
+    expect(v8Schedule(experiment(" Hero "))).toEqual({
+      kind: "experiment",
+      name: "Hero",
+      share: 30,
+      status: "running",
+    });
+    expect(v8Schedule(experiment("Off"))?.status).toBe("off");
+    expect(v8Schedule(experiment("Everyone"))?.status).toBe("everyone");
+  });
+
+  test("an A/B test missing from the site's tests, or on v7, has none", () => {
+    expect(
+      v8Schedule({ __resolveType: "experiment", name: "Unknown" }),
+    ).toBeNull();
+    expect(v8Schedule({ __resolveType: "experiment" })).toBeNull();
+    expect(
+      variantSchedule(
+        { __resolveType: "experiment", name: "Hero" },
+        named,
+        false,
+        NOW,
+      ),
+    ).toBeNull();
   });
 });
 
 describe("liveScheduledVariantIndex", () => {
-  const at = (status: VariantSchedule["status"]): VariantSchedule => ({
+  const at = (status: "live" | "upcoming" | "ended"): VariantSchedule => ({
+    kind: "dated",
     name: status,
     dates: null,
     status,
@@ -93,6 +129,17 @@ describe("liveScheduledVariantIndex", () => {
     expect(
       liveScheduledVariantIndex([at("ended"), null, at("live"), at("live")]),
     ).toBe(2);
+  });
+
+  test("a running A/B test doesn't open the page", () => {
+    const test: VariantSchedule = {
+      kind: "experiment",
+      name: "Hero",
+      share: 50,
+      status: "running",
+    };
+    expect(liveScheduledVariantIndex([test, at("live")])).toBe(1);
+    expect(liveScheduledVariantIndex([test])).toBeNull();
   });
 
   test("null when nothing scheduled is running", () => {

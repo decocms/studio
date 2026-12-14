@@ -53,6 +53,7 @@ import type { VariantSchedule } from "./variant-schedule";
 import {
   ScheduleStatusDot,
   useScheduleStatusLabel,
+  useScheduleTitle,
   VariantScheduleDetails,
 } from "./variant-schedule-view";
 
@@ -658,7 +659,7 @@ export function VariantSelect({
   onRemoveAll,
 }: {
   variants: Array<{ label: string }>;
-  /** Per variant, its dates when it is scheduled (`variantSchedule`). */
+  /** Per variant, its dates or test share when it has one (`variantSchedule`). */
   schedules?: ReadonlyArray<VariantSchedule | null>;
   activeIndex: number;
   onSelect: (index: number) => void;
@@ -667,6 +668,7 @@ export function VariantSelect({
 }) {
   const t = useT();
   const statusLabel = useScheduleStatusLabel();
+  const scheduleTitle = useScheduleTitle();
   const active = variants[activeIndex];
   if (!active) return null;
   const activeSchedule = schedules?.[activeIndex] ?? null;
@@ -676,13 +678,15 @@ export function VariantSelect({
     <DropdownMenu>
       <HeaderSelectTrigger
         icon={<LayersThree01 className="size-3.5 shrink-0" />}
-        label={activeSchedule?.name ?? active.label}
+        label={
+          (activeSchedule && scheduleTitle(activeSchedule)) ?? active.label
+        }
         status={
-          activeSchedule && <ScheduleStatusDot status={activeSchedule.status} />
+          activeSchedule && <ScheduleStatusDot schedule={activeSchedule} />
         }
         title={
           activeSchedule
-            ? [active.label, statusLabel(activeSchedule.status)].join(" · ")
+            ? [active.label, statusLabel(activeSchedule)].join(" · ")
             : active.label
         }
         wide={anyScheduled}
@@ -697,7 +701,7 @@ export function VariantSelect({
             const schedule = schedules?.[index] ?? null;
             return schedule
               ? {
-                  label: schedule.name ?? variant.label,
+                  label: scheduleTitle(schedule) ?? variant.label,
                   details: <VariantScheduleDetails schedule={schedule} />,
                 }
               : { label: variant.label };
