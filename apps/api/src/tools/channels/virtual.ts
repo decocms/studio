@@ -341,11 +341,23 @@ export async function eventShares(
 const conversationKey = (c: { connectionId: string; conversationId: string }) =>
   `${c.connectionId}\u0000${c.conversationId}`;
 
+/** A WhatsApp phone number, from an account id (`+5511…`) or a phone JID
+ *  (`5511…@s.whatsapp.net`, with or without a device: `5511…:12@…`). */
+function whatsappPhone(id: string): string | null {
+  const match = /^\+?(\d{8,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/.exec(
+    id.trim(),
+  );
+  return match?.[1] ?? null;
+}
+
 /**
  * Whether a message was written by the connection's own account: its id is
- * the account's (or ends with it), or both are the same phone number.
+ * the account's (or ends with it), or, on WhatsApp, both are the same phone
+ * number. A WhatsApp `@lid` id names no phone and can't be mapped to the
+ * account here, so the account's messages under one are not recognized.
  */
 export function isOwnAuthor(
+  source: string,
   accountId: string | null,
   authorId: string | null,
 ): boolean {
@@ -358,12 +370,9 @@ export function isOwnAuthor(
   ) {
     return true;
   }
-  const phone = (id: string) => {
-    const digits = id.split("@")[0]?.replace(/\D/g, "") ?? "";
-    return digits.length >= 8 ? digits : null;
-  };
-  const own = phone(account);
-  return own !== null && own === phone(authorId);
+  if (source !== "whatsapp") return false;
+  const own = whatsappPhone(account);
+  return own !== null && own === whatsappPhone(authorId);
 }
 
 /**

@@ -197,7 +197,7 @@ export async function dispatchChannelMessages(
       m.connectionId === share.originId &&
       share.conversationIds.has(m.conversationId) &&
       // A reply sent through the share comes back as the account's own.
-      !isOwnAuthor(share.originAccountId, m.authorId)
+      !isOwnAuthor(source, share.originAccountId, m.authorId)
         ? [
             {
               ...m,
