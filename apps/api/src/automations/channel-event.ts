@@ -191,7 +191,7 @@ export interface ChannelEventDeps {
  * Resolves once every enqueue settled, to how many were enqueued and how
  * many failed; a failure is logged, not thrown.
  */
-export async function dispatchChannelEvents(
+async function dispatchChannelEvents(
   deps: ChannelEventDeps,
   organizationId: string,
   events: ChannelMessageEvent[],

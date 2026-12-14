@@ -76,7 +76,7 @@ export interface RunChannelOrigin {
 }
 
 /** Thread metadata key of a run's channel conversation. */
-export const THREAD_CHANNEL_ORIGIN_KEY = "channel_origin";
+const THREAD_CHANNEL_ORIGIN_KEY = "channel_origin";
 
 // ============================================================================
 // AutomationsStorage Interface
