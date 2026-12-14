@@ -20,6 +20,7 @@ import {
   type StudioContext,
 } from "../../core/studio-context";
 import { GITHUB_COPILOT_PROVIDER_ID } from "../../harnesses/claude-code-env";
+import { isLiveSubscription } from "../../storage/claude-subscriptions";
 import { copilotTokenVerifier } from "./verify-token";
 
 const statusSchema = z.object({
@@ -66,7 +67,10 @@ async function hasOwnPlan(ctx: StudioContext, userId: string) {
     ctx.storage.githubCopilotSubscriptions.find(userId),
     ctx.storage.claudeSubscriptions.find(userId),
   ]);
-  return copilot !== null || claude !== null;
+  // An expired (rejected) plan is skipped by dispatch, so it covers nothing.
+  return [copilot, claude].some(
+    (plan) => plan !== null && isLiveSubscription(plan),
+  );
 }
 
 function alreadyShared(name: string | null): Error {
@@ -146,7 +150,7 @@ export const GITHUB_COPILOT_STATUS = defineTool({
 
     const found = await ctx.storage.githubCopilotSubscriptions.find(userId);
     return {
-      connected: found !== null,
+      connected: found !== null && isLiveSubscription(found),
       linkedAt: found?.linkedAt ?? null,
       orgShare: await orgShare(ctx, organization.id, userId),
     };
@@ -225,7 +229,7 @@ export const GITHUB_COPILOT_SHARE = defineTool({
       );
     }
     return {
-      connected: found !== null,
+      connected: found !== null && isLiveSubscription(found),
       linkedAt: found?.linkedAt ?? null,
       orgShare: await orgShare(ctx, organization.id, userId),
     };

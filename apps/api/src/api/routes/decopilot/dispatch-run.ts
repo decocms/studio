@@ -43,7 +43,11 @@ import {
   isUserPlanCredential,
   TASK_RUN_INSTRUCTIONS_KEY,
 } from "@/harnesses/claude-code-env";
-import { resolvePlanCredential } from "@/harnesses/plan-credential";
+import {
+  expireRejectedPlan,
+  resolvePlanCredential,
+  withPlanAuthRejection,
+} from "@/harnesses/plan-credential";
 import {
   harnessRunsInSandbox,
   isRunSuperseded,
@@ -1484,6 +1488,9 @@ async function prepareRun(
     // A Claude or Copilot plan — shared with the org, or the dispatcher's
     // own — outranks the org's thinking-slot key for a sandbox-hosted run.
     // Absent, expired or undecryptable falls back to the org credential.
+    // Taken before the lookup: a plan re-linked after it is not the token
+    // this run used, so a rejection must not expire it.
+    const planResolvedAt = new Date();
     const plan = sandboxHosted
       ? await resolvePlanCredential(
           ctx,
@@ -1575,11 +1582,14 @@ async function prepareRun(
           yield* rawHarnessChunks;
           return;
         }
-        const chunks = withSandboxPrCapture(
-          rawHarnessChunks,
-          ctx,
-          mem.thread.id,
-        );
+        // A plan whose token the provider refuses fails every run with a
+        // bare 401. Expire it so the next run falls back, and say so.
+        const planChecked = plan
+          ? withPlanAuthRejection(rawHarnessChunks, plan, () =>
+              expireRejectedPlan(ctx, plan, input.userId, planResolvedAt),
+            )
+          : rawHarnessChunks;
+        const chunks = withSandboxPrCapture(planChecked, ctx, mem.thread.id);
         // Decopilot titles inside its own loop; a sandbox harness has no such step.
         yield* withRunTitle(withHtmlArtifactPreviews(chunks, ctx), {
           currentThreadTitle: mem.thread.title,
