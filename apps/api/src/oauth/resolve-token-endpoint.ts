@@ -12,6 +12,7 @@ import {
   fetchAuthorizationServerMetadata,
 } from "../api/routes/oauth-proxy";
 import { guardAgainstPrivateUrl } from "../mcp-clients/url-security";
+import { issuerMatchesMetadataUrl } from "../api/routes/oauth-proxy-metadata";
 
 /**
  * An unread response body keeps its connection out of the fetch keep-alive
@@ -75,9 +76,12 @@ export async function resolveOriginTokenAuth(
     const authRes = await fetchAuthorizationServerMetadata(authServerUrl);
     if (authRes.ok) {
       const data = (await authRes.json()) as {
+        issuer?: unknown;
         token_endpoint?: unknown;
         token_endpoint_auth_methods_supported?: unknown;
       };
+      // RFC 8414 §3.3: metadata claiming another issuer is not this server's.
+      if (!issuerMatchesMetadataUrl(data.issuer, authServerUrl)) return null;
       // token_endpoint is untrusted, origin-controlled input — reject a private/internal target, resolving DNS so a rebinding domain doesn't slip past.
       if (typeof data.token_endpoint === "string") {
         try {

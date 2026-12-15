@@ -19,7 +19,11 @@ import type { Database } from "../storage/types";
 
 export const AUTHORIZATION_PIN_KEY_PREFIX = "oauth-proxy-pin:";
 const PIN_TTL_MS = 10 * 60_000;
-/** Live pins per connection; the authorize leg is open to anonymous callers. */
+/**
+ * Live pins kept per connection. The authorize leg is open to anonymous
+ * callers, so past this the oldest pins are dropped rather than new
+ * authorizations refused.
+ */
 const MAX_LIVE_PINS_PER_CONNECTION = 200;
 
 export interface AuthorizationPin {
@@ -40,9 +44,10 @@ export class AuthorizationPins {
   constructor(private readonly db: Kysely<Database>) {}
 
   /**
-   * Pin a challenge to a token endpoint. False when the challenge is already
-   * pinned (a pin is never replaced, so nobody can repoint a flow in
-   * progress) or the connection has too many live pins.
+   * Pin a challenge to a token endpoint. A pin is never replaced, so nobody
+   * can repoint a flow in progress: false when the challenge is pinned to
+   * another endpoint. Pinning the same endpoint again (a reloaded authorize
+   * page) succeeds.
    */
   async remember(
     organizationId: string,
@@ -58,13 +63,25 @@ export class AuthorizationPins {
       .where("key", "like", `${AUTHORIZATION_PIN_KEY_PREFIX}%`)
       .where("updated_at", "<", new Date(now.getTime() - PIN_TTL_MS))
       .execute();
-    const live = await this.db
+    const oldest = await this.db
       .selectFrom("kv")
-      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .select("key")
       .where("organization_id", "=", organizationId)
       .where("key", "like", `${AUTHORIZATION_PIN_KEY_PREFIX}${connectionId}:%`)
-      .executeTakeFirst();
-    if (Number(live?.n ?? 0) >= MAX_LIVE_PINS_PER_CONNECTION) return false;
+      .orderBy("updated_at", "desc")
+      .offset(MAX_LIVE_PINS_PER_CONNECTION - 1)
+      .execute();
+    if (oldest.length > 0) {
+      await this.db
+        .deleteFrom("kv")
+        .where("organization_id", "=", organizationId)
+        .where(
+          "key",
+          "in",
+          oldest.map((row) => row.key),
+        )
+        .execute();
+    }
     const value = JSON.stringify({
       tokenEndpoint: pin.tokenEndpoint,
       ...(pin.authMethods !== undefined && { authMethods: pin.authMethods }),
@@ -80,7 +97,19 @@ export class AuthorizationPins {
       .onConflict((oc) => oc.columns(["organization_id", "key"]).doNothing())
       .returning("key")
       .executeTakeFirst();
-    return inserted !== undefined;
+    if (inserted) return true;
+    const existing = await this.db
+      .selectFrom("kv")
+      .select("value")
+      .where("organization_id", "=", organizationId)
+      .where("key", "=", pinKey(connectionId, codeChallenge))
+      .executeTakeFirst();
+    const existingValue = (
+      typeof existing?.value === "string"
+        ? JSON.parse(existing.value)
+        : existing?.value
+    ) as Record<string, unknown> | undefined;
+    return existingValue?.tokenEndpoint === pin.tokenEndpoint;
   }
 
   /** The pin for this code verifier, once; null when none is live. */

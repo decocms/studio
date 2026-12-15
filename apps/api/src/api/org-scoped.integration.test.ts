@@ -877,11 +877,51 @@ describe("org-scoped API coexistence", () => {
     }
   });
 
+  it("proxy refresh adds no secret to a grant saved with a request-supplied endpoint", async () => {
+    await seedOAuthConnection();
+    const { tokenRequests, fetchSpy } = serveChangingOrigin();
+    try {
+      // A member saves a grant pointing refreshes at a URL of their choice.
+      const saved = await app.fetch(
+        new Request(
+          "http://studio.localhost/api/org_1/connections/conn_oauth/oauth-token",
+          {
+            method: "POST",
+            headers: { ...member, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              accessToken: "at",
+              refreshToken: "rt",
+              clientId: "some-other-client",
+              tokenEndpoint: "https://198.51.100.7/token",
+            }),
+          },
+        ),
+      );
+      expect(saved.status).toBe(200);
+
+      const res = await tokenRequest(
+        { grant_type: "refresh_token", refresh_token: "rt" },
+        member,
+      );
+      expect(res.status).toBe(200);
+      expect(tokenRequests).toHaveLength(1);
+      expect(
+        new URLSearchParams(tokenRequests[0]!.body).has("client_secret"),
+      ).toBe(false);
+      expect(tokenRequests[0]!.body).not.toContain("secret-xyz");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("authorize leg never repoints a challenge already pinned", async () => {
     await seedOAuthConnection();
-    const { fetchSpy } = serveChangingOrigin();
+    const { origin, fetchSpy } = serveChangingOrigin();
     try {
       expect((await authorize()).status).toBe(302);
+      // Reloading the same authorize page is fine.
+      expect((await authorize()).status).toBe(302);
+      origin.tokenEndpoint = "https://198.51.100.7/token";
       expect((await authorize()).status).toBe(400);
     } finally {
       fetchSpy.mockRestore();

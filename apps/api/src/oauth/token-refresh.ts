@@ -18,6 +18,8 @@ import type {
   DownstreamTokenStorage,
 } from "../storage/downstream-token";
 import { refreshAccessToken } from "./refresh-access-token";
+import { isStudioDeploymentHost } from "../core/deco-constants";
+import { getSettings } from "../settings";
 import {
   resolveOriginTokenAuth,
   resolveOriginTokenEndpoint,
@@ -69,10 +71,18 @@ export function needsTokenEndpointReresolution(
   tokenEndpoint: string,
   connectionUrl: string,
 ): boolean {
-  if (tokenEndpoint.includes("/oauth-proxy/")) return true;
   try {
+    const stored = new URL(tokenEndpoint);
+    if (stored.pathname.includes("/oauth-proxy/")) {
+      // Only Studio's own proxy; another host's path proves nothing.
+      const baseUrl = getSettings().baseUrl;
+      return (
+        isStudioDeploymentHost(stored.hostname) ||
+        (!!baseUrl && stored.host === new URL(baseUrl).host)
+      );
+    }
     return (
-      new URL(tokenEndpoint).hostname.endsWith(".decocache.com") &&
+      stored.hostname.endsWith(".decocache.com") &&
       new URL(connectionUrl).hostname.endsWith(".deco.site")
     );
   } catch {
@@ -280,18 +290,24 @@ export async function getValidDownstreamAccessToken(params: {
   }
 
   let tokenEndpoint = token.tokenEndpoint;
+  let clientSecret = token.clientSecret;
   if (
     connectionUrl &&
     tokenEndpoint &&
     needsTokenEndpointReresolution(tokenEndpoint, connectionUrl)
   ) {
     const originEndpoint = await resolveOriginTokenEndpoint(connectionUrl);
-    if (originEndpoint) tokenEndpoint = originEndpoint;
+    if (originEndpoint) {
+      tokenEndpoint = originEndpoint;
+      // A client secret only goes to the endpoint its grant was issued
+      // through, never to one found later.
+      clientSecret = null;
+    }
   }
 
   // A confidential client authenticates the way the origin accepts.
   let authMethods: unknown;
-  if (token.clientSecret && connectionUrl) {
+  if (clientSecret && connectionUrl) {
     const origin = await resolveOriginTokenAuth(connectionUrl);
     if (origin?.tokenEndpoint === tokenEndpoint) {
       authMethods = origin.authMethods;
@@ -299,7 +315,7 @@ export async function getValidDownstreamAccessToken(params: {
   }
 
   const accessToken = await refreshAndStore(
-    { ...token, tokenEndpoint },
+    { ...token, tokenEndpoint, clientSecret },
     tokenStorage,
     authMethods,
   );

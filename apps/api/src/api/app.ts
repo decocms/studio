@@ -766,7 +766,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
         {
           error: "invalid_request",
           error_description:
-            "This code_challenge is already in use, or too many authorizations are pending",
+            "This code_challenge is already pinned to another token endpoint",
         },
         400,
       );
@@ -857,6 +857,8 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       // was pinned, never to a token endpoint this request's metadata names.
       const grantType = formData.get("grant_type");
       let pin: { tokenEndpoint: string; authMethods?: unknown } | null = null;
+      // Whether a hand-registered secret may go to the pinned endpoint.
+      let secretBound = false;
       if (grantType === "authorization_code") {
         const verifier = formData.get("code_verifier");
         pin =
@@ -867,6 +869,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
                 verifier,
               )
             : null;
+        secretBound = true;
       } else if (grantType === "refresh_token") {
         const stored = await new DownstreamTokenStorage(ctx.db, ctx.vault)
           .get(connectionId)
@@ -882,6 +885,13 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
                     : undefined,
               }
             : null;
+        // Only a grant saved with the hand-registered secret was bound to a
+        // server-side endpoint; a row saved from a request body was not.
+        const handSecret = handRegisteredClientSecret(
+          connection.oauth_config,
+          stored?.clientId,
+        );
+        secretBound = !!handSecret && stored?.clientSecret === handSecret;
       } else {
         return c.json({ error: "unsupported_grant_type" }, 400);
       }
@@ -908,9 +918,13 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       const csRaw = formData.get("client_secret");
       if (typeof cidRaw === "string" && cidRaw) capturedClientId = cidRaw;
       if (typeof csRaw === "string" && csRaw) capturedClientSecret = csRaw;
-      const handRegisteredSecret = capturedClientSecret
-        ? null
-        : handRegisteredClientSecret(connection.oauth_config, capturedClientId);
+      const handRegisteredSecret =
+        capturedClientSecret || !secretBound
+          ? null
+          : handRegisteredClientSecret(
+              connection.oauth_config,
+              capturedClientId,
+            );
       if (capturedClientId && handRegisteredSecret) {
         const denied = await requireMember();
         if (denied) return denied;

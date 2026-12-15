@@ -49,6 +49,19 @@ const EXCLUDED_DECO_SUBDOMAINS = [
 const isHostInDomain = (host: string, domain: string) =>
   host === domain || host.endsWith(`.${domain}`);
 
+/** Hosts of deco's own Studio deployments (production, staging, previews). */
+const STUDIO_DEPLOYMENT_DOMAINS = [
+  "studio.decocms.com",
+  "studio-stg.decocms.com",
+] as const;
+
+/** Whether a hostname belongs to one of deco's Studio deployments. */
+export function isStudioDeploymentHost(hostname: string): boolean {
+  return STUDIO_DEPLOYMENT_DOMAINS.some((domain) =>
+    isHostInDomain(hostname, domain),
+  );
+}
+
 /**
  * Check if a URL's hostname is a deco-owned domain or one of its subdomains,
  * excluding subtrees that serve customer code or run Studio. Uses exact suffix matching on

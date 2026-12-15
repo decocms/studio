@@ -413,6 +413,40 @@ describe("getValidDownstreamAccessToken", () => {
     );
   });
 
+  it("never sends a client secret to a re-resolved endpoint", async () => {
+    await tokenStorage.delete(connectionId);
+    await tokenStorage.upsert({
+      connectionId,
+      accessToken: "stale",
+      refreshToken: "rt",
+      scope: "repo",
+      expiresAt: new Date(Date.now() - 1000),
+      clientId: "cid",
+      clientSecret: "s3cret",
+      tokenEndpoint: "https://sites-google-calendar.decocache.com/token",
+    });
+    mockResolveOriginTokenEndpoint.mockResolvedValueOnce(
+      "https://sites-google-calendar.deco.site/token",
+    );
+    mockRefreshAccessToken.mockResolvedValueOnce({
+      success: false,
+      permanent: false,
+      error: "invalid_client",
+    });
+
+    await getValidDownstreamAccessToken({
+      connectionId,
+      connectionUrl: "https://sites-google-calendar.deco.site/mcp",
+      tokenStorage,
+    });
+
+    const sent = mockRefreshAccessToken.mock.calls[0]![0] as DownstreamToken;
+    expect(sent.tokenEndpoint).toBe(
+      "https://sites-google-calendar.deco.site/token",
+    );
+    expect(sent.clientSecret).toBeNull();
+  });
+
   it("does not re-resolve when the stored endpoint host matches the connection", async () => {
     await tokenStorage.delete(connectionId);
     await tokenStorage.upsert({

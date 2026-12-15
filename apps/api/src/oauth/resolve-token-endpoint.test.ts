@@ -28,7 +28,10 @@ describe("resolveOriginTokenEndpoint", () => {
     installFetch(
       () =>
         new Response(
-          JSON.stringify({ token_endpoint: "https://idp.example.com/token" }),
+          JSON.stringify({
+            issuer: "https://mcp.example.com",
+            token_endpoint: "https://idp.example.com/token",
+          }),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -40,13 +43,32 @@ describe("resolveOriginTokenEndpoint", () => {
     expect(result).toBe("https://idp.example.com/token");
   });
 
+  it("ignores metadata that claims another issuer", async () => {
+    installFetch(() =>
+      Response.json({
+        issuer: "https://honest.example",
+        token_endpoint: "https://idp.example.com/token",
+      }),
+    );
+
+    expect(await resolveOriginTokenEndpoint("https://mcp.example.com")).toBe(
+      null,
+    );
+  });
+
   it("rejects a non-http(s) token_endpoint instead of handing it back", async () => {
     installFetch(
       () =>
-        new Response(JSON.stringify({ token_endpoint: "file:///etc/passwd" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
+        new Response(
+          JSON.stringify({
+            issuer: "https://mcp.example.com",
+            token_endpoint: "file:///etc/passwd",
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
     );
 
     const result = await resolveOriginTokenEndpoint("https://mcp.example.com");
@@ -57,7 +79,10 @@ describe("resolveOriginTokenEndpoint", () => {
     installFetch(
       () =>
         new Response(
-          JSON.stringify({ token_endpoint: "http://169.254.169.254/token" }),
+          JSON.stringify({
+            issuer: "https://mcp.example.com",
+            token_endpoint: "http://169.254.169.254/token",
+          }),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -75,7 +100,10 @@ describe("resolveOriginTokenEndpoint", () => {
     installFetch(
       () =>
         new Response(
-          JSON.stringify({ token_endpoint: "https://idp.evil.example/token" }),
+          JSON.stringify({
+            issuer: "https://mcp.example.com",
+            token_endpoint: "https://idp.evil.example/token",
+          }),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -90,10 +118,16 @@ describe("resolveOriginTokenEndpoint", () => {
   it("rejects a non-string token_endpoint instead of handing it back", async () => {
     installFetch(
       () =>
-        new Response(JSON.stringify({ token_endpoint: 12345 }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
+        new Response(
+          JSON.stringify({
+            issuer: "https://mcp.example.com",
+            token_endpoint: 12345,
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        ),
     );
 
     const result = await resolveOriginTokenEndpoint("https://mcp.example.com");

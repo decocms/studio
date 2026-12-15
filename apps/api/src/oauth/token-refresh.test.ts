@@ -5,10 +5,19 @@ describe("needsTokenEndpointReresolution", () => {
   it("re-resolves oauth-proxy URLs", () => {
     expect(
       needsTokenEndpointReresolution(
-        "https://studio.example.com/oauth-proxy/conn_x/token",
+        "https://studio.decocms.com/oauth-proxy/conn_x/token",
         "https://sites-x.deco.site/mcp",
       ),
     ).toBe(true);
+  });
+
+  it("ignores an oauth-proxy path on a host that is not Studio", () => {
+    expect(
+      needsTokenEndpointReresolution(
+        "https://attacker.example/oauth-proxy/conn_x/token",
+        "https://mcp.attacker.example/mcp",
+      ),
+    ).toBe(false);
   });
 
   it("re-resolves when the stored host is stale (host mismatch)", () => {
