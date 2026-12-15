@@ -137,5 +137,10 @@
  * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
  * file changes too, but only to export the model resolution its prepare step
  * already ran: the same steps, recording the same output.
+ *
+ * Version 21 adds `channelIngestDispatchWorkflow`, the durable dispatch of an
+ * ingested channel batch to `channel_message` triggers. Like 20, a new
+ * workflow needs the bump only because the source guard keys on the fileset;
+ * it also keeps a v20 pod, which doesn't register it, from dequeuing one.
  */
-export const DBOS_WORKFLOW_VERSION = "20";
+export const DBOS_WORKFLOW_VERSION = "21";

@@ -1,10 +1,19 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
+import type { InsertedMessage } from "@/storage/channels";
 import {
+  type ChannelMessageDeps,
   channelMessageConfig,
   channelMessageEventKey,
   debounceWaitMs,
+  dispatchIngestedMessages,
+  type IngestDispatchInput,
+  ingestDispatchWorkflowId,
+  offerIngestedBatch,
+  type PumpInput,
   pumpWorkflowId,
   segmentTurnParts,
+  setChannelMessageDispatcher,
+  startIngestedPumps,
   topLevelThreads,
   turnMessageId,
   writtenByOwnAccount,
@@ -237,5 +246,206 @@ describe("writtenByOwnAccount", () => {
         authorName: null,
       }),
     ).toBe(false);
+  });
+});
+
+const message = (over: Partial<InsertedMessage> = {}): InsertedMessage => ({
+  connectionId: "chan_a",
+  conversationId: "group-1",
+  externalId: "m-1",
+  ts: new Date(Date.now() - 1000),
+  threadId: null,
+  authorId: "person-1",
+  authorName: "Someone",
+  kind: "group",
+  text: "hello",
+  replyTo: null,
+  mentions: [],
+  addressedConnectionId: "chan_a",
+  ...over,
+});
+
+/** One org with one trigger that takes every addressed message. */
+function fakeDeps(over: Partial<ChannelMessageDeps> = {}) {
+  const calls = {
+    triggers: 0,
+    placed: [] as string[],
+    started: [] as string[],
+  };
+  const deps = {
+    automations: {
+      findActiveChannelMessageTriggers: async () => {
+        calls.triggers++;
+        return [
+          {
+            id: "trg_1",
+            automation_id: "aut_1",
+            params: null,
+            created_at: new Date(Date.now() - 3_600_000).toISOString(),
+            automation: { created_by: "user_1", organization_id: "org_1" },
+          },
+        ];
+      },
+      claimTriggerFire: async () => true,
+      triggerFired: async () => false,
+    },
+    segments: {
+      conversationFacts: async () => new Map(),
+      connectionAccounts: async () => new Map(),
+      place: async (_config: unknown, m: { messageId: string }) => {
+        calls.placed.push(m.messageId);
+        return {
+          placed: true,
+          segmentId: "chs_1",
+          segmentKey: "chs_1",
+          decision: "new",
+          firstUndeliveredId: m.messageId,
+        };
+      },
+      handedOver: async () => new Map(),
+      markHandedOver: async () => {},
+    },
+    startPump: async (pump: PumpInput) => {
+      calls.started.push(pump.firstMessageId);
+    },
+    ...over,
+  } as unknown as ChannelMessageDeps;
+  return { deps, calls };
+}
+
+describe("ingestDispatchWorkflowId", () => {
+  const input = (organizationId: string, ids: string[]) => ({
+    organizationId,
+    messages: ids.map((externalId) => ({
+      ...message({ externalId }),
+      ts: "2026-12-14T12:00:00.000Z",
+    })),
+  });
+
+  it("one id per org and set of messages, in any order", () => {
+    const id = ingestDispatchWorkflowId(input("org_1", ["m-1", "m-2"]));
+    expect(id).toStartWith("chingest-dispatch:org_1:");
+    expect(ingestDispatchWorkflowId(input("org_1", ["m-2", "m-1"]))).toBe(id);
+    expect(ingestDispatchWorkflowId(input("org_2", ["m-1", "m-2"]))).not.toBe(
+      id,
+    );
+    expect(ingestDispatchWorkflowId(input("org_1", ["m-1"]))).not.toBe(id);
+  });
+});
+
+describe("dispatchIngestedMessages", () => {
+  afterEach(() => setChannelMessageDispatcher(null));
+
+  it("records a batch without a hand-over and offers nothing in place", async () => {
+    const recorded: IngestDispatchInput[] = [];
+    const { deps, calls } = fakeDeps({
+      durable: async (input) => {
+        recorded.push(input);
+      },
+    });
+    setChannelMessageDispatcher(deps);
+    const m = message();
+    expect(
+      await dispatchIngestedMessages("org_1", "whatsapp", {
+        addressed: [],
+        inserted: [m],
+      }),
+    ).toBe(0);
+    expect(recorded).toEqual([
+      {
+        organizationId: "org_1",
+        source: "whatsapp",
+        messages: [{ ...m, ts: m.ts.toISOString() }],
+      },
+    ]);
+    expect(calls.triggers).toBe(0);
+    expect(calls.started).toEqual([]);
+  });
+
+  it("dispatches a batch with a hand-over in place, for its answer", async () => {
+    let recorded = 0;
+    const { deps, calls } = fakeDeps({
+      durable: async () => {
+        recorded++;
+      },
+    });
+    setChannelMessageDispatcher(deps);
+    const handed = await dispatchIngestedMessages("org_1", "whatsapp", {
+      addressed: [],
+      inserted: [message(), message({ externalId: "m-2", handedOver: true })],
+    });
+    expect(recorded).toBe(0);
+    expect(calls.triggers).toBe(1);
+    // Taken only by Dex's DM automation, and there is none here.
+    expect(handed).toBe(0);
+  });
+
+  it("dispatches in place when the batch can't be recorded", async () => {
+    const { deps, calls } = fakeDeps({
+      durable: async () => {
+        throw new Error("system database down");
+      },
+    });
+    setChannelMessageDispatcher(deps);
+    expect(
+      await dispatchIngestedMessages("org_1", "whatsapp", {
+        addressed: [],
+        inserted: [message()],
+      }),
+    ).toBe(0);
+    expect(calls.placed).toEqual(["m-1"]);
+    expect(calls.started).toEqual(["m-1"]);
+  });
+});
+
+describe("a recorded batch", () => {
+  afterEach(() => setChannelMessageDispatcher(null));
+
+  it("is offered with its dates back, leaving its pumps to the next step", async () => {
+    const { deps, calls } = fakeDeps();
+    setChannelMessageDispatcher(deps);
+    const m = message();
+    const pumps = await offerIngestedBatch({
+      organizationId: "org_1",
+      source: "whatsapp",
+      messages: [{ ...m, ts: m.ts.toISOString() }],
+    });
+    expect(calls.placed).toEqual(["m-1"]);
+    expect(calls.started).toEqual([]);
+    expect(pumps).toEqual([
+      { organizationId: "org_1", segmentId: "chs_1", firstMessageId: "m-1" },
+    ]);
+    await startIngestedPumps(pumps);
+    expect(calls.started).toEqual(["m-1"]);
+  });
+
+  it("throws when the offer or a pump fails, so its step retries", async () => {
+    const { deps } = fakeDeps({
+      startPump: async () => {
+        throw new Error("queue down");
+      },
+    });
+    setChannelMessageDispatcher({
+      ...deps,
+      automations: {
+        ...deps.automations,
+        findActiveChannelMessageTriggers: async () => {
+          throw new Error("database down");
+        },
+      },
+    });
+    const m = message();
+    await expect(
+      offerIngestedBatch({
+        organizationId: "org_1",
+        source: "whatsapp",
+        messages: [{ ...m, ts: m.ts.toISOString() }],
+      }),
+    ).rejects.toThrow("database down");
+    await expect(
+      startIngestedPumps([
+        { organizationId: "org_1", segmentId: "chs_1", firstMessageId: "m-1" },
+      ]),
+    ).rejects.toThrow("queue down");
   });
 });

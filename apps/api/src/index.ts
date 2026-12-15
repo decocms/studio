@@ -13,6 +13,7 @@ import {
   AUTOMATIONS_QUEUE,
   BACKGROUND_TOOLS_QUEUE,
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_INGEST_DISPATCH_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
@@ -92,6 +93,8 @@ const RUN_QUEUES = [
   BOARD_TRANSITIONS_QUEUE,
   // A channel segment's pump ends by delivering a turn to its thread.
   CHANNEL_SEGMENTS_QUEUE,
+  // An ingested batch's dispatch ends by starting its segments' pumps.
+  CHANNEL_INGEST_DISPATCH_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
   // Board→Jira comment pushes are outbound I/O, i.e. worker load.

@@ -131,6 +131,31 @@ export interface ChannelMessageDeps {
   dexId?: () => Promise<string | null>;
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
+  /** Record an ingested batch's dispatch to run in a durable workflow
+   *  (`channel-ingest-dispatch.ts`); one id per batch, so a second call is
+   *  a no-op. Unset, or when it fails, the batch is dispatched in place. */
+  durable?: (input: IngestDispatchInput) => Promise<void>;
+}
+
+/** An ingested batch's dispatch, as its workflow records it: dates as ISO
+ *  strings, which every serializer keeps. */
+export interface IngestDispatchInput {
+  organizationId: string;
+  source: string;
+  messages: (Omit<InsertedMessage, "ts"> & { ts: string })[];
+}
+
+/** `chingest-dispatch:<org>:<hash of the batch's message keys>`: the same
+ *  batch, sent again or in another order, records one dispatch. */
+export function ingestDispatchWorkflowId(
+  input: Pick<IngestDispatchInput, "organizationId" | "messages">,
+): string {
+  const keys = input.messages.map((m) => channelMessageEventKey(m)).sort();
+  const hash = createHash("sha256")
+    .update([input.organizationId, ...keys].join("\u0000"))
+    .digest("hex")
+    .slice(0, 32);
+  return `chingest-dispatch:${input.organizationId}:${hash}`;
 }
 
 type Store = Pick<ChannelMessageDeps, "automations" | "segments">;
@@ -723,10 +748,12 @@ export function setChannelMessageDispatcher(
 /**
  * Offer what an ingested batch stored for the first time to the org's
  * `channel_message` triggers. Never throws: the batch is stored, and a retry
- * of it would store nothing new, so a failure here is logged. How many
- * handed-over messages Dex's DM automation took; null when a hand-over's
- * outcome isn't settled (its pump didn't start, or the dispatch failed), so
- * the source asks again.
+ * of it would store nothing new. Without a hand-over the dispatch is
+ * recorded in a durable workflow (`deps.durable`) that retries it; recorded
+ * or not, it answers 0. A batch with a hand-over is dispatched in place: its
+ * answer is how many handed-over messages Dex's DM automation took; null
+ * when a hand-over's outcome isn't settled (its pump didn't start, or the
+ * dispatch failed), so the source asks again.
  */
 export async function dispatchIngestedMessages(
   organizationId: string,
@@ -737,6 +764,25 @@ export async function dispatchIngestedMessages(
   const taken = new Set<string>();
   const unsettled = new Set<string>();
   if (!deps || result.inserted.length === 0) return 0;
+  const handsOver = result.inserted.some((m) => m.handedOver);
+  if (deps.durable && !handsOver) {
+    try {
+      await deps.durable({
+        organizationId,
+        source,
+        messages: result.inserted.map((m) => ({
+          ...m,
+          ts: m.ts.toISOString(),
+        })),
+      });
+      return 0;
+    } catch (err) {
+      console.error(
+        `[automations] channel_message dispatch of ${result.inserted.length} messages not recorded; dispatching now`,
+        err,
+      );
+    }
+  }
   try {
     await dispatchChannelMessages(
       deps,
@@ -752,7 +798,38 @@ export async function dispatchIngestedMessages(
       `[automations] channel_message dispatch failed for ${result.inserted.length} messages:`,
       err,
     );
-    if (result.inserted.some((m) => m.handedOver)) return null;
+    if (handsOver) return null;
   }
   return unsettled.size > 0 ? null : taken.size;
+}
+
+function requireWired(): ChannelMessageDeps {
+  if (!wired) {
+    throw new Error("The channel_message dispatch is not wired");
+  }
+  return wired;
+}
+
+/**
+ * The offer of a recorded batch (`IngestDispatchInput`): the pumps it
+ * places, not started yet. Throws when the offer fails, so its step retries;
+ * a message a trigger already claimed is not placed again.
+ */
+export async function offerIngestedBatch(
+  input: IngestDispatchInput,
+): Promise<PumpInput[]> {
+  return dispatchChannelMessages(
+    // Started by the next step, which retries them.
+    { ...requireWired(), startPump: async () => {} },
+    input.organizationId,
+    input.source,
+    input.messages.map((m) => ({ ...m, ts: new Date(m.ts) })),
+  );
+}
+
+/** Start the pumps a recorded batch placed (each a no-op once it exists).
+ *  Throws when one doesn't start, so its step retries. */
+export async function startIngestedPumps(pumps: PumpInput[]): Promise<void> {
+  const deps = requireWired();
+  for (const pump of pumps) await deps.startPump(pump);
 }

@@ -48,6 +48,10 @@ export const BOARD_TRANSITIONS_QUEUE = "board-transitions";
 /** Pumps of `channel_message` segments, partitioned by segment with
  *  concurrency 1: two pumps of a segment never deliver at once. */
 export const CHANNEL_SEGMENTS_QUEUE = "channel-segments";
+/** Dispatches of ingested channel messages to `channel_message` triggers
+ *  (`automations/channel-ingest-dispatch.ts`): unpartitioned, uncapped; a
+ *  segment's placement takes its own lock. */
+export const CHANNEL_INGEST_DISPATCH_QUEUE = "channel-ingest-dispatch";
 /** The order monitor's model forecasts (`monitoring/dbos-order-monitor.ts`):
  *  tens of seconds of the forecasting service's CPU each, one at a time. */
 export const ORDER_FORECAST_QUEUE = "order-forecasts";

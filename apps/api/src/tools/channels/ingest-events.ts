@@ -6,10 +6,11 @@
  * one Studio builds (`resolveEventFiles`); people's pictures are noted and
  * the folders of messages that keep no file removed, after the messages.
  * The messages a batch stores for the first time start the org's
- * `channel_message` automations (`automations/channel-message.ts`), and so
- * does one handed over: only the number's own connection hands a founder's
- * DM over (`handed_over`, `agent_thread_id`; dropped from any other), and
- * then hears how many Dex's DM automation took (`handed`).
+ * `channel_message` automations (`automations/channel-message.ts`), through
+ * a durable workflow recorded before the answer, and so does one handed
+ * over, in place: only the number's own connection hands a founder's DM over
+ * (`handed_over`, `agent_thread_id`; dropped from any other), and then hears
+ * how many Dex's DM automation took (`handed`).
  */
 
 import type { Kysely } from "kysely";

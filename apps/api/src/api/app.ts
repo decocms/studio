@@ -277,6 +277,10 @@ import {
   setChannelMessageDispatcher,
 } from "@/automations/channel-message";
 import {
+  channelIngestDispatcher,
+  registerChannelIngestDispatchWorkflow,
+} from "@/automations/channel-ingest-dispatch";
+import {
   registerChannelSegmentPumpWorkflow,
   setChannelSegmentPumpRuntime,
   startChannelSegmentPump,
@@ -313,6 +317,7 @@ import {
 } from "../dispatch-queue";
 import {
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_INGEST_DISPATCH_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
@@ -2119,6 +2124,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerChannelSegmentPumpWorkflow();
+  registerChannelIngestDispatchWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
@@ -2180,6 +2186,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     automations: automationsStorage,
     segments: channelSegments,
     startPump: startChannelSegmentPump,
+    // Recorded before the ingest answers, and retried (hand-overs aside).
+    durable: channelIngestDispatcher(
+      withSslmode(getSettings().databaseUrl, getSettings().databasePgSsl),
+    ),
     dexId: () => dexUserId(database.db),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
@@ -2742,6 +2752,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       partitionQueue: true,
       concurrency: 1,
     });
+    // Ingested batches' dispatches: no order to keep between batches (a
+    // segment's placement takes its own lock), so no partition or cap.
+    await DBOS.registerQueue(CHANNEL_INGEST_DISPATCH_QUEUE);
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,
