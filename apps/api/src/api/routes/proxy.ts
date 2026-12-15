@@ -35,10 +35,10 @@ import {
 import {
   assertCircuitClosed,
   CircuitOpenError,
-  recordFailure,
   recordSuccess,
 } from "@/mcp-clients/circuit-breaker";
 import { getConnectionCircuitStore } from "@/mcp-clients/connection-circuit-store";
+import { recordConnectionFailure } from "@/mcp-clients/connection-failure";
 import { CONNECTION_ERROR_REPROBE_COOLDOWN_MS } from "@/core/constants";
 import { peekRpcMethod, probeDecision } from "./proxy-handshake";
 import { handleVirtualMcpRequest } from "./virtual-mcp";
@@ -459,13 +459,16 @@ export const createProxyRoutes = () => {
             // they must NOT trip the breaker or disable the connection.
             return authResponse;
           }
-          // Non-auth failure (404 / 5xx / network) against a real downstream.
-          // Trip the per-replica breaker (latency guard) and the cross-replica
-          // failure window. Once failures are sustained fleet-wide, durably
-          // disable the connection so every replica stops probing it.
-          recordFailure(connectionId);
-          const { shouldDisable } =
-            await getConnectionCircuitStore().recordFailure(connectionId);
+          // Non-auth failure against a real downstream. Load-related ones
+          // (outbound backpressure, deadlines, network, 429/5xx) only feed the
+          // per-replica breaker, or nothing at all for backpressure. Persistent
+          // ones (403/404, invalid URL) also feed the cross-replica window;
+          // once sustained fleet-wide the connection is durably disabled so
+          // every replica stops probing it. See connection-failure.ts.
+          const { shouldDisable } = await recordConnectionFailure(
+            connectionId,
+            error,
+          );
           // The built-in Editor connection has no row to disable.
           if (
             shouldDisable &&
