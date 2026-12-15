@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ResolveRemoteDefaultBranch reads origin/HEAD, falling back to main.
@@ -31,10 +32,96 @@ type CheckoutBranchParams struct {
 	// RunStep spawns git argv directly. No shell: `branch` is config-supplied
 	// and git permits `;`, `$` and backticks in ref names.
 	RunStep func(argv []string) int
-	Log     func(message string)
+	// RunProbe runs the `ls-remote` probe and returns its exit code and output,
+	// so a transient network failure can be told apart from an auth or
+	// not-found error and retried. Optional: without it the probe goes through
+	// RunStep and is not retried.
+	RunProbe func(argv []string) (int, string)
+	Log      func(message string)
 }
 
 const lsRemoteNoMatch = 2
+
+// NetworkRetryDelays is the wait before each retry of a git network step that
+// failed on the network: five attempts spread over about a minute, enough to
+// ride out a DNS blip or a dropped connection on a pod that just started. Used
+// by the checkout probe here and by the clone path (setup/clone.go). A var so
+// tests can run without sleeping.
+var NetworkRetryDelays = []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second}
+
+// transientNetworkErrors are git/curl messages for failures that a retry can
+// fix. Auth failures and a missing repository are not here: they stay
+// terminal. Shared by the checkout probe and the clone path.
+var transientNetworkErrors = []string{
+	"Could not resolve host",
+	"early EOF",
+	"unexpected disconnect",
+	"Connection reset by peer",
+	"Connection timed out",
+	"Connection refused",
+	"Failed to connect to",
+	"Operation too slow",
+	"transfer closed with",
+	"RPC failed",
+	"the remote end hung up",
+	"TLS connection was non-properly terminated",
+	"gnutls_handshake() failed",
+	"The requested URL returned error: 502",
+	"The requested URL returned error: 503",
+	"The requested URL returned error: 504",
+}
+
+// IsTransientNetworkError reports whether git output names a failure worth
+// retrying.
+func IsTransientNetworkError(output string) bool {
+	for _, e := range transientNetworkErrors {
+		if strings.Contains(output, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// RetryNetwork runs a git network step until it succeeds, fails with output
+// that is not a network error (auth, not found, a missing branch: terminal), or
+// NetworkRetryDelays runs out. onRetry, when set, is called before each wait
+// with the delay, the attempt about to run (2-based) and the attempt count.
+func RetryNetwork(run func() (int, string), onRetry func(delay time.Duration, attempt, attempts int)) (int, string) {
+	code, output := run()
+	for i, delay := range NetworkRetryDelays {
+		if code == 0 || !IsTransientNetworkError(output) {
+			break
+		}
+		if onRetry != nil {
+			onRetry(delay, i+2, len(NetworkRetryDelays)+1)
+		}
+		time.Sleep(delay)
+		code, output = run()
+	}
+	return code, output
+}
+
+// probeRemoteBranch runs the `ls-remote --exit-code` probe, retrying network
+// failures with backoff. Exit 0 (found) and 2 (no such branch) are answers and
+// return at once, as does any failure whose output is not a network error.
+func probeRemoteBranch(p CheckoutBranchParams, argv []string) int {
+	if p.RunProbe == nil {
+		return p.RunStep(argv)
+	}
+	code, _ := RetryNetwork(func() (int, string) {
+		code, output := p.RunProbe(argv)
+		if code == lsRemoteNoMatch {
+			output = ""
+		}
+		return code, output
+	}, func(delay time.Duration, attempt, attempts int) {
+		if p.Log != nil {
+			p.Log(fmt.Sprintf("\r\n[orchestrator] network error reaching the remote, retrying in %s (attempt %d/%d)\r\n",
+				delay, attempt, attempts))
+		}
+	})
+	return code
+}
 
 // CheckoutBranch checks out `branch` in an existing clone: remote branch →
 // fetch+reset, local-only → checkout, absent → fork from default branch.
@@ -54,7 +141,7 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		return fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", b, b)
 	}
 
-	probe := p.RunStep(git("ls-remote", "--exit-code", "--heads", "origin", p.Branch))
+	probe := probeRemoteBranch(p, git("ls-remote", "--exit-code", "--heads", "origin", p.Branch))
 
 	if probe == 0 {
 		if code := p.RunStep(git("fetch", "--depth", "1", "origin", refspec(p.Branch))); code != 0 {

@@ -588,8 +588,7 @@ func (o *Orchestrator) stepCloneInner() bool {
 			o.noteInterruptedRunning()
 			o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCheckingOut, To: branch})
 			if err := o.checkoutBranch(branch); err != nil {
-				o.chunk(fmt.Sprintf("\r\n[orchestrator] checkout failed: %s\r\n", err.Error()))
-				o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloneFailed, Error: err.Error()})
+				o.failCheckout(branch, err)
 				return false
 			}
 		} else {
@@ -1111,6 +1110,26 @@ func (o *Orchestrator) resumeAfterCheckout(cfg *config.Enriched) events.Lifecycl
 	return prev
 }
 
+// failCheckout ends a checkout that could not reach the requested branch. The
+// dev server still running from the previous branch is stopped: left up, it
+// keeps answering on the preview URL with the wrong branch's code, and nothing
+// on the page says so. clone-failed is not a restartable phase, so the watchdog
+// leaves it down, and the daemon serves a failure page on the preview until a
+// later checkout succeeds.
+func (o *Orchestrator) failCheckout(branch string, err error) {
+	o.chunk(fmt.Sprintf("\r\n[orchestrator] checkout failed: %s\r\n", err.Error()))
+	// The serving state noted before the checkout no longer exists; a later
+	// "dev already running" path must not report it back.
+	o.mu.Lock()
+	o.interruptedRunning = events.LifecycleState{}
+	o.mu.Unlock()
+	if o.deps.TaskManager != nil {
+		o.chunk(fmt.Sprintf("[orchestrator] stopping the dev server: it was serving a branch other than '%s'\r\n", branch))
+		o.stopDevTask()
+	}
+	o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloneFailed, Error: err.Error()})
+}
+
 func (o *Orchestrator) stopDevTask() {
 	for _, starter := range proc.WellKnownStarters {
 		o.deps.TaskManager.KillByLogName(starter, true, 15) // SIGTERM
@@ -1188,8 +1207,26 @@ func (o *Orchestrator) checkoutBranch(branch string) error {
 		RunStep: func(argv []string) int {
 			return runRedactedStep(argv, o.rawChunk, nil)
 		},
-		Log: func(message string) { o.chunk(message) },
+		Log:      func(message string) { o.chunk(message) },
+		RunProbe: o.runCheckoutProbe,
 	})
+}
+
+// runCheckoutProbe streams one checkout step to the setup log like RunStep,
+// and also returns the output so CheckoutBranch can tell a network failure
+// (retried) from an auth or not-found error (terminal).
+func (o *Orchestrator) runCheckoutProbe(argv []string) (int, string) {
+	var mu sync.Mutex
+	var out strings.Builder
+	code := runStep(argv, CloneDeps{OnChunk: func(data string) {
+		mu.Lock()
+		out.WriteString(data)
+		mu.Unlock()
+		o.rawChunk(data)
+	}})
+	mu.Lock()
+	defer mu.Unlock()
+	return code, out.String()
 }
 
 func (o *Orchestrator) fillApplicationDefaults() {
