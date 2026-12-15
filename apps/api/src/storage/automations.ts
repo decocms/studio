@@ -165,6 +165,12 @@ export interface AutomationsStorage {
   claimTriggerFire(triggerId: string, eventKey: string): Promise<boolean>;
   /** Whether `claimTriggerFire` took this key for the trigger already. */
   triggerFired(triggerId: string, eventKey: string): Promise<boolean>;
+  /** Of these keys, those a `channel_message` trigger of an automation
+   *  `createdBy` made claimed, each with the trigger and its organization. */
+  claimedBy(
+    eventKeys: string[],
+    createdBy: string,
+  ): Promise<Map<string, { triggerId: string; organizationId: string }>>;
   findBuiltinTrigger(
     organizationId: string,
     systemKey: string,
@@ -964,6 +970,37 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .returning("trigger_id")
       .executeTakeFirst();
     return row !== undefined;
+  }
+
+  async claimedBy(
+    eventKeys: string[],
+    createdBy: string,
+  ): Promise<Map<string, { triggerId: string; organizationId: string }>> {
+    const found = new Map<
+      string,
+      { triggerId: string; organizationId: string }
+    >();
+    if (eventKeys.length === 0) return found;
+    // From the creator's triggers: the claims are found by their key.
+    const rows = await this.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .innerJoin("automation_trigger_fires as f", "f.trigger_id", "t.id")
+      .select(["f.event_key", "f.trigger_id", "a.organization_id"])
+      .where("t.type", "=", "channel_message")
+      .where("a.created_by", "=", createdBy)
+      .where("f.event_key", "in", eventKeys)
+      .orderBy("f.created_at")
+      .execute();
+    for (const r of rows) {
+      if (!found.has(r.event_key)) {
+        found.set(r.event_key, {
+          triggerId: r.trigger_id,
+          organizationId: r.organization_id,
+        });
+      }
+    }
+    return found;
   }
 
   async triggerFired(triggerId: string, eventKey: string): Promise<boolean> {

@@ -1554,19 +1554,19 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(secondDone).toBe(false);
     placeFails = true;
     release();
-    // The first's placement failed, its claim went with it: not known to
-    // it (sent again), and the second decides afresh and takes it.
-    await expect(first).rejects.toThrow("not settled");
+    // The first's placement failed, its claim went with it: none took it
+    // there, and the second decides afresh and takes it.
+    expect(await first).toBe(0);
     expect(await second).toBe(1);
     expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
   });
 
-  it("a hand-over whose placement failed left no claim: it is sent again, and the retry decides it afresh", async () => {
+  it("a hand-over whose placement failed left no claim, so none took it; a retry decides it afresh", async () => {
     const { say } = await founderDm("5511999990009");
+    // Failing the same way every time: answered by the worker, not left
+    // unsettled until its retries run out.
     placeFails = true;
-    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
+    expect(await say("m-1", { handed_over: true })).toBe(0);
     expect(pumps).toEqual([]);
     expect(await say("m-1", { handed_over: true })).toBe(1);
     expect(pumps).toHaveLength(1);
@@ -1576,6 +1576,42 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       "not settled",
     );
     expect(await say("m-1", { handed_over: true })).toBe(1);
+  });
+
+  it("a hand-over taken stays taken on a retry, by that trigger alone, whatever changed since", async () => {
+    const { say, dexTrigger, mapTo, left } = await founderDm("5511999990013");
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    const [first] = pumps;
+    const dex = await dexTrigger(SHARED_ORG);
+    // Dex's trigger edited out of its shape, the account moved to another
+    // org whose Dex would take it, and the share's key not opening: each
+    // retry says taken, starts only its pump again, and nothing else takes
+    // it.
+    const { thread_id: _thread, ...edited } = JSON.parse(dex.params ?? "{}");
+    await database.db
+      .updateTable("automation_triggers")
+      .set({ params: JSON.stringify(edited) })
+      .where("id", "=", dex.id)
+      .execute();
+    await mapTo(OTHER_ORG);
+    pumps.length = 0;
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps.map(pumpWorkflowId)).toEqual([pumpWorkflowId(first!)]);
+    // The other org's Dex takes what is new.
+    expect(await say("m-2", { handed_over: true })).toBe(1);
+    expect(pumps.at(-1)?.dm?.connectionId).toBe(left.connectionId);
+
+    // Turned off, or its share's key no longer opening: still taken.
+    await database.db
+      .updateTable("automations")
+      .set({ active: false })
+      .where("id", "=", dex.automation_id)
+      .execute();
+    keys.clear();
+    forgetOpenedShareKeys();
+    pumps.length = 0;
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps).toEqual([]);
   });
 
   it("a hand-over is not settled when Dex's user can't be read, and taken by none when there is no Dex", async () => {
@@ -1599,7 +1635,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(pumps).toEqual([]);
   });
 
-  it("a hand-over is not settled when the shares or the direct chats can't be read, even when taken before", async () => {
+  it("a hand-over is not settled when the shares or the direct chats can't be read; one taken before is still taken where its share is read", async () => {
     const { say } = await founderDm("5511999990011");
     for (const fail of [
       () => {
@@ -1617,22 +1653,17 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       accountChatsFail = false;
     }
     expect(await say("m-1", { handed_over: true })).toBe(1);
-    for (const fail of [
-      () => {
-        sharesFail = true;
-      },
-      () => {
-        accountChatsFail = true;
-      },
-    ]) {
-      fail();
-      await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-        "not settled",
-      );
-      sharesFail = false;
-      accountChatsFail = false;
-    }
+    // No share read at all: its pump can't be started again, so not settled.
+    sharesFail = true;
+    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
+      "not settled",
+    );
+    sharesFail = false;
+    // Only the direct chats unread: its trigger takes it again.
+    accountChatsFail = true;
+    pumps.length = 0;
     expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps).toHaveLength(1);
   });
 
   it("the direct chats not read hold back what comes from the cutover, and nothing before it", async () => {

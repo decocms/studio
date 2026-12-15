@@ -124,6 +124,31 @@ describe("trackMessageFailedStep", () => {
       { runId: "thread-1", turnId: "chmsg-1" },
     ]);
   });
+
+  it("doesn't wait on a notice that hangs past its timeout", async () => {
+    setThreadGateRuntime({
+      studioContextFactory: async () => null,
+      deps: {
+        runRegistry: {} as ThreadGateRuntime["deps"]["runRegistry"],
+        cancelBroadcast: {} as ThreadGateRuntime["deps"]["cancelBroadcast"],
+        streamBuffer: undefined,
+      },
+      onSetupFailed: () => new Promise(() => {}),
+    });
+    const started = Date.now();
+    await trackMessageFailedStep(
+      {
+        threadId: "thread-1",
+        source: "automation",
+        request: {
+          taskId: "thread-1",
+          messageId: "chmsg-1",
+        } as unknown as SerializableDispatchRunInput,
+      },
+      "membership lost",
+    );
+    expect(Date.now() - started).toBeLessThan(20_000);
+  }, 25_000);
 });
 
 describe("assertHarnessRunsInCluster", () => {

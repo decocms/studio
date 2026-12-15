@@ -78,7 +78,10 @@ export function topLevelThreads(source: string, kind: string | null): boolean {
 export interface ChannelMessageDeps {
   automations: Pick<
     AutomationsStorage,
-    "findActiveChannelMessageTriggers" | "claimTriggerFire" | "triggerFired"
+    | "findActiveChannelMessageTriggers"
+    | "claimTriggerFire"
+    | "triggerFired"
+    | "claimedBy"
   >;
   segments: Pick<
     ChannelSegmentsStorage,
@@ -233,18 +236,35 @@ export async function dispatchChannelMessages(
   // Dex's user: none (or no lookup) leaves nothing to take a hand-over, so
   // the source's agent answers it; a failed lookup leaves it unknown.
   let dexId: string | null = null;
-  if (shares.length > 0 && inserted.some((m) => m.handedOver)) {
+  // A hand-over Dex's DM automation took before (its `handed:` claim): taken
+  // there, whatever changed since (the shares, the mapping, the trigger), and
+  // offered to that trigger alone, which starts its pump again.
+  let before = new Map<string, { triggerId: string; organizationId: string }>();
+  const handedOver = inserted.filter((m) => m.handedOver);
+  if (handedOver.length > 0) {
     try {
       dexId = (await deps.dexId?.()) ?? null;
+      if (dexId) {
+        before = await deps.automations.claimedBy(
+          handedOver.map((m) => `handed:${channelMessageEventKey(m)}`),
+          dexId,
+        );
+      }
     } catch (err) {
-      console.error("[automations] Dex's user not read", err);
+      console.error("[automations] Dex's user or its hand-overs not read", err);
       loseHandedOver();
     }
   }
+  const takenBefore = (m: InsertedMessage) =>
+    m.handedOver
+      ? before.get(`handed:${channelMessageEventKey(m)}`)
+      : undefined;
   for (const share of shares) {
     const shared: InsertedMessage[] = [];
     // An account's direct chat from the cutover: only Dex's DM automation.
     const dexOnly = new Set<string>();
+    // A hand-over taken before: only the trigger that took it.
+    const only = new Map<string, string>();
     for (const m of inserted) {
       if (
         m.connectionId !== share.originId ||
@@ -253,19 +273,25 @@ export async function dispatchChannelMessages(
         continue;
       }
       const ref = conversationRef(m.conversationId, m.externalId);
+      const prior = takenBefore(m);
+      if (prior) {
+        if (prior.organizationId !== share.organizationId) continue;
+        only.set(ref, prior.triggerId);
+      }
       const after = afterDmCutover(m.ts.getTime());
       // Which are direct chats isn't known: from the cutover none is
       // offered, and a hand-over isn't settled.
-      if (!share.dmChats && (m.handedOver || after)) {
+      if (!prior && !share.dmChats && (m.handedOver || after)) {
         if (m.handedOver) lost.add(ref);
         continue;
       }
       const mapped = share.dmChats?.get(m.conversationId);
       const direct = mapped !== undefined && after;
       if (
-        (direct && (!mapped || !m.handedOver)) ||
-        // A reply sent through the share comes back as the account's own.
-        isOwnAuthor(source, share.originAccountId, m.authorId)
+        !prior &&
+        ((direct && (!mapped || !m.handedOver)) ||
+          // A reply sent through the share comes back as the account's own.
+          isOwnAuthor(source, share.originAccountId, m.authorId))
       ) {
         continue;
       }
@@ -299,7 +325,7 @@ export async function dispatchChannelMessages(
       (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
       now,
       pumps,
-      { dexId, took, lost, dexOnly },
+      { dexId, took, lost, dexOnly, only },
     );
   }
 
@@ -323,6 +349,12 @@ export async function dispatchChannelMessages(
     if (failed.has(pump)) unsettled?.add(ref);
     else taken?.add(ref);
   }
+  // Taken before, though not offered again now (its share or trigger gone
+  // from the offer): still taken.
+  for (const m of inserted) {
+    const ref = conversationRef(m.conversationId, m.externalId);
+    if (takenBefore(m) && !took.has(ref)) taken?.add(ref);
+  }
   for (const ref of lost) unsettled?.add(ref);
   return started;
 }
@@ -334,7 +366,8 @@ export async function dispatchChannelMessages(
  * only it follows the thread the source's agent names (`agentThreadId`).
  * A message in `dexOnly` is offered to Dex's DM automation alone: one
  * edited out of its shape, or another on the chat, would answer beside the
- * source's agent, which is told none took it.
+ * source's agent, which is told none took it. One in `only` (a hand-over
+ * taken before) is offered to the trigger that took it alone, as taken.
  */
 async function offer(
   deps: ChannelMessageDeps,
@@ -350,6 +383,7 @@ async function offer(
     took: Map<string, string>;
     lost: Set<string>;
     dexOnly: Set<string>;
+    only: Map<string, string>;
   },
 ): Promise<void> {
   if (inserted.length === 0) return;
@@ -379,11 +413,19 @@ async function offer(
     const conversation = await factsOf(message);
     const ref = conversationRef(message.conversationId, message.externalId);
     for (const { trigger, config } of triggers) {
+      const took = handover?.only.get(ref);
+      if (took !== undefined && took !== trigger.id) continue;
       const dex =
-        !!handover &&
-        isDexDmTrigger(trigger.automation.created_by, config, handover.dexId);
+        took !== undefined ||
+        (!!handover &&
+          isDexDmTrigger(
+            trigger.automation.created_by,
+            config,
+            handover.dexId,
+          ));
       if (handover?.dexOnly.has(ref) && !dex) continue;
       const handed = dex && message.handedOver === true;
+      const key = claimKey(message);
       try {
         if (
           !channelMessageMatches(config, {
@@ -402,7 +444,6 @@ async function offer(
         }
         const ts = message.ts.getTime();
         if (ts < triggerStartsAt(trigger.created_at)) continue;
-        const key = claimKey(message);
         const place = (tx: Store) =>
           tx.segments.place(config.segmentation, {
             organizationId,
@@ -460,7 +501,12 @@ async function offer(
             );
             return refuse();
           }
-          return place(tx);
+          const placed = await place(tx);
+          // Taken as a hand-over: found by its key on a retry (`claimedBy`).
+          if (handed) {
+            await tx.automations.claimTriggerFire(trigger.id, `handed:${key}`);
+          }
+          return placed;
         };
         const placed =
           handed && deps.transaction
@@ -489,8 +535,16 @@ async function offer(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,
           err,
         );
-        // Not "not taken": an earlier copy may have been.
-        if (handed) handover?.lost.add(ref);
+        // Not "not taken" while a claim stands (an earlier copy took it, or
+        // one is deciding it now); with none, its transaction left nothing.
+        if (
+          handed &&
+          (await deps.automations
+            .triggerFired(trigger.id, key)
+            .catch(() => true))
+        ) {
+          handover?.lost.add(ref);
+        }
       }
     }
   }

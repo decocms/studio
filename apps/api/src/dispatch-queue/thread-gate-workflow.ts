@@ -294,6 +294,9 @@ async function trackMessageStartedStep(ctx: ThreadGateContext): Promise<void> {
   });
 }
 
+/** How long a failed run's notice may hold the gate's step. */
+const SETUP_NOTICE_TIMEOUT_MS = 15_000;
+
 /**
  * Balances `chat_message_started` when the dispatch step throws *before*
  * `streamText` is set up (model-permission failure, agent not found,
@@ -316,15 +319,24 @@ export async function trackMessageFailedStep(
 ): Promise<void> {
   // Whatever the source: a channel turn's run is an automation's. Inside
   // this step, so a replay doesn't tell it again; the notice is claimed
-  // once per turn anyway.
-  await runtime
-    ?.onSetupFailed?.({
-      runId: ctx.request.taskId ?? ctx.threadId,
-      turnId: runTurnId(ctx.request),
-    })
-    .catch((err) =>
-      console.error("[threadGate] failed run notice not sent", err),
-    );
+  // once per turn anyway. Never holds the thread's slot for long.
+  const told = runtime?.onSetupFailed?.({
+    runId: ctx.request.taskId ?? ctx.threadId,
+    turnId: runTurnId(ctx.request),
+  });
+  if (told) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      told,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, SETUP_NOTICE_TIMEOUT_MS);
+      }),
+    ])
+      .catch((err) =>
+        console.error("[threadGate] failed run notice not sent", err),
+      )
+      .finally(() => clearTimeout(timer));
+  }
   if (ctx.source !== "user-message") return;
   const { request } = ctx;
   posthog.capture({
