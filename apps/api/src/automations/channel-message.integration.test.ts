@@ -1601,7 +1601,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(await say("m-2", { handed_over: true })).toBe(1);
     expect(pumps.at(-1)?.dm?.connectionId).toBe(left.connectionId);
 
-    // Turned off, or its share's key no longer opening: still taken.
+    // Turned off, or its share's key no longer opening: still taken, and
+    // its pump started again (a no-op once it ran; one that never did tells
+    // the founder).
     await database.db
       .updateTable("automations")
       .set({ active: false })
@@ -1611,6 +1613,121 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     forgetOpenedShareKeys();
     pumps.length = 0;
     expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps).toEqual([first!]);
+  });
+
+  /** The pump run for real, recording what it would tell the founder. */
+  const runPump = async (pump: PumpInput) => {
+    const told: unknown[] = [];
+    setChannelSegmentPumpRuntime({
+      segments,
+      automations,
+      studioContextFactory: (async () => null) as never,
+      systemDatabaseUrl: "",
+      noticeDropped: async (_segment, _turn, taken) => {
+        told.push(taken);
+      },
+    });
+    return { outcome: await deliverTurn(pump), told };
+  };
+
+  it("a hand-over taken stays taken once Dex's trigger is deleted, and the founder is told its turn won't run", async () => {
+    const { say, dexTrigger, mapped, DM } = await founderDm("5511999990014");
+    const dm = {
+      organizationId: SHARED_ORG,
+      connectionId: mapped.connectionId,
+      conversationId: DM,
+      userId: "user_dex",
+    };
+    // Taken, its answer lost on the way: the trigger is deleted, and a
+    // retry still says taken, its pump started again.
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    const [first] = pumps;
+    const dex = await dexTrigger(SHARED_ORG);
+    await database.db
+      .deleteFrom("automation_triggers")
+      .where("id", "=", dex.id)
+      .execute();
+    pumps.length = 0;
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps).toEqual([first!]);
+    expect(await runPump(first!)).toEqual({
+      outcome: { skipped: "automation_off" },
+      told: [dm],
+    });
+  });
+
+  it("a hand-over placed with no pump, its automation deleted since, is still taken by it alone, and the founder is told", async () => {
+    const { say, dexTrigger, mapped, DM } = await founderDm("5511999990016");
+    const dm = {
+      organizationId: SHARED_ORG,
+      connectionId: mapped.connectionId,
+      conversationId: DM,
+      userId: "user_dex",
+    };
+    const dex = await dexTrigger(SHARED_ORG);
+    // Placed with no pump, then the whole automation deleted and Dex's made
+    // again: still taken by the first, none other takes it, and its pump
+    // finds the segment gone and tells the founder.
+    pumpFails = true;
+    await expect(say("m-2", { handed_over: true })).rejects.toThrow(
+      "not settled",
+    );
+    pumpFails = false;
+    await database.db
+      .deleteFrom("automations")
+      .where("id", "=", dex.automation_id)
+      .execute();
+    await ensureDmAutomation(database.db, {
+      organizationId: SHARED_ORG,
+      dexId: "user_dex",
+      connectionId: mapped.connectionId,
+      account: { channel: "whatsapp", accountId: "5511999990016" },
+    });
+    pumps.length = 0;
+    expect(await say("m-2", { handed_over: true })).toBe(1);
+    expect(pumps).toHaveLength(1);
+    expect(
+      await database.db.selectFrom("channel_segments").selectAll().execute(),
+    ).toEqual([]);
+    expect(await runPump(pumps[0]!)).toEqual({
+      outcome: { skipped: "segment_gone" },
+      told: [dm],
+    });
+  });
+
+  it("a hand-over deleted since it was taken is still taken, and its turn still goes; one never taken is taken by none", async () => {
+    const { say, connection, DM } = await founderDm("5511999990015");
+    const remove = (id: string) =>
+      ingestChannelEvents(
+        { db: database.db, channels, orgFs: null },
+        { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
+        [
+          {
+            type: "message.delete",
+            message: { id, conversation_id: DM },
+          } as ChannelEvent,
+        ],
+      );
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    const [first] = pumps;
+    await remove("m-1");
+    pumps.length = 0;
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps).toEqual([first!]);
+    // The pump delivers it still, without its words.
+    expect(
+      await segments.undelivered(first!.segmentId, 50, {
+        organizationId: SOURCE_ORG,
+        connectionId: connection.id,
+      }),
+    ).toMatchObject([{ id: "m-1", text: null }]);
+
+    // Deleted before any copy was taken: nothing in Studio answers it.
+    expect(await say("m-2", {})).toBeUndefined();
+    await remove("m-2");
+    pumps.length = 0;
+    expect(await say("m-2", { handed_over: true })).toBe(0);
     expect(pumps).toEqual([]);
   });
 

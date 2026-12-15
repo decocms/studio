@@ -97,6 +97,21 @@ export interface ConversationFacts {
   labelValueIds: Set<string>;
 }
 
+/** A hand-over Dex's DM automation took: its trigger, and the pump started
+ *  for it (a `PumpInput`). */
+export interface HandedOver {
+  triggerId: string;
+  pump: {
+    organizationId: string;
+    segmentId: string;
+    firstMessageId: string;
+    dm?: { connectionId: string; conversationId: string; userId: string };
+  };
+}
+
+/** How long a hand-over's take is kept: far past the source's retries. */
+const HANDOVER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 /** Undelivered: after the segment's `delivered_through`, by (ts, id). */
 const PENDING = sql<boolean>`(s.delivered_through_ts IS NULL
   OR (m.ts, m.message_id) > (s.delivered_through_ts, coalesce(s.delivered_through_id, '')))`;
@@ -460,6 +475,44 @@ export class ChannelSegmentsStorage {
       .where("id", "=", segmentId)
       .executeTakeFirst();
     return row?.thread_id ?? threadId;
+  }
+
+  /** Dex's DM automation took this hand-over (its claim key). Kept apart
+   *  from the trigger, whose claims go with it, so a retry still finds it
+   *  once the trigger or automation is deleted. The first take stands. */
+  async markHandedOver(eventKey: string, take: HandedOver): Promise<void> {
+    await this.db
+      .deleteFrom("channel_handovers")
+      .where("created_at", "<", new Date(Date.now() - HANDOVER_RETENTION_MS))
+      .execute();
+    await this.db
+      .insertInto("channel_handovers")
+      .values({
+        event_key: eventKey,
+        organization_id: take.pump.organizationId,
+        trigger_id: take.triggerId,
+        pump: JSON.stringify(take.pump),
+      })
+      .onConflict((oc) => oc.column("event_key").doNothing())
+      .execute();
+  }
+
+  /** Of these claim keys, the hand-overs taken (`markHandedOver`). */
+  async handedOver(eventKeys: string[]): Promise<Map<string, HandedOver>> {
+    const found = new Map<string, HandedOver>();
+    if (eventKeys.length === 0) return found;
+    const rows = await this.db
+      .selectFrom("channel_handovers")
+      .select(["event_key", "trigger_id", "pump"])
+      .where("event_key", "in", eventKeys)
+      .execute();
+    for (const r of rows) {
+      found.set(r.event_key, {
+        triggerId: r.trigger_id,
+        pump: r.pump as HandedOver["pump"],
+      });
+    }
+    return found;
   }
 
   /** Move what the segment delivered forward to `through`; never back. */

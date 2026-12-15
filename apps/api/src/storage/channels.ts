@@ -284,6 +284,9 @@ export interface InsertedMessage {
   agentThreadId?: string | null;
   /** Handed over by the source's agent (`handed_over`). */
   handedOver?: boolean;
+  /** Deleted or withheld: offered to none. Reported only for a hand-over,
+   *  so one taken before still answers taken. */
+  gone?: boolean;
 }
 
 export interface IngestResult {
@@ -2220,12 +2223,11 @@ export class ChannelsStorage {
         inserted = stored.flatMap((m) => {
           const key = `${m.conversation_id}\u0000${m.external_id}`;
           const event = sent.get(key);
+          const gone = !!m.deleted_at || m.withheld || deleted.has(key);
           if (
             !event ||
             (!m.inserted && !event.handed_over) ||
-            m.deleted_at ||
-            m.withheld ||
-            deleted.has(key)
+            (gone && !event.handed_over)
           ) {
             return [];
           }
@@ -2247,6 +2249,7 @@ export class ChannelsStorage {
                 : null,
               agentThreadId: event.agent_thread_id ?? null,
               handedOver: event.handed_over === true,
+              ...(gone ? { gone } : {}),
             },
           ];
         });

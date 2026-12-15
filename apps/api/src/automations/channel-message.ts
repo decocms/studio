@@ -25,7 +25,9 @@ import type { AutomationsStorage } from "@/storage/automations";
 import type {
   ChannelSegmentsStorage,
   ConversationFacts,
+  HandedOver,
   PumpSegment,
+  SegmentPlacement,
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { IngestResult, InsertedMessage } from "@/storage/channels";
@@ -78,14 +80,15 @@ export function topLevelThreads(source: string, kind: string | null): boolean {
 export interface ChannelMessageDeps {
   automations: Pick<
     AutomationsStorage,
-    | "findActiveChannelMessageTriggers"
-    | "claimTriggerFire"
-    | "triggerFired"
-    | "claimedBy"
+    "findActiveChannelMessageTriggers" | "claimTriggerFire" | "triggerFired"
   >;
   segments: Pick<
     ChannelSegmentsStorage,
-    "conversationFacts" | "recentCount" | "place"
+    | "conversationFacts"
+    | "recentCount"
+    | "place"
+    | "handedOver"
+    | "markHandedOver"
   >;
   /** Enqueue the segment's pump; a second call for the same pump is a no-op. */
   startPump: (input: PumpInput) => Promise<void>;
@@ -162,11 +165,12 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * that added it: only the conversations that key reads, under the virtual
  * connection's id. From the cutover (`afterDmCutover`), an account's direct
  * chat with the number only in the org the account is mapped to, only
- * what is handed over, and only to Dex's DM automation. Returns the pumps
- * started; `taken` gets each handed-over message Dex's DM automation took
- * there (now or before), and `unsettled` each whose outcome isn't known: it
- * placed it but the pump didn't start, or what decides it failed (the
- * shares, Dex's user, the trigger).
+ * what is handed over, and only to Dex's DM automation. A message deleted
+ * or withheld (`gone`) is offered to none. Returns the pumps started;
+ * `taken` gets each handed-over message Dex's DM automation took there (now
+ * or before, its pump started), and `unsettled` each whose outcome isn't
+ * known: its pump didn't start, or what decides it failed (the shares,
+ * Dex's user, the trigger).
  */
 export async function dispatchChannelMessages(
   deps: ChannelMessageDeps,
@@ -178,6 +182,9 @@ export async function dispatchChannelMessages(
   unsettled?: Set<string>,
 ): Promise<PumpInput[]> {
   if (inserted.length === 0) return [];
+  // Deleted or withheld: only a hand-over taken before is told (and its
+  // pump started again), never offered.
+  const live = inserted.filter((m) => !m.gone);
   const conversations = [
     ...new Map(
       inserted.map((m) => [
@@ -213,7 +220,7 @@ export async function dispatchChannelMessages(
     deps,
     organizationId,
     source,
-    inserted,
+    live,
     (m) => factsOf(m.connectionId, m.conversationId),
     channelMessageEventKey,
     now,
@@ -236,36 +243,32 @@ export async function dispatchChannelMessages(
   // Dex's user: none (or no lookup) leaves nothing to take a hand-over, so
   // the source's agent answers it; a failed lookup leaves it unknown.
   let dexId: string | null = null;
-  // A hand-over Dex's DM automation took before (its `handed:` claim): taken
-  // there, whatever changed since (the shares, the mapping, the trigger), and
-  // offered to that trigger alone, which starts its pump again.
-  let before = new Map<string, { triggerId: string; organizationId: string }>();
+  // A hand-over Dex's DM automation took before (`markHandedOver`, which
+  // outlives its trigger): taken there, whatever changed since (the shares,
+  // the mapping, the trigger, the message), offered to that trigger alone,
+  // and its pump started again.
+  let before = new Map<string, HandedOver>();
   const handedOver = inserted.filter((m) => m.handedOver);
   if (handedOver.length > 0) {
     try {
       dexId = (await deps.dexId?.()) ?? null;
-      if (dexId) {
-        before = await deps.automations.claimedBy(
-          handedOver.map((m) => `handed:${channelMessageEventKey(m)}`),
-          dexId,
-        );
-      }
+      before = await deps.segments.handedOver(
+        handedOver.map((m) => channelMessageEventKey(m)),
+      );
     } catch (err) {
       console.error("[automations] Dex's user or its hand-overs not read", err);
       loseHandedOver();
     }
   }
   const takenBefore = (m: InsertedMessage) =>
-    m.handedOver
-      ? before.get(`handed:${channelMessageEventKey(m)}`)
-      : undefined;
+    m.handedOver ? before.get(channelMessageEventKey(m)) : undefined;
   for (const share of shares) {
     const shared: InsertedMessage[] = [];
     // An account's direct chat from the cutover: only Dex's DM automation.
     const dexOnly = new Set<string>();
     // A hand-over taken before: only the trigger that took it.
     const only = new Map<string, string>();
-    for (const m of inserted) {
+    for (const m of live) {
       if (
         m.connectionId !== share.originId ||
         !share.conversationIds.has(m.conversationId)
@@ -275,7 +278,7 @@ export async function dispatchChannelMessages(
       const ref = conversationRef(m.conversationId, m.externalId);
       const prior = takenBefore(m);
       if (prior) {
-        if (prior.organizationId !== share.organizationId) continue;
+        if (prior.pump.organizationId !== share.organizationId) continue;
         only.set(ref, prior.triggerId);
       }
       const after = afterDmCutover(m.ts.getTime());
@@ -329,6 +332,19 @@ export async function dispatchChannelMessages(
     );
   }
 
+  // Taken before, though not placed again now (its trigger off, edited or
+  // deleted, its share's key not opening, the message gone): its pump is
+  // started again, a no-op once it exists. One that never started delivers
+  // the turn, or tells the founder it won't be answered.
+  for (const m of inserted) {
+    const ref = conversationRef(m.conversationId, m.externalId);
+    const prior = takenBefore(m);
+    if (!prior || took.has(ref)) continue;
+    const id = pumpWorkflowId(prior.pump);
+    if (!pumps.get(id)?.dm) pumps.set(id, prior.pump);
+    took.set(ref, id);
+  }
+
   const started: PumpInput[] = [];
   const failed = new Set<string>();
   for (const pump of pumps.values()) {
@@ -348,12 +364,6 @@ export async function dispatchChannelMessages(
   for (const [ref, pump] of took) {
     if (failed.has(pump)) unsettled?.add(ref);
     else taken?.add(ref);
-  }
-  // Taken before, though not offered again now (its share or trigger gone
-  // from the offer): still taken.
-  for (const m of inserted) {
-    const ref = conversationRef(m.conversationId, m.externalId);
-    if (takenBefore(m) && !took.has(ref)) taken?.add(ref);
   }
   for (const ref of lost) unsettled?.add(ref);
   return started;
@@ -461,6 +471,20 @@ async function offer(
             // Dex's DM automation continues the thread the worker has now.
             agentThreadId: handed ? message.agentThreadId : null,
           });
+        const pumpOf = (placed: SegmentPlacement): PumpInput => ({
+          organizationId,
+          segmentId: placed.segmentId,
+          firstMessageId: placed.firstUndeliveredId,
+          ...(handed
+            ? {
+                dm: {
+                  connectionId: message.connectionId,
+                  conversationId: message.conversationId,
+                  userId: trigger.automation.created_by,
+                },
+              }
+            : {}),
+        });
         // Claimed before the checks below: a copy of one already taken (a
         // retried hand-over) is taken, whatever they would say now. A
         // hand-over is claimed, checked and placed in one transaction, so a
@@ -502,9 +526,13 @@ async function offer(
             return refuse();
           }
           const placed = await place(tx);
-          // Taken as a hand-over: found by its key on a retry (`claimedBy`).
+          // Taken as a hand-over: found by its key on a retry, whatever
+          // is deleted since.
           if (handed) {
-            await tx.automations.claimTriggerFire(trigger.id, `handed:${key}`);
+            await tx.segments.markHandedOver(key, {
+              triggerId: trigger.id,
+              pump: pumpOf(placed),
+            });
           }
           return placed;
         };
@@ -513,20 +541,7 @@ async function offer(
             ? await deps.transaction(decide)
             : await decide(deps);
         if (!placed) continue;
-        const pump: PumpInput = {
-          organizationId,
-          segmentId: placed.segmentId,
-          firstMessageId: placed.firstUndeliveredId,
-          ...(handed
-            ? {
-                dm: {
-                  connectionId: message.connectionId,
-                  conversationId: message.conversationId,
-                  userId: trigger.automation.created_by,
-                },
-              }
-            : {}),
-        };
+        const pump = pumpOf(placed);
         const id = pumpWorkflowId(pump);
         if (!pumps.get(id)?.dm) pumps.set(id, pump);
         if (handed) handover?.took.set(ref, id);

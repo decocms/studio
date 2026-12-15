@@ -2060,6 +2060,15 @@ export interface ChannelSegmentMessageTable {
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
+/** A founder DM hand-over Dex's DM automation took (migration 311). */
+export interface ChannelHandoverTable {
+  event_key: string;
+  organization_id: string;
+  trigger_id: string;
+  pump: ColumnType<unknown, string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
 /** One fire claimed per (trigger, event) — see migration 241. */
 export interface AutomationTriggerFireTable {
   trigger_id: string;
@@ -3324,6 +3333,7 @@ export interface Database {
   automation_trigger_fires: AutomationTriggerFireTable;
   channel_segments: ChannelSegmentTable;
   channel_segment_messages: ChannelSegmentMessageTable;
+  channel_handovers: ChannelHandoverTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;
