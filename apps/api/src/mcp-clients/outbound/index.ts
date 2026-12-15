@@ -20,6 +20,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { buildRequestHeaders, sanitizeCustomHeaders } from "./headers";
 import { createClientPool } from "./client-pool";
+import { outboundFetchLimiter } from "./concurrency";
 import { withFetchDeadlines } from "./fetch-deadlines";
 import { internalizeMcpUrl } from "./internalize-url";
 import { createStdioTransport } from "./transport-stdio";
@@ -224,11 +225,18 @@ export async function createOutboundClient(
           vettedOrigin = storedUrl.origin;
         }
         // Deadlines wrap the whole redirect chain; see fetch-deadlines.ts.
+        // Inside them, every fetch of the transport (tool calls, pings, SSE
+        // streams) takes a slot per connection, org and process (concurrency.ts).
+        // The limiter sees the deadline/cancel signal, so an aborted request
+        // frees its slot, and its deadline also bounds the time spent queued.
         const fetch = withFetchDeadlines(
-          createGuardedRedirectFetch((url) =>
-            new URL(url).origin === vettedOrigin
-              ? Promise.resolve(null)
-              : guardRedirectTarget(url),
+          outboundFetchLimiter.wrap(
+            createGuardedRedirectFetch((url) =>
+              new URL(url).origin === vettedOrigin
+                ? Promise.resolve(null)
+                : guardRedirectTarget(url),
+            ),
+            { connectionId, organizationId: connection.organization_id },
           ),
         );
 
