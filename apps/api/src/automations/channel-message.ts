@@ -141,7 +141,9 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * through each virtual connection over the connections holding them whose
  * key grants `events` (`deps.shares`), to the triggers of the organization
  * that added it: only the conversations that key reads, under the virtual
- * connection's id. Returns the pumps started.
+ * connection's id; an account's direct chat only what is handed over.
+ * Returns the pumps started; `taken` gets each handed-over message a
+ * trigger took there (now or before).
  */
 export async function dispatchChannelMessages(
   deps: ChannelMessageDeps,
@@ -149,6 +151,7 @@ export async function dispatchChannelMessages(
   source: string,
   inserted: InsertedMessage[],
   now = Date.now(),
+  taken?: Set<string>,
 ): Promise<PumpInput[]> {
   if (inserted.length === 0) return [];
   const conversations = [
@@ -200,6 +203,7 @@ export async function dispatchChannelMessages(
       if (
         m.connectionId !== share.originId ||
         !share.conversationIds.has(m.conversationId) ||
+        (share.handedOnly.has(m.conversationId) && !m.handedOver) ||
         // A reply sent through the share comes back as the account's own.
         isOwnAuthor(source, share.originAccountId, m.authorId)
       ) {
@@ -234,6 +238,7 @@ export async function dispatchChannelMessages(
       (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
       now,
       pumps,
+      taken,
     );
   }
 
@@ -262,8 +267,13 @@ async function offer(
   claimKey: (m: InsertedMessage) => string,
   now: number,
   pumps: Map<string, PumpInput>,
+  taken?: Set<string>,
 ): Promise<void> {
   if (inserted.length === 0) return;
+  const took = (m: InsertedMessage) => {
+    if (m.handedOver)
+      taken?.add(conversationRef(m.conversationId, m.externalId));
+  };
   const triggers: {
     trigger: ChannelTrigger;
     config: ChannelMessageTriggerConfig;
@@ -330,6 +340,8 @@ async function offer(
             claimKey(message),
           ))
         ) {
+          // Taken by an earlier copy of this push.
+          took(message);
           continue;
         }
         const placed = await deps.segments.place(config.segmentation, {
@@ -344,12 +356,12 @@ async function offer(
           threadId: message.threadId,
           replyTo: message.replyTo,
           topLevelThreads: topLevelThreads(source, conversation.kind),
-          // One that continues a thread takes the one the source's agent
-          // kept, when it names one.
-          adoptThreadId: config.thread_id
-            ? (message.agentThreadId ?? config.thread_id)
-            : null,
+          adoptThreadId: config.thread_id ?? null,
+          // One that continues a thread follows the one the source's agent
+          // has, when it names one.
+          agentThreadId: config.thread_id ? message.agentThreadId : null,
         });
+        took(message);
         const pump = {
           organizationId,
           segmentId: placed.segmentId,
@@ -467,21 +479,25 @@ export function setChannelMessageDispatcher(
 /**
  * Offer what an ingested batch stored for the first time to the org's
  * `channel_message` triggers. Never throws: the batch is stored, and a retry
- * of it would store nothing new, so a failure here is logged.
+ * of it would store nothing new, so a failure here is logged. How many
+ * handed-over messages a trigger took.
  */
 export async function dispatchIngestedMessages(
   organizationId: string,
   source: string,
   result: IngestResult,
-): Promise<void> {
+): Promise<number> {
   const deps = wired;
-  if (!deps || result.inserted.length === 0) return;
+  const taken = new Set<string>();
+  if (!deps || result.inserted.length === 0) return 0;
   try {
     await dispatchChannelMessages(
       deps,
       organizationId,
       source,
       result.inserted,
+      Date.now(),
+      taken,
     );
   } catch (err) {
     console.error(
@@ -489,4 +505,5 @@ export async function dispatchIngestedMessages(
       err,
     );
   }
+  return taken.size;
 }

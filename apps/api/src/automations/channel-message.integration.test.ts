@@ -1053,7 +1053,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     ).toEqual(["m-after"]);
   });
 
-  it("a founder's DM goes to the org its account is mapped to, continues the worker's thread and keeps the worker's context, once", async () => {
+  it("a founder's DM is answered from the worker's hand-over only, in the org its account is mapped to, in the worker's thread, once", async () => {
     const DEX = "user_dex";
     const PHONE = "5511999990001";
     const DM = `${PHONE}@s.whatsapp.net`;
@@ -1113,31 +1113,37 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
         )
         .execute();
     await mapTo(SHARED_ORG);
+    const thread = (id: string, org: string) =>
+      database.db
+        .insertInto("threads")
+        .values({
+          id,
+          organization_id: org,
+          title: "WhatsApp",
+          description: null,
+          status: "completed",
+          virtual_mcp_id: `decopilot_${org}`,
+          hidden: false,
+          created_at: now,
+          updated_at: now,
+          created_by: DEX,
+          updated_by: null,
+        })
+        .execute();
     // The thread the worker keeps for the chat (a reset gave it a new id),
     // made as Dex.
     const kept = crypto.randomUUID();
-    await database.db
-      .insertInto("threads")
-      .values({
-        id: kept,
-        organization_id: SHARED_ORG,
-        title: "WhatsApp",
-        description: null,
-        status: "completed",
-        virtual_mcp_id: `decopilot_${SHARED_ORG}`,
-        hidden: false,
-        created_at: now,
-        updated_at: now,
-        created_by: DEX,
-        updated_by: null,
-      })
-      .execute();
+    await thread(kept, SHARED_ORG);
     const ts = new Date(Date.parse(DM_CUTOVER_AT) + 1000);
-    const say = (
+    const say = async (
       id: string,
-      extra: { derived_text?: string; agent_thread_id?: string },
-    ) =>
-      ingestChannelEvents(
+      extra: {
+        derived_text?: string;
+        agent_thread_id?: string;
+        handed_over?: true;
+      },
+    ) => {
+      const result = await ingestChannelEvents(
         { db: database.db, channels, orgFs: null },
         { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
         [
@@ -1154,13 +1160,22 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
           } as ChannelEvent,
         ],
       );
+      return result.ok ? result.handed : null;
+    };
 
-    // The worker's live copy, then the hub's: one turn, in the mapped org.
-    await say("m-1", {
+    // The hub's copy, first, starts nothing; the worker's hand-over, after
+    // it, starts one turn in the mapped org, with the worker's context and
+    // thread. A retried hand-over is taken already; the hub's again, nothing.
+    expect(await say("m-1", {})).toBe(0);
+    expect(pumps).toEqual([]);
+    const handed = {
       derived_text: "[daily de hoje] Novo banner — prévia: https://x.test",
       agent_thread_id: kept,
-    });
-    await say("m-1", {});
+      handed_over: true,
+    } as const;
+    expect(await say("m-1", handed)).toBe(1);
+    expect(await say("m-1", handed)).toBe(1);
+    expect(await say("m-1", {})).toBe(0);
     expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
     const segmentId = pumps[0]!.segmentId;
     expect(await segments.pumpSegment(segmentId)).toMatchObject({
@@ -1180,18 +1195,42 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       },
     ]);
 
-    // Moved: the org it left takes nothing more, the new one does.
+    // Reset at the worker: the segment follows the thread it has now.
+    const fresh = crypto.randomUUID();
+    await thread(fresh, SHARED_ORG);
+    expect(
+      await say("m-2", { agent_thread_id: fresh, handed_over: true }),
+    ).toBe(1);
+    expect(await segments.pumpSegment(segmentId)).toMatchObject({
+      threadId: fresh,
+    });
+
+    // Moved: the org it left takes nothing more, the new one does, in the
+    // automation's own thread when the worker's isn't one it may write.
     pumps.length = 0;
     await mapTo(OTHER_ORG);
-    await say("m-2", {});
+    const own = dmThreadId({
+      bot: connection.external_id,
+      phone: PHONE,
+      chat: DM,
+      organizationId: OTHER_ORG,
+    });
+    await thread(own, OTHER_ORG);
+    expect(
+      await say("m-3", { agent_thread_id: fresh, handed_over: true }),
+    ).toBe(1);
     expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
-    // Unmapped: no org.
+    expect(await segments.pumpSegment(pumps[0]!.segmentId)).toMatchObject({
+      connectionId: left.connectionId,
+      threadId: own,
+    });
+    // Unmapped: no org, and the worker hears none took it.
     pumps.length = 0;
     await database.db
       .deleteFrom("channel_accounts")
       .where("account_id", "=", PHONE)
       .execute();
-    await say("m-3", {});
+    expect(await say("m-4", { handed_over: true })).toBe(0);
     expect(pumps).toEqual([]);
   });
 

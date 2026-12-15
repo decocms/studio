@@ -6,7 +6,8 @@
  * one Studio builds (`resolveEventFiles`); people's pictures are noted and
  * the folders of messages that keep no file removed, after the messages.
  * The messages a batch stores for the first time start the org's
- * `channel_message` automations (`automations/channel-message.ts`).
+ * `channel_message` automations (`automations/channel-message.ts`), and so
+ * does one handed over (`handed`: how many a trigger took).
  */
 
 import type { Kysely } from "kysely";
@@ -30,7 +31,7 @@ export interface ChannelIngestDeps {
 }
 
 export type ChannelIngestResult =
-  | { ok: true; copied: number; pending: number }
+  | { ok: true; copied: number; pending: number; handed: number }
   | { ok: false; blocked: true }
   | { ok: false; blocked: false; issues: FileIssue[] };
 
@@ -58,7 +59,7 @@ export async function ingestChannelEvents(
     connection.id,
     files.events,
   );
-  await dispatchIngestedMessages(
+  const handed = await dispatchIngestedMessages(
     connection.organizationId,
     connection.source,
     stored,
@@ -71,5 +72,5 @@ export async function ingestChannelEvents(
   // After the messages: a failure here throws, and a retry of the batch
   // removes what is left.
   if (orgFs) await removeMediaDirs(orgFs, files.removed);
-  return { ok: true, copied: files.copied, pending: files.pending };
+  return { ok: true, copied: files.copied, pending: files.pending, handed };
 }

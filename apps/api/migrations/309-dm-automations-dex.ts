@@ -23,7 +23,18 @@ import {
 
 const DEX_EMAIL = "dex@deco.bot";
 
-export async function up(db: Kysely<unknown>): Promise<void> {
+export const up = (db: Kysely<unknown>) => makeDmAutomationsDex(db, true);
+
+/**
+ * Each provisioned account's DM channel: an automation an earlier release
+ * made (the account's user, off) becomes Dex's. `all`: one is also made
+ * where none is (309); else only where one was replaced (310), so one a
+ * person deleted stays deleted.
+ */
+export async function makeDmAutomationsDex(
+  db: Kysely<unknown>,
+  all: boolean,
+): Promise<void> {
   const { rows: present } = await sql<{ present: boolean }>`
     SELECT to_regclass('public.member') IS NOT NULL
       AND to_regclass('public."user"') IS NOT NULL AS present
@@ -55,12 +66,13 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     WHERE ca.channel = 'whatsapp'
   `.execute(db);
   for (const row of rows) {
-    await dropEarlierDmAutomation(db as Kysely<Database>, {
+    const dropped = await dropEarlierDmAutomation(db as Kysely<Database>, {
       organizationId: row.organization_id,
       dexId: row.dex_id,
       connectionId: row.connection_id,
       chat: `${row.account_id}@s.whatsapp.net`,
     });
+    if (!all && dropped === 0) continue;
     await ensureDmAutomation(db as Kysely<Database>, {
       organizationId: row.organization_id,
       dexId: row.dex_id,

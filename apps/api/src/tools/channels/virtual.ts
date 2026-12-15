@@ -209,6 +209,9 @@ export interface EventShare {
    *  not offered, so a reply sent through the share never comes back. */
   originAccountId: string | null;
   conversationIds: Set<string>;
+  /** Of those, the accounts' direct chats: only a message handed over
+   *  (`handed_over`) is offered there. */
+  handedOnly: Set<string>;
 }
 
 /** Key metadata as Better Auth stores it: JSON text, at times twice over. */
@@ -324,6 +327,7 @@ export async function eventShares(
     ).get(virtual.id);
     if (!origin?.events || origin.organizationId !== organizationId) continue;
     const conversationIds = new Set<string>();
+    const handedOnly = new Set<string>();
     for (const c of candidates) {
       if (
         await ctx.storage.channels.holdsConversation(
@@ -333,6 +337,7 @@ export async function eventShares(
         )
       ) {
         conversationIds.add(c.conversationId);
+        if (mappedTo.has(conversationKey(c))) handedOnly.add(c.conversationId);
       }
     }
     if (conversationIds.size > 0) {
@@ -342,6 +347,7 @@ export async function eventShares(
         originId: virtual.originId,
         originAccountId: accounts.get(virtual.originId)?.externalId ?? null,
         conversationIds,
+        handedOnly,
       });
     }
   }

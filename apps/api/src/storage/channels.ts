@@ -181,13 +181,19 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        */
       restore: z.boolean().optional(),
       /**
-       * The Studio thread where the source's own agent answered this
-       * conversation until now (a worker's founder DM). Not stored: when
-       * the message starts a `channel_message` trigger that continues a
-       * thread (`thread_id`) and its segment has none yet, it continues this
-       * one instead, under the same check (`ChannelSegmentsStorage.place`).
+       * The Studio thread the source's own agent has for this conversation
+       * (a worker's founder DM). Not stored: a `channel_message` trigger
+       * that continues a thread (`thread_id`) continues this one instead,
+       * under the same check (`ChannelSegmentsStorage.place`).
        */
       agent_thread_id: id.optional(),
+      /**
+       * The source's agent stopped answering here and hands this message
+       * over: an account's direct chat with the number is answered from
+       * this copy only, even when the message is already stored (a copy
+       * without it, the hub's, starts nothing there).
+       */
+      handed_over: z.literal(true).optional(),
     }),
   }),
   z.object({
@@ -276,6 +282,8 @@ export interface InsertedMessage {
   addressedConnectionId: string | null;
   /** The thread the source's agent kept for the conversation (`agent_thread_id`). */
   agentThreadId?: string | null;
+  /** Handed over by the source's agent (`handed_over`). */
+  handedOver?: boolean;
 }
 
 export interface IngestResult {
@@ -2213,11 +2221,11 @@ export class ChannelsStorage {
           const key = `${m.conversation_id}\u0000${m.external_id}`;
           const event = sent.get(key);
           if (
-            !m.inserted ||
+            !event ||
+            (!m.inserted && !event.handed_over) ||
             m.deleted_at ||
             m.withheld ||
-            deleted.has(key) ||
-            !event
+            deleted.has(key)
           ) {
             return [];
           }
@@ -2238,6 +2246,7 @@ export class ChannelsStorage {
                 ? m.addressed_connection_id
                 : null,
               agentThreadId: event.agent_thread_id ?? null,
+              handedOver: event.handed_over === true,
             },
           ];
         });

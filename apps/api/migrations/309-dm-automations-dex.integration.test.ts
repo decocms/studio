@@ -258,6 +258,16 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       created_by: DEX,
       created_at: DM_CUTOVER_PENDING,
     });
+
+    // One a person deleted since stays deleted.
+    await database.db
+      .deleteFrom("automations")
+      .where("organization_id", "=", "org_456")
+      .execute();
+    await database.db
+      .transaction()
+      .execute((trx) => up310(trx as unknown as Kysely<unknown>));
+    expect(await automations("org_456")).toEqual([]);
   });
 
   it("a trigger stamped pending starts at the cutover the code names now", () => {
