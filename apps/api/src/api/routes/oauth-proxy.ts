@@ -878,7 +878,9 @@ const authServerMetadataHandler = async (c: {
       : `${requestUrl.origin}/oauth-proxy/${connectionId}`;
 
     // Rewrite OAuth endpoint URLs to go through our proxy
-    const rewrittenData = rewriteAuthServerMetadata(data, proxyBase);
+    const rewrittenData = rewriteAuthServerMetadata(data, proxyBase, {
+      preRegisteredClient: !!connection.oauth_config?.clientId,
+    });
 
     return new Response(JSON.stringify(rewrittenData), {
       status: 200,

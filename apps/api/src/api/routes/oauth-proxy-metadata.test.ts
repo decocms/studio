@@ -259,6 +259,35 @@ describe("rewriteAuthServerMetadata", () => {
     expect(out.registration_endpoint).toBeUndefined();
     expect(out.authorization_endpoint).toBe(`${base}/authorize`);
   });
+
+  test("keeps the origin's client ID metadata document support", () => {
+    const out = rewriteAuthServerMetadata(
+      {
+        issuer: "https://auth.example.com",
+        authorization_endpoint: "https://auth.example.com/authorize",
+        token_endpoint: "https://auth.example.com/token",
+        client_id_metadata_document_supported: true,
+      },
+      base,
+    );
+    expect(out.client_id_metadata_document_supported).toBe(true);
+    expect(out.registration_endpoint).toBeUndefined();
+  });
+
+  test("a hand-registered client gets /register and no URL client_id", () => {
+    const out = rewriteAuthServerMetadata(
+      {
+        issuer: "https://auth.example.com",
+        authorization_endpoint: "https://auth.example.com/authorize",
+        token_endpoint: "https://auth.example.com/token",
+        client_id_metadata_document_supported: true,
+      },
+      base,
+      { preRegisteredClient: true },
+    );
+    expect(out.registration_endpoint).toBe(`${base}/register`);
+    expect(out.client_id_metadata_document_supported).toBe(false);
+  });
 });
 
 describe("resourceMetadataChallenge", () => {

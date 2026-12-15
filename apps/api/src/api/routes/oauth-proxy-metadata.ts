@@ -202,10 +202,16 @@ export function scopesFromOrigin(data: Record<string, unknown>): unknown[] {
  * Rewrite an origin auth server's endpoint URLs (authorize/token/register) to
  * route through our proxy, preserving every other field. Endpoints absent on
  * the origin stay absent (`undefined`).
+ *
+ * A connection with a hand-registered client answers `/register` itself, so
+ * it gets that endpoint even when the origin has none, and loses the
+ * client-ID-metadata-document flag so clients register instead of using a URL
+ * client_id the origin would not tie to the hand-registered credentials.
  */
 export function rewriteAuthServerMetadata(
   originData: Record<string, unknown>,
   proxyBase: string,
+  { preRegisteredClient = false }: { preRegisteredClient?: boolean } = {},
 ): Record<string, unknown> {
   return {
     ...originData,
@@ -215,9 +221,13 @@ export function rewriteAuthServerMetadata(
     token_endpoint: originData.token_endpoint
       ? `${proxyBase}/token`
       : undefined,
-    registration_endpoint: originData.registration_endpoint
-      ? `${proxyBase}/register`
-      : undefined,
+    registration_endpoint:
+      originData.registration_endpoint || preRegisteredClient
+        ? `${proxyBase}/register`
+        : undefined,
+    ...(preRegisteredClient && {
+      client_id_metadata_document_supported: false,
+    }),
   };
 }
 
