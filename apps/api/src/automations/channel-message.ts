@@ -22,6 +22,7 @@
  * workers report. AUTOMATION_TRIGGER_ADD refuses it.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import {
   type ChannelMessageTriggerConfig,
@@ -199,6 +200,10 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * or before, its pump started), and `unsettled` each whose outcome isn't
  * known: its pump didn't start, or what decides it failed (the shares,
  * Dex's user, the trigger).
+ *
+ * With `errors`, a failure is collected there and the rest still offered,
+ * so a durable caller retries the offer (`offerStoredMessages`); without it
+ * a failure reading the triggers throws and one on a message is logged.
  */
 export async function dispatchChannelMessages(
   deps: ChannelMessageDeps,
@@ -208,8 +213,16 @@ export async function dispatchChannelMessages(
   now = Date.now(),
   taken?: Set<string>,
   unsettled?: Set<string>,
+  errors?: unknown[],
 ): Promise<PumpInput[]> {
   if (inserted.length === 0) return [];
+  const collected = (offered: Promise<void>) =>
+    errors
+      ? offered.catch((err: unknown) => {
+          console.error("[automations] channel_message offer failed", err);
+          errors.push(err);
+        })
+      : offered;
   // Deleted or withheld: only a hand-over taken before is told (and its
   // pump started again), never offered.
   const live = inserted.filter((m) => !m.gone);
@@ -244,15 +257,19 @@ export async function dispatchChannelMessages(
         lost.add(conversationRef(m.conversationId, m.externalId));
     }
   };
-  await offer(
-    deps,
-    organizationId,
-    source,
-    live,
-    (m) => factsOf(m.connectionId, m.conversationId),
-    channelMessageEventKey,
-    now,
-    pumps,
+  await collected(
+    offer(
+      deps,
+      organizationId,
+      source,
+      live,
+      (m) => factsOf(m.connectionId, m.conversationId),
+      channelMessageEventKey,
+      now,
+      pumps,
+      undefined,
+      errors,
+    ),
   );
 
   let shares: EventShare[] = [];
@@ -265,6 +282,7 @@ export async function dispatchChannelMessages(
       "[automations] channel_message shared connections not read",
       err,
     );
+    errors?.push(err);
     // Not "none took it": an earlier copy may have been taken.
     loseHandedOver();
   }
@@ -288,6 +306,7 @@ export async function dispatchChannelMessages(
       );
     } catch (err) {
       console.error("[automations] Dex's user or its hand-overs not read", err);
+      errors?.push(err);
       unread = true;
       loseHandedOver();
     }
@@ -346,22 +365,25 @@ export async function dispatchChannelMessages(
         addressedConnectionId: addressed ? share.connectionId : null,
       });
     }
-    await offer(
-      deps,
-      share.organizationId,
-      source,
-      shared,
-      // Labels are the issuing organization's: none are shown here.
-      async (m) => ({
-        kind: (await factsOf(share.originId, m.conversationId)).kind,
-        labelValueIds: new Set<string>(),
-      }),
-      // Claimed by the source's message: an org holding two shares of one
-      // conversation takes each message once.
-      (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
-      now,
-      pumps,
-      { dexId, took, lost, dexOnly, only },
+    await collected(
+      offer(
+        deps,
+        share.organizationId,
+        source,
+        shared,
+        // Labels are the issuing organization's: none are shown here.
+        async (m) => ({
+          kind: (await factsOf(share.originId, m.conversationId)).kind,
+          labelValueIds: new Set<string>(),
+        }),
+        // Claimed by the source's message: an org holding two shares of one
+        // conversation takes each message once.
+        (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
+        now,
+        pumps,
+        { dexId, took, lost, dexOnly, only },
+        errors,
+      ),
     );
   }
 
@@ -411,6 +433,7 @@ export async function dispatchChannelMessages(
  * edited out of its shape, or another on the chat, would answer beside the
  * source's agent, which is told none took it. One in `only` (a hand-over
  * taken before) is offered to the trigger that took it alone, as taken.
+ * A failure on a message is logged, and collected in `errors` when given.
  */
 async function offer(
   deps: ChannelMessageDeps,
@@ -428,6 +451,7 @@ async function offer(
     dexOnly: Set<string>;
     only: Map<string, string>;
   },
+  errors?: unknown[],
 ): Promise<void> {
   if (inserted.length === 0) return;
   const triggers: {
@@ -548,10 +572,10 @@ async function offer(
             : {}),
         });
         // Claimed before the checks below: a copy of one already taken (a
-        // retried hand-over) is taken, whatever they would say now. A
-        // hand-over is claimed, checked and placed in one transaction, so a
-        // claim is never seen without what came of it, and a concurrent copy
-        // waits for it.
+        // retried hand-over) is taken, whatever they would say now. Claimed,
+        // checked and placed in one transaction, so a claim is never seen
+        // without what came of it, a concurrent copy waits for it, and a
+        // placement that fails leaves no claim: the offer can run again.
         const decide = async (tx: Store) => {
           if (!(await tx.automations.claimTriggerFire(trigger.id, key))) {
             if (
@@ -593,10 +617,9 @@ async function offer(
           }
           return placed;
         };
-        const placed =
-          handed && deps.transaction
-            ? await deps.transaction(decide)
-            : await decide(deps);
+        const placed = deps.transaction
+          ? await deps.transaction(decide)
+          : await decide(deps);
         if (!placed) continue;
         const pump = pumpOf(placed);
         const id = pumpWorkflowId(pump);
@@ -607,6 +630,7 @@ async function offer(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,
           err,
         );
+        errors?.push(err);
         // Not "not taken" while a claim stands (an earlier copy took it, or
         // one is deciding it now); with none, its transaction left nothing.
         if (
@@ -720,13 +744,56 @@ export function setChannelMessageDispatcher(
   wired = deps;
 }
 
+/** A batch's first-time messages, as a workflow records them: dates as ISO
+ *  strings, which every serializer keeps. */
+export interface StoredMessages {
+  organizationId: string;
+  source: string;
+  /** When the batch arrived (ms): `max_age_s` is judged against it, however
+   *  late a retry offers it. */
+  receivedAt: number;
+  messages: (Omit<InsertedMessage, "ts"> & { ts: string })[];
+}
+
+export function storedMessages(
+  organizationId: string,
+  source: string,
+  inserted: InsertedMessage[],
+  receivedAt = Date.now(),
+): StoredMessages {
+  return {
+    organizationId,
+    source,
+    receivedAt,
+    messages: inserted.map((m) => ({ ...m, ts: m.ts.toISOString() })),
+  };
+}
+
+const deferred = new AsyncLocalStorage<StoredMessages[]>();
+
+/**
+ * Run `fn` (a DBOS step that ingests) with the dispatch of what it stores
+ * deferred: each batch without a hand-over is collected in `stored` instead
+ * of offered, for the workflow to offer in steps of its own
+ * (`dispatchStoredMessages`), which DBOS retries. A hand-over is still
+ * dispatched in place, for its answer.
+ */
+export async function deferDispatch<T>(
+  fn: () => Promise<T>,
+): Promise<{ result: T; stored: StoredMessages[] }> {
+  const stored: StoredMessages[] = [];
+  const result = await deferred.run(stored, fn);
+  return { result, stored };
+}
+
 /**
  * Offer what an ingested batch stored for the first time to the org's
  * `channel_message` triggers. Never throws: the batch is stored, and a retry
  * of it would store nothing new, so a failure here is logged. How many
  * handed-over messages Dex's DM automation took; null when a hand-over's
  * outcome isn't settled (its pump didn't start, or the dispatch failed), so
- * the source asks again.
+ * the source asks again. Inside `deferDispatch`, a batch without a hand-over
+ * is collected for the workflow instead, and answers 0.
  */
 export async function dispatchIngestedMessages(
   organizationId: string,
@@ -737,6 +804,11 @@ export async function dispatchIngestedMessages(
   const taken = new Set<string>();
   const unsettled = new Set<string>();
   if (!deps || result.inserted.length === 0) return 0;
+  const into = deferred.getStore();
+  if (into && !result.inserted.some((m) => m.handedOver)) {
+    into.push(storedMessages(organizationId, source, result.inserted));
+    return 0;
+  }
   try {
     await dispatchChannelMessages(
       deps,
@@ -755,4 +827,37 @@ export async function dispatchIngestedMessages(
     if (result.inserted.some((m) => m.handedOver)) return null;
   }
   return unsettled.size > 0 ? null : taken.size;
+}
+
+/**
+ * Offer a recorded batch (`StoredMessages`) to the triggers, its pumps left
+ * for the next step (`startSegmentPumps`). Never throws: what failed is
+ * counted in `failures`, and the workflow offers the batch again; a message a
+ * trigger already claimed is placed, with its claim, and not offered again.
+ */
+export async function offerStoredMessages(
+  batch: StoredMessages,
+): Promise<{ pumps: PumpInput[]; failures: number }> {
+  const deps = wired;
+  if (!deps) return { pumps: [], failures: 0 };
+  const errors: unknown[] = [];
+  const pumps = await dispatchChannelMessages(
+    { ...deps, startPump: async () => {} },
+    batch.organizationId,
+    batch.source,
+    batch.messages.map((m) => ({ ...m, ts: new Date(m.ts) })),
+    batch.receivedAt,
+    undefined,
+    undefined,
+    errors,
+  );
+  return { pumps, failures: errors.length };
+}
+
+/** Start the pumps an offer placed messages for; each a no-op once it
+ *  exists. Throws when one doesn't start, so its step retries. */
+export async function startSegmentPumps(pumps: PumpInput[]): Promise<void> {
+  const deps = wired;
+  if (!deps) throw new Error("The channel_message dispatch is not wired");
+  for (const pump of pumps) await deps.startPump(pump);
 }

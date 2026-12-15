@@ -137,5 +137,14 @@
  * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
  * file changes too, but only to export the model resolution its prepare step
  * already ran: the same steps, recording the same output.
+ *
+ * Version 21 adds `channelIngestWorkflow`, a worker's batch recorded before
+ * the ingest route answers, and moves the `channel_message` dispatch of what
+ * `channelsHubForwarderWorkflow` and `jiraChannelWorkflow` store into steps
+ * of their own (`offerChannelMessages`, `startSegmentPumps`) after the step
+ * that stores it, whose recorded output now carries those messages. An
+ * in-flight v20 forwarder tick strands and the next tick reads on from the
+ * cursor; a v20 Jira delivery strands and the issue's next delivery or the
+ * sweep reads it again.
  */
-export const DBOS_WORKFLOW_VERSION = "20";
+export const DBOS_WORKFLOW_VERSION = "21";

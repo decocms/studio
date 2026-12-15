@@ -269,7 +269,7 @@ export function planEventFiles(
   };
 }
 
-interface ResolvedFiles {
+export interface ResolvedFiles {
   events: ChannelEvent[];
   /** People's pictures to note, by person id. */
   avatars: Map<string, string>;

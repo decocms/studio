@@ -277,6 +277,12 @@ import {
   setChannelMessageDispatcher,
 } from "@/automations/channel-message";
 import {
+  registerChannelIngestWorkflow,
+  setChannelIngestRuntime,
+  setChannelIngestStarter,
+  startChannelIngestWorkflow,
+} from "@/automations/channel-ingest-workflow";
+import {
   registerChannelSegmentPumpWorkflow,
   setChannelSegmentPumpRuntime,
   startChannelSegmentPump,
@@ -2119,6 +2125,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerChannelSegmentPumpWorkflow();
+  registerChannelIngestWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
@@ -2176,6 +2183,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     ),
   });
   const channelsForShares = new ChannelsStorage(database.db);
+  setChannelIngestRuntime({ db: database.db });
   setChannelMessageDispatcher({
     automations: automationsStorage,
     segments: channelSegments,
@@ -2742,6 +2750,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       partitionQueue: true,
       concurrency: 1,
     });
+    // DBOS is up: a worker's batch without a hand-over is recorded as a
+    // workflow before the route answers (`channel-ingest-workflow.ts`).
+    setChannelIngestStarter(startChannelIngestWorkflow);
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,

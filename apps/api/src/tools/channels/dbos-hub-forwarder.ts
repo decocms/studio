@@ -7,7 +7,10 @@
  *
  * A no-op without CHANNELS_SOURCE_DATABASE_URL, and it only copies into
  * connections a deployment admin linked to the hub, in orgs with
- * `channels_enabled` on. Labels and visibility are Studio's: the copy brings
+ * `channels_enabled` on. The messages a connection's copy stores for the
+ * first time are offered to `channel_message` triggers in steps of their own
+ * after its step (`dispatchStoredMessages`), so DBOS retries the offer.
+ * Labels and visibility are Studio's: the copy brings
  * neither (see `hub-forwarder.ts`). The copy also
  * finds the files workers stored for its messages and removes those of
  * messages deleted or withheld (see `hub-forwarder.ts`). After each
@@ -20,6 +23,8 @@
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
 import type { Kysely } from "kysely";
 import { Pool } from "pg";
+import { deferDispatch } from "@/automations/channel-message";
+import { dispatchStoredMessages } from "@/automations/channel-ingest-workflow";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { channelOrgFs } from "./channel-org-fs";
@@ -90,25 +95,27 @@ async function hubForwarderWorkflowFn(
   // ponytail: every connection every tick, one after another (each capped at
   // HUB_BATCH rows); shard or cap connections per tick if they number hundreds.
   for (const connection of connections) {
-    const result = await DBOS.runStep(
-      async () => {
-        const forwarded = await forwardConnection(
-          new ChannelsStorage(db),
-          hubPool(sourceDatabaseUrl),
-          connection,
-          { files: channelOrgFs(db, connection.organizationId) },
-        );
-        // After the messages, in the same step: it adds none to the workflow.
-        await syncConnectionAvatars(
-          db,
-          hubPool(sourceDatabaseUrl),
-          connection,
-          avatarsDeadline,
-        );
-        return forwarded;
-      },
+    const { result, stored } = await DBOS.runStep(
+      () =>
+        deferDispatch(async () => {
+          const forwarded = await forwardConnection(
+            new ChannelsStorage(db),
+            hubPool(sourceDatabaseUrl),
+            connection,
+            { files: channelOrgFs(db, connection.organizationId) },
+          );
+          // After the messages, in the same step: it adds none to the workflow.
+          await syncConnectionAvatars(
+            db,
+            hubPool(sourceDatabaseUrl),
+            connection,
+            avatarsDeadline,
+          );
+          return forwarded;
+        }),
       { name: `forwardChannelConnection:${connection.id}` },
     );
+    await dispatchStoredMessages(stored, `:${connection.id}`);
     if (result.error) {
       console.warn(
         `[channels-forwarder] connection ${connection.id} failed: ${result.error}`,

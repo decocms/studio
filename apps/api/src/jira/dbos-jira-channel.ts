@@ -10,6 +10,8 @@
  */
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { deferDispatch } from "@/automations/channel-message";
+import { dispatchStoredMessages } from "@/automations/channel-ingest-workflow";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
@@ -240,10 +242,16 @@ async function jiraChannelWorkflowFn(
 ): Promise<void> {
   const rt = requireJiraChannelRuntime();
   for (let attempt = 1; ; attempt++) {
-    const outcome = await DBOS.runStep(
-      () => runJiraChannelEvent(rt, integrationId, event, { avatars: true }),
+    // The messages it stores for the first time are offered to
+    // `channel_message` triggers in steps of their own, which DBOS retries.
+    const { result: outcome, stored } = await DBOS.runStep(
+      () =>
+        deferDispatch(() =>
+          runJiraChannelEvent(rt, integrationId, event, { avatars: true }),
+        ),
       { name: "ingestJiraChannelEvent" },
     );
+    await dispatchStoredMessages(stored);
     if (outcome.status === "retry" && attempt < MAX_ATTEMPTS) {
       const backoff = MIN_RETRY_MS * 2 ** (attempt - 1);
       await DBOS.sleep(

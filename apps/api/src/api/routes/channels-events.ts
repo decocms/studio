@@ -49,23 +49,32 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { z } from "zod";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
 import { mintOrgFsUploadToken } from "@/file-storage/upload-grant";
 import {
+  type ChannelIngestStarter,
+  channelIngestStarter,
+} from "@/automations/channel-ingest-workflow";
+import {
   CHANNEL_TOKEN_PREFIX,
   type ChannelEvent,
-  ChannelEventSchema,
   type TokenConnection,
 } from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
 } from "@/tools/channels/channel-uploads";
-import { ingestChannelEvents } from "@/tools/channels/ingest-events";
+import {
+  type ChannelIngestDeps,
+  type ChannelIngestResult,
+  ChannelEventsBodySchema,
+  checkChannelEvents,
+  handsOver,
+  ingestChannelEvents,
+} from "@/tools/channels/ingest-events";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 import { bindOrganization } from "../middleware/resolve-org-from-path";
 import { bearerToken } from "./credential-vault";
@@ -73,21 +82,6 @@ import { bearerToken } from "./credential-vault";
 const MAX_BODY_SIZE = 1_048_576; // 1MB
 const MAX_UPLOAD_REQUEST_SIZE = 16_384;
 const TOKEN = new RegExp(`^${CHANNEL_TOKEN_PREFIX}[0-9a-f]{64}$`);
-
-/** `restore` is for Studio's own sources only: a worker's copies of a
- *  message can arrive after its delete. */
-function withoutRestore(event: ChannelEvent): ChannelEvent {
-  if (event.type !== "message.upsert" || event.message.restore === undefined) {
-    return event;
-  }
-  const message = { ...event.message };
-  delete message.restore;
-  return { ...event, message };
-}
-
-const ChannelEventsBodySchema = z.object({
-  events: z.array(ChannelEventSchema.transform(withoutRestore)).min(1).max(500),
-});
 
 type Env = {
   Variables: {
@@ -151,23 +145,58 @@ const uploadsBodyLimit = bodyLimit({
   onError: (c) => c.json({ error: "Payload too large" }, 413),
 });
 
+/**
+ * A batch without a hand-over, whose answer carries nothing the store
+ * decides: checked here, then recorded as a durable workflow that stores it,
+ * offers it to the `channel_message` triggers and tidies its files, each
+ * step retried. A failure to record throws (500) and the worker sends the
+ * batch again, which joins the same workflow.
+ */
+async function recordEvents(
+  deps: ChannelIngestDeps,
+  owner: TokenConnection,
+  events: ChannelEvent[],
+  raw: unknown[],
+  start: ChannelIngestStarter,
+): Promise<ChannelIngestResult> {
+  const checked = await checkChannelEvents(deps, owner, events);
+  if (!checked.ok) return checked;
+  await start({
+    organizationId: owner.organizationId,
+    connectionId: owner.id,
+    source: owner.source,
+    events: raw,
+    receivedAt: Date.now(),
+  });
+  const { copied, pending } = checked.files;
+  return { ok: true, copied, pending };
+}
+
 async function ingestEvents(c: Ctx) {
   const ctx = c.get("studioContext");
   const owner = c.get("channelConnection");
 
-  const parsed = ChannelEventsBodySchema.safeParse(
-    await c.req.json().catch(() => null),
-  );
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = ChannelEventsBodySchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: "Invalid body", details: parsed.error.issues }, 400);
   }
-  // A failure after the messages answers 500, and the worker's retry of
-  // the batch does what is left.
-  const result = await ingestChannelEvents(
-    { db: ctx.db, channels: ctx.storage.channels, orgFs: ctx.orgFs },
-    owner,
-    parsed.data.events,
-  );
+  const deps = { db: ctx.db, channels: ctx.storage.channels, orgFs: ctx.orgFs };
+  const { events } = parsed.data;
+  const start = channelIngestStarter();
+  const result =
+    start && !handsOver(owner, events)
+      ? await recordEvents(
+          deps,
+          owner,
+          events,
+          (body as { events: unknown[] }).events,
+          start,
+        )
+      : // A hand-over's answer (`handed`) waits for its dispatch. A failure
+        // after the messages answers 500, and the worker's retry of the
+        // batch does what is left.
+        await ingestChannelEvents(deps, owner, events);
   if (!result.ok) {
     return result.blocked
       ? c.json(ORG_BLOCKED_BODY, 403)
