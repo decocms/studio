@@ -1313,8 +1313,6 @@ export const settings = {
   "settings.infraBilling.pickASite": "Selecione ao menos um site.",
   "settings.infraBilling.tooManySites":
     "Mostrando os primeiros {count} sites. Selecione sites específicos para ver os demais.",
-  "settings.infraBilling.multipleTeams":
-    "Estes sites são cobrados por {count} times legados. O plano e as faturas de cada time estão em Faturas.",
   "settings.infraBilling.noTeam":
     "Estes sites não estão vinculados a um time de cobrança legado.",
   "settings.infraBilling.partialTeam":
@@ -1325,15 +1323,21 @@ export const settings = {
   "settings.infraBilling.warehouseUnavailable":
     "Não foi possível ler os dados de uso, então os números abaixo estão incompletos.",
   "settings.infraBilling.summaryTitle": "Resumo",
+  "settings.infraBilling.billingTitle": "Cobrança",
+  "settings.infraBilling.openBalance": "Em aberto",
+  "settings.infraBilling.nextDue": "Próximo vencimento",
+  "settings.infraBilling.nothingOpen": "Nada em aberto",
+  "settings.infraBilling.overdueCount": "{count} em atraso",
+  "settings.infraBilling.showAllInvoices": "Ver todas as {count} faturas",
+  "settings.infraBilling.showFewerInvoices": "Ver menos",
+  "settings.infraBilling.requestsDescriptionWithRatio":
+    "Requisições de CDN e da infraestrutura compartilhada. {ratio} por pageview.",
   "settings.infraBilling.metricsTitle": "Métricas",
-  "settings.infraBilling.invoicesTitle": "Faturas",
-  "settings.infraBilling.detailsTitle": "Detalhes de cobrança",
   "settings.infraBilling.currentPlan": "Plano atual",
   "settings.infraBilling.nextBilling": "Próxima cobrança",
   "settings.infraBilling.manageButton": "Gerenciar",
   "settings.infraBilling.portalError":
     "Não foi possível abrir o portal de cobrança: {message}",
-  "settings.infraBilling.requestsPerPageview": "Requisições por pageview",
   "settings.infraBilling.plan.free": "Free",
   "settings.infraBilling.plan.pro": "Pro",
   "settings.infraBilling.plan.enterprise": "Enterprise",
