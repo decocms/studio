@@ -837,6 +837,32 @@ describe("org-scoped API coexistence", () => {
     }
   });
 
+  it("DCR does not retry a deco-owned origin's 400 when nothing was injected", async () => {
+    // Malformed JSON and non-JSON content types are forwarded as-is, so a 400
+    // is origin's answer to the client's own body: one request, no retry.
+    const origin = mockDcrOrigin("https://mcp-app.decocms.com/register", () =>
+      Response.json({ error: "invalid_client_metadata" }, { status: 400 }),
+    );
+
+    try {
+      const malformed = await postRegister('{"client_name": ');
+      expect(malformed.status).toBe(400);
+      expect(origin.registerBodies).toEqual(['{"client_name": ']);
+
+      const form = await postRegister(
+        "client_name=test",
+        "application/x-www-form-urlencoded",
+      );
+      expect(form.status).toBe(400);
+      expect(origin.registerBodies).toEqual([
+        '{"client_name": ',
+        "client_name=test",
+      ]);
+    } finally {
+      origin.restore();
+    }
+  });
+
   it("DCR with non-JSON content type passes through byte-for-byte", async () => {
     // RFC 7591 mandates JSON, but a misbehaving client could POST /register
     // with a different content type. The metadata-injection branch is gated on

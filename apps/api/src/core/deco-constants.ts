@@ -22,18 +22,33 @@ export function isDecoHostedMcp(connectionUrl: string | null): boolean {
 }
 
 /**
- * Registrable domains whose hosts are run by deco: Studio and the decocms MCP
- * apps (`*.decocms.com`), internal MCP apps such as control-plane and
- * system-health (`*.infra.deco.cx`, `*.deco.cx`), and deco-hosted apps
- * (`sites-*.deco.site`). Tunnels (`deco.host`) and CDN/asset domains are left
- * out on purpose.
+ * Domains whose hosts are run by deco and serve deco code only: Studio and
+ * the decocms MCP apps (`*.decocms.com`), and internal MCP apps such as
+ * control-plane and system-health (`*.infra.deco.cx`, `*.deco.cx`).
+ *
+ * `deco.site` is left out because it hosts customer storefronts
+ * (`{slug}.deco.site`) running customer code; so are tunnels (`deco.host`)
+ * and CDN/asset domains.
  */
-const DECO_OWNED_DOMAINS = ["decocms.com", "deco.cx", "deco.site"] as const;
+const DECO_OWNED_DOMAINS = ["decocms.com", "deco.cx"] as const;
 
 /**
- * Check if a URL's hostname is a deco-owned domain or one of its subdomains.
- * Uses exact suffix matching on the parsed hostname, so `evildecocms.com` and
- * `decocms.com.evil.com` do not match.
+ * Subtrees of a deco-owned domain that serve customer code: sandbox previews
+ * (`{handle}.preview.decocms.com`, `{handle}.preview-studio.decocms.com`).
+ */
+const CUSTOMER_CODE_DOMAINS = [
+  "preview.decocms.com",
+  "preview-studio.decocms.com",
+] as const;
+
+const isHostInDomain = (host: string, domain: string) =>
+  host === domain || host.endsWith(`.${domain}`);
+
+/**
+ * Check if a URL's hostname is a deco-owned domain or one of its subdomains,
+ * excluding subtrees that serve customer code. Uses exact suffix matching on
+ * the parsed hostname, so `evildecocms.com` and `decocms.com.evil.com` do not
+ * match.
  */
 export function isDecoOwnedHost(url: string | URL | null | undefined): boolean {
   if (!url) return false;
@@ -44,7 +59,8 @@ export function isDecoOwnedHost(url: string | URL | null | undefined): boolean {
     return false;
   }
   host = host.toLowerCase().replace(/\.$/, "");
-  return DECO_OWNED_DOMAINS.some(
-    (domain) => host === domain || host.endsWith(`.${domain}`),
+  return (
+    DECO_OWNED_DOMAINS.some((domain) => isHostInDomain(host, domain)) &&
+    !CUSTOMER_CODE_DOMAINS.some((domain) => isHostInDomain(host, domain))
   );
 }
