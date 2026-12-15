@@ -197,9 +197,12 @@ describe("siteEditorAppRoute", () => {
     expect(siteEditorAppRoute("content", "conn_editor")?.view).toBe("content");
   });
 
-  it("keeps the built-in editor without a connection or for Code", () => {
+  it("sends Code to the editor section: the Editor has no Code view", () => {
+    expect(siteEditorAppRoute("code", "conn_editor")?.view).toBe("editor");
+  });
+
+  it("keeps the built-in editor without a connection", () => {
     expect(siteEditorAppRoute("preview", null)).toBeNull();
     expect(siteEditorAppRoute("preview", undefined)).toBeNull();
-    expect(siteEditorAppRoute("code", "conn_editor")).toBeNull();
   });
 });

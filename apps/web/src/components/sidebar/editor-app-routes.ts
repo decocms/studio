@@ -135,20 +135,15 @@ export function editorDestinationRoute(
 }
 
 /**
- * Where the Site Editor route (`/site-editor`, `/site-editor/content`) goes
- * with editor v8: the Editor app on the matching section, as its sidebar row
- * opens it. Null keeps Studio's built-in editor (flag off, no Editor
- * connection, or a tab the Editor does not cover, such as Code).
+ * Where the Site Editor route (`/site-editor`, `/content`, `/code`) goes with
+ * editor v8: the Editor app on the matching section, as its sidebar row opens
+ * it. Code has no Editor section, so it opens the editor like Preview. Null
+ * keeps Studio's built-in editor (no Editor connection).
  */
 export function siteEditorAppRoute(
   siteEditorView: "preview" | "content" | "code" | undefined,
   editorConnectionId: string | null | undefined,
 ): EditorAppRoute | null {
-  const row =
-    siteEditorView === "content"
-      ? "content"
-      : siteEditorView === "code"
-        ? null
-        : "site-editor";
-  return row ? editorAppRoute(row, true, editorConnectionId) : null;
+  const row = siteEditorView === "content" ? "content" : "site-editor";
+  return editorAppRoute(row, true, editorConnectionId);
 }

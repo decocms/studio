@@ -66,7 +66,7 @@ export default function SiteEditorRoute() {
 }
 
 /** Editor v8: the Site Editor is the deco Editor MCP App. Without an Editor
- *  connection (or on a tab it does not cover) the built-in editor stays. */
+ *  connection the built-in editor stays. */
 function EditorAppSiteEditor({
   editorConnectionId,
 }: {
