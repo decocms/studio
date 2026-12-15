@@ -163,6 +163,8 @@ export const settings = {
   "settings.repositories.githubFilterRepos": "Search repositories",
   "settings.repositories.githubNoRepos":
     "No repositories available to authorize.",
+  "settings.repositories.githubNoAdminRepos":
+    "You can see repositories in {account}, but you are not an admin of any of them, and GitHub only lets repository admins share access. Ask an owner of {account} or an admin of the repository to connect it, or to make you an admin of the repository.",
   "settings.repositories.githubSearchNoMatches":
     "No repositories match your search.",
   "settings.repositories.githubAccessChanged":
