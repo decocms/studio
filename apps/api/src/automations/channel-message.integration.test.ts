@@ -1249,7 +1249,8 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   it("never offers the account's own messages, so a reply through the share doesn't come back", async () => {
     const { connection, labelValueId } = await source();
     await share(SHARED_ORG, connection.id, labelValueId, true);
-    await trigger(SHARED_ORG, { addressed: "any" });
+    // Every message is addressed; "any" starts nothing (see the module doc).
+    await trigger(SHARED_ORG);
     const account = connection.external_id.replace(/\D/g, "");
     await ingest(connection.id, [
       ["m-own", "group-1", connection.external_id],
