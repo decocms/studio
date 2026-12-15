@@ -616,6 +616,9 @@ export interface ChannelsMessageTable {
   addressed_connection_id: ChannelsOptional<string>;
   /** Migration 292: the source ids it mentions (a JSON array). */
   mentions: ChannelsJsonb;
+  /** Migration 315: when it was offered to the `channel_message` triggers;
+   *  null while it never was. */
+  offered_at: ChannelsOptionalStamp;
 }
 
 /** One of an org's Plan goals (migration 268). */

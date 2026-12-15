@@ -1933,6 +1933,34 @@ export class ChannelsStorage {
       : null;
   }
 
+  /** Record the messages as offered to the triggers: a later batch with
+   *  them doesn't offer them again (`ingest`). */
+  async markOffered(
+    messages: {
+      connectionId: string;
+      conversationId: string;
+      externalId: string;
+    }[],
+  ): Promise<void> {
+    if (messages.length === 0) return;
+    await this.db
+      .updateTable("channels.messages")
+      .set({ offered_at: sql<Date>`now()` })
+      .where("offered_at", "is", null)
+      .where((eb) =>
+        eb.or(
+          messages.map((m) =>
+            eb.and([
+              eb("connection_id", "=", m.connectionId),
+              eb("conversation_id", "=", m.conversationId),
+              eb("external_id", "=", m.externalId),
+            ]),
+          ),
+        ),
+      )
+      .execute();
+  }
+
   /**
    * Apply a batch of events in one transaction, one statement per kind of
    * row. Upserts are idempotent: an omitted (or null) field keeps what was
@@ -1944,7 +1972,10 @@ export class ChannelsStorage {
    *
    * Returns the batch's messages addressed to a connection's bot as stored
    * after it, upserts of ones already stored as addressed included
-   * (`inserted: false`); never a deleted or withheld one.
+   * (`inserted: false`); never a deleted or withheld one. `inserted` holds
+   * the ones never offered to the triggers (`offered_at`, set by
+   * `markOffered`): stored now, or stored by a batch whose offer didn't
+   * finish; and every hand-over, whose offer answers it again.
    */
   async ingest(
     organizationId: string,
@@ -2192,6 +2223,7 @@ export class ChannelsStorage {
               "withheld",
             ),
             sql<boolean>`xmax = 0`.as("inserted"),
+            "offered_at",
           ])
           .execute();
         // Deleted, withheld, or deleted further down this batch: nothing to
@@ -2226,7 +2258,7 @@ export class ChannelsStorage {
           const gone = !!m.deleted_at || m.withheld || deleted.has(key);
           if (
             !event ||
-            (!m.inserted && !event.handed_over) ||
+            (m.offered_at !== null && !event.handed_over) ||
             (gone && !event.handed_over)
           ) {
             return [];

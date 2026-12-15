@@ -511,6 +511,40 @@ export class ChannelSegmentsStorage {
     });
   }
 
+  /** Where the automation placed a message no turn has delivered yet, and
+   *  that segment's first such message; null once delivered or never placed. */
+  async placedPending(
+    automationId: string,
+    message: {
+      connectionId: string;
+      conversationId: string;
+      messageId: string;
+    },
+  ): Promise<{ segmentId: string; firstUndeliveredId: string } | null> {
+    const { rows } = await sql<{ segment_id: string; first_id: string }>`
+      SELECT m.segment_id, (
+        SELECT f.message_id FROM channel_segment_messages f
+        WHERE f.segment_id = m.segment_id
+          AND (s.delivered_through_ts IS NULL
+            OR (f.created_at, f.message_id) > (s.delivered_through_ts, coalesce(s.delivered_through_id, '')))
+        ORDER BY f.created_at, f.message_id
+        LIMIT 1
+      ) AS first_id
+      FROM channel_segment_messages m
+      JOIN channel_segments s ON s.id = m.segment_id
+      WHERE s.automation_id = ${automationId}
+        AND m.connection_id = ${message.connectionId}
+        AND m.conversation_id = ${message.conversationId}
+        AND m.message_id = ${message.messageId}
+        AND ${PENDING}
+      LIMIT 1
+    `.execute(this.db);
+    const row = rows[0];
+    return row
+      ? { segmentId: row.segment_id, firstUndeliveredId: row.first_id }
+      : null;
+  }
+
   /** A segment as its pump reads it, with what it has to deliver. */
   async pumpSegment(segmentId: string): Promise<PumpSegment | null> {
     const { rows } = await sql<{

@@ -358,6 +358,24 @@ if (settings.localMode) {
 
 let shuttingDown = false;
 
+/** What `handOffInFlightWorkflows` re-enqueues, and onto which queue (none:
+ *  DBOS's internal queue). */
+const HANDED_OFF: {
+  what: string;
+  filter: { queueName: string } | { workflowName: string[] };
+  queueName?: string;
+}[] = [
+  {
+    what: "thread-gate gate",
+    filter: { queueName: THREAD_GATE_QUEUE },
+    queueName: THREAD_GATE_QUEUE,
+  },
+  {
+    what: "channel event",
+    filter: { workflowName: ["channelEventWorkflow"] },
+  },
+];
+
 /**
  * Hand off this executor's in-flight thread-gate gates so a live pod adopts
  * them, instead of leaving them PENDING on this (dying) executor forever.
@@ -390,6 +408,11 @@ let shuttingDown = false;
  * standalone `DBOSClient` (its own sysdb connection) because studio's DBOS
  * executor is already torn down at this point.
  *
+ * The same holds for `channelEventWorkflow`, which runs on the pod that took
+ * the request: a stranded one holds a batch the worker was answered 200 for.
+ * It goes to DBOS's internal queue, which every pod dequeues whatever its
+ * role.
+ *
  * Best-effort: any failure is logged and swallowed so shutdown still completes.
  * Only covers GRACEFUL termination — a hard SIGKILL (OOM, node loss) skips this
  * handler, and those orphans still need Conductor recovery or a sweep.
@@ -404,7 +427,7 @@ let shuttingDown = false;
  * it after shutdown would filter on the wrong id. Filtering on the wrong id
  * silently matches zero gates and the handoff no-ops (the original bug).
  */
-async function handOffInFlightThreadGates(executorId: string) {
+async function handOffInFlightWorkflows(executorId: string) {
   let client: Awaited<ReturnType<typeof DBOSClient.create>> | undefined;
   try {
     client = await DBOSClient.create({
@@ -414,29 +437,35 @@ async function handOffInFlightThreadGates(executorId: string) {
       ),
       systemDatabaseSchemaName: "dbos",
     });
-    const orphaned = await client.listWorkflows({
-      status: "PENDING",
-      queueName: THREAD_GATE_QUEUE,
-      executorId,
-      loadInput: false,
-      loadOutput: false,
-    });
-    // Always log the count (even 0) so the handoff is observable — a silent
-    // early-return is exactly what hid the executor-id filter bug the first time.
-    if (orphaned.length === 0) {
-      console.log(
-        `[shutdown] no in-flight thread-gate gates to hand off (executor ${executorId})`,
-      );
-      return;
+    for (const { what, filter, queueName } of HANDED_OFF) {
+      try {
+        const orphaned = await client.listWorkflows({
+          status: "PENDING",
+          ...filter,
+          executorId,
+          loadInput: false,
+          loadOutput: false,
+        });
+        // Always log the count (even 0) so the handoff is observable — a silent
+        // early-return is exactly what hid the executor-id filter bug the first time.
+        if (orphaned.length === 0) {
+          console.log(
+            `[shutdown] no in-flight ${what}s to hand off (executor ${executorId})`,
+          );
+          continue;
+        }
+        const ids = orphaned.map((w) => w.workflowID);
+        await client.resumeWorkflows(ids, queueName ? { queueName } : {});
+        console.log(
+          `[shutdown] re-enqueued ${ids.length} in-flight ${what}(s) for re-adoption by a live executor (from ${executorId}):`,
+          ids,
+        );
+      } catch (err) {
+        console.error(`[shutdown] ${what} handoff failed:`, err);
+      }
     }
-    const ids = orphaned.map((w) => w.workflowID);
-    await client.resumeWorkflows(ids, { queueName: THREAD_GATE_QUEUE });
-    console.log(
-      `[shutdown] re-enqueued ${ids.length} in-flight thread-gate gate(s) for re-adoption by a live executor (from ${executorId}):`,
-      ids,
-    );
   } catch (err) {
-    console.error("[shutdown] thread-gate handoff failed:", err);
+    console.error("[shutdown] workflow handoff failed:", err);
   } finally {
     await client?.destroy().catch(() => {});
   }
@@ -488,15 +517,16 @@ async function gracefulShutdown(signal: string) {
     // Capture the REAL executor id before DBOS.shutdown() resets it to 'local'.
     // With a Conductor configured this is a random UUID (NOT settings.podName),
     // and it's what our workflow rows are stamped with. See
-    // handOffInFlightThreadGates for why this matters.
+    // handOffInFlightWorkflows for why this matters.
     const executorId = DBOS.executorID;
     // Drain DBOS before app.shutdown closes studio's pg pool — in-flight steps use it.
     await DBOS.shutdown();
-    // Re-enqueue our own in-flight thread-gate gates so a live pod adopts them
-    // instead of stranding them PENDING on this dead executor (which bricks the
-    // thread). Runs after DBOS.shutdown() so our stopped poller can't re-grab
-    // them. See handOffInFlightThreadGates for the full rationale.
-    await handOffInFlightThreadGates(executorId);
+    // Re-enqueue our own in-flight gates and channel events so a live pod
+    // adopts them instead of stranding them
+    // PENDING on this dead executor (which bricks the thread or segment).
+    // Runs after DBOS.shutdown() so our stopped poller can't re-grab them.
+    // See handOffInFlightWorkflows for the full rationale.
+    await handOffInFlightWorkflows(executorId);
     await app.shutdown();
   } catch (err) {
     console.error("[shutdown] Error during shutdown:", err);

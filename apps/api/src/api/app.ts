@@ -281,6 +281,12 @@ import {
   setChannelSegmentPumpRuntime,
   startChannelSegmentPump,
 } from "@/automations/channel-segment-pump";
+import {
+  registerChannelEventWorkflow,
+  setChannelEventRuntime,
+  setChannelEventStarter,
+  startChannelEvent,
+} from "@/automations/channel-event-workflow";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
@@ -2119,6 +2125,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerChannelSegmentPumpWorkflow();
+  registerChannelEventWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
@@ -2163,6 +2170,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   // `channel_message` starters: ingestion places matched messages in their
   // segments, and each segment's pump delivers a debounced turn to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
+  setChannelEventRuntime({ db: database.db });
   setChannelSegmentPumpRuntime({
     segments: channelSegments,
     automations: automationsStorage,
@@ -2180,6 +2188,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     automations: automationsStorage,
     segments: channelSegments,
     startPump: startChannelSegmentPump,
+    markOffered: (messages) => channelsForShares.markOffered(messages),
     dexId: () => dexUserId(database.db),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
@@ -2742,6 +2751,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       partitionQueue: true,
       concurrency: 1,
     });
+    // DBOS is up: a worker's batch is recorded as a workflow before the
+    // route answers (`channel-event-workflow.ts`).
+    setChannelEventStarter(startChannelEvent);
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,
