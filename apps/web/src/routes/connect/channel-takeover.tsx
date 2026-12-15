@@ -171,58 +171,70 @@ export function ChannelTakeoverScreen({
       who={email}
       footer={error?.message}
     >
-      <ul className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-left text-sm text-muted-foreground">
-        <li>{t("common.channelTakeover.actsAsYou", names)}</li>
-        <li>{t("common.channelTakeover.becomeOwner", names)}</li>
-      </ul>
-      <p className="flex items-start gap-2 text-left text-sm text-warning">
-        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-        {t("common.channelTakeover.warning")}
-      </p>
-      {sent ? (
-        <>
-          <p className="text-left text-sm text-muted-foreground">
-            {t("common.channelTakeover.codeSent", names)}
+      <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-3 text-left text-sm">
+          <ul className="surface flex flex-col gap-2 px-4 py-3 text-muted-foreground">
+            <li>{t("common.channelTakeover.actsAsYou", names)}</li>
+            <li>{t("common.channelTakeover.becomeOwner", names)}</li>
+          </ul>
+          <p className="surface flex items-start gap-2.5 px-4 py-3 text-foreground">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+            {t("common.channelTakeover.warning")}
           </p>
-          <InputOtp
-            length={CODE_LENGTH}
-            value={code}
-            onChange={setCode}
-            onComplete={(value: string) => accept.mutate(value)}
-            disabled={busy}
-            autoFocus
-            aria-label={t("common.channelTakeover.codeLabel")}
-            aria-invalid={!!accept.error}
-          />
-          <Button
-            size="lg"
-            disabled={busy || code.length !== CODE_LENGTH}
-            onClick={() => accept.mutate(code)}
-          >
-            {accept.isPending || accept.isSuccess ? (
-              <Spinner className="size-4" />
-            ) : null}
-            {t("common.channelTakeover.confirm")}
-          </Button>
-          <Button variant="ghost" disabled={busy} onClick={() => send.mutate()}>
-            {t("common.channelTakeover.resend")}
-          </Button>
-        </>
-      ) : (
-        <>
-          <Button size="lg" disabled={busy} onClick={() => send.mutate()}>
-            {send.isPending ? <Spinner className="size-4" /> : null}
-            {t("common.channelTakeover.sendCode", names)}
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={busy}
-            onClick={() => (window.location.href = "/")}
-          >
-            {t("common.channelTakeover.notMine")}
-          </Button>
-        </>
-      )}
+        </div>
+        {sent ? (
+          <div className="flex flex-col gap-3">
+            <p className="text-left text-sm text-muted-foreground">
+              {t("common.channelTakeover.codeSent", names)}
+            </p>
+            <InputOtp
+              length={CODE_LENGTH}
+              value={code}
+              onChange={setCode}
+              onComplete={(value: string) => accept.mutate(value)}
+              disabled={busy}
+              autoFocus
+              aria-label={t("common.channelTakeover.codeLabel")}
+              aria-invalid={!!accept.error}
+            />
+            <div className="flex flex-col gap-2 pt-3">
+              <Button
+                size="lg"
+                disabled={busy || code.length !== CODE_LENGTH}
+                onClick={() => accept.mutate(code)}
+              >
+                {accept.isPending || accept.isSuccess ? (
+                  <Spinner className="size-4" />
+                ) : null}
+                {t("common.channelTakeover.confirm")}
+              </Button>
+              <Button
+                size="lg"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => send.mutate()}
+              >
+                {t("common.channelTakeover.resend")}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <Button size="lg" disabled={busy} onClick={() => send.mutate()}>
+              {send.isPending ? <Spinner className="size-4" /> : null}
+              {t("common.channelTakeover.sendCode", names)}
+            </Button>
+            <Button
+              size="lg"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => (window.location.href = "/")}
+            >
+              {t("common.channelTakeover.notMine")}
+            </Button>
+          </div>
+        )}
+      </div>
     </ConnectScreen>
   );
 }
