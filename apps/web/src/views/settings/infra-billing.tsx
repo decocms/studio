@@ -215,7 +215,8 @@ function UsageChart({
           stroke={color}
           strokeWidth={2}
           fill={`url(#${gradientId})`}
-          dot={false}
+          // A line needs two points; on the 1st of the month there is one.
+          dot={data.length === 1}
         />
       </AreaChart>
     </ResponsiveContainer>
@@ -254,6 +255,11 @@ function InfraBillingContent() {
   const pageviewsAvailable = data?.pageviewsAvailable ?? false;
   /** Zeros from an unread warehouse are absence of data, not absence of traffic. */
   const usageReadable = !!data && !data.usageUnavailable;
+  /** Without a pageview source its days are zeros too, so it draws nothing. */
+  const chartUsage = (metric: MetricKey) =>
+    usageReadable && (metric !== "pageviews" || pageviewsAvailable)
+      ? usage
+      : [];
   const usageTotal = (metric: MetricKey, format: (n: number) => string) =>
     usageReadable ? format(sum(usage, metric)) : "—";
 
@@ -385,7 +391,7 @@ function InfraBillingContent() {
                   )}
                   <div className="-mx-2">
                     <UsageChart
-                      usage={usage}
+                      usage={chartUsage(metric.key)}
                       metric={metric.key}
                       title={metric.title}
                       colorNum={metric.colorNum}
@@ -412,7 +418,7 @@ function InfraBillingContent() {
                     </span>
                   </div>
                   <UsageChart
-                    usage={usage}
+                    usage={chartUsage(metric.key)}
                     metric={metric.key}
                     title={metric.title}
                     colorNum={metric.colorNum}
@@ -521,7 +527,9 @@ function BillingFacts({
 }) {
   const t = useT();
   const portal = useInfraBillingPortal();
-  const open = openBalance(billing.invoices);
+  // en-CA prints the local calendar day as YYYY-MM-DD.
+  const today = new Date().toLocaleDateString("en-CA");
+  const open = openBalance(billing.invoices, today);
 
   return (
     <div className="flex flex-wrap items-start gap-x-12 gap-y-4 border-b border-border p-4">
@@ -657,6 +665,7 @@ function InvoiceTable({ invoices }: { invoices: Invoice[] }) {
           variant="ghost"
           size="sm"
           className="m-2 self-start"
+          aria-expanded={showAll}
           onClick={() => setShowAll(!showAll)}
         >
           {showAll
