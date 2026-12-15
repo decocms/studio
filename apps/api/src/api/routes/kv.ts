@@ -11,6 +11,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { StudioContext } from "@/core/studio-context";
 import type { KVStorage } from "@/storage/kv";
 import { INTERESTS_KEY_PREFIX } from "@/storage/interests";
+import { AUTHORIZATION_PIN_KEY_PREFIX } from "@/oauth/authorization-pins";
 
 type Variables = {
   studioContext: StudioContext;
@@ -25,7 +26,10 @@ const MAX_VALUE_SIZE = 1_048_576; // 1MB
 /** Key prefixes that hold internal, per-user data and must never be reachable
  *  through the generic kv REST API (other org members could otherwise read or
  *  tamper with them). */
-const RESERVED_KEY_PREFIXES = [INTERESTS_KEY_PREFIX];
+const RESERVED_KEY_PREFIXES = [
+  INTERESTS_KEY_PREFIX,
+  AUTHORIZATION_PIN_KEY_PREFIX,
+];
 
 const isReservedKey = (key: string) =>
   RESERVED_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));

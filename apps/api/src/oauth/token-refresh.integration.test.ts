@@ -36,6 +36,7 @@ const mockResolveOriginTokenEndpoint =
   vi.fn<(url: string) => Promise<string | null>>();
 mock.module("./resolve-token-endpoint", () => ({
   resolveOriginTokenEndpoint: mockResolveOriginTokenEndpoint,
+  resolveOriginTokenAuth: async () => null,
 }));
 
 const { refreshAndStore, clearRefreshBackoff } = await import(

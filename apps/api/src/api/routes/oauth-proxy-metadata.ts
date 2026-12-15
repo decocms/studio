@@ -287,33 +287,44 @@ export function isTrustedAuthorizationEndpoint({
   );
 }
 
+type ClientSecretMethod = "client_secret_basic" | "client_secret_post";
+
 /**
- * Authenticate a hand-registered client on a token request the browser sent
- * with only its client_id: `client_secret_basic` unless the origin lists only
- * `client_secret_post` (RFC 8414 makes Basic the default when the list is
- * absent).
+ * Add a client secret to a token request, in the `preferred` place unless
+ * the origin's `token_endpoint_auth_methods_supported` lists only the other.
+ * The proxy prefers Basic, like the MCP SDK and RFC 8414's default; refresh
+ * prefers the body, which existing grants were refreshed with.
  */
 export function addClientSecret(
-  form: FormData,
+  params: Pick<URLSearchParams, "set" | "delete">,
   headers: Record<string, string>,
   {
     clientId,
     clientSecret,
     supportedMethods,
-  }: { clientId: string; clientSecret: string; supportedMethods: unknown },
+    preferred = "client_secret_basic",
+  }: {
+    clientId: string;
+    clientSecret: string;
+    supportedMethods: unknown;
+    preferred?: ClientSecretMethod;
+  },
 ): void {
   const methods = Array.isArray(supportedMethods) ? supportedMethods : [];
-  if (
-    methods.length > 0 &&
-    !methods.includes("client_secret_basic") &&
-    methods.includes("client_secret_post")
-  ) {
-    form.set("client_secret", clientSecret);
+  const other: ClientSecretMethod =
+    preferred === "client_secret_basic"
+      ? "client_secret_post"
+      : "client_secret_basic";
+  const method =
+    !methods.includes(preferred) && methods.includes(other) ? other : preferred;
+  if (method === "client_secret_post") {
+    params.set("client_id", clientId);
+    params.set("client_secret", clientSecret);
     return;
   }
   // RFC 6749 §2.3.1: form-urlencode each part before Base64. One method per
   // request, so the id leaves the body.
-  form.delete("client_id");
+  params.delete("client_id");
   headers["Authorization"] =
     `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}`;
 }
@@ -332,4 +343,16 @@ export function handRegisteredClientSecret(
     oauthConfig.clientId === clientId
     ? oauthConfig.clientSecret
     : null;
+}
+
+/**
+ * RFC 8414 §3.3: the metadata's `issuer` must be the URL it was fetched for,
+ * or one server could claim to be another (a trailing slash aside).
+ */
+export function issuerMatchesMetadataUrl(
+  issuer: unknown,
+  authServerUrl: string,
+): boolean {
+  const trim = (url: string) => url.replace(/\/+$/, "");
+  return typeof issuer === "string" && trim(issuer) === trim(authServerUrl);
 }

@@ -18,7 +18,10 @@ import type {
   DownstreamTokenStorage,
 } from "../storage/downstream-token";
 import { refreshAccessToken } from "./refresh-access-token";
-import { resolveOriginTokenEndpoint } from "./resolve-token-endpoint";
+import {
+  resolveOriginTokenAuth,
+  resolveOriginTokenEndpoint,
+} from "./resolve-token-endpoint";
 
 export type { TokenRefreshResult } from "./refresh-access-token";
 
@@ -138,8 +141,9 @@ export function isRefreshBackedOff(connectionId: string): boolean {
 async function refreshAndStoreOnce(
   token: DownstreamToken,
   tokenStorage: OAuthGrantStore,
+  authMethods: unknown,
 ): Promise<{ accessToken: string | null; permanent: boolean }> {
-  const result = await refreshAccessToken(token);
+  const result = await refreshAccessToken(token, { authMethods });
   if (!result.success || !result.accessToken) {
     // Only delete the cached row when the OAuth server told us the
     // refresh_token is permanently invalid (RFC 6749: 400 invalid_grant).
@@ -188,6 +192,8 @@ async function refreshAndStoreOnce(
 export function refreshAndStore(
   token: DownstreamToken,
   tokenStorage: OAuthGrantStore,
+  /** The origin's `token_endpoint_auth_methods_supported`, when known. */
+  authMethods?: unknown,
 ): Promise<string | null> {
   const existing = inflightRefreshes.get(token.connectionId);
   if (existing) return existing;
@@ -199,7 +205,7 @@ export function refreshAndStore(
     return Promise.resolve(null);
   }
 
-  const refresh = refreshAndStoreOnce(token, tokenStorage)
+  const refresh = refreshAndStoreOnce(token, tokenStorage, authMethods)
     .then(({ accessToken, permanent }) => {
       if (accessToken || permanent) {
         // Permanent failure already deleted the token row — no backoff to arm.
@@ -282,9 +288,19 @@ export async function getValidDownstreamAccessToken(params: {
     if (originEndpoint) tokenEndpoint = originEndpoint;
   }
 
+  // A confidential client authenticates the way the origin accepts.
+  let authMethods: unknown;
+  if (token.clientSecret && connectionUrl) {
+    const origin = await resolveOriginTokenAuth(connectionUrl);
+    if (origin?.tokenEndpoint === tokenEndpoint) {
+      authMethods = origin.authMethods;
+    }
+  }
+
   const accessToken = await refreshAndStore(
     { ...token, tokenEndpoint },
     tokenStorage,
+    authMethods,
   );
   if (!accessToken) return { state: "refresh_failed", accessToken: null };
   // The refresh stored the new expiry; a store that failed keeps the old

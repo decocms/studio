@@ -1,5 +1,5 @@
 import "../../../test/setup"; // happy-dom: window.location and window.open
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { authenticateMcp } from "./mcp-oauth";
 
 const STUDIO = "https://studio.example.com";
@@ -189,5 +189,38 @@ describe("MCP OAuth authorization response issuer (RFC 9207)", () => {
       ).error,
     ).toBe("OAuth response is missing the authorization server's issuer");
     expect((await completeWith(undefined)).error).toBeNull();
+  });
+});
+
+describe("redirect-mode OAuth", () => {
+  test("stores the issuer to check before leaving for the provider", async () => {
+    serveDiscovery({
+      registration_endpoint:
+        "http://localhost:4000/api/org_example/oauth-proxy/conn_1/register",
+      authorization_response_iss_parameter_supported: true,
+    });
+    const assign = spyOn(window.location, "assign").mockImplementation(
+      () => {},
+    );
+    try {
+      const result = await authenticateMcp({
+        connectionId: "conn_1",
+        orgSlug: "org_example",
+        windowMode: "redirect",
+        returnTo: "/connect-app/org_example/conn_1",
+      });
+      expect(result.redirecting).toBe(true);
+      const state = new URL(String(assign.mock.calls[0]?.[0])).searchParams.get(
+        "state",
+      );
+      expect(
+        JSON.parse(localStorage.getItem(`mcp:oauth:redirect:${state}`) ?? "{}"),
+      ).toMatchObject({
+        expectedIssuer: { issuer: "https://auth.example.com", required: true },
+      });
+    } finally {
+      assign.mockRestore();
+      localStorage.clear();
+    }
   });
 });

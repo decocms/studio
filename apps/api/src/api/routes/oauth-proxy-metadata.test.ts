@@ -19,6 +19,7 @@ import {
   addClientSecret,
   handRegisteredClientSecret,
   isTrustedAuthorizationEndpoint,
+  issuerMatchesMetadataUrl,
   scopesFromOrigin,
   syntheticProtectedResourceMetadata,
 } from "./oauth-proxy-metadata";
@@ -424,6 +425,18 @@ describe("hand-registered client secret", () => {
     }
   });
 
+  test("refresh keeps the body unless the origin only takes Basic", () => {
+    const { form, headers } = tokenRequest();
+    addClientSecret(form, headers, {
+      clientId: "static client",
+      clientSecret: "s3cret",
+      supportedMethods: undefined,
+      preferred: "client_secret_post",
+    });
+    expect(form.get("client_secret")).toBe("s3cret");
+    expect(headers.Authorization).toBeUndefined();
+  });
+
   test("goes in the body when the origin only takes client_secret_post", () => {
     const { form, headers } = tokenRequest();
     addClientSecret(form, headers, {
@@ -434,5 +447,40 @@ describe("hand-registered client secret", () => {
     expect(form.get("client_id")).toBe("static client");
     expect(form.get("client_secret")).toBe("s3cret");
     expect(headers.Authorization).toBeUndefined();
+  });
+});
+
+describe("issuerMatchesMetadataUrl (RFC 8414 §3.3)", () => {
+  test("accepts the URL the metadata was fetched for", () => {
+    expect(
+      issuerMatchesMetadataUrl(
+        "https://auth.example.com",
+        "https://auth.example.com",
+      ),
+    ).toBe(true);
+    expect(
+      issuerMatchesMetadataUrl(
+        "https://auth.example.com/tenant/",
+        "https://auth.example.com/tenant",
+      ),
+    ).toBe(true);
+  });
+
+  test("rejects metadata that claims another issuer, or none", () => {
+    expect(
+      issuerMatchesMetadataUrl(
+        "https://honest.example",
+        "https://attacker.example",
+      ),
+    ).toBe(false);
+    expect(
+      issuerMatchesMetadataUrl(
+        "https://auth.example.com/a",
+        "https://auth.example.com",
+      ),
+    ).toBe(false);
+    expect(
+      issuerMatchesMetadataUrl(undefined, "https://auth.example.com"),
+    ).toBe(false);
   });
 });

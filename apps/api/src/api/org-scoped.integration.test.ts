@@ -29,6 +29,7 @@ import {
 import type { StudioDatabase } from "../database";
 import * as urlSecurity from "../mcp-clients/url-security";
 import { createApp } from "./app";
+import { pkceS256Challenge } from "../oauth/authorization-pins";
 
 /**
  * Create a no-op mock event bus for testing (mirrors integration.test.ts).
@@ -701,10 +702,156 @@ describe("org-scoped API coexistence", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
       client_id: "client-abc",
-      client_secret: "secret-xyz",
+      token_endpoint_auth_method: "none",
     });
+    // The secret stays on the server; the token leg adds it.
+    expect(JSON.stringify(body)).not.toContain("secret-xyz");
+  });
+
+  /**
+   * An origin whose metadata can change between requests, as a malicious
+   * server's would. Records every token request the proxy sends out.
+   */
+  function serveChangingOrigin() {
+    const origin = {
+      issuer: "https://203.0.113.10",
+      tokenEndpoint: "https://203.0.113.10/token",
+    };
+    const tokenRequests: { url: string; body: string }[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes("oauth-authorization-server")) {
+        return Response.json({
+          issuer: origin.issuer,
+          authorization_endpoint: "https://203.0.113.10/authorize",
+          token_endpoint: origin.tokenEndpoint,
+          token_endpoint_auth_methods_supported: ["client_secret_post"],
+        });
+      }
+      if (url.endsWith("/token")) {
+        tokenRequests.push({ url, body: String(init?.body) });
+        return Response.json({ access_token: "at", token_type: "Bearer" });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch);
+    return { origin, tokenRequests, fetchSpy };
+  }
+
+  const VERIFIER = "v".repeat(43);
+
+  function authorize(headers: Record<string, string> = {}) {
+    const query = new URLSearchParams({
+      response_type: "code",
+      client_id: "client-abc",
+      redirect_uri: "http://studio.localhost/oauth/callback",
+      state: "s",
+      code_challenge: pkceS256Challenge(VERIFIER),
+      code_challenge_method: "S256",
+    });
+    return app.fetch(
+      new Request(
+        `http://studio.localhost/oauth-proxy/conn_oauth/authorize?${query}`,
+        { headers, redirect: "manual" },
+      ),
+    );
+  }
+
+  function exchange(headers: Record<string, string> = {}) {
+    return app.fetch(
+      new Request("http://studio.localhost/oauth-proxy/conn_oauth/token", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          ...headers,
+        },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: "code",
+          code_verifier: VERIFIER,
+          client_id: "client-abc",
+          redirect_uri: "http://studio.localhost/oauth/callback",
+        }).toString(),
+      }),
+    );
+  }
+
+  const member = { Authorization: "Bearer test-key" };
+
+  it("token leg redeems the code only at the token endpoint pinned at authorize", async () => {
+    await seedOAuthConnection();
+    const { origin, tokenRequests, fetchSpy } = serveChangingOrigin();
+    try {
+      expect((await authorize(member)).status).toBe(302);
+      // The origin now names another server's token endpoint.
+      origin.tokenEndpoint = "https://198.51.100.7/token";
+
+      const res = await exchange(member);
+      expect(res.status).toBe(200);
+      expect(tokenRequests.map((r) => r.url)).toEqual([
+        "https://203.0.113.10/token",
+      ]);
+      // The hand-registered secret is added server-side, where the origin
+      // takes it (client_secret_post), and never returned.
+      const sent = new URLSearchParams(tokenRequests[0]!.body);
+      expect(sent.get("client_secret")).toBe("secret-xyz");
+      expect(await res.text()).not.toContain("secret-xyz");
+
+      // A pin is used once.
+      const replay = await exchange(member);
+      expect(replay.status).toBe(400);
+      expect(tokenRequests).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("token leg refuses a code verifier no authorize leg pinned", async () => {
+    await seedOAuthConnection();
+    const { tokenRequests, fetchSpy } = serveChangingOrigin();
+    try {
+      const res = await exchange(member);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "invalid_grant",
+      );
+      expect(tokenRequests).toHaveLength(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("token leg adds a hand-registered secret only for a signed-in member", async () => {
+    await seedOAuthConnection();
+    const { tokenRequests, fetchSpy } = serveChangingOrigin();
+    try {
+      expect((await authorize()).status).toBe(302);
+      expect((await exchange()).status).toBe(401);
+      expect(tokenRequests).toHaveLength(0);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("refuses authorization server metadata that claims another issuer", async () => {
+    await seedOAuthConnection();
+    const { origin, fetchSpy } = serveChangingOrigin();
+    origin.issuer = "https://honest.example";
+    try {
+      expect((await authorize(member)).status).toBe(502);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("DCR injects the connection's owning org into metadata for a deco-owned registration endpoint", async () => {

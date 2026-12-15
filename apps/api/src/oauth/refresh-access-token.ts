@@ -9,6 +9,7 @@
  */
 
 import type { DownstreamToken } from "../storage/types";
+import { addClientSecret } from "../api/routes/oauth-proxy-metadata";
 
 /**
  * 400 error codes that mean the refresh_token itself is permanently dead, so
@@ -69,6 +70,8 @@ export interface TokenRefreshResult {
 
 export async function refreshAccessToken(
   token: DownstreamToken,
+  /** The origin's `token_endpoint_auth_methods_supported`, when known. */
+  { authMethods }: { authMethods?: unknown } = {},
 ): Promise<TokenRefreshResult> {
   if (!token.refreshToken) {
     return {
@@ -101,8 +104,17 @@ export async function refreshAccessToken(
       client_id: token.clientId,
     });
 
+    const headers: Record<string, string> = {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    };
     if (token.clientSecret) {
-      params.set("client_secret", token.clientSecret);
+      addClientSecret(params, headers, {
+        clientId: token.clientId,
+        clientSecret: token.clientSecret,
+        supportedMethods: authMethods,
+        preferred: "client_secret_post",
+      });
     }
 
     if (token.scope) {
@@ -111,10 +123,7 @@ export async function refreshAccessToken(
 
     const response = await fetch(token.tokenEndpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
+      headers,
       body: params.toString(),
       signal: AbortSignal.timeout(TOKEN_REFRESH_FETCH_TIMEOUT_MS),
     });

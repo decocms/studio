@@ -284,4 +284,34 @@ describe("refreshAccessToken", () => {
     expect(result.success).toBe(true);
     expect(result.refreshToken).toBe("rt");
   });
+
+  it("sends a client secret in the body unless the origin only takes Basic", async () => {
+    const sent: { body: string; authorization: string | null }[] = [];
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      sent.push({
+        body: String(init.body),
+        authorization: new Headers(init.headers).get("Authorization"),
+      });
+      return Response.json({ access_token: "fresh" });
+    }) as unknown as typeof globalThis.fetch;
+    const token = { ...baseToken, clientSecret: "s3cret" };
+
+    await refreshAccessToken(token);
+    await refreshAccessToken(token, {
+      authMethods: ["client_secret_basic", "client_secret_post"],
+    });
+    await refreshAccessToken(token, { authMethods: ["client_secret_basic"] });
+
+    expect(new URLSearchParams(sent[0]!.body).get("client_secret")).toBe(
+      "s3cret",
+    );
+    expect(new URLSearchParams(sent[1]!.body).get("client_secret")).toBe(
+      "s3cret",
+    );
+    expect(sent[0]!.authorization).toBeNull();
+    const basicOnly = new URLSearchParams(sent[2]!.body);
+    expect(basicOnly.has("client_secret")).toBe(false);
+    expect(basicOnly.has("client_id")).toBe(false);
+    expect(sent[2]!.authorization).toBe(`Basic ${btoa("cid:s3cret")}`);
+  });
 });

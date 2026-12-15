@@ -96,6 +96,9 @@ async function skipIfUpstreamUnreachable(
   return false;
 }
 
+/** The proxy pins each authorization under its PKCE challenge. */
+const PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
 /** MCP servers that support OAuth - all should pass OAuth discovery tests */
 const MCP_SERVERS = [
   { url: "https://mcp.stripe.com/", name: "Stripe" },
@@ -289,7 +292,7 @@ describe("MCP OAuth Proxy E2E", () => {
         async () => {
           const connectionId = connectionMap.get(server.url)!;
           const res = await app.request(
-            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test`,
+            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test&code_challenge=${PKCE_CHALLENGE}&code_challenge_method=S256`,
             { redirect: "manual" },
           );
           if (await skipIfUpstreamUnreachable(res, server.name)) return;
@@ -318,7 +321,7 @@ describe("MCP OAuth Proxy E2E", () => {
           // Pass a proxy resource URL - this is what clients send
           const proxyResourceUrl = `http://localhost/mcp/${connectionId}`;
           const res = await app.request(
-            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test&resource=${encodeURIComponent(proxyResourceUrl)}`,
+            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test&resource=${encodeURIComponent(proxyResourceUrl)}&code_challenge=${PKCE_CHALLENGE}&code_challenge_method=S256`,
             { redirect: "manual" },
           );
           if (await skipIfUpstreamUnreachable(res, server.name)) return;

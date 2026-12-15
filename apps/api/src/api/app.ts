@@ -162,7 +162,9 @@ import {
   addClientSecret,
   handRegisteredClientSecret,
   isTrustedAuthorizationEndpoint,
+  issuerMatchesMetadataUrl,
 } from "./routes/oauth-proxy-metadata";
+import { AuthorizationPins } from "../oauth/authorization-pins";
 import openaiCompatRoutes from "./routes/openai-compat";
 import { createProxyRoutes } from "./routes/proxy";
 import { createTriggerCallbackRoutes } from "./routes/trigger-callback";
@@ -641,11 +643,18 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     return c.json({ error: "Failed to get auth server metadata" }, 502);
   }
   const endpoints = (await authServerRes.json()) as {
+    issuer?: unknown;
     authorization_endpoint?: string;
     token_endpoint?: string;
     registration_endpoint?: string;
     token_endpoint_auth_methods_supported?: unknown;
   };
+  if (!issuerMatchesMetadataUrl(endpoints.issuer, originAuthServer)) {
+    return c.json(
+      { error: "Auth server metadata issuer does not match its URL" },
+      502,
+    );
+  }
 
   // Map endpoint name to URL
   let originEndpointUrl: string | undefined;
@@ -666,7 +675,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   if (endpointGuardError) return endpointGuardError;
 
   // Build URL with query string
-  const targetUrl = new URL(originEndpointUrl);
+  let targetUrl = new URL(originEndpointUrl);
   const reqUrl = new URL(c.req.url);
   targetUrl.search = reqUrl.search;
 
@@ -722,6 +731,37 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       targetUrl.searchParams.set("redirect_uri", redirectUri);
     }
 
+    // The code may only be redeemed at the token endpoint this server names
+    // now; the token leg looks it up by the PKCE verifier.
+    const codeChallenge = targetUrl.searchParams.get("code_challenge");
+    if (
+      !codeChallenge ||
+      targetUrl.searchParams.get("code_challenge_method") !== "S256"
+    ) {
+      return c.json(
+        {
+          error: "invalid_request",
+          error_description: "PKCE with S256 is required",
+        },
+        400,
+      );
+    }
+    if (!endpoints.token_endpoint) {
+      return c.json(
+        { error: "Auth server metadata has no token endpoint" },
+        502,
+      );
+    }
+    await new AuthorizationPins(ctx.db).remember(
+      connection.organization_id,
+      connectionId,
+      codeChallenge,
+      {
+        tokenEndpoint: endpoints.token_endpoint,
+        authMethods: endpoints.token_endpoint_auth_methods_supported,
+      },
+    );
+
     // IMPORTANT: Rewrite the 'resource' parameter to point to the origin MCP endpoint
     // Some auth servers (like Supabase) validate that the resource is their actual endpoint,
     // not our proxy. We keep the proxy URL for redirect_uri since that's where we handle the callback.
@@ -758,11 +798,25 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   // Set only when org metadata was injected into a DCR body: the client's
   // original body, used for a single retry if origin rejects the injected one.
   let uninjectedRegisterBody: string | undefined;
+  let tokenAuthMethods = endpoints.token_endpoint_auth_methods_supported;
+  let pinnedTokenEndpoint: string | null = null;
+  if (
+    endpoint === "token" &&
+    (c.req.method !== "POST" ||
+      !contentType?.toLowerCase().includes("application/x-www-form-urlencoded"))
+  ) {
+    // RFC 6749 §4.1.3: token requests are form-encoded, and only those can be
+    // checked against the authorize leg's pin.
+    return c.json(
+      {
+        error: "invalid_request",
+        error_description: "Token requests must be form-encoded",
+      },
+      400,
+    );
+  }
   if (c.req.method !== "GET" && c.req.method !== "HEAD") {
-    if (
-      endpoint === "token" &&
-      contentType?.includes("application/x-www-form-urlencoded")
-    ) {
+    if (endpoint === "token") {
       // Per RFC 6749 §2.3.1, confidential clients may send credentials via
       // HTTP Basic auth instead of the form body. Capture from the header
       // first so the body parse below can still override when a client sends
@@ -789,6 +843,36 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       if (formData.has("resource")) {
         formData.set("resource", resourceIndicator);
       }
+      if (formData.get("grant_type") === "authorization_code") {
+        const verifier = formData.get("code_verifier");
+        const pin =
+          typeof verifier === "string" && verifier
+            ? await new AuthorizationPins(ctx.db).consume(
+                connection.organization_id,
+                connectionId,
+                verifier,
+              )
+            : null;
+        if (!pin) {
+          return c.json(
+            {
+              error: "invalid_grant",
+              error_description:
+                "No authorization through this proxy matches this code verifier",
+            },
+            400,
+          );
+        }
+        const pinGuardError = await assertOriginEndpointIsSafe(
+          pin.tokenEndpoint,
+        );
+        if (pinGuardError) return pinGuardError;
+        targetUrl = new URL(pin.tokenEndpoint);
+        targetUrl.search = reqUrl.search;
+        originEndpointUrl = pin.tokenEndpoint;
+        pinnedTokenEndpoint = pin.tokenEndpoint;
+        tokenAuthMethods = pin.authMethods;
+      }
       const cidRaw = formData.get("client_id");
       const csRaw = formData.get("client_secret");
       if (typeof cidRaw === "string" && cidRaw) capturedClientId = cidRaw;
@@ -802,7 +886,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
         addClientSecret(formData, headers, {
           clientId: capturedClientId,
           clientSecret: handRegisteredSecret,
-          supportedMethods: endpoints.token_endpoint_auth_methods_supported,
+          supportedMethods: tokenAuthMethods,
         });
         // Server-side refresh needs it too.
         capturedClientSecret = handRegisteredSecret;
@@ -957,9 +1041,9 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
             : null;
         // Prefer the origin's real token endpoint so future refreshes don't
         // self-loop through the proxy.
-        let tokenEndpoint: string | null = null;
+        let tokenEndpoint: string | null = pinnedTokenEndpoint;
         try {
-          tokenEndpoint =
+          tokenEndpoint ??=
             (await resolveOriginTokenEndpoint(connection.connection_url)) ??
             originEndpointUrl;
         } catch {

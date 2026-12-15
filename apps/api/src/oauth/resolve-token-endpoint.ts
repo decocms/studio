@@ -40,6 +40,16 @@ async function drainBody(response: Response): Promise<void> {
 export async function resolveOriginTokenEndpoint(
   connectionUrl: string,
 ): Promise<string | null> {
+  return (await resolveOriginTokenAuth(connectionUrl))?.tokenEndpoint ?? null;
+}
+
+/**
+ * The origin's token endpoint and its `token_endpoint_auth_methods_supported`,
+ * by the same discovery as {@link resolveOriginTokenEndpoint}.
+ */
+export async function resolveOriginTokenAuth(
+  connectionUrl: string,
+): Promise<{ tokenEndpoint: string; authMethods: unknown } | null> {
   try {
     let authServerUrl: string | undefined;
 
@@ -66,6 +76,7 @@ export async function resolveOriginTokenEndpoint(
     if (authRes.ok) {
       const data = (await authRes.json()) as {
         token_endpoint?: unknown;
+        token_endpoint_auth_methods_supported?: unknown;
       };
       // token_endpoint is untrusted, origin-controlled input — reject a private/internal target, resolving DNS so a rebinding domain doesn't slip past.
       if (typeof data.token_endpoint === "string") {
@@ -75,7 +86,10 @@ export async function resolveOriginTokenEndpoint(
             (parsed.protocol === "http:" || parsed.protocol === "https:") &&
             !(await guardAgainstPrivateUrl(data.token_endpoint))
           ) {
-            return data.token_endpoint;
+            return {
+              tokenEndpoint: data.token_endpoint,
+              authMethods: data.token_endpoint_auth_methods_supported,
+            };
           }
         } catch {
           // not a valid URL — fall through to null

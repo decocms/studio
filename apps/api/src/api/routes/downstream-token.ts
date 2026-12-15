@@ -17,6 +17,34 @@ import {
 import { announceConnected } from "../../tools/channels/provider";
 import { handRegisteredClientSecret } from "./oauth-proxy-metadata";
 
+/**
+ * A hand-registered client's secret never reaches the browser, so the grant
+ * the browser saves gets it here, for server-side refresh. Refresh posts the
+ * secret to the stored token endpoint, so that endpoint comes from the
+ * connection's own discovery, never from the request; without one, the grant
+ * is saved without the secret.
+ */
+export async function handRegisteredGrant(
+  connection: {
+    connection_url?: string | null;
+    oauth_config?: { clientId?: string; clientSecret?: string } | null;
+  },
+  clientId: string | null | undefined,
+  discoverTokenEndpoint: (
+    connectionUrl: string,
+  ) => Promise<string | null> = resolveOriginTokenEndpoint,
+): Promise<{ clientSecret: string; tokenEndpoint: string } | null> {
+  const clientSecret = handRegisteredClientSecret(
+    connection.oauth_config,
+    clientId,
+  );
+  if (!clientSecret || !connection.connection_url) return null;
+  const tokenEndpoint = await discoverTokenEndpoint(
+    connection.connection_url,
+  ).catch(() => null);
+  return tokenEndpoint ? { clientSecret, tokenEndpoint } : null;
+}
+
 // Define Hono variables type
 type Variables = {
   studioContext: StudioContext;
@@ -124,6 +152,10 @@ export const createDownstreamTokenRoutes = () => {
       }
     }
 
+    const handRegistered = body.clientSecret
+      ? null
+      : await handRegisteredGrant(connection, body.clientId);
+
     // Create storage instance
     const tokenStorage = new DownstreamTokenStorage(ctx.db, ctx.vault);
 
@@ -135,12 +167,8 @@ export const createDownstreamTokenRoutes = () => {
       scope: body.scope ?? null,
       expiresAt,
       clientId: body.clientId ?? null,
-      // A hand-registered client's secret never reaches the browser; keep it
-      // for server-side refresh.
-      clientSecret:
-        body.clientSecret ??
-        handRegisteredClientSecret(connection.oauth_config, body.clientId),
-      tokenEndpoint: resolvedTokenEndpoint,
+      clientSecret: handRegistered?.clientSecret ?? body.clientSecret ?? null,
+      tokenEndpoint: handRegistered?.tokenEndpoint ?? resolvedTokenEndpoint,
     };
 
     const token = await tokenStorage.upsert(tokenData);

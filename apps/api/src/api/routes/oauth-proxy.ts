@@ -27,6 +27,7 @@ import {
   buildPathPrefix,
   isAuthError,
   isAuthServerMetadata,
+  issuerMatchesMetadataUrl,
   looksLikeOAuthWwwAuthenticate,
   NO_METADATA_STATUSES,
   protectedResourceMetadataUrls,
@@ -865,6 +866,12 @@ const authServerMetadataHandler = async (c: {
 
     // Parse and rewrite URLs to point to our proxy
     const data = (await response.json()) as Record<string, unknown>;
+    if (!issuerMatchesMetadataUrl(data.issuer, originAuthServer)) {
+      return c.json(
+        { error: "Auth server metadata issuer does not match its URL" },
+        502,
+      );
+    }
     const requestUrl = fixProtocol(new URL(c.req.url));
     // The AS metadata route itself stays at the legacy global path
     // (`/.well-known/oauth-authorization-server/oauth-proxy/:connectionId`)
