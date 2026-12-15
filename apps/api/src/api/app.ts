@@ -752,7 +752,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
         502,
       );
     }
-    await new AuthorizationPins(ctx.db).remember(
+    const pinned = await new AuthorizationPins(ctx.db).remember(
       connection.organization_id,
       connectionId,
       codeChallenge,
@@ -761,6 +761,16 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
         authMethods: endpoints.token_endpoint_auth_methods_supported,
       },
     );
+    if (!pinned) {
+      return c.json(
+        {
+          error: "invalid_request",
+          error_description:
+            "This code_challenge is already in use, or too many authorizations are pending",
+        },
+        400,
+      );
+    }
 
     // IMPORTANT: Rewrite the 'resource' parameter to point to the origin MCP endpoint
     // Some auth servers (like Supabase) validate that the resource is their actual endpoint,
@@ -843,9 +853,13 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       if (formData.has("resource")) {
         formData.set("resource", resourceIndicator);
       }
-      if (formData.get("grant_type") === "authorization_code") {
+      // The code or refresh token only goes where the connection's grant
+      // was pinned, never to a token endpoint this request's metadata names.
+      const grantType = formData.get("grant_type");
+      let pin: { tokenEndpoint: string; authMethods?: unknown } | null = null;
+      if (grantType === "authorization_code") {
         const verifier = formData.get("code_verifier");
-        const pin =
+        pin =
           typeof verifier === "string" && verifier
             ? await new AuthorizationPins(ctx.db).consume(
                 connection.organization_id,
@@ -853,26 +867,43 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
                 verifier,
               )
             : null;
-        if (!pin) {
-          return c.json(
-            {
-              error: "invalid_grant",
-              error_description:
-                "No authorization through this proxy matches this code verifier",
-            },
-            400,
-          );
-        }
-        const pinGuardError = await assertOriginEndpointIsSafe(
-          pin.tokenEndpoint,
-        );
-        if (pinGuardError) return pinGuardError;
-        targetUrl = new URL(pin.tokenEndpoint);
-        targetUrl.search = reqUrl.search;
-        originEndpointUrl = pin.tokenEndpoint;
-        pinnedTokenEndpoint = pin.tokenEndpoint;
-        tokenAuthMethods = pin.authMethods;
+      } else if (grantType === "refresh_token") {
+        const stored = await new DownstreamTokenStorage(ctx.db, ctx.vault)
+          .get(connectionId)
+          .catch(() => null);
+        const storedEndpoint = stored?.tokenEndpoint;
+        pin =
+          storedEndpoint && !storedEndpoint.includes("/oauth-proxy/")
+            ? {
+                tokenEndpoint: storedEndpoint,
+                authMethods:
+                  endpoints.token_endpoint === storedEndpoint
+                    ? endpoints.token_endpoint_auth_methods_supported
+                    : undefined,
+              }
+            : null;
+      } else {
+        return c.json({ error: "unsupported_grant_type" }, 400);
       }
+      if (!pin) {
+        return c.json(
+          {
+            error: "invalid_grant",
+            error_description:
+              grantType === "refresh_token"
+                ? "This connection has no token endpoint to refresh at"
+                : "No authorization through this proxy matches this code verifier",
+          },
+          400,
+        );
+      }
+      const pinGuardError = await assertOriginEndpointIsSafe(pin.tokenEndpoint);
+      if (pinGuardError) return pinGuardError;
+      targetUrl = new URL(pin.tokenEndpoint);
+      targetUrl.search = reqUrl.search;
+      originEndpointUrl = pin.tokenEndpoint;
+      pinnedTokenEndpoint = pin.tokenEndpoint;
+      tokenAuthMethods = pin.authMethods;
       const cidRaw = formData.get("client_id");
       const csRaw = formData.get("client_secret");
       if (typeof cidRaw === "string" && cidRaw) capturedClientId = cidRaw;

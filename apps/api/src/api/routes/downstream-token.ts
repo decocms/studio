@@ -21,8 +21,8 @@ import { handRegisteredClientSecret } from "./oauth-proxy-metadata";
  * A hand-registered client's secret never reaches the browser, so the grant
  * the browser saves gets it here, for server-side refresh. Refresh posts the
  * secret to the stored token endpoint, so that endpoint comes from the
- * connection's own discovery, never from the request; without one, the grant
- * is saved without the secret.
+ * server side (the endpoint pinned at authorization, else discovery), never
+ * from the request; without one, the grant is saved without the secret.
  */
 export async function handRegisteredGrant(
   connection: {
@@ -124,6 +124,18 @@ export const createDownstreamTokenRoutes = () => {
         ? null
         : new Date(Date.now() + body.expiresIn * 1000);
 
+    const tokenStorage = new DownstreamTokenStorage(ctx.db, ctx.vault);
+    // The proxy's token leg already saved this grant with the token endpoint
+    // pinned when the user authorized. Keep it over a fresh discovery, which
+    // an origin could answer with another server once the code is redeemed.
+    const stored = await tokenStorage.get(connectionId).catch(() => null);
+    const pinnedEndpoint =
+      stored?.tokenEndpoint && !stored.tokenEndpoint.includes("/oauth-proxy/")
+        ? stored.tokenEndpoint
+        : null;
+    const discoverTokenEndpoint = async (connectionUrl: string) =>
+      pinnedEndpoint ?? (await resolveOriginTokenEndpoint(connectionUrl));
+
     // If tokenEndpoint is a proxy URL (goes through /oauth-proxy/), resolve the
     // origin's actual token endpoint so server-side refresh calls origin directly
     // instead of making a self-referential call through the proxy.
@@ -133,7 +145,7 @@ export const createDownstreamTokenRoutes = () => {
       connection.connection_url
     ) {
       try {
-        const originEndpoint = await resolveOriginTokenEndpoint(
+        const originEndpoint = await discoverTokenEndpoint(
           connection.connection_url,
         );
         if (originEndpoint) {
@@ -154,10 +166,11 @@ export const createDownstreamTokenRoutes = () => {
 
     const handRegistered = body.clientSecret
       ? null
-      : await handRegisteredGrant(connection, body.clientId);
-
-    // Create storage instance
-    const tokenStorage = new DownstreamTokenStorage(ctx.db, ctx.vault);
+      : await handRegisteredGrant(
+          connection,
+          body.clientId,
+          discoverTokenEndpoint,
+        );
 
     // Save token
     const tokenData: DownstreamTokenData = {

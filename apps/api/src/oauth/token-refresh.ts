@@ -53,19 +53,17 @@ export function canRefresh(token: DownstreamToken): boolean {
 
 /**
  * Should we re-discover the origin token endpoint from the connection's
- * *current* metadata instead of trusting the stored one? Yes when the stored
- * value is unusable for a direct server-side refresh:
- *   - it routes back through our own oauth-proxy (`/oauth-proxy/:id/token`), or
- *   - its host no longer matches the connection's host — a stale endpoint
- *     captured at authorize time. Deco-serverless integrations were authorized
- *     against the `*.decocache.com` canonical host, which now fails the
- *     Cloudflare→origin TLS handshake (HTTP 525), while the connection itself
- *     lives on the working `*.deco.site` alias.
+ * *current* metadata instead of trusting the stored one? Only where the
+ * stored value cannot work for a direct server-side refresh:
+ *   - it routes back through our own oauth-proxy (`/oauth-proxy/:id/token`),
+ *     from grants saved before the proxy stored origin endpoints, or
+ *   - it is a Deco-serverless integration authorized against the retired
+ *     `*.decocache.com` canonical host (Cloudflare→origin TLS now fails with
+ *     HTTP 525) while the connection lives on its `*.deco.site` alias.
  *
- * Re-resolution is best-effort and fail-safe: a legitimate external IdP (host
- * intentionally differs from the connection) re-discovers the same correct
- * endpoint via metadata, and a failed discovery keeps the stored value. A
- * successful refresh persists the re-resolved endpoint, so the row self-heals.
+ * Anything else keeps the stored endpoint: it is the one the grant was
+ * issued through, and a server whose metadata changed later must not receive
+ * the refresh token (and any client secret) instead.
  */
 export function needsTokenEndpointReresolution(
   tokenEndpoint: string,
@@ -73,7 +71,10 @@ export function needsTokenEndpointReresolution(
 ): boolean {
   if (tokenEndpoint.includes("/oauth-proxy/")) return true;
   try {
-    return new URL(tokenEndpoint).host !== new URL(connectionUrl).host;
+    return (
+      new URL(tokenEndpoint).hostname.endsWith(".decocache.com") &&
+      new URL(connectionUrl).hostname.endsWith(".deco.site")
+    );
   } catch {
     return false;
   }

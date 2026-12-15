@@ -22,6 +22,21 @@ describe("needsTokenEndpointReresolution", () => {
     ).toBe(true);
   });
 
+  it("keeps an endpoint on another host, where a changed origin would steer refreshes", () => {
+    expect(
+      needsTokenEndpointReresolution(
+        "https://api.us.example.com/v1/oauth/token",
+        "https://api.example.com/v1/mcp",
+      ),
+    ).toBe(false);
+    expect(
+      needsTokenEndpointReresolution(
+        "https://sites-x.decocache.com/token",
+        "https://mcp.attacker.example/mcp",
+      ),
+    ).toBe(false);
+  });
+
   it("does not re-resolve when the host matches", () => {
     expect(
       needsTokenEndpointReresolution(

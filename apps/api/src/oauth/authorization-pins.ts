@@ -19,6 +19,8 @@ import type { Database } from "../storage/types";
 
 export const AUTHORIZATION_PIN_KEY_PREFIX = "oauth-proxy-pin:";
 const PIN_TTL_MS = 10 * 60_000;
+/** Live pins per connection; the authorize leg is open to anonymous callers. */
+const MAX_LIVE_PINS_PER_CONNECTION = 200;
 
 export interface AuthorizationPin {
   tokenEndpoint: string;
@@ -37,12 +39,17 @@ function pinKey(connectionId: string, codeChallenge: string): string {
 export class AuthorizationPins {
   constructor(private readonly db: Kysely<Database>) {}
 
+  /**
+   * Pin a challenge to a token endpoint. False when the challenge is already
+   * pinned (a pin is never replaced, so nobody can repoint a flow in
+   * progress) or the connection has too many live pins.
+   */
   async remember(
     organizationId: string,
     connectionId: string,
     codeChallenge: string,
     pin: AuthorizationPin,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = new Date();
     // Abandoned flows would otherwise stay forever.
     await this.db
@@ -51,11 +58,18 @@ export class AuthorizationPins {
       .where("key", "like", `${AUTHORIZATION_PIN_KEY_PREFIX}%`)
       .where("updated_at", "<", new Date(now.getTime() - PIN_TTL_MS))
       .execute();
+    const live = await this.db
+      .selectFrom("kv")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("organization_id", "=", organizationId)
+      .where("key", "like", `${AUTHORIZATION_PIN_KEY_PREFIX}${connectionId}:%`)
+      .executeTakeFirst();
+    if (Number(live?.n ?? 0) >= MAX_LIVE_PINS_PER_CONNECTION) return false;
     const value = JSON.stringify({
       tokenEndpoint: pin.tokenEndpoint,
       ...(pin.authMethods !== undefined && { authMethods: pin.authMethods }),
     });
-    await this.db
+    const inserted = await this.db
       .insertInto("kv")
       .values({
         organization_id: organizationId,
@@ -63,12 +77,10 @@ export class AuthorizationPins {
         value,
         updated_at: now,
       })
-      .onConflict((oc) =>
-        oc
-          .columns(["organization_id", "key"])
-          .doUpdateSet({ value, updated_at: now }),
-      )
-      .execute();
+      .onConflict((oc) => oc.columns(["organization_id", "key"]).doNothing())
+      .returning("key")
+      .executeTakeFirst();
+    return inserted !== undefined;
   }
 
   /** The pin for this code verifier, once; null when none is live. */

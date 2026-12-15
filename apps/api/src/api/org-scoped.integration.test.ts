@@ -30,6 +30,9 @@ import type { StudioDatabase } from "../database";
 import * as urlSecurity from "../mcp-clients/url-security";
 import { createApp } from "./app";
 import { pkceS256Challenge } from "../oauth/authorization-pins";
+import { CredentialVault } from "../encryption/credential-vault";
+import { DownstreamTokenStorage } from "../storage/downstream-token";
+import { getSettings } from "../settings";
 
 /**
  * Create a no-op mock event bus for testing (mirrors integration.test.ts).
@@ -767,7 +770,10 @@ describe("org-scoped API coexistence", () => {
     );
   }
 
-  function exchange(headers: Record<string, string> = {}) {
+  function tokenRequest(
+    grant: Record<string, string>,
+    headers: Record<string, string> = {},
+  ) {
     return app.fetch(
       new Request("http://studio.localhost/oauth-proxy/conn_oauth/token", {
         method: "POST",
@@ -776,13 +782,22 @@ describe("org-scoped API coexistence", () => {
           ...headers,
         },
         body: new URLSearchParams({
-          grant_type: "authorization_code",
-          code: "code",
-          code_verifier: VERIFIER,
           client_id: "client-abc",
-          redirect_uri: "http://studio.localhost/oauth/callback",
+          ...grant,
         }).toString(),
       }),
+    );
+  }
+
+  function exchange(headers: Record<string, string> = {}) {
+    return tokenRequest(
+      {
+        grant_type: "authorization_code",
+        code: "code",
+        code_verifier: VERIFIER,
+        redirect_uri: "http://studio.localhost/oauth/callback",
+      },
+      headers,
     );
   }
 
@@ -811,6 +826,63 @@ describe("org-scoped API coexistence", () => {
       const replay = await exchange(member);
       expect(replay.status).toBe(400);
       expect(tokenRequests).toHaveLength(1);
+
+      // A refresh goes to the endpoint the grant was issued through.
+      const refreshed = await tokenRequest(
+        { grant_type: "refresh_token", refresh_token: "rt" },
+        member,
+      );
+      expect(refreshed.status).toBe(200);
+      expect(tokenRequests.map((r) => r.url)).toEqual([
+        "https://203.0.113.10/token",
+        "https://203.0.113.10/token",
+      ]);
+
+      // Other grants are not proxied.
+      const other = await tokenRequest(
+        { grant_type: "client_credentials" },
+        member,
+      );
+      expect(other.status).toBe(400);
+      expect(tokenRequests).toHaveLength(2);
+
+      // The browser's save keeps the pinned endpoint and the secret, not a
+      // fresh discovery of the switched metadata.
+      const saved = await app.fetch(
+        new Request(
+          "http://studio.localhost/api/org_1/connections/conn_oauth/oauth-token",
+          {
+            method: "POST",
+            headers: { ...member, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              accessToken: "at",
+              refreshToken: "rt",
+              clientId: "client-abc",
+              clientSecret: null,
+              tokenEndpoint:
+                "http://studio.localhost/api/org_1/oauth-proxy/conn_oauth/token",
+            }),
+          },
+        ),
+      );
+      expect(saved.status).toBe(200);
+      const vault = new CredentialVault(getSettings().encryptionKey);
+      const grant = await new DownstreamTokenStorage(database.db, vault).get(
+        "conn_oauth",
+      );
+      expect(grant?.tokenEndpoint).toBe("https://203.0.113.10/token");
+      expect(grant?.clientSecret).toBe("secret-xyz");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("authorize leg never repoints a challenge already pinned", async () => {
+    await seedOAuthConnection();
+    const { fetchSpy } = serveChangingOrigin();
+    try {
+      expect((await authorize()).status).toBe(302);
+      expect((await authorize()).status).toBe(400);
     } finally {
       fetchSpy.mockRestore();
     }
