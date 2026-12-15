@@ -100,13 +100,19 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   };
 
   /** The automation provisioning or 308 made before: the account's user's,
-   *  off. With `trigger` false, one whose trigger a takeover removed. */
-  const before = async (org: string, channel: string, trigger = true) => {
+   *  off, on `chat`. With `trigger` false, one whose trigger a takeover
+   *  removed. */
+  const before = async (
+    org: string,
+    channel: string,
+    chat: string,
+    { trigger = true, active = false, name = "Dex on WhatsApp" } = {},
+  ) => {
     const automations = createAutomationsStorage(database.db);
     const automation = await automations.create({
       organization_id: org,
-      name: "Dex on WhatsApp",
-      active: false,
+      name,
+      active,
       created_by: "user_123",
       messages: "[]",
       models: JSON.stringify({ tier: "smart" }),
@@ -116,7 +122,10 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       await automations.addTrigger({
         automation_id: automation.id,
         type: "channel_message",
-        params: JSON.stringify({ connection_ids: [channel] }),
+        params: JSON.stringify({
+          connection_ids: [channel],
+          conversation_ids: [chat],
+        }),
       });
     }
     return automation.id;
@@ -146,7 +155,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
 
   it("makes the automation made before Dex's, on, from the cutover, with the chat's context", async () => {
     const { channel, chat } = await provisioned("5511999990000", "org_456");
-    const old = await before("org_456", channel);
+    const old = await before("org_456", channel, chat);
 
     await migrate();
 
@@ -174,8 +183,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
 
   it("adds one where there is none, also beside one a takeover left without its trigger", async () => {
     // The mapped user isn't a member (308 skipped it); Dex is.
-    const { channel } = await provisioned("5511999990001", "org_456");
-    const left = await before("org_456", channel, false);
+    const { channel, chat } = await provisioned("5511999990001", "org_456");
+    const left = await before("org_456", channel, chat, { trigger: false });
 
     await migrate();
 
@@ -192,12 +201,12 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   });
 
   it("leaves an org the account is no longer mapped to as it was", async () => {
-    const { channel } = await provisioned(
+    const { channel, chat } = await provisioned(
       "5511999990002",
       "org_456",
       "org_test",
     );
-    const old = await before("org_456", channel);
+    const old = await before("org_456", channel, chat);
 
     await migrate();
 
@@ -206,9 +215,25 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     ]);
   });
 
+  it("keeps one a person turned on, and a person's own automation on the chat", async () => {
+    const { channel, chat } = await provisioned("5511999990004", "org_456");
+    const on = await before("org_456", channel, chat, { active: true });
+    const own = await before("org_456", channel, chat, { name: "Mine" });
+
+    await migrate();
+
+    const rows = await automations("org_456");
+    expect(rows.map((r) => [r.id, r.active, r.created_by]).sort()).toEqual(
+      [
+        [on, true, "user_123"],
+        [own, false, "user_123"],
+      ].sort(),
+    );
+  });
+
   it("changes nothing on a second run", async () => {
-    const { channel } = await provisioned("5511999990003", "org_456");
-    await before("org_456", channel);
+    const { channel, chat } = await provisioned("5511999990003", "org_456");
+    await before("org_456", channel, chat);
     await migrate();
     const first = await automations("org_456");
     await migrate();

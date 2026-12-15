@@ -9,7 +9,9 @@
  * than the account's user: Dex runs it. Still only in the org the account is
  * mapped to, so the chat is answered in one org.
  *
- * Those made before never ran (off), so nothing refers to them.
+ * Only those still as made (off, by name, on the chat) are made again: they
+ * never ran, so nothing refers to them. One a person turned on or changed
+ * stands, as provisioning leaves a person's later choice.
  */
 
 import { type Kysely, sql } from "kysely";
@@ -54,10 +56,14 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       DELETE FROM automations a
       WHERE a.organization_id = ${row.organization_id}
         AND a.created_by <> ${row.dex_id}
+        AND a.name = 'Dex on WhatsApp' AND NOT a.active AND a.system_key IS NULL
         AND EXISTS (
           SELECT 1 FROM automation_triggers t
           WHERE t.automation_id = a.id AND t.type = 'channel_message'
-            AND t.params::jsonb @> ${JSON.stringify({ connection_ids: [row.connection_id] })}::jsonb
+            AND t.params::jsonb @> ${JSON.stringify({
+              connection_ids: [row.connection_id],
+              conversation_ids: [`${row.account_id}@s.whatsapp.net`],
+            })}::jsonb
         )
     `.execute(db);
     await ensureDmAutomation(db as Kysely<Database>, {
