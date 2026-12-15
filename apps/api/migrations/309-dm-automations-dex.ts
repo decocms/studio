@@ -16,7 +16,10 @@
 
 import { type Kysely, sql } from "kysely";
 import type { Database } from "../src/storage/types";
-import { ensureDmAutomation } from "../src/tools/channel-accounts/dm-channel";
+import {
+  dropEarlierDmAutomation,
+  ensureDmAutomation,
+} from "../src/tools/channel-accounts/dm-channel";
 
 const DEX_EMAIL = "dex@deco.bot";
 
@@ -52,20 +55,12 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     WHERE ca.channel = 'whatsapp'
   `.execute(db);
   for (const row of rows) {
-    await sql`
-      DELETE FROM automations a
-      WHERE a.organization_id = ${row.organization_id}
-        AND a.created_by <> ${row.dex_id}
-        AND a.name = 'Dex on WhatsApp' AND NOT a.active AND a.system_key IS NULL
-        AND EXISTS (
-          SELECT 1 FROM automation_triggers t
-          WHERE t.automation_id = a.id AND t.type = 'channel_message'
-            AND t.params::jsonb @> ${JSON.stringify({
-              connection_ids: [row.connection_id],
-              conversation_ids: [`${row.account_id}@s.whatsapp.net`],
-            })}::jsonb
-        )
-    `.execute(db);
+    await dropEarlierDmAutomation(db as Kysely<Database>, {
+      organizationId: row.organization_id,
+      dexId: row.dex_id,
+      connectionId: row.connection_id,
+      chat: `${row.account_id}@s.whatsapp.net`,
+    });
     await ensureDmAutomation(db as Kysely<Database>, {
       organizationId: row.organization_id,
       dexId: row.dex_id,

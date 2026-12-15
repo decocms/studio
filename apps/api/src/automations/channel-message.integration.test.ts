@@ -37,8 +37,10 @@ import {
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
   DM_CUTOVER_AT,
+  DM_RUN_FAILED_TEXT,
   dmThreadId,
   ensureDmAutomation,
+  noticeDmRunFailed,
 } from "../tools/channel-accounts/dm-channel";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
 import {
@@ -472,6 +474,111 @@ describe("channel_message triggers (real Postgres)", () => {
       id: "m-0",
     });
     expect(await segments.undelivered(pump!.segmentId, 50)).toEqual([]);
+  });
+
+  it("a failed run of a DM automation's turn tells the chat once; a run the worker posted there doesn't", async () => {
+    const automation = await automations.create({
+      organization_id: ORG,
+      name: "Dex on WhatsApp",
+      active: true,
+      created_by: "user_1",
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: "vir_org_1",
+    });
+    const dm = await automations.addTrigger({
+      automation_id: automation.id,
+      type: "channel_message",
+      params: "{}",
+    });
+    const now = new Date().toISOString();
+    const thread = crypto.randomUUID();
+    await database.db
+      .insertInto("threads")
+      .values({
+        id: thread,
+        organization_id: ORG,
+        title: "WhatsApp",
+        description: null,
+        status: "failed",
+        virtual_mcp_id: "vir_org_1",
+        hidden: false,
+        created_at: now,
+        updated_at: now,
+        created_by: "user_1",
+        updated_by: null,
+      })
+      .execute();
+    const placed = await segments.place(
+      {
+        native_threads: true,
+        follow_replies: true,
+        idle_gap_s: null,
+        scope: "conversation",
+      },
+      {
+        organizationId: ORG,
+        automationId: automation.id,
+        triggerId: dm.id,
+        connectionId: "chan_v",
+        conversationId: "5511999990000@s.whatsapp.net",
+        messageId: "m-1",
+        authorId: "p-1",
+        ts: new Date(),
+        threadId: null,
+        replyTo: null,
+        topLevelThreads: false,
+      },
+    );
+    await segments.bindThread(placed.segmentId, thread);
+    const said = async (id: string) =>
+      database.db
+        .insertInto("thread_messages")
+        .values({
+          id,
+          thread_id: thread,
+          metadata: null,
+          parts: JSON.stringify([{ type: "text", text: "oi" }]) as never,
+          role: "user",
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+        .execute();
+    const sent: unknown[] = [];
+    const notice = (fenceToken: string) =>
+      noticeDmRunFailed(
+        {
+          db: database.db,
+          contextOf: async (org, user) =>
+            ({ org, user }) as unknown as StudioContext,
+          send: async (ctx, input) => {
+            sent.push({ ctx, input });
+          },
+        },
+        { runId: thread, fenceToken },
+      );
+
+    await said("chmsg-1");
+    expect(await notice("f-1")).toBe(true);
+    expect(await notice("f-1")).toBe(false);
+    expect(sent).toEqual([
+      {
+        ctx: { org: ORG, user: "user_1" },
+        input: {
+          connection_id: "chan_v",
+          tool: "send_message",
+          arguments: {
+            group_jid: "5511999990000@s.whatsapp.net",
+            text: DM_RUN_FAILED_TEXT,
+          },
+        },
+      },
+    ]);
+    // The worker's own run on the thread: its failure is the worker's to tell.
+    await new Promise((r) => setTimeout(r, 5));
+    await said("worker-1");
+    expect(await notice("f-2")).toBe(false);
+    expect(sent).toHaveLength(1);
   });
 });
 
@@ -944,6 +1051,148 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(
       (await segments.undelivered(pump!.segmentId, 50)).map((m) => m.id),
     ).toEqual(["m-after"]);
+  });
+
+  it("a founder's DM goes to the org its account is mapped to, continues the worker's thread and keeps the worker's context, once", async () => {
+    const DEX = "user_dex";
+    const PHONE = "5511999990001";
+    const DM = `${PHONE}@s.whatsapp.net`;
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${DEX}, 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+    `.execute(database.db);
+    const { connection } = await source();
+    await channels.ensureConversation(SOURCE_ORG, connection.id, {
+      id: DM,
+      kind: "direct",
+    });
+    const label = await channels.createLabel(SOURCE_ORG, {
+      key: "channel-account",
+      value: `whatsapp:${PHONE}`,
+    });
+    await channels.labelConversation(SOURCE_ORG, {
+      connectionId: connection.id,
+      conversationId: DM,
+      add: [label.value!.id],
+      remove: [],
+      visibility: "external",
+    });
+    // Its org now, and the one it was in before a claim moved it.
+    const mapped = await share(
+      SHARED_ORG,
+      connection.id,
+      label.value!.id,
+      true,
+    );
+    const left = await share(OTHER_ORG, connection.id, label.value!.id, true);
+    for (const [org, channel] of [
+      [SHARED_ORG, mapped.connectionId],
+      [OTHER_ORG, left.connectionId],
+    ] as const) {
+      await ensureDmAutomation(database.db, {
+        organizationId: org,
+        dexId: DEX,
+        connectionId: channel,
+        account: { channel: "whatsapp", accountId: PHONE },
+      });
+    }
+    const mapTo = (org: string) =>
+      database.db
+        .insertInto("channel_accounts")
+        .values({
+          channel: "whatsapp",
+          account_id: PHONE,
+          user_id: "user_123",
+          organization_id: org,
+        })
+        .onConflict((oc) =>
+          oc
+            .columns(["channel", "account_id"])
+            .doUpdateSet({ organization_id: org }),
+        )
+        .execute();
+    await mapTo(SHARED_ORG);
+    // The thread the worker keeps for the chat (a reset gave it a new id),
+    // made as Dex.
+    const kept = crypto.randomUUID();
+    await database.db
+      .insertInto("threads")
+      .values({
+        id: kept,
+        organization_id: SHARED_ORG,
+        title: "WhatsApp",
+        description: null,
+        status: "completed",
+        virtual_mcp_id: `decopilot_${SHARED_ORG}`,
+        hidden: false,
+        created_at: now,
+        updated_at: now,
+        created_by: DEX,
+        updated_by: null,
+      })
+      .execute();
+    const ts = new Date(Date.parse(DM_CUTOVER_AT) + 1000);
+    const say = (
+      id: string,
+      extra: { derived_text?: string; agent_thread_id?: string },
+    ) =>
+      ingestChannelEvents(
+        { db: database.db, channels, orgFs: null },
+        { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
+        [
+          {
+            type: "message.upsert",
+            message: {
+              id,
+              conversation_id: DM,
+              ts,
+              text: "sim",
+              author_id: "p-1",
+              ...extra,
+            },
+          } as ChannelEvent,
+        ],
+      );
+
+    // The worker's live copy, then the hub's: one turn, in the mapped org.
+    await say("m-1", {
+      derived_text: "[daily de hoje] Novo banner — prévia: https://x.test",
+      agent_thread_id: kept,
+    });
+    await say("m-1", {});
+    expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
+    const segmentId = pumps[0]!.segmentId;
+    expect(await segments.pumpSegment(segmentId)).toMatchObject({
+      connectionId: mapped.connectionId,
+      threadId: kept,
+    });
+    expect(
+      await segments.undelivered(segmentId, 50, {
+        organizationId: SOURCE_ORG,
+        connectionId: connection.id,
+      }),
+    ).toMatchObject([
+      {
+        id: "m-1",
+        text: "sim",
+        derivedText: "[daily de hoje] Novo banner — prévia: https://x.test",
+      },
+    ]);
+
+    // Moved: the org it left takes nothing more, the new one does.
+    pumps.length = 0;
+    await mapTo(OTHER_ORG);
+    await say("m-2", {});
+    expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
+    // Unmapped: no org.
+    pumps.length = 0;
+    await database.db
+      .deleteFrom("channel_accounts")
+      .where("account_id", "=", PHONE)
+      .execute();
+    await say("m-3", {});
+    expect(pumps).toEqual([]);
   });
 
   it("the pump reads the shared conversation through the key", async () => {

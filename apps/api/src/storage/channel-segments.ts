@@ -74,6 +74,9 @@ export interface UndeliveredMessage {
   authorId: string | null;
   authorName: string | null;
   text: string | null;
+  /** What the source read from it beyond `text` (a transcript, the text a
+   *  file holds, what it answers); none when that is all `text` shows. */
+  derivedText?: string | null;
   replyTo: string | null;
   threadId: string | null;
 }
@@ -390,6 +393,7 @@ export class ChannelSegmentsStorage {
       author_id: string | null;
       author_name: string | null;
       text: string | null;
+      derived_text: string | null;
       reply_to: string | null;
       thread_id: string | null;
     }>`
@@ -398,6 +402,9 @@ export class ChannelSegmentsStorage {
         CASE WHEN c.deleted_at IS NULL
           AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
           THEN coalesce(c.text, c.derived_text) END AS text,
+        CASE WHEN c.deleted_at IS NULL
+          AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
+          AND c.text IS NOT NULL THEN c.derived_text END AS derived_text,
         c.reply_to, c.thread_id
       FROM channel_segment_messages m
       JOIN channel_segments s ON s.id = m.segment_id
@@ -419,6 +426,7 @@ export class ChannelSegmentsStorage {
       authorId: r.author_id,
       authorName: r.author_name,
       text: r.text,
+      derivedText: r.derived_text,
       replyTo: r.reply_to,
       threadId: r.thread_id,
     }));

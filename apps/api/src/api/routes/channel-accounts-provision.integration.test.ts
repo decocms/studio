@@ -716,6 +716,24 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await automations(founder.org_id)).toEqual([]);
   });
 
+  it("makes Dex's, on its next call, the automation an earlier release left on the channel", async () => {
+    const founder = await provision();
+    const [channel] = await virtualConnections(founder.org_id);
+    // As a pod of the release before Dex's made it: the account's user's, off.
+    await database.db
+      .updateTable("automations")
+      .set({ created_by: founder.user_id, active: false })
+      .where("organization_id", "=", founder.org_id)
+      .execute();
+    await provision();
+    const [automation, ...others] = await automations(founder.org_id);
+    expect(others).toEqual([]);
+    expect(automation).toMatchObject({ active: true, created_by: DEX_ID });
+    expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
+      connection_ids: [channel?.id],
+    });
+  });
+
   it("gives an org provisioned before it was configured the channel on its next call", async () => {
     delete process.env[DM_SOURCE_CONNECTION_ENV];
     const first = await provision();

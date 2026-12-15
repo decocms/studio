@@ -239,7 +239,8 @@ function keyScope(raw: unknown): { labelValueIds: string[] } | null {
  * trigger that may take the virtual connection (`listening`), and one of
  * the key's labels is on one of the batch's external conversations, read
  * from the stored key row by its hash. The checks that decide stay on the
- * opened key.
+ * opened key. An account's direct chat with the number is offered only in
+ * the org the account is mapped to (`channelAccountChats`).
  */
 export async function eventShares(
   deps: {
@@ -249,6 +250,7 @@ export async function eventShares(
       | "externalConversationLabels"
       | "apiKeyMetadataByHash"
       | "connectionAccounts"
+      | "channelAccountChats"
     >;
     /** Of these virtual connections, the ids a `channel_message` trigger of
      *  their organization may take messages from. */
@@ -289,6 +291,12 @@ export async function eventShares(
   const accounts = await deps.channels.connectionAccounts(organizationId, [
     ...origins,
   ]);
+  // An account's direct chat goes only to the org it is mapped to now: one
+  // it left (a claim elsewhere, a disconnect) keeps its channel, unanswered.
+  const mappedTo = await deps.channels.channelAccountChats(
+    organizationId,
+    conversations.filter((c) => origins.has(c.connectionId)),
+  );
 
   const shares: EventShare[] = [];
   for (const virtual of virtuals) {
@@ -301,7 +309,9 @@ export async function eventShares(
         c.connectionId === virtual.originId &&
         [...(labels.get(conversationKey(c)) ?? [])].some((l) =>
           keyLabels.has(l),
-        ),
+        ) &&
+        (!mappedTo.has(conversationKey(c)) ||
+          mappedTo.get(conversationKey(c)) === virtual.organizationId),
     );
     if (candidates.length === 0) continue;
     const origin = (

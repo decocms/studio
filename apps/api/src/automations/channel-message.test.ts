@@ -164,6 +164,28 @@ describe("segmentTurnParts", () => {
     expect(text).not.toContain("x".repeat(4001));
   });
 
+  it("a message's derived text goes beside its words", () => {
+    const parts = segmentTurnParts({
+      instruction: [],
+      connectionId: "chan_a",
+      conversationId: "dm-1",
+      segmentKey: "chseg:chan_a:dm-1",
+      messages: [
+        {
+          ...messages[0]!,
+          text: "sim",
+          derivedText: '[Respondendo a uma mensagem sua: "Quer ver?"]',
+        },
+      ],
+    });
+    const fenced = parts.at(-1);
+    const text = fenced?.type === "text" ? fenced.text : "";
+    expect(text).toContain('"text": "sim"');
+    expect(text).toContain(
+      '"derived_text": "[Respondendo a uma mensagem sua: \\"Quer ver?\\"]"',
+    );
+  });
+
   it("a later turn carries no instruction", () => {
     const parts = segmentTurnParts({
       instruction: [],

@@ -25,6 +25,8 @@ import {
 import type { Database } from "@/storage/types";
 import {
   type DmChannelDeps,
+  dmConversationId,
+  dropEarlierDmAutomation,
   ensureDmAutomation,
   shareDmChannel,
 } from "./dm-channel";
@@ -202,12 +204,27 @@ async function addDmChannel(
       );
     }
     // Only with the channel: a person's later choice (the automation
-    // removed) stands. Orgs that had it before are migration 308's.
-    if (result.status === "added") {
+    // removed) stands. Orgs that had it before are migration 308's. One an
+    // earlier release made on a channel already there is made Dex's now.
+    const channel =
+      result.status === "added" || result.status === "present"
+        ? result.connectionId
+        : undefined;
+    const chat = dmConversationId(account);
+    const earlier =
+      result.status === "present" && channel && chat
+        ? await dropEarlierDmAutomation(deps.db, {
+            organizationId,
+            dexId,
+            connectionId: channel,
+            chat,
+          })
+        : 0;
+    if (channel && (result.status === "added" || earlier > 0)) {
       const automation = await ensureDmAutomation(deps.db, {
         organizationId,
         dexId,
-        connectionId: result.connectionId,
+        connectionId: channel,
         account,
       });
       if (automation === "added") {

@@ -46,6 +46,7 @@ import * as migration305channelmessagetrigger from "./305-channel-message-trigge
 import * as migration306sharekeyevents from "./306-share-key-events";
 import * as migration308dmautomations from "./308-dm-automations";
 import * as migration309dmautomationsdex from "./309-dm-automations-dex";
+import * as migration310dmautomationsagain from "./310-dm-automations-again";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -653,6 +654,7 @@ const migrations: Record<string, Migration> = {
   "306-share-key-events": migration306sharekeyevents,
   "308-dm-automations": migration308dmautomations,
   "309-dm-automations-dex": migration309dmautomationsdex,
+  "310-dm-automations-again": migration310dmautomationsagain,
 };
 
 export default migrations;

@@ -15,8 +15,13 @@ import {
 } from "../src/database/test-db-pg";
 import { createAutomationsStorage } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import { DM_CUTOVER_AT } from "../src/tools/channel-accounts/dm-channel";
+import {
+  DM_CUTOVER_AT,
+  DM_CUTOVER_PENDING,
+  triggerStartsAt,
+} from "../src/tools/channel-accounts/dm-channel";
 import { up as up309 } from "./309-dm-automations-dex";
+import { up as up310 } from "./310-dm-automations-again";
 
 const SOURCE_ORG = "org_1";
 const DEX = "user_dex";
@@ -228,6 +233,37 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         [on, true, "user_123"],
         [own, false, "user_123"],
       ].sort(),
+    );
+  });
+
+  it("310 makes Dex's one an earlier release added after 309 ran", async () => {
+    const { channel, chat } = await provisioned("5511999990005", "org_456");
+    await migrate();
+    // A pod still on the earlier release provisions the account again.
+    await database.db
+      .deleteFrom("automations")
+      .where("organization_id", "=", "org_456")
+      .execute();
+    const old = await before("org_456", channel, chat);
+
+    await database.db
+      .transaction()
+      .execute((trx) => up310(trx as unknown as Kysely<unknown>));
+
+    const [automation, ...others] = await automations("org_456");
+    expect(others).toEqual([]);
+    expect(automation?.id).not.toBe(old);
+    expect(automation).toMatchObject({
+      active: true,
+      created_by: DEX,
+      created_at: DM_CUTOVER_PENDING,
+    });
+  });
+
+  it("a trigger stamped pending starts at the cutover the code names now", () => {
+    expect(triggerStartsAt(DM_CUTOVER_PENDING)).toBe(Date.parse(DM_CUTOVER_AT));
+    expect(triggerStartsAt("2026-01-02T03:04:05.000Z")).toBe(
+      Date.parse("2026-01-02T03:04:05.000Z"),
     );
   });
 

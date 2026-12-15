@@ -180,6 +180,14 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        * send (Jira) sets it.
        */
       restore: z.boolean().optional(),
+      /**
+       * The Studio thread where the source's own agent answered this
+       * conversation until now (a worker's founder DM). Not stored: when
+       * the message starts a `channel_message` trigger that continues a
+       * thread (`thread_id`) and its segment has none yet, it continues this
+       * one instead, under the same check (`ChannelSegmentsStorage.place`).
+       */
+      agent_thread_id: id.optional(),
     }),
   }),
   z.object({
@@ -266,6 +274,8 @@ export interface InsertedMessage {
   mentions: string[];
   /** The connection whose account it is addressed to; null when it isn't. */
   addressedConnectionId: string | null;
+  /** The thread the source's agent kept for the conversation (`agent_thread_id`). */
+  agentThreadId?: string | null;
 }
 
 export interface IngestResult {
@@ -1185,6 +1195,47 @@ export class ChannelsStorage {
       const labels = found.get(key) ?? new Set<string>();
       labels.add(row.label_value_id);
       found.set(key, labels);
+    }
+    return found;
+  }
+
+  /**
+   * Of these conversations, those that are an account's direct chat with
+   * the number (labeled `channel-account`, `shareDmChannel`), each with the
+   * organization the account is mapped to now (null: none).
+   */
+  async channelAccountChats(
+    organizationId: string,
+    conversations: { connectionId: string; conversationId: string }[],
+  ): Promise<Map<string, string | null>> {
+    const found = new Map<string, string | null>();
+    if (conversations.length === 0) return found;
+    const pairs = sql.join(
+      conversations.map(
+        (c) => sql`(${c.connectionId}::text, ${c.conversationId}::text)`,
+      ),
+    );
+    const { rows } = await sql<{
+      connection_id: string;
+      conversation_id: string;
+      mapped_to: string | null;
+    }>`
+      SELECT l.connection_id, l.conversation_id,
+        ca.organization_id AS mapped_to
+      FROM channels.conversation_labels l
+      JOIN channels.label_values lv ON lv.id = l.label_value_id
+      JOIN channels.label_keys k ON k.id = lv.key_id
+        AND k.key = 'channel-account'
+      LEFT JOIN channel_accounts ca
+        ON ca.channel || ':' || ca.account_id = lv.value
+      WHERE l.organization_id = ${organizationId}
+        AND (l.connection_id, l.conversation_id) IN (${pairs})
+    `.execute(this.db);
+    for (const row of rows) {
+      found.set(
+        `${row.connection_id}\u0000${row.conversation_id}`,
+        row.mapped_to,
+      );
     }
     return found;
   }
@@ -2186,6 +2237,7 @@ export class ChannelsStorage {
               addressedConnectionId: m.addressed
                 ? m.addressed_connection_id
                 : null,
+              agentThreadId: event.agent_thread_id ?? null,
             },
           ];
         });

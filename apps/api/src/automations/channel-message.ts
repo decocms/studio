@@ -9,8 +9,8 @@
  * segment's pump (`channel-segment-pump.ts`), which debounces a burst into
  * one turn on that thread.
  *
- * A message older than its trigger, or than the trigger's `max_age_s` when it
- * arrives, starts nothing; neither does one past the trigger's
+ * A message older than its trigger (`triggerStartsAt`), or than the
+ * trigger's `max_age_s` when it arrives, starts nothing; neither does one past the trigger's
  * `per_conversation_per_minute`.
  */
 
@@ -30,6 +30,7 @@ import type {
 } from "@/storage/channel-segments";
 import type { IngestResult, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger } from "@/storage/types";
+import { triggerStartsAt } from "@/tools/channel-accounts/dm-channel";
 import { isDirect } from "@/tools/channels/conversation-display";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
@@ -306,7 +307,7 @@ async function offer(
         }
         const ts = message.ts.getTime();
         if (
-          ts < Date.parse(trigger.created_at) ||
+          ts < triggerStartsAt(trigger.created_at) ||
           now - ts > config.max_age_s * 1000
         ) {
           continue;
@@ -343,7 +344,11 @@ async function offer(
           threadId: message.threadId,
           replyTo: message.replyTo,
           topLevelThreads: topLevelThreads(source, conversation.kind),
-          adoptThreadId: config.thread_id ?? null,
+          // One that continues a thread takes the one the source's agent
+          // kept, when it names one.
+          adoptThreadId: config.thread_id
+            ? (message.agentThreadId ?? config.thread_id)
+            : null,
         });
         const pump = {
           organizationId,
@@ -363,6 +368,10 @@ async function offer(
 
 /** Characters of each message's text in a turn; the tools read more. */
 const MESSAGE_TEXT_LIMIT = 4000;
+const clip = (text: string | null) =>
+  text && text.length > MESSAGE_TEXT_LIMIT
+    ? `${text.slice(0, MESSAGE_TEXT_LIMIT)}[…]`
+    : text;
 /** Thread statuses with a run working (or waiting on input). */
 const BUSY_STATUSES = new Set(["in_progress", "requires_action"]);
 
@@ -431,10 +440,8 @@ export function segmentTurnParts(input: {
         id: m.id,
         ts: m.ts.toISOString(),
         author: m.authorName ?? m.authorId,
-        text:
-          m.text && m.text.length > MESSAGE_TEXT_LIMIT
-            ? `${m.text.slice(0, MESSAGE_TEXT_LIMIT)}[…]`
-            : m.text,
+        text: clip(m.text),
+        ...(m.derivedText ? { derived_text: clip(m.derivedText) } : {}),
         ...(m.replyTo ? { reply_to: m.replyTo } : {}),
         ...(m.threadId ? { thread_id: m.threadId } : {}),
       })),

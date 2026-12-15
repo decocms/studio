@@ -5,6 +5,7 @@ import { getDecopilotId } from "@decocms/shared/sdk";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
+import type { StudioContext } from "@/core/studio-context";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
 import {
@@ -45,7 +46,7 @@ export interface DmChannelDeps {
 
 type DmChannelResult =
   | { status: "off" }
-  | { status: "present" }
+  | { status: "present"; connectionId?: string }
   | { status: "added"; connectionId: string }
   | { status: "skipped"; reason: string };
 
@@ -111,10 +112,10 @@ export async function shareDmChannel(
     return { status: "skipped", reason: "source_same_org" };
   }
 
-  const present = await channels.listVirtualConnections(input.organizationId);
-  if (present.some((c) => c.originId === source.id)) {
-    return { status: "present" };
-  }
+  const present = (
+    await channels.listVirtualConnections(input.organizationId)
+  ).find((c) => c.originId === source.id);
+  if (present) return { status: "present", connectionId: present.id };
 
   const sourceOrg = await db
     .selectFrom("organization")
@@ -229,15 +230,29 @@ export function dmThreadId(input: {
 
 /**
  * When Studio starts answering the direct chats (`ensureDmAutomation`) and
- * the channels worker, at the same instant, stops: a trigger takes no
- * message sent before its `created_at` (`channel-message.ts`), which is never
- * earlier than this, so no message is answered twice, nor by neither.
+ * the channels worker, at the same instant, stops (its `DM_CUTOVER_AT`,
+ * apps/whatsapp/src/ask.ts): a trigger takes no message sent before it
+ * starts (`triggerStartsAt`), which is never earlier than this, so no
+ * message is answered twice, nor by neither.
  *
  * ponytail: a placeholder far ahead, so the automations are on but take
- * nothing yet. The cutover PR sets the worker's CUTOVER_AT here and, in a
- * migration, moves the triggers already made to it.
+ * nothing yet. At the cutover both repos set the same instant; the triggers
+ * already made follow it (`DM_CUTOVER_PENDING`), no migration needed.
  */
 export const DM_CUTOVER_AT = "2099-01-01T00:00:00.000Z";
+
+/**
+ * The `created_at` of a direct chat's trigger made before the cutover
+ * (migration 309, `ensureDmAutomation`, a pod of an earlier release): read
+ * as `DM_CUTOVER_AT`, whatever that is now.
+ */
+export const DM_CUTOVER_PENDING = "2099-01-01T00:00:00.000Z";
+
+/** When a `channel_message` trigger starts taking messages, in ms. */
+export function triggerStartsAt(createdAt: string): number {
+  const at = Date.parse(createdAt);
+  return at === Date.parse(DM_CUTOVER_PENDING) ? Date.parse(DM_CUTOVER_AT) : at;
+}
 
 /** Dex's instructions for founders, which deco's team edits in Studio's
  *  Library: the file the channels worker reads for this number. */
@@ -263,14 +278,47 @@ function dmSystemMessage(connectionId: string, chat: string) {
 }
 
 /**
+ * Takes out the automation an earlier release made on the chat's channel in
+ * this org: as the account's user, off, by name (provisioning, migration
+ * 308). It never ran, so nothing refers to it; one a person turned on or
+ * changed stands. Returns how many went; `ensureDmAutomation` then adds
+ * Dex's.
+ */
+export async function dropEarlierDmAutomation(
+  db: Kysely<Database>,
+  input: {
+    organizationId: string;
+    dexId: string;
+    connectionId: string;
+    chat: string;
+  },
+): Promise<number> {
+  const { numAffectedRows } = await sql`
+    DELETE FROM automations a
+    WHERE a.organization_id = ${input.organizationId}
+      AND a.created_by <> ${input.dexId}
+      AND a.name = 'Dex on WhatsApp' AND NOT a.active AND a.system_key IS NULL
+      AND EXISTS (
+        SELECT 1 FROM automation_triggers t
+        WHERE t.automation_id = a.id AND t.type = 'channel_message'
+          AND t.params::jsonb @> ${JSON.stringify({
+            connection_ids: [input.connectionId],
+            conversation_ids: [input.chat],
+          })}::jsonb
+      )
+  `.execute(db);
+  return Number(numAffectedRows ?? 0);
+}
+
+/**
  * The automation that answers the direct chat in the account's org: the
  * org's Decopilot on the `channel_message` trigger of the chat's virtual
  * connection, acting as Dex, whose turns continue the thread the worker
  * already keeps for the chat as Dex (`thread_id`, `dmThreadId`) and never
  * split it (`idle_gap_s: null`).
  *
- * Active, but its trigger starts at `DM_CUTOVER_AT`: until then the worker
- * answers the chat itself.
+ * Active, but its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`):
+ * until then the worker answers the chat itself.
  *
  * Done when any `channel_message` trigger of the org already names the
  * connection, so a repeat call adds nothing.
@@ -335,11 +383,79 @@ export async function ensureDmAutomation(
       }),
     });
     if (Date.parse(trigger.created_at) < Date.parse(DM_CUTOVER_AT)) {
-      await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_AT}
+      await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
         WHERE id = ${trigger.id}`.execute(trx);
     }
   };
   // A migration already runs in one, and Kysely nests none.
   await (db.isTransaction ? add(db) : db.transaction().execute(add));
   return "added";
+}
+
+/** What a founder reads when Dex's run on their chat fails: the worker's
+ *  own words for one (`failureText`, apps/whatsapp/src/ask.ts). */
+export const DM_RUN_FAILED_TEXT =
+  "Não consegui terminar isso no Studio. Já registrei o erro para o time olhar. Pode tentar de novo daqui a pouco?";
+
+/**
+ * A run of the direct chat's automation that failed tells the founder, once
+ * per run, as the worker tells of its own: only a run a channel turn started
+ * (its message `chmsg-…`), so one the worker posted on the same thread (an
+ * event, a replay) stays the worker's to tell. Sent through the chat's
+ * channel as the automation's user (Dex). Whether it was sent.
+ */
+export async function noticeDmRunFailed(
+  deps: {
+    db: Kysely<Database>;
+    contextOf: (
+      organizationId: string,
+      userId: string,
+    ) => Promise<StudioContext | null>;
+    send: (
+      ctx: StudioContext,
+      input: {
+        connection_id: string;
+        tool: string;
+        arguments: Record<string, unknown>;
+      },
+    ) => Promise<unknown>;
+  },
+  run: { runId: string; fenceToken: string },
+): Promise<boolean> {
+  const { rows } = await sql<{
+    trigger_id: string;
+    organization_id: string;
+    created_by: string;
+    connection_id: string;
+    conversation_id: string;
+  }>`
+    SELECT s.trigger_id, a.organization_id, a.created_by, s.connection_id,
+      s.conversation_id
+    FROM channel_segments s
+    JOIN automations a ON a.id = s.automation_id
+    WHERE s.thread_id = ${run.runId} AND s.trigger_id IS NOT NULL
+      AND a.active AND a.name = 'Dex on WhatsApp'
+      AND (SELECT m.id FROM thread_messages m
+        WHERE m.thread_id = s.thread_id AND m.role = 'user'
+        ORDER BY m.created_at DESC LIMIT 1) LIKE 'chmsg-%'
+    LIMIT 1
+  `.execute(deps.db);
+  const [turn] = rows;
+  if (
+    !turn ||
+    !(await createAutomationsStorage(deps.db).claimTriggerFire(
+      turn.trigger_id,
+      `run-failed:${run.fenceToken}`,
+    ))
+  ) {
+    return false;
+  }
+  const ctx = await deps.contextOf(turn.organization_id, turn.created_by);
+  if (!ctx) return false;
+  await deps.send(ctx, {
+    connection_id: turn.connection_id,
+    tool: "send_message",
+    arguments: { group_jid: turn.conversation_id, text: DM_RUN_FAILED_TEXT },
+  });
+  return true;
 }

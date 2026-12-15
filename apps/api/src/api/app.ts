@@ -283,6 +283,8 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
+import { CHANNELS_ACTION_SEND } from "@/tools/channels";
+import { noticeDmRunFailed } from "@/tools/channel-accounts/dm-channel";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -2052,11 +2054,28 @@ export async function createApp(options: CreateAppOptions = {}) {
     purgeRun: async (runId) => {
       streamBuffer.purge(runId);
     },
-    // The messages POST's `notify`, armed by the thread gate for this fence.
-    onRunEnded: createRunEndNotifier({
-      db: database.db,
-      vault: new CredentialVault(getSettings().encryptionKey),
-    }),
+    // The messages POST's `notify`, armed by the thread gate for this fence;
+    // and a founder's direct chat hears of a failed run (`noticeDmRunFailed`).
+    onRunEnded: (() => {
+      const notify = createRunEndNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      return async (run) => {
+        await notify(run);
+        if (run.status !== "failed") return;
+        await noticeDmRunFailed(
+          {
+            db: database.db,
+            contextOf: automationContextFactory,
+            send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
+          },
+          run,
+        ).catch((err) =>
+          console.error("[channels] failed run notice not sent", err),
+        );
+      };
+    })(),
   });
 
   // Background-tool jobs reuse the same studio-context factory to rebuild the
