@@ -15,18 +15,14 @@
  * message opens the next pump.
  *
  * The run acts as the automation's creator, who must still read the
- * conversation, but on messages anyone in it can write, so it is held to
- * them:
- * - its tool allowlist is the automation's tools or, when it names none,
- *   only reading and answering the conversation (`channelRunAllowlist`).
- *   Its harness is chosen as for any automation run (`dbos-workflow.ts`):
- *   the thread is created on claude-code when chats run in sandboxes, else
- *   on decopilot, and each turn runs on its thread's harness;
- * - its channels tools reach only the segment's conversation
- *   (`tools/channels/run-pin.ts`);
- * - each turn is claimed against the hourly caps of the segment, the
- *   automation and the organization (`claimTurn`); a turn over a cap is
- *   dropped.
+ * conversation. Its harness is chosen as for any automation run
+ * (`dbos-workflow.ts`): the thread is created on claude-code when chats run
+ * in sandboxes, else on decopilot, and each turn runs on its thread's
+ * harness.
+ *
+ * Each turn is claimed against the hourly caps of the segment, the
+ * automation and the organization (`claimTurn`); a turn over a cap is
+ * dropped.
  */
 
 import { DBOS, DBOSClient } from "@dbos-inc/dbos-sdk";
@@ -53,7 +49,6 @@ import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
 import {
   channelMessageConfig,
-  channelRunAllowlist,
   debounceWaitMs,
   type PumpInput,
   pumpWorkflowId,
@@ -301,7 +296,6 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
     undefined,
     harnessId,
   );
-  const toolAllowlist = channelRunAllowlist(base.toolAllowlist);
   // The automation's system prompt on every turn; its instruction opens the
   // thread's first turn.
   const system = base.messages
@@ -338,7 +332,6 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
     source: "automation",
     buildRequest: async (turn) => ({
       ...base,
-      toolAllowlist,
       messages: [...system, turn] as typeof base.messages,
     }),
   });

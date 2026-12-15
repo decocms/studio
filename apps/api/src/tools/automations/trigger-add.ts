@@ -153,9 +153,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "follow_replies, idle_gap_s (2700, null never splits), scope " +
     '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
     '(10000)}, delivery ("queue"|"live_or_queue"), ' +
-    "per_conversation_per_minute (6). Its runs read and answer only the " +
-    "conversation that started them; an automation that names no tools gets " +
-    "only CHANNELS_MESSAGE_LIST and CHANNELS_ACTION_SEND.",
+    "per_conversation_per_minute (6).",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,

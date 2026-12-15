@@ -51,7 +51,6 @@ import {
 } from "../tools/channel-accounts/dm-channel";
 import { dexUserId } from "../auth/bot-role";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
-import { channelRunPins } from "../tools/channels/run-pin";
 import {
   eventReadSource,
   eventShares,
@@ -560,6 +559,7 @@ describe("channel_message triggers (real Postgres)", () => {
         topLevelThreads: false,
       },
     );
+    if (!placed.placed) throw new Error(`not placed: ${placed.why}`);
     await segments.bindThread(placed.segmentId, thread);
     return { automation, thread, segmentId: placed.segmentId };
   };
@@ -707,9 +707,11 @@ describe("channel_message triggers (real Postgres)", () => {
   });
 
   it("a turn shows what the worker read beside the words only for Dex's DM automation", async () => {
+    const ts = new Date();
     const message = {
       id: "m-1",
-      ts: new Date(),
+      ts,
+      cursor: { at: ts.toISOString(), id: "m-1" },
       authorId: "p-1",
       authorName: null,
       text: "sim",

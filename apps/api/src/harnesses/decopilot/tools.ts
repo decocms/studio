@@ -42,7 +42,6 @@ import { MCP_LIST_TIMEOUT_MS } from "@/core/constants";
 import { MCP_TOOL_CALL_TIMEOUT_MS } from "@/harnesses/lib/decopilot/harness-constants";
 import { requireDecopilotRunContext } from "@/harnesses/lib/decopilot/run-context";
 import type { HarnessStreamInput } from "@/harnesses/lib/types";
-import { channelRunPins, guardChannelRunTools } from "@/tools/channels/run-pin";
 
 /** Raw MCP tool entries returned by `passthroughClient.listTools()`. */
 export type PassthroughToolList = Awaited<
@@ -272,17 +271,11 @@ export async function assembleDecopilotTools(
       },
     );
     // Restrict to the allowlist (if any) so enable_tool enumeration, the
-    // connections block, and the model-facing toolset all agree. A run on a
-    // thread a channel message started then has its channels tools held to
-    // that conversation (`run-pin.ts`).
-    const passthroughTools = guardChannelRunTools(
-      filterPassthroughByAllowlist(
-        rawPassthroughTools,
-        passthroughNameMap,
-        allowlist,
-      ),
+    // connections block, and the model-facing toolset all agree.
+    const passthroughTools = filterPassthroughByAllowlist(
+      rawPassthroughTools,
       passthroughNameMap,
-      await channelRunPins(ctx.db, organization.id, extras.threadId),
+      allowlist,
     );
 
     // VM file tools bind to (virtualMcpId, branch, userId). The VM is

@@ -9,12 +9,12 @@
  * segment's pump (`channel-segment-pump.ts`), which debounces a burst into
  * one turn on that thread.
  *
- * A message older than its trigger (`triggerStartsAt`), or than the trigger's `max_age_s` when it
- * arrives, starts nothing; neither does one dated more than
- * `MAX_FUTURE_SKEW_MS` ahead, one the connection's own account wrote (its
- * replies would answer themselves), or one past the trigger's
- * `per_conversation_per_minute` or the hourly caps of its automation and
- * organization (`storage/channel-segments.ts`).
+ * A message older than its trigger (`triggerStartsAt`), or than the
+ * trigger's `max_age_s` when it arrives, starts nothing; neither does one
+ * dated more than `MAX_FUTURE_SKEW_MS` ahead, one the connection's own
+ * account wrote (its replies would answer themselves), or one past the
+ * trigger's `per_conversation_per_minute` or the hourly caps of its
+ * automation and organization (`storage/channel-segments.ts`).
  *
  * A trigger with `addressed: "any"` starts nothing for now: it would take
  * every message of a group, the bot's own included, and the own-account
@@ -51,7 +51,6 @@ import {
   isDirect,
   isOwnAccount,
 } from "@/tools/channels/conversation-display";
-import { CHANNEL_RUN_TOOLS } from "@/tools/channels/run-pin-tools";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type { ContextMessagePart } from "./dbos-workflow";
@@ -92,20 +91,6 @@ export function topLevelThreads(source: string, kind: string | null): boolean {
 
 /** How far ahead of our clock a message's timestamp may be. */
 const MAX_FUTURE_SKEW_MS = 2 * 60_000;
-
-/**
- * The tools a run started by a channel message gets when its automation
- * names none: reading and answering its conversation. An automation that
- * names its tools keeps them; either way its channels tools are held to the
- * conversation (`tools/channels/run-pin.ts`).
- */
-export function channelRunAllowlist(
-  automationTools: string[] | null | undefined,
-): string[] {
-  return automationTools && automationTools.length > 0
-    ? automationTools
-    : [...CHANNEL_RUN_TOOLS];
-}
 
 /** Whether the connection's own account wrote the message. */
 export function writtenByOwnAccount(
@@ -526,20 +511,20 @@ async function offer(
           tx.segments.place(
             config.segmentation,
             {
-            organizationId,
-            automationId: trigger.automation_id,
-            triggerId: trigger.id,
-            connectionId: message.connectionId,
-            conversationId: message.conversationId,
-            messageId: message.externalId,
-            authorId: message.authorId,
-            ts: message.ts,
-            threadId: message.threadId,
-            replyTo: message.replyTo,
-            topLevelThreads: topLevelThreads(source, conversation.kind),
-            adoptThreadId: config.thread_id ?? null,
-            // Dex's DM automation continues the thread the worker has now.
-            agentThreadId: handed && !again ? message.agentThreadId : null,
+              organizationId,
+              automationId: trigger.automation_id,
+              triggerId: trigger.id,
+              connectionId: message.connectionId,
+              conversationId: message.conversationId,
+              messageId: message.externalId,
+              authorId: message.authorId,
+              ts: message.ts,
+              threadId: message.threadId,
+              replyTo: message.replyTo,
+              topLevelThreads: topLevelThreads(source, conversation.kind),
+              adoptThreadId: config.thread_id ?? null,
+              // Dex's DM automation continues the thread the worker has now.
+              agentThreadId: handed && !again ? message.agentThreadId : null,
             },
             again
               ? undefined

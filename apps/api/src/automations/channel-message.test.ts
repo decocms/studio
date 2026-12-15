@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import {
   channelMessageConfig,
   channelMessageEventKey,
-  channelRunAllowlist,
   debounceWaitMs,
   pumpWorkflowId,
   segmentTurnParts,
@@ -200,23 +199,6 @@ describe("segmentTurnParts", () => {
     });
     expect(parts[0]?.type === "text" && parts[0].text).toContain(
       "New messages in a channel conversation",
-    );
-  });
-});
-
-describe("channelRunAllowlist", () => {
-  it("reads and answers the conversation when the automation names no tools", () => {
-    for (const tools of [null, undefined, []]) {
-      expect(channelRunAllowlist(tools)).toEqual([
-        "CHANNELS_MESSAGE_LIST",
-        "CHANNELS_ACTION_SEND",
-      ]);
-    }
-  });
-
-  it("keeps the tools an automation names", () => {
-    expect(channelRunAllowlist(["CHANNELS_ACTION_SEND", "web_search"])).toEqual(
-      ["CHANNELS_ACTION_SEND", "web_search"],
     );
   });
 });
