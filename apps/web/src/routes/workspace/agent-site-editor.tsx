@@ -59,7 +59,7 @@ export default function SiteEditorRoute() {
   return (
     <WithEditorConnection>
       {(editorConnectionId) => (
-        <EditorV8SiteEditor editorConnectionId={editorConnectionId} />
+        <EditorAppSiteEditor editorConnectionId={editorConnectionId} />
       )}
     </WithEditorConnection>
   );
@@ -67,7 +67,7 @@ export default function SiteEditorRoute() {
 
 /** Editor v8: the Site Editor is the deco Editor MCP App. Without an Editor
  *  connection (or on a tab it does not cover) the built-in editor stays. */
-function EditorV8SiteEditor({
+function EditorAppSiteEditor({
   editorConnectionId,
 }: {
   editorConnectionId: string | null | undefined;
