@@ -297,7 +297,9 @@ describe("PLAN_UX tools", () => {
           domain: "loja.example",
           code_repo: "sem-barra",
         }),
-      ).toEqual({ error: "repo inválido (use owner/nome): sem-barra" });
+      ).toEqual({
+        error: "repo inválido (use owner/nome ou a URL): sem-barra",
+      });
       expect(
         await call(PLAN_UX_SITE_PROFILE_UPDATE, { studio_site: "x" }),
       ).toMatchObject({ error: expect.stringMatching(/domain is required/) });

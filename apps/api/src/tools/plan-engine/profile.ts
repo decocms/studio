@@ -19,6 +19,7 @@ import {
   type VirtualMcpItem,
 } from "@/plan-engine/studio-project";
 import type { SiteProfile, SiteSources } from "@/plan-engine/types";
+import { parseCodeRepo } from "@/plan-engine/verify/studio-repo";
 import { nowIso } from "@/storage/plan-engine";
 import {
   engineOrg,
@@ -32,12 +33,6 @@ import {
 } from "./gate";
 
 type Rejected = { domain: string; reason: string };
-
-/** "owner/name" → parts; null when malformed. */
-function parseRepo(s: string): { owner: string; name: string } | null {
-  const m = s.trim().match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
-  return m?.[1] && m[2] ? { owner: m[1], name: m[2] } : null;
-}
 
 /** The first of the org's site projects Deco Analytics already knows; null when none, or when reading fails. */
 async function analyticsSiteAmong(
@@ -86,6 +81,10 @@ export async function syncProfileFromStudio(
   };
   const detected = await detectSiteSources({
     projects: listProjects,
+    linkedRepos: () =>
+      ctx.storage.repositories
+        .listByOrg(org.id)
+        .then((list) => list.map(({ id, path }) => ({ id, path }))),
     orgSlug: org.slug,
     domain: current?.domain ?? null,
     now: nowIso(),
@@ -196,7 +195,9 @@ export const PLAN_UX_SITE_PROFILE_UPDATE = defineTool({
       .string()
       .nullable()
       .optional()
-      .describe('The site\'s repository, "owner/name". null turns it off'),
+      .describe(
+        'The site\'s repository: "owner/name" on GitHub, or its URL on another host. null falls back to the one detected in Studio',
+      ),
   }),
   outputSchema: engineOutput(
     z.object({ profile: Row, warnings: z.array(RejectedSchema).optional() }),
@@ -224,8 +225,8 @@ export const PLAN_UX_SITE_PROFILE_UPDATE = defineTool({
       input.code_repo === undefined
         ? undefined
         : input.code_repo?.trim() || null;
-    if (codeRepo && !parseRepo(codeRepo)) {
-      return { error: `repo inválido (use owner/nome): ${codeRepo}` };
+    if (codeRepo && !parseCodeRepo(codeRepo)) {
+      return { error: `repo inválido (use owner/nome ou a URL): ${codeRepo}` };
     }
     const codeProjectId =
       input.code_project_id === undefined

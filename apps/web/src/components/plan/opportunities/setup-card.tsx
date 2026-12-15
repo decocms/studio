@@ -15,6 +15,7 @@ import { useProjectContext } from "@/sdk";
 import { CompetitorsRow } from "./competitors-field.tsx";
 import { ConnectCard } from "./connect-card.tsx";
 import type { SetupKey, SetupNeed } from "./diagnosis-schema.ts";
+import { RepositoryNeed } from "./site-repo.tsx";
 import { StoreDomainForm, useCanEditSetup } from "./store-domain.tsx";
 
 /** Where a gap the customer closes links to. */
@@ -120,15 +121,7 @@ function NeedBlock({
         </Need>
       );
     case "repository":
-      return (
-        <Need text={t("plan.opportunities.setup.repository")}>
-          <Button asChild variant="outline" size="sm">
-            <Link to="/$org/settings/repositories" params={{ org: org.slug }}>
-              {t("plan.opportunities.setup.repositoryAction")}
-            </Link>
-          </Button>
-        </Need>
-      );
+      return <RepositoryNeed />;
   }
 }
 
