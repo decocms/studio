@@ -34,6 +34,7 @@ import {
   namedRuleMatchers,
 } from "./named-rule-picker";
 import {
+  type CampaignDatesSupport,
   type NamedRuleBlocksLoad,
   NamedRuleCreateForm,
   NamedRuleKindItems,
@@ -202,6 +203,8 @@ export interface NamedRulePickerProps {
    * are listed once they are loaded. Absent: they are always at hand.
    */
   load?: NamedRuleBlocksLoad;
+  /** Changes the dates of the campaign the rule names, in place. */
+  dates?: CampaignDatesSupport;
 }
 
 type PickerStep =

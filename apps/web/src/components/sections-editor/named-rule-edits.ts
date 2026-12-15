@@ -10,12 +10,17 @@ import {
   type CampaignWindow,
   type NamedRuleKind,
   namedRuleKindInfo,
+  namedRuleOf,
   type NamedRuleValue,
   readNamedRuleBlock,
   withNamedRuleEntry,
   withoutNamedRuleEntry,
 } from "./named-rules";
-import { newNameProblem, type NewNameProblem } from "./named-rule-picker";
+import {
+  type NamedRulePick,
+  newNameProblem,
+  type NewNameProblem,
+} from "./named-rule-picker";
 import type { NamedRuleChange } from "./use-apply-named-rule";
 
 /**
@@ -62,6 +67,44 @@ export function planNamedRuleCreate<K extends NamedRuleKind>(
   const problem = newNameProblem(name, Object.keys(read.values));
   if (problem) return { problem };
   return { change: planNamedRuleSet(decofile, kind, name.trim(), value)! };
+}
+
+/**
+ * Renaming a variant whose rule (`rule`, with a saved rule resolved) names a
+ * campaign: the pick that gives the variant its own campaign, called
+ * `nextName`, with the dates the current one has. The current campaign stays
+ * for any other variant that uses it; on a hosted draft Studio doesn't hold
+ * every page, so it can't tell. `null` for a rule that names no campaign.
+ */
+export function planCampaignVariantRename(
+  decofile: Record<string, unknown>,
+  rule: unknown,
+  nextName: string,
+):
+  | { kind: "pick"; pick: NamedRulePick }
+  | { kind: "noop" }
+  | { kind: "problem"; problem: NewNameProblem | "conflict" | "missing" }
+  | null {
+  const named = namedRuleOf(rule);
+  if (named?.kind !== "campaigns") return null;
+  const name = nextName.trim();
+  if (name === named.name) return { kind: "noop" };
+  const read = readNamedRuleBlock(decofile, "campaigns");
+  if (read.kind === "conflict") return { kind: "problem", problem: "conflict" };
+  const problem = newNameProblem(name, Object.keys(read.values));
+  if (problem) return { kind: "problem", problem };
+  // Without its dates the copy would always run.
+  if (!Object.hasOwn(read.values, named.name)) {
+    return { kind: "problem", problem: "missing" };
+  }
+  return {
+    kind: "pick",
+    pick: {
+      kind: "campaigns",
+      name,
+      create: { window: read.values[named.name]! },
+    },
+  };
 }
 
 /**

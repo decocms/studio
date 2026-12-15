@@ -1,3 +1,5 @@
+import { useNamedRuleViews } from "./named-rule-views";
+import type { NamedRuleChange } from "./use-apply-named-rule";
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight, Plus } from "@untitledui/icons";
 import { Button } from "@decocms/ui/components/button.tsx";
@@ -42,36 +44,6 @@ export function namedRuleIconName(kind: NamedRuleKind): string {
 }
 
 /**
- * Where the site's tests and campaigns are managed: the Experiments tab and
- * the Calendar (campaigns) view. The content browser provides it; without it (another
- * surface) the rows show no link.
- */
-export interface NamedRuleViews {
-  /** Opens the kind's view, on `name` when given. */
-  open: (kind: NamedRuleKind, name?: string) => void;
-}
-
-const NamedRuleViewsContext = createContext<NamedRuleViews | null>(null);
-
-export function NamedRuleViewsProvider({
-  value,
-  children,
-}: {
-  value: NamedRuleViews;
-  children: ReactNode;
-}) {
-  return (
-    <NamedRuleViewsContext.Provider value={value}>
-      {children}
-    </NamedRuleViewsContext.Provider>
-  );
-}
-
-function useNamedRuleViews(): NamedRuleViews | null {
-  return useContext(NamedRuleViewsContext);
-}
-
-/**
  * The rule picker's load of the `experiments` and `campaigns` blocks. On a
  * hosted v8 draft the editor holds only the index's stubs of them until a
  * view loads them, so the picker asks for them when it opens (`request`) and
@@ -104,6 +76,18 @@ export interface NamedRuleFieldSupport {
   ensureBlock: (kind: NamedRuleKind) => Promise<boolean>;
   /** The picker's load of the tests and campaigns blocks. */
   load?: NamedRuleBlocksLoad;
+  dates?: CampaignDatesSupport;
+}
+
+/** What editing a campaign's dates from a variant's rule needs to save. */
+export interface CampaignDatesSupport {
+  pending: boolean;
+  /** The form saves on the copy it shows (hosted v8). */
+  holdsCopy: boolean;
+  /** Moves when a reconcile replaced the copy: the form is seeded again. */
+  copyEpoch: number;
+  /** Writes the change into the draft; `false` when nothing was saved. */
+  onSave: (change: NamedRuleChange | null) => Promise<boolean>;
 }
 
 const NamedRuleFieldContext = createContext<NamedRuleFieldSupport | null>(null);
@@ -573,6 +557,7 @@ export function NamedRuleRow({
   conflict,
   inlineDate,
   onCreate,
+  children,
 }: {
   kind: NamedRuleKind;
   name: string;
@@ -583,6 +568,8 @@ export function NamedRuleRow({
   inlineDate?: boolean;
   /** Opens the form that creates the missing name. */
   onCreate?: () => void;
+  /** The campaign's dates, when they can be changed right here. */
+  children?: ReactNode;
 }) {
   const t = useT();
   const tests = kind === "experiments";
@@ -602,7 +589,9 @@ export function NamedRuleRow({
             : t("sectionsEditor.namedRulePicker.missingCampaignNoCreate")
         : tests
           ? t("sectionsEditor.namedRulePicker.testRowHint")
-          : t("sectionsEditor.namedRulePicker.campaignRowHint");
+          : children
+            ? t("sectionsEditor.namedRulePicker.campaignRowSharedHint")
+            : t("sectionsEditor.namedRulePicker.campaignRowHint");
   return (
     <div
       className="flex flex-col gap-1.5 rounded-[var(--studio-control-radius,var(--radius-md))] border border-border/80 bg-muted/30 px-3 py-2"
@@ -619,6 +608,7 @@ export function NamedRuleRow({
           )}
         </div>
       )}
+      {children && <div className="flex flex-col gap-3 py-1">{children}</div>}
       <p
         className={cn(
           "text-xs",

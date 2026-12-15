@@ -3,7 +3,11 @@ import {
   isManifestMatcherResolveType,
   isSavedBlockResolveType,
 } from "./block-type-utils";
-import { type NamedRuleValues, readNamedRuleValues } from "./named-rules";
+import {
+  namedRuleKindOfMatcher,
+  type NamedRuleValues,
+  readNamedRuleValues,
+} from "./named-rules";
 import { globalSectionLabel } from "./page-list";
 import { isPageResolveTypeOnBlocksSite } from "./page-types";
 import { resolveSchema, type LiveMeta } from "./resolve-schema";
@@ -116,7 +120,13 @@ export function unwrapMatcherRule(
   if (isSavedMatcherBlockReference(rule, decofile, meta)) {
     const blockData = (decofile[rt] as Record<string, unknown>) ?? {};
     const matcherRt = (blockData.__resolveType as string) ?? rt;
-    const { __resolveType: _, name: _name, ...data } = blockData;
+    const { __resolveType: _, name, ...rest } = blockData;
+    // `name` is the saved rule's label, except on a rule that names a test or
+    // campaign: there it says which one, so it belongs to the rule.
+    const data =
+      namedRuleKindOfMatcher(matcherRt) && name !== undefined
+        ? { ...rest, name }
+        : rest;
     return { resolveType: matcherRt, data, blockKey: rt };
   }
 
@@ -169,6 +179,11 @@ export function buildMatcherBlockData(
   data: Record<string, unknown>,
   displayName: string,
 ): Record<string, unknown> {
+  // The label would replace the test or campaign the rule names; such a block
+  // is labelled by its key instead (`globalSectionLabel`).
+  if (namedRuleKindOfMatcher(resolveType)) {
+    return { __resolveType: resolveType, ...data };
+  }
   return {
     __resolveType: resolveType,
     ...data,

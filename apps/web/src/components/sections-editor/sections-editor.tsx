@@ -120,7 +120,11 @@ import {
   planNamedRulePick,
 } from "./named-rule-picker";
 import type { NamedRulePickerProps } from "./matcher-picker";
+import { planCampaignVariantRename } from "./named-rule-edits";
+import { copyScope, useCopyEpochs } from "./held-copy";
 import {
+  type CampaignDatesSupport,
+  nameProblemMessage,
   type NamedRuleBlocksLoad,
   NamedRuleFieldProvider,
   type NamedRuleFieldSupport,
@@ -129,6 +133,7 @@ import { RootVariantFocusProvider } from "./fields/multivariate-field-wrapper";
 import {
   NAMED_RULE_BLOCKS,
   namedRuleKindInfo,
+  namedRuleKindOfMatcher,
   namedRuleOf,
   readNamedRuleBlock,
   readNamedRuleValues,
@@ -680,6 +685,9 @@ export function SectionsEditor({
   const saveReferencedBlock = referencedBlockSave.save;
   const deleteBlock = useDeleteBlock({ orgSlug, virtualMcpId, branch });
   const applyNamedRule = useApplyNamedRule({ orgSlug, virtualMcpId, branch });
+  const campaignsCopyEpoch = useCopyEpochs(
+    copyScope({ orgSlug, virtualMcpId, branch }),
+  )(namedRuleKindInfo("campaigns").blockKey);
   const [renameVariantPending, setRenameVariantPending] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSectionSaveRef = useRef<{
@@ -2906,9 +2914,35 @@ export function SectionsEditor({
     protocolProject && meta && decofile
       ? namedRulePickerKinds(meta, decofile)
       : [];
+  /** A variant's rule, with a saved rule it refers to in its place. */
+  const effectiveRule = (rule: Record<string, unknown> | undefined) =>
+    resolveEffectiveMatcherRule(rule, decofile ?? {}, meta ?? undefined);
+  const campaignNameOf = (rule: Record<string, unknown> | undefined) => {
+    const named = namedRuleOf(effectiveRule(rule));
+    return named?.kind === "campaigns" ? named.name : undefined;
+  };
+  const campaignDates: CampaignDatesSupport = {
+    pending: applyNamedRule.isPending,
+    holdsCopy: applyNamedRule.holdsCopy,
+    copyEpoch: campaignsCopyEpoch,
+    onSave: async (change) => {
+      if (!change) return false;
+      const outcome = await applyNamedRule.apply(change);
+      if (!outcome.ok) return false;
+      if (outcome.keptTheirs) toastKeptTheirs(t, false);
+      else {
+        toast.success(t("sectionsEditor.namedRules.saved"), {
+          ...SAVE_TOAST,
+          description: t("sectionsEditor.namedRules.savedHint"),
+        });
+      }
+      onSaved?.();
+      return true;
+    },
+  };
   const namedRulePropsFor = (
     rule: unknown,
-    onPick: (pick: NamedRulePick) => Promise<void>,
+    onPick: (pick: NamedRulePick) => Promise<unknown>,
   ): NamedRulePickerProps | undefined => {
     if (namedRuleKinds.length === 0) return undefined;
     const named = namedRuleOf(rule);
@@ -2918,6 +2952,7 @@ export function SectionsEditor({
       campaignPrefill: inlineDateWindow(rule),
       onPick,
       load: namedRuleLoad,
+      dates: campaignDates,
     };
   };
   const canAddSection =
@@ -3128,6 +3163,7 @@ export function SectionsEditor({
       ? {
           kinds: namedRuleKinds,
           load: namedRuleLoad,
+          dates: campaignDates,
           prepare: async (pick) => {
             const saved = await saveNamedRulePick(
               pick,
@@ -3149,14 +3185,14 @@ export function SectionsEditor({
       : null;
 
   /** The active page variant's rule names a test or campaign (picked or created). */
-  const handlePageVariantPickNamedRule = async (pick: NamedRulePick) => {
+  const handlePageVariantPickNamedRule = async (
+    pick: NamedRulePick,
+    variantIndex = latestRef.current.variantIndex,
+  ) => {
     cancelPendingRuleSaves();
-    const {
-      activePageKey: pageKey,
-      decofile: latestDecofile,
-      variantIndex,
-    } = latestRef.current;
-    if (!pageKey) return;
+    const { activePageKey: pageKey, decofile: latestDecofile } =
+      latestRef.current;
+    if (!pageKey) return false;
     const saved = await saveNamedRulePick(pick, latestDecofile, (rule) => {
       const fullPageData = latestDecofile[pageKey] as Record<string, unknown>;
       const current = fullPageData?.sections;
@@ -3174,15 +3210,60 @@ export function SectionsEditor({
         data: { ...fullPageData, sections: { ...mv, variants } },
       };
     });
-    if (!saved) return;
-    const { resolveType, formValue } = readMatcherRuleFormState(
-      saved.rule,
-      saved.projected,
-      meta ?? undefined,
-    );
-    setRuleResolveType(resolveType);
-    setRuleFormValue(formValue);
+    if (!saved) return false;
+    // Renaming reaches a variant that isn't the open one.
+    if (variantIndex === latestRef.current.variantIndex) {
+      const { resolveType, formValue } = readMatcherRuleFormState(
+        saved.rule,
+        saved.projected,
+        meta ?? undefined,
+      );
+      setRuleResolveType(resolveType);
+      setRuleFormValue(formValue);
+    }
     onSaved?.();
+    return true;
+  };
+
+  /**
+   * Renames a variant that shows with a campaign: `pick` gives it its own
+   * campaign under the new name (`planCampaignVariantRename`), in one guarded
+   * save. `false` when the rule names no campaign, so the label is saved the
+   * usual way.
+   */
+  const renameCampaignVariant = async (
+    rule: Record<string, unknown>,
+    nextName: string,
+    pick: (pick: NamedRulePick) => Promise<boolean | undefined>,
+    close: () => void,
+  ): Promise<boolean> => {
+    // An emptied name puts a saved rule back inline, as for any rule.
+    if (!nextName.trim()) return false;
+    const latestDecofile = latestRef.current.decofile;
+    const plan = planCampaignVariantRename(
+      latestDecofile,
+      resolveEffectiveMatcherRule(rule, latestDecofile, meta ?? undefined),
+      nextName,
+    );
+    if (!plan) return false;
+    // Hosted v8: until the campaigns are loaded, every name looks missing.
+    if (!namedRuleLoad.ready) {
+      namedRuleLoad.request();
+      toast.info(t("sectionsEditor.namedRulePicker.renameLoading"));
+      return true;
+    }
+    if (plan.kind === "problem") {
+      toast.error(
+        plan.problem === "conflict"
+          ? t("sectionsEditor.namedRulePicker.conflictCampaigns")
+          : plan.problem === "missing"
+            ? t("sectionsEditor.namedRulePicker.renameMissingCampaign")
+            : nameProblemMessage(t, plan.problem),
+      );
+      return true;
+    }
+    if (plan.kind === "noop" || (await pick(plan.pick))) close();
+    return true;
   };
 
   /**
@@ -3363,11 +3444,13 @@ export function SectionsEditor({
   };
 
   /** The active section variant's rule names a test or campaign. */
-  const handleSectionVariantPickNamedRule = async (pick: NamedRulePick) => {
+  const handleSectionVariantPickNamedRule = async (
+    pick: NamedRulePick,
+    targetSectionVariantIndex = latestRef.current.sectionVariantIndex,
+  ) => {
     cancelPendingRuleSaves();
     const {
       selectedSectionIndex: targetSectionIndex,
-      sectionVariantIndex: targetSectionVariantIndex,
       rawSections: latestRawSections,
       parsedSections: latestParsedSections,
       decofile: latestDecofile,
@@ -3375,7 +3458,7 @@ export function SectionsEditor({
       pageVariants: latestVariants,
       variantIndex: latestVariantIndex,
     } = latestRef.current;
-    if (targetSectionIndex === null || !pageKey) return;
+    if (targetSectionIndex === null || !pageKey) return false;
     const saved = await saveNamedRulePick(pick, latestDecofile, (rule) => {
       const rawSection = latestRawSections[targetSectionIndex];
       const parsed = latestParsedSections[targetSectionIndex];
@@ -3403,15 +3486,18 @@ export function SectionsEditor({
         ),
       };
     });
-    if (!saved) return;
-    const { resolveType, formValue } = readMatcherRuleFormState(
-      saved.rule,
-      saved.projected,
-      meta ?? undefined,
-    );
-    setSectionRuleResolveType(resolveType);
-    setSectionRuleFormValue(formValue);
+    if (!saved) return false;
+    if (targetSectionVariantIndex === latestRef.current.sectionVariantIndex) {
+      const { resolveType, formValue } = readMatcherRuleFormState(
+        saved.rule,
+        saved.projected,
+        meta ?? undefined,
+      );
+      setSectionRuleResolveType(resolveType);
+      setSectionRuleFormValue(formValue);
+    }
     onSaved?.();
+    return true;
   };
 
   /**
@@ -3989,6 +4075,16 @@ export function SectionsEditor({
     setRenameVariantPending(true);
 
     try {
+      if (
+        await renameCampaignVariant(
+          targetRule,
+          trimmed,
+          (pick) => handlePageVariantPickNamedRule(pick, variantIndex),
+          () => setRenameVariantIndex(null),
+        )
+      ) {
+        return;
+      }
       if (!trimmed) {
         if (!isSavedMatcherBlockReference(targetRule, latestDecofile, meta)) {
           setRenameVariantIndex(null);
@@ -4024,7 +4120,10 @@ export function SectionsEditor({
         return;
       }
 
-      if (unwrapped.blockKey) {
+      if (
+        unwrapped.blockKey &&
+        !namedRuleKindOfMatcher(unwrapped.resolveType)
+      ) {
         await saveBlock.mutateAsync({
           blockKey: unwrapped.blockKey,
           data: buildMatcherBlockData(
@@ -4174,6 +4273,16 @@ export function SectionsEditor({
     };
 
     try {
+      if (
+        await renameCampaignVariant(
+          targetRule,
+          trimmed,
+          (pick) => handleSectionVariantPickNamedRule(pick, variantIndex),
+          () => setRenameSectionVariantIndex(null),
+        )
+      ) {
+        return;
+      }
       if (!trimmed) {
         if (!isSavedMatcherBlockReference(targetRule, latestDecofile, meta)) {
           setRenameSectionVariantIndex(null);
@@ -4200,7 +4309,10 @@ export function SectionsEditor({
         return;
       }
 
-      if (unwrapped.blockKey) {
+      if (
+        unwrapped.blockKey &&
+        !namedRuleKindOfMatcher(unwrapped.resolveType)
+      ) {
         await saveBlock.mutateAsync({
           blockKey: unwrapped.blockKey,
           data: buildMatcherBlockData(
@@ -4329,6 +4441,19 @@ export function SectionsEditor({
       await saveWholeGlobalBlock(blockKey, wrapperValue, data);
       return { ...latestDecofile, [blockKey]: data };
     };
+
+    if (
+      targetRule &&
+      (await renameCampaignVariant(
+        targetRule,
+        nextName,
+        (pick) =>
+          handleFieldVariantPickNamedRule(wrapperValue, variantIndex, pick),
+        () => {},
+      ))
+    ) {
+      return;
+    }
 
     const action = planVariantMatcherRename(
       targetRule,
@@ -4483,7 +4608,7 @@ export function SectionsEditor({
     waitingFormSavesRef.current.clear();
     const { activePageKey: targetBlockKey, decofile: latestDecofile } =
       latestRef.current;
-    if (!targetBlockKey) return;
+    if (!targetBlockKey) return false;
     let data: Record<string, unknown> | null = null;
     const saved = await saveNamedRulePick(pick, latestDecofile, (rule) => {
       const variants = Array.isArray(wrapperValue.variants)
@@ -4495,9 +4620,10 @@ export function SectionsEditor({
       data = { ...wrapperValue, variants };
       return { blockKey: targetBlockKey, data };
     });
-    if (!saved || !data) return;
+    if (!saved || !data) return false;
     setFormValue(data);
     onSaved?.();
+    return true;
   };
 
   const fieldVariantMatcherOps: VariantMatcherOps = {
@@ -4806,7 +4932,10 @@ export function SectionsEditor({
                 activeVariant?.rule,
                 handlePageVariantPickNamedRule,
               )}
-              namedRow={namedRuleRowState(activeVariant?.rule, namedRuleKinds)}
+              namedRow={namedRuleRowState(
+                effectiveRule(activeVariant?.rule),
+                namedRuleKinds,
+              )}
               rule={activeVariant?.rule}
               schema={ruleSchema}
               formValue={ruleFormValue}
@@ -4869,7 +4998,7 @@ export function SectionsEditor({
             handleSectionVariantPickNamedRule,
           )}
           namedRow={namedRuleRowState(
-            activeSectionFlagVariant?.rule,
+            effectiveRule(activeSectionFlagVariant?.rule),
             namedRuleKinds,
           )}
           rule={activeSectionFlagVariant?.rule}
@@ -5069,7 +5198,7 @@ export function SectionsEditor({
                   handlePageVariantPickNamedRule,
                 )}
                 namedRow={namedRuleRowState(
-                  activeVariant?.rule,
+                  effectiveRule(activeVariant?.rule),
                   namedRuleKinds,
                 )}
                 rule={activeVariant?.rule}
@@ -5439,6 +5568,7 @@ export function SectionsEditor({
           {renameVariantIndex !== null && (
             <VariantRenameDialog
               open
+              campaign={campaignNameOf(pageVariants[renameVariantIndex]?.rule)}
               initialName={
                 isSavedMatcherBlockReference(
                   pageVariants[renameVariantIndex]?.rule,
@@ -5451,7 +5581,8 @@ export function SectionsEditor({
                       formatMatcher,
                       meta ?? undefined,
                     )
-                  : ""
+                  : (campaignNameOf(pageVariants[renameVariantIndex]?.rule) ??
+                    "")
               }
               autoLabel={formatMatcher(
                 resolveEffectiveMatcherRule(
@@ -5473,6 +5604,9 @@ export function SectionsEditor({
           {renameSectionVariantIndex !== null && (
             <VariantRenameDialog
               open
+              campaign={campaignNameOf(
+                sectionFlagVariants[renameSectionVariantIndex]?.rule,
+              )}
               initialName={
                 isSavedMatcherBlockReference(
                   sectionFlagVariants[renameSectionVariantIndex]?.rule,
@@ -5485,7 +5619,9 @@ export function SectionsEditor({
                       formatMatcher,
                       meta ?? undefined,
                     )
-                  : ""
+                  : (campaignNameOf(
+                      sectionFlagVariants[renameSectionVariantIndex]?.rule,
+                    ) ?? "")
               }
               autoLabel={formatMatcher(
                 resolveEffectiveMatcherRule(

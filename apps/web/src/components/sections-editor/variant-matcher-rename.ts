@@ -7,6 +7,7 @@ import {
   isSavedMatcherBlockReference,
   unwrapMatcherRule,
 } from "./matcher-rules";
+import { namedRuleKindOfMatcher } from "./named-rules";
 import { suggestBlockId, validateBlockId } from "./page-sections";
 
 /**
@@ -38,7 +39,7 @@ export interface VariantMatcherOps {
     wrapperValue: Record<string, unknown>,
     variantIndex: number,
     pick: NamedRulePick,
-  ) => Promise<void>;
+  ) => Promise<unknown>;
 }
 
 /**
@@ -104,7 +105,7 @@ export function planVariantMatcherRename(
     return { kind: "error", reason: "unreadable-rule" };
   }
 
-  if (unwrapped.blockKey) {
+  if (unwrapped.blockKey && !namedRuleKindOfMatcher(unwrapped.resolveType)) {
     return {
       kind: "updateBlock",
       blockKey: unwrapped.blockKey,

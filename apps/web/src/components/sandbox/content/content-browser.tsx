@@ -8,10 +8,7 @@ import { useOptionalChatTask } from "@/components/chat/chat-context";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Suspense, lazy, useRef, useState } from "react";
 import { useSearch } from "@tanstack/react-router";
-import {
-  type NamedRuleViews,
-  NamedRuleViewsProvider,
-} from "@/components/sections-editor/named-rule-step";
+import { NamedRuleViewsProvider } from "@/components/sections-editor/named-rule-views";
 import { BlocksSiteEditorProvider } from "@/components/sections-editor/blocks-site-editor";
 import { useContentLink } from "@/components/sections-editor/content-link";
 import { SiteDraftViewHeader } from "@/components/site-draft-bar/view-header";
@@ -83,7 +80,7 @@ import { ListEmpty } from "./list-empty";
 import { useInstallApp } from "@/hooks/use-install-app";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { useNewBlocksEditorState } from "@/hooks/use-new-blocks-editor";
-import { usePanelNavigate } from "@/layouts/main-panel-tabs/use-panel-navigate";
+import { useSiteNamedRuleViews } from "@/components/sandbox/use-site-named-rule-views";
 import { useSiteTechnology } from "@/hooks/use-site-technology";
 import { siteAppRegistry } from "@decocms/shared/site-apps";
 import { normalizePagePath } from "@/components/sections-editor/page-path-utils";
@@ -603,20 +600,7 @@ function ContentBrowserReady({
     !runsSiteCode,
     blogView,
   );
-  const { openPanel } = usePanelNavigate();
-  // Where a variant's test or campaign is managed: the Experiments and
-  // Calendar views. Both keep the open thread, so they work in this same draft.
-  // A test opens on itself in the Experiments app (`?test=`).
-  const namedRuleViews: NamedRuleViews = {
-    open: (kind, name) => {
-      if (kind === "campaigns") openPanel("calendar");
-      else {
-        openPanel("experiments", {
-          search: name ? (prev) => ({ ...prev, test: name }) : undefined,
-        });
-      }
-    },
-  };
+  const namedRuleViews = useSiteNamedRuleViews();
   const [selection, setSelection] = useState<Selection>(() =>
     contentDeepLink.contentItem &&
     (isBlogKind(activeCollection) || activeCollection === "sections")

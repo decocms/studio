@@ -5,6 +5,8 @@ import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useChatTask } from "@/components/chat/context";
 import { useSandboxEvents } from "@/components/sandbox/hooks/use-sandbox-events";
 import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
+import { useSiteNamedRuleViews } from "@/components/sandbox/use-site-named-rule-views";
+import { NamedRuleViewsProvider } from "@/components/sections-editor/named-rule-views";
 import { useContentLink } from "@/components/sections-editor/content-link";
 import { hasEditableDecoContent } from "@/components/sections-editor/page-list";
 import {
@@ -67,6 +69,7 @@ export function BlocksPanel({
    */
   onViewJsonFile?: () => void;
 }) {
+  const namedRuleViews = useSiteNamedRuleViews();
   const { org } = useProjectContext();
   const contentLink = useContentLink();
   const { currentBranch, taskId } = useChatTask();
@@ -216,32 +219,34 @@ export function BlocksPanel({
         </div>
       }
     >
-      <SectionsEditor
-        key={
-          contentBackend.kind === "legacy"
-            ? editorKey
-            : `${editorScope}:${editorKey}`
-        }
-        orgSlug={org.slug}
-        virtualMcpId={virtualMcpId}
-        branch={currentBranch ?? ""}
-        previewReady
-        previewUrl={previewUrl ?? undefined}
-        currentPath={currentPath}
-        activePageBlockKey={activePageBlockKey}
-        activeGlobalBlockKey={activeGlobalBlockKey}
-        externalSelection={activeGlobalBlockKey ? null : externalSelection}
-        onSectionPicked={activeGlobalBlockKey ? undefined : onSectionPicked}
-        initialEditSeo={
-          !!activePageBlockKey &&
-          workspace.state.editSeoPageKey === activePageBlockKey
-        }
-        onExitSeo={workspace.consumeEditSeo}
-        onVariantPreviewOverride={workspace.setVariantOverride}
-        onFocusedBlockChange={workspace.setFocusedBlock}
-        onViewJsonFile={onViewJsonFile}
-        contentLink={contentLink}
-      />
+      <NamedRuleViewsProvider value={namedRuleViews}>
+        <SectionsEditor
+          key={
+            contentBackend.kind === "legacy"
+              ? editorKey
+              : `${editorScope}:${editorKey}`
+          }
+          orgSlug={org.slug}
+          virtualMcpId={virtualMcpId}
+          branch={currentBranch ?? ""}
+          previewReady
+          previewUrl={previewUrl ?? undefined}
+          currentPath={currentPath}
+          activePageBlockKey={activePageBlockKey}
+          activeGlobalBlockKey={activeGlobalBlockKey}
+          externalSelection={activeGlobalBlockKey ? null : externalSelection}
+          onSectionPicked={activeGlobalBlockKey ? undefined : onSectionPicked}
+          initialEditSeo={
+            !!activePageBlockKey &&
+            workspace.state.editSeoPageKey === activePageBlockKey
+          }
+          onExitSeo={workspace.consumeEditSeo}
+          onVariantPreviewOverride={workspace.setVariantOverride}
+          onFocusedBlockChange={workspace.setFocusedBlock}
+          onViewJsonFile={onViewJsonFile}
+          contentLink={contentLink}
+        />
+      </NamedRuleViewsProvider>
     </Suspense>,
   );
 }

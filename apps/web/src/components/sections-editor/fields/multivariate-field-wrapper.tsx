@@ -323,11 +323,32 @@ export function MultivariateFieldWrapper({
           campaignPrefill: inlineDateWindow(currentRule),
           onPick: handlePickNamedRule,
           ...(namedSupport.load ? { load: namedSupport.load } : {}),
+          ...(namedSupport.dates ? { dates: namedSupport.dates } : {}),
         }
       : undefined;
   const namedRow = namedSupport
-    ? namedRuleRowState(currentRule, namedSupport.kinds)
+    ? namedRuleRowState(
+        resolveEffectiveMatcherRule(
+          currentRule as Record<string, unknown> | undefined,
+          decofile ?? {},
+          meta,
+        ),
+        namedSupport.kinds,
+      )
     : null;
+
+  const renameNamed =
+    renameIndex === null
+      ? null
+      : namedRuleOf(
+          resolveEffectiveMatcherRule(
+            variants[renameIndex]?.rule as Record<string, unknown> | undefined,
+            decofile ?? {},
+            meta,
+          ),
+        );
+  const renameCampaign =
+    renameNamed?.kind === "campaigns" ? renameNamed.name : undefined;
 
   const handleRename = async (index: number, nextName: string) => {
     if (!onVariantMatcherOp) return;
@@ -493,6 +514,7 @@ export function MultivariateFieldWrapper({
       {renameIndex !== null && (
         <VariantRenameDialog
           open
+          campaign={renameCampaign}
           initialName={
             isSavedMatcherBlockReference(
               variants[renameIndex]?.rule as
@@ -509,7 +531,7 @@ export function MultivariateFieldWrapper({
                   formatMatcher,
                   meta,
                 )
-              : ""
+              : (renameCampaign ?? "")
           }
           autoLabel={formatMatcher(
             resolveEffectiveMatcherRule(

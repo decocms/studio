@@ -1,3 +1,4 @@
+import { namedRuleKindOfMatcher } from "./named-rules";
 import {
   isDecoAppResolveType,
   isResolvableManifestApp,
@@ -305,6 +306,9 @@ export function globalSectionLabel(
   blockId: string,
   block: Record<string, unknown>,
 ): string {
+  // A saved rule that names a test or campaign: its `name` is that test's or
+  // campaign's, so the block is known by its key.
+  if (namedRuleKindOfMatcher(block.__resolveType)) return blockId;
   if (typeof block.name === "string") {
     const trimmed = block.name.trim();
     if (trimmed) return trimmed;

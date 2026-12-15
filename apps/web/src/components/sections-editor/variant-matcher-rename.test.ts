@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { LiveMeta } from "./resolve-schema";
 import { planVariantMatcherRename } from "./variant-matcher-rename";
 
 describe("planVariantMatcherRename", () => {
@@ -96,5 +97,59 @@ describe("planVariantMatcherRename", () => {
     expect(
       planVariantMatcherRename(undefined, "Whatever", decofile, null),
     ).toEqual({ kind: "error", reason: "no-matcher-rule" });
+  });
+
+  describe("a rule that names a test", () => {
+    const meta = {
+      blocksMajor: 8,
+      manifest: {
+        blocks: {
+          matchers: { experiment: { $ref: "#/x", namespace: "deco" } },
+        },
+      },
+      schema: {},
+    } as unknown as LiveMeta;
+    const saved = {
+      ...decofile,
+      Hero: { __resolveType: "experiment", name: "hero-test" },
+    };
+
+    it("keeps the test it names when promoted to a saved rule", () => {
+      expect(
+        planVariantMatcherRename(
+          { __resolveType: "experiment", name: "hero-test" },
+          "New hero",
+          saved,
+          meta,
+        ),
+      ).toEqual({
+        kind: "createBlock",
+        blockId: "New hero",
+        blockData: { __resolveType: "experiment", name: "hero-test" },
+        reference: { __resolveType: "New hero" },
+      });
+    });
+
+    it("never relabels a saved rule over the test it names", () => {
+      const action = planVariantMatcherRename(
+        { __resolveType: "Hero" },
+        "New hero",
+        saved,
+        meta,
+      );
+      expect(action).toMatchObject({
+        kind: "createBlock",
+        blockData: { __resolveType: "experiment", name: "hero-test" },
+      });
+    });
+
+    it("keeps the name when a saved rule is inlined", () => {
+      expect(
+        planVariantMatcherRename({ __resolveType: "Hero" }, "", saved, meta),
+      ).toMatchObject({
+        kind: "inline",
+        inlinedRule: { __resolveType: "experiment", name: "hero-test" },
+      });
+    });
   });
 });
