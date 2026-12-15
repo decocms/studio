@@ -48,7 +48,7 @@ import {
 export const CHAT_SOURCE = "chat";
 
 /** A deco.chat room id: a conversation of a `chat` connection. */
-export const ROOM_ID = /^[\w-]{1,64}$/;
+const ROOM_ID = /^[\w-]{1,64}$/;
 /** A deco.chat thread: `main` (the room's own conversation) or an epic's id. */
 const THREAD_ID = /^[\w-]{1,64}$/;
 /** deco.chat's bot ids. */
@@ -81,7 +81,7 @@ const READER_STATE = [KEY.state, KEY.verifier, KEY.stateExpiresAt];
 export const webhookUrl = (baseUrl: string, connectionId: string) =>
   `${baseUrl.replace(/\/+$/, "")}/api/_channels/native/chat/${encodeURIComponent(connectionId)}/webhook`;
 
-export const readerRedirectUri = (baseUrl: string) =>
+const readerRedirectUri = (baseUrl: string) =>
   `${baseUrl.replace(/\/+$/, "")}/api/_channels/native/chat/oauth/callback`;
 
 /** A deco.chat thread as a message's `thread_id`: none for `main`. */

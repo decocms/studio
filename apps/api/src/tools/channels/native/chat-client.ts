@@ -19,14 +19,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { ChannelRefusal } from "../refusal";
 import { hmacSha256Matches } from "./webhook";
 
-export const DECO_CHAT_ORIGIN = "https://chat.decocms.com";
+const DECO_CHAT_ORIGIN = "https://chat.decocms.com";
 
 /** How far a signed event's timestamp may be from now. */
-export const MAX_SKEW_S = 300;
+const MAX_SKEW_S = 300;
 /** deco.chat takes a line of up to 16 KB; the worker cut at this. */
 export const MAX_TEXT = 15_000;
 /** The reader's scope: acts as the person on `/api/*`, never on `/mcp`. */
-export const READER_SCOPE = "person offline_access";
+const READER_SCOPE = "person offline_access";
 
 const TIMEOUT_MS = 10_000;
 
@@ -42,8 +42,6 @@ export function __setDecoChatForTesting(
   origin = fake?.origin ?? DECO_CHAT_ORIGIN;
   send = fake?.fetch ?? ((input, init) => fetch(input, init));
 }
-
-export const decoChatOrigin = () => origin;
 
 /** Whether the delivery is deco.chat's, signed with `secret`, and fresh. */
 export function verifyDecoSignature(
@@ -210,7 +208,7 @@ const b64url = (bytes: Buffer) => bytes.toString("base64url");
 
 export const randomToken = (bytes = 32) => b64url(randomBytes(bytes));
 
-export const pkceChallenge = (verifier: string) =>
+const pkceChallenge = (verifier: string) =>
   b64url(createHash("sha256").update(verifier).digest());
 
 /** Registers Studio as a public client of deco.chat for `redirectUri`. */
