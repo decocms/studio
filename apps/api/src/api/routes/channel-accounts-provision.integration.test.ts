@@ -23,7 +23,10 @@ import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { UserStorage } from "../../storage/user";
-import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
+import {
+  DM_SOURCE_CONNECTION_ENV,
+  dmThreadId,
+} from "../../tools/channel-accounts/dm-channel";
 import {
   CHANNELS_ACTION_SEND,
   CHANNELS_CONVERSATION_LIST,
@@ -427,6 +430,21 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         SELECT count(*)::int AS n FROM apikey WHERE "userId" = ${DEX_ID}
       `.execute(database.db)
     ).rows[0]?.n;
+  /** The org's automations on channel messages, with their triggers. */
+  const automations = (orgId: string) =>
+    database.db
+      .selectFrom("automations as a")
+      .innerJoin("automation_triggers as t", "t.automation_id", "a.id")
+      .select([
+        "a.active",
+        "a.created_by",
+        "a.virtual_mcp_id",
+        "t.type",
+        "t.params",
+      ])
+      .where("a.organization_id", "=", orgId)
+      .where("t.type", "=", "channel_message")
+      .execute();
   const labelValues = async () =>
     Number(
       (
@@ -560,6 +578,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     delete process.env[DM_SOURCE_CONNECTION_ENV];
     const founder = await provision();
     expect(await virtualConnections(founder.org_id)).toEqual([]);
+    expect(await automations(founder.org_id)).toEqual([]);
     expect(await dexKeys()).toBe(0);
     expect(
       await database.db
@@ -648,6 +667,39 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await labelValues()).toBe(1);
   });
 
+  it("adds one inactive automation that answers the chat in the worker's thread", async () => {
+    const founder = await provision();
+    await provision();
+    const [channel] = await virtualConnections(founder.org_id);
+    const [automation, ...others] = await automations(founder.org_id);
+    expect(others).toEqual([]);
+    expect(automation).toMatchObject({
+      active: false,
+      created_by: founder.user_id,
+      virtual_mcp_id: `decopilot_${founder.org_id}`,
+      type: "channel_message",
+    });
+    expect(JSON.parse(automation?.params ?? "null")).toEqual({
+      connection_ids: [channel?.id],
+      conversation_ids: [DM],
+      thread_id: dmThreadId({
+        bot: NUMBER,
+        phone: PHONE,
+        chat: DM,
+        organizationId: founder.org_id,
+      }),
+      segmentation: { idle_gap_s: null },
+    });
+
+    // Removed, it stays removed.
+    await database.db
+      .deleteFrom("automations")
+      .where("organization_id", "=", founder.org_id)
+      .execute();
+    await provision();
+    expect(await automations(founder.org_id)).toEqual([]);
+  });
+
   it("gives an org provisioned before it was configured the channel on its next call", async () => {
     delete process.env[DM_SOURCE_CONNECTION_ENV];
     const first = await provision();
@@ -658,6 +710,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(again).toEqual({ ...first, created: false });
     const [channel] = await virtualConnections(first.org_id);
     expect(channel?.virtual_origin_id).toBe(source);
+    expect(await automations(first.org_id)).toHaveLength(1);
   });
 
   it("still provisions when the configured connection can't be shared", async () => {

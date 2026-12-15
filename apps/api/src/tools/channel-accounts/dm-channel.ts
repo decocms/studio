@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import { type Kysely, sql } from "kysely";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { getDecopilotId } from "@decocms/shared/sdk";
+import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
@@ -199,4 +202,101 @@ export async function shareDmChannel(
     await revoke();
     throw err;
   }
+}
+
+/**
+ * The Studio thread the channels worker opens for an account's direct chat
+ * with the number, in the account's org: its `messageUuid` of
+ * `<number's account>/<phone>|<chat>/<org>/wa:<phone>` (apps/whatsapp ask.ts
+ * in the channels repo), a UUID cut from the seed's SHA-256. The number's
+ * account is the source connection's external id.
+ */
+export function dmThreadId(input: {
+  bot: string;
+  phone: string;
+  chat: string;
+  organizationId: string;
+}): string {
+  const { bot, phone, chat, organizationId } = input;
+  const h = createHash("sha256")
+    .update(`${bot}/${phone}|${chat}/${organizationId}/wa:${phone}`)
+    .digest();
+  h[6] = ((h[6] ?? 0) & 0x0f) | 0x50;
+  h[8] = ((h[8] ?? 0) & 0x3f) | 0x80;
+  const x = h.subarray(0, 16).toString("hex");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+/**
+ * The automation that answers the direct chat in the account's org: the
+ * org's Decopilot on the `channel_message` trigger of the chat's virtual
+ * connection, acting as the account's user, whose turns continue the thread
+ * the worker already keeps for the chat (`thread_id`, `dmThreadId`) and
+ * never split it (`idle_gap_s: null`).
+ *
+ * Created inactive: while the worker still posts the chat to that thread
+ * itself, an active one would answer every message a second time.
+ *
+ * Done when any `channel_message` trigger of the org already names the
+ * connection, so a repeat call adds nothing.
+ */
+export async function ensureDmAutomation(
+  db: Kysely<Database>,
+  input: {
+    organizationId: string;
+    userId: string;
+    connectionId: string;
+    account: ChannelAccountRef;
+  },
+): Promise<"added" | "present" | "skipped"> {
+  const chat = dmConversationId(input.account);
+  if (!chat) return "skipped";
+  const origin = await db
+    .selectFrom("channels.connections as v")
+    .innerJoin("channels.connections as o", "o.id", "v.virtual_origin_id")
+    .select("o.external_id")
+    .where("v.id", "=", input.connectionId)
+    .where("v.organization_id", "=", input.organizationId)
+    .executeTakeFirst();
+  if (!origin) return "skipped";
+  const present = await db
+    .selectFrom("automation_triggers as t")
+    .innerJoin("automations as a", "a.id", "t.automation_id")
+    .select("t.id")
+    .where("a.organization_id", "=", input.organizationId)
+    .where("t.type", "=", "channel_message")
+    .where(
+      sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
+    )
+    .executeTakeFirst();
+  if (present) return "present";
+
+  await db.transaction().execute(async (trx) => {
+    const automations = createAutomationsStorage(trx);
+    const automation = await automations.create({
+      organization_id: input.organizationId,
+      name: "Dex on WhatsApp",
+      active: false,
+      created_by: input.userId,
+      messages: "[]",
+      models: JSON.stringify({ tier: "smart" }),
+      virtual_mcp_id: getDecopilotId(input.organizationId),
+    });
+    await automations.addTrigger({
+      automation_id: automation.id,
+      type: "channel_message",
+      params: JSON.stringify({
+        connection_ids: [input.connectionId],
+        conversation_ids: [chat],
+        thread_id: dmThreadId({
+          bot: origin.external_id,
+          phone: input.account.accountId,
+          chat,
+          organizationId: input.organizationId,
+        }),
+        segmentation: { idle_gap_s: null },
+      }),
+    });
+  });
+  return "added";
 }

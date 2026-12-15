@@ -30,6 +30,7 @@ import type {
 } from "@/storage/channel-segments";
 import type { IngestResult, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger } from "@/storage/types";
+import { isDirect } from "@/tools/channels/conversation-display";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type { ContextMessagePart } from "./dbos-workflow";
@@ -193,24 +194,30 @@ export async function dispatchChannelMessages(
     );
   }
   for (const share of shares) {
-    const shared = inserted.flatMap((m) =>
-      m.connectionId === share.originId &&
-      share.conversationIds.has(m.conversationId) &&
-      // A reply sent through the share comes back as the account's own.
-      !isOwnAuthor(source, share.originAccountId, m.authorId)
-        ? [
-            {
-              ...m,
-              connectionId: share.connectionId,
-              // Addressed here only when addressed to the shared account.
-              addressedConnectionId:
-                m.addressedConnectionId === share.originId
-                  ? share.connectionId
-                  : null,
-            },
-          ]
-        : [],
-    );
+    const shared: InsertedMessage[] = [];
+    for (const m of inserted) {
+      if (
+        m.connectionId !== share.originId ||
+        !share.conversationIds.has(m.conversationId) ||
+        // A reply sent through the share comes back as the account's own.
+        isOwnAuthor(source, share.originAccountId, m.authorId)
+      ) {
+        continue;
+      }
+      // Addressed here only when addressed to the shared account, or said
+      // to it in a 1:1 chat, which the hub doesn't mark: by someone, since
+      // the account's own sends there can come without an author.
+      const addressed =
+        m.addressedConnectionId === share.originId ||
+        (m.addressedConnectionId === null &&
+          !!m.authorId &&
+          isDirect((await factsOf(share.originId, m.conversationId)).kind));
+      shared.push({
+        ...m,
+        connectionId: share.connectionId,
+        addressedConnectionId: addressed ? share.connectionId : null,
+      });
+    }
     await offer(
       deps,
       share.organizationId,
@@ -336,6 +343,7 @@ async function offer(
           threadId: message.threadId,
           replyTo: message.replyTo,
           topLevelThreads: topLevelThreads(source, conversation.kind),
+          adoptThreadId: config.thread_id ?? null,
         });
         const pump = {
           organizationId,
