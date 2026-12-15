@@ -110,6 +110,7 @@ import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
 import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
 import { createChannelIngestRoutes } from "./routes/channels-events";
 import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
+import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
 import {
@@ -2680,6 +2681,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // against the connection's credential, which names the org. Needs the
   // context, so it is mounted here rather than with the other intakes.
   app.route("/api/_channels", createNativeChannelWebhookRoutes());
+  // Where deco.chat sends a `chat` channel's reader back after signing in.
+  app.route(
+    "/api/_channels/native/chat/oauth",
+    createChatReaderCallbackRoutes(),
+  );
 
   // Provisioning a channel account that has no user: the org doesn't exist
   // yet, so it can't sit under `/api/:org`. Registered before the catch-all,

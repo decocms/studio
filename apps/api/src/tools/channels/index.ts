@@ -71,10 +71,13 @@ import {
   virtualMessages,
 } from "./virtual";
 import { displaysOf } from "./conversation-display";
+import { nativeProviderOf } from "./native";
+import { connectChatChannel } from "./native/chat";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
   type ChannelProvider,
   type ChannelTarget,
+  type LiveMessages,
   providerOf,
   runProviderCall,
 } from "./provider";
@@ -90,6 +93,7 @@ const SOURCES = [
   "gchat",
   "teams",
   "jira",
+  "chat",
 ] as const;
 
 const ConnectionSchema = z.object({
@@ -492,7 +496,7 @@ const NOT_FOUND = "Channel connection not found";
 export const CHANNELS_CONNECTION_CREATE = defineTool({
   name: "CHANNELS_CONNECTION_CREATE",
   description:
-    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential.",
+    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential. A deco.chat bot (`chat`) takes neither: the new channel's `setup_status` action gives the webhook URL to install the bot with in deco.chat, and `save_bot` saves what deco.chat shows.",
   annotations: {
     title: "Create Channel Connection",
     readOnlyHint: false,
@@ -514,6 +518,27 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    if (input.source === "chat") {
+      if (input.credentials || input.external_id !== undefined) {
+        throw new Error(
+          "A chat channel takes no `credentials` nor `external_id`: install the bot in deco.chat with the URL its `setup_status` action gives, then run `save_bot`.",
+        );
+      }
+      const userId = getUserId(ctx);
+      if (!userId) throw new Error("User ID required");
+      const connectionId = await connectChatChannel(
+        ctx,
+        org.id,
+        userId,
+        input.name,
+      );
+      const detail = await ctx.storage.channels.getConnection(
+        org.id,
+        connectionId,
+      );
+      if (!detail) throw new Error(NOT_FOUND);
+      return { connection: shown(detail.connection) };
+    }
     if (isNativeSource(input.source)) {
       if (!input.credentials || input.external_id !== undefined) {
         throw new Error(
@@ -918,10 +943,53 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
   },
 });
 
+/**
+ * A conversation's messages read at its source, for a connection whose
+ * provider keeps them there (`ChannelProvider.readMessages`), once the
+ * conversation is checked as one `scope` reads. Null for every other
+ * connection, or when the source can't be read now: read what is stored.
+ */
+async function liveMessages(
+  ctx: StudioContext,
+  organizationId: string,
+  scope: ChannelReadScope | null,
+  opts: {
+    connectionId: string;
+    conversationId: string;
+    limit: number;
+    before?: string;
+    threadId?: string;
+  },
+): Promise<LiveMessages | null> {
+  const target = await ctx.storage.channels.actionTarget(
+    organizationId,
+    opts.connectionId,
+  );
+  const provider = target ? nativeProviderOf(target.source) : undefined;
+  if (!provider?.readMessages) return null;
+  if (
+    !(await ctx.storage.channels.holdsConversation(
+      organizationId,
+      { connectionId: opts.connectionId, conversationId: opts.conversationId },
+      scope,
+    ))
+  ) {
+    return { messages: [], nextBefore: null };
+  }
+  return provider.readMessages({
+    ctx,
+    target: { organizationId, connectionId: opts.connectionId },
+    conversationId: opts.conversationId,
+    limit: opts.limit,
+    before: opts.before,
+    threadId: opts.threadId,
+  });
+}
+
 export const CHANNELS_MESSAGE_LIST = defineTool({
   name: "CHANNELS_MESSAGE_LIST",
   description:
-    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones. With `thread_id` (a message's `thread_id`), only that thread: its first message and its replies.",
+    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones. With `thread_id` (a message's `thread_id`), only that thread: its first message and its replies. A deco.chat (`chat`) room is read live in deco.chat, one thread at a time (without `thread_id`, its main conversation), when the channel has a reader; otherwise only the lines sent to its bot.",
   annotations: {
     title: "List Channel Messages",
     readOnlyHint: true,
@@ -953,17 +1021,20 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
     if (virtual) {
       const origin = origins.get(virtual.id);
       if (!origin) return { messages: [], next_before: null };
-      const page = await ctx.storage.channels.listMessages(
-        origin.organizationId,
-        {
-          connectionId: origin.connectionId,
-          conversationId: input.conversation_id,
-          limit: input.limit,
-          before: input.before,
-          threadId: input.thread_id,
-        },
-        origin.scope,
-      );
+      const opts = {
+        connectionId: origin.connectionId,
+        conversationId: input.conversation_id,
+        limit: input.limit,
+        before: input.before,
+        threadId: input.thread_id,
+      };
+      const page =
+        (await liveMessages(ctx, origin.organizationId, origin.scope, opts)) ??
+        (await ctx.storage.channels.listMessages(
+          origin.organizationId,
+          opts,
+          origin.scope,
+        ));
       return {
         messages: await virtualMessages(
           ctx,
@@ -975,17 +1046,16 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
         next_before: page.nextBefore,
       };
     }
-    const page = await ctx.storage.channels.listMessages(
-      org.id,
-      {
-        connectionId: input.connection_id,
-        conversationId: input.conversation_id,
-        limit: input.limit,
-        before: input.before,
-        threadId: input.thread_id,
-      },
-      scope,
-    );
+    const opts = {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+      limit: input.limit,
+      before: input.before,
+      threadId: input.thread_id,
+    };
+    const page =
+      (await liveMessages(ctx, org.id, scope, opts)) ??
+      (await ctx.storage.channels.listMessages(org.id, opts, scope));
     return {
       messages: await withFiles(ctx, scope, page.messages),
       next_before: page.nextBefore,
