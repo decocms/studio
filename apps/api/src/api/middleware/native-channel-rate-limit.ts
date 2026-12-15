@@ -23,7 +23,7 @@ export interface NativeChannelLimits {
 }
 
 /** Well above one busy bot (10 a second) and one source's whole traffic. */
-export const NATIVE_CHANNEL_LIMITS: NativeChannelLimits = {
+const NATIVE_CHANNEL_LIMITS: NativeChannelLimits = {
   perConnection: 600,
   perIp: 3000,
 };
@@ -84,6 +84,6 @@ export function createNativeChannelRateLimit(
       );
       return c.json({ error: "Too many requests" }, 429);
     }
-    await next();
+    return next();
   };
 }
