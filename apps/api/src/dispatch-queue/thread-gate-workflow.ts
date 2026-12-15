@@ -114,6 +114,9 @@ export interface ThreadGateRuntime {
     DispatchRunDeps,
     "runRegistry" | "cancelBroadcast" | "streamBuffer" | "sseHub"
   >;
+  /** A run that failed before it started (`trackMessageFailedStep`): no
+   *  projector ever ends it, so its turn is told here (`noticeDmRunFailed`). */
+  onSetupFailed?: (run: { runId: string; turnId?: string }) => Promise<unknown>;
 }
 
 let runtime: ThreadGateRuntime | null = null;
@@ -304,11 +307,24 @@ async function trackMessageStartedStep(ctx: ThreadGateContext): Promise<void> {
  *
  * `error_category: "setup"` keeps these distinguishable from the projector's
  * `kind: "harness" | "projection"` categorization of stream-time failures.
+ * For the same reason, a channel turn's founder hears of it here
+ * (`onSetupFailed`), not from the projector.
  */
-async function trackMessageFailedStep(
+export async function trackMessageFailedStep(
   ctx: ThreadGateContext,
   errorMessage: string,
 ): Promise<void> {
+  // Whatever the source: a channel turn's run is an automation's. Inside
+  // this step, so a replay doesn't tell it again; the notice is claimed
+  // once per turn anyway.
+  await runtime
+    ?.onSetupFailed?.({
+      runId: ctx.request.taskId ?? ctx.threadId,
+      turnId: runTurnId(ctx.request),
+    })
+    .catch((err) =>
+      console.error("[threadGate] failed run notice not sent", err),
+    );
   if (ctx.source !== "user-message") return;
   const { request } = ctx;
   posthog.capture({

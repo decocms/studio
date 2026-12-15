@@ -212,8 +212,9 @@ export interface EventShare {
   /** Of those, the accounts' direct chats with the number, each with
    *  whether the account is mapped to this organization now: from the
    *  cutover, only those are offered, and only a message handed over
-   *  (`handed_over`, `dispatchChannelMessages`). */
-  dmChats: Map<string, boolean>;
+   *  (`handed_over`, `dispatchChannelMessages`). Null when that couldn't
+   *  be read. */
+  dmChats: Map<string, boolean> | null;
 }
 
 /** Key metadata as Better Auth stores it: JSON text, at times twice over. */
@@ -298,10 +299,16 @@ export async function eventShares(
   ]);
   // An account's direct chat is answered only in the org it is mapped to
   // now: one it left (a claim elsewhere, a disconnect) keeps its channel.
-  const mappedTo = await deps.channels.channelAccountChats(
-    organizationId,
-    conversations.filter((c) => origins.has(c.connectionId)),
-  );
+  // Not read, the shares still stand (`dmChats` null).
+  const mappedTo = await deps.channels
+    .channelAccountChats(
+      organizationId,
+      conversations.filter((c) => origins.has(c.connectionId)),
+    )
+    .catch((err) => {
+      console.error("[channels] direct chats' accounts not read", err);
+      return null;
+    });
 
   const shares: EventShare[] = [];
   for (const virtual of virtuals) {
@@ -327,7 +334,7 @@ export async function eventShares(
     ).get(virtual.id);
     if (!origin?.events || origin.organizationId !== organizationId) continue;
     const conversationIds = new Set<string>();
-    const dmChats = new Map<string, boolean>();
+    const dmChats = mappedTo && new Map<string, boolean>();
     for (const c of candidates) {
       if (
         await ctx.storage.channels.holdsConversation(
@@ -337,10 +344,10 @@ export async function eventShares(
         )
       ) {
         conversationIds.add(c.conversationId);
-        if (mappedTo.has(conversationKey(c))) {
+        if (dmChats && mappedTo?.has(conversationKey(c))) {
           dmChats.set(
             c.conversationId,
-            mappedTo.get(conversationKey(c)) === virtual.organizationId,
+            mappedTo?.get(conversationKey(c)) === virtual.organizationId,
           );
         }
       }

@@ -33,7 +33,10 @@ import type {
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { Automation } from "@/storage/types";
-import { isDexDmTrigger } from "@/tools/channel-accounts/dm-channel";
+import {
+  type DmTurnTarget,
+  isDexDmTrigger,
+} from "@/tools/channel-accounts/dm-channel";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
@@ -74,8 +77,13 @@ export interface ChannelSegmentPumpRuntime {
    *  the worker read beside a message's words (`derived_text`). */
   dexId?: () => Promise<string | null>;
   /** Tells the founder a turn the pump drops would have answered
-   *  (`noticeDmTurn`: only Dex's DM automation's, once per turn). */
-  noticeDropped?: (segmentId: string, turnId: string) => Promise<unknown>;
+   *  (`noticeDmTurn`: only Dex's DM automation's, once per turn); where
+   *  `taken` says when the segment or its trigger is gone. */
+  noticeDropped?: (
+    segmentId: string,
+    turnId: string,
+    taken?: DmTurnTarget,
+  ) => Promise<unknown>;
 }
 
 let runtime: ChannelSegmentPumpRuntime | null = null;
@@ -161,11 +169,16 @@ export async function turnMessages(
  *  worker left the message to it). Never throws. */
 async function noticeDropped(
   rt: ChannelSegmentPumpRuntime,
+  input: PumpInput,
   segment: { id: string; segmentKey: string },
   lastId: string,
 ): Promise<void> {
   await rt
-    .noticeDropped?.(segment.id, turnMessageId(segment.segmentKey, lastId))
+    .noticeDropped?.(
+      segment.id,
+      turnMessageId(segment.segmentKey, lastId),
+      input.dm && { organizationId: input.organizationId, ...input.dm },
+    )
     .catch((err) =>
       console.error(
         `[automations] channel segment ${segment.id}: dropped turn notice not sent`,
@@ -180,7 +193,17 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   const rt = runtime;
   if (!rt) return { skipped: "not_wired" };
   const segment = await rt.segments.pumpSegment(input.segmentId);
-  if (!segment) return { skipped: "segment_gone" };
+  if (!segment) {
+    // Its automation was deleted: Dex's DM automation's still tells the
+    // founder, where it took the message (`dm`).
+    await noticeDropped(
+      rt,
+      input,
+      { id: input.segmentId, segmentKey: input.segmentId },
+      input.firstMessageId,
+    );
+    return { skipped: "segment_gone" };
+  }
   const pending = await rt.segments.undelivered(segment.id, TURN_MESSAGES);
   const pendingLast = pending.at(-1);
   if (!pendingLast) return { skipped: "nothing_to_deliver" };
@@ -197,7 +220,7 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   if (!automation?.active || automation.system_key || !trigger || !config) {
     // Nobody to run it: what was said is dropped, not kept for later.
     await rt.segments.markDelivered(segment.id, through);
-    await noticeDropped(rt, segment, through.id);
+    await noticeDropped(rt, input, segment, through.id);
     return { skipped: "automation_off" };
   }
   const ctx = await rt.studioContextFactory(
@@ -207,7 +230,7 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   const from = ctx ? await readSource(ctx, segment) : null;
   if (!ctx || !from) {
     await rt.segments.markDelivered(segment.id, through);
-    await noticeDropped(rt, segment, through.id);
+    await noticeDropped(rt, input, segment, through.id);
     return { skipped: "channel_unreadable" };
   }
   const messages = await rt.segments.undelivered(
@@ -323,7 +346,7 @@ export async function dropStep(input: PumpInput): Promise<DeliverOutcome> {
       id: last.id,
     });
     const segment = await rt.segments.pumpSegment(input.segmentId);
-    if (segment) await noticeDropped(rt, segment, last.id);
+    if (segment) await noticeDropped(rt, input, segment, last.id);
   }
   return { skipped: "failed", next: await nextUndelivered(input.segmentId) };
 }

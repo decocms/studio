@@ -1849,6 +1849,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       streamBuffer,
       sseHub,
     },
+    // A founder's direct chat hears of a run that failed before it started.
+    onSetupFailed: (run) => noticeDmRunFailed(dmNotice, run),
   });
 
   // Hosted (in-process) agent-loop runtime — the thread gate's
@@ -2165,8 +2167,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     automations: automationsStorage,
     studioContextFactory: automationContextFactory,
     dexId: () => dexUserId(database.db),
-    noticeDropped: (segmentId, turnId) =>
-      noticeDmTurn(dmNotice, { segmentId }, turnId),
+    noticeDropped: (segmentId, turnId, taken) =>
+      noticeDmTurn(dmNotice, { segmentId }, turnId, taken),
     systemDatabaseUrl: withSslmode(
       getSettings().databaseUrl,
       getSettings().databasePgSsl,

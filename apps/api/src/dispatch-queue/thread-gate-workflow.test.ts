@@ -9,6 +9,7 @@ import {
   THREAD_GATE_PARTITION_CONCURRENCY,
   THREAD_GATE_QUEUE,
   type ThreadGateRuntime,
+  trackMessageFailedStep,
 } from "./thread-gate-workflow";
 import type { SerializableDispatchRunInput } from "./thread-gate-workflow";
 
@@ -85,6 +86,43 @@ describe("runTurnId", () => {
         ],
       } as unknown as SerializableDispatchRunInput),
     ).toBe("chmsg-1");
+  });
+});
+
+describe("trackMessageFailedStep", () => {
+  it("tells a run that failed before it started, by its turn, and a failure to tell fails nothing", async () => {
+    const told: unknown[] = [];
+    let fails = false;
+    setThreadGateRuntime({
+      studioContextFactory: async () => null,
+      deps: {
+        runRegistry: {} as ThreadGateRuntime["deps"]["runRegistry"],
+        cancelBroadcast: {} as ThreadGateRuntime["deps"]["cancelBroadcast"],
+        streamBuffer: undefined,
+      },
+      onSetupFailed: async (run) => {
+        told.push(run);
+        if (fails) throw new Error("send failed");
+      },
+    });
+    const ctx = {
+      threadId: "thread-1",
+      source: "automation" as const,
+      request: {
+        taskId: "thread-1",
+        messages: [
+          { id: "chmsg-1:system:0", role: "system", parts: [] },
+          { id: "chmsg-1", role: "user", parts: [] },
+        ],
+      } as unknown as SerializableDispatchRunInput,
+    };
+    await trackMessageFailedStep(ctx, "membership lost");
+    fails = true;
+    await trackMessageFailedStep(ctx, "membership lost");
+    expect(told).toEqual([
+      { runId: "thread-1", turnId: "chmsg-1" },
+      { runId: "thread-1", turnId: "chmsg-1" },
+    ]);
   });
 });
 

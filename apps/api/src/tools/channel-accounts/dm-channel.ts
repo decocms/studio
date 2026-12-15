@@ -487,18 +487,32 @@ export interface DmNoticeDeps {
   ) => Promise<unknown>;
 }
 
+/** Where a turn of Dex's DM automation is told it won't be answered, taken
+ *  when the automation took the message (`dispatchChannelMessages`): its
+ *  trigger, or the automation and its segment, may be gone by then. */
+export interface DmTurnTarget {
+  organizationId: string;
+  connectionId: string;
+  conversationId: string;
+  /** The automation's user then: told only while it is still Dex. */
+  userId: string;
+}
+
 /**
  * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
  * (its run failed, or the pump dropped it) tells the founder, as the worker
  * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
  * first. A turn that is not a channel turn (one the worker posted on the same
  * thread: an event, a replay) stays the worker's to tell. Sent through the
- * chat's channel as the automation's user (Dex). Whether it was sent.
+ * chat's channel as the automation's user (Dex). When its trigger or
+ * automation is gone, it is told where `taken` says, with nothing to claim
+ * it by: once per pump step that drops it. Whether it was sent.
  */
 export async function noticeDmTurn(
   deps: DmNoticeDeps,
   at: { segmentId: string } | { threadId: string },
   turnId: string,
+  taken?: DmTurnTarget,
 ): Promise<boolean> {
   if (!turnId.startsWith("chmsg-")) return false;
   const dexId = await dexUserId(deps.db);
@@ -522,21 +536,33 @@ export async function noticeDmTurn(
   const turn = rows.find((r) =>
     isDexDmTrigger(r.created_by, dmTriggerConfig(r.params), dexId),
   );
-  if (
-    !turn ||
-    !(await createAutomationsStorage(deps.db).claimTriggerFire(
-      turn.trigger_id,
-      `dm-notice:${turnId}`,
-    ))
-  ) {
+  let to: DmTurnTarget;
+  if (turn) {
+    if (
+      !(await createAutomationsStorage(deps.db).claimTriggerFire(
+        turn.trigger_id,
+        `dm-notice:${turnId}`,
+      ))
+    ) {
+      return false;
+    }
+    to = {
+      organizationId: turn.organization_id,
+      connectionId: turn.connection_id,
+      conversationId: turn.conversation_id,
+      userId: turn.created_by,
+    };
+  } else if (taken?.userId === dexId) {
+    to = taken;
+  } else {
     return false;
   }
-  const ctx = await deps.contextOf(turn.organization_id, turn.created_by);
+  const ctx = await deps.contextOf(to.organizationId, to.userId);
   if (!ctx) return false;
   await deps.send(ctx, {
-    connection_id: turn.connection_id,
+    connection_id: to.connectionId,
     tool: "send_message",
-    arguments: { group_jid: turn.conversation_id, text: DM_RUN_FAILED_TEXT },
+    arguments: { group_jid: to.conversationId, text: DM_RUN_FAILED_TEXT },
   });
   return true;
 }
