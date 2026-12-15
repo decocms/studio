@@ -44,6 +44,7 @@ import * as migration301jirachannelconnections from "./301-jira-channel-connecti
 import * as migration302jirawebhooksigning from "./302-jira-webhook-signing";
 import * as migration305channelmessagetrigger from "./305-channel-message-trigger";
 import * as migration306sharekeyevents from "./306-share-key-events";
+import * as migration308dmautomations from "./308-dm-automations";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -649,6 +650,7 @@ const migrations: Record<string, Migration> = {
   "302-jira-webhook-signing": migration302jirawebhooksigning,
   "305-channel-message-trigger": migration305channelmessagetrigger,
   "306-share-key-events": migration306sharekeyevents,
+  "308-dm-automations": migration308dmautomations,
 };
 
 export default migrations;

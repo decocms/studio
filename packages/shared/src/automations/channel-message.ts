@@ -92,6 +92,13 @@ export const ChannelMessageTriggerConfigSchema = z
      * working there; "live_or_queue" joins a working sandbox run when it can.
      */
     delivery: z.enum(["queue", "live_or_queue"]).default("queue"),
+    /**
+     * A Studio thread a new segment continues instead of opening its own:
+     * a chat that already holds the conversation's history. Taken only when
+     * it is in the org, with the automation's agent, and started by the
+     * automation's creator (whom its runs act as).
+     */
+    thread_id: Id.optional(),
     /** Messages one conversation may start per minute, per automation. */
     per_conversation_per_minute: z.number().int().min(1).max(600).default(6),
   })
