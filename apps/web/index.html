@@ -7,17 +7,28 @@
   <head>
     <meta name="theme-color" content="#f6f4ed" />
     <script>
-      // Reload once on modulepreload 404 (rolling deployment — old pod missing new chunk).
-      // Shares the cooldown key with ChunkErrorBoundary to prevent double-reload loops.
-      window.addEventListener('vite:preloadError', function() {
+      // During a rolling deployment the HTML and its hashed assets can come
+      // from pods on different versions, so an asset 404s. Reload until both
+      // match, at most every 10s. Shares the cooldown key with
+      // ChunkErrorBoundary to prevent double-reload loops.
+      function reloadForMissingAsset() {
         var key = '__studio_chunk_reload_ts';
-        var last = sessionStorage.getItem(key);
-        var now = Date.now();
-        if (!last || now - Number(last) > 10000) {
-          sessionStorage.setItem(key, String(now));
+        var wait = 10000 - (Date.now() - Number(sessionStorage.getItem(key) || 0));
+        setTimeout(function() {
+          sessionStorage.setItem(key, String(Date.now()));
           location.reload();
+        }, Math.max(0, wait));
+      }
+      window.addEventListener('vite:preloadError', reloadForMissingAsset);
+      // The entry <script> and stylesheet are not dynamic imports, so their
+      // 404 never fires vite:preloadError; load errors do not bubble, hence capture.
+      window.addEventListener('error', function(e) {
+        var el = e.target;
+        var url = el && (el.tagName === 'SCRIPT' ? el.src : el.tagName === 'LINK' ? el.href : '');
+        if (url && new URL(url, location.href).pathname.indexOf('/assets/') === 0) {
+          reloadForMissingAsset();
         }
-      });
+      }, true);
     </script>
     <script>
       // Apply dark mode class and language before first paint to prevent flash
