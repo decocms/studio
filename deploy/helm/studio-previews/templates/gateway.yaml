@@ -46,6 +46,10 @@ kind: ConfigMap
 metadata:
   name: {{ $g.name }}-params
   namespace: {{ $g.namespace }}
+  annotations:
+    # Same lifetime as the Gateway that references it: pruning this would
+    # leave the shared Gateway's parametersRef dangling.
+    argocd.argoproj.io/sync-options: Delete=false
 data:
   deployment: |
     spec:
