@@ -133,3 +133,22 @@ export function editorDestinationRoute(
   if (!EDITOR_DESTINATION_ROWS.has(rowKey)) return null;
   return editorAppRoute(rowKey, true, editorConnectionId);
 }
+
+/**
+ * Where the Site Editor route (`/site-editor`, `/site-editor/content`) goes
+ * with editor v8: the Editor app on the matching section, as its sidebar row
+ * opens it. Null keeps Studio's built-in editor (flag off, no Editor
+ * connection, or a tab the Editor does not cover, such as Code).
+ */
+export function siteEditorAppRoute(
+  siteEditorView: "preview" | "content" | "code" | undefined,
+  editorConnectionId: string | null | undefined,
+): EditorAppRoute | null {
+  const row =
+    siteEditorView === "content"
+      ? "content"
+      : siteEditorView === "code"
+        ? null
+        : "site-editor";
+  return row ? editorAppRoute(row, true, editorConnectionId) : null;
+}

@@ -5,6 +5,7 @@ import {
   editorDestinationRoute,
   findEditorConnection,
   isEditorAppRowActive,
+  siteEditorAppRoute,
   wellKnownEditorConnection,
 } from "./editor-app-routes";
 
@@ -183,5 +184,22 @@ describe("editorDestinationRoute", () => {
       true,
     );
     expect(isEditorAppRowActive(monitor, monitor.panel, "editor")).toBe(false);
+  });
+});
+
+describe("siteEditorAppRoute", () => {
+  it("opens the Editor app on the matching section", () => {
+    expect(siteEditorAppRoute("preview", "conn_editor")).toEqual({
+      panel: "app:conn_editor:open_site_editor",
+      view: "editor",
+    });
+    expect(siteEditorAppRoute(undefined, "conn_editor")?.view).toBe("editor");
+    expect(siteEditorAppRoute("content", "conn_editor")?.view).toBe("content");
+  });
+
+  it("keeps the built-in editor without a connection or for Code", () => {
+    expect(siteEditorAppRoute("preview", null)).toBeNull();
+    expect(siteEditorAppRoute("preview", undefined)).toBeNull();
+    expect(siteEditorAppRoute("code", "conn_editor")).toBeNull();
   });
 });
