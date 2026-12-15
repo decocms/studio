@@ -730,6 +730,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   let organizationSettings: OrganizationSettingsStorage;
   let pumps: PumpInput[];
   let pumpFails = false;
+  let dexFails = false;
   let n = 0;
 
   /** What opens keys: the boundary is Better Auth's verify. */
@@ -768,6 +769,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       });
     }
     pumpFails = false;
+    dexFails = false;
     setChannelMessageDispatcher({
       automations,
       segments,
@@ -775,7 +777,10 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
         if (pumpFails) throw new Error("queue down");
         pumps.push(pump);
       },
-      dexId: () => dexUserId(database.db),
+      dexId: async () => {
+        if (dexFails) throw new Error("db down");
+        return dexUserId(database.db);
+      },
       shares: (organizationId, conversations) =>
         eventShares(
           {
@@ -1431,6 +1436,18 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     // A retry (the first answer lost) says the same.
     pumpFails = false;
     expect(await say("m-1", { handed_over: true })).toBe(0);
+    // And no later turn carries it: the worker answered it.
+    expect(await say("m-2", { handed_over: true })).toBe(1);
+    expect(
+      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-2"]);
+  });
+
+  it("a hand-over is offered to no one when Dex's user can't be read", async () => {
+    const { say } = await founderDm("5511999990008");
+    dexFails = true;
+    expect(await say("m-1", { handed_over: true })).toBe(0);
+    expect(pumps).toEqual([]);
   });
 
   it("a retried hand-over says what the first did, past the rate or not", async () => {

@@ -211,31 +211,40 @@ async function addDmChannel(
         ? result.connectionId
         : undefined;
     const chat = dmConversationId(account);
-    const earlier =
-      result.status === "present" && channel && chat
-        ? await dropEarlierDmAutomation(deps.db, {
+    // One transaction: an earlier one is never taken out without Dex's
+    // added in its place.
+    const replace = async (trx: Kysely<Database>, connectionId: string) => {
+      const earlier =
+        result.status === "present" && chat
+          ? await dropEarlierDmAutomation(trx, {
+              organizationId,
+              dexId,
+              connectionId,
+              chat,
+            })
+          : 0;
+      return result.status === "added" || earlier > 0
+        ? ensureDmAutomation(trx, {
             organizationId,
             dexId,
-            connectionId: channel,
-            chat,
+            connectionId,
+            account,
           })
-        : 0;
-    if (channel && (result.status === "added" || earlier > 0)) {
-      const automation = await ensureDmAutomation(deps.db, {
-        organizationId,
-        dexId,
-        connectionId: channel,
-        account,
-      });
-      if (automation === "added") {
-        console.info(
-          JSON.stringify({
-            event: "channel_account_dm_automation_added",
-            channel: account.channel,
-            organizationId,
-          }),
-        );
-      }
+        : null;
+    };
+    const automation = channel
+      ? await (deps.db.isTransaction
+          ? replace(deps.db, channel)
+          : deps.db.transaction().execute((trx) => replace(trx, channel)))
+      : null;
+    if (automation === "added") {
+      console.info(
+        JSON.stringify({
+          event: "channel_account_dm_automation_added",
+          channel: account.channel,
+          organizationId,
+        }),
+      );
     }
   } catch (err) {
     console.error(

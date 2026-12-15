@@ -77,7 +77,7 @@ export interface ChannelMessageDeps {
   >;
   segments: Pick<
     ChannelSegmentsStorage,
-    "conversationFacts" | "recentCount" | "place"
+    "conversationFacts" | "recentCount" | "place" | "unplace"
   >;
   /** Enqueue the segment's pump; a second call for the same pump is a no-op. */
   startPump: (input: PumpInput) => Promise<void>;
@@ -213,9 +213,16 @@ export async function dispatchChannelMessages(
       err,
     );
   }
+  // Dex's user not known (the lookup failed): no hand-over is offered, so
+  // none is taken and answered here too; the source's agent answers it.
+  let dexUnknown = false;
   const dexId =
     shares.length > 0 && inserted.some((m) => m.handedOver)
-      ? ((await deps.dexId?.().catch(() => null)) ?? null)
+      ? ((await deps.dexId?.().catch((err) => {
+          dexUnknown = true;
+          console.error("[automations] Dex's user not read", err);
+          return null;
+        })) ?? null)
       : null;
   for (const share of shares) {
     const shared: InsertedMessage[] = [];
@@ -224,6 +231,7 @@ export async function dispatchChannelMessages(
       if (
         m.connectionId !== share.originId ||
         !share.conversationIds.has(m.conversationId) ||
+        (dexUnknown && m.handedOver) ||
         (mapped !== undefined &&
           afterDmCutover(m.ts.getTime()) &&
           (!mapped || !m.handedOver)) ||
@@ -279,8 +287,9 @@ export async function dispatchChannelMessages(
       );
     }
   }
-  // A hand-over whose pump didn't start is not taken, nor on a retry: the
-  // source's agent answers it.
+  // A hand-over whose pump didn't start is not taken, nor on a retry, and
+  // leaves its segment (no later turn carries it): the source's agent
+  // answers it.
   for (const [ref, by] of took) {
     if (by && failed.has(by.pump)) {
       await by.refuse().catch(() => {});
@@ -426,7 +435,13 @@ async function offer(
         };
         pumps.set(pumpWorkflowId(pump), pump);
         if (handed) {
-          handover?.took.set(ref, { pump: pumpWorkflowId(pump), refuse });
+          handover?.took.set(ref, {
+            pump: pumpWorkflowId(pump),
+            refuse: async () => {
+              await deps.segments.unplace(placed.segmentId, message.externalId);
+              await refuse();
+            },
+          });
         }
       } catch (err) {
         console.error(

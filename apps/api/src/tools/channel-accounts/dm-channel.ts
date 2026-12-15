@@ -335,8 +335,8 @@ function dmSystemMessage(connectionId: string, chat: string) {
  * made: by the account's user, off, never edited (`updated_at`), its
  * messages, model and agent as made, and one trigger, that release's, never
  * fired. It never ran, so nothing refers to it; one a person turned on or
- * changed in any way stands. Returns how many went; `ensureDmAutomation`
- * then adds Dex's.
+ * changed in any way stands. Only when `ensureDmAutomation` can then add
+ * Dex's (run both in one transaction). Returns how many went.
  */
 export async function dropEarlierDmAutomation(
   db: Kysely<Database>,
@@ -358,6 +358,17 @@ export async function dropEarlierDmAutomation(
       AND a.virtual_mcp_id = ${getDecopilotId(input.organizationId)}
       AND (SELECT count(*) FROM automation_triggers o
         WHERE o.automation_id = a.id) = 1
+      -- Dex's then takes its place (ensureDmAutomation): the channel is
+      -- still a virtual one there, and no other automation names it.
+      AND EXISTS (SELECT 1 FROM channels.connections v
+        WHERE v.id = ${input.connectionId}
+          AND v.organization_id = a.organization_id
+          AND v.virtual_origin_id IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM automation_triggers x
+        JOIN automations xa ON xa.id = x.automation_id
+        WHERE xa.organization_id = a.organization_id AND xa.id <> a.id
+          AND x.type = 'channel_message'
+          AND x.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb)
       AND EXISTS (
         SELECT 1 FROM automation_triggers t
         WHERE t.automation_id = a.id AND t.type = 'channel_message'

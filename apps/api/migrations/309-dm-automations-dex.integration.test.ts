@@ -226,6 +226,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     const { channel, chat } = await provisioned("5511999990004", "org_456");
     const on = await before("org_456", channel, chat, { active: true });
     const own = await before("org_456", channel, chat, { name: "Mine" });
+    // As made, but Dex's couldn't take its place beside the person's own.
+    const exact = await before("org_456", channel, chat);
 
     await migrate();
 
@@ -234,35 +236,36 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       [
         [on, true, "user_123"],
         [own, false, "user_123"],
+        [exact, false, "user_123"],
       ].sort(),
     );
   });
 
   it("keeps one changed in any way since an earlier release made it", async () => {
     const { channel, chat } = await provisioned("5511999990006", "org_456");
-    const edited = await before("org_456", channel, chat);
-    const instructed = await before("org_456", channel, chat);
-    const retuned = await before("org_456", channel, chat);
-    const twice = await before("org_456", channel, chat);
-    await sql`UPDATE automations SET updated_at = now() WHERE id = ${edited}`.execute(
-      database.db,
-    );
-    await sql`UPDATE automations SET messages = '[{"role":"user"}]', updated_at = created_at
-      WHERE id = ${instructed}`.execute(database.db);
-    await sql`UPDATE automation_triggers
-      SET params = (params::jsonb || '{"per_conversation_per_minute": 2}')::text
-      WHERE automation_id = ${retuned}`.execute(database.db);
-    await createAutomationsStorage(database.db).addTrigger({
-      automation_id: twice,
-      type: "cron",
-      cron_expression: "0 * * * *",
-    } as never);
-
-    await migrate();
-
-    const kept = (await automations("org_456")).map((r) => r.id);
-    for (const id of [edited, instructed, retuned, twice]) {
-      expect(kept).toContain(id);
+    const changes = [
+      (id: string) =>
+        sql`UPDATE automations SET updated_at = now() WHERE id = ${id}`,
+      (id: string) =>
+        sql`UPDATE automations SET messages = '[{"role":"user"}]',
+          updated_at = created_at WHERE id = ${id}`,
+      (id: string) =>
+        sql`UPDATE automation_triggers
+          SET params = (params::jsonb || '{"per_conversation_per_minute": 2}')::text
+          WHERE automation_id = ${id}`,
+      (id: string) =>
+        sql`INSERT INTO automation_triggers (id, automation_id, type, cron_expression, created_at)
+          VALUES (${crypto.randomUUID()}, ${id}, 'cron', '0 * * * *', now())`,
+    ];
+    for (const change of changes) {
+      const id = await before("org_456", channel, chat);
+      await change(id).execute(database.db);
+      await migrate();
+      expect((await automations("org_456")).map((r) => r.id)).toContain(id);
+      await database.db
+        .deleteFrom("automations")
+        .where("organization_id", "=", "org_456")
+        .execute();
     }
   });
 

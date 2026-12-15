@@ -459,6 +459,16 @@ export class ChannelSegmentsStorage {
     return row?.thread_id ?? threadId;
   }
 
+  /** Take a message out of its segment: one placed whose pump never
+   *  started, which the source answers itself. */
+  async unplace(segmentId: string, messageId: string): Promise<void> {
+    await this.db
+      .deleteFrom("channel_segment_messages")
+      .where("segment_id", "=", segmentId)
+      .where("message_id", "=", messageId)
+      .execute();
+  }
+
   /** Move what the segment delivered forward to `through`; never back. */
   async markDelivered(
     segmentId: string,
