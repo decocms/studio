@@ -117,11 +117,9 @@ export const sectionsEditor = {
   "sectionsEditor.namedRulePicker.campaignRowHint":
     "Para mudar as datas, abra o Calendário.",
   "sectionsEditor.namedRulePicker.campaignRowSharedHint":
-    "Estas datas valem para todas as variantes que usam esta campanha. Renomeie a variante para ela ter uma campanha só dela.",
-  "sectionsEditor.namedRulePicker.renameLoading":
-    "Suas campanhas ainda estão carregando. Tente de novo em instantes.",
-  "sectionsEditor.namedRulePicker.renameMissingCampaign":
-    "Não deu para ler as datas desta campanha, então a variante não foi renomeada. Escolha a campanha de novo e renomeie.",
+    "Estas datas valem para todas as variantes que usam esta campanha. Para ter datas separadas, duplique a variante: a cópia ganha uma campanha só dela, que começa com as mesmas datas.",
+  "sectionsEditor.namedRulePicker.duplicateLoading":
+    "Suas campanhas ainda estão carregando. Tente duplicar de novo em instantes.",
   "sectionsEditor.namedRulePicker.missingTest":
     "Este teste não está nos seus testes A/B. Escolha outro, crie-o ou remova esta variante.",
   "sectionsEditor.namedRulePicker.missingCampaign":
@@ -602,8 +600,6 @@ export const sectionsEditor = {
   "sectionsEditor.seoTypeSelect.label": "Tipo SEO",
   "sectionsEditor.seoTypeSelect.placeholder": "Selecione o tipo SEO",
   "sectionsEditor.stringField.openCalendar": "Abrir calendário",
-  "sectionsEditor.variantRenameDialog.campaignDescription":
-    "Esta variante aparece com a campanha “{campaign}”. Ao salvar, ela ganha uma campanha só dela, com este nome e as mesmas datas; as outras variantes continuam com “{campaign}”.",
   "sectionsEditor.variantRenameDialog.cancel": "Cancelar",
   "sectionsEditor.variantRenameDialog.defaultFallback": "a regra",
   "sectionsEditor.variantRenameDialog.description":

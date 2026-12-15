@@ -111,11 +111,9 @@ export const sectionsEditor = {
   "sectionsEditor.namedRulePicker.campaignRowHint":
     "To change its dates, open Calendar.",
   "sectionsEditor.namedRulePicker.campaignRowSharedHint":
-    "These dates apply to every variant that uses this campaign. Rename the variant to give it a campaign of its own.",
-  "sectionsEditor.namedRulePicker.renameLoading":
-    "Your campaigns are still loading. Try again in a moment.",
-  "sectionsEditor.namedRulePicker.renameMissingCampaign":
-    "This campaign's dates couldn't be read, so the variant wasn't renamed. Pick its campaign again, then rename it.",
+    "These dates apply to every variant that uses this campaign. For separate dates, duplicate the variant: the copy gets its own campaign, with the same dates to start from.",
+  "sectionsEditor.namedRulePicker.duplicateLoading":
+    "Your campaigns are still loading. Try duplicating again in a moment.",
   "sectionsEditor.namedRulePicker.missingTest":
     "This test isn't in your A/B tests. Pick another, create it, or remove this variant.",
   "sectionsEditor.namedRulePicker.missingCampaign":
@@ -583,8 +581,6 @@ export const sectionsEditor = {
   "sectionsEditor.seoTypeSelect.label": "SEO type",
   "sectionsEditor.seoTypeSelect.placeholder": "Select SEO type",
   "sectionsEditor.stringField.openCalendar": "Open calendar",
-  "sectionsEditor.variantRenameDialog.campaignDescription":
-    "This variant shows with the campaign “{campaign}”. Saving gives it a campaign of its own with this name and the same dates; other variants keep “{campaign}”.",
   "sectionsEditor.variantRenameDialog.cancel": "Cancel",
   "sectionsEditor.variantRenameDialog.defaultFallback": "the rule",
   "sectionsEditor.variantRenameDialog.description":

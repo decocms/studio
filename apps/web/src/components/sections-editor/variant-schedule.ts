@@ -11,7 +11,7 @@ export type ScheduleStatus = "live" | "upcoming" | "ended";
 /** A variant that shows only between dates: a campaign, or a date rule. */
 export interface DatedVariantSchedule {
   kind: "dated";
-  /** The campaign's name; null for a rule that holds its own dates. */
+  /** The variant's label, or the campaign's name; null for a rule that holds its own dates. */
   name: string | null;
   /** The dates as the editor shows them; null when the campaign has none. */
   dates: string | null;
@@ -67,6 +67,8 @@ export function variantSchedule(
   /** A Blocks v8 site; on v7 the short names are saved blocks' keys. */
   v8: boolean,
   now: number,
+  /** The saved rule the variant uses: a renamed variant shows its label. */
+  label?: string | null,
 ): VariantSchedule | null {
   const rt = typeof rule?.__resolveType === "string" ? rule.__resolveType : "";
   if (!rule || !rt) return null;
@@ -77,7 +79,7 @@ export function variantSchedule(
     const window = named.campaigns[name]!;
     return {
       kind: "dated",
-      name,
+      name: label ?? name,
       dates: formatCampaignWindow(window),
       status: windowStatus(toTime(window.start), toTime(window.end), now, true),
     };
@@ -87,7 +89,12 @@ export function variantSchedule(
     const name = typeof rule.name === "string" ? rule.name.trim() : "";
     if (!name || !Object.hasOwn(named.experiments, name)) return null;
     const share = named.experiments[name]!;
-    return { kind: "experiment", name, share, status: experimentStatus(share) };
+    return {
+      kind: "experiment",
+      name: label ?? name,
+      share,
+      status: experimentStatus(share),
+    };
   }
 
   if (DATE_RULE_TYPES.has(rt) || (v8 && rt === "date")) {

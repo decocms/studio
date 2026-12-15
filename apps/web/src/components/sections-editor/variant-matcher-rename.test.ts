@@ -99,57 +99,58 @@ describe("planVariantMatcherRename", () => {
     ).toEqual({ kind: "error", reason: "no-matcher-rule" });
   });
 
-  describe("a rule that names a test", () => {
-    const meta = {
-      blocksMajor: 8,
-      manifest: {
-        blocks: {
-          matchers: { experiment: { $ref: "#/x", namespace: "deco" } },
+  describe.each(["experiment", "campaign"])(
+    "a rule that names a %s",
+    (type) => {
+      const meta = {
+        blocksMajor: 8,
+        manifest: {
+          blocks: {
+            matchers: { [type]: { $ref: "#/x", namespace: "deco" } },
+          },
         },
-      },
-      schema: {},
-    } as unknown as LiveMeta;
-    const saved = {
-      ...decofile,
-      Hero: { __resolveType: "experiment", name: "hero-test" },
-    };
+        schema: {},
+      } as unknown as LiveMeta;
+      const named = { __resolveType: type, name: "hero-rule" };
+      const saved = { ...decofile, Hero: named };
 
-    it("keeps the test it names when promoted to a saved rule", () => {
-      expect(
-        planVariantMatcherRename(
-          { __resolveType: "experiment", name: "hero-test" },
+      it("keeps the name in the rule; the label is the saved rule's key", () => {
+        expect(
+          planVariantMatcherRename(named, "New hero", saved, meta),
+        ).toEqual({
+          kind: "createBlock",
+          blockId: "New hero",
+          blockData: named,
+          reference: { __resolveType: "New hero" },
+        });
+      });
+
+      it("never relabels a saved rule over the name it holds", () => {
+        const action = planVariantMatcherRename(
+          { __resolveType: "Hero" },
           "New hero",
           saved,
           meta,
-        ),
-      ).toEqual({
-        kind: "createBlock",
-        blockId: "New hero",
-        blockData: { __resolveType: "experiment", name: "hero-test" },
-        reference: { __resolveType: "New hero" },
+        );
+        expect(action).toMatchObject({ kind: "createBlock", blockData: named });
       });
-    });
 
-    it("never relabels a saved rule over the test it names", () => {
-      const action = planVariantMatcherRename(
-        { __resolveType: "Hero" },
-        "New hero",
-        saved,
-        meta,
-      );
-      expect(action).toMatchObject({
-        kind: "createBlock",
-        blockData: { __resolveType: "experiment", name: "hero-test" },
+      it("does nothing when the label is the one it has", () => {
+        expect(
+          planVariantMatcherRename(
+            { __resolveType: "Hero" },
+            "Hero",
+            saved,
+            meta,
+          ),
+        ).toEqual({ kind: "noop" });
       });
-    });
 
-    it("keeps the name when a saved rule is inlined", () => {
-      expect(
-        planVariantMatcherRename({ __resolveType: "Hero" }, "", saved, meta),
-      ).toMatchObject({
-        kind: "inline",
-        inlinedRule: { __resolveType: "experiment", name: "hero-test" },
+      it("keeps the name when a saved rule is inlined", () => {
+        expect(
+          planVariantMatcherRename({ __resolveType: "Hero" }, "", saved, meta),
+        ).toMatchObject({ kind: "inline", inlinedRule: named });
       });
-    });
-  });
+    },
+  );
 });

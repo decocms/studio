@@ -39,7 +39,7 @@ export interface VariantMatcherOps {
     wrapperValue: Record<string, unknown>,
     variantIndex: number,
     pick: NamedRulePick,
-  ) => Promise<unknown>;
+  ) => Promise<boolean>;
 }
 
 /**
@@ -118,6 +118,8 @@ export function planVariantMatcherRename(
   }
 
   const blockId = suggestBlockId(trimmed);
+  // The label it already has (a saved test or campaign rule's key).
+  if (blockId === unwrapped.blockKey) return { kind: "noop" };
   const validationError = validateBlockId(blockId, decofile);
   if (validationError) {
     return {

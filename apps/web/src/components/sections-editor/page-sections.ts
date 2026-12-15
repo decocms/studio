@@ -52,8 +52,10 @@ export function canMakeSectionReusable(section: {
 
 export function suggestBlockId(label: string): string {
   // Block keys may contain spaces (see deco-block-key.ts), so keep them for a
-  // readable default name — only strip characters that aren't allowed.
+  // readable default name — only strip characters that aren't allowed (an
+  // accented letter keeps its base letter).
   const cleaned = label
+    .normalize("NFD")
     .replace(/[^A-Za-z0-9_ -]/g, "")
     .replace(/\s+/g, " ")
     .trim();

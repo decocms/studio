@@ -105,5 +105,6 @@ describe("page-sections", () => {
     expect(suggestBlockId("FAQ Section")).toBe("FAQ Section");
     // Disallowed characters are stripped; spaces are collapsed and trimmed.
     expect(suggestBlockId("  PLP / Air  Fryer!  ")).toBe("PLP Air Fryer");
+    expect(suggestBlockId("Promoção de Verão")).toBe("Promocao de Verao");
   });
 });

@@ -20,7 +20,6 @@ export function VariantRenameDialog({
   open,
   initialName,
   autoLabel,
-  campaign,
   isPending = false,
   onSubmit,
   onOpenChange,
@@ -28,8 +27,6 @@ export function VariantRenameDialog({
   open: boolean;
   initialName: string;
   autoLabel: string;
-  /** The campaign the variant shows with, when its rule names one. */
-  campaign?: string;
   isPending?: boolean;
   onSubmit: (name: string) => void | Promise<void>;
   onOpenChange: (open: boolean) => void;
@@ -64,15 +61,11 @@ export function VariantRenameDialog({
               {t("sectionsEditor.variantRenameDialog.title")}
             </DialogTitle>
             <DialogDescription>
-              {campaign !== undefined
-                ? t("sectionsEditor.variantRenameDialog.campaignDescription", {
-                    campaign,
-                  })
-                : t("sectionsEditor.variantRenameDialog.description", {
-                    fallback:
-                      autoLabel ||
-                      t("sectionsEditor.variantRenameDialog.defaultFallback"),
-                  })}
+              {t("sectionsEditor.variantRenameDialog.description", {
+                fallback:
+                  autoLabel ||
+                  t("sectionsEditor.variantRenameDialog.defaultFallback"),
+              })}
             </DialogDescription>
           </DialogHeader>
 

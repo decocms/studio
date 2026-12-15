@@ -77,6 +77,13 @@ export interface NamedRuleFieldSupport {
   /** The picker's load of the tests and campaigns blocks. */
   load?: NamedRuleBlocksLoad;
   dates?: CampaignDatesSupport;
+  /**
+   * The campaign a variant's copy gets, `null` when it keeps the variant's
+   * rule; `"loading"`: not known yet, so nothing is copied.
+   */
+  campaignForCopy: (
+    rule: Record<string, unknown> | undefined,
+  ) => NamedRulePick | null | "loading";
 }
 
 /** What editing a campaign's dates from a variant's rule needs to save. */

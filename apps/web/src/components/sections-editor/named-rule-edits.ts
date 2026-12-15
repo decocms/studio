@@ -6,8 +6,10 @@
  * every change goes live with the normal Publish.
  */
 
+import { nextUniqueName } from "@/components/sandbox/content/content-mutations";
 import {
   type CampaignWindow,
+  namedRuleExists,
   type NamedRuleKind,
   namedRuleKindInfo,
   namedRuleOf,
@@ -70,40 +72,26 @@ export function planNamedRuleCreate<K extends NamedRuleKind>(
 }
 
 /**
- * Renaming a variant whose rule (`rule`, with a saved rule resolved) names a
- * campaign: the pick that gives the variant its own campaign, called
- * `nextName`, with the dates the current one has. The current campaign stays
- * for any other variant that uses it; on a hosted draft Studio doesn't hold
- * every page, so it can't tell. `null` for a rule that names no campaign.
+ * Duplicating a variant whose rule (`rule`, with a saved rule resolved) names
+ * a campaign: the pick that gives the copy its own campaign, under a free
+ * name, with the same dates. `null` when the copy just keeps the rule: it
+ * names no campaign, or one whose dates can't be read (without them the new
+ * campaign would always run).
  */
-export function planCampaignVariantRename(
+export function planCampaignForCopy(
   decofile: Record<string, unknown>,
   rule: unknown,
-  nextName: string,
-):
-  | { kind: "pick"; pick: NamedRulePick }
-  | { kind: "noop" }
-  | { kind: "problem"; problem: NewNameProblem | "conflict" | "missing" }
-  | null {
+): NamedRulePick | null {
   const named = namedRuleOf(rule);
   if (named?.kind !== "campaigns") return null;
-  const name = nextName.trim();
-  if (name === named.name) return { kind: "noop" };
   const read = readNamedRuleBlock(decofile, "campaigns");
-  if (read.kind === "conflict") return { kind: "problem", problem: "conflict" };
-  const problem = newNameProblem(name, Object.keys(read.values));
-  if (problem) return { kind: "problem", problem };
-  // Without its dates the copy would always run.
-  if (!Object.hasOwn(read.values, named.name)) {
-    return { kind: "problem", problem: "missing" };
+  if (!namedRuleExists(read, named.name) || read.kind === "conflict") {
+    return null;
   }
   return {
-    kind: "pick",
-    pick: {
-      kind: "campaigns",
-      name,
-      create: { window: read.values[named.name]! },
-    },
+    kind: "campaigns",
+    name: nextUniqueName(new Set(Object.keys(read.block)), named.name),
+    create: { window: read.values[named.name]! },
   };
 }
 

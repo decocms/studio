@@ -16,6 +16,12 @@ import { resolveSchema, type LiveMeta } from "./resolve-schema";
 import { SchemaForm } from "./schema-form";
 import { RootVariantFocusProvider } from "./fields/multivariate-field-wrapper";
 import { BlocksSiteEditorProvider } from "./blocks-site-editor";
+import { planCampaignForCopy } from "./named-rule-edits";
+import { planNamedRulePick } from "./named-rule-picker";
+import {
+  NamedRuleFieldProvider,
+  type NamedRuleFieldSupport,
+} from "./named-rule-step";
 
 const b64 = (name: string) => btoa(name);
 
@@ -230,5 +236,90 @@ describe("a saved section opened on one of its variants", () => {
     const view = renderOn(null);
     const heading = (await view.findByLabelText("Heading")) as HTMLInputElement;
     expect(heading.value).toBe("Everyday");
+  });
+});
+
+describe("duplicating a variant that shows with a campaign", () => {
+  const rule = { __resolveType: "campaign", name: "Holiday" };
+  const value = {
+    __resolveType: "lazy",
+    value: { __resolveType: "hero", title: "Gifts" },
+  };
+  const saved = { __resolveType: "multivariate", variants: [{ rule, value }] };
+  const content = {
+    campaigns: { __resolveType: "calendar", Holiday: { end: "2026-12-21" } },
+  };
+  const duplicate = async (
+    campaignForCopy: NamedRuleFieldSupport["campaignForCopy"],
+  ) => {
+    const values: unknown[] = [];
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ProjectContextProvider
+          org={{ id: "org", name: "Org", slug: "org", logo: null }}
+          project={{ id: "site", slug: "site" }}
+        >
+          <TooltipProvider delayDuration={0}>
+            <BlocksSiteEditorProvider value>
+              <NamedRuleFieldProvider
+                value={{
+                  kinds: [],
+                  ensureBlock: async () => true,
+                  prepare: async (pick) => {
+                    const plan = planNamedRulePick(content, pick);
+                    return plan.ok ? plan.rule : null;
+                  },
+                  campaignForCopy,
+                }}
+              >
+                <Harness onValue={(next) => values.push(next)} saved={saved} />
+              </NamedRuleFieldProvider>
+            </BlocksSiteEditorProvider>
+          </TooltipProvider>
+        </ProjectContextProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.keyDown(
+      await view.findByRole("button", { name: /Open actions for/ }),
+      { key: "Enter" },
+    );
+    fireEvent.click(await view.findByRole("menuitem", { name: "Duplicate" }));
+    return values;
+  };
+
+  test("the copy names its own campaign; the original keeps its rule", async () => {
+    const values = await duplicate((of) => planCampaignForCopy(content, of));
+    await waitFor(() =>
+      expect(values).toEqual([
+        {
+          ...saved,
+          variants: [
+            { rule, value },
+            { rule: { ...rule, name: "Holiday (copy)" }, value },
+          ],
+        },
+      ]),
+    );
+  });
+
+  test("a missing campaign: a plain copy, on the same rule", async () => {
+    const values = await duplicate((of) => planCampaignForCopy({}, of));
+    await waitFor(() =>
+      expect(values).toEqual([
+        {
+          ...saved,
+          variants: [
+            { rule, value },
+            { rule, value },
+          ],
+        },
+      ]),
+    );
+  });
+
+  test("campaigns still loading: nothing is copied", async () => {
+    const values = await duplicate(() => "loading");
+    await Promise.resolve();
+    expect(values).toEqual([]);
   });
 });

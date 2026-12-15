@@ -243,9 +243,16 @@ export function MultivariateFieldWrapper({
     );
   };
 
-  const handleDuplicate = (index: number) => {
-    onChange(duplicateVariant(wrapper, index, v8));
-    showVariant(duplicateVariantIndex(wrapper.variants, index, v8));
+  const handleDuplicate = async (index: number) => {
+    const campaign = namedSupport?.campaignForCopy(
+      variants[index]?.rule as Record<string, unknown> | undefined,
+    );
+    if (campaign === "loading") return;
+    const next = duplicateVariant(wrapper, index, v8);
+    const copyIndex = duplicateVariantIndex(variants, index, v8);
+    if (!campaign) onChange(next);
+    else if (!(await pickNamedRule(next, copyIndex, campaign))) return;
+    showVariant(copyIndex);
   };
 
   const handleReorder = (from: number, to: number) => {
@@ -307,13 +314,21 @@ export function MultivariateFieldWrapper({
   // v8: tests and campaigns by name. Directly-opened flags save the whole
   // block with a new name's block at once (onVariantMatcherOp); a variant
   // inside a section's field saves the new name first, then the field.
-  const handlePickNamedRule = async (pick: NamedRulePick) => {
+  const pickNamedRule = async (
+    target: MultivariateWrapper,
+    index: number,
+    pick: NamedRulePick,
+  ): Promise<boolean> => {
     if (onVariantMatcherOp?.selectNamedRule) {
-      await onVariantMatcherOp.selectNamedRule(wrapperRecord, safeIndex, pick);
-      return;
+      return onVariantMatcherOp.selectNamedRule({ ...target }, index, pick);
     }
     const rule = await namedSupport?.prepare(pick);
-    if (rule) onChange(updateVariantRule(wrapper, safeIndex, rule));
+    if (!rule) return false;
+    onChange(updateVariantRule(target, index, rule));
+    return true;
+  };
+  const handlePickNamedRule = async (pick: NamedRulePick) => {
+    await pickNamedRule(wrapper, safeIndex, pick);
   };
   const named: NamedRulePickerProps | undefined =
     namedSupport && namedSupport.kinds.length > 0
@@ -336,19 +351,6 @@ export function MultivariateFieldWrapper({
         namedSupport.kinds,
       )
     : null;
-
-  const renameNamed =
-    renameIndex === null
-      ? null
-      : namedRuleOf(
-          resolveEffectiveMatcherRule(
-            variants[renameIndex]?.rule as Record<string, unknown> | undefined,
-            decofile ?? {},
-            meta,
-          ),
-        );
-  const renameCampaign =
-    renameNamed?.kind === "campaigns" ? renameNamed.name : undefined;
 
   const handleRename = async (index: number, nextName: string) => {
     if (!onVariantMatcherOp) return;
@@ -514,7 +516,6 @@ export function MultivariateFieldWrapper({
       {renameIndex !== null && (
         <VariantRenameDialog
           open
-          campaign={renameCampaign}
           initialName={
             isSavedMatcherBlockReference(
               variants[renameIndex]?.rule as
@@ -531,7 +532,7 @@ export function MultivariateFieldWrapper({
                   formatMatcher,
                   meta,
                 )
-              : (renameCampaign ?? "")
+              : ""
           }
           autoLabel={formatMatcher(
             resolveEffectiveMatcherRule(
