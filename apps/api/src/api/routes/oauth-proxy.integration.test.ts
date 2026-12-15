@@ -96,8 +96,12 @@ async function skipIfUpstreamUnreachable(
   return false;
 }
 
-/** The proxy pins each authorization under its PKCE challenge. */
+/**
+ * The proxy pins each authorization under its PKCE challenge and never
+ * re-pins one, so each authorize test per connection uses its own.
+ */
 const PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const PKCE_CHALLENGE_2 = "dBjftJeZ4CVP-mJ92K9qGEhs7f0Y4ZM7Mw6t7mMDw9w";
 
 /** MCP servers that support OAuth - all should pass OAuth discovery tests */
 const MCP_SERVERS = [
@@ -321,7 +325,7 @@ describe("MCP OAuth Proxy E2E", () => {
           // Pass a proxy resource URL - this is what clients send
           const proxyResourceUrl = `http://localhost/mcp/${connectionId}`;
           const res = await app.request(
-            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test&resource=${encodeURIComponent(proxyResourceUrl)}&code_challenge=${PKCE_CHALLENGE}&code_challenge_method=S256`,
+            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test&resource=${encodeURIComponent(proxyResourceUrl)}&code_challenge=${PKCE_CHALLENGE_2}&code_challenge_method=S256`,
             { redirect: "manual" },
           );
           if (await skipIfUpstreamUnreachable(res, server.name)) return;
