@@ -158,6 +158,11 @@ import {
   firstAuthorizationServer,
   protectedResourceMetadataHandler,
 } from "./routes/oauth-proxy";
+import {
+  addClientSecret,
+  handRegisteredClientSecret,
+  isTrustedAuthorizationEndpoint,
+} from "./routes/oauth-proxy-metadata";
 import openaiCompatRoutes from "./routes/openai-compat";
 import { createProxyRoutes } from "./routes/proxy";
 import { createTriggerCallbackRoutes } from "./routes/trigger-callback";
@@ -562,21 +567,35 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     }
   }
 
-  // Some providers advertise a `registration_endpoint` and then 403 it (Figma):
-  // answer DCR from the connection's hand-registered client so the authorize
-  // and token legs below need no special case.
+  // The oauth-proxy mounts accept anonymous callers (external MCP clients run
+  // downstream OAuth through them), so whatever uses a connection's
+  // hand-registered client must check the caller itself.
+  const requireMember = async (): Promise<Response | null> => {
+    const callerId = ctx.auth?.user?.id;
+    if (!callerId) return c.json({ error: "Unauthorized" }, 401);
+    if (
+      (await memberRole(c, ctx.db, callerId, connection.organization_id)) ===
+      undefined
+    ) {
+      return c.json({ error: "forbidden: not a member of organization" }, 403);
+    }
+    return null;
+  };
+
+  // Some providers advertise a `registration_endpoint` and then 403 it (Figma),
+  // others have none: answer DCR from the connection's hand-registered client
+  // so the authorize and token legs below need no special case. Only the id
+  // goes to the browser; the token leg adds the secret.
   if (endpoint === "register" && connection.oauth_config?.clientId) {
+    const denied = await requireMember();
+    if (denied) return denied;
     // The client metadata is echoed back because RFC 7591 §3.2.1 says the
     // response is the request plus the credentials, and clients validate it.
     const requested = await c.req.json().catch(() => ({}));
     return c.json({
       ...(typeof requested === "object" && requested !== null ? requested : {}),
       client_id: connection.oauth_config.clientId,
-      ...(connection.oauth_config.clientSecret
-        ? { client_secret: connection.oauth_config.clientSecret }
-        : {}),
-      // 0 = never expires; an expiry would send the client back through /register.
-      client_secret_expires_at: 0,
+      token_endpoint_auth_method: "none",
     });
   }
 
@@ -625,6 +644,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     authorization_endpoint?: string;
     token_endpoint?: string;
     registration_endpoint?: string;
+    token_endpoint_auth_methods_supported?: unknown;
   };
 
   // Map endpoint name to URL
@@ -656,6 +676,23 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   // 2. Cookies are set on the correct domain
   // 3. The user can interact with the consent screen
   if (endpoint === "authorize") {
+    if (
+      !isTrustedAuthorizationEndpoint({
+        authorizationEndpoint: originEndpointUrl,
+        metadataUrl: originAuthServer,
+        tokenEndpoint: endpoints.token_endpoint,
+      })
+    ) {
+      return c.json(
+        {
+          error: "invalid_request",
+          error_description:
+            "The authorization server's authorize endpoint is on a different site than its metadata and token endpoint",
+        },
+        400,
+      );
+    }
+
     // Validate redirect_uri to prevent OAuth hijacking — only allow our own origin.
     // Use .get() to grab the first value, then .set() to canonicalize to exactly
     // one redirect_uri param, preventing parser-differential bypasses via duplicates.
@@ -756,6 +793,20 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       const csRaw = formData.get("client_secret");
       if (typeof cidRaw === "string" && cidRaw) capturedClientId = cidRaw;
       if (typeof csRaw === "string" && csRaw) capturedClientSecret = csRaw;
+      const handRegisteredSecret = capturedClientSecret
+        ? null
+        : handRegisteredClientSecret(connection.oauth_config, capturedClientId);
+      if (capturedClientId && handRegisteredSecret) {
+        const denied = await requireMember();
+        if (denied) return denied;
+        addClientSecret(formData, headers, {
+          clientId: capturedClientId,
+          clientSecret: handRegisteredSecret,
+          supportedMethods: endpoints.token_endpoint_auth_methods_supported,
+        });
+        // Server-side refresh needs it too.
+        capturedClientSecret = handRegisteredSecret;
+      }
       // Convert back to URLSearchParams for form-urlencoded
       const params = new URLSearchParams();
       for (const [key, value] of formData.entries()) {

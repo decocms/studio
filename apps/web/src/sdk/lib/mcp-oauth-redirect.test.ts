@@ -79,6 +79,28 @@ describe("redirect-mode OAuth callback", () => {
     expect(localStorage.getItem(`${KEY}state-3`)).toBeNull();
   });
 
+  test("keeps iss from the callback and rejects a code from another issuer", async () => {
+    storeFlow("state-6", {
+      expectedIssuer: { issuer: "https://auth.example.com", required: false },
+    });
+    arriveAtCallback("code=abc&state=state-6&iss=https%3A%2F%2Fhonest.example");
+    await handleOAuthCallback();
+    expect(
+      JSON.parse(localStorage.getItem(`${KEY}state-6`) ?? "{}"),
+    ).toMatchObject({
+      callback: { code: "abc", iss: "https://honest.example" },
+    });
+
+    const result = await completeMcpOAuthRedirect({
+      state: "state-6",
+      connectionId: "conn_1",
+      orgSlug: "org_example",
+    });
+    expect(result.error).toBe(
+      "OAuth response came from an unexpected authorization server",
+    );
+  });
+
   test("ignores a flow that would leave the origin or is too old", async () => {
     storeFlow("state-4", { returnTo: "//evil.example/steal" });
     arriveAtCallback("code=abc&state=state-4");

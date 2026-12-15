@@ -15,6 +15,7 @@ import {
   type DownstreamTokenData,
 } from "../../storage/downstream-token";
 import { announceConnected } from "../../tools/channels/provider";
+import { handRegisteredClientSecret } from "./oauth-proxy-metadata";
 
 // Define Hono variables type
 type Variables = {
@@ -134,7 +135,11 @@ export const createDownstreamTokenRoutes = () => {
       scope: body.scope ?? null,
       expiresAt,
       clientId: body.clientId ?? null,
-      clientSecret: body.clientSecret ?? null,
+      // A hand-registered client's secret never reaches the browser; keep it
+      // for server-side refresh.
+      clientSecret:
+        body.clientSecret ??
+        handRegisteredClientSecret(connection.oauth_config, body.clientId),
       tokenEndpoint: resolvedTokenEndpoint,
     };
 

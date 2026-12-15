@@ -13,6 +13,8 @@
  * origin server, not by faking `fetch`.
  */
 
+import { getDomain } from "tldts";
+
 /**
  * HTTP statuses that mean "no metadata at this path, but the server might
  * support OAuth elsewhere" — they drive the well-known URL-format fallback.
@@ -252,4 +254,82 @@ export function resourceMetadataChallenge({
   connectionId: string;
 }): string {
   return `Bearer realm="mcp",resource_metadata="${origin}${prefix}/mcp/${connectionId}/.well-known/oauth-protected-resource"`;
+}
+
+/** A URL's registrable domain (`api.us.example.com` → `example.com`). */
+function siteOf(url: string): string {
+  const host = new URL(url).hostname;
+  return getDomain(host, { allowPrivateDomains: true }) ?? host;
+}
+
+/**
+ * Whether the proxy may send the browser to an origin's authorization
+ * endpoint. In a mix-up attack, a malicious server's metadata names an honest
+ * server's authorization endpoint next to its own token endpoint, so the code
+ * the honest server issues to Studio is redeemed by the attacker. Legitimate
+ * servers keep the authorization endpoint on the site of the metadata they
+ * serve (`api.example.com` metadata, `example.com/authorize`) or of their
+ * token endpoint (metadata that delegates to an identity provider).
+ */
+export function isTrustedAuthorizationEndpoint({
+  authorizationEndpoint,
+  metadataUrl,
+  tokenEndpoint,
+}: {
+  authorizationEndpoint: string;
+  metadataUrl: string;
+  tokenEndpoint: string | undefined;
+}): boolean {
+  const site = siteOf(authorizationEndpoint);
+  return (
+    site === siteOf(metadataUrl) ||
+    (tokenEndpoint !== undefined && site === siteOf(tokenEndpoint))
+  );
+}
+
+/**
+ * Authenticate a hand-registered client on a token request the browser sent
+ * with only its client_id: `client_secret_basic` unless the origin lists only
+ * `client_secret_post` (RFC 8414 makes Basic the default when the list is
+ * absent).
+ */
+export function addClientSecret(
+  form: FormData,
+  headers: Record<string, string>,
+  {
+    clientId,
+    clientSecret,
+    supportedMethods,
+  }: { clientId: string; clientSecret: string; supportedMethods: unknown },
+): void {
+  const methods = Array.isArray(supportedMethods) ? supportedMethods : [];
+  if (
+    methods.length > 0 &&
+    !methods.includes("client_secret_basic") &&
+    methods.includes("client_secret_post")
+  ) {
+    form.set("client_secret", clientSecret);
+    return;
+  }
+  // RFC 6749 §2.3.1: form-urlencode each part before Base64. One method per
+  // request, so the id leaves the body.
+  form.delete("client_id");
+  headers["Authorization"] =
+    `Basic ${btoa(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`)}`;
+}
+
+/**
+ * The secret of a connection's hand-registered client, for a token request or
+ * grant that uses that client's id. The browser only ever learns the id; the
+ * secret is added server-side.
+ */
+export function handRegisteredClientSecret(
+  oauthConfig: { clientId?: string; clientSecret?: string } | null | undefined,
+  clientId: string | null | undefined,
+): string | null {
+  return oauthConfig?.clientSecret &&
+    clientId &&
+    oauthConfig.clientId === clientId
+    ? oauthConfig.clientSecret
+    : null;
 }

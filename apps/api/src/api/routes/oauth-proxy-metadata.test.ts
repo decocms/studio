@@ -16,6 +16,9 @@ import {
   resourceMetadataChallenge,
   rewriteAuthServerMetadata,
   rewriteProtectedResourceMetadata,
+  addClientSecret,
+  handRegisteredClientSecret,
+  isTrustedAuthorizationEndpoint,
   scopesFromOrigin,
   syntheticProtectedResourceMetadata,
 } from "./oauth-proxy-metadata";
@@ -335,5 +338,101 @@ describe("resourceMetadataChallenge", () => {
     ).toBe(
       'Bearer realm="mcp",resource_metadata="http://localhost:3000/api/acme/mcp/conn_123/.well-known/oauth-protected-resource"',
     );
+  });
+});
+
+describe("isTrustedAuthorizationEndpoint", () => {
+  test("accepts an authorize endpoint on the metadata's site", () => {
+    expect(
+      isTrustedAuthorizationEndpoint({
+        authorizationEndpoint: "https://example.com/app/oauth/authorize",
+        metadataUrl: "https://api.us.example.com",
+        tokenEndpoint: "https://api.us.example.com/v1/oauth/token",
+      }),
+    ).toBe(true);
+  });
+
+  test("accepts metadata that delegates to an identity provider", () => {
+    expect(
+      isTrustedAuthorizationEndpoint({
+        authorizationEndpoint: "https://tenant.idp.example/authorize",
+        metadataUrl: "https://mcp.example.com",
+        tokenEndpoint: "https://tenant.idp.example/oauth/token",
+      }),
+    ).toBe(true);
+  });
+
+  test("rejects an authorize endpoint on another server's site (mix-up)", () => {
+    expect(
+      isTrustedAuthorizationEndpoint({
+        authorizationEndpoint: "https://honest.example/authorize",
+        metadataUrl: "https://attacker.example",
+        tokenEndpoint: "https://attacker.example/token",
+      }),
+    ).toBe(false);
+    // Hosting providers' shared suffixes are separate sites.
+    expect(
+      isTrustedAuthorizationEndpoint({
+        authorizationEndpoint: "https://honest.vercel.app/authorize",
+        metadataUrl: "https://attacker.vercel.app",
+        tokenEndpoint: "https://attacker.vercel.app/token",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("hand-registered client secret", () => {
+  const config = { clientId: "static-client", clientSecret: "s3cret" };
+
+  test("belongs only to a request for that client", () => {
+    expect(handRegisteredClientSecret(config, "static-client")).toBe("s3cret");
+    expect(handRegisteredClientSecret(config, "other-client")).toBeNull();
+    expect(handRegisteredClientSecret(config, null)).toBeNull();
+    expect(
+      handRegisteredClientSecret(
+        { clientId: "static-client" },
+        "static-client",
+      ),
+    ).toBeNull();
+    expect(handRegisteredClientSecret(null, "static-client")).toBeNull();
+  });
+
+  function tokenRequest() {
+    const form = new FormData();
+    form.set("grant_type", "authorization_code");
+    form.set("client_id", "static client");
+    return { form, headers: {} as Record<string, string> };
+  }
+
+  test("goes in a Basic header by default", () => {
+    for (const supportedMethods of [
+      undefined,
+      [],
+      ["client_secret_basic", "client_secret_post"],
+    ]) {
+      const { form, headers } = tokenRequest();
+      addClientSecret(form, headers, {
+        clientId: "static client",
+        clientSecret: "s3:cret",
+        supportedMethods,
+      });
+      expect(headers.Authorization).toBe(
+        `Basic ${btoa("static%20client:s3%3Acret")}`,
+      );
+      expect(form.has("client_id")).toBe(false);
+      expect(form.has("client_secret")).toBe(false);
+    }
+  });
+
+  test("goes in the body when the origin only takes client_secret_post", () => {
+    const { form, headers } = tokenRequest();
+    addClientSecret(form, headers, {
+      clientId: "static client",
+      clientSecret: "s3cret",
+      supportedMethods: ["client_secret_post", "none"],
+    });
+    expect(form.get("client_id")).toBe("static client");
+    expect(form.get("client_secret")).toBe("s3cret");
+    expect(headers.Authorization).toBeUndefined();
   });
 });

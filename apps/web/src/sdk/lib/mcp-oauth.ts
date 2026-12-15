@@ -14,6 +14,7 @@ import {
 import type {
   OAuthClientProvider,
   AuthResult,
+  OAuthDiscoveryState,
 } from "@modelcontextprotocol/sdk/client/auth.js";
 import type {
   OAuthClientMetadata,
@@ -103,10 +104,43 @@ const redirectFlowSchema = z.object({
     client_secret: z.string().optional(),
   }),
   createdAt: z.number(),
+  expectedIssuer: z
+    .object({ issuer: z.string(), required: z.boolean() })
+    .optional(),
   callback: z
-    .object({ code: z.string().optional(), error: z.string().optional() })
+    .object({
+      code: z.string().optional(),
+      iss: z.string().optional(),
+      error: z.string().optional(),
+    })
     .optional(),
 });
+
+/** The issuer a flow's authorization response must name (RFC 9207). */
+type ExpectedIssuer = { issuer: string; required: boolean };
+
+/**
+ * RFC 9207 check of the authorization response's `iss`, against the issuer of
+ * the server the flow started with. A mismatch means the code came from a
+ * different authorization server (a mix-up attack), so the flow stops before
+ * the code reaches that server's token endpoint.
+ */
+function issuerError(
+  expected: ExpectedIssuer | null,
+  iss: string | null | undefined,
+): string | null {
+  if (!expected) return null;
+  const same = (a: string, b: string) =>
+    a.replace(/\/$/, "") === b.replace(/\/$/, "");
+  if (iss) {
+    return same(iss, expected.issuer)
+      ? null
+      : "OAuth response came from an unexpected authorization server";
+  }
+  return expected.required
+    ? "OAuth response is missing the authorization server's issuer"
+    : null;
+}
 
 type RedirectFlow = z.infer<typeof redirectFlowSchema>;
 
@@ -200,6 +234,7 @@ class McpOAuthProvider implements OAuthClientProvider {
   private _codeVerifier: string | null = null;
   private _clientInfo: OAuthClientInformation | null = null;
   private _tokens: OAuthTokens | null = null;
+  private _expectedIssuer: ExpectedIssuer | null = null;
 
   constructor(options: McpOAuthProviderOptions) {
     this._redirectUrl =
@@ -268,6 +303,25 @@ class McpOAuthProvider implements OAuthClientProvider {
     this._state = state;
     this._codeVerifier = flow.codeVerifier;
     this._clientInfo = flow.clientInfo;
+    this._expectedIssuer = flow.expectedIssuer ?? null;
+  }
+
+  /** The SDK reports the authorization server it is about to send the user to. */
+  saveDiscoveryState(state: OAuthDiscoveryState): void {
+    const metadata = state.authorizationServerMetadata;
+    this._expectedIssuer = metadata?.issuer
+      ? {
+          issuer: metadata.issuer,
+          // RFC 9207 metadata; the SDK's type does not list it.
+          required:
+            "authorization_response_iss_parameter_supported" in metadata &&
+            metadata.authorization_response_iss_parameter_supported === true,
+        }
+      : null;
+  }
+
+  issuerError(iss: string | null | undefined): string | null {
+    return issuerError(this._expectedIssuer, iss);
   }
 
   redirectToAuthorization(authorizationUrl: URL): void {
@@ -285,6 +339,7 @@ class McpOAuthProvider implements OAuthClientProvider {
         codeVerifier: this._codeVerifier,
         clientInfo: this._clientInfo,
         createdAt: Date.now(),
+        ...(this._expectedIssuer && { expectedIssuer: this._expectedIssuer }),
       });
       window.location.assign(authorizationUrl.toString());
     } else if (this._windowMode === "tab") {
@@ -564,6 +619,7 @@ export async function authenticateMcp(params: {
           success: boolean;
           code?: string;
           state?: string;
+          iss?: string;
           error?: string;
         }) => {
           // Set resolved immediately to prevent race condition with concurrent callbacks
@@ -589,6 +645,13 @@ export async function authenticateMcp(params: {
           if (storedState !== state) {
             cleanup();
             reject(new Error("OAuth state mismatch - possible CSRF attack"));
+            return;
+          }
+
+          const issError = provider.issuerError(data.iss);
+          if (issError) {
+            cleanup();
+            reject(new Error(issError));
             return;
           }
 
@@ -699,6 +762,7 @@ function sendCallbackData(
     success: boolean;
     code?: string;
     state?: string;
+    iss?: string;
     error?: string;
   },
   state: string | null,
@@ -743,6 +807,7 @@ export async function handleOAuthCallback(): Promise<{
 }> {
   const params = new URLSearchParams(window.location.search);
   const code = params.get("code");
+  const iss = params.get("iss");
   let state = params.get("state");
   const errorParam = params.get("error");
   const errorDescription = params.get("error_description");
@@ -772,7 +837,9 @@ export async function handleOAuthCallback(): Promise<{
         : "Missing code parameter";
     writeRedirectFlow(decodedState, {
       ...flow,
-      callback: error ? { error } : { code: code ?? undefined },
+      callback: error
+        ? { error }
+        : { code: code ?? undefined, iss: iss ?? undefined },
     });
     const returnTo = new URL(flow.returnTo, window.location.origin);
     returnTo.searchParams.set("oauth_state", decodedState);
@@ -825,6 +892,7 @@ export async function handleOAuthCallback(): Promise<{
       success: true,
       code,
       state,
+      ...(iss && { iss }),
     },
     state,
   );
@@ -868,6 +936,8 @@ export async function completeMcpOAuthRedirect(params: {
   if (flow.callback.error || !flow.callback.code) {
     return failed(flow.callback.error ?? "Missing authorization code");
   }
+  const issError = issuerError(flow.expectedIssuer ?? null, flow.callback.iss);
+  if (issError) return failed(issError);
   const provider = new McpOAuthProvider({
     serverUrl: flow.serverUrl,
     callbackUrl: flow.redirectUrl,

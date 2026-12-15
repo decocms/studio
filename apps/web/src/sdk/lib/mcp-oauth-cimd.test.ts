@@ -42,6 +42,9 @@ function serveDiscovery(asMetadata: Record<string, unknown>) {
         ...asMetadata,
       });
     }
+    if (url.endsWith("/token")) {
+      return Response.json({ access_token: "access", token_type: "Bearer" });
+    }
     if (url.endsWith("/register")) {
       const body = JSON.parse(String(init?.body));
       registrations.push(body);
@@ -117,5 +120,74 @@ describe("MCP OAuth client registration", () => {
     const url = await authorizationUrl();
     expect(url.searchParams.get("client_id")).toBe("registered-client");
     expect(registrations).toHaveLength(1);
+  });
+});
+
+describe("MCP OAuth authorization response issuer (RFC 9207)", () => {
+  const ISSUER = "https://auth.example.com";
+
+  /** Completes a popup flow with the given `iss` in the callback. */
+  async function completeWith(
+    iss: string | undefined,
+    asMetadata: Record<string, unknown> = {},
+  ) {
+    serveDiscovery({
+      registration_endpoint:
+        "http://localhost:4000/api/org_example/oauth-proxy/conn_1/register",
+      ...asMetadata,
+    });
+    let opened: string | undefined;
+    window.open = ((url: string) => {
+      opened = url;
+      return {} as Window;
+    }) as typeof window.open;
+    const pending = authenticateMcp({
+      connectionId: "conn_1",
+      orgSlug: "org_example",
+      timeout: 2_000,
+    });
+    for (let i = 0; i < 100 && !opened; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const state = new URL(opened ?? "http://x").searchParams.get("state");
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          type: "mcp:oauth:callback",
+          success: true,
+          code: "code",
+          state,
+          ...(iss && { iss }),
+        },
+      }),
+    );
+    return pending;
+  }
+
+  test("accepts the issuer the flow started with", async () => {
+    const result = await completeWith(ISSUER, {
+      authorization_response_iss_parameter_supported: true,
+    });
+    expect(result.error).toBeNull();
+    expect(result.token).toBe("access");
+  });
+
+  test("rejects a code from another authorization server", async () => {
+    const result = await completeWith("https://honest.example");
+    expect(result.error).toBe(
+      "OAuth response came from an unexpected authorization server",
+    );
+    expect(result.token).toBeNull();
+  });
+
+  test("requires iss when the server says it sends one", async () => {
+    expect(
+      (
+        await completeWith(undefined, {
+          authorization_response_iss_parameter_supported: true,
+        })
+      ).error,
+    ).toBe("OAuth response is missing the authorization server's issuer");
+    expect((await completeWith(undefined)).error).toBeNull();
   });
 });

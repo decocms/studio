@@ -28,6 +28,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import type { StudioDatabase } from "../../database";
+import { sql } from "kysely";
 import { createApp } from "../app";
 import { auth } from "../../auth";
 import { setGlobalSettings, getSettings } from "../../settings";
@@ -345,7 +346,7 @@ describe("MCP OAuth Proxy E2E", () => {
 
   // Pre-registered OAuth clients — for providers that 403 their own DCR.
   describe("Register Endpoint", () => {
-    test("returns the connection's pre-registered client instead of proxying DCR", async () => {
+    test("returns the pre-registered client id, never its secret, to members only", async () => {
       const connectionId = "conn_preregistered_oauth";
       await database.db
         .insertInto("connections")
@@ -372,22 +373,47 @@ describe("MCP OAuth Proxy E2E", () => {
         })
         .execute();
 
-      const res = await app.request(`/oauth-proxy/${connectionId}/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_name: "probe",
-          redirect_uris: ["https://studio.example/oauth/callback"],
-        }),
-      });
+      const register = (headers: Record<string, string>) =>
+        app.request(`/oauth-proxy/${connectionId}/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify({
+            client_name: "probe",
+            redirect_uris: ["https://studio.example/oauth/callback"],
+          }),
+        });
 
+      // No session or key: the proxy mounts accept anonymous callers.
+      expect((await register({})).status).toBe(401);
+
+      // The mocked API key belongs to a user who is not a member yet.
+      const apiKey = { Authorization: "Bearer test-api-key" };
+      expect((await register(apiKey)).status).toBe(403);
+
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('test-user-id', 'test-user-id@test.com', false, 'Test user', ${now}, ${now})
+        ON CONFLICT (id) DO NOTHING
+      `.execute(database.db);
+      await database.db
+        .insertInto("member")
+        .values({
+          id: "member_oauth_proxy_register",
+          organizationId: "org_test",
+          userId: "test-user-id",
+          role: "member",
+          createdAt: now,
+        })
+        .execute();
+
+      const res = await register(apiKey);
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
         client_name: "probe",
         redirect_uris: ["https://studio.example/oauth/callback"],
         client_id: "static-client-id",
-        client_secret: "static-client-secret",
-        client_secret_expires_at: 0,
+        token_endpoint_auth_method: "none",
       });
     });
 
