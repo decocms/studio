@@ -93,10 +93,11 @@ const listVtexConnections = () => listStoreConnections("vtex");
 async function installOrderIngests(
   platform: OrderMonitorPlatform,
   organizationId: string,
+  resume = false,
 ): Promise<void> {
   try {
     for (const c of await listStoreConnections(platform, organizationId)) {
-      await backfillOne(c);
+      await backfillOne(c, resume);
     }
   } catch (error) {
     console.error(
@@ -126,8 +127,17 @@ export async function installOrderIngestsForFlagsTurnedOn(
   }
 }
 
+/** Once the org consents: installs its stores' ingests and resumes the paused ones. Never throws. */
+export async function installAllOrderIngests(
+  organizationId: string,
+): Promise<void> {
+  for (const platform of Object.keys(STORE_APP) as OrderMonitorPlatform[]) {
+    await installOrderIngests(platform, organizationId, true);
+  }
+}
+
 /** As the connection's creator; `provisionOrderIngest` skips those without their credentials, the flag or the plan, and never throws. */
-async function backfillOne(c: StoreConnection): Promise<void> {
+async function backfillOne(c: StoreConnection, resume = false): Promise<void> {
   try {
     const ctx = await requireRuntime().contextFactory(
       c.organizationId,
@@ -143,6 +153,7 @@ async function backfillOne(c: StoreConnection): Promise<void> {
       organization: requireOrganization(ctx),
       userId: c.createdBy,
       connection,
+      resume,
     });
   } catch (error) {
     console.error(

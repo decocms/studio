@@ -39,6 +39,7 @@ import { ORGANIZATION_SETTINGS_UPDATE } from "../organization";
 import * as fetchToolsModule from "./fetch-tools";
 import { getSettings, setGlobalSettings } from "../../settings";
 import {
+  installAllOrderIngests,
   installOrderIngestsForFlagsTurnedOn,
   setOrderIngestBackfillRuntime,
 } from "../../monitoring/dbos-order-ingest-backfill";
@@ -1596,7 +1597,9 @@ describe("Connection Tools", () => {
   describe("VTEX order ingest", () => {
     const ingestUrl = "https://order-ingest.invalid/mcp";
     const original = getSettings();
-    beforeAll(() =>
+    let consented = true;
+    let readSettings: StudioContext["storage"]["organizationSettings"]["get"];
+    beforeAll(() => {
       setGlobalSettings({
         ...original,
         plansEnabled: false,
@@ -1604,9 +1607,21 @@ describe("Connection Tools", () => {
         customerLakeUrl: "https://lake.invalid",
         customerLakeAdminPassword: "lake-admin",
         customerLakeTenantSecret: "lake-tenant",
-      }),
-    );
-    afterAll(() => setGlobalSettings(original));
+      });
+      readSettings = ctx.storage.organizationSettings.get;
+      ctx.storage.organizationSettings.get = async () =>
+        ({
+          ingestion_consent: {
+            granted: consented,
+            by: "user_1",
+            at: new Date().toISOString(),
+          },
+        }) as never;
+    });
+    afterAll(() => {
+      setGlobalSettings(original);
+      ctx.storage.organizationSettings.get = readSettings;
+    });
 
     const keys = { accountName: "store", appKey: "key", appToken: "token" };
 
@@ -1634,6 +1649,25 @@ describe("Connection Tools", () => {
         connection_token: null,
         tools: null,
       });
+
+    it("installs no ingest in an org that hasn't consented", async () => {
+      consented = false;
+      try {
+        const vtex = await createVtex("conn_vtex_no_consent");
+        setMockMcpClient({ callTool: vi.fn().mockResolvedValue({}) });
+        vi.spyOn(fetchToolsModule, "fetchToolsFromMCP").mockResolvedValue({
+          tools: null,
+          scopes: null,
+        });
+        await COLLECTION_CONNECTIONS_UPDATE.execute(
+          { id: vtex.id, data: { configuration_state: keys } },
+          ctx,
+        );
+        expect(await ingestsBoundTo(vtex.id)).toEqual([]);
+      } finally {
+        consented = true;
+      }
+    });
 
     it("installs the ingest once the VTEX connection has its keys, and only once", async () => {
       const vtex = await createVtex("conn_vtex_auto_ingest");
@@ -1791,7 +1825,7 @@ describe("Connection Tools", () => {
       | "automations"
       | "triggerCallbackTokens"
     >;
-    beforeAll(() => {
+    beforeAll(async () => {
       setGlobalSettings(monitorSettings(vtexIngestUrl));
       // The flag is read from the org's real settings row, and deleting a
       // connection reads what else refers to it.
@@ -1805,6 +1839,11 @@ describe("Connection Tools", () => {
       storage.organizationSettings = new OrganizationSettingsStorage(
         database.db,
       );
+      await storage.organizationSettings.setIngestionConsent("org_123", {
+        granted: true,
+        by: "user_1",
+        at: new Date().toISOString(),
+      });
       storage.virtualMcps = new VirtualMCPStorage(database.db);
       storage.automations = createAutomationsStorage(database.db);
       storage.triggerCallbackTokens = new KyselyTriggerCallbackTokenStorage(
@@ -2027,6 +2066,26 @@ describe("Connection Tools", () => {
         },
       });
       expect(installs()).toHaveLength(4);
+    });
+
+    it("configures a bound ingest again when the org consents again", async () => {
+      await setFlag(true);
+      const shopify = await createShopify("conn_shopify_resumed");
+      const installs = mockIngest();
+      const ofStore = () =>
+        installs().filter(
+          (call) => call.arguments.state.SHOPIFY.value === shopify.id,
+        ).length;
+      await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id: shopify.id,
+          data: { configuration_state: store, connection_token: "token-1" },
+        },
+        ctx,
+      );
+      const before = ofStore();
+      await installAllOrderIngests("org_123");
+      expect(ofStore()).toBe(before + 1);
     });
 
     it("keeps the ingest, its grants and the save when configuring it again fails", async () => {

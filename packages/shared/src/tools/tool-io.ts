@@ -392,6 +392,22 @@ export interface StudioToolIO {
       reason?: "not_found" | "not_clear" | "unavailable" | undefined;
     };
   };
+  ORGANIZATION_INGESTION_CONSENT_GET: {
+    input: { [x: string]: never };
+    output: {
+      consent: { granted: boolean; by: string | null; at: string } | null;
+      decided_by: string | null;
+      store_connected: boolean;
+    };
+  };
+  ORGANIZATION_INGESTION_CONSENT_SET: {
+    input: { granted: boolean };
+    output: {
+      consent: { granted: boolean; by: string | null; at: string } | null;
+      decided_by: string | null;
+      store_connected: boolean;
+    };
+  };
   PLAN_CASE_NEXT_QUESTION: {
     input: {
       idea: string;

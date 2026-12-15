@@ -4,7 +4,7 @@
  * saved, so a store whose credentials were entered anywhere is watched without
  * a separate "Connect store", and removed with the connection. A VTEX
  * connection always; a Shopify or Wake one only in an org with that platform's
- * flag on (`ORDER_MONITOR_PLATFORM_FLAG`).
+ * flag on (`ORDER_MONITOR_PLATFORM_FLAG`). None without the org's consent.
  */
 
 import {
@@ -158,6 +158,15 @@ async function platformMonitorEnabled(
   return orgFlagEnabled(settings?.flags, ORDER_MONITOR_PLATFORM_FLAG[platform]);
 }
 
+/** Whether a member allowed the ingestion and nobody took it back. */
+export async function ingestionConsented(
+  ctx: StudioContext,
+  organizationId: string,
+): Promise<boolean> {
+  const settings = await ctx.storage.organizationSettings.get(organizationId);
+  return settings?.ingestion_consent?.granted === true;
+}
+
 /**
  * Installs the order ingest on `connection` when it is a store connection with
  * its credentials, the monitor runs on this deployment and the org's plan
@@ -168,7 +177,8 @@ async function platformMonitorEnabled(
  * `previous` is the connection before the save. When what a Shopify or Wake
  * ingest set up its store with changed (`INSTALL_LEASE`), the ingest already
  * bound is configured again. A VTEX one leases its key on every use and is
- * left as it is.
+ * left as it is. `resume` configures it again regardless: that is what starts
+ * a store the ingest paused while consent was off.
  */
 export async function provisionOrderIngest(
   ctx: StudioContext,
@@ -177,19 +187,21 @@ export async function provisionOrderIngest(
     userId: string;
     connection: ConnectionEntity;
     previous?: StoreConnection;
+    resume?: boolean;
   },
 ): Promise<void> {
   const platform = storePlatform(params.connection);
   if (!platform) return;
   const ingestUrl = orderIngestUrls()?.[platform];
   if (!ingestUrl) return;
-  const { previous, ...install } = params;
+  const { previous, resume = false, ...install } = params;
   const lease = INSTALL_LEASE[platform];
   const next = lease?.(params.connection);
   const reconfigure =
-    lease !== undefined &&
-    previous !== undefined &&
-    lease(previous).some((value, i) => value !== next?.[i]);
+    resume ||
+    (lease !== undefined &&
+      previous !== undefined &&
+      lease(previous).some((value, i) => value !== next?.[i]));
   try {
     if (
       !(await platformMonitorEnabled(ctx, params.organization.id, platform))
@@ -199,6 +211,7 @@ export async function provisionOrderIngest(
     if (!(await orgHasFeature(ctx, params.organization.id, "monitoring"))) {
       return;
     }
+    if (!(await ingestionConsented(ctx, params.organization.id))) return;
     await ensureOrderIngest(ctx, {
       ...install,
       platform,

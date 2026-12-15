@@ -25,6 +25,7 @@ import type {
 import type {
   OrgFlags,
   PlanObjective,
+  IngestionConsent,
   SubmoduleCredential,
   UserModelPreferences,
 } from "@decocms/shared/organization/schema";
@@ -214,6 +215,8 @@ export interface OrganizationSettingsTable {
   submodule_credentials: JsonArray<SubmoduleCredential[]> | null;
   // The store goal on the Plan page. See migration 267.
   plan_objective: JsonObject<PlanObjective> | null;
+  // See migration 314.
+  ingestion_consent: JsonObject<IngestionConsent> | null;
   createdAt: ColumnType<Date, Date | string, never>;
   updatedAt: ColumnType<Date, Date | string, Date | string>;
 }
@@ -229,6 +232,7 @@ export interface OrganizationSettings {
   flags: OrgFlags | null;
   submodule_credentials: SubmoduleCredential[] | null;
   plan_objective: PlanObjective | null;
+  ingestion_consent: IngestionConsent | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 }
