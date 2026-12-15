@@ -15,6 +15,7 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { StudioContext } from "@/core/studio-context";
+import { threadHiddenByRunScope } from "@/tools/thread/run-scope";
 
 type Variables = { studioContext: StudioContext };
 
@@ -43,7 +44,8 @@ export const createThreadOutputsRoutes = () => {
     }
 
     const thread = await ctx.storage.threads.get(threadId);
-    if (!thread) {
+    // A thread out of a run's scope answers as one that isn't there.
+    if (!thread || (await threadHiddenByRunScope(ctx, thread.id))) {
       throw new HTTPException(404, { message: "Thread not found" });
     }
 

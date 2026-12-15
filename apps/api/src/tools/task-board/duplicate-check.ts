@@ -40,6 +40,7 @@ import { resolveTier } from "@/core/resolve-tier";
 import type { TaskBoardItem } from "@/storage/types";
 import { LANES } from "@decocms/shared/task-board";
 import { mapBounded } from "@decocms/shared/std";
+import { hiddenByRunScope } from "./run-scope-filter";
 
 /** Cap on cards sent to the model. Same bound as the PR-open reaction. */
 export const MAX_DUPLICATE_CANDIDATES = 50;
@@ -664,7 +665,14 @@ export async function findDuplicateTask(
   orgId: string,
   draft: TaskDraft,
 ): Promise<DuplicateOutcome> {
-  const items = await ctx.storage.taskBoard.list(orgId);
+  const listed = await ctx.storage.taskBoard.list(orgId);
+  // A card a run's scope hides is neither shown to the model nor returned.
+  const hidden = await hiddenByRunScope(
+    ctx,
+    orgId,
+    listed.map((item) => item.id),
+  );
+  const items = listed.filter((item) => !hidden.has(item.id));
   const candidates = selectDuplicateCandidates(items, draft);
   if (candidates.length === 0) return { status: "no_match" };
   const decided = await askDecisionModel(

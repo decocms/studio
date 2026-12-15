@@ -33,6 +33,7 @@ import {
   readSandboxMap,
 } from "./sandbox-map";
 import { agentSandboxEnabled } from "@/settings";
+import { threadHiddenByRunScope } from "../thread/run-scope";
 
 /** Keep coding-agent dispatch and repository lookup aligned with provisioning. */
 export async function getCodingAgentProjectMetadata(
@@ -226,7 +227,11 @@ export async function loadBranchThread(
 ): Promise<Thread | null> {
   const threadId = threadIdFromBranch(branch);
   if (!threadId) return null;
-  return await ctx.storage.threads.get(threadId).catch(() => null);
+  const thread = await ctx.storage.threads.get(threadId).catch(() => null);
+  // One out of a run's scope is no thread, as an unknown id is.
+  return thread && (await threadHiddenByRunScope(ctx, thread.id))
+    ? null
+    : thread;
 }
 
 /** The owner half of {@link resolveSandboxUserId}, for a caller that already

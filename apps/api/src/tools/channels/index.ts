@@ -509,6 +509,24 @@ async function channelsWrite(ctx: StudioContext) {
   return org;
 }
 
+/**
+ * Listing a connection's actions only reads what it can run, so a run's
+ * scope may, on a connection that holds one of its conversations. A share
+ * key, and a run on any other connection (virtual ones included), get the
+ * write refusal as before.
+ */
+async function channelsActionList(ctx: StudioContext, connectionId: string) {
+  const scope = readScopeOf(ctx);
+  if (scope?.kind !== "run")
+    return { org: await channelsWrite(ctx), run: false };
+  const org = await channelsOrg(ctx);
+  const held = await ctx.storage.channels.listConnections(org.id, scope);
+  if (!held.some((c) => c.id === connectionId && !c.virtual)) {
+    throw new Error(RUN_SCOPE_WRITE);
+  }
+  return { org, run: true };
+}
+
 const NOT_FOUND = "Channel connection not found";
 
 const RUN_SCOPE_WRITE =
@@ -2124,7 +2142,7 @@ export const CHANNELS_ACTION_LIST = defineTool({
       .nullable(),
   }),
   handler: async (input, ctx) => {
-    const org = await channelsWrite(ctx);
+    const { org, run } = await channelsActionList(ctx, input.connection_id);
     const { rows, origins } = await virtualConnections(
       ctx,
       org.id,
@@ -2153,11 +2171,15 @@ export const CHANNELS_ACTION_LIST = defineTool({
       };
     }
     const target = await actionTarget(ctx, org.id, input.connection_id);
-    const actions = listedActions(
+    const listed = listedActions(
       target.source,
       await target.provider.listTools(),
       { kind: target.kind },
     );
+    // A run may only send: setup actions, and whose they are, aren't its to see.
+    const actions = run
+      ? listed.filter((a) => a.scope === "channels:send")
+      : listed;
     const owner = actions.some((a) => a.owner_only)
       ? await accountOwner(ctx, org.id, target)
       : null;
