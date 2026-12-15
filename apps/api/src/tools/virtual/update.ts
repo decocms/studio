@@ -5,6 +5,10 @@
  */
 
 import { isProjectAllowed } from "@decocms/shared/auth/project-scope";
+import {
+  isValidSiteSlug,
+  resolveAgentSiteSlug,
+} from "@decocms/shared/site-slug";
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
 import { resolveCallerProjectScope } from "../../core/project-scope";
@@ -228,6 +232,23 @@ export const COLLECTION_VIRTUAL_MCP_UPDATE = defineTool({
       );
     }
 
+    // Gives a linked site the managed asset config its image and file fields
+    // lock onto. Best-effort.
+    const provisionSiteAssets = (slug: string) =>
+      ensureManagedSiteFileConfig({
+        fileConfigs: ctx.storage.orgFileConfigs,
+        organizationId: organization.id,
+        slug,
+        by: userId,
+      }).catch((error) =>
+        console.error("hosted: managed asset config not provisioned", {
+          organizationId: organization.id,
+          projectId: existing.id,
+          slug,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+
     let virtualMcp = await ctx.storage.virtualMcps.update(
       input.id,
       userId,
@@ -259,19 +280,7 @@ export const COLLECTION_VIRTUAL_MCP_UPDATE = defineTool({
         );
       }
       if (linked) {
-        await ensureManagedSiteFileConfig({
-          fileConfigs: ctx.storage.orgFileConfigs,
-          organizationId: organization.id,
-          slug: newSiteSlug.slug,
-          by: userId,
-        }).catch((error) =>
-          console.error("hosted: managed asset config not provisioned", {
-            organizationId: organization.id,
-            projectId: existing.id,
-            slug: newSiteSlug.slug,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        await provisionSiteAssets(newSiteSlug.slug);
       } else if (outcome?.status === "refused") {
         console.warn("hosted: project site not linked", {
           organizationId: organization.id,
@@ -291,6 +300,37 @@ export const COLLECTION_VIRTUAL_MCP_UPDATE = defineTool({
         ...blocksV8Patch,
         by: userId,
       });
+      // The v8 editor reads and writes the hosted CMS, keyed by the project's
+      // site: link the one it resolves (its title, when it never stored a
+      // slug) as the switch turns on, or the editor has nothing to load.
+      // Best-effort: a refused slug leaves the switch on and logs why.
+      const slug = blocksV8 && !newSiteSlug && resolveAgentSiteSlug(existing);
+      if (slug && isValidSiteSlug(slug)) {
+        const outcome = await linkProjectSite(siteDeps, {
+          slug,
+          organizationId: organization.id,
+          projectId: existing.id,
+          by: userId,
+          source: "blocks-v8-switch",
+        }).catch((error) => {
+          console.error("hosted: project site link failed", {
+            organizationId: organization.id,
+            projectId: existing.id,
+            slug,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return null;
+        });
+        if (outcome?.status === "linked") await provisionSiteAssets(slug);
+        else if (outcome?.status === "refused") {
+          console.warn("hosted: project site not linked", {
+            organizationId: organization.id,
+            projectId: existing.id,
+            slug,
+            reason: outcome.reason,
+          });
+        }
+      }
       virtualMcp =
         (await ctx.storage.virtualMcps.findById(input.id)) ?? virtualMcp;
     }
