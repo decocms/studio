@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -65,6 +66,18 @@ type CloneDeps struct {
 	// back to the shared /tmp.
 	TmpDir  string
 	OnChunk func(data string)
+	// Ctx stops the clone (the daemon is shutting down): the running step is
+	// killed, a backoff wait ends at once and no later step starts. Safe
+	// because a clone in progress is not the user's tree yet. Nil means
+	// context.Background().
+	Ctx context.Context
+}
+
+func (d CloneDeps) ctx() context.Context {
+	if d.Ctx == nil {
+		return context.Background()
+	}
+	return d.Ctx
 }
 
 // crNormalizeRe: bare \r (git progress) → \r\n so log lines stay readable.
@@ -75,7 +88,7 @@ func normalizeCarriageReturns(data string) string {
 }
 
 func runStep(argv []string, deps CloneDeps) int {
-	return runRedactedStep(argv, deps.OnChunk, normalizeCarriageReturns)
+	return runRedactedStep(deps.ctx(), argv, deps.OnChunk, normalizeCarriageReturns)
 }
 
 // runRedactedStep runs one daemon-owned git step and streams its `$ …` echo
@@ -83,11 +96,16 @@ func runStep(argv []string, deps CloneDeps) int {
 // credentialed clone URL, and git can repeat the remote URL on stderr; both
 // reach the setup log, which /_sandbox/events serves without auth. Output is
 // redacted per line so a token split across two pipe reads is still caught.
-func runRedactedStep(argv []string, onChunk func(string), transform func(string) string) int {
+// ctx kills the step (see SpawnStepArgvContext); pass Background for a step
+// that must not be cut off.
+func runRedactedStep(ctx context.Context, argv []string, onChunk func(string), transform func(string) string) int {
+	if ctx.Err() != nil {
+		return -1
+	}
 	onChunk(redact.Credentials("$ " + formatArgv(argv) + "\r\n"))
 	w := redact.NewLineWriter(onChunk)
 	defer w.Flush()
-	return SpawnStepArgv(argv, func(data string) {
+	return SpawnStepArgvContext(ctx, argv, func(data string) {
 		if transform != nil {
 			data = transform(data)
 		}
@@ -114,7 +132,7 @@ type stepResult struct {
 // anything else (auth, not found) returns at once. A DNS blip at pod boot used
 // to exhaust four attempts 3s apart and end setup in clone-failed.
 func runNetworkStepCapture(argv []string, deps CloneDeps) stepResult {
-	code, output := gitx.RetryNetwork(func() (int, string) {
+	code, output, err := gitx.RetryNetwork(deps.ctx(), func() (int, string) {
 		var mu sync.Mutex
 		var out strings.Builder
 		tee := deps
@@ -132,6 +150,9 @@ func runNetworkStepCapture(argv []string, deps CloneDeps) stepResult {
 		deps.OnChunk(fmt.Sprintf("\r\n[clone] transient network error, retrying in %s (attempt %d/%d)...\r\n",
 			delay, attempt, attempts))
 	})
+	if err != nil {
+		deps.OnChunk("\r\n[clone] stopped: the daemon is shutting down\r\n")
+	}
 	return stepResult{code: code, output: output}
 }
 

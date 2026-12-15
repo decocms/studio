@@ -58,7 +58,7 @@ func TestFailedCheckoutStopsTheDevServer(t *testing.T) {
 	b := &checkoutLogBroadcaster{}
 	tasks := proc.NewTaskManager(proc.TaskManagerDeps{
 		LogsDir:        t.TempDir(),
-		BroadcastChunk: func(string, string, bool) {},
+		BroadcastChunk: func(string, string, string, bool) {},
 	})
 	t.Cleanup(tasks.Shutdown)
 	life := lifecycle.New(b)
