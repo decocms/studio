@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -91,6 +92,16 @@ type Orchestrator struct {
 	apps       map[string]*extraApp
 	sniffersMu sync.Mutex
 	sniffers   map[string]*proc.PortSniffer
+
+	// ctx is cancelled by Shutdown; every clone and checkout derives from it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// The checkout in flight, if any: the branch it targets and how to drop
+	// it once the configured branch moves on. Guarded by mu.
+	checkoutBranchName string
+	checkoutCancel     context.CancelFunc
+	// Counts clones and checkouts in flight, so Shutdown can wait them out.
+	gitOps sync.WaitGroup
 }
 
 func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
@@ -99,6 +110,7 @@ func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
 		apps:     map[string]*extraApp{},
 		sniffers: map[string]*proc.PortSniffer{},
 	}
+	o.ctx, o.cancel = context.WithCancel(context.Background())
 	deps.TaskManager.OnTaskExit(func(s proc.TaskSummary) {
 		if s.LogName == "" || !proc.IsWellKnownStarter(s.LogName) {
 			return
@@ -249,7 +261,11 @@ func (o *Orchestrator) Handle(t config.Transition) {
 	//
 	// Idempotent (clear-then-write), so paying it on every transition costs two
 	// file writes and buys independence from Classify's ordering.
-	o.installGitCredentials(o.deps.Store.Read())
+	cfg := o.deps.Store.Read()
+	o.installGitCredentials(cfg)
+	if cfg != nil {
+		o.dropStaleCheckout(cfg.Branch())
+	}
 	if t.Kind == config.KindGitCredentialRefresh {
 		if t.CloneUrl != "" {
 			o.syncGitRemoteCredentials(t.CloneUrl)
@@ -278,6 +294,49 @@ func (o *Orchestrator) Handle(t config.Transition) {
 		return
 	}
 	o.enqueue(step)
+}
+
+// dropStaleCheckout cancels a checkout in flight whose branch is no longer the
+// configured one. Its network retries can wait about a minute, and the step
+// queue holds the checkout of the new branch behind it.
+func (o *Orchestrator) dropStaleCheckout(branch string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.checkoutCancel == nil || o.checkoutBranchName == branch {
+		return
+	}
+	o.checkoutCancel()
+	o.checkoutCancel = nil
+}
+
+// baseCtx is o.ctx, or Background for an Orchestrator built without
+// NewOrchestrator (tests).
+func (o *Orchestrator) baseCtx() context.Context {
+	if o.ctx == nil {
+		return context.Background()
+	}
+	return o.ctx
+}
+
+// Shutdown stops every clone and checkout: retry waits end at once and no
+// further git step starts. It then waits up to `wait` for the step already
+// running to exit, so the shutdown sync does not publish a tree a checkout is
+// still writing. Reports whether they all stopped in time.
+func (o *Orchestrator) Shutdown(wait time.Duration) bool {
+	if o.cancel != nil {
+		o.cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		o.gitOps.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(wait):
+		return false
+	}
 }
 
 // CloneSecondariesNow checks out any secondary repository the current config
@@ -567,6 +626,7 @@ func (o *Orchestrator) stepCloneInner() bool {
 				o.rawChunk(data)
 				cloneTee.Write(data)
 			},
+			Ctx: o.baseCtx(),
 		})
 		cloneTee.Close()
 		if result.Code != 0 {
@@ -588,6 +648,12 @@ func (o *Orchestrator) stepCloneInner() bool {
 			o.noteInterruptedRunning()
 			o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCheckingOut, To: branch})
 			if err := o.checkoutBranch(branch); err != nil {
+				if errors.Is(err, context.Canceled) {
+					// Superseded by a newer branch (its step is queued) or the
+					// daemon is stopping: neither is a failed checkout.
+					o.chunk(fmt.Sprintf("\r\n[orchestrator] %s\r\n", err.Error()))
+					return false
+				}
 				o.failCheckout(branch, err)
 				return false
 			}
@@ -705,6 +771,7 @@ func (o *Orchestrator) cloneSecondaryRepos(cfg *config.Enriched) {
 				// Output is dropped rather than streamed: N clones interleaving
 				// line-by-line is unreadable, and the primary owns the stream.
 				OnChunk: func(string) {},
+				Ctx:     o.baseCtx(),
 			})
 			if result.Code != 0 {
 				o.chunk(fmt.Sprintf("\r\n[orchestrator] secondary repo %s failed to clone (exit %d) — continuing without it\r\n", j.name, result.Code))
@@ -1199,23 +1266,45 @@ func (o *Orchestrator) installGitCredentials(cfg *config.Enriched) {
 	}
 }
 
+// checkoutBranch checks out branch, abandoning it (an error wrapping
+// context.Canceled) when Shutdown runs or the configured branch changes.
 func (o *Orchestrator) checkoutBranch(branch string) error {
-	repoDir := o.deps.RepoDir
+	o.gitOps.Add(1)
+	defer o.gitOps.Done()
+	ctx, cancel := context.WithCancel(o.baseCtx())
+	o.mu.Lock()
+	o.checkoutBranchName, o.checkoutCancel = branch, cancel
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		if o.checkoutBranchName == branch {
+			o.checkoutBranchName, o.checkoutCancel = "", nil
+		}
+		o.mu.Unlock()
+		cancel()
+	}()
+	// The branch may have moved on between the store read and here.
+	if o.deps.Store != nil {
+		if cfg := o.deps.Store.Read(); cfg != nil && cfg.Branch() != branch {
+			cancel()
+		}
+	}
 	return gitx.CheckoutBranch(gitx.CheckoutBranchParams{
-		RepoDir: repoDir,
+		RepoDir: o.deps.RepoDir,
 		Branch:  branch,
 		RunStep: func(argv []string) int {
 			return runRedactedStep(argv, o.rawChunk, nil)
 		},
-		Log:      func(message string) { o.chunk(message) },
-		RunProbe: o.runCheckoutProbe,
+		Log:        func(message string) { o.chunk(message) },
+		RunNetwork: o.runCheckoutNetworkStep,
+		Ctx:        ctx,
 	})
 }
 
-// runCheckoutProbe streams one checkout step to the setup log like RunStep,
-// and also returns the output so CheckoutBranch can tell a network failure
-// (retried) from an auth or not-found error (terminal).
-func (o *Orchestrator) runCheckoutProbe(argv []string) (int, string) {
+// runCheckoutNetworkStep streams one checkout step to the setup log like
+// RunStep, and also returns the output so CheckoutBranch can tell a network
+// failure (retried) from an auth or not-found error (terminal).
+func (o *Orchestrator) runCheckoutNetworkStep(argv []string) (int, string) {
 	var mu sync.Mutex
 	var out strings.Builder
 	code := runStep(argv, CloneDeps{OnChunk: func(data string) {

@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -65,6 +66,10 @@ type CloneDeps struct {
 	// back to the shared /tmp.
 	TmpDir  string
 	OnChunk func(data string)
+	// Ctx stops network retries (the daemon is shutting down): a backoff wait
+	// ends at once and later network steps do not start. Nil means
+	// context.Background().
+	Ctx context.Context
 }
 
 // crNormalizeRe: bare \r (git progress) → \r\n so log lines stay readable.
@@ -114,7 +119,11 @@ type stepResult struct {
 // anything else (auth, not found) returns at once. A DNS blip at pod boot used
 // to exhaust four attempts 3s apart and end setup in clone-failed.
 func runNetworkStepCapture(argv []string, deps CloneDeps) stepResult {
-	code, output := gitx.RetryNetwork(func() (int, string) {
+	ctx := deps.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	code, output, err := gitx.RetryNetwork(ctx, func() (int, string) {
 		var mu sync.Mutex
 		var out strings.Builder
 		tee := deps
@@ -132,6 +141,9 @@ func runNetworkStepCapture(argv []string, deps CloneDeps) stepResult {
 		deps.OnChunk(fmt.Sprintf("\r\n[clone] transient network error, retrying in %s (attempt %d/%d)...\r\n",
 			delay, attempt, attempts))
 	})
+	if err != nil {
+		deps.OnChunk("\r\n[clone] stopped: the daemon is shutting down\r\n")
+	}
 	return stepResult{code: code, output: output}
 }
 

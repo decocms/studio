@@ -857,12 +857,21 @@ func (d *daemon) shutdown() {
 	// Before the publish, and unconditionally: a running harness holds CLIs that
 	// would otherwise keep writing into the tree the publish is about to commit.
 	d.dispatchReg.CancelAll()
+	// A checkout does not take the tree lock, so stop it before the publish: a
+	// probe waking from its retry wait must not fetch or switch branches under
+	// it. An abandoned checkout leaves HEAD on the old branch, which Publish
+	// pushes to, so the tree is consistent once it has stopped.
+	checkoutStopped := d.orchestrator == nil || d.orchestrator.Shutdown(15*time.Second)
+	if !checkoutStopped {
+		slog.Warn("shutdown: a git step was still running after 15s; skipping the publish")
+	}
 
 	cfg := d.store.Read()
 	// A clone in flight or failed leaves a partial tree that is not the user's
-	// work; committing it would push a broken snapshot onto their branch.
+	// work; committing it would push a broken snapshot onto their branch. So
+	// does a checkout still writing the tree.
 	phase := d.lifecycle.Current().Phase
-	treeIsOurs := phase != events.PhaseCloning && phase != events.PhaseCloneFailed
+	treeIsOurs := phase != events.PhaseCloning && phase != events.PhaseCloneFailed && checkoutStopped
 	if cfg != nil && cfg.Branch() != "" && treeIsOurs {
 		publishStartedAt := time.Now()
 		release := d.treeLock.Acquire()

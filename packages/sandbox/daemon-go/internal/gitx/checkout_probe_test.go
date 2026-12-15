@@ -49,10 +49,10 @@ func TestProbeRemoteBranchRetries(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			run, calls := scriptedProbe(c.results...)
 			var log strings.Builder
-			code := probeRemoteBranch(CheckoutBranchParams{
-				RunProbe: run,
-				RunStep:  func([]string) int { t.Fatal("RunStep used for the probe"); return 0 },
-				Log:      func(m string) { log.WriteString(m) },
+			code, _ := probeRemoteBranch(CheckoutBranchParams{
+				RunNetwork: run,
+				RunStep:    func([]string) int { t.Fatal("RunStep used for the probe"); return 0 },
+				Log:        func(m string) { log.WriteString(m) },
 			}, []string{"git", "ls-remote"})
 			if code != c.wantCode || *calls != c.wantCalls {
 				t.Fatalf("code=%d calls=%d, want code=%d calls=%d", code, *calls, c.wantCode, c.wantCalls)
@@ -78,10 +78,10 @@ func TestProbeRetryBudget(t *testing.T) {
 	}
 }
 
-// Without RunProbe the probe runs once through RunStep, as before.
-func TestProbeRemoteBranchWithoutRunProbe(t *testing.T) {
+// Without RunNetwork the probe runs once through RunStep, as before.
+func TestProbeRemoteBranchWithoutRunNetwork(t *testing.T) {
 	calls := 0
-	code := probeRemoteBranch(CheckoutBranchParams{
+	code, _ := probeRemoteBranch(CheckoutBranchParams{
 		RunStep: func([]string) int { calls++; return 128 },
 	}, []string{"git", "ls-remote"})
 	if code != 128 || calls != 1 {
@@ -96,9 +96,9 @@ func TestCheckoutBranchFailsAfterNetworkRetries(t *testing.T) {
 	run, calls := scriptedProbe(probeResult{128, "fatal: unable to access '...': Could not resolve host: github.com"})
 	var steps [][]string
 	err := CheckoutBranch(CheckoutBranchParams{
-		RepoDir:  t.TempDir(),
-		Branch:   "feature",
-		RunProbe: run,
+		RepoDir:    t.TempDir(),
+		Branch:     "feature",
+		RunNetwork: run,
 		RunStep: func(argv []string) int {
 			steps = append(steps, argv)
 			return 0
