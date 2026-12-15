@@ -20,6 +20,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { buildRequestHeaders, sanitizeCustomHeaders } from "./headers";
 import { createClientPool } from "./client-pool";
+import { withFetchDeadlines } from "./fetch-deadlines";
 import { internalizeMcpUrl } from "./internalize-url";
 import { createStdioTransport } from "./transport-stdio";
 import {
@@ -222,10 +223,13 @@ export async function createOutboundClient(
           if (blocked) throw new Error(blocked);
           vettedOrigin = storedUrl.origin;
         }
-        const fetch = createGuardedRedirectFetch((url) =>
-          new URL(url).origin === vettedOrigin
-            ? Promise.resolve(null)
-            : guardRedirectTarget(url),
+        // Deadlines wrap the whole redirect chain; see fetch-deadlines.ts.
+        const fetch = withFetchDeadlines(
+          createGuardedRedirectFetch((url) =>
+            new URL(url).origin === vettedOrigin
+              ? Promise.resolve(null)
+              : guardRedirectTarget(url),
+          ),
         );
 
         const headers = await buildRequestHeaders(connection, ctx, superUser);
