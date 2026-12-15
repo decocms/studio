@@ -71,10 +71,9 @@ export class ChannelAccountEmailTakenError extends Error {
  *
  * With `dm` given, a provisional user's org also gets the account's direct
  * chat with the deployment's number as a channel (`shareDmChannel`), on the
- * first call and on any later one while it has none, and the automation
- * that answers it there (`ensureDmAutomation`) while it has none. A real
- * user's org doesn't: their chat with the number may be about any of their
- * orgs.
+ * first call and on any later one while it has none, with the automation
+ * that answers it there (`ensureDmAutomation`). A real user's org doesn't:
+ * their chat with the number may be about any of their orgs.
  *
  * The provisional user is recorded in `channel_account_provisional_users`.
  * When the person signs in through a connect link and types the code Studio
@@ -176,7 +175,7 @@ async function emailOf(
  * The direct chat's channel, and the automation that answers it there
  * (`ensureDmAutomation`, made by the account's user), are extra to the org:
  * whatever stops them is logged, and the account still gets its org now and
- * the rest on a later call.
+ * the channel on a later call.
  */
 async function addDmChannel(
   deps: DmChannelDeps,
@@ -203,10 +202,9 @@ async function addDmChannel(
         }),
       );
     }
-    if (
-      (result.status === "added" || result.status === "present") &&
-      result.connectionId
-    ) {
+    // Only with the channel: a person's later choice (the automation
+    // removed) stands. Orgs that had it before are migration 308's.
+    if (result.status === "added") {
       const automation = await ensureDmAutomation(deps.db, {
         organizationId,
         userId,

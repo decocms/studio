@@ -681,6 +681,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
       connection_ids: [channel?.id],
+      conversation_ids: [DM],
       thread_id: dmThreadId({
         bot: NUMBER,
         phone: PHONE,
@@ -690,13 +691,13 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       segmentation: { idle_gap_s: null },
     });
 
-    // Removed, it comes back on the next call.
+    // Removed, it stays removed.
     await database.db
       .deleteFrom("automations")
       .where("organization_id", "=", founder.org_id)
       .execute();
     await provision();
-    expect(await automations(founder.org_id)).toHaveLength(1);
+    expect(await automations(founder.org_id)).toEqual([]);
   });
 
   it("gives an org provisioned before it was configured the channel on its next call", async () => {

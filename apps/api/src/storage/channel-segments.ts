@@ -286,6 +286,11 @@ export class ChannelSegmentsStorage {
             last_message_at: sql<Date>`greatest(channel_segments.last_message_at, excluded.last_message_at)`,
             closed_at: null,
             closed_why: null,
+            // One left without a thread (none to take then, or its thread
+            // deleted) takes the trigger's when it can now.
+            thread_id: sql<
+              string | null
+            >`coalesce(channel_segments.thread_id, excluded.thread_id)`,
           }),
         )
         .returning("id")

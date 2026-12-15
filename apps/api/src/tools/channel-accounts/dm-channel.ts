@@ -45,7 +45,7 @@ export interface DmChannelDeps {
 
 type DmChannelResult =
   | { status: "off" }
-  | { status: "present"; connectionId?: string }
+  | { status: "present" }
   | { status: "added"; connectionId: string }
   | { status: "skipped"; reason: string };
 
@@ -111,10 +111,10 @@ export async function shareDmChannel(
     return { status: "skipped", reason: "source_same_org" };
   }
 
-  const present = (
-    await channels.listVirtualConnections(input.organizationId)
-  ).find((c) => c.originId === source.id);
-  if (present) return { status: "present", connectionId: present.id };
+  const present = await channels.listVirtualConnections(input.organizationId);
+  if (present.some((c) => c.originId === source.id)) {
+    return { status: "present" };
+  }
 
   const sourceOrg = await db
     .selectFrom("organization")
@@ -287,6 +287,7 @@ export async function ensureDmAutomation(
       type: "channel_message",
       params: JSON.stringify({
         connection_ids: [input.connectionId],
+        conversation_ids: [chat],
         thread_id: dmThreadId({
           bot: origin.external_id,
           phone: input.account.accountId,

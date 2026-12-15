@@ -369,6 +369,58 @@ describe("channel_message triggers (real Postgres)", () => {
     expect(bound.sort()).toEqual(cases.map((c) => [...c]).sort());
   });
 
+  it("a segment left without a thread takes the trigger's once it exists, and keeps a bound one", async () => {
+    const connection = await connect();
+    await trigger({
+      thread_id: "thrd_late",
+      segmentation: { idle_gap_s: null },
+    });
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-1", base, 0)], base);
+    const segmentId = pumps[0]!.segmentId;
+    expect((await segments.pumpSegment(segmentId))?.threadId).toBeNull();
+
+    const now = new Date().toISOString();
+    await database.db
+      .insertInto("threads")
+      .values({
+        id: "thrd_late",
+        organization_id: ORG,
+        title: "chat",
+        description: null,
+        status: "completed",
+        virtual_mcp_id: "vir_org_1",
+        hidden: false,
+        created_at: now,
+        updated_at: now,
+        created_by: "user_1",
+        updated_by: null,
+      })
+      .execute();
+    await dispatch([inserted(connection.id, "m-2", base, 1000)], base + 1000);
+    expect(pumps.at(-1)?.segmentId).toBe(segmentId);
+    expect((await segments.pumpSegment(segmentId))?.threadId).toBe("thrd_late");
+
+    // A thread bound to the segment is never replaced.
+    await database.db
+      .updateTable("channel_segments")
+      .set({ thread_id: null })
+      .where("id", "=", segmentId)
+      .execute();
+    const automation = await automations.findById(
+      (await segments.pumpSegment(segmentId))!.automationId,
+      ORG,
+    );
+    const own = await automations.createAutomationRunThread(
+      automation!,
+      null,
+      "decopilot",
+    );
+    await segments.bindThread(segmentId, own);
+    await dispatch([inserted(connection.id, "m-3", base, 2000)], base + 2000);
+    expect((await segments.pumpSegment(segmentId))?.threadId).toBe(own);
+  });
+
   it("a segment keeps the first thread bound to it, and moves its delivery forward only", async () => {
     const connection = await connect();
     const { automation_id } = await trigger();
