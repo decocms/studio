@@ -156,12 +156,21 @@ describe("a worker's batch once DBOS is up", () => {
     recording();
     const post = eventsRoute(connection(null));
     const body = batch("hello");
+    const before = Date.now();
     const res = await post(body);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ accepted: 1 });
     expect(started).toEqual([
-      { source: "ingest", connectionId: "chan_example", body },
+      {
+        source: "ingest",
+        connectionId: "chan_example",
+        body,
+        receivedAt: expect.any(Number),
+      },
     ]);
+    // When the request came, not when the batch is stored.
+    expect(started[0]!.receivedAt).toBeGreaterThanOrEqual(before);
+    expect(started[0]!.receivedAt).toBeLessThanOrEqual(Date.now());
   });
 
   it("starts nothing for a request whose token doesn't hold", async () => {

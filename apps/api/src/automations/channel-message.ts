@@ -203,7 +203,8 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * `taken` gets each handed-over message Dex's DM automation took there (now
  * or before, its pump started), and `unsettled` each whose outcome isn't
  * known: its pump didn't start, or what decides it failed (the shares,
- * Dex's user, the trigger). `errors` gets every failure logged.
+ * Dex's user, the trigger). `failures` gets every failure logged, and
+ * what it left undecided.
  */
 export async function dispatchChannelMessages(
   deps: ChannelMessageDeps,
@@ -213,7 +214,7 @@ export async function dispatchChannelMessages(
   now = Date.now(),
   taken?: Set<string>,
   unsettled?: Set<string>,
-  errors: unknown[] = [],
+  failures: OfferFailures = offerFailures(),
 ): Promise<PumpInput[]> {
   if (inserted.length === 0) return [];
   // Deleted or withheld: only a hand-over taken before is told (and its
@@ -240,6 +241,8 @@ export async function dispatchChannelMessages(
       labelValueIds: new Set<string>(),
     };
   const pumps = new Map<string, PumpInput>();
+  // The messages placed under each pump.
+  const placedIn = new Map<string, Set<string>>();
   // Each handed-over message taken, by the pump this call starts for it.
   const took = new Map<string, string>();
   // Each handed-over message whose outcome a failure left unknown.
@@ -260,7 +263,8 @@ export async function dispatchChannelMessages(
     now,
     pumps,
     undefined,
-    errors,
+    failures,
+    placedIn,
   );
 
   let shares: EventShare[] = [];
@@ -273,7 +277,8 @@ export async function dispatchChannelMessages(
       "[automations] channel_message shared connections not read",
       err,
     );
-    errors.push(err);
+    failures.errors.push(err);
+    failures.all = true;
     // Not "none took it": an earlier copy may have been taken.
     loseHandedOver();
   }
@@ -297,7 +302,8 @@ export async function dispatchChannelMessages(
       );
     } catch (err) {
       console.error("[automations] Dex's user or its hand-overs not read", err);
-      errors.push(err);
+      failures.errors.push(err);
+      failures.all = true;
       unread = true;
       loseHandedOver();
     }
@@ -372,7 +378,8 @@ export async function dispatchChannelMessages(
       now,
       pumps,
       { dexId, took, lost, dexOnly, only },
-      errors,
+      failures,
+      placedIn,
     );
   }
 
@@ -390,6 +397,7 @@ export async function dispatchChannelMessages(
     const id = pumpWorkflowId(prior.pump);
     if (!pumps.get(id)?.dm) pumps.set(id, prior.pump);
     took.set(ref, id);
+    placedIn.set(id, (placedIn.get(id) ?? new Set()).add(ref));
   }
 
   const started: PumpInput[] = [];
@@ -400,7 +408,11 @@ export async function dispatchChannelMessages(
       started.push(pump);
     } catch (err) {
       failed.add(pumpWorkflowId(pump));
-      errors.push(err);
+      failures.errors.push(err);
+      // Placed, its pump not started: offered again, which starts it.
+      for (const ref of placedIn.get(pumpWorkflowId(pump)) ?? []) {
+        failures.refs.add(ref);
+      }
       console.error(
         `[automations] channel segment pump ${pumpWorkflowId(pump)} not enqueued`,
         err,
@@ -426,7 +438,8 @@ export async function dispatchChannelMessages(
  * edited out of its shape, or another on the chat, would answer beside the
  * source's agent, which is told none took it. One in `only` (a hand-over
  * taken before) is offered to the trigger that took it alone, as taken.
- * A failure on a message is logged and collected in `errors`.
+ * A failure on a message is logged and collected in `failures`; each
+ * placement is noted under its pump in `placedIn`.
  */
 async function offer(
   deps: ChannelMessageDeps,
@@ -437,14 +450,17 @@ async function offer(
   claimKey: (m: InsertedMessage) => string,
   now: number,
   pumps: Map<string, PumpInput>,
-  handover?: {
-    dexId: string | null;
-    took: Map<string, string>;
-    lost: Set<string>;
-    dexOnly: Set<string>;
-    only: Map<string, string>;
-  },
-  errors: unknown[] = [],
+  handover:
+    | {
+        dexId: string | null;
+        took: Map<string, string>;
+        lost: Set<string>;
+        dexOnly: Set<string>;
+        only: Map<string, string>;
+      }
+    | undefined,
+  failures: OfferFailures,
+  placedIn: Map<string, Set<string>>,
 ): Promise<void> {
   if (inserted.length === 0) return;
   const triggers: {
@@ -627,13 +643,15 @@ async function offer(
         const pump = pumpOf(placed);
         const id = pumpWorkflowId(pump);
         if (!pumps.get(id)?.dm) pumps.set(id, pump);
+        placedIn.set(id, (placedIn.get(id) ?? new Set()).add(ref));
         if (handed) handover?.took.set(ref, id);
       } catch (err) {
         console.error(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,
           err,
         );
-        errors.push(err);
+        failures.errors.push(err);
+        failures.refs.add(ref);
         // Never "not taken": a claim may stand (an earlier copy took it, or
         // one is deciding it now), or, its transaction rolled back, a retry
         // may take it. Unsettled, so the source asks again rather than
@@ -747,12 +765,26 @@ export function channelMessageDispatch(): ChannelMessageDeps | null {
   return wired;
 }
 
+/** What an offer failed on: every message is offered again (`all`), or
+ *  those a failure left undecided (`refs`, by `conversationRef`). */
+interface OfferFailures {
+  errors: unknown[];
+  refs: Set<string>;
+  all: boolean;
+}
+
+const offerFailures = (): OfferFailures => ({
+  errors: [],
+  refs: new Set(),
+  all: false,
+});
+
 /**
  * Offer what an ingested batch stored and never offered to the org's
- * `channel_message` triggers, and mark it offered once every trigger
- * decided it. Never throws: the batch is stored, so a failure is logged and
- * reported (`failed`); the messages stay unoffered, and the next offer of
- * them decides what is left. `handed`: how many handed-over messages Dex's
+ * `channel_message` triggers, and mark each message offered once every
+ * trigger decided it. Never throws: the batch is stored, so a failure is
+ * logged and reported (`failed`); the messages it left undecided stay
+ * unoffered, and the next offer of them decides what is left. `handed`: how many handed-over messages Dex's
  * DM automation took; null when a hand-over's outcome isn't settled (its
  * pump didn't start, or what decides it failed), so the source asks again.
  */
@@ -766,7 +798,7 @@ export async function offerIngestedMessages(
   if (inserted.length === 0) return { handed: 0, failed: false };
   const taken = new Set<string>();
   const unsettled = new Set<string>();
-  const errors: unknown[] = [];
+  const failures = offerFailures();
   try {
     await dispatchChannelMessages(
       deps,
@@ -776,22 +808,30 @@ export async function offerIngestedMessages(
       now,
       taken,
       unsettled,
-      errors,
+      failures,
     );
-    if (errors.length === 0) await deps.markOffered?.(inserted);
+    // Each message no failure left undecided: a later batch with it isn't
+    // offered it again.
+    const decided = failures.all
+      ? []
+      : inserted.filter(
+          (m) =>
+            !failures.refs.has(conversationRef(m.conversationId, m.externalId)),
+        );
+    if (decided.length > 0) await deps.markOffered?.(decided);
   } catch (err) {
     console.error(
       `[automations] channel_message dispatch failed for ${inserted.length} messages:`,
       err,
     );
-    errors.push(err);
+    failures.errors.push(err);
     if (inserted.some((m) => m.handedOver)) {
       return { handed: null, failed: true };
     }
   }
   return {
     handed: unsettled.size > 0 ? null : taken.size,
-    failed: errors.length > 0,
+    failed: failures.errors.length > 0,
   };
 }
 

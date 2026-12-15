@@ -23,6 +23,7 @@
  */
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { exponentialBackoffWithJitter } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
@@ -30,6 +31,7 @@ import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import {
   type BatchFiles,
   ChannelEventsBodySchema,
+  handsOver,
   storeChannelEvents,
   tidyChannelFiles,
 } from "@/tools/channels/ingest-events";
@@ -47,6 +49,9 @@ export interface ChannelEventInput {
   connectionId: string;
   /** The request body, as it came. */
   body: string;
+  /** When the request came (ms): each trigger judges `max_age_s` against
+   *  it, however late the batch is stored or offered. */
+  receivedAt: number;
 }
 
 /** The event the route waits on for a hand-over's answer. */
@@ -92,7 +97,7 @@ function requireRuntime(): ChannelEventRuntime {
 }
 
 type Normalized =
-  | { ok: true; events: unknown[] }
+  | { ok: true; events: unknown[]; handsOver: boolean }
   | Extract<HandedAnswer, { refused: "invalid" }>;
 
 /** The body into the generic events, by source. */
@@ -121,7 +126,12 @@ function normalizeChannelEvent(input: ChannelEventInput): Normalized {
         };
       }
       // As posted: `store` parses them again, into what it writes.
-      return { ok: true, events: (body as { events: unknown[] }).events };
+      const { events } = body as { events: unknown[] };
+      return {
+        ok: true,
+        events,
+        handsOver: handsOver(input.connectionId, events),
+      };
     }
   }
 }
@@ -134,9 +144,6 @@ type Stored =
       messages: RecordedMessage[];
       files: BatchFiles;
       handsOver: boolean;
-      /** When the batch was stored (ms): `max_age_s` is judged against it,
-       *  however late an offer runs. */
-      receivedAt: number;
     }
   | Exclude<HandedAnswer, { handed: number | null }>;
 
@@ -166,7 +173,6 @@ async function storeStep(
     messages: recordMessages(batch.stored.inserted),
     files: batch.files,
     handsOver: batch.handsOver,
-    receivedAt: Date.now(),
   };
 }
 
@@ -174,6 +180,7 @@ type Offered = { handed: number | null; failed: boolean };
 
 async function offerStep(
   stored: Extract<Stored, { ok: true }>,
+  receivedAt: number,
 ): Promise<Offered> {
   const deps = channelMessageDispatch();
   if (!deps) return { handed: 0, failed: false };
@@ -182,7 +189,7 @@ async function offerStep(
     stored.organizationId,
     stored.source,
     readMessages(stored.messages),
-    stored.receivedAt,
+    receivedAt,
   );
 }
 
@@ -217,13 +224,22 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, normalized);
     return;
   }
-  const stored = await store(input.connectionId, normalized.events);
+  let stored: Stored;
+  try {
+    stored = await store(input.connectionId, normalized.events);
+  } catch (err) {
+    // Not stored, so Studio won't answer it: the worker does.
+    if (normalized.handsOver) {
+      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
+    }
+    throw err;
+  }
   if (!("ok" in stored)) {
     await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, stored);
     return;
   }
 
-  if (stored.messages.length > 0) await offer(stored);
+  if (stored.messages.length > 0) await offer(stored, input.receivedAt);
   // Nothing of it left to offer: none of it is taken now.
   else if (stored.handsOver) {
     await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
@@ -259,7 +275,7 @@ async function store(connectionId: string, events: unknown[]): Promise<Stored> {
         name: "store",
       });
     } catch (err) {
-      const wait = Math.min(2_000 * 2 ** (attempt - 1), STORE_BACKOFF_MAX_MS);
+      const wait = backoff(attempt - 1);
       if (neverStores(err) || waited + wait > STORE_GIVE_UP_MS) {
         console.error(
           `[channels] connection ${connectionId}: a batch was not stored and is dropped (${neverStores(err) ? "it can't be" : `still failing after ${attempt} tries`}); its body is the input of workflow ${DBOS.workflowID}`,
@@ -277,15 +293,21 @@ async function store(connectionId: string, events: unknown[]): Promise<Stored> {
   }
 }
 
-/** The longest wait between two tries of a store. */
-const STORE_BACKOFF_MAX_MS = 60_000;
+/**
+ * The wait before a store's or an offer's next try: 2s, doubling, at most
+ * 30s, so a run sleeping when its process shuts down wakes inside the grace
+ * period and stops (`pauseChannelEvents`).
+ */
+const backoff = (attempt: number) =>
+  exponentialBackoffWithJitter(30_000, 2_000, attempt, 2, 0);
 /**
  * How long a store keeps trying: an hour of waits. A trigger judges
- * `max_age_s` against when the batch is stored (`receivedAt`), and its
- * default is 5 minutes, so a message stored that late starts nothing on
- * most triggers anyway; what the wait still saves is the conversation's
- * data, which the hub forwarder also copies every tick. Only a trigger with
- * a `max_age_s` over an hour loses a turn to a longer outage.
+ * `max_age_s` against when the request came (`receivedAt`), so a message
+ * stored late is still news where it would have been; its default is 5
+ * minutes, so after a longer outage most triggers take it as old anyway.
+ * What the rest of the wait saves is the conversation's data, which the hub
+ * forwarder also copies every tick. Only a trigger with a `max_age_s` over
+ * an hour loses a turn to a longer outage.
  */
 const STORE_GIVE_UP_MS = 60 * 60_000;
 
@@ -314,11 +336,14 @@ export function neverStores(err: unknown): boolean {
  *  so), never "none took it" beside a take a later round makes. Throws
  *  when it doesn't settle, so the run ends in an error, its messages left
  *  unoffered for the next batch or resend that carries them. */
-async function offer(stored: Extract<Stored, { ok: true }>): Promise<void> {
+async function offer(
+  stored: Extract<Stored, { ok: true }>,
+  receivedAt: number,
+): Promise<void> {
   for (let round = 1; ; round++) {
     let offered: Offered;
     try {
-      offered = await DBOS.runStep(() => offerStep(stored), {
+      offered = await DBOS.runStep(() => offerStep(stored, receivedAt), {
         name: "offer",
         ...RETRIED,
         maxAttempts: 3,
@@ -338,7 +363,7 @@ async function offer(stored: Extract<Stored, { ok: true }>): Promise<void> {
         `The offer of ${stored.messages.length} channel messages is unsettled after ${round} rounds`,
       );
     }
-    await DBOS.sleep(2_000 * 2 ** round);
+    await DBOS.sleep(backoff(round));
   }
 }
 
@@ -372,6 +397,28 @@ export async function startChannelEvent(
     throw new Error("The channelEvent workflow is not registered");
   const handle = await DBOS.startWorkflow(registered)(input);
   return handle.workflowID;
+}
+
+/**
+ * On the way out, before `DBOS.shutdown()`, which waits for every running
+ * workflow: cancel this process's running runs, so each stops at its next
+ * step, or when its sleep ends (`backoff`: at most 30s), inside the grace
+ * period. Returns them, for a live process to resume from their last step
+ * (`resumeWorkflows`).
+ */
+export async function pauseChannelEvents(
+  executorId: string,
+): Promise<string[]> {
+  const running = await DBOS.listWorkflows({
+    workflowName: "channelEventWorkflow",
+    status: "PENDING",
+    executorId,
+    loadInput: false,
+    loadOutput: false,
+  });
+  const ids = running.map((w) => w.workflowID);
+  for (const id of ids) await DBOS.cancelWorkflow(id);
+  return ids;
 }
 
 /** A hand-over's answer, or null when none came within `timeoutMs`. */

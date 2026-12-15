@@ -28,7 +28,9 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
+import { offerIngestedMessages } from "./channel-message";
 import {
+  pauseChannelEvents,
   registerChannelEventWorkflow,
   setChannelEventRuntime,
   setChannelEventStarter,
@@ -138,7 +140,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
   });
 
   /** A connection, a trigger on it alone, and its events route. */
-  async function setup() {
+  async function setup(trigger: Record<string, unknown> = {}) {
     const created = await channels.createConnection({
       organizationId: ORG,
       source: "whatsapp",
@@ -160,6 +162,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       params: JSON.stringify({
         connection_ids: [connection.id],
         debounce: { quiet_ms: QUIET_MS, max_wait_ms: 20_000 },
+        ...trigger,
       }),
     });
     const ctx = {
@@ -406,6 +409,118 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     expect(await storedIds(connection.id)).toEqual(["m-1"]);
     expect(await runsOf(connection.id)).toHaveLength(2);
   }, 60_000);
+
+  /** The workflow's database, failing while `fails()` says so. */
+  const failing = (fails: () => boolean, code = "ECONNRESET") =>
+    database.db.withPlugin({
+      transformQuery: (args) => {
+        if (fails()) {
+          throw Object.assign(new Error(`database: ${code}`), { code });
+        }
+        return args.node;
+      },
+      transformResult: async (args) => args.result,
+    });
+
+  it("a message stored late is judged by when the request came, not by when it was stored", async () => {
+    // Taken only while under 3s old; its store takes longer (2s + 4s).
+    const { connection, post } = await setup({ max_age_s: 3 });
+    let failures = 0;
+    setChannelEventRuntime({ db: failing(() => failures++ < 2) });
+    try {
+      await ingest(connection.id, post, batch("m-1"));
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+    }
+    expect(failures).toBeGreaterThan(2);
+    const segment = await segmentOf(connection.id);
+    await until(async () => turns.get(segment.id)?.length);
+    expect(turns.get(segment.id)).toEqual([
+      turnMessageId(segment.segment_key, "m-1"),
+    ]);
+  }, 60_000);
+
+  it("marks offered every message no failure left undecided", async () => {
+    const { connection } = await setup();
+    const { inserted } = await channels.ingest(ORG, connection.id, [
+      JSON.parse(batch("good")).events[0],
+      JSON.parse(batch("bad")).events[0],
+    ]);
+    // Its trigger fails on "bad" every time.
+    const offered = await offerIngestedMessages(
+      {
+        ...dispatch,
+        transaction: (fn) =>
+          database.db.transaction().execute((trx) => {
+            const tx = new ChannelSegmentsStorage(trx);
+            return fn({
+              automations: createAutomationsStorage(trx),
+              segments: Object.assign(tx, {
+                place: (...a: Parameters<typeof tx.place>) =>
+                  a[1].messageId === "bad"
+                    ? Promise.reject(new Error("deadlock"))
+                    : ChannelSegmentsStorage.prototype.place.apply(tx, a),
+              }),
+            });
+          }),
+      },
+      ORG,
+      "whatsapp",
+      inserted,
+      Date.now(),
+    );
+    expect(offered.failed).toBe(true);
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "offered_at"])
+      .where("connection_id", "=", connection.id)
+      .orderBy("external_id")
+      .execute();
+    expect(rows.map((r) => [r.external_id, r.offered_at !== null])).toEqual([
+      ["bad", false],
+      ["good", true],
+    ]);
+  });
+
+  it("a run paused on the way out stops after its sleep, and resumed elsewhere stores the batch", async () => {
+    const { connection, post } = await setup();
+    let failures = 0;
+    setChannelEventRuntime({
+      db: failing(() => {
+        failures++;
+        return true;
+      }),
+    });
+    let id: string;
+    try {
+      expect((await post(batch("m-1"))).status).toBe(200);
+      await until(async () => failures > 0);
+      const paused = await pauseChannelEvents(DBOS.executorID);
+      expect(paused).toHaveLength(1);
+      id = paused[0]!;
+      // It stops when its sleep ends: what DBOS.shutdown() waits for.
+      await expect(DBOS.retrieveWorkflow(id).getResult()).rejects.toThrow();
+      expect((await DBOS.getWorkflowStatus(id))?.status).toBe("CANCELLED");
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+    }
+    await (await DBOS.resumeWorkflow(id)).getResult();
+    expect(await storedIds(connection.id)).toEqual(["m-1"]);
+  }, 60_000);
+
+  it("a hand-over whose batch can never be stored is answered 'none took it', so the worker answers", async () => {
+    const { connection, post } = await setup();
+    process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
+    setChannelEventRuntime({ db: failing(() => true, "22P02") });
+    try {
+      const res = await post(batch("m-1", { handed_over: true }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ accepted: 1, handed: 0 });
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+      delete process.env[DM_SOURCE_CONNECTION_ENV];
+    }
+  }, 30_000);
 
   it("a store that fails for a while is tried again until it stores", async () => {
     const { connection, post } = await setup();

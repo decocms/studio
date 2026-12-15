@@ -190,6 +190,7 @@ async function recordEvents(
     source: "ingest",
     connectionId: owner.id,
     body,
+    receivedAt: Date.now(),
   });
   const events = postedEvents(body);
   if (!handsOver(owner.id, events)) {
