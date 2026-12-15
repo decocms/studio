@@ -41,13 +41,14 @@ import {
 } from "../storage/channels";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
-  DM_CUTOVER_AT,
+  dmCutoverAt,
   DM_RUN_FAILED_TEXT,
   dmThreadId,
   DM_SOURCE_CONNECTION_ENV,
   ensureDmAutomation,
   noticeDmRunFailed,
   noticeDmTurn,
+  setDmCutoverForTest,
 } from "../tools/channel-accounts/dm-channel";
 import { dexUserId } from "../auth/bot-role";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
@@ -955,6 +956,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     verified.length = 0;
     forgetOpenedShareKeys();
     pumps = [];
+    // The cutover a minute from now: a message dated past it is still
+    // within the dispatcher's clock skew.
+    setDmCutoverForTest(Date.now() + 60_000);
     for (const org of [SOURCE_ORG, SHARED_ORG, OTHER_ORG, THIRD_ORG]) {
       await organizationSettings.upsert(org, {
         flags: { channels_enabled: true },
@@ -1030,6 +1034,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   afterEach(() => {
     setChannelMessageDispatcher(null);
     delete process.env[DM_SOURCE_CONNECTION_ENV];
+    setDmCutoverForTest(null);
   });
 
   afterAll(async () => {
@@ -1406,7 +1411,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(pumps).toEqual([]);
     expect(await segmentRows()).toEqual([]);
 
-    await say("m-after", new Date(Date.parse(DM_CUTOVER_AT) + 1000));
+    await say("m-after", new Date(dmCutoverAt() + 1000));
     expect(pumps).toHaveLength(1);
     const [pump] = pumps;
     expect(pump?.organizationId).toBe(SHARED_ORG);
@@ -1509,7 +1514,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
         .execute();
       return id;
     };
-    const ts = new Date(Date.parse(DM_CUTOVER_AT) + 1000);
+    const ts = new Date(dmCutoverAt() + 1000);
     const say = async (
       id: string,
       extra: {
@@ -1661,10 +1666,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     const { mapped, say, dexTrigger } = await founderDm("5511999990002");
     // The founder's own automation on the chat takes none: it would answer
     // beside the worker when Dex's doesn't.
-    await trigger(SHARED_ORG, {
-      connection_ids: [mapped.connectionId],
-      addressed: "any",
-    });
+    await trigger(SHARED_ORG, { connection_ids: [mapped.connectionId] });
     expect(await say("m-1", { handed_over: true })).toBe(1);
     expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
     // Dex's, edited out of its shape (no thread of its own now): it takes
@@ -2137,7 +2139,6 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     }
     await trigger(THIRD_ORG, {
       connection_ids: [group.connectionId],
-      addressed: "any",
       thread_id: own,
     });
     for (const id of ["g-1", "g-2", "g-3"]) {
@@ -2158,6 +2159,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
               author_id: "u-1",
               agent_thread_id: other,
               handed_over: true,
+              addressed: true,
             },
           } as ChannelEvent,
         ],
@@ -2180,10 +2182,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     const { left, say } = await founderDm("5511999990007");
     // A person's automation in the org the account left, as before the
     // cutover code: the hub's copy reaches it.
-    await trigger(OTHER_ORG, {
-      connection_ids: [left.connectionId],
-      addressed: "any",
-    });
+    await trigger(OTHER_ORG, { connection_ids: [left.connectionId] });
     expect(await say("m-1", {}, new Date())).toBeUndefined();
     expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
   });

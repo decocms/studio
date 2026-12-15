@@ -253,15 +253,26 @@ export const DM_CUTOVER_AT = "2099-01-01T00:00:00.000Z";
  */
 export const DM_CUTOVER_PENDING = "2099-01-01T00:00:00.000Z";
 
+let cutoverAt = Date.parse(DM_CUTOVER_AT);
+
+/** The cutover, in ms: `DM_CUTOVER_AT`, unless a test moved it. */
+export const dmCutoverAt = () => cutoverAt;
+
+/** Tests only: move the cutover to `at` (ms), so their messages can be
+ *  dated near now and past it; null puts `DM_CUTOVER_AT` back. */
+export function setDmCutoverForTest(at: number | null): void {
+  cutoverAt = at ?? Date.parse(DM_CUTOVER_AT);
+}
+
 /** When a `channel_message` trigger starts taking messages, in ms. */
 export function triggerStartsAt(createdAt: string): number {
   const at = Date.parse(createdAt);
-  return at === Date.parse(DM_CUTOVER_PENDING) ? Date.parse(DM_CUTOVER_AT) : at;
+  return at === Date.parse(DM_CUTOVER_PENDING) ? dmCutoverAt() : at;
 }
 
 /** Whether a message sent at `ts` (ms) is from the cutover on: only then
  *  does a founder's DM go by the hand-over (`handed_over`, `channel-message.ts`). */
-export const afterDmCutover = (ts: number) => ts >= Date.parse(DM_CUTOVER_AT);
+export const afterDmCutover = (ts: number) => ts >= dmCutoverAt();
 
 /** The deployment's number's connection (`DM_SOURCE_CONNECTION_ENV`): the
  *  only one whose ingest hands a founder's DM over. Null when unset. */
@@ -461,7 +472,7 @@ export async function ensureDmAutomation(
         per_conversation_per_minute: 30,
       }),
     });
-    if (Date.parse(trigger.created_at) < Date.parse(DM_CUTOVER_AT)) {
+    if (Date.parse(trigger.created_at) < dmCutoverAt()) {
       await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
         WHERE id = ${trigger.id}`.execute(trx);
     }
