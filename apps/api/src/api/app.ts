@@ -830,7 +830,8 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
           // third party.
           const rest = Object.fromEntries(
             Object.entries(existingMetadata).filter(
-              ([key]) => !(ORG_METADATA_KEYS as readonly string[]).includes(key),
+              ([key]) =>
+                !(ORG_METADATA_KEYS as readonly string[]).includes(key),
             ),
           );
           if (Object.keys(rest).length > 0) obj.metadata = rest;
