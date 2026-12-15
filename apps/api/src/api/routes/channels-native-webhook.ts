@@ -6,6 +6,8 @@
  *   404 { "error": "Unknown webhook" }   no such provider or connection, a
  *       connection of another source, a virtual one, an archived org's
  *   401 { "error": "Invalid signature" } `verifyWebhook` refused it
+ *   401 { "error": "Stale delivery" }    its signed timestamp is more than
+ *       5 minutes from now
  *   400 { "error": "Body must be JSON" }
  *   403 org_blocked
  *   200 { "accepted": n }                its events were ingested
@@ -19,16 +21,19 @@
  * anything after fails (a 5xx), so the source's retry is taken in.
  *
  * Instance-level (underscore namespace, before the `/api/:org` catch-all),
- * outside session auth: the organization comes from the connection.
+ * outside session auth: the organization comes from the connection, and
+ * `handleWebhook` runs with no caller identity, whatever cookie or key the
+ * request carried.
  */
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { AccessControl } from "@/core/access-control";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import type { StudioContext } from "@/core/studio-context";
 import { ingestChannelEvents } from "@/tools/channels/ingest-events";
 import { nativeProviderOf } from "@/tools/channels/native";
-import { deliveryKey } from "@/tools/channels/native/webhook";
+import { deliveryKey, isFreshDelivery } from "@/tools/channels/native/webhook";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 import { bindOrganization } from "../middleware/resolve-org-from-path";
 
@@ -77,6 +82,9 @@ export function createNativeChannelWebhookRoutes() {
       );
       const verdict = await provider.verifyWebhook(delivery, credential);
       if (!verdict.ok) return c.json({ error: "Invalid signature" }, 401);
+      if (!isFreshDelivery(verdict.timestamp)) {
+        return c.json({ error: "Stale delivery" }, 401);
+      }
       let payload: unknown;
       try {
         payload = JSON.parse(delivery.rawBody);
@@ -99,6 +107,11 @@ export function createNativeChannelWebhookRoutes() {
       }
       let taken = false;
       try {
+        // The delivery is the source's, not the caller's: drop whatever
+        // session or API key the request carried before the connection's
+        // org is bound, so nothing runs as that caller in this org.
+        ctx.auth = {};
+        ctx.access = new AccessControl();
         bindOrganization(ctx, connection.organization, undefined);
         const events = await provider.handleWebhook(payload, {
           ctx,

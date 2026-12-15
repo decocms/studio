@@ -4,7 +4,7 @@ import { openCredential, sealCredential } from "./channel-credentials";
 
 const vault = new CredentialVault(CredentialVault.generateKey());
 const CREDENTIAL = {
-  webhook_secret: "whsec_example",
+  webhook_secret: "whsec_example_0123456789abcdef0123",
   bot_token: "tok_example",
 };
 
@@ -44,9 +44,15 @@ describe("a native connection's credential", () => {
       { "": "x" },
       { bot_token: "" },
       { bot_token: "x".repeat(8193) },
+      { webhook_secret: "x".repeat(31) },
     ];
     for (const credential of refused) {
       await expect(sealCredential(vault, credential)).rejects.toThrow();
     }
+    // A webhook secret of 32 characters is the shortest taken.
+    const shortest = { webhook_secret: "x".repeat(32) };
+    expect(
+      await openCredential(vault, await sealCredential(vault, shortest)),
+    ).toEqual(shortest);
   });
 });

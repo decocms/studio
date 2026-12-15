@@ -79,7 +79,10 @@ export interface ChannelProvider {
    * hooks; with only one it receives none. `verifyWebhook` checks the
    * delivery against the connection's credential (null when it has none),
    * over the exact bytes, before anything is parsed, and names the
-   * delivery's id for dedupe. `handleWebhook` maps the verified payload to
+   * delivery's id for dedupe. The id must come from signed content, never
+   * from an unsigned header; a source that signs a send time returns it as
+   * `timestamp`, and the route refuses a delivery more than 5 minutes from
+   * now (`WebhookVerdict`). `handleWebhook` maps the verified payload to
    * the events to ingest; it may run again for a delivery that failed.
    */
   verifyWebhook?(

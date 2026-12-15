@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { deliveryKey, hmacSha256Matches } from "./webhook";
+import {
+  DELIVERY_TOLERANCE_MS,
+  deliveryKey,
+  hmacSha256Matches,
+  isFreshDelivery,
+} from "./webhook";
 
 const SECRET = "whsec_example";
 const BODY = '{"type":"message","text":"hi"}';
@@ -45,5 +50,26 @@ describe("deliveryKey", () => {
       expect(deliveryKey(id)).toBe(deliveryKey(id));
     }
     expect(deliveryKey(long)).not.toBe(deliveryKey("x".repeat(130)));
+  });
+});
+
+describe("isFreshDelivery", () => {
+  const now = new Date("2026-01-01T12:00:00Z");
+  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs);
+
+  test("takes a delivery with no signed timestamp", () => {
+    expect(isFreshDelivery(undefined, now)).toBe(true);
+  });
+
+  test("takes one within 5 minutes of now, either way", () => {
+    for (const offset of [0, DELIVERY_TOLERANCE_MS, -DELIVERY_TOLERANCE_MS]) {
+      expect(isFreshDelivery(at(offset), now), String(offset)).toBe(true);
+    }
+  });
+
+  test("refuses one further away, either way, and an invalid date", () => {
+    expect(isFreshDelivery(at(DELIVERY_TOLERANCE_MS + 1), now)).toBe(false);
+    expect(isFreshDelivery(at(-DELIVERY_TOLERANCE_MS - 1), now)).toBe(false);
+    expect(isFreshDelivery(new Date(Number.NaN), now)).toBe(false);
   });
 });

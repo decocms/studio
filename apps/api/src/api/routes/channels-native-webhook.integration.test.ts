@@ -20,7 +20,7 @@ import type { ChannelProvider } from "../../tools/channels/provider";
 import { createApp } from "../app";
 
 const SOURCE = "example_native";
-const SECRET = "whsec_example";
+const SECRET = "whsec_example_0123456789abcdef0123";
 const ORG = "org_1";
 
 const sign = (body: string, secret = SECRET) =>
@@ -183,7 +183,15 @@ describe("the native channel webhook route", () => {
     if (!bare) throw new Error("connection not created");
     for (const [connectionId, headers] of [
       [id, {}],
-      [id, { "x-example-signature": sign(BODY, "another-secret") }],
+      [
+        id,
+        {
+          "x-example-signature": sign(
+            BODY,
+            "another-secret-0123456789abcdef0123",
+          ),
+        },
+      ],
       [id, { "x-example-signature": sign(`${BODY} `) }],
       [bare, signed(BODY, "d-1")],
     ] as const) {

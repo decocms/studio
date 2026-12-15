@@ -14,6 +14,10 @@ import { ChannelsStorage } from "./channels";
 
 const ORG = "org_1";
 const OTHER_ORG = "org_456";
+// Webhook secrets are at least 32 characters.
+const FIRST = "first-secret-0123456789abcdef01234";
+const SECOND = "second-secret-0123456789abcdef0123";
+const OTHER = "other-secret-0123456789abcdef01234";
 
 describe("a native connection's credential and its webhook deliveries", () => {
   let database: StudioDatabase;
@@ -57,21 +61,21 @@ describe("a native connection's credential and its webhook deliveries", () => {
     const id = await connect(ORG);
     expect(await credentials.get(ORG, id)).toBeNull();
 
-    expect(await credentials.set(ORG, id, { webhook_secret: "first" })).toBe(
+    expect(await credentials.set(ORG, id, { webhook_secret: FIRST })).toBe(
       true,
     );
-    expect(await credentials.get(ORG, id)).toEqual({ webhook_secret: "first" });
+    expect(await credentials.get(ORG, id)).toEqual({ webhook_secret: FIRST });
     const [row] = await stored();
-    expect(row?.encrypted_value).not.toContain("first");
+    expect(row?.encrypted_value).not.toContain(FIRST);
 
     expect(
       await credentials.set(ORG, id, {
-        webhook_secret: "second",
+        webhook_secret: SECOND,
         bot_token: "tok",
       }),
     ).toBe(true);
     expect(await credentials.get(ORG, id)).toEqual({
-      webhook_secret: "second",
+      webhook_secret: SECOND,
       bot_token: "tok",
     });
     expect(await stored()).toHaveLength(1);
@@ -83,7 +87,7 @@ describe("a native connection's credential and its webhook deliveries", () => {
 
   it("is never saved on, or read from, another organization's connection", async () => {
     const foreign = await connect(OTHER_ORG);
-    expect(await credentials.set(ORG, foreign, { webhook_secret: "x" })).toBe(
+    expect(await credentials.set(ORG, foreign, { webhook_secret: OTHER })).toBe(
       false,
     );
     expect(await credentials.set(ORG, "chan_missing", { bot_token: "x" })).toBe(
@@ -91,14 +95,14 @@ describe("a native connection's credential and its webhook deliveries", () => {
     );
     expect(await stored()).toEqual([]);
 
-    await credentials.set(OTHER_ORG, foreign, { webhook_secret: "x" });
+    await credentials.set(OTHER_ORG, foreign, { webhook_secret: OTHER });
     expect(await credentials.get(ORG, foreign)).toBeNull();
     expect(await credentials.delete(ORG, foreign)).toBe(false);
   });
 
   it("goes with its connection, and so do the delivery ids", async () => {
     const id = await connect(ORG);
-    await credentials.set(ORG, id, { webhook_secret: "x" });
+    await credentials.set(ORG, id, { webhook_secret: OTHER });
     expect(await webhooks.claimDelivery(id, "d-1")).toBe(true);
     await channels.deleteConnection(ORG, id);
     expect(await stored()).toEqual([]);

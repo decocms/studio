@@ -13,10 +13,22 @@ import type { Database } from "./types";
 
 export type NativeCredential = Readonly<Record<string, string>>;
 
-const NativeCredentialSchema = z.record(
-  z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-  z.string().min(1).max(8192),
-);
+/** The shortest `webhook_secret` a connection may sign deliveries with. */
+export const MIN_WEBHOOK_SECRET_LENGTH = 32;
+
+const NativeCredentialSchema = z
+  .record(
+    z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    z.string().min(1).max(8192),
+  )
+  .refine(
+    (credential) =>
+      credential.webhook_secret === undefined ||
+      credential.webhook_secret.length >= MIN_WEBHOOK_SECRET_LENGTH,
+    {
+      message: `webhook_secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`,
+    },
+  );
 
 /** The credential as the vault encrypts it; throws on one of the wrong shape. */
 export async function sealCredential(
