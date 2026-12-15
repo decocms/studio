@@ -23,7 +23,9 @@ import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { UserStorage } from "../../storage/user";
+import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
+  DM_CUTOVER_AT,
   DM_SOURCE_CONNECTION_ENV,
   dmThreadId,
 } from "../../tools/channel-accounts/dm-channel";
@@ -439,8 +441,10 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         "a.active",
         "a.created_by",
         "a.virtual_mcp_id",
+        "a.messages",
         "t.type",
         "t.params",
+        "t.created_at",
       ])
       .where("a.organization_id", "=", orgId)
       .where("t.type", "=", "channel_message")
@@ -667,17 +671,18 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await labelValues()).toBe(1);
   });
 
-  it("adds one inactive automation that answers the chat in the worker's thread", async () => {
+  it("adds Dex's automation, on from the cutover, that answers the chat in the worker's thread", async () => {
     const founder = await provision();
     await provision();
     const [channel] = await virtualConnections(founder.org_id);
     const [automation, ...others] = await automations(founder.org_id);
     expect(others).toEqual([]);
     expect(automation).toMatchObject({
-      active: false,
-      created_by: founder.user_id,
+      active: true,
+      created_by: DEX_ID,
       virtual_mcp_id: `decopilot_${founder.org_id}`,
       type: "channel_message",
+      created_at: DM_CUTOVER_AT,
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
       connection_ids: [channel?.id],
@@ -689,7 +694,18 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         organizationId: founder.org_id,
       }),
       segmentation: { idle_gap_s: null },
+      per_conversation_per_minute: 30,
     });
+    // Sent with every turn: how the channel shows an answer, and where it goes.
+    const [system, ...rest] = JSON.parse(automation?.messages ?? "[]");
+    expect(rest).toEqual([]);
+    expect(system).toMatchObject({ role: "system" });
+    expect(system.parts[0].text).toContain(
+      `CHANNELS_ACTION_SEND {"connection_id": "${channel?.id}", "tool": "send_message", "arguments": {"group_jid": "${DM}"`,
+    );
+    expect(system.parts[0].text).toContain("[opção]");
+    // The pump reads the chat as Dex: its role holds the read.
+    expect(BOT_ROLE_TOOLS.has("CHANNELS_MESSAGE_LIST")).toBe(true);
 
     // Removed, it stays removed.
     await database.db

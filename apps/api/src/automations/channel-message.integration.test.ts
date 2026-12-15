@@ -35,6 +35,11 @@ import {
   type InsertedMessage,
 } from "../storage/channels";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
+import {
+  DM_CUTOVER_AT,
+  dmThreadId,
+  ensureDmAutomation,
+} from "../tools/channel-accounts/dm-channel";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
 import {
   eventReadSource,
@@ -847,6 +852,98 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     forgetOpenedShareKeys();
     // The pump drops the batch as unreadable.
     expect(await eventReadSource(ctx(), SHARED_ORG, target)).toBeNull();
+  });
+
+  it("a founder's DM automation takes nothing before the cutover, then answers as Dex in the worker's thread", async () => {
+    const DEX = "user_dex";
+    const PHONE = "5511999990000";
+    const DM = `${PHONE}@s.whatsapp.net`;
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${DEX}, 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+    `.execute(database.db);
+    const { connection, labelValueId } = await source();
+    await channels.ensureConversation(SOURCE_ORG, connection.id, {
+      id: DM,
+      kind: "direct",
+    });
+    await channels.labelConversation(SOURCE_ORG, {
+      connectionId: connection.id,
+      conversationId: DM,
+      add: [labelValueId],
+      remove: [],
+      visibility: "external",
+    });
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    expect(
+      await ensureDmAutomation(database.db, {
+        organizationId: SHARED_ORG,
+        dexId: DEX,
+        connectionId: shared.connectionId,
+        account: { channel: "whatsapp", accountId: PHONE },
+      }),
+    ).toBe("added");
+    // The thread the worker keeps for the chat, made as Dex.
+    const threadId = dmThreadId({
+      bot: connection.external_id,
+      phone: PHONE,
+      chat: DM,
+      organizationId: SHARED_ORG,
+    });
+    await database.db
+      .insertInto("threads")
+      .values({
+        id: threadId,
+        organization_id: SHARED_ORG,
+        title: "WhatsApp",
+        description: null,
+        status: "completed",
+        virtual_mcp_id: `decopilot_${SHARED_ORG}`,
+        hidden: false,
+        created_at: now,
+        updated_at: now,
+        created_by: DEX,
+        updated_by: null,
+      })
+      .execute();
+    const say = (id: string, ts: Date) =>
+      ingestChannelEvents(
+        { db: database.db, channels, orgFs: null },
+        { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
+        [
+          {
+            type: "message.upsert",
+            message: {
+              id,
+              conversation_id: DM,
+              ts,
+              text: "oi",
+              author_id: `${PHONE}@s.whatsapp.net`,
+            },
+          } as ChannelEvent,
+        ],
+      );
+    const segmentRows = () =>
+      database.db.selectFrom("channel_segments").selectAll().execute();
+
+    // Before the cutover the worker answers: no segment, no turn.
+    await say("m-before", new Date());
+    expect(pumps).toEqual([]);
+    expect(await segmentRows()).toEqual([]);
+
+    await say("m-after", new Date(Date.parse(DM_CUTOVER_AT) + 1000));
+    expect(pumps).toHaveLength(1);
+    const [pump] = pumps;
+    expect(pump?.organizationId).toBe(SHARED_ORG);
+    expect(await segments.pumpSegment(pump!.segmentId)).toMatchObject({
+      connectionId: shared.connectionId,
+      conversationId: DM,
+      threadId,
+    });
+    expect(
+      (await segments.undelivered(pump!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-after"]);
   });
 
   it("the pump reads the shared conversation through the key", async () => {

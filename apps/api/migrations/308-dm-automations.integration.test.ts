@@ -113,7 +113,7 @@ describe("migration 308 — direct chat automations", () => {
       .where("t.type", "=", "channel_message")
       .execute();
 
-  it("adds the inactive automation to each such org, once", async () => {
+  it("adds Dex's automation to each such org, once", async () => {
     const channel = await provisioned(PHONE, "org_456", "user_123");
     // A channel someone else added over the same number gets none.
     await provisioned("5511999990001", "org_test", "user_test", "user_1");
@@ -125,8 +125,8 @@ describe("migration 308 — direct chat automations", () => {
     expect(others).toEqual([]);
     expect(automation).toMatchObject({
       organization_id: "org_456",
-      active: false,
-      created_by: "user_123",
+      active: true,
+      created_by: DEX,
       virtual_mcp_id: "decopilot_org_456",
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
@@ -139,6 +139,7 @@ describe("migration 308 — direct chat automations", () => {
         organizationId: "org_456",
       }),
       segmentation: { idle_gap_s: null },
+      per_conversation_per_minute: 30,
     });
   });
 
