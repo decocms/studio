@@ -1853,6 +1853,94 @@ describe("structural fieldKey resolution", () => {
   });
 });
 
+describe("array nested in an object group vs a sibling array with same-label items", () => {
+  // A top-level array (`contents`) and an object group (`media`) holding its
+  // own array (`items`), with some item labels present in both. Opening a
+  // `media.items` item writes a crumb keyed `items`, which no array at the root
+  // has, so the root must recurse into the group instead of handing the crumb
+  // to `contents` because one of its items happens to carry the same label.
+  const itemSchema = {
+    type: "object",
+    properties: { label: { type: "string" }, href: { type: "string" } },
+  } as SchemaProperty;
+  const properties = {
+    contents: { title: "Contents", type: "array", items: itemSchema },
+    media: {
+      title: "Media",
+      type: "object",
+      properties: {
+        items: { title: "Media items", type: "array", items: itemSchema },
+      },
+    },
+  } as Record<string, SchemaProperty>;
+  const mediaItems = [
+    { label: "Item A" },
+    { label: "Item B" },
+    { label: "Item C" },
+  ];
+  const objValue = {
+    // "Item B" and "Item C" also label `contents` items; "Item A" doesn't.
+    contents: [{ label: "Item X" }, { label: "Item B" }, { label: "Item C" }],
+    media: { items: mediaItems },
+  };
+  const keys = Object.keys(properties);
+  const openMediaItem = (index: number) =>
+    buildArrayDrillDownBreadcrumb(
+      [],
+      "Media items",
+      getArrayItemLabel(mediaItems[index], index, itemSchema),
+      index,
+      { arrayKey: "items", hasSiblingDrillDownFields: false },
+    );
+
+  test("every nested item resolves to the group, whatever its label", () => {
+    for (const index of [0, 1, 2]) {
+      const trail = openMediaItem(index);
+      expect(resolveActiveFieldKey(keys, properties, objValue, trail)).toBe(
+        "media",
+      );
+      // The group's form then narrows to its array and opens the same item.
+      expect(
+        resolveActiveFieldKey(
+          ["items"],
+          properties.media!.properties!,
+          objValue.media,
+          trail,
+        ),
+      ).toBe("items");
+      expect(
+        resolveArrayItemSelection(
+          "Media items",
+          trail,
+          mediaItems,
+          itemSchema,
+          null,
+          "items",
+        )?.index,
+      ).toBe(index);
+    }
+  });
+
+  test("an item of the top-level array still resolves to that array", () => {
+    const trail = buildArrayDrillDownBreadcrumb([], "Contents", "Item B", 1, {
+      arrayKey: "contents",
+      hasSiblingDrillDownFields: false,
+    });
+    expect(resolveActiveFieldKey(keys, properties, objValue, trail)).toBe(
+      "contents",
+    );
+  });
+
+  test("a crumb without fieldKey still falls back to matching item labels", () => {
+    // Legacy crumbs carry no array key, so the label is all there is to go on.
+    expect(
+      resolveActiveFieldKey(keys, properties, objValue, [
+        { label: "Item X", itemIndex: 0 },
+      ]),
+    ).toBe("contents");
+  });
+});
+
 describe("breadcrumbPathForActiveField", () => {
   const schema = {
     title: "Flag Desconto",

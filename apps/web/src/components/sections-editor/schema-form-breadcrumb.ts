@@ -659,13 +659,16 @@ function resolveActiveFieldKeyInScope(
     }
   }
 
-  for (const key of keys) {
-    const schema = properties[key];
-    if (!schema || !isArrayDrillDownField(schema, objValue[key])) continue;
-    const val = objValue[key];
-    if (!Array.isArray(val)) continue;
-    const labels = getArrayItemDisplayLabels(val, schema.items);
-    if (labels.some((label) => labelsMatch(label, head))) return key;
+  // Match the head crumb against each array's item labels. Skipped when the head crumb records its array's key: the fast-path above found no array with that key in this scope, so the item lives in a nested group, union or block-ref, and an array here that merely holds a same-label item must not claim it.
+  if (headFieldKey == null) {
+    for (const key of keys) {
+      const schema = properties[key];
+      if (!schema || !isArrayDrillDownField(schema, objValue[key])) continue;
+      const val = objValue[key];
+      if (!Array.isArray(val)) continue;
+      const labels = getArrayItemDisplayLabels(val, schema.items);
+      if (labels.some((label) => labelsMatch(label, head))) return key;
+    }
   }
 
   // Collect every object sibling that owns the trail rather than returning the
