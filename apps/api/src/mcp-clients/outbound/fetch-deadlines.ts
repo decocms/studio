@@ -24,10 +24,10 @@ import { MCP_TOOL_CALL_TIMEOUT_MS } from "@/core/constants";
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
 
 /** Backstop for a request POST: the longest tool-call timeout plus margin. */
-export const OUTBOUND_REQUEST_DEADLINE_MS = MCP_TOOL_CALL_TIMEOUT_MS + 30_000;
+const OUTBOUND_REQUEST_DEADLINE_MS = MCP_TOOL_CALL_TIMEOUT_MS + 30_000;
 
 /** Deadline for notification and response POSTs, which the server answers with 202. */
-export const OUTBOUND_MESSAGE_DEADLINE_MS = 30_000;
+const OUTBOUND_MESSAGE_DEADLINE_MS = 30_000;
 
 interface DeadlineOptions {
   requestTimeoutMs?: number;
