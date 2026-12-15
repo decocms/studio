@@ -32,12 +32,12 @@ import { __setDecoChatForTesting } from "./chat-client";
 
 const ORG_ID = "org_123";
 const USER_ID = "user_1";
-const SECRET = "whsec_example_secret";
+const SECRET = "example-signing-secret-0123456789abcdefghijk";
 const BOT_ID = "0123456789abcdef";
 const ROOM = "room_example";
 
-const sign = (body: string, delivery: string, secret = SECRET) => {
-  const timestamp = String(Math.floor(Date.now() / 1000));
+const sign = (body: string, delivery: string, secret = SECRET, skewS = 0) => {
+  const timestamp = String(Math.floor(Date.now() / 1000) + skewS);
   return {
     "x-deco-timestamp": timestamp,
     "x-deco-signature": `v1=${createHmac("sha256", secret).update(`v1:${timestamp}:${body}`).digest("hex")}`,
@@ -197,6 +197,9 @@ describe("the deco.chat channel", () => {
     expect(await first.json()).toEqual({ accepted: 2 });
     const again = await deliver(body, sign(body, "evt-42"));
     expect(await again.json()).toEqual({ accepted: 0, duplicate: true });
+    // The id is the signed body's: a new X-Deco-Delivery-Id is no new delivery.
+    const replayed = await deliver(body, sign(body, "evt-replayed"));
+    expect(await replayed.json()).toEqual({ accepted: 0, duplicate: true });
     expect(await stored()).toEqual([
       {
         external_id: "42",
@@ -223,6 +226,14 @@ describe("the deco.chat channel", () => {
     const body = line(44);
     const res = await deliver(body, sign(body, "evt-44", "another-secret"));
     expect(res.status).toBe(401);
+    expect(await stored()).toEqual([]);
+  });
+
+  it("refuses a delivery signed more than 5 minutes ago", async () => {
+    const body = line(45);
+    const res = await deliver(body, sign(body, "evt-45", SECRET, -301));
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Stale delivery" });
     expect(await stored()).toEqual([]);
   });
 

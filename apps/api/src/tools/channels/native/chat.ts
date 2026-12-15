@@ -36,13 +36,14 @@ import {
   botAck,
   botPost,
   type DecoChatMessage,
+  decoSignedAt,
   MAX_TEXT,
   ReaderRefused,
   randomToken,
   readMessages,
   registerClient,
+  signedEventId,
   tokenCall,
-  verifyDecoSignature,
 } from "./chat-client";
 
 export const CHAT_SOURCE = "chat";
@@ -59,6 +60,12 @@ const THREAD_PREFIX = "thread:";
 const MAX_PAGE = 100;
 /** How long a `connect_reader` link works. */
 const STATE_TTL_MS = 10 * 60_000;
+/**
+ * The shortest signing secret `save_bot` takes, as for a native webhook's
+ * `webhook_secret`. deco.chat's are 32 random bytes in base64url (43
+ * characters), so a real one always passes.
+ */
+const MIN_SIGNING_SECRET = 32;
 
 /** The names the connection's credential keeps. */
 const KEY = {
@@ -543,7 +550,7 @@ const ACTIONS: Record<string, ChatAction> = {
       .object({
         bot_id: z.string().regex(BOT_ID),
         token: z.string().trim().min(8).max(1000),
-        signing_secret: z.string().trim().min(8).max(1000),
+        signing_secret: z.string().trim().min(MIN_SIGNING_SECRET).max(1000),
       })
       .strict(),
     async (ctx, target, args) => {
@@ -676,10 +683,9 @@ export const chatProvider: ChannelProvider = {
   },
   verifyWebhook: async ({ rawBody, headers }, credential) => {
     const secret = credential?.[KEY.signingSecret];
-    if (!secret || !verifyDecoSignature(secret, headers, rawBody)) {
-      return { ok: false };
-    }
-    return { ok: true, deliveryId: headers.get("x-deco-delivery-id") };
+    const timestamp = secret ? decoSignedAt(secret, headers, rawBody) : null;
+    if (!timestamp) return { ok: false };
+    return { ok: true, deliveryId: signedEventId(rawBody), timestamp };
   },
   handleWebhook: async (payload) => chatEvents(payload),
   readMessages: readRoom,

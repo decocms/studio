@@ -14,9 +14,13 @@ import {
   threadOfId,
   webhookUrl,
 } from "./chat";
-import { __setDecoChatForTesting, verifyDecoSignature } from "./chat-client";
+import {
+  __setDecoChatForTesting,
+  decoSignedAt,
+  signedEventId,
+} from "./chat-client";
 
-const SECRET = "whsec_example_secret";
+const SECRET = "example-signing-secret-0123456789abcdefghijk";
 const BOT_ID = "0123456789abcdef";
 const ROOM = "room_example";
 const TARGET = { organizationId: "org_example", connectionId: "chan_example" };
@@ -98,45 +102,51 @@ const call = (
 afterEach(() => __setDecoChatForTesting(null));
 
 describe("deco.chat's signature", () => {
-  const body = JSON.stringify({ type: "test", room: ROOM });
+  const body = JSON.stringify({ event_id: "evt-1", type: "test", room: ROOM });
   const now = 1_800_000_000;
 
-  test("takes a fresh event signed with the bot's secret", () => {
-    expect(verifyDecoSignature(SECRET, signed(body, now), body, now)).toBe(
-      true,
+  test("takes an event signed with the bot's secret and gives when it was signed", () => {
+    expect(decoSignedAt(SECRET, signed(body, now), body)).toEqual(
+      new Date(now * 1000),
     );
-    expect(
-      verifyDecoSignature(SECRET, signed(body, now - 299), body, now),
-    ).toBe(true);
+    // How old it may be is the route's check, not this one.
+    expect(decoSignedAt(SECRET, signed(body, now - 3600), body)).toEqual(
+      new Date((now - 3600) * 1000),
+    );
   });
 
-  test("refuses another body, another secret, a stale or future timestamp, a bare signature", () => {
-    expect(
-      verifyDecoSignature(SECRET, signed(body, now), `${body} `, now),
-    ).toBe(false);
-    expect(
-      verifyDecoSignature(SECRET, signed(body, now, "other"), body, now),
-    ).toBe(false);
-    expect(
-      verifyDecoSignature(SECRET, signed(body, now - 301), body, now),
-    ).toBe(false);
-    expect(
-      verifyDecoSignature(SECRET, signed(body, now + 301), body, now),
-    ).toBe(false);
+  test("refuses another body, another secret, a bad timestamp, a bare signature", () => {
+    expect(decoSignedAt(SECRET, signed(body, now), `${body} `)).toBeNull();
+    expect(decoSignedAt(SECRET, signed(body, now, "other"), body)).toBeNull();
+    const noTime = signed(body, now);
+    noTime.set("x-deco-timestamp", "soon");
+    expect(decoSignedAt(SECRET, noTime, body)).toBeNull();
     const bare = signed(body, now);
     bare.set("x-deco-signature", (bare.get("x-deco-signature") ?? "").slice(3));
-    expect(verifyDecoSignature(SECRET, bare, body, now)).toBe(false);
-    expect(verifyDecoSignature("", signed(body, now, ""), body, now)).toBe(
-      false,
-    );
+    expect(decoSignedAt(SECRET, bare, body)).toBeNull();
+    expect(decoSignedAt("", signed(body, now, ""), body)).toBeNull();
+  });
+
+  test("the event id comes from the signed body, never the header", () => {
+    expect(signedEventId(body)).toBe("evt-1");
+    expect(signedEventId(JSON.stringify({ type: "test" }))).toBeNull();
+    expect(signedEventId(JSON.stringify({ event_id: 7 }))).toBeNull();
+    expect(signedEventId("not json")).toBeNull();
   });
 
   test("the provider checks it against the connection's signing secret and names the delivery", async () => {
-    const fresh = Math.floor(Date.now() / 1000);
-    const delivery = { rawBody: body, headers: signed(body, fresh) };
+    const at = Math.floor(Date.now() / 1000);
+    const headers = signed(body, at);
+    // A replay that changes the unsigned header keeps the signed id.
+    headers.set("x-deco-delivery-id", "evt-replayed");
+    const delivery = { rawBody: body, headers };
     expect(
       await chatProvider.verifyWebhook?.(delivery, { signing_secret: SECRET }),
-    ).toEqual({ ok: true, deliveryId: "evt-1" });
+    ).toEqual({
+      ok: true,
+      deliveryId: "evt-1",
+      timestamp: new Date(at * 1000),
+    });
     expect(await chatProvider.verifyWebhook?.(delivery, null)).toEqual({
       ok: false,
     });
@@ -372,6 +382,14 @@ describe("the chat provider", () => {
         bot_id: "not-a-bot",
         token: "x",
         signing_secret: "y",
+      }),
+    ).rejects.toThrow("arguments");
+    // Shorter than deco.chat's secrets (43 characters) and the 32 minimum.
+    await expect(
+      call(ctx, "save_bot", {
+        bot_id: BOT_ID,
+        token: "bot-token-example",
+        signing_secret: "x".repeat(31),
       }),
     ).rejects.toThrow("arguments");
   });

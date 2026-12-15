@@ -2,8 +2,10 @@
  * deco.chat's HTTP API, as the `chat` channel uses it (`chat.ts`):
  *
  * - Its signed events: `v1=` + hex HMAC-SHA256 of `v1:<X-Deco-Timestamp>:<raw
- *   body>` under the bot's signing secret, in a 5-minute window, one
- *   `X-Deco-Delivery-Id` per event (the same on each retry).
+ *   body>` under the bot's signing secret. The webhook route keeps the
+ *   timestamp to a 5-minute window. Each event's `event_id` (in the signed
+ *   body, and as `X-Deco-Delivery-Id`) is the same on each retry; a retry
+ *   is signed again with a new timestamp.
  * - The bot's own calls, with its bearer token: post a line in a room where
  *   it has a seat, and ack one (`doing` / `done` / `idle`). The token does
  *   nothing else: it reads no history.
@@ -21,8 +23,6 @@ import { hmacSha256Matches } from "./webhook";
 
 const DECO_CHAT_ORIGIN = "https://chat.decocms.com";
 
-/** How far a signed event's timestamp may be from now. */
-const MAX_SKEW_S = 300;
 /** deco.chat takes a line of up to 16 KB; the worker cut at this. */
 export const MAX_TEXT = 15_000;
 /** The reader's scope: acts as the person on `/api/*`, never on `/mcp`. */
@@ -43,23 +43,40 @@ export function __setDecoChatForTesting(
   send = fake?.fetch ?? ((input, init) => fetch(input, init));
 }
 
-/** Whether the delivery is deco.chat's, signed with `secret`, and fresh. */
-export function verifyDecoSignature(
+/**
+ * When deco.chat signed the delivery, if it is signed with `secret`; null
+ * when it isn't. How old it may be is the webhook route's check
+ * (`isFreshDelivery`).
+ */
+export function decoSignedAt(
   secret: string,
   headers: Headers,
   rawBody: string,
-  nowS = Math.floor(Date.now() / 1000),
-): boolean {
+): Date | null {
   const timestamp = headers.get("x-deco-timestamp") ?? "";
   const signature = headers.get("x-deco-signature") ?? "";
-  if (!/^\d{1,12}$/.test(timestamp)) return false;
-  if (Math.abs(nowS - Number(timestamp)) > MAX_SKEW_S) return false;
-  if (!signature.startsWith("v1=")) return false;
-  return hmacSha256Matches(
+  if (!/^\d{1,12}$/.test(timestamp)) return null;
+  if (!signature.startsWith("v1=")) return null;
+  const signed = hmacSha256Matches(
     secret,
     `v1:${timestamp}:${rawBody}`,
     signature.slice(3),
   );
+  return signed ? new Date(Number(timestamp) * 1000) : null;
+}
+
+/**
+ * The event's id from the signed body (`event_id`), the same on each retry;
+ * null when it has none. Never the `X-Deco-Delivery-Id` header, which the
+ * signature doesn't cover.
+ */
+export function signedEventId(rawBody: string): string | null {
+  try {
+    const id = (JSON.parse(rawBody) as { event_id?: unknown } | null)?.event_id;
+    return typeof id === "string" && id.trim() ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 async function call(
