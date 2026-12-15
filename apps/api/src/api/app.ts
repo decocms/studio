@@ -2178,6 +2178,13 @@ export async function createApp(options: CreateAppOptions = {}) {
     segments: channelSegments,
     startPump: startChannelSegmentPump,
     dexId: () => dexUserId(database.db),
+    transaction: (fn) =>
+      database.db.transaction().execute((trx) =>
+        fn({
+          automations: createAutomationsStorage(trx),
+          segments: new ChannelSegmentsStorage(trx),
+        }),
+      ),
     shares: (organizationId, conversations) =>
       eventShares(
         {

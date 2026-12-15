@@ -169,7 +169,10 @@ export class ChannelSegmentsStorage {
     config: SegmentationConfig,
     message: SegmentedMessage,
   ): Promise<SegmentPlacement> {
-    return await this.db.transaction().execute(async (trx) => {
+    // Inside the caller's transaction when it runs in one.
+    const within = <T>(fn: (trx: Kysely<Database>) => Promise<T>) =>
+      this.db.isTransaction ? fn(this.db) : this.db.transaction().execute(fn);
+    return await within(async (trx) => {
       await sql`SELECT pg_advisory_xact_lock(hashtext(${`chseg:${message.automationId}:${message.connectionId}:${message.conversationId}`}))`.execute(
         trx,
       );
@@ -457,16 +460,6 @@ export class ChannelSegmentsStorage {
       .where("id", "=", segmentId)
       .executeTakeFirst();
     return row?.thread_id ?? threadId;
-  }
-
-  /** Take a message out of its segment: one placed whose pump never
-   *  started, which the source answers itself. */
-  async unplace(segmentId: string, messageId: string): Promise<void> {
-    await this.db
-      .deleteFrom("channel_segment_messages")
-      .where("segment_id", "=", segmentId)
-      .where("message_id", "=", messageId)
-      .execute();
   }
 
   /** Move what the segment delivered forward to `through`; never back. */

@@ -99,10 +99,15 @@ export async function ingestChannelEvents(
     if (!handsOver) throw err;
     console.error("[channels] after a hand-over, files not tidied", err);
   }
+  // Not settled (its pump didn't start): an error, so the source asks
+  // again, and the retry starts it.
+  if (handsOver && handed === null) {
+    throw new Error("A hand-over's outcome is not settled; send it again.");
+  }
   return {
     ok: true,
     copied: files.copied,
     pending: files.pending,
-    ...(handsOver ? { handed } : {}),
+    ...(handsOver ? { handed: handed ?? 0 } : {}),
   };
 }

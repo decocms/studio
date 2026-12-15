@@ -77,7 +77,7 @@ export interface ChannelMessageDeps {
   >;
   segments: Pick<
     ChannelSegmentsStorage,
-    "conversationFacts" | "recentCount" | "place" | "unplace"
+    "conversationFacts" | "recentCount" | "place"
   >;
   /** Enqueue the segment's pump; a second call for the same pump is a no-op. */
   startPump: (input: PumpInput) => Promise<void>;
@@ -90,7 +90,11 @@ export interface ChannelMessageDeps {
   /** Dex's user (`dexUserId`): only Dex's DM automation (`isDexDmTrigger`)
    *  takes a hand-over. Unset, none does. */
   dexId?: () => Promise<string | null>;
+  /** Runs `fn` with storages on one transaction. Unset, on these. */
+  transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
 }
+
+type Store = Pick<ChannelMessageDeps, "automations" | "segments">;
 
 type ChannelTrigger = AutomationTrigger & { automation: Automation };
 
@@ -151,8 +155,8 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * connection's id. From the cutover (`afterDmCutover`), an account's direct
  * chat with the number only in the org the account is mapped to, and only
  * what is handed over. Returns the pumps started; `taken` gets each
- * handed-over message Dex's DM automation took there (now, with its pump
- * started, or before).
+ * handed-over message Dex's DM automation took there (now or before), and
+ * `unsettled` each it placed but whose pump didn't start.
  */
 export async function dispatchChannelMessages(
   deps: ChannelMessageDeps,
@@ -161,6 +165,7 @@ export async function dispatchChannelMessages(
   inserted: InsertedMessage[],
   now = Date.now(),
   taken?: Set<string>,
+  unsettled?: Set<string>,
 ): Promise<PumpInput[]> {
   if (inserted.length === 0) return [];
   const conversations = [
@@ -184,13 +189,8 @@ export async function dispatchChannelMessages(
       labelValueIds: new Set<string>(),
     };
   const pumps = new Map<string, PumpInput>();
-  // Each handed-over message taken: by the pump this call starts for it
-  // (and how to refuse it if that doesn't start), or null when an earlier
-  // copy took it.
-  const took = new Map<
-    string,
-    { pump: string; refuse: () => Promise<unknown> } | null
-  >();
+  // Each handed-over message taken, by the pump this call starts for it.
+  const took = new Map<string, string>();
   await offer(
     deps,
     organizationId,
@@ -213,17 +213,17 @@ export async function dispatchChannelMessages(
       err,
     );
   }
-  // Dex's user not known (the lookup failed): no hand-over is offered, so
-  // none is taken and answered here too; the source's agent answers it.
-  let dexUnknown = false;
-  const dexId =
-    shares.length > 0 && inserted.some((m) => m.handedOver)
-      ? ((await deps.dexId?.().catch((err) => {
-          dexUnknown = true;
-          console.error("[automations] Dex's user not read", err);
-          return null;
-        })) ?? null)
-      : null;
+  // Dex's user not known (no lookup, none, or it failed): no hand-over is
+  // offered, so none is taken and answered here too; the source's agent
+  // answers it.
+  const handsOver = shares.length > 0 && inserted.some((m) => m.handedOver);
+  const dexId = handsOver
+    ? ((await deps.dexId?.().catch((err) => {
+        console.error("[automations] Dex's user not read", err);
+        return null;
+      })) ?? null)
+    : null;
+  const dexUnknown = handsOver && !dexId;
   for (const share of shares) {
     const shared: InsertedMessage[] = [];
     for (const m of inserted) {
@@ -287,15 +287,11 @@ export async function dispatchChannelMessages(
       );
     }
   }
-  // A hand-over whose pump didn't start is not taken, nor on a retry, and
-  // leaves its segment (no later turn carries it): the source's agent
-  // answers it.
-  for (const [ref, by] of took) {
-    if (by && failed.has(by.pump)) {
-      await by.refuse().catch(() => {});
-    } else {
-      taken?.add(ref);
-    }
+  // A hand-over whose pump didn't start is neither taken nor not: it is
+  // placed, and a retry of it starts its pump.
+  for (const [ref, pump] of took) {
+    if (failed.has(pump)) unsettled?.add(ref);
+    else taken?.add(ref);
   }
   return started;
 }
@@ -315,10 +311,7 @@ async function offer(
   claimKey: (m: InsertedMessage) => string,
   now: number,
   pumps: Map<string, PumpInput>,
-  handover?: {
-    dexId: string | null;
-    took: Map<string, { pump: string; refuse: () => Promise<unknown> } | null>;
-  },
+  handover?: { dexId: string | null; took: Map<string, string> },
 ): Promise<void> {
   if (inserted.length === 0) return;
   const triggers: {
@@ -370,45 +363,8 @@ async function offer(
           isDexDmTrigger(trigger.automation.created_by, config, handover.dexId);
         const ref = conversationRef(message.conversationId, message.externalId);
         const key = claimKey(message);
-        const refuse = async () => {
-          // A later copy of a hand-over refused here is not taken either.
-          if (handed) {
-            await deps.automations.claimTriggerFire(
-              trigger.id,
-              `refused:${key}`,
-            );
-          }
-        };
-        // Claimed before the checks below: a copy of one already taken (a
-        // retried hand-over) is taken, whatever they would say now.
-        if (!(await deps.automations.claimTriggerFire(trigger.id, key))) {
-          if (
-            handed &&
-            !(await deps.automations.triggerFired(trigger.id, `refused:${key}`))
-          ) {
-            handover?.took.set(ref, null);
-          }
-          continue;
-        }
-        if (now - ts > config.max_age_s * 1000) {
-          await refuse();
-          continue;
-        }
-        const recent = await deps.segments.recentCount(
-          trigger.automation_id,
-          message.connectionId,
-          message.conversationId,
-          new Date(now - 60_000),
-        );
-        if (recent >= config.per_conversation_per_minute) {
-          console.warn(
-            `[automations] channel_message trigger ${trigger.id} is over ${config.per_conversation_per_minute} messages a minute in one conversation; message skipped`,
-          );
-          await refuse();
-          continue;
-        }
-        const placed = await deps.segments
-          .place(config.segmentation, {
+        const place = (tx: Store) =>
+          tx.segments.place(config.segmentation, {
             organizationId,
             automationId: trigger.automation_id,
             triggerId: trigger.id,
@@ -423,26 +379,61 @@ async function offer(
             adoptThreadId: config.thread_id ?? null,
             // Dex's DM automation continues the thread the worker has now.
             agentThreadId: handed ? message.agentThreadId : null,
-          })
-          .catch(async (err) => {
-            await refuse();
-            throw err;
           });
+        // Claimed before the checks below: a copy of one already taken (a
+        // retried hand-over) is taken, whatever they would say now. A
+        // hand-over is claimed, checked and placed in one transaction, so a
+        // claim is never seen without what came of it, and a concurrent copy
+        // waits for it.
+        const decide = async (tx: Store) => {
+          if (!(await tx.automations.claimTriggerFire(trigger.id, key))) {
+            if (
+              !handed ||
+              (await tx.automations.triggerFired(trigger.id, `refused:${key}`))
+            ) {
+              return null;
+            }
+            // Taken by an earlier copy, placed with its claim: its pump is
+            // started again (the same pump, a no-op once it exists).
+            return place(tx);
+          }
+          // A later copy of a hand-over refused here is not taken either.
+          const refuse = async () => {
+            if (handed) {
+              await tx.automations.claimTriggerFire(
+                trigger.id,
+                `refused:${key}`,
+              );
+            }
+            return null;
+          };
+          if (now - ts > config.max_age_s * 1000) return refuse();
+          const recent = await tx.segments.recentCount(
+            trigger.automation_id,
+            message.connectionId,
+            message.conversationId,
+            new Date(now - 60_000),
+          );
+          if (recent >= config.per_conversation_per_minute) {
+            console.warn(
+              `[automations] channel_message trigger ${trigger.id} is over ${config.per_conversation_per_minute} messages a minute in one conversation; message skipped`,
+            );
+            return refuse();
+          }
+          return place(tx);
+        };
+        const placed =
+          handed && deps.transaction
+            ? await deps.transaction(decide)
+            : await decide(deps);
+        if (!placed) continue;
         const pump = {
           organizationId,
           segmentId: placed.segmentId,
           firstMessageId: placed.firstUndeliveredId,
         };
         pumps.set(pumpWorkflowId(pump), pump);
-        if (handed) {
-          handover?.took.set(ref, {
-            pump: pumpWorkflowId(pump),
-            refuse: async () => {
-              await deps.segments.unplace(placed.segmentId, message.externalId);
-              await refuse();
-            },
-          });
-        }
+        if (handed) handover?.took.set(ref, pumpWorkflowId(pump));
       } catch (err) {
         console.error(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,
@@ -555,15 +546,18 @@ export function setChannelMessageDispatcher(
  * Offer what an ingested batch stored for the first time to the org's
  * `channel_message` triggers. Never throws: the batch is stored, and a retry
  * of it would store nothing new, so a failure here is logged. How many
- * handed-over messages a trigger took.
+ * handed-over messages Dex's DM automation took; null when a hand-over's
+ * outcome isn't settled (its pump didn't start, or the dispatch failed), so
+ * the source asks again.
  */
 export async function dispatchIngestedMessages(
   organizationId: string,
   source: string,
   result: IngestResult,
-): Promise<number> {
+): Promise<number | null> {
   const deps = wired;
   const taken = new Set<string>();
+  const unsettled = new Set<string>();
   if (!deps || result.inserted.length === 0) return 0;
   try {
     await dispatchChannelMessages(
@@ -573,12 +567,14 @@ export async function dispatchIngestedMessages(
       result.inserted,
       Date.now(),
       taken,
+      unsettled,
     );
   } catch (err) {
     console.error(
       `[automations] channel_message dispatch failed for ${result.inserted.length} messages:`,
       err,
     );
+    if (result.inserted.some((m) => m.handedOver)) return null;
   }
-  return taken.size;
+  return unsettled.size > 0 ? null : taken.size;
 }

@@ -731,6 +731,10 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   let pumps: PumpInput[];
   let pumpFails = false;
   let dexFails = false;
+  let dexMissing = false;
+  let placeFails = false;
+  /** Holds a hand-over's placement, inside its transaction, until settled. */
+  let placeHeld: Promise<void> = Promise.resolve();
   let n = 0;
 
   /** What opens keys: the boundary is Better Auth's verify. */
@@ -770,6 +774,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     }
     pumpFails = false;
     dexFails = false;
+    dexMissing = false;
+    placeFails = false;
+    placeHeld = Promise.resolve();
     setChannelMessageDispatcher({
       automations,
       segments,
@@ -779,8 +786,27 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       },
       dexId: async () => {
         if (dexFails) throw new Error("db down");
-        return dexUserId(database.db);
+        return dexMissing ? null : dexUserId(database.db);
       },
+      transaction: (fn) =>
+        database.db.transaction().execute((trx) => {
+          const tx = new ChannelSegmentsStorage(trx);
+          return fn({
+            automations: createAutomationsStorage(trx),
+            segments: Object.assign(tx, {
+              place: async (...a: Parameters<typeof tx.place>) => {
+                await placeHeld;
+                const placed =
+                  await ChannelSegmentsStorage.prototype.place.apply(tx, a);
+                if (placeFails) {
+                  placeFails = false;
+                  throw new Error("placement lost");
+                }
+                return placed;
+              },
+            }),
+          });
+        }),
       shares: (organizationId, conversations) =>
         eventShares(
           {
@@ -1347,7 +1373,12 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(await say("m-1", handed)).toBe(1);
     expect(await say("m-1", handed)).toBe(1);
     expect(await say("m-1", {})).toBeUndefined();
-    expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
+    // The retry starts the same pump again: one, in the mapped org.
+    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    expect(pumps.map((p) => p.organizationId)).toEqual([
+      SHARED_ORG,
+      SHARED_ORG,
+    ]);
     const segmentId = pumps[0]!.segmentId;
     expect(await segments.pumpSegment(segmentId)).toMatchObject({
       connectionId: mapped.connectionId,
@@ -1429,24 +1460,61 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(pumps).toHaveLength(1);
   });
 
-  it("a hand-over whose pump doesn't start is not taken", async () => {
+  it("a hand-over whose pump doesn't start is not settled, so it is sent again, and the retry starts it", async () => {
     const { say } = await founderDm("5511999990003");
     pumpFails = true;
-    expect(await say("m-1", { handed_over: true })).toBe(0);
-    // A retry (the first answer lost) says the same.
+    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
+      "not settled",
+    );
     pumpFails = false;
-    expect(await say("m-1", { handed_over: true })).toBe(0);
-    // And no later turn carries it: the worker answered it.
-    expect(await say("m-2", { handed_over: true })).toBe(1);
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps).toHaveLength(1);
     expect(
       (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
-    ).toEqual(["m-2"]);
+    ).toEqual(["m-1"]);
+  });
+
+  it("a copy of a hand-over sent while the first is still being decided waits for it", async () => {
+    const { say } = await founderDm("5511999990010");
+    let release = () => {};
+    placeHeld = new Promise((r) => {
+      release = r;
+    });
+    const first = say("m-1", { handed_over: true });
+    await new Promise((r) => setTimeout(r, 100));
+    let secondDone = false;
+    const second = say("m-1", { handed_over: true }).then((n) => {
+      secondDone = true;
+      return n;
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    // The second waits on the first's claim, not taking it as decided.
+    expect(secondDone).toBe(false);
+    placeFails = true;
+    release();
+    // The first's placement failed, its claim went with it: the second
+    // decides afresh and takes it.
+    expect(await first).toBe(0);
+    expect(await second).toBe(1);
+    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+  });
+
+  it("a hand-over whose placement failed left no claim: a retry decides it afresh", async () => {
+    const { say } = await founderDm("5511999990009");
+    placeFails = true;
+    expect(await say("m-1", { handed_over: true })).toBe(0);
+    expect(pumps).toEqual([]);
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(pumps).toHaveLength(1);
   });
 
   it("a hand-over is offered to no one when Dex's user can't be read", async () => {
     const { say } = await founderDm("5511999990008");
     dexFails = true;
     expect(await say("m-1", { handed_over: true })).toBe(0);
+    dexFails = false;
+    dexMissing = true;
+    expect(await say("m-2", { handed_over: true })).toBe(0);
     expect(pumps).toEqual([]);
   });
 
@@ -1469,7 +1537,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     // Past the rate: not taken, nor on a retry.
     expect(await say("m-2", { handed_over: true })).toBe(0);
     expect(await say("m-2", { handed_over: true })).toBe(0);
-    expect(pumps).toHaveLength(1);
+    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
   });
 
   it("what fails after a hand-over is dispatched doesn't fail its answer", async () => {
