@@ -1262,8 +1262,6 @@ export const settings = {
   "settings.infraBilling.pickASite": "Select at least one site.",
   "settings.infraBilling.tooManySites":
     "Showing the first {count} sites. Select specific sites to see the rest.",
-  "settings.infraBilling.multipleTeams":
-    "These sites are billed by {count} legacy teams. Each team's plan and invoices are listed under Invoices.",
   "settings.infraBilling.noTeam":
     "These sites aren't linked to a legacy billing team.",
   "settings.infraBilling.partialTeam":
@@ -1274,15 +1272,21 @@ export const settings = {
   "settings.infraBilling.warehouseUnavailable":
     "Usage data couldn't be read, so the figures below are incomplete.",
   "settings.infraBilling.summaryTitle": "Summary",
+  "settings.infraBilling.billingTitle": "Billing",
+  "settings.infraBilling.openBalance": "Open balance",
+  "settings.infraBilling.nextDue": "Next due date",
+  "settings.infraBilling.nothingOpen": "Nothing due",
+  "settings.infraBilling.overdueCount": "{count} overdue",
+  "settings.infraBilling.showAllInvoices": "Show all {count} invoices",
+  "settings.infraBilling.showFewerInvoices": "Show fewer",
+  "settings.infraBilling.requestsDescriptionWithRatio":
+    "CDN and shared infrastructure requests. {ratio} per pageview.",
   "settings.infraBilling.metricsTitle": "Metrics",
-  "settings.infraBilling.invoicesTitle": "Invoices",
-  "settings.infraBilling.detailsTitle": "Billing details",
   "settings.infraBilling.currentPlan": "Current plan",
   "settings.infraBilling.nextBilling": "Next billing",
   "settings.infraBilling.manageButton": "Manage",
   "settings.infraBilling.portalError":
     "Couldn't open billing portal: {message}",
-  "settings.infraBilling.requestsPerPageview": "Requests per pageview",
   "settings.infraBilling.plan.free": "Free",
   "settings.infraBilling.plan.pro": "Pro",
   "settings.infraBilling.plan.enterprise": "Enterprise",
