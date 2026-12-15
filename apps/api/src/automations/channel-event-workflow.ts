@@ -156,7 +156,7 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   } catch (err) {
     // It can never be stored, so Studio never answers it: the worker does.
     // Not after a failure that passes: a 503 and the worker's resend.
-    if (handsOver(input.connectionId, events) && !passes(err)) {
+    if (handsOver(input.connectionId, events) && neverStores(err)) {
       await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
     }
     throw err;
@@ -170,17 +170,10 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     return;
   }
 
-  try {
-    if (stored.messages.length > 0) await offer(stored, input.receivedAt);
-    // Nothing of it left to offer: none of it is taken now.
-    else if (stored.handsOver) {
-      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
-    }
-  } catch (err) {
-    // Left for a live pod (`leaveIfStopping`) or cancelled: nothing more here.
-    if (err instanceof DBOSError.DBOSWorkflowCancelledError) throw err;
-    await tidy(input.connectionId, stored.files);
-    throw err;
+  if (stored.messages.length > 0) await offer(stored, input.receivedAt);
+  // Nothing of it left to offer: none of it is taken now.
+  else if (stored.handsOver) {
+    await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
   }
   await tidy(input.connectionId, stored.files);
 }
@@ -204,10 +197,10 @@ async function tidy(connectionId: string, files: BatchFiles) {
 }
 
 /**
- * Store the batch, again while it fails in a way that passes (`passes`),
- * for up to `RETRY_FOR_MS` of waits. Ends the run in an error, logged with
- * the run's id (whose input is the body), on any other failure (a bug, or
- * rows Postgres refuses) or once that time is spent.
+ * Store the batch, again while it fails, for up to `RETRY_FOR_MS` of
+ * waits. Ends the run in an error, logged with the run's id (whose input
+ * is the body), on a failure no retry passes (`neverStores`) or once that
+ * time is spent.
  */
 async function store(connectionId: string, events: unknown[]): Promise<Stored> {
   let waited = 0;
@@ -218,9 +211,9 @@ async function store(connectionId: string, events: unknown[]): Promise<Stored> {
       });
     } catch (err) {
       const wait = backoff(attempt - 1);
-      if (!passes(err) || waited + wait > RETRY_FOR_MS) {
+      if (neverStores(err) || waited + wait > RETRY_FOR_MS) {
         console.error(
-          `[channels] connection ${connectionId}: a batch was not stored and is dropped (${passes(err) ? `still failing after ${attempt} tries` : "a failure no retry passes"}); its body is the input of workflow ${DBOS.workflowID}`,
+          `[channels] connection ${connectionId}: a batch was not stored and is dropped (${neverStores(err) ? "a failure no retry passes" : `still failing after ${attempt} tries`}); its body is the input of workflow ${DBOS.workflowID}`,
           err,
         );
         throw err;
@@ -240,7 +233,7 @@ async function store(connectionId: string, events: unknown[]): Promise<Stored> {
 const backoff = (attempt: number) =>
   exponentialBackoffWithJitter(10_000, 1_000, attempt, 2, 0);
 /**
- * How long a store or an offer keeps trying: 2h15m of waits, longer than
+ * How long a store keeps trying: 2h15m of waits, longer than
  * the worker's own retries before (8 tries over about 2h07m). The batch is
  * durable as the run's input from the moment the worker got its 200, and
  * the hub forwarder copies messages but not files, pictures or deletes, so
@@ -280,52 +273,50 @@ async function pause(ms: number): Promise<void> {
   leaveIfStopping();
 }
 
-/** SQLSTATEs a retry can pass: a lost connection (class 08), a rolled-back
- *  transaction (40: deadlock, serialization), the server short of resources
- *  (53) or restarting (57P01-57P03), a statement or lock timeout (57014,
- *  55P03), and a unique violation a concurrent store of the same rows
- *  raises (23505). */
-const PASSING_SQLSTATE = /^(08|40|53|57P0[123]$|57014$|55P03$|23505$)/;
-/** Node's codes for a connection that failed or went away. */
-const PASSING_NET = new Set([
-  "ECONNRESET",
-  "ECONNREFUSED",
-  "ETIMEDOUT",
-  "EPIPE",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "EAI_AGAIN",
-]);
-/** pg's own, without a code: the pool's wait for a client, a dropped one. */
-const PASSING_MESSAGE =
-  /timeout exceeded when trying to connect|Connection terminated|terminating connection/i;
-
 /**
- * Whether a store's failure is one a retry passes: only those known to be
- * transient. Anything else (a bug such as a TypeError, rows Postgres
- * refuses, a body that doesn't parse) fails the run at once.
+ * A failure no retry of the same batch passes: a bug (`TypeError`,
+ * `ReferenceError`, `SyntaxError`), events that don't parse (`ZodError`),
+ * or rows Postgres refuses: a data exception (SQLSTATE class 22), a
+ * constraint (23, but a unique violation, which a concurrent store of the
+ * same rows can raise), or a wrong query (42). Anything else is tried
+ * again, as the worker tried everything again before: a lost connection
+ * may surface only as the rollback's own error, with no code.
  */
-export function passes(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  const code = "code" in err ? err.code : undefined;
-  if (typeof code === "string") {
-    return PASSING_NET.has(code) || PASSING_SQLSTATE.test(code);
+export function neverStores(err: unknown): boolean {
+  if (
+    err instanceof TypeError ||
+    err instanceof ReferenceError ||
+    err instanceof SyntaxError
+  ) {
+    return true;
   }
-  return PASSING_MESSAGE.test(err.message);
+  if (!(err instanceof Object)) return false;
+  if ("name" in err && err.name === "ZodError") return true;
+  const code = "code" in err ? err.code : undefined;
+  if (typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code)) return false;
+  return (
+    code.startsWith("22") ||
+    code.startsWith("42") ||
+    (code.startsWith("23") && code !== "23505")
+  );
 }
 
+/** Rounds of an offer while some of it fails (1s + 2s of waits). An offer
+ *  failure may be a trigger that always throws on a message, so it isn't
+ *  waited out like a store's. */
+const OFFER_ROUNDS = 3;
+
 /** Offer the stored messages and start their segments' pumps, again while
- *  some of it fails, for up to `RETRY_FOR_MS` of waits. A hand-over's
- *  answer is set after each offer: null while one is not settled (a
- *  failure on it, in this round, leaves it so), never "none took it" beside
- *  a take a later round makes. Throws when it doesn't settle, so the run
- *  ends in an error, its messages left unoffered for the next batch or
- *  resend that carries them. */
+ *  some of it fails, for `OFFER_ROUNDS`. A hand-over's answer is set after
+ *  each offer: null while one is not settled (a failure on it, in this
+ *  round, leaves it so), never "none took it" beside a take a later round
+ *  makes. One still unsettled after the last round is logged and left
+ *  unoffered, for the next batch, resend or hub copy that carries it; a
+ *  hand-over's answer stays null, so the worker gets a 503 and resends. */
 async function offer(
   stored: Extract<Stored, { ok: true }>,
   receivedAt: number,
 ): Promise<void> {
-  let waited = 0;
   for (let round = 1; ; round++) {
     let offered: Offered;
     try {
@@ -342,14 +333,13 @@ async function offer(
       });
     }
     if (!offered.failed) return;
-    const wait = backoff(round - 1);
-    if (waited + wait > RETRY_FOR_MS) {
-      throw new Error(
-        `The offer of ${stored.messages.length} channel messages is unsettled after ${round} rounds`,
+    if (round >= OFFER_ROUNDS) {
+      console.error(
+        `[automations] channel_message: the offer of ${stored.messages.length} channel messages is unsettled after ${round} rounds; what it left undecided stays unoffered (workflow ${DBOS.workflowID})`,
       );
+      return;
     }
-    await pause(wait);
-    waited += wait;
+    await pause(backoff(round - 1));
   }
 }
 

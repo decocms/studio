@@ -540,6 +540,32 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     }
   }, 30_000);
 
+  it("a lost connection that surfaces only as the rollback's error, with no code, is tried again", async () => {
+    const { connection, post } = await setup();
+    let failures = 0;
+    setChannelEventRuntime({
+      db: database.db.withPlugin({
+        transformQuery: (args) => {
+          if (failures < 2) {
+            failures++;
+            throw new Error(
+              "Client has encountered a connection error and is not queryable",
+            );
+          }
+          return args.node;
+        },
+        transformResult: async (args) => args.result,
+      }),
+    });
+    try {
+      await ingest(connection.id, post, batch("m-1"));
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+    }
+    expect(failures).toBe(2);
+    expect(await storedIds(connection.id)).toEqual(["m-1"]);
+  }, 60_000);
+
   it("a store that fails for a while is tried again until it stores", async () => {
     const { connection, post } = await setup();
     let failures = 0;
