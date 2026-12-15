@@ -96,9 +96,9 @@ export async function provisionChannelAccount(
   const { db, authApi, dm } = deps;
   const dexId = await dexUserId(db);
   if (!dexId) throw new DexUserMissingError();
-  const shareDm = async (organizationId: string, userId: string) => {
+  const shareDm = async (organizationId: string) => {
     if (dm) {
-      await addDmChannel({ ...dm, db }, input, organizationId, dexId, userId);
+      await addDmChannel({ ...dm, db }, input, organizationId, dexId);
     }
   };
   const email = channelAccountEmail(input.channel, input.accountId);
@@ -112,7 +112,7 @@ export async function provisionChannelAccount(
     if (existing) {
       if (await adoptedProvisionalUser(trx, existing.userId, email, input)) {
         await addDex(db, authApi, dexId, existing.organizationId);
-        await shareDm(existing.organizationId, existing.userId);
+        await shareDm(existing.organizationId);
       }
       return {
         userId: existing.userId,
@@ -142,7 +142,7 @@ export async function provisionChannelAccount(
         organization_id: organizationId,
       })
       .execute();
-    await shareDm(organizationId, userId);
+    await shareDm(organizationId);
     return {
       userId,
       organizationId,
@@ -173,7 +173,7 @@ async function emailOf(
 
 /**
  * The direct chat's channel, and the automation that answers it there
- * (`ensureDmAutomation`, made by the account's user), are extra to the org:
+ * (`ensureDmAutomation`, Dex's), are extra to the org:
  * whatever stops them is logged, and the account still gets its org now and
  * the channel on a later call.
  */
@@ -182,7 +182,6 @@ async function addDmChannel(
   account: ChannelAccountRef,
   organizationId: string,
   dexId: string,
-  userId: string,
 ): Promise<void> {
   try {
     const result = await shareDmChannel(deps, {
@@ -207,7 +206,7 @@ async function addDmChannel(
     if (result.status === "added") {
       const automation = await ensureDmAutomation(deps.db, {
         organizationId,
-        userId,
+        dexId,
         connectionId: result.connectionId,
         account,
       });

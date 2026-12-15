@@ -228,14 +228,49 @@ export function dmThreadId(input: {
 }
 
 /**
+ * When Studio starts answering the direct chats (`ensureDmAutomation`) and
+ * the channels worker, at the same instant, stops: a trigger takes no
+ * message sent before its `created_at` (`channel-message.ts`), which is never
+ * earlier than this, so no message is answered twice, nor by neither.
+ *
+ * ponytail: a placeholder far ahead, so the automations are on but take
+ * nothing yet. The cutover PR sets the worker's CUTOVER_AT here and, in a
+ * migration, moves the triggers already made to it.
+ */
+export const DM_CUTOVER_AT = "2099-01-01T00:00:00.000Z";
+
+/** Dex's instructions for founders, which deco's team edits in Studio's
+ *  Library: the file the channels worker reads for this number. */
+const DM_PROMPT_URL =
+  "https://studio.decocms.com/api/decocms/fs/home/read?path=dex-startups%2Fprompt.md";
+
+/**
+ * What the channels worker tells each run on the chat (its `contextMessage`)
+ * and doesn't change between turns, sent with every turn. Dex's
+ * instructions are named, not copied, so the team's edits still apply.
+ */
+function dmSystemMessage(connectionId: string, chat: string) {
+  const send = (tool: string, args: string) =>
+    `CHANNELS_ACTION_SEND {"connection_id": "${connectionId}", "tool": "${tool}", "arguments": ${args}}`;
+  const text = [
+    "This is a founder's private WhatsApp conversation with Dex's number. You act as the number's bot: your own user in this organization, with only the role you were given here, not as the founder.",
+    `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
+    'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
+    "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
+    `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${send("send_message", `{"group_jid": "${chat}", "text": …}`)}. For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "daily_mute" {"chat", "muted"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}.`,
+  ].join("\n\n");
+  return { role: "system", parts: [{ type: "text", text }] };
+}
+
+/**
  * The automation that answers the direct chat in the account's org: the
  * org's Decopilot on the `channel_message` trigger of the chat's virtual
- * connection, acting as the account's user, whose turns continue the thread
- * the worker already keeps for the chat (`thread_id`, `dmThreadId`) and
- * never split it (`idle_gap_s: null`).
+ * connection, acting as Dex, whose turns continue the thread the worker
+ * already keeps for the chat as Dex (`thread_id`, `dmThreadId`) and never
+ * split it (`idle_gap_s: null`).
  *
- * Created inactive: while the worker still posts the chat to that thread
- * itself, an active one would answer every message a second time.
+ * Active, but its trigger starts at `DM_CUTOVER_AT`: until then the worker
+ * answers the chat itself.
  *
  * Done when any `channel_message` trigger of the org already names the
  * connection, so a repeat call adds nothing.
@@ -244,7 +279,7 @@ export async function ensureDmAutomation(
   db: Kysely<Database>,
   input: {
     organizationId: string;
-    userId: string;
+    dexId: string;
     connectionId: string;
     account: ChannelAccountRef;
   },
@@ -271,18 +306,18 @@ export async function ensureDmAutomation(
     .executeTakeFirst();
   if (present) return "present";
 
-  await db.transaction().execute(async (trx) => {
+  const add = async (trx: Kysely<Database>) => {
     const automations = createAutomationsStorage(trx);
     const automation = await automations.create({
       organization_id: input.organizationId,
       name: "Dex on WhatsApp",
-      active: false,
-      created_by: input.userId,
-      messages: "[]",
+      active: true,
+      created_by: input.dexId,
+      messages: JSON.stringify([dmSystemMessage(input.connectionId, chat)]),
       models: JSON.stringify({ tier: "smart" }),
       virtual_mcp_id: getDecopilotId(input.organizationId),
     });
-    await automations.addTrigger({
+    const trigger = await automations.addTrigger({
       automation_id: automation.id,
       type: "channel_message",
       params: JSON.stringify({
@@ -295,8 +330,16 @@ export async function ensureDmAutomation(
           organizationId: input.organizationId,
         }),
         segmentation: { idle_gap_s: null },
+        // A founder taps through buttons fast; past it, messages are dropped.
+        per_conversation_per_minute: 30,
       }),
     });
-  });
+    if (Date.parse(trigger.created_at) < Date.parse(DM_CUTOVER_AT)) {
+      await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_AT}
+        WHERE id = ${trigger.id}`.execute(trx);
+    }
+  };
+  // A migration already runs in one, and Kysely nests none.
+  await (db.isTransaction ? add(db) : db.transaction().execute(add));
   return "added";
 }

@@ -1,6 +1,6 @@
 /**
  * Provisioning now gives an account's org the automation that answers its
- * direct chat with the deployment's number (`ensureDmAutomation`, inactive);
+ * direct chat with the deployment's number (`ensureDmAutomation`);
  * the orgs that already have the chat as a channel get it here. One is
  * recognized by everything `shareDmChannel` wrote: a virtual connection
  * added by Dex over a WhatsApp connection whose chat with the account's
@@ -8,7 +8,7 @@
  * account is mapped to, whose user is still a member there.
  *
  * The previous release doesn't read the new trigger's `thread_id`; with the
- * automation inactive, it never offers it a message either.
+ * trigger starting at `DM_CUTOVER_AT`, it never offers it a message either.
  */
 
 import { type Kysely, sql } from "kysely";
@@ -26,11 +26,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 
   const { rows } = await sql<{
     organization_id: string;
-    user_id: string;
+    dex_id: string;
     account_id: string;
     connection_id: string;
   }>`
-    SELECT DISTINCT ca.organization_id, ca.user_id, ca.account_id,
+    SELECT DISTINCT ca.organization_id, d.id AS dex_id, ca.account_id,
       v.id AS connection_id
     FROM channel_accounts ca
     JOIN channels.connections v ON v.organization_id = ca.organization_id
@@ -51,7 +51,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   for (const row of rows) {
     await ensureDmAutomation(db as Kysely<Database>, {
       organizationId: row.organization_id,
-      userId: row.user_id,
+      dexId: row.dex_id,
       connectionId: row.connection_id,
       account: { channel: "whatsapp", accountId: row.account_id },
     });
