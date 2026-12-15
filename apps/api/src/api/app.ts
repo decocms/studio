@@ -2755,10 +2755,15 @@ export async function createApp(options: CreateAppOptions = {}) {
       concurrency: 1,
     });
     // A worker's batch is enqueued here before the route answers
-    // (`channel-event-workflow.ts`). No global cap: a run waiting out a
-    // failure sleeps in its slot, and a cap would let those hold every slot.
-    // Per pod, a bound on the database work at once.
-    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, { workerConcurrency: 50 });
+    // (`channel-event-workflow.ts`), partitioned by connection: a connection
+    // whose runs wait out failures holds only its own 4 slots. In dbos-sdk
+    // 4.21.6 both caps count per partition, so no queue setting bounds a
+    // pod's runs across connections; each store waits for a client of the
+    // database pool (DATABASE_POOL_MAX), as the in-request ingest did.
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, {
+      partitionQueue: true,
+      concurrency: 4,
+    });
     setChannelEventStarter(startChannelEvent);
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {

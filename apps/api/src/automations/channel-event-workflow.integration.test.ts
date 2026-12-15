@@ -105,7 +105,10 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       partitionQueue: true,
       concurrency: 1,
     });
-    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, { workerConcurrency: 50 });
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, {
+      partitionQueue: true,
+      concurrency: 4,
+    });
 
     setChannelEventRuntime({ db: database.db });
     setChannelSegmentPumpRuntime({
@@ -280,12 +283,12 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     await ingest(connection.id, post, body);
     const runs = await runsOf(connection.id);
     expect(runs).toHaveLength(3);
-    // Enqueued on the queue the worker pods run, not run where it came.
-    expect(runs.map((w) => w.queueName)).toEqual([
-      CHANNEL_EVENTS_QUEUE,
-      CHANNEL_EVENTS_QUEUE,
-      CHANNEL_EVENTS_QUEUE,
-    ]);
+    // Enqueued on the queue the worker pods run, not run where it came,
+    // in the connection's own partition.
+    for (const run of runs) {
+      expect(run.queueName).toBe(CHANNEL_EVENTS_QUEUE);
+      expect(run.queuePartitionKey).toBe(connection.id);
+    }
     expect(await storedIds(connection.id)).toEqual(["m-1"]);
     const segment = await segmentOf(connection.id);
     await until(async () => turns.get(segment.id)?.length);
@@ -493,6 +496,35 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       ["good", true],
     ]);
   });
+
+  it("a store failing in a way no retry passes (a bug) ends the run at once", async () => {
+    const { connection, post } = await setup();
+    let tries = 0;
+    setChannelEventRuntime({
+      db: database.db.withPlugin({
+        transformQuery: () => {
+          tries++;
+          throw new TypeError("cannot read properties of undefined");
+        },
+        transformResult: async (args) => args.result,
+      }),
+    });
+    const started = Date.now();
+    try {
+      expect((await post(batch("m-1"))).status).toBe(200);
+      const [run] = await runsOf(connection.id);
+      await expect(
+        DBOS.retrieveWorkflow(run!.workflowID).getResult(),
+      ).rejects.toThrow("cannot read properties");
+      expect((await DBOS.getWorkflowStatus(run!.workflowID))?.status).toBe(
+        "ERROR",
+      );
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+    }
+    expect(tries).toBe(1);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 30_000);
 
   it("a hand-over whose batch can never be stored is answered 'none took it', so the worker answers", async () => {
     const { connection, post } = await setup();
