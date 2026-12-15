@@ -1129,9 +1129,10 @@ func main() {
 		OnChange: func() {
 			d.broadcaster.Emit("tasks", map[string]any{"active": d.getActiveTasks()})
 		},
-		BroadcastChunk: func(source, data string, tee bool) {
-			d.broadcaster.BroadcastChunk(source, data, events.ChunkOpts{Tee: tee})
+		BroadcastChunk: func(source, stream, data string, tee bool) {
+			d.broadcaster.BroadcastChunk(source, data, events.ChunkOpts{Tee: tee, Stream: stream})
 		},
+		FlushChunks: d.broadcaster.FlushSource,
 	})
 	d.tasks.OnTaskExit(func(s proc.TaskSummary) {
 		label := s.LogName

@@ -121,3 +121,159 @@ func TestLineWriterPreservesBytesAndCarriageReturns(t *testing.T) {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }
+
+func TestCredentialsPercentEncoded(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{
+			name: "encoded URL with token userinfo",
+			in:   "redirect=https%3A%2F%2Fx-access-token%3A" + fakeAppToken + "%40github.com%2Fo%2Fr.git&x=1",
+			want: "redirect=https%3A%2F%2Fgithub.com%2Fo%2Fr.git&x=1",
+		},
+		{
+			name: "encoded URL, lowercase escapes",
+			in:   "u=https%3a%2f%2fuser%3apass%40host%2fx",
+			want: "u=https%3a%2f%2fhost%2fx",
+		},
+		{
+			name: "encoded token after encoded colon",
+			in:   "x-access-token%3A" + fakeAppToken + "%40github.com",
+			want: "x-access-token%3A***%40github.com",
+		},
+		{
+			name: "bare token after an escape",
+			in:   "cred=%3A" + fakePat,
+			want: "cred=%3Aghp_***",
+		},
+		{
+			name: "bare token after underscore",
+			in:   "GH_TOKEN=" + fakePat + " TOKEN_" + fakeAppToken,
+			want: "GH_TOKEN=ghp_*** TOKEN_ghs_***",
+		},
+		{
+			name: "encoded @ in a path is not userinfo",
+			in:   "https%3A%2F%2Fregistry.npmjs.org%2F%40scope%2Fpkg",
+			want: "https%3A%2F%2Fregistry.npmjs.org%2F%40scope%2Fpkg",
+		},
+		{
+			name: "token prefix inside a word is not a token",
+			in:   "highs_count=3 thoughts_on",
+			want: "highs_count=3 thoughts_on",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Credentials(c.in); got != c.want {
+				t.Fatalf("Credentials(%q)\n got %q\nwant %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestMayContain(t *testing.T) {
+	for _, s := range []string{
+		"ghost highway through the night",
+		"compiled 120 modules in 3s",
+		"GET /authorize?x=1 200",
+		"",
+	} {
+		if mayContain(s) {
+			t.Errorf("mayContain(%q) = true, want false", s)
+		}
+	}
+	for _, s := range []string{
+		"a " + fakePat, "GHS_X", "github_pat_x", "glpat-x", "X-Access-Token", "AUTHORIZATION: x", "u@h", "u%40h",
+	} {
+		if !mayContain(s) {
+			t.Errorf("mayContain(%q) = false, want true", s)
+		}
+	}
+	long := strings.Repeat("Downloading package ghost-highway 42% ", 1000)
+	if n := testing.AllocsPerRun(10, func() { mayContain(long) }); n != 0 {
+		t.Fatalf("mayContain allocated %v times", n)
+	}
+}
+
+// Every way of cutting a stream in two must produce the same output as
+// redacting it whole, and never the secret.
+func TestStreamAnySplitMatchesWhole(t *testing.T) {
+	inputs := []string{
+		"[remote] https://x-access-token:" + fakeAppToken + "@github.com/o/r.git fetched\n",
+		"credential.helper=store\nurl=https://u:" + fakePat + "@h/x\r\n",
+		"export GH_TOKEN=" + fakeFinePat + "\n",
+		"$ curl -H 'Authorization: Bearer " + fakeGlPat + "' https://api\n",
+		"see https%3A%2F%2Fx-access-token%3A" + fakeAppToken + "%40github.com%2Fo now",
+	}
+	secrets := []string{"FAKEfake", "fakefake", fakeGlPat[len("glpat-"):]}
+	for _, in := range inputs {
+		want := Credentials(in)
+		for i := 0; i <= len(in); i++ {
+			var s Stream
+			got := s.Push(in[:i]) + s.Push(in[i:]) + s.Drain()
+			if got != want {
+				t.Fatalf("split at %d of %q\n got %q\nwant %q", i, in, got, want)
+			}
+			for _, secret := range secrets {
+				if strings.Contains(got, secret) {
+					t.Fatalf("split at %d leaked %q: %q", i, secret, got)
+				}
+			}
+		}
+	}
+}
+
+func TestStreamEmitsCompleteWordsRightAway(t *testing.T) {
+	var s Stream
+	if got := s.Push("Ok to proceed? (y) "); got != "Ok to proceed? (y) " {
+		t.Fatalf("prompt held back: %q", got)
+	}
+	if got := s.Push("Receiving objects: 45%"); got != "Receiving objects: " {
+		t.Fatalf("got %q", got)
+	}
+	if got := s.Drain(); got != "45%" {
+		t.Fatalf("drain got %q", got)
+	}
+}
+
+// A whitespace-free run longer than maxPending is cut, but never inside a
+// token: the last maxTokenLen bytes stay held, moved back to a token's start.
+func TestStreamOverflowDoesNotCutInsideAToken(t *testing.T) {
+	filler := strings.Repeat("a", maxPending)
+	tail := strings.Repeat("b", maxTokenLen-10)
+	// The token starts 10 bytes before the default cut point and ends after it.
+	run := filler + "," + fakeAppToken + "," + tail
+	tokenStart := len(filler) + 1
+	if cut := len(run) - maxTokenLen; !(tokenStart < cut && cut < tokenStart+len(fakeAppToken)) {
+		t.Fatalf("test setup: token [%d,%d) does not straddle the cut %d", tokenStart, tokenStart+len(fakeAppToken), cut)
+	}
+	for _, chunk := range []int{1000, 4096, 8192} {
+		var s Stream
+		var out strings.Builder
+		for i := 0; i < len(run); i += chunk {
+			out.WriteString(s.Push(run[i:min(i+chunk, len(run))]))
+			if len(s.pending) > maxPending+chunk {
+				t.Fatalf("chunk %d: held %d bytes", chunk, len(s.pending))
+			}
+		}
+		out.WriteString(s.Drain())
+		got := out.String()
+		if strings.Contains(got, "FAKEfake") {
+			t.Fatalf("chunk %d: token leaked at the 64 KB cut", chunk)
+		}
+		if got != Credentials(run) {
+			t.Fatalf("chunk %d: output differs from redacting the whole run", chunk)
+		}
+	}
+}
+
+func TestStreamBoundsAnEndlessRun(t *testing.T) {
+	var s Stream
+	chunk := strings.Repeat("x", 8192)
+	for i := 0; i < 64; i++ {
+		s.Push(chunk)
+	}
+	if len(s.pending) > maxPending+len(chunk) {
+		t.Fatalf("held %d bytes", len(s.pending))
+	}
+}

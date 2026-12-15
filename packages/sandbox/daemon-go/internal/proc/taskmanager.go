@@ -97,8 +97,13 @@ type TaskManagerDeps struct {
 	OnChange     func()
 	PhaseManager *PhaseManager
 	// BroadcastChunk mirrors logName'd task output onto the global SSE log
-	// stream (tee=false for chunks, tee=true for the header line).
-	BroadcastChunk func(source, data string, tee bool)
+	// stream (tee=false for chunks, tee=true for the header line). stream is
+	// the chunk's pipe ("stdout", "stderr", or "" for the header), so the
+	// broadcaster can redact each pipe's reads as one stream.
+	BroadcastChunk func(source, stream, data string, tee bool)
+	// FlushChunks is called with the LogName once a task's output is fully
+	// read, so the broadcaster emits the partial line it held back.
+	FlushChunks func(source string)
 }
 
 type TaskManager struct {
@@ -229,7 +234,7 @@ func (m *TaskManager) spawn(spec TaskSpec, skipIfLogNameRunning bool) (TaskSumma
 
 	task.tee.WriteHeader(label)
 	if spec.LogName != "" && m.deps.BroadcastChunk != nil {
-		m.deps.BroadcastChunk(spec.LogName, label+"\r\n", true)
+		m.deps.BroadcastChunk(spec.LogName, "", label+"\r\n", true)
 	}
 
 	if spec.Mode == "pty" {
@@ -452,6 +457,9 @@ func (m *TaskManager) finalize(task *taskInternal, exitCode int) {
 	handlers := append([]func(TaskSummary){}, m.exitHandlers...)
 	m.mu.Unlock()
 
+	if task.spec.LogName != "" && m.deps.FlushChunks != nil {
+		m.deps.FlushChunks(task.spec.LogName)
+	}
 	task.tee.Close()
 	if phaseID != "" && m.deps.PhaseManager != nil {
 		if status == StatusExited || status == StatusKilled {
@@ -485,7 +493,7 @@ func (m *TaskManager) fanOut(task *taskInternal, chunk OutputChunk) {
 		}()
 	}
 	if task.spec.LogName != "" && m.deps.BroadcastChunk != nil {
-		m.deps.BroadcastChunk(task.spec.LogName, chunk.Data, false)
+		m.deps.BroadcastChunk(task.spec.LogName, chunk.Stream, chunk.Data, false)
 	}
 }
 
