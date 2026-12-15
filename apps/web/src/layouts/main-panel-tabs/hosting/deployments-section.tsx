@@ -83,6 +83,7 @@ export function DeployButton({
   site,
   label,
   variant = "default",
+  onQueued,
 }: {
   base: string;
   orgSlug: string;
@@ -90,6 +91,8 @@ export function DeployButton({
   /** Overrides the "Deploy" label; the action is the same. */
   label?: string;
   variant?: "default" | "outline";
+  /** Called once the deploy is accepted (queued, not finished). */
+  onQueued?: () => void;
 }) {
   const t = useT();
   const queryClient = useQueryClient();
@@ -107,6 +110,7 @@ export function DeployButton({
       });
       toast.success(t("mainPanelTabs.hostingTab.toastDeployQueued"));
       setConfirm(false);
+      onQueued?.();
     },
     onError: (error) => toast.error(errorText(error)),
   });
