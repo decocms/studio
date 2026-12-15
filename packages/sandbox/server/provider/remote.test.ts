@@ -318,6 +318,17 @@ describe("RemoteSandboxProvider against the host tools", () => {
     expect(store.orgFsConfig(TENANT)).toBe('{"token":"k"}');
   });
 
+  it("relays a scoped mount to the host but leaves the tenant's stored one alone", async () => {
+    const opts = {
+      tenant: TENANT,
+      orgFsConfigJson: '{"token":"scoped"}',
+      orgFsScoped: true,
+    };
+    await provider.ensure(ID, opts);
+    expect(lastEnsureOpts).toEqual(opts);
+    expect(store.orgFsConfig(TENANT)).toBe('{"token":"k"}');
+  });
+
   it("pushes credentials and lists sandboxes and pools over the tools", async () => {
     const expiresAt = Date.now() + 2 * 60 * 60_000;
     const pushed = await provider.pushCredentials({

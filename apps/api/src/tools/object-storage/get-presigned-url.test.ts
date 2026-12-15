@@ -1,4 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
+import { mintRunScopeGrant } from "../../core/run-scope";
 import { GET_PRESIGNED_URL } from "./get-presigned-url";
 
 describe("GET_PRESIGNED_URL", () => {
@@ -61,6 +62,52 @@ describe("GET_PRESIGNED_URL", () => {
       await expect(
         GET_PRESIGNED_URL.handler({ key: "_fs/shared/README.md" }, ctx),
       ).resolves.toHaveProperty("url");
+      expect(presignedGetUrl).toHaveBeenCalledTimes(2);
+    });
+
+    // No conversation in the scope, so no channel connection is looked up.
+    it("presigns for a conversation-scoped run only what it reaches", async () => {
+      const presignedGetUrl = mock(async () => "https://s3/x");
+      const ctx = {
+        auth: {
+          user: { id: "user-1" },
+          apiKey: {
+            id: "key-1",
+            name: "run",
+            userId: "user-1",
+            metadata: {
+              runScope: mintRunScopeGrant(
+                { canSend: false },
+                "org-a",
+                Date.now() + 60_000,
+              ),
+            },
+          },
+          boundThreadId: "thrd_1",
+        },
+        organization: { id: "org-a" },
+        access: { check: mock(async () => {}) },
+        objectStorage: { presignedGetUrl },
+      } as unknown as Parameters<typeof GET_PRESIGNED_URL.handler>[1];
+
+      for (const key of [
+        "_fs/outputs/thrd_1/report.md",
+        "_fs/home/dex/override.md",
+      ]) {
+        await expect(
+          GET_PRESIGNED_URL.handler({ key }, ctx),
+        ).resolves.toHaveProperty("url");
+      }
+      for (const key of [
+        "_fs/outputs/thrd_2/report.md",
+        "_fs/home/dex/conversations/conn_a~~conv_1/MEMORY.md",
+        "_fs/home/channels/media/whatsapp/conv_1/m/a.png",
+        "_fs/home/users/user-1/MEMORY.md",
+      ]) {
+        await expect(GET_PRESIGNED_URL.handler({ key }, ctx)).rejects.toThrow(
+          "No such file",
+        );
+      }
       expect(presignedGetUrl).toHaveBeenCalledTimes(2);
     });
   });

@@ -18,6 +18,7 @@
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
 import { requireOrganization } from "../../core/studio-context";
+import { hiddenByRunScope } from "../task-board/run-scope-filter";
 import { normalizeThreadForResponse } from "../thread/helpers";
 import { taskKey } from "@decocms/shared/task-key";
 
@@ -195,8 +196,14 @@ export const GLOBAL_SEARCH = defineTool({
     }
 
     if (tasksResult) {
-      totalCount += tasksResult.length;
-      for (const task of tasksResult) {
+      const outOfRunScope = await hiddenByRunScope(
+        ctx,
+        organization.id,
+        tasksResult.map((task) => task.id),
+      );
+      const tasks = tasksResult.filter((task) => !outOfRunScope.has(task.id));
+      totalCount += tasks.length;
+      for (const task of tasks) {
         items.push({
           type: "task",
           id: task.id,
