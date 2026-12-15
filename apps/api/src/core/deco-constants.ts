@@ -33,12 +33,17 @@ export function isDecoHostedMcp(connectionUrl: string | null): boolean {
 const DECO_OWNED_DOMAINS = ["decocms.com", "deco.cx"] as const;
 
 /**
- * Subtrees of a deco-owned domain that serve customer code: sandbox previews
- * (`{handle}.preview.decocms.com`, `{handle}.preview-studio.decocms.com`).
+ * Subtrees of a deco-owned domain that are excluded:
+ * - sandbox previews (`{handle}.preview.decocms.com`,
+ *   `{handle}.preview-studio.decocms.com`) serve customer code;
+ * - Studio deployments (`studio.decocms.com`, its PR previews, staging) run
+ *   the OAuth proxy, which relays a DCR body to wherever a connection points.
  */
-const CUSTOMER_CODE_DOMAINS = [
+const EXCLUDED_DECO_SUBDOMAINS = [
   "preview.decocms.com",
   "preview-studio.decocms.com",
+  "studio.decocms.com",
+  "studio-stg.decocms.com",
 ] as const;
 
 const isHostInDomain = (host: string, domain: string) =>
@@ -46,7 +51,7 @@ const isHostInDomain = (host: string, domain: string) =>
 
 /**
  * Check if a URL's hostname is a deco-owned domain or one of its subdomains,
- * excluding subtrees that serve customer code. Uses exact suffix matching on
+ * excluding subtrees that serve customer code or run Studio. Uses exact suffix matching on
  * the parsed hostname, so `evildecocms.com` and `decocms.com.evil.com` do not
  * match.
  */
@@ -61,6 +66,6 @@ export function isDecoOwnedHost(url: string | URL | null | undefined): boolean {
   host = host.toLowerCase().replace(/\.$/, "");
   return (
     DECO_OWNED_DOMAINS.some((domain) => isHostInDomain(host, domain)) &&
-    !CUSTOMER_CODE_DOMAINS.some((domain) => isHostInDomain(host, domain))
+    !EXCLUDED_DECO_SUBDOMAINS.some((domain) => isHostInDomain(host, domain))
   );
 }

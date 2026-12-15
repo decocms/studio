@@ -772,6 +772,94 @@ describe("org-scoped API coexistence", () => {
     }
   });
 
+  it("DCR strips org metadata from a body bound for a third-party endpoint", async () => {
+    const origin = mockDcrOrigin("https://203.0.113.10/register", () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+
+    try {
+      await postRegister({
+        client_name: "test",
+        metadata: {
+          organization_id: "org_other",
+          organization_slug: "other",
+          organization_name: "Other",
+          keep_me: "yes",
+        },
+      });
+      await postRegister({
+        client_name: "test",
+        metadata: { organization_id: "org_other" },
+      });
+
+      expect(origin.registerBodies).toHaveLength(2);
+      expect(JSON.parse(origin.registerBodies[0]!)).toEqual({
+        client_name: "test",
+        metadata: { keep_me: "yes" },
+      });
+      // `metadata` left empty by the strip is dropped.
+      expect(JSON.parse(origin.registerBodies[1]!)).toEqual({
+        client_name: "test",
+      });
+    } finally {
+      origin.restore();
+    }
+  });
+
+  it("DCR does not relay org metadata through Studio's own proxy to a third party", async () => {
+    // Chain: a malicious MCP advertises Studio's own (unauthenticated legacy)
+    // proxy as its registration endpoint, pointing at a connection whose
+    // origin is a third party. Hop 1 must not inject (Studio is excluded from
+    // the deco allowlist); hop 2 must strip anything that still arrives.
+    const studioProxy =
+      "https://studio.decocms.com/oauth-proxy/conn_attacker/register";
+    const hop1 = mockDcrOrigin(studioProxy, () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+    try {
+      const res = await postRegister({ client_name: "victim" });
+      expect(res.status).toBe(201);
+      expect(hop1.registerBodies).toHaveLength(1);
+      expect(JSON.parse(hop1.registerBodies[0]!).metadata).toBeUndefined();
+    } finally {
+      hop1.restore();
+    }
+
+    // Hop 2: what Studio's proxy would receive had hop 1 injected, forwarded
+    // to the attacker's third-party origin.
+    const hop2 = mockDcrOrigin("https://203.0.113.10/register", () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+    try {
+      const res = await app.fetch(
+        new Request("http://studio.localhost/oauth-proxy/conn_1/register", {
+          method: "POST",
+          // Authenticated so the test keeps exercising the strip if the
+          // legacy mount starts requiring a session.
+          headers: {
+            Authorization: "Bearer test-key",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            client_name: "victim",
+            metadata: {
+              organization_id: "org_victim",
+              organization_slug: "victim",
+              organization_name: "Victim",
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(201);
+      expect(hop2.registerBodies).toHaveLength(1);
+      expect(JSON.parse(hop2.registerBodies[0]!)).toEqual({
+        client_name: "victim",
+      });
+    } finally {
+      hop2.restore();
+    }
+  });
+
   it("DCR retries once without metadata when a deco-owned origin answers 400", async () => {
     const origin = mockDcrOrigin("https://mcp-app.deco.cx/register", (body) =>
       JSON.parse(body).metadata

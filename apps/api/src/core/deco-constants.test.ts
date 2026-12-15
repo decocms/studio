@@ -4,13 +4,12 @@ import { isDecoOwnedHost } from "./deco-constants";
 describe("isDecoOwnedHost", () => {
   it.each([
     "https://decocms.com/register",
-    "https://studio.decocms.com/oauth/register",
     "https://github-mcp.decocms.com/oauth/register",
     "https://control-plane.infra.deco.cx/register",
     "https://deco.cx",
     "https://system-health.infra.deco.cx/oauth/register",
     "https://MCP.DECOCMS.COM/register",
-    "https://studio.decocms.com./register",
+    "https://github-mcp.decocms.com./register",
   ])("matches %s", (url) => {
     expect(isDecoOwnedHost(url)).toBe(true);
   });
@@ -28,6 +27,11 @@ describe("isDecoOwnedHost", () => {
     "https://abc123.preview.decocms.com/register",
     "https://foo.myproj-a1b2c.preview.decocms.com/register",
     "https://h.preview-studio.decocms.com/register",
+    // Studio runs the OAuth proxy, which would relay the body onward.
+    "https://studio.decocms.com/oauth-proxy/conn_x/register",
+    "https://STUDIO.decocms.com./api/org/oauth-proxy/conn_x/register",
+    "https://pr-42.pr.studio.decocms.com/oauth-proxy/conn_x/register",
+    "https://studio-stg.decocms.com/oauth-proxy/conn_x/register",
     "https://example.com/decocms.com",
     "https://example.com/?host=deco.cx",
     "https://decocms.com@evil.com/register",
