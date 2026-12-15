@@ -44,7 +44,8 @@ export interface ConversationDisplay {
   avatar: { path: string; messageId: string } | null;
 }
 
-const isDirect = (kind: string) => DIRECT_KINDS.has(kind);
+export const isDirect = (kind: string | null) =>
+  kind !== null && DIRECT_KINDS.has(kind);
 
 /** A title the source really gave: not empty, and not just the id again. */
 function storedTitle(conversation: {

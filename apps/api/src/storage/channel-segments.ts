@@ -32,6 +32,8 @@ export interface SegmentedMessage {
   replyTo: string | null;
   /** A top-level message starts its own platform thread here. */
   topLevelThreads: boolean;
+  /** The trigger's `thread_id`: the Studio thread a new segment takes. */
+  adoptThreadId?: string | null;
 }
 
 export interface SegmentPlacement {
@@ -262,7 +264,18 @@ export class ChannelSegmentsStorage {
           scope_author_id:
             decision.kind === "new" ? decision.scope_author_id : null,
           native_thread: decision.key === threadKey,
-          thread_id: null,
+          // Only a thread the automation's runs may write: in its org, with
+          // its agent, started by its creator. Anything else is left unset,
+          // and the pump opens one.
+          thread_id: message.adoptThreadId
+            ? sql<string | null>`(SELECT t.id FROM threads t
+                JOIN automations a ON a.id = ${message.automationId}
+                WHERE t.id = ${message.adoptThreadId}
+                  AND t.organization_id = a.organization_id
+                  AND t.organization_id = ${message.organizationId}
+                  AND t.virtual_mcp_id = a.virtual_mcp_id
+                  AND t.created_by = a.created_by)`
+            : null,
           last_message_at: message.ts,
           delivered_through_id: null,
           closed_why: null,
@@ -273,6 +286,11 @@ export class ChannelSegmentsStorage {
             last_message_at: sql<Date>`greatest(channel_segments.last_message_at, excluded.last_message_at)`,
             closed_at: null,
             closed_why: null,
+            // One left without a thread (none to take then, or its thread
+            // deleted) takes the trigger's when it can now.
+            thread_id: sql<
+              string | null
+            >`coalesce(channel_segments.thread_id, excluded.thread_id)`,
           }),
         )
         .returning("id")
