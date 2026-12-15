@@ -44,6 +44,8 @@ const repositoryPageSchema = z.object({
   selectedRepositoryIds: z
     .array(z.number().int().positive().safe())
     .default([]),
+  /** Repositories the user sees in the installation but does not administer. */
+  nonAdminCount: z.number().int().nonnegative().default(0),
 });
 
 type RepositoryGrant = {
@@ -253,6 +255,12 @@ export function GithubConnectDialog({
             orgId={org.id}
             flowId={flowId}
             installationId={selectedInstallation}
+            account={
+              flow.data?.installations.find(
+                (installation) =>
+                  installation.installationId === selectedInstallation,
+              )?.login ?? ""
+            }
             busy={busy}
             changed={
               connect.error instanceof FlowError && connect.error.status === 409
@@ -360,6 +368,7 @@ function RepositoryGrantPicker({
   orgId,
   flowId,
   installationId,
+  account,
   busy,
   changed,
   onConnect,
@@ -369,6 +378,8 @@ function RepositoryGrantPicker({
   orgId: string;
   flowId: string;
   installationId: number;
+  /** The GitHub account or organization login of the installation. */
+  account: string;
   busy: boolean;
   changed: boolean;
   onConnect: (grant: RepositoryGrant) => void;
@@ -472,11 +483,11 @@ function RepositoryGrantPicker({
           ))}
           {choices.length === 0 && (
             <p className="text-sm text-muted-foreground">
-              {t(
-                debouncedQuery
-                  ? "settings.repositories.githubSearchNoMatches"
-                  : "settings.repositories.githubNoRepos",
-              )}
+              {debouncedQuery
+                ? t("settings.repositories.githubSearchNoMatches")
+                : first?.nonAdminCount
+                  ? t("settings.repositories.githubNoAdminRepos", { account })
+                  : t("settings.repositories.githubNoRepos")}
             </p>
           )}
         </div>
