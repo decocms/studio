@@ -74,6 +74,10 @@ describe("OrderMonitorStorage", () => {
       INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
       VALUES (${userId}, ${`${userId}@example.com`}, false, 'Order monitor', ${now}, ${now})
     `.execute(database.db);
+    await new OrganizationSettingsStorage(database.db).setIngestionConsent(
+      orgId,
+      { granted: true, by: userId, at: now },
+    );
     await insertConnection("conn_om_store", INGEST_URL, "active");
     await insertConnection("conn_om_paused", INGEST_URL, "inactive");
     await insertConnection(
@@ -98,6 +102,21 @@ describe("OrderMonitorStorage", () => {
         orgSlug: orgId,
       },
     ]);
+  });
+
+  test("leaves out the stores of an org that took its consent back, and takes them again when it consents", async () => {
+    const consent = (granted: boolean) =>
+      new OrganizationSettingsStorage(database.db).setIngestionConsent(orgId, {
+        granted,
+        by: userId,
+        at: new Date().toISOString(),
+      });
+    await consent(false);
+    expect(await storage.listIngestInstalls(VTEX_ONLY)).toEqual([]);
+    await consent(true);
+    expect(
+      (await storage.listIngestInstalls(VTEX_ONLY)).map((s) => s.connectionId),
+    ).toEqual(["conn_om_store"]);
   });
 
   describe("Shopify installs", () => {

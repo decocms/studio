@@ -16,6 +16,10 @@ export { ORGANIZATION_SETTINGS_UPDATE } from "./settings-update";
 export { ORGANIZATION_BLOCKS_EDITOR_SET } from "./blocks-editor-set";
 export { ORGANIZATION_PLAN_OBJECTIVE_SET } from "./plan-objective-set";
 export { ORGANIZATION_PLAN_OBJECTIVE_FIND } from "./plan-objective-find";
+export {
+  ORGANIZATION_INGESTION_CONSENT_GET,
+  ORGANIZATION_INGESTION_CONSENT_SET,
+} from "./ingestion-consent";
 export { PLAN_CASE_NEXT_QUESTION } from "./plan-case-question";
 
 // Domain management

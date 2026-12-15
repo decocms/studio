@@ -50,6 +50,7 @@ import * as migration310dmautomationsagain from "./310-dm-automations-again";
 import * as migration311channelhandovers from "./311-channel-handovers";
 import * as migration312channelsnativewebhooks from "./312-channels-native-webhooks";
 import * as migration313channelsegmentturns from "./313-channel-segment-turns";
+import * as migration314orgingestionconsent from "./314-org-ingestion-consent";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -661,6 +662,7 @@ const migrations: Record<string, Migration> = {
   "311-channel-handovers": migration311channelhandovers,
   "312-channels-native-webhooks": migration312channelsnativewebhooks,
   "313-channel-segment-turns": migration313channelsegmentturns,
+  "314-org-ingestion-consent": migration314orgingestionconsent,
 };
 
 export default migrations;

@@ -63,6 +63,8 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_BLOCKS_EDITOR_SET",
   "ORGANIZATION_PLAN_OBJECTIVE_SET",
   "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+  "ORGANIZATION_INGESTION_CONSENT_GET",
+  "ORGANIZATION_INGESTION_CONSENT_SET",
   "PLAN_CASE_NEXT_QUESTION",
   "PLAN_GOAL_LIST",
   "PLAN_GOAL_CREATE",
@@ -517,6 +519,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "ORGANIZATION_PLAN_OBJECTIVE_FIND",
     description:
       "Find the store goal in what the brand's people wrote and said",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INGESTION_CONSENT_GET",
+    description: "See whether store data may be ingested, and who decided",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INGESTION_CONSENT_SET",
+    description: "Allow or stop the ingestion of store data",
     category: "Organizations",
   },
   {
@@ -2411,6 +2423,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_PLAN_OBJECTIVE_SET",
       // Any member asks the AI for the store goal; proposes, never saves.
       "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+      // Any member decides for the org; who did is kept and shown.
+      "ORGANIZATION_INGESTION_CONSENT_GET",
+      "ORGANIZATION_INGESTION_CONSENT_SET",
       // Any member starts a business case; asks the fast tier, saves nothing.
       "PLAN_CASE_NEXT_QUESTION",
       // Any member reads, adds and picks Plan goals; rewording or archiving
