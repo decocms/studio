@@ -149,6 +149,8 @@ describe("Connection Tools", () => {
         alerts: null as never,
         channelAccounts: null as never,
         channels: null as never,
+        channelCredentials: null as never,
+        channelWebhooks: null as never,
         permissionRequests: null as never,
         organizationRoles: null as never,
         orgFsEntries: null as never,
