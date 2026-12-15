@@ -284,6 +284,8 @@ import {
 import {
   registerChannelEventWorkflow,
   setChannelEventRuntime,
+  PAUSED_STALE_MS,
+  resumeChannelEvents,
   setChannelEventStarter,
   startChannelEvent,
 } from "@/automations/channel-event-workflow";
@@ -319,6 +321,7 @@ import {
 } from "../dispatch-queue";
 import {
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
@@ -2171,6 +2174,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   // segments, and each segment's pump delivers a debounced turn to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
   setChannelEventRuntime({ db: database.db });
+  let pausedSweep: ReturnType<typeof setInterval> | undefined;
   setChannelSegmentPumpRuntime({
     segments: channelSegments,
     automations: automationsStorage,
@@ -2754,6 +2758,28 @@ export async function createApp(options: CreateAppOptions = {}) {
     // DBOS is up: a worker's batch is recorded as a workflow before the
     // route answers (`channel-event-workflow.ts`).
     setChannelEventStarter(startChannelEvent);
+    // Runs a shutdown paused and its pod never resumed (killed first) are
+    // resumed by any live pod: at boot, then every few minutes.
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE);
+    const sweepPausedChannelEvents = () =>
+      resumeChannelEvents(database.db)
+        .then((ids) => {
+          if (ids.length > 0) {
+            console.log(
+              `[channels] resumed ${ids.length} paused event(s)`,
+              ids,
+            );
+          }
+        })
+        .catch((err) =>
+          console.error("[channels] paused events not swept", err),
+        );
+    // initDbos is retried: one sweep timer.
+    if (!pausedSweep) {
+      void sweepPausedChannelEvents();
+      pausedSweep = setInterval(sweepPausedChannelEvents, PAUSED_STALE_MS);
+      pausedSweep.unref();
+    }
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,

@@ -137,13 +137,5 @@
  * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
  * file changes too, but only to export the model resolution its prepare step
  * already ran: the same steps, recording the same output.
- *
- * Version 21 adds `channelEventWorkflow`, which a worker's ingest request
- * now starts. Unlike 14, 16, 18 and 20, the bump is needed for its own
- * sake: a run paused at shutdown is resumed onto DBOS's internal queue,
- * which every pod dequeues for its own version, so without it a v20 pod
- * (mid-rollout, or after a rollback) would take a run it has no code for.
- * No existing workflow's steps change; their in-flight v20 instances strand
- * as with any bump.
  */
-export const DBOS_WORKFLOW_VERSION = "21";
+export const DBOS_WORKFLOW_VERSION = "20";

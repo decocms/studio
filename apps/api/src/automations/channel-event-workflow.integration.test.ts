@@ -10,6 +10,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Hono } from "hono";
+import { sql } from "kysely";
 import { createChannelEventsRoutes } from "@/api/routes/channels-events";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
@@ -20,7 +21,10 @@ import {
   seedCommonTestPgFixtures,
 } from "@/database/test-db-pg";
 import { buildDbosConfig } from "@/dbos/config";
-import { CHANNEL_SEGMENTS_QUEUE } from "@/dispatch-queue/queue-names";
+import {
+  CHANNEL_EVENTS_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
+} from "@/dispatch-queue/queue-names";
 import {
   type AutomationsStorage,
   createAutomationsStorage,
@@ -30,8 +34,10 @@ import { ChannelsStorage } from "@/storage/channels";
 import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
 import { offerIngestedMessages } from "./channel-message";
 import {
+  PAUSED_STALE_MS,
   pauseChannelEvents,
   registerChannelEventWorkflow,
+  resumeChannelEvents,
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
@@ -102,6 +108,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       partitionQueue: true,
       concurrency: 1,
     });
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE);
 
     setChannelEventRuntime({ db: database.db });
     setChannelSegmentPumpRuntime({
@@ -482,8 +489,13 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     ]);
   });
 
-  it("a run paused on the way out stops after its sleep, and resumed elsewhere stores the batch", async () => {
-    const { connection, post } = await setup();
+  /** A run of `body` on `connectionId` that keeps failing to store, while
+   *  the database fails; resolves once it has failed once. */
+  const failingRun = async (
+    connectionId: string,
+    post: (body: string) => Promise<Response> | Response,
+    body: string,
+  ) => {
     let failures = 0;
     setChannelEventRuntime({
       db: failing(() => {
@@ -491,21 +503,66 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
         return true;
       }),
     });
-    let id: string;
+    expect((await post(body)).status).toBe(200);
+    await until(async () => failures > 0);
+    const [run] = (await runsOf(connectionId)).filter(
+      (w) => w.status === "PENDING",
+    );
+    return run!.workflowID;
+  };
+
+  /** Stopped, as DBOS.shutdown() waits for: at its sleep's end. */
+  const stopped = async (id: string) => {
+    await expect(DBOS.retrieveWorkflow(id).getResult()).rejects.toThrow();
+    expect((await DBOS.getWorkflowStatus(id))?.status).toBe("CANCELLED");
+  };
+
+  it("a run paused on the way out stops after its sleep, and resumed for a live pod stores the batch", async () => {
+    const { connection, post } = await setup();
     try {
-      expect((await post(batch("m-1"))).status).toBe(200);
-      await until(async () => failures > 0);
-      const paused = await pauseChannelEvents(DBOS.executorID);
-      expect(paused).toHaveLength(1);
-      id = paused[0]!;
-      // It stops when its sleep ends: what DBOS.shutdown() waits for.
-      await expect(DBOS.retrieveWorkflow(id).getResult()).rejects.toThrow();
-      expect((await DBOS.getWorkflowStatus(id))?.status).toBe("CANCELLED");
+      const id = await failingRun(connection.id, post, batch("m-1"));
+      expect(await pauseChannelEvents(database.db, DBOS.executorID)).toEqual([
+        id,
+      ]);
+      await stopped(id);
+      setChannelEventRuntime({ db: database.db });
+      expect(await resumeChannelEvents(database.db, [id])).toEqual([id]);
+      // Once: a second resume (the force-exit's) finds it running.
+      expect(await resumeChannelEvents(database.db, [id])).toEqual([]);
+      await DBOS.retrieveWorkflow(id).getResult();
     } finally {
       setChannelEventRuntime({ db: database.db });
     }
-    await (await DBOS.resumeWorkflow(id)).getResult();
     expect(await storedIds(connection.id)).toEqual(["m-1"]);
+  }, 60_000);
+
+  it("the sweep resumes a run left paused past any grace period, never one cancelled on purpose", async () => {
+    const a = await setup();
+    const b = await setup();
+    let paused: string;
+    let cancelled: string;
+    try {
+      paused = await failingRun(a.connection.id, a.post, batch("m-1"));
+      expect(await pauseChannelEvents(database.db, DBOS.executorID)).toEqual([
+        paused,
+      ]);
+      await stopped(paused);
+      cancelled = await failingRun(b.connection.id, b.post, batch("m-2"));
+      await DBOS.cancelWorkflow(cancelled);
+      await stopped(cancelled);
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+    }
+    // Paused just now: its pod may still be stopping it.
+    expect(await resumeChannelEvents(database.db)).toEqual([]);
+    await sql`UPDATE dbos.workflow_status
+      SET updated_at = updated_at - ${PAUSED_STALE_MS + 1_000}
+      WHERE workflow_uuid IN (${paused}, ${cancelled})`.execute(database.db);
+    expect(await resumeChannelEvents(database.db)).toEqual([paused]);
+    await DBOS.retrieveWorkflow(paused).getResult();
+    expect(await storedIds(a.connection.id)).toEqual(["m-1"]);
+    expect((await DBOS.getWorkflowStatus(cancelled))?.status).toBe("CANCELLED");
+    expect(await storedIds(b.connection.id)).toEqual([]);
   }, 60_000);
 
   it("a hand-over whose batch can never be stored is answered 'none took it', so the worker answers", async () => {

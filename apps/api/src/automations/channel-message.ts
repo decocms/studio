@@ -563,7 +563,9 @@ async function offer(
               ? undefined
               : {
                   perConversationPerMinute: config.per_conversation_per_minute,
-                  now: new Date(now),
+                  // The rate is the real clock's; `now` may be when the
+                  // message came, for `max_age_s`.
+                  now: new Date(),
                 },
           );
         const pumpOf = (

@@ -120,9 +120,10 @@ DBOS.setConfig(
 );
 
 const { createApp } = await import("./api/app");
-const { pauseChannelEvents } = await import(
+const { pauseChannelEvents, resumeChannelEvents } = await import(
   "./automations/channel-event-workflow"
 );
+const { getDb } = await import("./database");
 const { isServerPath } = await import("./api/utils/paths");
 const { createAssetHandler, resolveClientDir } = await import(
   "@decocms/runtime/asset-server"
@@ -445,29 +446,20 @@ async function handOffInFlightThreadGates(executorId: string) {
   }
 }
 
-/** Resume, on a live pod (DBOS's internal queue, which every pod runs),
- *  the channelEvent runs this one paused on the way out
- *  (`pauseChannelEvents`): each goes on from its last step. */
-async function resumeChannelEventsElsewhere(ids: string[]) {
+/** Resume the channelEvent runs this process paused on the way out
+ *  (`pauseChannelEvents`), for a live pod; each goes on from its last
+ *  step. A run left paused (this process killed first) is resumed by a
+ *  live pod's sweep (`api/app.ts`). */
+async function resumePausedChannelEvents(ids: string[]) {
   if (ids.length === 0) return;
-  let client: Awaited<ReturnType<typeof DBOSClient.create>> | undefined;
   try {
-    client = await DBOSClient.create({
-      systemDatabaseUrl: withSslmode(
-        settings.databaseUrl,
-        settings.databasePgSsl,
-      ),
-      systemDatabaseSchemaName: "dbos",
-    });
-    await client.resumeWorkflows(ids);
+    const resumed = await resumeChannelEvents(getDb().db, ids);
     console.log(
-      `[shutdown] resumed ${ids.length} paused channel event(s) for a live executor:`,
-      ids,
+      `[shutdown] resumed ${resumed.length} paused channel event(s) for a live pod:`,
+      resumed,
     );
   } catch (err) {
-    console.error("[shutdown] channel event handoff failed:", err, ids);
-  } finally {
-    await client?.destroy().catch(() => {});
+    console.error("[shutdown] paused channel events not resumed:", err, ids);
   }
 }
 
@@ -482,9 +474,16 @@ async function gracefulShutdown(signal: string) {
   const graceMs = Number(process.env.SHUTDOWN_GRACE_SECONDS ?? 60) * 1_000;
   const forceExitMs = Math.max(graceMs - 5_000, 10_000);
 
+  // Paused before DBOS.shutdown(); resumed after it, or here when it
+  // outlasts the grace period. Safe while one still runs here: shutdown
+  // stopped this pod's queue polling first, and the process exits next.
+  let pausedEvents: string[] = [];
   const forceExitTimer = setTimeout(() => {
     console.error(`[shutdown] Timed out after ${forceExitMs}ms, forcing exit.`);
-    process.exit(1);
+    void Promise.race([
+      resumePausedChannelEvents(pausedEvents),
+      sleep(3_000),
+    ]).finally(() => process.exit(1));
   }, forceExitMs);
   forceExitTimer.unref?.();
 
@@ -521,12 +520,14 @@ async function gracefulShutdown(signal: string) {
     const executorId = DBOS.executorID;
     // DBOS.shutdown() waits for every running workflow, and a channelEvent
     // run retrying its store or offer sleeps between tries for up to an
-    // hour: paused first, each stops when its sleep ends (at most 30s), and
-    // a live pod resumes it below.
-    const pausedEvents = await pauseChannelEvents(executorId).catch((err) => {
-      console.error("[shutdown] channel events not paused:", err);
-      return [] as string[];
-    });
+    // hour: paused first, each stops at its next step or when its sleep
+    // ends (at most 30s), and is resumed for a live pod below.
+    pausedEvents = await pauseChannelEvents(getDb().db, executorId).catch(
+      (err) => {
+        console.error("[shutdown] channel events not paused:", err);
+        return [];
+      },
+    );
     // Drain DBOS before app.shutdown closes studio's pg pool — in-flight steps use it.
     await DBOS.shutdown();
     // Re-enqueue our own in-flight thread-gate gates so a live pod adopts them
@@ -534,7 +535,7 @@ async function gracefulShutdown(signal: string) {
     // thread). Runs after DBOS.shutdown() so our stopped poller can't re-grab
     // them. See handOffInFlightThreadGates for the full rationale.
     await handOffInFlightThreadGates(executorId);
-    await resumeChannelEventsElsewhere(pausedEvents);
+    await resumePausedChannelEvents(pausedEvents);
     await app.shutdown();
   } catch (err) {
     console.error("[shutdown] Error during shutdown:", err);

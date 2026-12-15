@@ -24,7 +24,8 @@
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { exponentialBackoffWithJitter } from "@decocms/shared/std";
-import type { Kysely } from "kysely";
+import { type Kysely, sql } from "kysely";
+import { CHANNEL_EVENTS_QUEUE } from "@/dispatch-queue/queue-names";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
@@ -249,6 +250,8 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     await DBOS.runStep(() => tidyStep(input.connectionId, stored.files), {
       name: "tidy",
       ...RETRIED,
+      // 2s + 4s + 8s of waits: a paused run stops at its next step.
+      maxAttempts: 4,
     });
   } catch (err) {
     // The messages are stored and offered; the next batch tidies again.
@@ -295,8 +298,8 @@ async function store(connectionId: string, events: unknown[]): Promise<Stored> {
 
 /**
  * The wait before a store's or an offer's next try: 2s, doubling, at most
- * 30s, so a run sleeping when its process shuts down wakes inside the grace
- * period and stops (`pauseChannelEvents`).
+ * 30s, so a run paused while it sleeps (`pauseChannelEvents`) stops soon
+ * after its process starts shutting down.
  */
 const backoff = (attempt: number) =>
   exponentialBackoffWithJitter(30_000, 2_000, attempt, 2, 0);
@@ -399,26 +402,67 @@ export async function startChannelEvent(
   return handle.workflowID;
 }
 
+/** Marks the runs `pauseChannelEvents` cancelled: only those are resumed,
+ *  never a run someone cancelled on purpose. */
+const PAUSED = JSON.stringify({ pausedAtShutdown: true });
+
+/** A paused run is resumed by the boot sweep once this old: past any
+ *  shutdown's grace period, so its pod no longer runs it. */
+export const PAUSED_STALE_MS = 5 * 60_000;
+
 /**
  * On the way out, before `DBOS.shutdown()`, which waits for every running
- * workflow: cancel this process's running runs, so each stops at its next
- * step, or when its sleep ends (`backoff`: at most 30s), inside the grace
- * period. Returns them, for a live process to resume from their last step
- * (`resumeWorkflows`).
+ * workflow: cancel this process's running runs, marked as paused. Each
+ * stops at its next step, or when its sleep ends (`backoff`: at most 30s),
+ * and `resumeChannelEvents` puts it back on the channel-events queue for a
+ * live pod. One statement, so a run is never cancelled unmarked; it mirrors
+ * DBOS 4.21.6's `cancelWorkflows`.
  */
 export async function pauseChannelEvents(
+  db: Kysely<Database>,
   executorId: string,
 ): Promise<string[]> {
-  const running = await DBOS.listWorkflows({
-    workflowName: "channelEventWorkflow",
-    status: "PENDING",
-    executorId,
-    loadInput: false,
-    loadOutput: false,
-  });
-  const ids = running.map((w) => w.workflowID);
-  for (const id of ids) await DBOS.cancelWorkflow(id);
-  return ids;
+  const { rows } = await sql<{ id: string }>`
+    UPDATE dbos.workflow_status
+    SET status = 'CANCELLED', queue_name = NULL, deduplication_id = NULL,
+        started_at_epoch_ms = NULL,
+        updated_at = (EXTRACT(EPOCH FROM now()) * 1000)::bigint,
+        completed_at = (EXTRACT(EPOCH FROM now()) * 1000)::bigint,
+        attributes = COALESCE(attributes, '{}'::jsonb) || ${PAUSED}::jsonb
+    WHERE name = 'channelEventWorkflow' AND status = 'PENDING'
+      AND executor_id = ${executorId}
+    RETURNING workflow_uuid AS id`.execute(db);
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Put paused runs back, unmarked, on the channel-events queue, which only
+ * pods with this workflow poll: each goes on from its last step. `ids`:
+ * those this process paused (its shutdown, or its force-exit); otherwise
+ * every paused run older than `PAUSED_STALE_MS` (the boot sweep: a pod
+ * killed before it resumed its own). Mirrors DBOS 4.21.6's
+ * `resumeWorkflows`; one statement, so a run is resumed once.
+ */
+export async function resumeChannelEvents(
+  db: Kysely<Database>,
+  ids?: string[],
+): Promise<string[]> {
+  if (ids?.length === 0) return [];
+  const which = ids
+    ? sql`workflow_uuid = ANY(${ids})`
+    : sql`updated_at < (EXTRACT(EPOCH FROM now()) * 1000)::bigint - ${PAUSED_STALE_MS}`;
+  const { rows } = await sql<{ id: string }>`
+    UPDATE dbos.workflow_status
+    SET status = 'ENQUEUED', queue_name = ${CHANNEL_EVENTS_QUEUE},
+        recovery_attempts = 0, workflow_deadline_epoch_ms = NULL,
+        deduplication_id = NULL, started_at_epoch_ms = NULL,
+        updated_at = (EXTRACT(EPOCH FROM now()) * 1000)::bigint,
+        completed_at = NULL,
+        attributes = attributes - 'pausedAtShutdown'
+    WHERE name = 'channelEventWorkflow' AND status = 'CANCELLED'
+      AND attributes @> ${PAUSED}::jsonb AND ${which}
+    RETURNING workflow_uuid AS id`.execute(db);
+  return rows.map((r) => r.id);
 }
 
 /** A hand-over's answer, or null when none came within `timeoutMs`. */
