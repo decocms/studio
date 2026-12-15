@@ -36,13 +36,21 @@ type CheckoutBranchParams struct {
 	// RunNetwork runs a step that talks to the remote (the `ls-remote` probe,
 	// the fetch) and returns its exit code and output, so a transient network
 	// failure can be told apart from an auth or not-found error and retried.
-	// Optional: without it those steps go through RunStep and are not retried.
+	// It should kill the step when Ctx is done: these steps never write the
+	// working tree, so stopping one costs nothing. Optional: without it those
+	// steps go through RunStep and are not retried.
 	RunNetwork func(argv []string) (int, string)
 	Log        func(message string)
 	// Ctx abandons the checkout: a retry wait returns at once and no further
 	// step starts. Cancelled on shutdown and when the configured branch moves
 	// on. Nil means context.Background().
 	Ctx context.Context
+	// WriteTree runs write, the steps that change the working tree (the
+	// checkout and the stash around it), or returns ctx.Err() without running
+	// it once ctx is done. step names it for logs. Optional; the orchestrator
+	// sets it so shutdown can tell whether a tree write is in flight and know
+	// that none starts after it cancels.
+	WriteTree func(ctx context.Context, step string, write func() int) (int, error)
 }
 
 func (p CheckoutBranchParams) ctx() context.Context {
@@ -101,13 +109,17 @@ func IsTransientNetworkError(output string) bool {
 //
 // When ctx is done, a wait in progress ends at once and no further attempt
 // runs: RetryNetwork returns the last attempt's result with ctx.Err(). A step
-// already running is not interrupted.
+// already running is up to run to stop (SpawnStepArgvContext kills it); one
+// that fails after ctx is done is reported as ctx.Err() too, not retried.
 func RetryNetwork(ctx context.Context, run func() (int, string), onRetry func(delay time.Duration, attempt, attempts int)) (int, string, error) {
 	if err := ctx.Err(); err != nil {
 		return -1, "", err
 	}
 	code, output := run()
 	for i, delay := range NetworkRetryDelays {
+		if code != 0 && ctx.Err() != nil {
+			return code, output, ctx.Err()
+		}
 		if code == 0 || !IsTransientNetworkError(output) {
 			break
 		}
@@ -122,6 +134,9 @@ func RetryNetwork(ctx context.Context, run func() (int, string), onRetry func(de
 		case <-timer.C:
 		}
 		code, output = run()
+	}
+	if code != 0 && ctx.Err() != nil {
+		return code, output, ctx.Err()
 	}
 	return code, output, nil
 }
@@ -161,6 +176,20 @@ func probeRemoteBranch(p CheckoutBranchParams, argv []string) (int, error) {
 	return runNetworkStep(p, argv, lsRemoteNoMatch)
 }
 
+// switchTree runs checkoutStashingBlockers through p.WriteTree. Once started
+// it runs to the end: a checkout or stash cut off halfway leaves a tree worse
+// than either branch.
+func (p CheckoutBranchParams) switchTree(target string, checkout []string) (int, error) {
+	write := func() int { return checkoutStashingBlockers(p, target, checkout) }
+	if p.WriteTree != nil {
+		return p.WriteTree(p.ctx(), "checkout "+target, write)
+	}
+	if err := p.ctx().Err(); err != nil {
+		return -1, err
+	}
+	return write(), nil
+}
+
 // abandoned wraps the reason a checkout stopped early. Callers test it with
 // errors.Is(err, context.Canceled).
 func abandoned(branch string, err error) error {
@@ -198,10 +227,11 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		if code != 0 {
 			return fmt.Errorf("git fetch origin %s exited %d", p.Branch, code)
 		}
-		if err := p.ctx().Err(); err != nil {
+		code, err = p.switchTree("refs/remotes/origin/"+p.Branch, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+p.Branch))
+		if err != nil {
 			return abandoned(p.Branch, err)
 		}
-		if code := checkoutStashingBlockers(p, "refs/remotes/origin/"+p.Branch, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+p.Branch)); code != 0 {
+		if code != 0 {
 			return fmt.Errorf("git checkout -B %s exited %d", p.Branch, code)
 		}
 		return nil
@@ -213,7 +243,11 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		}
 		if localBranchExists(p.RepoDir, p.Branch) {
 			p.Log(fmt.Sprintf("[orchestrator] branch '%s' not on remote; checking out local branch\r\n", p.Branch))
-			if code := checkoutStashingBlockers(p, "refs/heads/"+p.Branch, git("checkout", p.Branch)); code != 0 {
+			code, err := p.switchTree("refs/heads/"+p.Branch, git("checkout", p.Branch))
+			if err != nil {
+				return abandoned(p.Branch, err)
+			}
+			if code != 0 {
 				return fmt.Errorf("git checkout %s exited %d", p.Branch, code)
 			}
 			return nil
@@ -230,10 +264,11 @@ func CheckoutBranch(p CheckoutBranchParams) error {
 		if code != 0 {
 			return fmt.Errorf("git fetch origin %s exited %d", defaultBranch, code)
 		}
-		if err := p.ctx().Err(); err != nil {
+		code, err = p.switchTree("refs/remotes/origin/"+defaultBranch, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+defaultBranch))
+		if err != nil {
 			return abandoned(p.Branch, err)
 		}
-		if code := checkoutStashingBlockers(p, "refs/remotes/origin/"+defaultBranch, git("checkout", "-B", p.Branch, "refs/remotes/origin/"+defaultBranch)); code != 0 {
+		if code != 0 {
 			return fmt.Errorf("git checkout -B %s exited %d", p.Branch, code)
 		}
 		return nil

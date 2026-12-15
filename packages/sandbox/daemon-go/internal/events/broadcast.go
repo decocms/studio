@@ -41,6 +41,9 @@ type Broadcaster struct {
 	// waits for more output before it goes out as is. Zero means
 	// DefaultIdleFlush.
 	IdleFlush time.Duration
+	// MaxHold caps how long a held tail waits while writes keep coming (each
+	// write restarts the IdleFlush wait). Zero means DefaultMaxHold.
+	MaxHold time.Duration
 
 	// streams holds one redacting stream per (source, ChunkOpts.Stream);
 	// guarded by mu.
@@ -52,6 +55,13 @@ type Broadcaster struct {
 // write (pipe reads arrive microseconds apart) are joined before redaction.
 const DefaultIdleFlush = 100 * time.Millisecond
 
+// DefaultMaxHold bounds the hold for a writer that never pauses for IdleFlush
+// and never writes whitespace (a dot reporter, a `.....` progress bar). Once
+// it passes, only what redact.Stream.Release says cannot become a credential
+// goes out; a token-shaped tail still waits for the idle flush, whitespace or
+// the stream's size bound.
+const DefaultMaxHold = time.Second
+
 // sourceStream carries one stream's unterminated tail between chunks. Its mu
 // is held while a chunk is redacted and emitted, so a source's output keeps
 // its order even when the idle flush races a new chunk. Lock order: a
@@ -61,6 +71,9 @@ type sourceStream struct {
 	stream    redact.Stream
 	tee       bool
 	lastWrite time.Time
+	// heldSince is when the current held tail started waiting; zero when
+	// nothing is held.
+	heldSince time.Time
 	timer     *time.Timer
 }
 
@@ -122,7 +135,9 @@ type streamKey struct{ source, stream string }
 // writers hand over raw pipe reads (/bash, /exec, install, the dev server), and
 // a read boundary can fall inside a token, so redaction runs on a per-source
 // redact.Stream: the trailing word of a chunk is held until the next chunk
-// completes it, the source ends (FlushSource), or IdleFlush passes.
+// completes it, the source ends (FlushSource), or IdleFlush passes. A writer
+// that never pauses that long gets what cannot be a credential out after
+// MaxHold.
 func (b *Broadcaster) BroadcastChunk(source, data string, opts ...ChunkOpts) {
 	if data == "" {
 		return
@@ -140,15 +155,31 @@ func (b *Broadcaster) BroadcastChunk(source, data string, opts ...ChunkOpts) {
 	}
 	if !s.stream.Pending() {
 		s.tee = false
+		s.heldSince = time.Time{}
 		return
 	}
 	s.tee = tee
-	s.lastWrite = time.Now()
-	idle := b.idleFlush()
+	now := time.Now()
+	s.lastWrite = now
+	if s.heldSince.IsZero() {
+		s.heldSince = now
+	}
+	b.arm(source, s, now)
+}
+
+// arm schedules flushIdle for when s's held tail is next due: IdleFlush after
+// the last write, or MaxHold after the hold began, whichever comes first.
+// Caller holds s.mu.
+func (b *Broadcaster) arm(source string, s *sourceStream, now time.Time) {
+	delay := b.idleFlush() - now.Sub(s.lastWrite)
+	if capIn := b.maxHold() - now.Sub(s.heldSince); capIn < delay {
+		delay = capIn
+	}
+	delay = max(delay, 0)
 	if s.timer == nil {
-		s.timer = time.AfterFunc(idle, func() { b.flushIdle(source, s) })
+		s.timer = time.AfterFunc(delay, func() { b.flushIdle(source, s) })
 	} else {
-		s.timer.Reset(idle)
+		s.timer.Reset(delay)
 	}
 }
 
@@ -177,12 +208,31 @@ func (b *Broadcaster) FlushSource(source string) {
 func (b *Broadcaster) flushIdle(source string, s *sourceStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// A chunk that landed while this callback waited for the lock re-armed
-	// the timer; let that run instead.
-	if time.Since(s.lastWrite) < b.idleFlush() {
+	if !s.stream.Pending() {
 		return
 	}
-	b.drain(source, s)
+	now := time.Now()
+	if now.Sub(s.lastWrite) >= b.idleFlush() {
+		b.drain(source, s)
+		return
+	}
+	// A chunk that landed while this callback waited for the lock re-armed
+	// the timer; let that run instead.
+	if now.Sub(s.heldSince) < b.maxHold() {
+		return
+	}
+	// Writes keep coming without whitespace: emit what cannot be the start of
+	// a credential and start a new hold for the rest.
+	if out := s.stream.Release(); out != "" {
+		b.emit(source, out, s.tee)
+	}
+	if !s.stream.Pending() {
+		s.tee = false
+		s.heldSince = time.Time{}
+		return
+	}
+	s.heldSince = now
+	b.arm(source, s, now)
 }
 
 // drain emits s's held tail. Caller holds s.mu.
@@ -191,6 +241,7 @@ func (b *Broadcaster) drain(source string, s *sourceStream) {
 		b.emit(source, out, s.tee)
 	}
 	s.tee = false
+	s.heldSince = time.Time{}
 }
 
 func (b *Broadcaster) idleFlush() time.Duration {
@@ -198,6 +249,13 @@ func (b *Broadcaster) idleFlush() time.Duration {
 		return b.IdleFlush
 	}
 	return DefaultIdleFlush
+}
+
+func (b *Broadcaster) maxHold() time.Duration {
+	if b.MaxHold > 0 {
+		return b.MaxHold
+	}
+	return DefaultMaxHold
 }
 
 func (b *Broadcaster) sourceStream(k streamKey) *sourceStream {

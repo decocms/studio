@@ -100,10 +100,14 @@ func TestFlushSourceEmitsTheHeldTail(t *testing.T) {
 }
 
 // Run with -race: concurrent writers, each its own stream, sharing sources
-// and racing the idle flush.
+// and racing the hold-cap timer. The cap, not the idle flush: an idle flush
+// landing between the two halves of a write emits the first half by design,
+// so a 1ms IdleFlush made this test flaky (as did one writer's FlushSource
+// draining the other writer's half token on a shared source).
 func TestBroadcastChunkConcurrentSources(t *testing.T) {
 	b := NewBroadcaster(1 << 20)
-	b.IdleFlush = time.Millisecond
+	b.IdleFlush = time.Hour
+	b.MaxHold = time.Millisecond
 	c := b.Register()
 	done := make(chan struct{})
 	var frames strings.Builder
@@ -127,10 +131,14 @@ func TestBroadcastChunkConcurrentSources(t *testing.T) {
 				b.BroadcastChunk(source, line[:cut], opts)
 				b.BroadcastChunk(source, line[cut:], opts)
 			}
-			b.FlushSource(source)
 		}(w)
 	}
 	wg.Wait()
+	// After the writers: FlushSource drains every stream of a source, and
+	// two writers share each source here.
+	for s := 0; s < 3; s++ {
+		b.FlushSource(fmt.Sprintf("task-%d", s))
+	}
 	time.Sleep(10 * time.Millisecond)
 	b.Unregister(c)
 	<-done
@@ -154,6 +162,44 @@ func TestBroadcastChunkKeepsPipesOfOneSourceApart(t *testing.T) {
 		t.Fatalf("token leaked: %q", got)
 	}
 	if got != "warn: slow\ntoken=ghs_***\n" {
+		t.Fatalf("replay = %q", got)
+	}
+}
+
+// A dot reporter writes faster than IdleFlush and never writes whitespace;
+// its dots must still show up once MaxHold passes.
+func TestBroadcastChunkCapsTheHoldForAnUnpausedWriter(t *testing.T) {
+	b := NewBroadcaster(64 * 1024)
+	b.IdleFlush = time.Hour
+	b.MaxHold = 30 * time.Millisecond
+	b.BroadcastChunk("test", "running ", ChunkOpts{Tee: false})
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(replayOf(b, "test"), "..........") {
+		if time.Now().After(deadline) {
+			t.Fatalf("dots still held: %q", replayOf(b, "test"))
+		}
+		b.BroadcastChunk("test", ".", ChunkOpts{Tee: false})
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// The cap must not let a token out, even one that trickles in a byte at a
+// time across several holds.
+func TestBroadcastChunkCapKeepsATricklingTokenWhole(t *testing.T) {
+	b := NewBroadcaster(64 * 1024)
+	b.IdleFlush = time.Hour
+	b.MaxHold = 5 * time.Millisecond
+	line := "....x-access-token:" + fakeStreamToken + " ....." + fakeStreamToken + "\n"
+	for i := 0; i < len(line); i++ {
+		b.BroadcastChunk("test", line[i:i+1], ChunkOpts{Tee: false})
+		time.Sleep(time.Millisecond)
+	}
+	b.FlushSource("test")
+	got := replayOf(b, "test")
+	if strings.Contains(got, "FAKE") || strings.Contains(got, "fake") {
+		t.Fatalf("token leaked through the hold cap: %q", got)
+	}
+	if got != "....x-access-token:*** .....ghs_***\n" {
 		t.Fatalf("replay = %q", got)
 	}
 }

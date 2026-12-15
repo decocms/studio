@@ -163,3 +163,45 @@ func contains(argv []string, s string) bool {
 	}
 	return false
 }
+
+// A step killed because ctx was cancelled fails with output that is not a
+// network error; it must read as abandoned, not as a failed checkout.
+func TestRetryNetworkReportsAKilledStepAsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	code, _, err := RetryNetwork(ctx, func() (int, string) {
+		cancel()
+		return 137, ""
+	}, nil)
+	if !errors.Is(err, context.Canceled) || code != 137 {
+		t.Fatalf("code=%d err=%v, want 137 and context.Canceled", code, err)
+	}
+}
+
+// The checkout and stash go through WriteTree, which can refuse them.
+func TestCheckoutBranchWritesTheTreeThroughWriteTree(t *testing.T) {
+	var steps []string
+	var wrote []string
+	err := CheckoutBranch(CheckoutBranchParams{
+		RepoDir: t.TempDir(),
+		Branch:  "feature-x",
+		RunStep: func(argv []string) int {
+			steps = append(steps, strings.Join(argv, " "))
+			return 0
+		},
+		RunNetwork: func(argv []string) (int, string) { return 0, "" },
+		Log:        func(string) {},
+		WriteTree: func(ctx context.Context, step string, write func() int) (int, error) {
+			wrote = append(wrote, step)
+			return -1, context.Canceled
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want an abandoned checkout", err)
+	}
+	if len(wrote) != 1 || wrote[0] != "checkout refs/remotes/origin/feature-x" {
+		t.Fatalf("WriteTree steps = %v", wrote)
+	}
+	if len(steps) != 0 {
+		t.Fatalf("ran tree steps outside WriteTree: %v", steps)
+	}
+}

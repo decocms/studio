@@ -451,15 +451,20 @@ func (m *TaskManager) finalize(task *taskInternal, exitCode int) {
 	now := time.Now().UnixMilli()
 	task.finishedAt = &now
 	task.result = TaskResult{ExitCode: exitCode, Status: status, TimedOut: task.timedOut}
-	close(task.done)
 	phaseID := task.phaseID
 	summary := m.summarizeLocked(task)
 	handlers := append([]func(TaskSummary){}, m.exitHandlers...)
 	m.mu.Unlock()
 
+	// Before done closes: a ReplaceByLogName spawn waits on done and then
+	// writes its header under the same LogName. Flushing after that would put
+	// this task's last output below the new header, and could drain the new
+	// task's held tail in the middle of a token. Outside m.mu: the flush emits
+	// to observers that may call back into the TaskManager.
 	if task.spec.LogName != "" && m.deps.FlushChunks != nil {
 		m.deps.FlushChunks(task.spec.LogName)
 	}
+	close(task.done)
 	task.tee.Close()
 	if phaseID != "" && m.deps.PhaseManager != nil {
 		if status == StatusExited || status == StatusKilled {

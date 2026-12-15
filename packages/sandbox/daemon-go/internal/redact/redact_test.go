@@ -277,3 +277,52 @@ func TestStreamBoundsAnEndlessRun(t *testing.T) {
 		t.Fatalf("held %d bytes", len(s.pending))
 	}
 }
+
+// Release may run between any two reads (the broadcaster's hold cap); wherever
+// it runs, no secret may get out, and words that cannot hold one go out.
+func TestStreamReleaseNeverSplitsACredential(t *testing.T) {
+	inputs := []string{
+		"[remote] https://x-access-token:" + fakeAppToken + "@github.com/o/r.git fetched\n",
+		"....url=https://u:" + fakePat + "@h/x\r\n",
+		"....GH_TOKEN=" + fakeFinePat + "\n",
+		"....%3A" + fakeAppToken + "....\n",
+		"$ curl -H 'Authorization: Bearer " + fakeGlPat + "' https://api\n",
+		"..see.https%3A%2F%2Fx-access-token%3A" + fakeAppToken + "%40github.com%2Fo now",
+		"..x-access-token:" + fakeAppToken + "\n",
+	}
+	secrets := []string{"FAKEfake", "fakefake", fakeGlPat[len("glpat-"):]}
+	for _, in := range inputs {
+		want := Credentials(in)
+		for i := 0; i <= len(in); i++ {
+			for j := i; j <= len(in); j++ {
+				var s Stream
+				got := s.Push(in[:i]) + s.Release() + s.Push(in[i:j]) + s.Release() + s.Push(in[j:]) + s.Drain()
+				for _, secret := range secrets {
+					if strings.Contains(got, secret) {
+						t.Fatalf("release at %d and %d leaked %q: %q", i, j, secret, got)
+					}
+				}
+				if got != want {
+					t.Fatalf("release at %d and %d of %q\n got %q\nwant %q", i, j, in, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestStreamReleaseEmitsProgressDots(t *testing.T) {
+	var s Stream
+	if got := s.Push("Running tests ....."); got != "Running tests " {
+		t.Fatalf("push got %q", got)
+	}
+	if got := s.Release(); got != "....." {
+		t.Fatalf("release got %q", got)
+	}
+	s.Push("..F..gh")
+	if got := s.Release(); got != "..F.." {
+		t.Fatalf("release kept too little or too much: %q", got)
+	}
+	if got := s.Drain(); got != "gh" {
+		t.Fatalf("drain got %q", got)
+	}
+}

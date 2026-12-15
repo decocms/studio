@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -100,7 +101,7 @@ func TestCheckoutLogOmitsCredentials(t *testing.T) {
 
 func TestRunRedactedStepRedactsOutput(t *testing.T) {
 	var log chunkLog
-	code := runRedactedStep(
+	code := runRedactedStep(context.Background(),
 		[]string{"sh", "-c", `printf 'remote: https://x-access-token:%s@github.com/o/r.git\n' "$0" >&2`, fakeCloneToken},
 		log.add, normalizeCarriageReturns,
 	)

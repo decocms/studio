@@ -156,6 +156,88 @@ func (s *Stream) Drain() string {
 // Pending reports whether Push is holding anything back.
 func (s *Stream) Pending() bool { return s.pending != "" }
 
+// Release emits the part of the held tail that no later data can turn into a
+// credential, and keeps holding the rest. It is for a writer that keeps
+// streaming without whitespace (a dot reporter, a `.....` progress bar), whose
+// tail would otherwise wait for whitespace or maxPending.
+//
+// It keeps the tail from the earliest point a match could still start: the
+// trailing run of token bytes (with a `%` right before it, which may begin the
+// `%XX` a token can follow), and the last URL scheme, `x-access-token` or
+// `Authorization` marker, whole or cut off at the end. Splitting there can
+// change how an output is chunked, never what a credential is redacted to.
+func (s *Stream) Release() string {
+	cut := releaseCut(s.pending)
+	if cut == 0 {
+		return ""
+	}
+	out := s.pending[:cut]
+	s.pending = strings.Clone(s.pending[cut:])
+	return Credentials(out)
+}
+
+// holdMarkers are the parts of a pattern that a match can run on from without
+// whitespace, lowercase. A token prefix needs no entry: it is all token bytes.
+var holdMarkers = []string{"://", "%3a%2f%2f", "x-access-token", "authorization"}
+
+func isTokenByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_' || c == '-'
+}
+
+func isSchemeByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '+' || c == '.' || c == '-'
+}
+
+func isLetter(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}
+
+// releaseCut returns how much of a held tail Release can emit.
+func releaseCut(s string) int {
+	cut := len(s)
+	for cut > 0 && isTokenByte(s[cut-1]) {
+		cut--
+	}
+	if cut > 0 && s[cut-1] == '%' {
+		cut--
+	}
+	for _, m := range holdMarkers {
+		at := markerStart(s, m)
+		if at < 0 {
+			continue
+		}
+		if m == "://" || m == "%3a%2f%2f" {
+			// The scheme before it is part of the match: from its first letter.
+			start := at
+			for start > 0 && isSchemeByte(s[start-1]) {
+				start--
+			}
+			for start < at && !isLetter(s[start]) {
+				start++
+			}
+			at = start
+		}
+		if at < cut {
+			cut = at
+		}
+	}
+	return cut
+}
+
+// markerStart is the index of the last whole occurrence of marker in s, or
+// failing that of the longest prefix of marker that s ends with; -1 for none.
+func markerStart(s, marker string) int {
+	if i := lastIndexFold(s, marker); i >= 0 {
+		return i
+	}
+	for k := min(len(marker)-1, len(s)); k > 0; k-- {
+		if hasPrefixFold(s[len(s)-k:], marker[:k]) {
+			return len(s) - k
+		}
+	}
+	return -1
+}
+
 func isSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
 }
