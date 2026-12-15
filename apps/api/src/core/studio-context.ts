@@ -570,7 +570,7 @@ export interface StudioContext {
     conn: Parameters<typeof createMCPProxy>[0],
   ) => ReturnType<typeof createMCPProxy>;
 
-  // Client pool for STDIO connection reuse (LRU cache); createTransport runs only on a cache miss
+  // Per-request pool of outbound HTTP/SSE clients, closed once idle; createTransport runs only on a cache miss
   getOrCreateClient: <T extends Transport>(
     createTransport: () => T | Promise<T>,
     key: string,

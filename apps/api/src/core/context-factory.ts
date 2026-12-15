@@ -728,7 +728,10 @@ import {
   OrgScopedAsyncResearchJobStorage,
   SqlAsyncResearchJobStorage,
 } from "@/storage/async-research-jobs";
-import { createClientPool } from "@/mcp-clients/outbound/client-pool";
+import {
+  createClientPool,
+  OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+} from "@/mcp-clients/outbound/client-pool";
 import { AIProviderKeyStorage } from "@/storage/ai-provider-keys";
 import { SecretStorage } from "@/storage/secrets";
 import { OrgFileConfigStorage } from "@/storage/org-file-configs";
@@ -1861,7 +1864,11 @@ export async function createStudioContextFactory(
     // request cycle (e.g., virtual MCP calling multiple tools on the same connection).
     // Must NOT be a singleton — per-request Studio token headers get baked into
     // the transport at creation time and would go stale across requests.
-    const clientPool = createClientPool();
+    // Nothing disposes it when the request ends (streamed responses outlive the
+    // handler), so idle clients close themselves instead of staying connected.
+    const clientPool = createClientPool({
+      idleTimeoutMs: OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+    });
     // Authenticate request (OAuth session or API key)
     const authResult = req
       ? await config.observability.tracer.startActiveSpan(

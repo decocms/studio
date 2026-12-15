@@ -2263,7 +2263,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     } finally {
       // Fire-and-forget: await pending SWR revalidations with a timeout.
       // Keeps ctx (and its client pool) alive via closure while revalidations complete.
-      // No pool disposal — pool was never disposed and SSE/streaming connections depend on it.
+      // No pool disposal here: streamed responses still use the pool after next()
+      // returns. Pooled clients close themselves once idle (see client-pool.ts).
       const revalidations = studioCtx.pendingRevalidations;
       if (revalidations.length > 0) {
         const REVALIDATION_TIMEOUT_MS = 30_000;
