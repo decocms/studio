@@ -32,3 +32,11 @@ controller:
   # Extra labels for the controller Pod template (merged with the
   # built-in `app: agent-sandbox-controller`).
   podLabels: {}
+  # Controller pod placement, e.g. to pin it to a dedicated NodePool:
+  #   nodeSelector:
+  #     decocms.com/nodepool: studio
+  #   tolerations:
+  #     - {key: decocms.com/studio, operator: Equal, value: "true", effect: NoSchedule}
+  # Empty default — the scheduler picks, as before.
+  nodeSelector: {}
+  tolerations: []

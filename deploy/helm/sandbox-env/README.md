@@ -286,7 +286,9 @@ See `values.yaml` for the full set. The most-tuned ones:
 | `warmPool.autoscaling.enabled` | `false` | HPA; requires at least one explicit metric |
 | `nodePlaceholder.enabled` / `nodePlaceholder.replicas` | `false` / `2` | node "balloon": warm NODE capacity so warm-pool refill / cold claims skip the Karpenter wait; placement defaults to the sandbox `nodeSelector`/`tolerations` |
 | `previewGateway.enabled` | `false` | wildcard `*.preview.<domain>` Gateway + cert |
+| `previewGateway.nodeSelector` / `previewGateway.tolerations` | `{}` / `[]` | placement of the Envoy Deployment Istio generates for the Gateway (rendered as a `<gateway>-params` ConfigMap + `infrastructure.parametersRef`) |
 | `housekeeper.enabled` | `false` | idle-claim and orphan cleanup CronJob |
+| `housekeeper.nodeSelector` / `housekeeper.tolerations` | `{}` / `[]` | placement of the sweep Job's pod |
 | `housekeeper.renewSlackSeconds` | `60` | how far past `idleTtlSeconds` a renewal sets the claim deadline, so the graceful reap wins the race; keep >= the sweep interval |
 | `housekeeper.renewActiveSeconds` | `120` | renew a claim's `shutdownTime` while its daemon is still serving traffic (keeps directly-opened preview URLs alive); `0` disables |
 | `mesh.namespace` | `deco-studio` | studio release namespace (this env's) |

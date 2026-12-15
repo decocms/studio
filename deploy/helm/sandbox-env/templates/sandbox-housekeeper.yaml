@@ -96,6 +96,14 @@ spec:
         spec:
           serviceAccountName: {{ include "sandbox-env.housekeeperName" . }}
           restartPolicy: Never
+          {{- with .Values.housekeeper.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.housekeeper.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           securityContext:
             runAsNonRoot: true
             runAsUser: 1001

@@ -193,6 +193,17 @@ awk '
         print "        {{- toYaml . | nindent 8 }}"
         print "      {{- end }}"
       }
+      # Placement hooks (`controller.nodeSelector` / `controller.tolerations`).
+      if (is_dep && buf[i] ~ /^      serviceAccountName: agent-sandbox-controller[[:space:]]*$/) {
+        print "      {{- with .Values.controller.nodeSelector }}"
+        print "      nodeSelector:"
+        print "        {{- toYaml . | nindent 8 }}"
+        print "      {{- end }}"
+        print "      {{- with .Values.controller.tolerations }}"
+        print "      tolerations:"
+        print "        {{- toYaml . | nindent 8 }}"
+        print "      {{- end }}"
+      }
     }
     print "---"
     n = 0
@@ -203,8 +214,9 @@ awk '
 ' "${WORK}/manifest.yaml" > "${WORK}/manifest.patched.yaml"
 sed -i.bak -e '$d' "${WORK}/manifest.patched.yaml" && rm "${WORK}/manifest.patched.yaml.bak"
 mv "${WORK}/manifest.patched.yaml" "${WORK}/manifest.yaml"
-if ! grep -q 'Values.controller.podLabels' "${WORK}/manifest.yaml"; then
-  err "post-patch: controller podLabels/podAnnotations hooks were not injected"
+if ! grep -q 'Values.controller.podLabels' "${WORK}/manifest.yaml" \
+  || ! grep -q 'Values.controller.nodeSelector' "${WORK}/manifest.yaml"; then
+  err "post-patch: controller podLabels/podAnnotations/placement hooks were not injected"
   err "  upstream may have changed the Deployment pod-template labels;"
   err "  inspect ${WORK}/manifest.yaml and update the awk patch in this script"
   exit 1

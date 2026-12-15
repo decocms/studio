@@ -9,6 +9,12 @@ description: |
   releases coexist in the shared `agent-sandbox-system` namespace.
   Requires the sandbox-operator chart to already be installed.
 type: application
+# 0.21.0: placement for the two non-sandbox workloads, both default empty
+# (renders nothing new). `previewGateway.nodeSelector` / `.tolerations` render a
+# `<gateway>-params` ConfigMap and point the Gateway's
+# `infrastructure.parametersRef` at it, so Istio's generated Envoy Deployment
+# lands where you say; `housekeeper.nodeSelector` / `.tolerations` place the
+# sweep Job's pod.
 # 0.20.0: `goldenUploader.affinity`, so the uploader can run on an image
 # variant's NodePool too — the android Gradle caches it forwards live there.
 # 0.19.0: `imageVariants.<name>.volumeSizes`, merged over `volumeSizes`. The
@@ -174,7 +180,7 @@ type: application
 # 0.8.0: org-fs sidecar (orgFs.*) — privileged rclone mounter + main-container
 # mounts. NOTE: the publish workflow skips existing versions, so this MUST
 # stay ahead of the latest published chart (0.7.5 at time of writing).
-version: 0.20.129
+version: 0.21.0
 # appVersion tracks the studio-sandbox image version (image.tag default).
 appVersion: "1.119.5"
 kubeVersion: ">=1.30.0-0"

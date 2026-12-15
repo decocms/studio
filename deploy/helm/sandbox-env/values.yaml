@@ -867,6 +867,18 @@ previewGateway:
     annotations: {}
     labels: {}
 
+  # Placement of the Envoy Deployment the Gateway controller generates. Set
+  # either and the chart renders a `<gateway>-params` ConfigMap whose
+  # `deployment` key is a strategic-merge patch for that Deployment, and points
+  # the Gateway's `infrastructure.parametersRef` at it (Istio's documented way
+  # to customise generated gateway resources). Empty = nothing rendered.
+  #   nodeSelector:
+  #     decocms.com/nodepool: studio
+  #   tolerations:
+  #     - {key: decocms.com/studio, operator: Equal, value: "true", effect: NoSchedule}
+  nodeSelector: {}
+  tolerations: []
+
 # ── Studio cross-references (legacy `mesh.*` values key) ───────────────
 # Tells this chart where the chart-deco-studio release for THIS
 # environment runs so the RBAC RoleBinding, NetworkPolicy ingress
@@ -948,6 +960,10 @@ housekeeper:
     limits:
       cpu: 200m
       memory: 128Mi
+
+  # Placement of the sweep Job's pod. Empty = the scheduler picks.
+  nodeSelector: {}
+  tolerations: []
 
 # ── commit signing ─────────────────────────────────────────────────────
 # Sandboxes commit as the shared bot identity. A repository that requires
