@@ -36,7 +36,9 @@ export interface OpenBalance {
   total: number;
   count: number;
   overdueCount: number;
-  /** Earliest due date still unpaid, "YYYY-MM-DD…", or null when unknown. */
+  /** Unpaid invoices left out of `total`: drafts and unrecognized statuses. */
+  unsettledCount: number;
+  /** Earliest due date not yet missed, "YYYY-MM-DD…", or null when unknown. */
   nextDueDate: string | null;
 }
 
@@ -48,7 +50,11 @@ export function openBalance(invoices: BillableInvoice[]): OpenBalance {
       state === "overdue" || (state === "pending" && hasFinalAmount(invoice))
     );
   });
+  const paidCount = invoices.filter(
+    (invoice) => invoiceState(invoice.status) === "paid",
+  ).length;
   const dueDates = open
+    .filter((invoice) => invoiceState(invoice.status) === "pending")
     .map((invoice) => invoice.dueDate)
     .filter((date): date is string => !!date)
     .sort();
@@ -57,6 +63,18 @@ export function openBalance(invoices: BillableInvoice[]): OpenBalance {
     count: open.length,
     overdueCount: open.filter((i) => invoiceState(i.status) === "overdue")
       .length,
+    unsettledCount: invoices.length - paidCount - open.length,
     nextDueDate: dueDates[0] ?? null,
   };
+}
+
+/** The newest `limit` invoices, plus any older one that is overdue. */
+export function collapsedInvoices<T extends BillableInvoice>(
+  invoices: T[],
+  limit: number,
+): T[] {
+  return invoices.filter(
+    (invoice, index) =>
+      index < limit || invoiceState(invoice.status) === "overdue",
+  );
 }

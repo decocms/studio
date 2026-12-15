@@ -44,6 +44,7 @@ import {
 } from "@/hooks/use-infra-billing";
 import { SettingsGroupPage } from "@/components/settings/settings-group-page";
 import {
+  collapsedInvoices,
   hasFinalAmount,
   invoiceState,
   openBalance,
@@ -88,7 +89,7 @@ const MAX_SELECTED_SITES = 50;
 const BANK_TRANSFER_PDF_URL =
   "https://assets.decocache.com/decocms/45f9e905-046b-4aeb-8420-0377a7d0d041/deco_Transferencia.pdf";
 
-/** Invoices listed before "show all"; a team can have years of them. */
+/** Newest invoices listed before "show all"; a team can have years of them. */
 const COLLAPSED_INVOICES = 6;
 
 /** Legacy invoices are issued in BRL. */
@@ -236,7 +237,7 @@ function InfraBillingContent() {
   // Unnarrowed, a 51-site org would fail INFRA_BILLING_GET's schema every load.
   const selected = narrowedTo ?? sites.slice(0, MAX_SELECTED_SITES);
   const truncated = !narrowedTo && sites.length > MAX_SELECTED_SITES;
-  const { data, isLoading } = useInfraBilling(selected, period);
+  const { data, isLoading, isError } = useInfraBilling(selected, period);
 
   if (sitesLoading) {
     return <Skeleton className="h-64 w-full" />;
@@ -286,7 +287,9 @@ function InfraBillingContent() {
         ratio === null
           ? t("settings.infraBilling.requestsDescription")
           : t("settings.infraBilling.requestsDescriptionWithRatio", {
-              ratio: ratio.toFixed(ratio < 10 ? 1 : 0),
+              ratio: ratio.toLocaleString(undefined, {
+                maximumFractionDigits: ratio < 10 ? 1 : 0,
+              }),
             }),
       colorNum: 2,
       total: usageTotal("requests", (n) => NUMBER_FMT.format(n)),
@@ -423,11 +426,11 @@ function InfraBillingContent() {
 
           <SettingsSection title={t("settings.infraBilling.billingTitle")}>
             <div className="flex flex-col gap-4 px-4">
-              {!data ? (
+              {!data && !isError ? (
                 <Card size="flush">
                   <Skeleton className="m-4 h-24" />
                 </Card>
-              ) : data.billingUnavailable ? (
+              ) : !data || data.billingUnavailable ? (
                 <Card className="p-4 text-sm text-muted-foreground">
                   {t("settings.infraBilling.billingUnavailable")}
                 </Card>
@@ -527,9 +530,11 @@ function BillingFacts({
       </Fact>
       <Fact label={t("settings.infraBilling.openBalance")}>
         <span className="flex flex-wrap items-center gap-2">
-          {open.count === 0
-            ? t("settings.infraBilling.nothingOpen")
-            : CURRENCY_FMT.format(open.total)}
+          {open.count > 0
+            ? CURRENCY_FMT.format(open.total)
+            : open.unsettledCount > 0
+              ? "—"
+              : t("settings.infraBilling.nothingOpen")}
           {open.overdueCount > 0 && (
             <Badge variant="destructive">
               {t("settings.infraBilling.overdueCount", {
@@ -579,7 +584,8 @@ function InvoiceTable({ invoices }: { invoices: Invoice[] }) {
   /** One boleto in the team's history means boleto is how they pay. */
   const teamUsesBankSlip = invoices.some((i) => !!i.bankSlipUrl);
   const [showAll, setShowAll] = useState(false);
-  const visible = showAll ? invoices : invoices.slice(0, COLLAPSED_INVOICES);
+  const collapsed = collapsedInvoices(invoices, COLLAPSED_INVOICES);
+  const visible = showAll ? invoices : collapsed;
 
   return (
     <>
@@ -646,7 +652,7 @@ function InvoiceTable({ invoices }: { invoices: Invoice[] }) {
           ))}
         </TableBody>
       </Table>
-      {invoices.length > COLLAPSED_INVOICES && (
+      {invoices.length > collapsed.length && (
         <Button
           variant="ghost"
           size="sm"

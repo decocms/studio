@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   type BillableInvoice,
+  collapsedInvoices,
   hasFinalAmount,
   invoiceState,
   openBalance,
@@ -42,25 +43,33 @@ describe("hasFinalAmount", () => {
 });
 
 describe("openBalance", () => {
-  test("adds overdue and issued invoices, and takes the earliest due date", () => {
+  test("adds overdue and issued invoices; the next due date skips missed ones", () => {
     expect(
       openBalance([
-        invoice({ value: 100, dueDate: "2026-12-20" }),
+        invoice({ value: 100, dueDate: "2027-01-20" }),
+        invoice({ value: 10, dueDate: "2026-12-20" }),
         invoice({ status: "Overdue", value: 50, dueDate: "2026-11-10" }),
         invoice({ status: "paid", value: 999, dueDate: "2026-10-10" }),
       ]),
     ).toEqual({
-      total: 150,
-      count: 2,
+      total: 160,
+      count: 3,
       overdueCount: 1,
-      nextDueDate: "2026-11-10",
+      unsettledCount: 0,
+      nextDueDate: "2026-12-20",
     });
   });
 
-  test("leaves out drafts and unknown statuses", () => {
+  test("reports drafts and unknown statuses apart from the total", () => {
     expect(
       openBalance([invoice({ nfUrl: null }), invoice({ status: "" })]),
-    ).toEqual({ total: 0, count: 0, overdueCount: 0, nextDueDate: null });
+    ).toEqual({
+      total: 0,
+      count: 0,
+      overdueCount: 0,
+      unsettledCount: 2,
+      nextDueDate: null,
+    });
   });
 
   test("a missing due date does not hide the amount", () => {
@@ -68,5 +77,18 @@ describe("openBalance", () => {
       total: 100,
       nextDueDate: null,
     });
+  });
+});
+
+describe("collapsedInvoices", () => {
+  test("keeps the newest, plus an older overdue one, in order", () => {
+    const paid = invoice({ status: "paid" });
+    const overdue = invoice({ status: "Overdue" });
+    expect(collapsedInvoices([paid, paid, paid, overdue, paid], 2)).toEqual([
+      paid,
+      paid,
+      overdue,
+    ]);
+    expect(collapsedInvoices([], 2)).toEqual([]);
   });
 });
