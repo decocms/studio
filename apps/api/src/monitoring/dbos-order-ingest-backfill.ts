@@ -17,7 +17,6 @@
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import {
   ORDER_MONITOR_PLATFORM_FLAG,
-  orderMonitorPlatformName,
   type OrderMonitorPlatform,
 } from "@decocms/shared/order-monitor";
 import { orgFlagTurnedOn } from "@decocms/shared/organization/schema";
@@ -25,7 +24,12 @@ import type { Kysely } from "kysely";
 import type { StudioContextFactory } from "@/automations/fire";
 import { requireOrganization } from "@/core/studio-context";
 import type { Database } from "@/storage/types";
-import { provisionOrderIngest, STORE_APP } from "./order-ingest-install";
+import {
+  ingestSourceName,
+  provisionOrderIngest,
+  STORE_APP,
+} from "./order-ingest-install";
+import type { IngestSource } from "./order-platforms";
 
 const BACKFILL_WORKFLOW_ID = "order-ingest-backfill:1";
 
@@ -59,7 +63,7 @@ function requireRuntime() {
 
 /** The active store connections of `platform`: every org's, or one org's. */
 async function listStoreConnections(
-  platform: OrderMonitorPlatform,
+  platform: IngestSource,
   organizationId?: string,
 ): Promise<StoreConnection[]> {
   const { appId, appName } = STORE_APP[platform];
@@ -91,7 +95,7 @@ const listVtexConnections = () => listStoreConnections("vtex");
  * calls this has landed.
  */
 async function installOrderIngests(
-  platform: OrderMonitorPlatform,
+  platform: IngestSource,
   organizationId: string,
   resume = false,
 ): Promise<void> {
@@ -101,7 +105,7 @@ async function installOrderIngests(
     }
   } catch (error) {
     console.error(
-      `[order-ingest] installing the order ingest on the org's ${orderMonitorPlatformName(platform)} connections failed`,
+      `[order-ingest] installing the order ingest on the org's ${ingestSourceName(platform)} connections failed`,
       { organizationId },
       error,
     );
@@ -131,7 +135,7 @@ export async function installOrderIngestsForFlagsTurnedOn(
 export async function installAllOrderIngests(
   organizationId: string,
 ): Promise<void> {
-  for (const platform of Object.keys(STORE_APP) as OrderMonitorPlatform[]) {
+  for (const platform of Object.keys(STORE_APP) as IngestSource[]) {
     await installOrderIngests(platform, organizationId, true);
   }
 }

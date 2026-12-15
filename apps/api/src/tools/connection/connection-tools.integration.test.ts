@@ -2088,6 +2088,51 @@ describe("Connection Tools", () => {
       expect(ofStore()).toBe(before + 1);
     });
 
+    it("installs the GA4 reports ingest with its property, again when that changes, and removes it with the connection", async () => {
+      const ga = await ctx.storage.connections.create({
+        id: "conn_ga_auto_ingest",
+        organization_id: "org_123",
+        created_by: "user_1",
+        title: "Google Analytics",
+        app_id: "deco/google-analytics",
+        app_name: "google-analytics",
+        connection_type: "HTTP",
+        connection_url: "https://ga.invalid/mcp",
+        connection_token: null,
+        tools: null,
+      });
+      const callTool = vi.fn().mockResolvedValue({});
+      setMockMcpClient({ callTool });
+      vi.spyOn(fetchToolsModule, "fetchToolsFromMCP").mockResolvedValue({
+        tools: null,
+        scopes: null,
+      });
+      const installs = () =>
+        callTool.mock.calls.filter(([call]) => call.arguments.state?.GA).length;
+      const saveProperty = (propertyId: string) =>
+        COLLECTION_CONNECTIONS_UPDATE.execute(
+          { id: ga.id, data: { configuration_state: { propertyId } } },
+          ctx,
+        );
+      const ingest = () =>
+        ctx.storage.connections.findById(orderIngestId(ga.id));
+
+      await saveProperty("1");
+      expect(await ingest()).toMatchObject({
+        title: "Google Analytics reports",
+        connection_url: new URL("/ga/mcp", vtexIngestUrl).toString(),
+        configuration_state: {
+          GA: { __type: "google-analytics", value: ga.id },
+        },
+      });
+      expect(installs()).toBe(1);
+      await saveProperty("2");
+      expect(installs()).toBe(2);
+
+      await COLLECTION_CONNECTIONS_DELETE.execute({ id: ga.id }, ctx);
+      expect(await ingest()).toBeNull();
+    });
+
     it("keeps the ingest, its grants and the save when configuring it again fails", async () => {
       await setFlag(true);
       const shopify = await createShopify("conn_shopify_reconfigure_fails");

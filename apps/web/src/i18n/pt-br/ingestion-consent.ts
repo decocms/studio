@@ -4,11 +4,11 @@ export const ingestionConsent = {
   "ingestionConsent.promptTitle":
     "Permitir que o Studio importe os dados da sua loja?",
   "ingestionConsent.promptBody":
-    "Para acompanhar suas vendas e avisar quando caírem, o Studio copia os pedidos da sua loja usando as conexões que você vinculou. Suas conexões funcionam de qualquer forma. Qualquer pessoa da organização pode mudar isso em Configurações › Geral, e mostramos quem decidiu.",
+    "Para acompanhar suas vendas e avisar quando caírem, o Studio copia os pedidos da sua loja e os relatórios do Google Analytics usando as conexões que você vinculou. Suas conexões funcionam de qualquer forma. Qualquer pessoa da organização pode mudar isso em Configurações › Geral, e mostramos quem decidiu.",
   "ingestionConsent.allow": "Permitir",
   "ingestionConsent.decline": "Não permitir",
   "ingestionConsent.noticeBody":
-    "O Studio importa os pedidos da sua loja para alimentar o Monitor. Você pode interromper quando quiser.",
+    "O Studio importa os pedidos da sua loja e os relatórios do Google Analytics para alimentar o Monitor. Você pode interromper quando quiser.",
   "ingestionConsent.noticeManage": "Gerenciar",
   "ingestionConsent.noticeDismiss": "Dispensar",
   "ingestionConsent.settingsTitle": "Importação de dados",

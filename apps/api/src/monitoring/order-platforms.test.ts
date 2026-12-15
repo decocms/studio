@@ -61,6 +61,7 @@ describe("ingestPlatform", () => {
     vtex: "https://ingest.example.com/mcp",
     shopify: "https://ingest.example.com/shopify/mcp",
     wake: "https://ingest.example.com/wake/mcp",
+    ga4: "https://ingest.example.com/ga/mcp",
   };
 
   test("tells an install's platform by its URL", () => {
@@ -70,15 +71,18 @@ describe("ingestPlatform", () => {
   });
 
   test("is null for any other URL, or none", () => {
-    expect(
-      ingestPlatform(urls, "https://ingest.example.com/ga/mcp"),
-    ).toBeNull();
+    expect(ingestPlatform(urls, urls.ga4)).toBeNull();
     expect(ingestPlatform(urls, "https://other.example.com/mcp")).toBeNull();
     expect(ingestPlatform(urls, null)).toBeNull();
   });
 
   test("knows no Shopify install without a Shopify URL", () => {
-    const vtexOnly = { vtex: "not a url", shopify: null, wake: null };
+    const vtexOnly = {
+      vtex: "not a url",
+      shopify: null,
+      wake: null,
+      ga4: null,
+    };
     expect(ingestPlatform(vtexOnly, "not a url")).toBe("vtex");
     expect(
       ingestPlatform(vtexOnly, "https://ingest.example.com/shopify/mcp"),

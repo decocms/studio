@@ -5,12 +5,12 @@
  * a separate "Connect store", and removed with the connection. A VTEX
  * connection always; a Shopify or Wake one only in an org with that platform's
  * flag on (`ORDER_MONITOR_PLATFORM_FLAG`). None without the org's consent.
+ * A Google Analytics connection gets its GA4 reports ingest the same way.
  */
 
 import {
   ORDER_MONITOR_PLATFORM_FLAG,
   orderMonitorPlatformName,
-  type OrderMonitorPlatform,
 } from "@decocms/shared/order-monitor";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { ConnectionEntity } from "@decocms/shared/sdk";
@@ -25,19 +25,24 @@ import { validateConfiguration } from "@/tools/connection/credential-grants";
 import { saveConnectionWithConfiguration } from "@/tools/connection/save-configuration";
 import {
   INGEST_BINDING_KEY,
+  type IngestSource,
   ingestBoundTo,
   orderIngestUrls,
 } from "./order-platforms";
 
 /** The app a store connection of each platform is made from, by either of its two names. */
 export const STORE_APP: Record<
-  OrderMonitorPlatform,
+  IngestSource,
   { appId: string; appName: string }
 > = {
   vtex: { appId: "deco/vtex", appName: "vtex" },
   shopify: { appId: "deco/shopify", appName: "shopify" },
   wake: { appId: "deco/wake", appName: "wake" },
+  ga4: { appId: "deco/google-analytics", appName: "google-analytics" },
 };
+
+export const ingestSourceName = (source: IngestSource) =>
+  source === "ga4" ? "Google Analytics" : orderMonitorPlatformName(source);
 
 /**
  * What the ingest declares per platform: its binding's type, and the reads of
@@ -46,10 +51,7 @@ export const STORE_APP: Record<
  * the connection or the app's client credentials beside the store; Wake keeps
  * its admin API token there.
  */
-const INGEST: Record<
-  OrderMonitorPlatform,
-  { bindingType: string; scopes: string[] }
-> = {
+const INGEST = {
   vtex: {
     bindingType: "vtex",
     scopes: [
@@ -69,7 +71,14 @@ const INGEST: Record<
       `${INGEST_BINDING_KEY.wake}::${CREDENTIAL_CONFIGURATION_READ_SCOPE}`,
     ],
   },
-};
+  ga4: {
+    bindingType: "google-analytics",
+    scopes: [
+      `${INGEST_BINDING_KEY.ga4}::${CREDENTIAL_ACCESS_TOKEN_READ_SCOPE}`,
+      `${INGEST_BINDING_KEY.ga4}::${CREDENTIAL_CONFIGURATION_READ_SCOPE}`,
+    ],
+  },
+} satisfies Record<IngestSource, { bindingType: string; scopes: string[] }>;
 
 type StoreConnection = Pick<
   ConnectionEntity,
@@ -82,9 +91,9 @@ const filled = (value: unknown) =>
 /** The platform `connection` is a store connection of, by its app; null for any other connection. */
 function storeApp(
   connection: Pick<ConnectionEntity, "app_id" | "app_name">,
-): OrderMonitorPlatform | null {
+): IngestSource | null {
   // VTEX first, as when it was the only one.
-  for (const platform of ["vtex", "shopify", "wake"] as const) {
+  for (const platform of ["vtex", "shopify", "wake", "ga4"] as const) {
     const { appId, appName } = STORE_APP[platform];
     if (connection.app_id === appId || connection.app_name === appName) {
       return platform;
@@ -93,10 +102,10 @@ function storeApp(
   return null;
 }
 
-/** The platform `connection` is a store of, once it holds what its ingest leases; null otherwise. */
+/** The source `connection` is (a store platform, or GA4), once it holds what its ingest leases; null otherwise. */
 export function storePlatform(
   connection: StoreConnection,
-): OrderMonitorPlatform | null {
+): IngestSource | null {
   const state = connection.configuration_state;
   switch (storeApp(connection)) {
     case "vtex":
@@ -115,6 +124,8 @@ export function storePlatform(
     }
     case "wake":
       return filled(state?.apiToken) ? "wake" : null;
+    case "ga4":
+      return filled(state?.propertyId) ? "ga4" : null;
     default:
       return null;
   }
@@ -127,7 +138,7 @@ export function storePlatform(
  * VTEX ingest leases its key on every use and needs no second install.
  */
 const INSTALL_LEASE: Partial<
-  Record<OrderMonitorPlatform, (connection: StoreConnection) => unknown[]>
+  Record<IngestSource, (connection: StoreConnection) => unknown[]>
 > = {
   shopify: (connection) => [
     connection.configuration_state?.storeDomain,
@@ -140,6 +151,7 @@ const INSTALL_LEASE: Partial<
     connection.configuration_state?.apiToken,
     connection.configuration_state?.account,
   ],
+  ga4: (connection) => [connection.configuration_state?.propertyId],
 };
 
 /** One per store connection, so two saves racing to install it collide on the id. */
@@ -147,13 +159,13 @@ export function orderIngestId(storeConnectionId: string): string {
   return `${storeConnectionId}_order_ingest`;
 }
 
-/** Whether the org monitors `platform`'s stores: always for VTEX, by its flag for the rest. */
+/** Whether the org monitors `platform`'s stores: always for VTEX and GA4, by its flag for the rest. */
 async function platformMonitorEnabled(
   ctx: StudioContext,
   organizationId: string,
-  platform: OrderMonitorPlatform,
+  platform: IngestSource,
 ): Promise<boolean> {
-  if (platform === "vtex") return true;
+  if (platform === "vtex" || platform === "ga4") return true;
   const settings = await ctx.storage.organizationSettings.get(organizationId);
   return orgFlagEnabled(settings?.flags, ORDER_MONITOR_PLATFORM_FLAG[platform]);
 }
@@ -220,7 +232,7 @@ export async function provisionOrderIngest(
     });
   } catch (error) {
     console.error(
-      `[order-ingest] installing the order ingest on a ${orderMonitorPlatformName(platform)} connection failed`,
+      `[order-ingest] installing the order ingest on a ${ingestSourceName(platform)} connection failed`,
       { connectionId: params.connection.id },
       error,
     );
@@ -280,7 +292,7 @@ export async function removeOrderIngests(
     }
   } catch (error) {
     console.error(
-      `[order-ingest] removing the order ingest of a deleted ${orderMonitorPlatformName(platform)} connection failed`,
+      `[order-ingest] removing the order ingest of a deleted ${ingestSourceName(platform)} connection failed`,
       { connectionId: connection.id },
       error,
     );
@@ -302,7 +314,7 @@ async function ensureOrderIngest(
     organization: OrganizationScope;
     userId: string;
     connection: ConnectionEntity;
-    platform: OrderMonitorPlatform;
+    platform: IngestSource;
     ingestUrl: string;
     reconfigure: boolean;
   },
@@ -333,7 +345,7 @@ async function ensureOrderIngest(
         id,
         organization_id: organization.id,
         created_by: userId,
-        title: `${orderMonitorPlatformName(platform)} order monitoring`,
+        title: `${ingestSourceName(platform)} ${platform === "ga4" ? "reports" : "order monitoring"}`,
         connection_type: "HTTP",
         connection_url: ingestUrl,
         connection_token: null,

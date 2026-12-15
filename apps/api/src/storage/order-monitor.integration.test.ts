@@ -15,8 +15,8 @@ import { OrganizationSettingsStorage } from "./organization-settings";
 
 const INGEST_URL = "https://ingest.example.com/mcp";
 const SHOPIFY_URL = "https://ingest.example.com/shopify/mcp";
-const VTEX_ONLY = { vtex: INGEST_URL, shopify: null, wake: null };
-const BOTH = { vtex: INGEST_URL, shopify: SHOPIFY_URL, wake: null };
+const VTEX_ONLY = { vtex: INGEST_URL, shopify: null, wake: null, ga4: null };
+const BOTH = { vtex: INGEST_URL, shopify: SHOPIFY_URL, wake: null, ga4: null };
 
 describe("OrderMonitorStorage", () => {
   let database: StudioDatabase;
