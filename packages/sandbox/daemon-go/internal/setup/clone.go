@@ -12,6 +12,7 @@ import (
 
 	"github.com/decocms/studio/sandbox-daemon/internal/config"
 	"github.com/decocms/studio/sandbox-daemon/internal/gitx"
+	"github.com/decocms/studio/sandbox-daemon/internal/redact"
 )
 
 // gitBaseArgv is the argv prefix for every daemon-owned git step. argv, not a
@@ -89,9 +90,23 @@ func normalizeCarriageReturns(data string) string {
 }
 
 func runStep(argv []string, deps CloneDeps) int {
-	deps.OnChunk("$ " + formatArgv(argv) + "\r\n")
+	return runRedactedStep(argv, deps.OnChunk, normalizeCarriageReturns)
+}
+
+// runRedactedStep runs one daemon-owned git step and streams its `$ …` echo
+// and output to onChunk with credentials removed. The argv can hold the
+// credentialed clone URL, and git can repeat the remote URL on stderr; both
+// reach the setup log, which /_sandbox/events serves without auth. Output is
+// redacted per line so a token split across two pipe reads is still caught.
+func runRedactedStep(argv []string, onChunk func(string), transform func(string) string) int {
+	onChunk(redact.Credentials("$ " + formatArgv(argv) + "\r\n"))
+	w := redact.NewLineWriter(onChunk)
+	defer w.Flush()
 	return SpawnStepArgv(argv, func(data string) {
-		deps.OnChunk(normalizeCarriageReturns(data))
+		if transform != nil {
+			data = transform(data)
+		}
+		w.Write(data)
 	}, gitStepEnv)
 }
 

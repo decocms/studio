@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"sync"
+
+	"github.com/decocms/studio/sandbox-daemon/internal/redact"
 )
 
 func SseFormat(event, payload string) []byte {
@@ -87,6 +89,11 @@ func (b *Broadcaster) BroadcastChunk(source, data string, opts ...ChunkOpts) {
 	if len(opts) > 0 {
 		tee = opts[0].Tee
 	}
+	// The replay buffer and the SSE fan-out behind /_sandbox/events are readable
+	// by anyone holding the preview URL, so no credential may reach them. The
+	// setup steps already redact per line; this is the per-chunk backstop for
+	// every other writer.
+	data = redact.Credentials(data)
 	if b.ChunkObserver != nil {
 		b.ChunkObserver(source, data)
 	}

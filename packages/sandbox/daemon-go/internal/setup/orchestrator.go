@@ -1186,8 +1186,7 @@ func (o *Orchestrator) checkoutBranch(branch string) error {
 		RepoDir: repoDir,
 		Branch:  branch,
 		RunStep: func(argv []string) int {
-			o.rawChunk("$ " + formatArgv(argv) + "\r\n")
-			return SpawnStepArgv(argv, func(data string) { o.rawChunk(data) }, gitStepEnv)
+			return runRedactedStep(argv, o.rawChunk, nil)
 		},
 		Log: func(message string) { o.chunk(message) },
 	})
