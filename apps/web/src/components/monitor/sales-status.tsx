@@ -27,7 +27,7 @@ import {
 } from "recharts";
 import { ChartContainer, ChartTooltip } from "@decocms/ui/components/chart.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { useT } from "@/i18n/use-t.ts";
+import { type TFunction, useT } from "@/i18n/use-t.ts";
 import { AXIS_TICK } from "@/layouts/task-board/analytics-sections";
 import { relativeChange } from "@/layouts/main-panel-tabs/monitor-v8";
 import type { Kpi } from "./board";
@@ -1127,3 +1127,86 @@ function Legend({
     </span>
   );
 }
+
+/** A piece of what Dex says; figures carry a tone so they stand apart. */
+export interface Said {
+  text: string;
+  tone?: "up" | "down" | "figure";
+}
+
+/**
+ * The Overview's answer in one sentence, for Dex to say: how the day compares
+ * with last week at this hour, and where it should close. Reads every store,
+ * like the sales card's default. Null when the day's numbers aren't in.
+ */
+export function salesHeadline(
+  days: readonly OrderMonitorDay[],
+  t: TFunction,
+): Said[] | null {
+  if (days.length === 0 || days.some((d) => !d.forecast?.orders)) return null;
+  const first = days[0]!;
+  const upTo = Math.min(...days.map((d) => d.now));
+  if (!Number.isFinite(upTo)) return null;
+  const live =
+    upTo < 96 &&
+    new Date().toLocaleDateString("en-CA", { timeZone: first.timezone }) ===
+      first.date;
+  const currencies = new Set(days.map((d) => d.forecast.currency));
+  const [only] = currencies;
+  const currency = currencies.size === 1 && only ? only : null;
+  const pick = (x: Pair) => (currency ? x.revenue : x.orders);
+  const show = (n: number) =>
+    currency
+      ? new Intl.NumberFormat(undefined, {
+          style: "currency",
+          currency,
+          maximumFractionDigits: 0,
+        }).format(n)
+      : t("monitor.sales.summary.orders", {
+          count: Math.round(n).toLocaleString(),
+        });
+  const w1 = addRef(days, "w1");
+  const change = w1
+    ? capturedChange(w1.today.orders, pick(w1.today), pick(w1.ref))
+    : null;
+  const projections = days.map((d) => d.forecast.projection);
+  const held = projections.every((p) => p !== null) ? projections : null;
+  const projection = upTo < 95 && held ? addProjection(held) : null;
+  const close = live && projection ? show(pick(projection.close)) : null;
+
+  const pct = change === null ? 0 : Math.abs(Math.round(change * 100));
+  const trend =
+    change === null ? null : pct === 0 ? "same" : change > 0 ? "up" : "down";
+  const when = live ? "today" : "past";
+  const lead = trend
+    ? t(`monitor.sales.summary.${when}.${trend}`, { pct: MARK_PCT })
+    : null;
+  const text =
+    lead && close
+      ? `${lead} ${t("monitor.sales.summary.closes", { amount: MARK_AMOUNT })}`
+      : lead
+        ? `${lead}.`
+        : close
+          ? t("monitor.sales.summary.onlyCloses", { amount: MARK_AMOUNT })
+          : null;
+  if (!text) return null;
+  return text
+    .split(/(§pct§|§amount§)/)
+    .filter(Boolean)
+    .map(
+      (part): Said =>
+        part === MARK_PCT
+          ? {
+              text: `${pct}%`,
+              tone:
+                trend === "up" ? "up" : trend === "down" ? "down" : "figure",
+            }
+          : part === MARK_AMOUNT
+            ? { text: close!, tone: "figure" }
+            : { text: part },
+    );
+}
+
+// Stand-ins for the figures in the translated sentence, so they can be set apart.
+const MARK_PCT = "§pct§";
+const MARK_AMOUNT = "§amount§";

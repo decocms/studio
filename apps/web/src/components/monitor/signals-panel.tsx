@@ -274,24 +274,6 @@ export function SignalsPanel({
   );
 }
 
-/** The same place when every rule is quiet: what is watched, so an empty Overview still says the stores are covered. */
-export function AllClear() {
-  const t = useT();
-  return (
-    <div className="surface flex items-center gap-4 px-5 py-4">
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/10 text-success">
-        <CheckCircle size={18} />
-      </span>
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-sm font-medium text-foreground">
-          {t("monitor.signals.allClear")}
-        </span>
-        <span className="text-meta">{t("monitor.signals.watching")}</span>
-      </span>
-    </div>
-  );
-}
-
 /** Stores whose day failed to load: named here, kept out of the totals. */
 export function UnreadStores({ stores }: { stores: readonly UnreadStore[] }) {
   const t = useT();

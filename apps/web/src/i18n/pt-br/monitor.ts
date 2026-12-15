@@ -2,9 +2,6 @@ import type { monitor as monitorEn } from "../en/monitor.ts";
 
 export const monitor = {
   "monitor.statusOk": "OK",
-  "monitor.signals.allClear": "Nada precisa de atenção",
-  "monitor.signals.watching":
-    "Vigiando pedidos, cancelamentos e pagamentos negados",
   "monitor.connect.more": "Conecte mais fontes",
   "monitor.connect.ordersAlerts":
     "Alertas quando pedidos caem ou cancelamentos sobem",
@@ -191,6 +188,22 @@ export const monitor = {
   "monitor.chart.today": "Hoje",
   "monitor.chart.deploy": "Deploy",
   "monitor.filter.project": "Projeto",
+  "monitor.sales.summary.today.up":
+    "As vendas de hoje estão {pct} acima do mesmo dia e horário da semana passada",
+  "monitor.sales.summary.today.down":
+    "As vendas de hoje estão {pct} abaixo do mesmo dia e horário da semana passada",
+  "monitor.sales.summary.today.same":
+    "As vendas de hoje estão iguais às do mesmo dia e horário da semana passada",
+  "monitor.sales.summary.past.up":
+    "As vendas do dia fecharam {pct} acima do mesmo dia da semana anterior",
+  "monitor.sales.summary.past.down":
+    "As vendas do dia fecharam {pct} abaixo do mesmo dia da semana anterior",
+  "monitor.sales.summary.past.same":
+    "As vendas do dia fecharam iguais às do mesmo dia da semana anterior",
+  "monitor.sales.summary.orders": "{count} pedidos",
+  "monitor.sales.summary.closes": "e devem fechar em {amount}.",
+  "monitor.sales.summary.onlyCloses":
+    "As vendas de hoje devem fechar em {amount}.",
   "monitor.sales.title": "Vendas hoje",
   "monitor.sales.titleOn": "Vendas em {date}",
   "monitor.sales.live": "ao vivo · {time}",
