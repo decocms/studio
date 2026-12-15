@@ -41,7 +41,7 @@ export function studioPublicOrigin(
 }
 
 /** `client_id` must be the exact URL the document is served from. */
-export function oauthClientMetadataDocument(origin: string) {
+function oauthClientMetadataDocument(origin: string) {
   return {
     client_id: `${origin}${OAUTH_CLIENT_METADATA_PATH}`,
     client_name: MCP_OAUTH_CLIENT_NAME,
