@@ -482,10 +482,6 @@ export class ChannelSegmentsStorage {
    *  once the trigger or automation is deleted. The first take stands. */
   async markHandedOver(eventKey: string, take: HandedOver): Promise<void> {
     await this.db
-      .deleteFrom("channel_handovers")
-      .where("created_at", "<", new Date(Date.now() - HANDOVER_RETENTION_MS))
-      .execute();
-    await this.db
       .insertInto("channel_handovers")
       .values({
         event_key: eventKey,
@@ -497,10 +493,15 @@ export class ChannelSegmentsStorage {
       .execute();
   }
 
-  /** Of these claim keys, the hand-overs taken (`markHandedOver`). */
+  /** Of these claim keys, the hand-overs taken (`markHandedOver`). Prunes
+   *  old ones first, outside any hand-over's transaction. */
   async handedOver(eventKeys: string[]): Promise<Map<string, HandedOver>> {
     const found = new Map<string, HandedOver>();
     if (eventKeys.length === 0) return found;
+    await this.db
+      .deleteFrom("channel_handovers")
+      .where("created_at", "<", new Date(Date.now() - HANDOVER_RETENTION_MS))
+      .execute();
     const rows = await this.db
       .selectFrom("channel_handovers")
       .select(["event_key", "trigger_id", "pump"])

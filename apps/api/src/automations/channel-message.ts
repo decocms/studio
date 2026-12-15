@@ -248,6 +248,9 @@ export async function dispatchChannelMessages(
   // the mapping, the trigger, the message), offered to that trigger alone,
   // and its pump started again.
   let before = new Map<string, HandedOver>();
+  // Not read: a hand-over taken before can't be told apart, so none is
+  // offered (another trigger would take it again).
+  let unread = false;
   const handedOver = inserted.filter((m) => m.handedOver);
   if (handedOver.length > 0) {
     try {
@@ -257,6 +260,7 @@ export async function dispatchChannelMessages(
       );
     } catch (err) {
       console.error("[automations] Dex's user or its hand-overs not read", err);
+      unread = true;
       loseHandedOver();
     }
   }
@@ -271,7 +275,8 @@ export async function dispatchChannelMessages(
     for (const m of live) {
       if (
         m.connectionId !== share.originId ||
-        !share.conversationIds.has(m.conversationId)
+        !share.conversationIds.has(m.conversationId) ||
+        (unread && m.handedOver)
       ) {
         continue;
       }
@@ -454,7 +459,9 @@ async function offer(
         }
         const ts = message.ts.getTime();
         if (ts < triggerStartsAt(trigger.created_at)) continue;
-        const place = (tx: Store) =>
+        // `again`: a copy of one taken before, which doesn't move the
+        // segment's thread (the worker may have reset it since).
+        const place = (tx: Store, again = false) =>
           tx.segments.place(config.segmentation, {
             organizationId,
             automationId: trigger.automation_id,
@@ -469,7 +476,7 @@ async function offer(
             topLevelThreads: topLevelThreads(source, conversation.kind),
             adoptThreadId: config.thread_id ?? null,
             // Dex's DM automation continues the thread the worker has now.
-            agentThreadId: handed ? message.agentThreadId : null,
+            agentThreadId: handed && !again ? message.agentThreadId : null,
           });
         const pumpOf = (placed: SegmentPlacement): PumpInput => ({
           organizationId,
@@ -500,7 +507,7 @@ async function offer(
             }
             // Taken by an earlier copy, placed with its claim: its pump is
             // started again (the same pump, a no-op once it exists).
-            return place(tx);
+            return place(tx, true);
           }
           // A later copy of a hand-over refused here is not taken either.
           const refuse = async () => {

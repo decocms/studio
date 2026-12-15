@@ -769,6 +769,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   let placeFails = false;
   let sharesFail = false;
   let accountChatsFail = false;
+  let handoversFail = false;
   /** Holds a hand-over's placement, inside its transaction, until settled. */
   let placeHeld: Promise<void> = Promise.resolve();
   let n = 0;
@@ -814,10 +815,16 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     placeFails = false;
     sharesFail = false;
     accountChatsFail = false;
+    handoversFail = false;
     placeHeld = Promise.resolve();
     setChannelMessageDispatcher({
       automations,
-      segments,
+      segments: Object.assign(Object.create(segments), {
+        handedOver: (...a: Parameters<typeof segments.handedOver>) =>
+          handoversFail
+            ? Promise.reject(new Error("db hiccup"))
+            : segments.handedOver(...a),
+      }) as ChannelSegmentsStorage,
       startPump: async (pump) => {
         if (pumpFails) throw new Error("queue down");
         pumps.push(pump);
@@ -1459,6 +1466,12 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(await segments.pumpSegment(segmentId)).toMatchObject({
       threadId: fresh,
     });
+    // A late retry of the first, still naming the old thread, doesn't move
+    // it back.
+    expect(await say("m-1", handed)).toBe(1);
+    expect(await segments.pumpSegment(segmentId)).toMatchObject({
+      threadId: fresh,
+    });
 
     // Moved: the org it left takes nothing more, the new one does, in the
     // automation's own thread when the worker's isn't one it may write.
@@ -1684,6 +1697,14 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       connectionId: mapped.connectionId,
       account: { channel: "whatsapp", accountId: "5511999990016" },
     });
+    // What took it can't be read: not settled, and the new automation
+    // doesn't take it meanwhile.
+    handoversFail = true;
+    await expect(say("m-2", { handed_over: true })).rejects.toThrow(
+      "not settled",
+    );
+    handoversFail = false;
+    expect(pumps).toEqual([]);
     pumps.length = 0;
     expect(await say("m-2", { handed_over: true })).toBe(1);
     expect(pumps).toHaveLength(1);

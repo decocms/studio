@@ -21,10 +21,14 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       created_at timestamptz NOT NULL DEFAULT now()
     )
   `.execute(db);
-  // Pruned by age on write.
+  // Pruned by age on read; deleted with the organization.
   await sql`
     CREATE INDEX IF NOT EXISTS idx_channel_handovers_created_at
       ON channel_handovers (created_at)
+  `.execute(db);
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_channel_handovers_organization
+      ON channel_handovers (organization_id)
   `.execute(db);
 }
 
