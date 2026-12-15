@@ -187,7 +187,6 @@ async function recordEvents(
   start: ChannelEventStarter,
 ) {
   const workflowID = await start({
-    source: "ingest",
     connectionId: owner.id,
     body,
     receivedAt: Date.now(),

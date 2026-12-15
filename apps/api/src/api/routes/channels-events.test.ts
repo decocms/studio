@@ -162,7 +162,6 @@ describe("a worker's batch once DBOS is up", () => {
     expect(await res.json()).toEqual({ accepted: 1 });
     expect(started).toEqual([
       {
-        source: "ingest",
         connectionId: "chan_example",
         body,
         receivedAt: expect.any(Number),
