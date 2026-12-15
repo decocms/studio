@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { getSettings, setGlobalSettings } from "@/settings";
 import {
+  clientMetadataDocumentOrigin,
   createOAuthClientMetadataRoutes,
-  studioPublicOrigin,
 } from "./oauth-client-metadata";
 
 const PATH = "/api/_oauth/client-metadata.json";
@@ -11,16 +11,22 @@ describe("OAuth client ID metadata document", () => {
   const originalSettings = getSettings();
   afterEach(() => setGlobalSettings(originalSettings));
 
-  async function fetchDocument(requestUrl: string, baseUrl?: string) {
-    setGlobalSettings({ ...originalSettings, baseUrl });
-    return createOAuthClientMetadataRoutes().request(requestUrl);
+  function fetchDocument(
+    baseUrl: string | undefined,
+    oauthClientIdMetadataDocument = true,
+  ) {
+    setGlobalSettings({
+      ...originalSettings,
+      baseUrl,
+      oauthClientIdMetadataDocument,
+    });
+    return createOAuthClientMetadataRoutes().request(
+      `http://10.0.0.5:3000${PATH}`,
+    );
   }
 
   test("is public JSON whose client_id is its own URL on BASE_URL", async () => {
-    const res = await fetchDocument(
-      `http://10.0.0.5:3000${PATH}`,
-      "https://studio.example.com/",
-    );
+    const res = await fetchDocument("https://studio.example.com/");
 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/json");
@@ -36,26 +42,32 @@ describe("OAuth client ID metadata document", () => {
     });
   });
 
-  test("without BASE_URL, uses the request host over HTTPS", async () => {
-    const res = await fetchDocument(`http://studio.self-hosted.example${PATH}`);
-    const doc = (await res.json()) as { client_id: string };
-    expect(doc.client_id).toBe(`https://studio.self-hosted.example${PATH}`);
+  test("is not published when the operator turns it off", async () => {
+    expect(
+      (await fetchDocument("https://studio.example.com", false)).status,
+    ).toBe(404);
+  });
+
+  test("is not published without a public HTTPS BASE_URL", async () => {
+    for (const baseUrl of [
+      undefined,
+      "http://studio.example.com",
+      "https://localhost:3000",
+      "https://studio.localhost",
+      "https://127.0.0.1",
+    ]) {
+      expect((await fetchDocument(baseUrl)).status).toBe(404);
+    }
   });
 });
 
-describe("studioPublicOrigin", () => {
-  test("keeps http for local hosts when BASE_URL is unset", () => {
-    expect(studioPublicOrigin("http://localhost:3000/x", undefined)).toBe(
-      "http://localhost:3000",
-    );
-    expect(studioPublicOrigin("http://tokyo.localhost/x", undefined)).toBe(
-      "http://tokyo.localhost",
-    );
-  });
-
+describe("clientMetadataDocumentOrigin", () => {
   test("drops any path from BASE_URL", () => {
     expect(
-      studioPublicOrigin("http://pod/x", "https://studio.example.com/app/"),
+      clientMetadataDocumentOrigin({
+        baseUrl: "https://studio.example.com/app/",
+        oauthClientIdMetadataDocument: true,
+      }),
     ).toBe("https://studio.example.com");
   });
 });

@@ -94,6 +94,19 @@ describe("MCP OAuth client registration", () => {
     expect(registrations).toHaveLength(1);
   });
 
+  test("registers dynamically on a local HTTPS host the server cannot fetch", async () => {
+    happyDOM.setURL("https://studio.localhost/");
+    const registrations = serveDiscovery({
+      client_id_metadata_document_supported: true,
+      registration_endpoint:
+        "https://studio.localhost/api/org_example/oauth-proxy/conn_1/register",
+    });
+
+    const url = await authorizationUrl();
+    expect(url.searchParams.get("client_id")).toBe("registered-client");
+    expect(registrations).toHaveLength(1);
+  });
+
   test("registers dynamically over http, where a URL client_id is not allowed", async () => {
     const registrations = serveDiscovery({
       client_id_metadata_document_supported: true,

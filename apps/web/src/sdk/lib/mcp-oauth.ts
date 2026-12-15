@@ -36,12 +36,15 @@ function getOAuthRedirectOrigin(): string {
 /**
  * The URL client_id to offer authorization servers that support client ID
  * metadata documents. The document this origin serves lists only the default
- * callback, and the SDK takes only HTTPS URLs, so any other setup (a custom
- * callback, http local dev) registers dynamically instead.
+ * callback, the SDK takes only HTTPS URLs, and an authorization server cannot
+ * fetch a local host, so any other setup (a custom callback, local dev)
+ * registers dynamically instead. Deployments that do not publish the document
+ * hide CIMD support in the proxied metadata, which also leads to registration.
  */
 function clientMetadataUrlFor(redirectUrl: string): string | undefined {
   const origin = getOAuthRedirectOrigin();
   return origin.startsWith("https://") &&
+    !isLocalDev() &&
     redirectUrl === `${origin}${MCP_OAUTH_CALLBACK_PATH}`
     ? `${origin}${OAUTH_CLIENT_METADATA_PATH}`
     : undefined;

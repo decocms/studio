@@ -5,7 +5,7 @@
  * instead accept an HTTPS URL as `client_id`, which they fetch to read the
  * client's metadata (draft-ietf-oauth-client-id-metadata-document, MCP
  * authorization spec 2025-11-25). The web client uses this document's URL as
- * its `client_id` when the authorization server advertises
+ * its `client_id` when the proxied authorization server metadata advertises
  * `client_id_metadata_document_supported`.
  */
 
@@ -15,29 +15,27 @@ import {
   MCP_OAUTH_CLIENT_NAME,
   OAUTH_CLIENT_METADATA_PATH,
 } from "@decocms/shared/oauth-client-metadata";
-import { getSettings } from "@/settings";
-
-function isLocalHost(hostname: string): boolean {
-  return (
-    hostname === "localhost" ||
-    hostname.endsWith(".localhost") ||
-    hostname === "127.0.0.1"
-  );
-}
+import { getSettings, type Settings } from "@/settings";
 
 /**
- * The origin browsers use for Studio: BASE_URL when configured, else the
- * request's own origin. TLS usually ends before the pod, so a non-local
- * request origin is assumed to be HTTPS.
+ * The origin to publish the document under, or null when Studio must not
+ * offer a URL client_id: the operator turned it off, or BASE_URL is unset,
+ * not HTTPS, or a local host, where an authorization server could not fetch
+ * the document. The OAuth proxy then hides CIMD support, so clients fall back
+ * to dynamic registration.
  */
-export function studioPublicOrigin(
-  requestUrl: string,
-  baseUrl: string | undefined,
-): string {
-  if (baseUrl) return new URL(baseUrl).origin;
-  const url = new URL(requestUrl);
-  if (!isLocalHost(url.hostname)) url.protocol = "https:";
-  return url.origin;
+export function clientMetadataDocumentOrigin(
+  settings: Pick<Settings, "baseUrl" | "oauthClientIdMetadataDocument">,
+): string | null {
+  if (!settings.oauthClientIdMetadataDocument || !settings.baseUrl) {
+    return null;
+  }
+  const url = new URL(settings.baseUrl);
+  const local =
+    url.hostname === "localhost" ||
+    url.hostname.endsWith(".localhost") ||
+    url.hostname === "127.0.0.1";
+  return url.protocol === "https:" && !local ? url.origin : null;
 }
 
 /** `client_id` must be the exact URL the document is served from. */
@@ -56,7 +54,8 @@ function oauthClientMetadataDocument(origin: string) {
 export function createOAuthClientMetadataRoutes() {
   const app = new Hono();
   app.get(OAUTH_CLIENT_METADATA_PATH, (c) => {
-    const origin = studioPublicOrigin(c.req.url, getSettings().baseUrl);
+    const origin = clientMetadataDocumentOrigin(getSettings());
+    if (!origin) return c.json({ error: "not_found" }, 404);
     return c.json(oauthClientMetadataDocument(origin), 200, {
       "Cache-Control": "public, max-age=3600",
     });

@@ -204,15 +204,24 @@ export function scopesFromOrigin(data: Record<string, unknown>): unknown[] {
  * the origin stay absent (`undefined`).
  *
  * A connection with a hand-registered client answers `/register` itself, so
- * it gets that endpoint even when the origin has none, and loses the
- * client-ID-metadata-document flag so clients register instead of using a URL
- * client_id the origin would not tie to the hand-registered credentials.
+ * it gets that endpoint even when the origin has none. The origin's
+ * client-ID-metadata-document flag is turned off for such a connection, so
+ * the hand-registered client is used instead of a URL client_id, and when
+ * Studio does not publish its metadata document (`clientMetadataDocument`
+ * false), so clients register instead of offering a URL the origin cannot
+ * fetch.
  */
 export function rewriteAuthServerMetadata(
   originData: Record<string, unknown>,
   proxyBase: string,
-  { preRegisteredClient = false }: { preRegisteredClient?: boolean } = {},
+  {
+    preRegisteredClient = false,
+    clientMetadataDocument = true,
+  }: { preRegisteredClient?: boolean; clientMetadataDocument?: boolean } = {},
 ): Record<string, unknown> {
+  const hideUrlClientId =
+    (preRegisteredClient || !clientMetadataDocument) &&
+    "client_id_metadata_document_supported" in originData;
   return {
     ...originData,
     authorization_endpoint: originData.authorization_endpoint
@@ -225,9 +234,7 @@ export function rewriteAuthServerMetadata(
       originData.registration_endpoint || preRegisteredClient
         ? `${proxyBase}/register`
         : undefined,
-    ...(preRegisteredClient && {
-      client_id_metadata_document_supported: false,
-    }),
+    ...(hideUrlClientId && { client_id_metadata_document_supported: false }),
   };
 }
 

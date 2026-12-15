@@ -356,6 +356,10 @@ export function resolveConfig(
 
     // Feature Flags
     enableDecoImport: toBool(envVars.ENABLE_DECO_IMPORT),
+    oauthClientIdMetadataDocument: toBoolWithDefault(
+      envVars.OAUTH_CLIENT_ID_METADATA_DOCUMENT,
+      true,
+    ),
     hostingControlPlaneGa: toBool(envVars.HOSTING_CONTROL_PLANE_GA),
     monitorGa: toBool(envVars.MONITOR_GA),
     mcpAppUrlOrigins: parseMcpAppUrlOrigins(envVars.MCP_APP_URL_ORIGINS),

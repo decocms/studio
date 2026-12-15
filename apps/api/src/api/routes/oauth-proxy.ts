@@ -36,6 +36,8 @@ import {
   scopesFromOrigin,
   syntheticProtectedResourceMetadata,
 } from "./oauth-proxy-metadata";
+import { clientMetadataDocumentOrigin } from "./oauth-client-metadata";
+import { getSettings } from "@/settings";
 
 // Define Hono variables type
 type Variables = {
@@ -880,6 +882,8 @@ const authServerMetadataHandler = async (c: {
     // Rewrite OAuth endpoint URLs to go through our proxy
     const rewrittenData = rewriteAuthServerMetadata(data, proxyBase, {
       preRegisteredClient: !!connection.oauth_config?.clientId,
+      clientMetadataDocument:
+        clientMetadataDocumentOrigin(getSettings()) !== null,
     });
 
     return new Response(JSON.stringify(rewrittenData), {

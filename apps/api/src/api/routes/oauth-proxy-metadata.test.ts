@@ -288,6 +288,28 @@ describe("rewriteAuthServerMetadata", () => {
     expect(out.registration_endpoint).toBe(`${base}/register`);
     expect(out.client_id_metadata_document_supported).toBe(false);
   });
+
+  test("hides metadata document support when Studio does not publish one", () => {
+    const origin = {
+      issuer: "https://auth.example.com",
+      authorization_endpoint: "https://auth.example.com/authorize",
+      token_endpoint: "https://auth.example.com/token",
+      registration_endpoint: "https://auth.example.com/register",
+    };
+    const hidden = rewriteAuthServerMetadata(
+      { ...origin, client_id_metadata_document_supported: true },
+      base,
+      { clientMetadataDocument: false },
+    );
+    expect(hidden.client_id_metadata_document_supported).toBe(false);
+    expect(hidden.registration_endpoint).toBe(`${base}/register`);
+    // An origin without the flag does not gain one.
+    expect(
+      rewriteAuthServerMetadata(origin, base, {
+        clientMetadataDocument: false,
+      }),
+    ).not.toHaveProperty("client_id_metadata_document_supported");
+  });
 });
 
 describe("resourceMetadataChallenge", () => {

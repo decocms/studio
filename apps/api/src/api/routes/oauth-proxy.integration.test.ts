@@ -390,6 +390,73 @@ describe("MCP OAuth Proxy E2E", () => {
         client_secret_expires_at: 0,
       });
     });
+
+    // ElevenLabs has no registration endpoint and advertises client ID
+    // metadata documents, so both rewrites below come from the connection's
+    // hand-registered client.
+    test(
+      "advertises /register for a pre-registered client when the origin has none",
+      async () => {
+        const connectionId = "conn_preregistered_no_dcr";
+        await database.db
+          .insertInto("connections")
+          .values({
+            id: connectionId,
+            organization_id: "org_test",
+            created_by: "test_user",
+            title: "Pre-registered, no DCR",
+            connection_type: "HTTP",
+            connection_url: "https://api.elevenlabs.io/v1/mcp",
+            oauth_config: JSON.stringify({
+              authorizationEndpoint: "https://auth.example/authorize",
+              tokenEndpoint: "https://auth.example/token",
+              clientId: "static-client-id",
+              scopes: [],
+              grantType: "authorization_code",
+            }),
+            status: "active",
+            pinned: false,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .execute();
+
+        const res = await app.request(
+          `/.well-known/oauth-authorization-server/oauth-proxy/${connectionId}`,
+        );
+        if (await skipIfUpstreamUnreachable(res, "ElevenLabs")) return;
+
+        expect(res.status).toBe(200);
+        const metadata = (await res.json()) as AuthServerMetadata & {
+          client_id_metadata_document_supported?: boolean;
+        };
+        expect(metadata.registration_endpoint).toEndWith(
+          `/oauth-proxy/${connectionId}/register`,
+        );
+        expect(metadata.client_id_metadata_document_supported).toBe(false);
+      },
+      AUTH_SERVER_METADATA_TIMEOUT,
+    );
+  });
+
+  describe("Client ID metadata document", () => {
+    test("is served without a session", async () => {
+      const settings = getSettings();
+      setGlobalSettings({
+        ...settings,
+        baseUrl: "https://studio.example.com",
+        oauthClientIdMetadataDocument: true,
+      });
+      try {
+        const res = await app.request("/api/_oauth/client-metadata.json");
+        expect(res.status).toBe(200);
+        expect(((await res.json()) as { client_id: string }).client_id).toBe(
+          "https://studio.example.com/api/_oauth/client-metadata.json",
+        );
+      } finally {
+        setGlobalSettings(settings);
+      }
+    });
   });
 
   // ===========================================================================
