@@ -395,7 +395,9 @@ export async function dropEarlierDmAutomation(
  * until then the worker answers the chat itself.
  *
  * Done when any `channel_message` trigger of the org already names the
- * connection, so a repeat call adds nothing.
+ * connection, so a repeat call adds nothing. Checked under a lock on the org
+ * and connection, so concurrent calls add one: two would each take every
+ * hand-over.
  */
 export async function ensureDmAutomation(
   db: Kysely<Database>,
@@ -416,19 +418,22 @@ export async function ensureDmAutomation(
     .where("v.organization_id", "=", input.organizationId)
     .executeTakeFirst();
   if (!origin) return "skipped";
-  const present = await db
-    .selectFrom("automation_triggers as t")
-    .innerJoin("automations as a", "a.id", "t.automation_id")
-    .select("t.id")
-    .where("a.organization_id", "=", input.organizationId)
-    .where("t.type", "=", "channel_message")
-    .where(
-      sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
-    )
-    .executeTakeFirst();
-  if (present) return "present";
 
   const add = async (trx: Kysely<Database>) => {
+    await sql`select pg_advisory_xact_lock(hashtext(${`dm-automation:${input.organizationId}:${input.connectionId}`})::bigint)`.execute(
+      trx,
+    );
+    const present = await trx
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select("t.id")
+      .where("a.organization_id", "=", input.organizationId)
+      .where("t.type", "=", "channel_message")
+      .where(
+        sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
+      )
+      .executeTakeFirst();
+    if (present) return "present" as const;
     const automations = createAutomationsStorage(trx);
     const automation = await automations.create({
       organization_id: input.organizationId,
@@ -460,10 +465,10 @@ export async function ensureDmAutomation(
       await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
         WHERE id = ${trigger.id}`.execute(trx);
     }
+    return "added" as const;
   };
   // A migration already runs in one, and Kysely nests none.
-  await (db.isTransaction ? add(db) : db.transaction().execute(add));
-  return "added";
+  return db.isTransaction ? add(db) : db.transaction().execute(add);
 }
 
 /** What a founder reads when Dex's run on their chat fails: the worker's

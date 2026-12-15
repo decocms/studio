@@ -1535,6 +1535,88 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(pumps).toEqual([]);
   });
 
+  it("concurrent provisionings make one Dex DM automation", async () => {
+    const { DEX, mapped, dexTrigger } = await founderDm("5511999990020");
+    const dex = await dexTrigger(SHARED_ORG);
+    await database.db
+      .deleteFrom("automations")
+      .where("id", "=", dex.automation_id)
+      .execute();
+    // Connections open for each call, so none runs ahead on the only one.
+    await Promise.all(
+      [1, 2, 3].map(() => sql`select pg_sleep(0.05)`.execute(database.db)),
+    );
+    const ensure = () =>
+      ensureDmAutomation(database.db, {
+        organizationId: SHARED_ORG,
+        dexId: DEX,
+        connectionId: mapped.connectionId,
+        account: { channel: "whatsapp", accountId: "5511999990020" },
+      });
+    expect((await Promise.all([ensure(), ensure(), ensure()])).sort()).toEqual([
+      "added",
+      "present",
+      "present",
+    ]);
+    const made = await database.db
+      .selectFrom("automations")
+      .select("id")
+      .where("organization_id", "=", SHARED_ORG)
+      .where("created_by", "=", DEX)
+      .execute();
+    expect(made).toHaveLength(1);
+  });
+
+  it("a second Dex-shaped automation on the chat can't also take a hand-over", async () => {
+    const { DEX, say, dexTrigger } = await founderDm("5511999990021");
+    // A duplicate of Dex's, as a race before the lock could have made it.
+    const dex = await dexTrigger(SHARED_ORG);
+    const original = await database.db
+      .selectFrom("automations")
+      .selectAll()
+      .where("id", "=", dex.automation_id)
+      .executeTakeFirstOrThrow();
+    const twin = await automations.create({
+      organization_id: SHARED_ORG,
+      name: original.name,
+      active: true,
+      created_by: DEX,
+      messages: original.messages,
+      models: original.models,
+      virtual_mcp_id: original.virtual_mcp_id,
+    });
+    const twinTrigger = await automations.addTrigger({
+      automation_id: twin.id,
+      type: "channel_message",
+      params: dex.params ?? "{}",
+    });
+    await sql`UPDATE automation_triggers SET created_at = t.created_at
+      FROM automation_triggers t
+      WHERE automation_triggers.id = ${twinTrigger.id} AND t.id = ${dex.id}`.execute(
+      database.db,
+    );
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    expect(await say("m-1", { handed_over: true })).toBe(1);
+    // One take, one pump (started again by the retry), one segment.
+    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    const takes = await database.db
+      .selectFrom("channel_handovers")
+      .select("trigger_id")
+      .execute();
+    expect(takes).toHaveLength(1);
+    const placed = await database.db
+      .selectFrom("channel_segments")
+      .select("trigger_id")
+      .execute();
+    expect(placed.map((r) => r.trigger_id)).toEqual([takes[0]!.trigger_id]);
+    const claims = await database.db
+      .selectFrom("automation_trigger_fires")
+      .select("trigger_id")
+      .where("trigger_id", "in", [dex.id, twinTrigger.id])
+      .execute();
+    expect(claims.map((r) => r.trigger_id)).toEqual([takes[0]!.trigger_id]);
+  });
+
   it("a hand-over whose pump doesn't start is not settled, so it is sent again, and the retry starts it", async () => {
     const { say } = await founderDm("5511999990003");
     pumpFails = true;

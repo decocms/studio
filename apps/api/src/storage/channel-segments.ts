@@ -479,9 +479,11 @@ export class ChannelSegmentsStorage {
 
   /** Dex's DM automation took this hand-over (its claim key). Kept apart
    *  from the trigger, whose claims go with it, so a retry still finds it
-   *  once the trigger or automation is deleted. The first take stands. */
+   *  once the trigger or automation is deleted. The first take stands: one
+   *  by another trigger (a second Dex automation on the chat) throws, so
+   *  this take's transaction is undone. */
   async markHandedOver(eventKey: string, take: HandedOver): Promise<void> {
-    await this.db
+    const first = await this.db
       .insertInto("channel_handovers")
       .values({
         event_key: eventKey,
@@ -489,8 +491,18 @@ export class ChannelSegmentsStorage {
         trigger_id: take.triggerId,
         pump: JSON.stringify(take.pump),
       })
-      .onConflict((oc) => oc.column("event_key").doNothing())
-      .execute();
+      .onConflict((oc) =>
+        oc.column("event_key").doUpdateSet({
+          trigger_id: (eb) => eb.ref("channel_handovers.trigger_id"),
+        }),
+      )
+      .returning("trigger_id")
+      .executeTakeFirstOrThrow();
+    if (first.trigger_id !== take.triggerId) {
+      throw new Error(
+        `hand-over ${eventKey} already taken by trigger ${first.trigger_id}`,
+      );
+    }
   }
 
   /** Of these claim keys, the hand-overs taken (`markHandedOver`). Prunes
