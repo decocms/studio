@@ -163,6 +163,8 @@ export interface AutomationsStorage {
     opts?: { jiraStatus?: string; activeOnly?: boolean },
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   claimTriggerFire(triggerId: string, eventKey: string): Promise<boolean>;
+  /** Whether `claimTriggerFire` took this key for the trigger already. */
+  triggerFired(triggerId: string, eventKey: string): Promise<boolean>;
   findBuiltinTrigger(
     organizationId: string,
     systemKey: string,
@@ -960,6 +962,16 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .values({ trigger_id: triggerId, event_key: eventKey })
       .onConflict((oc) => oc.columns(["trigger_id", "event_key"]).doNothing())
       .returning("trigger_id")
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  async triggerFired(triggerId: string, eventKey: string): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("automation_trigger_fires")
+      .select("trigger_id")
+      .where("trigger_id", "=", triggerId)
+      .where("event_key", "=", eventKey)
       .executeTakeFirst();
     return row !== undefined;
   }

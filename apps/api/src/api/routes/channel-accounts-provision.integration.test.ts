@@ -719,12 +719,32 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
   it("makes Dex's, on its next call, the automation an earlier release left on the channel", async () => {
     const founder = await provision();
     const [channel] = await virtualConnections(founder.org_id);
-    // As a pod of the release before Dex's made it: the account's user's, off.
-    await database.db
-      .updateTable("automations")
-      .set({ created_by: founder.user_id, active: false })
-      .where("organization_id", "=", founder.org_id)
-      .execute();
+    // As a pod of the release before Dex's made it: the account's user's,
+    // off, no messages, its trigger with no rate of its own.
+    const asEarlier = async () => {
+      await sql`
+        UPDATE automations SET created_by = ${founder.user_id},
+          active = false, messages = '[]', updated_at = created_at
+        WHERE organization_id = ${founder.org_id}
+      `.execute(database.db);
+      await sql`
+        UPDATE automation_triggers t
+        SET params = (t.params::jsonb - 'per_conversation_per_minute')::text
+        FROM automations a
+        WHERE a.id = t.automation_id AND a.organization_id = ${founder.org_id}
+      `.execute(database.db);
+    };
+    await asEarlier();
+    // Changed since in any way (an edit stamps `updated_at`): it stands.
+    await sql`
+      UPDATE automations SET updated_at = now()
+      WHERE organization_id = ${founder.org_id}
+    `.execute(database.db);
+    await provision();
+    expect(await automations(founder.org_id)).toMatchObject([
+      { active: false, created_by: founder.user_id },
+    ]);
+    await asEarlier();
     await provision();
     const [automation, ...others] = await automations(founder.org_id);
     expect(others).toEqual([]);

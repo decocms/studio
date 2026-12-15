@@ -130,6 +130,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         params: JSON.stringify({
           connection_ids: [channel],
           conversation_ids: [chat],
+          thread_id: crypto.randomUUID(),
+          segmentation: { idle_gap_s: null },
         }),
       });
     }
@@ -234,6 +236,34 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         [own, false, "user_123"],
       ].sort(),
     );
+  });
+
+  it("keeps one changed in any way since an earlier release made it", async () => {
+    const { channel, chat } = await provisioned("5511999990006", "org_456");
+    const edited = await before("org_456", channel, chat);
+    const instructed = await before("org_456", channel, chat);
+    const retuned = await before("org_456", channel, chat);
+    const twice = await before("org_456", channel, chat);
+    await sql`UPDATE automations SET updated_at = now() WHERE id = ${edited}`.execute(
+      database.db,
+    );
+    await sql`UPDATE automations SET messages = '[{"role":"user"}]', updated_at = created_at
+      WHERE id = ${instructed}`.execute(database.db);
+    await sql`UPDATE automation_triggers
+      SET params = (params::jsonb || '{"per_conversation_per_minute": 2}')::text
+      WHERE automation_id = ${retuned}`.execute(database.db);
+    await createAutomationsStorage(database.db).addTrigger({
+      automation_id: twice,
+      type: "cron",
+      cron_expression: "0 * * * *",
+    } as never);
+
+    await migrate();
+
+    const kept = (await automations("org_456")).map((r) => r.id);
+    for (const id of [edited, instructed, retuned, twice]) {
+      expect(kept).toContain(id);
+    }
   });
 
   it("310 makes Dex's one an earlier release added after 309 ran", async () => {

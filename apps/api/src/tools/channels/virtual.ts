@@ -209,9 +209,11 @@ export interface EventShare {
    *  not offered, so a reply sent through the share never comes back. */
   originAccountId: string | null;
   conversationIds: Set<string>;
-  /** Of those, the accounts' direct chats: only a message handed over
-   *  (`handed_over`) is offered there. */
-  handedOnly: Set<string>;
+  /** Of those, the accounts' direct chats with the number, each with
+   *  whether the account is mapped to this organization now: from the
+   *  cutover, only those are offered, and only a message handed over
+   *  (`handed_over`, `dispatchChannelMessages`). */
+  dmChats: Map<string, boolean>;
 }
 
 /** Key metadata as Better Auth stores it: JSON text, at times twice over. */
@@ -242,8 +244,8 @@ function keyScope(raw: unknown): { labelValueIds: string[] } | null {
  * trigger that may take the virtual connection (`listening`), and one of
  * the key's labels is on one of the batch's external conversations, read
  * from the stored key row by its hash. The checks that decide stay on the
- * opened key. An account's direct chat with the number is offered only in
- * the org the account is mapped to (`channelAccountChats`).
+ * opened key. An account's direct chat with the number says whether the
+ * account is mapped to the share's org now (`channelAccountChats`).
  */
 export async function eventShares(
   deps: {
@@ -294,8 +296,8 @@ export async function eventShares(
   const accounts = await deps.channels.connectionAccounts(organizationId, [
     ...origins,
   ]);
-  // An account's direct chat goes only to the org it is mapped to now: one
-  // it left (a claim elsewhere, a disconnect) keeps its channel, unanswered.
+  // An account's direct chat is answered only in the org it is mapped to
+  // now: one it left (a claim elsewhere, a disconnect) keeps its channel.
   const mappedTo = await deps.channels.channelAccountChats(
     organizationId,
     conversations.filter((c) => origins.has(c.connectionId)),
@@ -312,9 +314,7 @@ export async function eventShares(
         c.connectionId === virtual.originId &&
         [...(labels.get(conversationKey(c)) ?? [])].some((l) =>
           keyLabels.has(l),
-        ) &&
-        (!mappedTo.has(conversationKey(c)) ||
-          mappedTo.get(conversationKey(c)) === virtual.organizationId),
+        ),
     );
     if (candidates.length === 0) continue;
     const origin = (
@@ -327,7 +327,7 @@ export async function eventShares(
     ).get(virtual.id);
     if (!origin?.events || origin.organizationId !== organizationId) continue;
     const conversationIds = new Set<string>();
-    const handedOnly = new Set<string>();
+    const dmChats = new Map<string, boolean>();
     for (const c of candidates) {
       if (
         await ctx.storage.channels.holdsConversation(
@@ -337,7 +337,12 @@ export async function eventShares(
         )
       ) {
         conversationIds.add(c.conversationId);
-        if (mappedTo.has(conversationKey(c))) handedOnly.add(c.conversationId);
+        if (mappedTo.has(conversationKey(c))) {
+          dmChats.set(
+            c.conversationId,
+            mappedTo.get(conversationKey(c)) === virtual.organizationId,
+          );
+        }
       }
     }
     if (conversationIds.size > 0) {
@@ -347,7 +352,7 @@ export async function eventShares(
         originId: virtual.originId,
         originAccountId: accounts.get(virtual.originId)?.externalId ?? null,
         conversationIds,
-        handedOnly,
+        dmChats,
       });
     }
   }

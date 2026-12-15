@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   claimRunFenceForDispatch,
   assertHarnessRunsInCluster,
+  runTurnId,
   setThreadGateRuntime,
   THREAD_GATE_PARTITION_CONCURRENCY,
   THREAD_GATE_QUEUE,
@@ -68,6 +69,22 @@ describe("claimRunFenceForDispatch", () => {
     expect(claim.runFenceToken).toBe("claimed-fence");
     expect(claim.claimedRequest.runFenceToken).toBe("claimed-fence");
     expect(claim.shouldPersistFence).toBe(true);
+  });
+});
+
+describe("runTurnId", () => {
+  it("names the message a run answers, durable or with its messages", () => {
+    expect(
+      runTurnId({ messageId: "msg-1" } as SerializableDispatchRunInput),
+    ).toBe("msg-1");
+    expect(
+      runTurnId({
+        messages: [
+          { id: "chmsg-1:system:0", role: "system", parts: [] },
+          { id: "chmsg-1", role: "user", parts: [] },
+        ],
+      } as unknown as SerializableDispatchRunInput),
+    ).toBe("chmsg-1");
   });
 });
 

@@ -19,6 +19,7 @@
  */
 
 import { DBOS, DBOSClient } from "@dbos-inc/dbos-sdk";
+import type { ChannelMessageTriggerConfig } from "@decocms/shared/automations/channel-message";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
@@ -32,6 +33,7 @@ import type {
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { Automation } from "@/storage/types";
+import { isDexDmTrigger } from "@/tools/channel-accounts/dm-channel";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
@@ -68,6 +70,12 @@ export interface ChannelSegmentPumpRuntime {
   >;
   studioContextFactory: StudioContextFactory;
   systemDatabaseUrl: string;
+  /** Dex's user (`dexUserId`): only Dex's DM automation's turns carry what
+   *  the worker read beside a message's words (`derived_text`). */
+  dexId?: () => Promise<string | null>;
+  /** Tells the founder a turn the pump drops would have answered
+   *  (`noticeDmTurn`: only Dex's DM automation's, once per turn). */
+  noticeDropped?: (segmentId: string, turnId: string) => Promise<unknown>;
 }
 
 let runtime: ChannelSegmentPumpRuntime | null = null;
@@ -135,9 +143,40 @@ type DeliverOutcome = TurnOutcome & {
   next: string | null;
 };
 
+/** A turn's messages: what the source read beside the words
+ *  (`derivedText`) only for Dex's DM automation. */
+export async function turnMessages(
+  rt: Pick<ChannelSegmentPumpRuntime, "dexId">,
+  automation: Pick<Automation, "created_by">,
+  config: ChannelMessageTriggerConfig,
+  messages: UndeliveredMessage[],
+): Promise<UndeliveredMessage[]> {
+  return messages.some((m) => m.derivedText) &&
+    isDexDmTrigger(automation.created_by, config, (await rt.dexId?.()) ?? null)
+    ? messages
+    : messages.map((m) => ({ ...m, derivedText: null }));
+}
+
+/** A turn dropped unanswered: Dex's DM automation's tells the founder (the
+ *  worker left the message to it). Never throws. */
+async function noticeDropped(
+  rt: ChannelSegmentPumpRuntime,
+  segment: { id: string; segmentKey: string },
+  lastId: string,
+): Promise<void> {
+  await rt
+    .noticeDropped?.(segment.id, turnMessageId(segment.segmentKey, lastId))
+    .catch((err) =>
+      console.error(
+        `[automations] channel segment ${segment.id}: dropped turn notice not sent`,
+        err,
+      ),
+    );
+}
+
 /** Deliver the segment's undelivered messages as one turn. A refusal drops
  *  them; only a failure to retry throws. */
-async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
+export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   const rt = runtime;
   if (!rt) return { skipped: "not_wired" };
   const segment = await rt.segments.pumpSegment(input.segmentId);
@@ -158,6 +197,7 @@ async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   if (!automation?.active || automation.system_key || !trigger || !config) {
     // Nobody to run it: what was said is dropped, not kept for later.
     await rt.segments.markDelivered(segment.id, through);
+    await noticeDropped(rt, segment, through.id);
     return { skipped: "automation_off" };
   }
   const ctx = await rt.studioContextFactory(
@@ -167,6 +207,7 @@ async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   const from = ctx ? await readSource(ctx, segment) : null;
   if (!ctx || !from) {
     await rt.segments.markDelivered(segment.id, through);
+    await noticeDropped(rt, segment, through.id);
     return { skipped: "channel_unreadable" };
   }
   const messages = await rt.segments.undelivered(
@@ -229,7 +270,7 @@ async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
       connectionId: segment.connectionId,
       conversationId: segment.conversationId,
       segmentKey: segment.segmentKey,
-      messages,
+      messages: await turnMessages(rt, automation, config, messages),
     }),
     metadata: { created_at: new Date().toISOString() },
   };
@@ -270,7 +311,7 @@ async function deliverStep(input: PumpInput): Promise<DeliverOutcome> {
 }
 
 /** Mark the batch delivered without delivering it. */
-async function dropStep(input: PumpInput): Promise<DeliverOutcome> {
+export async function dropStep(input: PumpInput): Promise<DeliverOutcome> {
   const rt = runtime;
   if (!rt) return { skipped: "not_wired", next: null };
   const last = (
@@ -281,6 +322,8 @@ async function dropStep(input: PumpInput): Promise<DeliverOutcome> {
       ts: last.ts,
       id: last.id,
     });
+    const segment = await rt.segments.pumpSegment(input.segmentId);
+    if (segment) await noticeDropped(rt, segment, last.id);
   }
   return { skipped: "failed", next: await nextUndelivered(input.segmentId) };
 }

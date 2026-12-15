@@ -284,7 +284,12 @@ import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
 import { CHANNELS_ACTION_SEND } from "@/tools/channels";
-import { noticeDmRunFailed } from "@/tools/channel-accounts/dm-channel";
+import {
+  type DmNoticeDeps,
+  noticeDmRunFailed,
+  noticeDmTurn,
+} from "@/tools/channel-accounts/dm-channel";
+import { dexUserId } from "@/auth/bot-role";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -1802,6 +1807,12 @@ export async function createApp(options: CreateAppOptions = {}) {
   const automationContextFactory = createAutomationContextFactory({
     db: database.db,
   });
+  // A founder hears of a turn of Dex's DM automation that won't be answered.
+  const dmNotice: DmNoticeDeps = {
+    db: database.db,
+    contextOf: automationContextFactory,
+    send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
+  };
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
   // it only writes a module-level pointer, no DBOS API calls.
   // The actual dispatch (and its dispatch-run deps) lives on the thread-gate
@@ -2064,14 +2075,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       return async (run) => {
         await notify(run);
         if (run.status !== "failed") return;
-        await noticeDmRunFailed(
-          {
-            db: database.db,
-            contextOf: automationContextFactory,
-            send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
-          },
-          run,
-        ).catch((err) =>
+        await noticeDmRunFailed(dmNotice, run).catch((err) =>
           console.error("[channels] failed run notice not sent", err),
         );
       };
@@ -2160,6 +2164,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     segments: channelSegments,
     automations: automationsStorage,
     studioContextFactory: automationContextFactory,
+    dexId: () => dexUserId(database.db),
+    noticeDropped: (segmentId, turnId) =>
+      noticeDmTurn(dmNotice, { segmentId }, turnId),
     systemDatabaseUrl: withSslmode(
       getSettings().databaseUrl,
       getSettings().databasePgSsl,
@@ -2170,6 +2177,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     automations: automationsStorage,
     segments: channelSegments,
     startPump: startChannelSegmentPump,
+    dexId: () => dexUserId(database.db),
     shares: (organizationId, conversations) =>
       eventShares(
         {

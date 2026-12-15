@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { type Kysely, sql } from "kysely";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
+import {
+  type ChannelMessageTriggerConfig,
+  ChannelMessageTriggerConfigSchema,
+} from "@decocms/shared/automations/channel-message";
+import { dexUserId } from "@/auth/bot-role";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
@@ -254,6 +259,53 @@ export function triggerStartsAt(createdAt: string): number {
   return at === Date.parse(DM_CUTOVER_PENDING) ? Date.parse(DM_CUTOVER_AT) : at;
 }
 
+/** Whether a message sent at `ts` (ms) is from the cutover on: only then
+ *  does a founder's DM go by the hand-over (`handed_over`, `channel-message.ts`). */
+export const afterDmCutover = (ts: number) => ts >= Date.parse(DM_CUTOVER_AT);
+
+/** The deployment's number's connection (`DM_SOURCE_CONNECTION_ENV`): the
+ *  only one whose ingest hands a founder's DM over. Null when unset. */
+export const dmSourceConnectionId = () =>
+  process.env[DM_SOURCE_CONNECTION_ENV]?.trim() || null;
+
+/** A `channel_message` trigger's stored params, parsed; null when they
+ *  don't parse. */
+function dmTriggerConfig(
+  params: string | null,
+): ChannelMessageTriggerConfig | null {
+  try {
+    const parsed = ChannelMessageTriggerConfigSchema.safeParse(
+      JSON.parse(params ?? "{}"),
+    );
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Dex's DM automation's trigger, as `ensureDmAutomation` makes it: Dex's,
+ * on one conversation of one connection, continuing a thread. Only it takes
+ * a founder's DM handed over (`handed`), follows the worker's thread
+ * (`agent_thread_id`) and tells the founder of a turn it lost.
+ */
+export function isDexDmTrigger(
+  createdBy: string,
+  config: Pick<
+    ChannelMessageTriggerConfig,
+    "thread_id" | "connection_ids" | "conversation_ids"
+  > | null,
+  dexId: string | null,
+): boolean {
+  return (
+    !!dexId &&
+    createdBy === dexId &&
+    !!config?.thread_id &&
+    config.connection_ids?.length === 1 &&
+    config.conversation_ids?.length === 1
+  );
+}
+
 /** Dex's instructions for founders, which deco's team edits in Studio's
  *  Library: the file the channels worker reads for this number. */
 const DM_PROMPT_URL =
@@ -279,10 +331,12 @@ function dmSystemMessage(connectionId: string, chat: string) {
 
 /**
  * Takes out the automation an earlier release made on the chat's channel in
- * this org: as the account's user, off, by name (provisioning, migration
- * 308). It never ran, so nothing refers to it; one a person turned on or
- * changed stands. Returns how many went; `ensureDmAutomation` then adds
- * Dex's.
+ * this org (provisioning, migration 308), only while it is still exactly as
+ * made: by the account's user, off, never edited (`updated_at`), its
+ * messages, model and agent as made, and one trigger, that release's, never
+ * fired. It never ran, so nothing refers to it; one a person turned on or
+ * changed in any way stands. Returns how many went; `ensureDmAutomation`
+ * then adds Dex's.
  */
 export async function dropEarlierDmAutomation(
   db: Kysely<Database>,
@@ -298,12 +352,21 @@ export async function dropEarlierDmAutomation(
     WHERE a.organization_id = ${input.organizationId}
       AND a.created_by <> ${input.dexId}
       AND a.name = 'Dex on WhatsApp' AND NOT a.active AND a.system_key IS NULL
+      AND a.updated_at = a.created_at
+      AND a.messages = '[]' AND a.models::jsonb = '{"tier":"smart"}'::jsonb
+      AND a.tools IS NULL
+      AND a.virtual_mcp_id = ${getDecopilotId(input.organizationId)}
+      AND (SELECT count(*) FROM automation_triggers o
+        WHERE o.automation_id = a.id) = 1
       AND EXISTS (
         SELECT 1 FROM automation_triggers t
         WHERE t.automation_id = a.id AND t.type = 'channel_message'
-          AND t.params::jsonb @> ${JSON.stringify({
+          AND t.last_run_at IS NULL
+          AND t.params::jsonb ? 'thread_id'
+          AND t.params::jsonb - 'thread_id' = ${JSON.stringify({
             connection_ids: [input.connectionId],
             conversation_ids: [input.chat],
+            segmentation: { idle_gap_s: null },
           })}::jsonb
       )
   `.execute(db);
@@ -397,55 +460,62 @@ export async function ensureDmAutomation(
 export const DM_RUN_FAILED_TEXT =
   "Não consegui terminar isso no Studio. Já registrei o erro para o time olhar. Pode tentar de novo daqui a pouco?";
 
+export interface DmNoticeDeps {
+  db: Kysely<Database>;
+  contextOf: (
+    organizationId: string,
+    userId: string,
+  ) => Promise<StudioContext | null>;
+  send: (
+    ctx: StudioContext,
+    input: {
+      connection_id: string;
+      tool: string;
+      arguments: Record<string, unknown>;
+    },
+  ) => Promise<unknown>;
+}
+
 /**
- * A run of the direct chat's automation that failed tells the founder, once
- * per run, as the worker tells of its own: only a run a channel turn started
- * (its message `chmsg-…`), so one the worker posted on the same thread (an
- * event, a replay) stays the worker's to tell. Sent through the chat's
- * channel as the automation's user (Dex). Whether it was sent.
+ * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
+ * (its run failed, or the pump dropped it) tells the founder, as the worker
+ * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
+ * first. A turn that is not a channel turn (one the worker posted on the same
+ * thread: an event, a replay) stays the worker's to tell. Sent through the
+ * chat's channel as the automation's user (Dex). Whether it was sent.
  */
-export async function noticeDmRunFailed(
-  deps: {
-    db: Kysely<Database>;
-    contextOf: (
-      organizationId: string,
-      userId: string,
-    ) => Promise<StudioContext | null>;
-    send: (
-      ctx: StudioContext,
-      input: {
-        connection_id: string;
-        tool: string;
-        arguments: Record<string, unknown>;
-      },
-    ) => Promise<unknown>;
-  },
-  run: { runId: string; fenceToken: string },
+export async function noticeDmTurn(
+  deps: DmNoticeDeps,
+  at: { segmentId: string } | { threadId: string },
+  turnId: string,
 ): Promise<boolean> {
+  if (!turnId.startsWith("chmsg-")) return false;
+  const dexId = await dexUserId(deps.db);
+  if (!dexId) return false;
   const { rows } = await sql<{
     trigger_id: string;
     organization_id: string;
     created_by: string;
     connection_id: string;
     conversation_id: string;
+    params: string | null;
   }>`
     SELECT s.trigger_id, a.organization_id, a.created_by, s.connection_id,
-      s.conversation_id
+      s.conversation_id, t.params
     FROM channel_segments s
     JOIN automations a ON a.id = s.automation_id
-    WHERE s.thread_id = ${run.runId} AND s.trigger_id IS NOT NULL
-      AND a.active AND a.name = 'Dex on WhatsApp'
-      AND (SELECT m.id FROM thread_messages m
-        WHERE m.thread_id = s.thread_id AND m.role = 'user'
-        ORDER BY m.created_at DESC LIMIT 1) LIKE 'chmsg-%'
-    LIMIT 1
+    JOIN automation_triggers t ON t.id = s.trigger_id
+    WHERE ${"segmentId" in at ? sql`s.id = ${at.segmentId}` : sql`s.thread_id = ${at.threadId}`}
+      AND a.created_by = ${dexId}
   `.execute(deps.db);
-  const [turn] = rows;
+  const turn = rows.find((r) =>
+    isDexDmTrigger(r.created_by, dmTriggerConfig(r.params), dexId),
+  );
   if (
     !turn ||
     !(await createAutomationsStorage(deps.db).claimTriggerFire(
       turn.trigger_id,
-      `run-failed:${run.fenceToken}`,
+      `dm-notice:${turnId}`,
     ))
   ) {
     return false;
@@ -458,4 +528,14 @@ export async function noticeDmRunFailed(
     arguments: { group_jid: turn.conversation_id, text: DM_RUN_FAILED_TEXT },
   });
   return true;
+}
+
+/** A failed run on a thread: `noticeDmTurn` for the run's own turn. */
+export function noticeDmRunFailed(
+  deps: DmNoticeDeps,
+  run: { runId: string; turnId?: string },
+): Promise<boolean> {
+  return run.turnId
+    ? noticeDmTurn(deps, { threadId: run.runId }, run.turnId)
+    : Promise.resolve(false);
 }

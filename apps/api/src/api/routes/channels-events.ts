@@ -176,12 +176,8 @@ async function ingestEvents(c: Ctx) {
   const named = result.copied + result.pending;
   return c.json({
     accepted: parsed.data.events.length,
-    // The source's agent answers what was handed over and no trigger took.
-    ...(parsed.data.events.some(
-      (e) => e.type === "message.upsert" && e.message.handed_over,
-    )
-      ? { handed: result.handed }
-      : {}),
+    // The source's agent answers what it handed over and nothing took.
+    ...(result.handed !== undefined ? { handed: result.handed } : {}),
     ...(named > 0
       ? { media: { copied: result.copied, pending: result.pending } }
       : {}),

@@ -149,6 +149,16 @@ type DispatchStepResult = {
   hostedEnqueue: HostedEnqueueDescriptor;
 };
 
+/** The user message a run answers, whatever the request's form: the
+ *  durable one names it; a legacy one (an automation's) carries it. */
+export function runTurnId(
+  request: SerializableDispatchRunInput,
+): string | undefined {
+  return "messages" in request
+    ? request.messages.find((m) => m.role !== "system")?.id
+    : request.messageId;
+}
+
 export function claimRunFenceForDispatch(
   request: SerializableDispatchRunInput,
   mint: () => string = mintRunFenceToken,
@@ -433,6 +443,7 @@ export async function runDispatchSteps(
           runId,
           fenceToken: dispatchResult.runFenceToken,
           messageId: requestMessageId,
+          turnId: runTurnId(ctx.request),
         }),
       { name: "consumeRunProjection" },
     );

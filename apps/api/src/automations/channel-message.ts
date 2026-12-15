@@ -30,7 +30,11 @@ import type {
 } from "@/storage/channel-segments";
 import type { IngestResult, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger } from "@/storage/types";
-import { triggerStartsAt } from "@/tools/channel-accounts/dm-channel";
+import {
+  afterDmCutover,
+  isDexDmTrigger,
+  triggerStartsAt,
+} from "@/tools/channel-accounts/dm-channel";
 import { isDirect } from "@/tools/channels/conversation-display";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
@@ -69,7 +73,7 @@ export function topLevelThreads(source: string, kind: string | null): boolean {
 export interface ChannelMessageDeps {
   automations: Pick<
     AutomationsStorage,
-    "findActiveChannelMessageTriggers" | "claimTriggerFire"
+    "findActiveChannelMessageTriggers" | "claimTriggerFire" | "triggerFired"
   >;
   segments: Pick<
     ChannelSegmentsStorage,
@@ -83,6 +87,9 @@ export interface ChannelMessageDeps {
     organizationId: string,
     conversations: { connectionId: string; conversationId: string }[],
   ) => Promise<EventShare[]>;
+  /** Dex's user (`dexUserId`): only Dex's DM automation (`isDexDmTrigger`)
+   *  takes a hand-over. Unset, none does. */
+  dexId?: () => Promise<string | null>;
 }
 
 type ChannelTrigger = AutomationTrigger & { automation: Automation };
@@ -141,9 +148,11 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * through each virtual connection over the connections holding them whose
  * key grants `events` (`deps.shares`), to the triggers of the organization
  * that added it: only the conversations that key reads, under the virtual
- * connection's id; an account's direct chat only what is handed over.
- * Returns the pumps started; `taken` gets each handed-over message a
- * trigger took there (now or before).
+ * connection's id. From the cutover (`afterDmCutover`), an account's direct
+ * chat with the number only in the org the account is mapped to, and only
+ * what is handed over. Returns the pumps started; `taken` gets each
+ * handed-over message Dex's DM automation took there (now, with its pump
+ * started, or before).
  */
 export async function dispatchChannelMessages(
   deps: ChannelMessageDeps,
@@ -175,6 +184,13 @@ export async function dispatchChannelMessages(
       labelValueIds: new Set<string>(),
     };
   const pumps = new Map<string, PumpInput>();
+  // Each handed-over message taken: by the pump this call starts for it
+  // (and how to refuse it if that doesn't start), or null when an earlier
+  // copy took it.
+  const took = new Map<
+    string,
+    { pump: string; refuse: () => Promise<unknown> } | null
+  >();
   await offer(
     deps,
     organizationId,
@@ -197,13 +213,20 @@ export async function dispatchChannelMessages(
       err,
     );
   }
+  const dexId =
+    shares.length > 0 && inserted.some((m) => m.handedOver)
+      ? ((await deps.dexId?.().catch(() => null)) ?? null)
+      : null;
   for (const share of shares) {
     const shared: InsertedMessage[] = [];
     for (const m of inserted) {
+      const mapped = share.dmChats.get(m.conversationId);
       if (
         m.connectionId !== share.originId ||
         !share.conversationIds.has(m.conversationId) ||
-        (share.handedOnly.has(m.conversationId) && !m.handedOver) ||
+        (mapped !== undefined &&
+          afterDmCutover(m.ts.getTime()) &&
+          (!mapped || !m.handedOver)) ||
         // A reply sent through the share comes back as the account's own.
         isOwnAuthor(source, share.originAccountId, m.authorId)
       ) {
@@ -238,26 +261,42 @@ export async function dispatchChannelMessages(
       (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
       now,
       pumps,
-      taken,
+      { dexId, took },
     );
   }
 
   const started: PumpInput[] = [];
+  const failed = new Set<string>();
   for (const pump of pumps.values()) {
     try {
       await deps.startPump(pump);
       started.push(pump);
     } catch (err) {
+      failed.add(pumpWorkflowId(pump));
       console.error(
         `[automations] channel segment pump ${pumpWorkflowId(pump)} not enqueued`,
         err,
       );
     }
   }
+  // A hand-over whose pump didn't start is not taken, nor on a retry: the
+  // source's agent answers it.
+  for (const [ref, by] of took) {
+    if (by && failed.has(by.pump)) {
+      await by.refuse().catch(() => {});
+    } else {
+      taken?.add(ref);
+    }
+  }
   return started;
 }
 
-/** Offer messages to one org's triggers, adding the pumps to start. */
+/**
+ * Offer messages to one org's triggers, adding the pumps to start. With
+ * `handover` (a share's org), a handed-over message Dex's DM automation
+ * takes is noted in `took`, and only it follows the thread the source's
+ * agent names (`agentThreadId`).
+ */
 async function offer(
   deps: ChannelMessageDeps,
   organizationId: string,
@@ -267,13 +306,12 @@ async function offer(
   claimKey: (m: InsertedMessage) => string,
   now: number,
   pumps: Map<string, PumpInput>,
-  taken?: Set<string>,
+  handover?: {
+    dexId: string | null;
+    took: Map<string, { pump: string; refuse: () => Promise<unknown> } | null>;
+  },
 ): Promise<void> {
   if (inserted.length === 0) return;
-  const took = (m: InsertedMessage) => {
-    if (m.handedOver)
-      taken?.add(conversationRef(m.conversationId, m.externalId));
-  };
   const triggers: {
     trigger: ChannelTrigger;
     config: ChannelMessageTriggerConfig;
@@ -316,10 +354,35 @@ async function offer(
           continue;
         }
         const ts = message.ts.getTime();
-        if (
-          ts < triggerStartsAt(trigger.created_at) ||
-          now - ts > config.max_age_s * 1000
-        ) {
+        if (ts < triggerStartsAt(trigger.created_at)) continue;
+        const handed =
+          !!handover &&
+          message.handedOver === true &&
+          isDexDmTrigger(trigger.automation.created_by, config, handover.dexId);
+        const ref = conversationRef(message.conversationId, message.externalId);
+        const key = claimKey(message);
+        const refuse = async () => {
+          // A later copy of a hand-over refused here is not taken either.
+          if (handed) {
+            await deps.automations.claimTriggerFire(
+              trigger.id,
+              `refused:${key}`,
+            );
+          }
+        };
+        // Claimed before the checks below: a copy of one already taken (a
+        // retried hand-over) is taken, whatever they would say now.
+        if (!(await deps.automations.claimTriggerFire(trigger.id, key))) {
+          if (
+            handed &&
+            !(await deps.automations.triggerFired(trigger.id, `refused:${key}`))
+          ) {
+            handover?.took.set(ref, null);
+          }
+          continue;
+        }
+        if (now - ts > config.max_age_s * 1000) {
+          await refuse();
           continue;
         }
         const recent = await deps.segments.recentCount(
@@ -332,42 +395,39 @@ async function offer(
           console.warn(
             `[automations] channel_message trigger ${trigger.id} is over ${config.per_conversation_per_minute} messages a minute in one conversation; message skipped`,
           );
+          await refuse();
           continue;
         }
-        if (
-          !(await deps.automations.claimTriggerFire(
-            trigger.id,
-            claimKey(message),
-          ))
-        ) {
-          // Taken by an earlier copy of this push.
-          took(message);
-          continue;
-        }
-        const placed = await deps.segments.place(config.segmentation, {
-          organizationId,
-          automationId: trigger.automation_id,
-          triggerId: trigger.id,
-          connectionId: message.connectionId,
-          conversationId: message.conversationId,
-          messageId: message.externalId,
-          authorId: message.authorId,
-          ts: message.ts,
-          threadId: message.threadId,
-          replyTo: message.replyTo,
-          topLevelThreads: topLevelThreads(source, conversation.kind),
-          adoptThreadId: config.thread_id ?? null,
-          // One that continues a thread follows the one the source's agent
-          // has, when it names one.
-          agentThreadId: config.thread_id ? message.agentThreadId : null,
-        });
-        took(message);
+        const placed = await deps.segments
+          .place(config.segmentation, {
+            organizationId,
+            automationId: trigger.automation_id,
+            triggerId: trigger.id,
+            connectionId: message.connectionId,
+            conversationId: message.conversationId,
+            messageId: message.externalId,
+            authorId: message.authorId,
+            ts: message.ts,
+            threadId: message.threadId,
+            replyTo: message.replyTo,
+            topLevelThreads: topLevelThreads(source, conversation.kind),
+            adoptThreadId: config.thread_id ?? null,
+            // Dex's DM automation continues the thread the worker has now.
+            agentThreadId: handed ? message.agentThreadId : null,
+          })
+          .catch(async (err) => {
+            await refuse();
+            throw err;
+          });
         const pump = {
           organizationId,
           segmentId: placed.segmentId,
           firstMessageId: placed.firstUndeliveredId,
         };
         pumps.set(pumpWorkflowId(pump), pump);
+        if (handed) {
+          handover?.took.set(ref, { pump: pumpWorkflowId(pump), refuse });
+        }
       } catch (err) {
         console.error(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,

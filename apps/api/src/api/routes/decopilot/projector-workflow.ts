@@ -43,6 +43,9 @@ export interface ProjectorWorkflowInput {
   /** The turn's request message id — anchors the projected reply's created_at
    *  right after its own user message (queue ordering). */
   messageId?: string;
+  /** The id of the user message this run answers, whatever the request's
+   *  form: told to `onRunEnded`. */
+  turnId?: string;
   /** Idle window enforced on the live subject tail (unified-control-plane T4).
    *  Threaded from `ConsumeRunProjectionOptions.idleTimeoutMs` (defaulted
    *  there to `RUN_IDLE_TIMEOUT_MS`) down to `createProjectorChunkStream`.
@@ -114,6 +117,8 @@ export interface ProjectorWorkflowRuntime {
   onRunEnded?(input: {
     runId: string;
     fenceToken: string;
+    /** The user message this run answers, when known. */
+    turnId?: string;
     status: "completed" | "requires_action" | "failed";
   }): Promise<void>;
 }
@@ -261,7 +266,11 @@ export async function runProjectorWorkflowBody(
   const orgId = resolved.row.orgId;
   const distinctId = resolved.row.createdBy ?? input.runId;
   const currentThreadTitle = resolved.row.title;
-  const ended = { runId: input.runId, fenceToken: input.fenceToken };
+  const ended = {
+    runId: input.runId,
+    fenceToken: input.fenceToken,
+    turnId: input.turnId,
+  };
   try {
     const { outcome } = await projectFn(input, orgId, currentThreadTitle);
     // Map the harness finish-reason → terminal status. `failed` = in-band
