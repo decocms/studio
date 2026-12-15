@@ -1,11 +1,11 @@
 export const ingestionConsent = {
   "ingestionConsent.promptTitle": "Allow Studio to ingest your store's data?",
   "ingestionConsent.promptBody":
-    "To watch your sales and alert you when they drop, Studio copies your store's orders using the connections you linked. Your connections work either way. Anyone in the organization can change this in Settings › General, and we show who decided.",
+    "To watch your sales and alert you when they drop, Studio copies your store's orders and Google Analytics reports using the connections you linked. Your connections work either way. Anyone in the organization can change this in Settings › General, and we show who decided.",
   "ingestionConsent.allow": "Allow",
   "ingestionConsent.decline": "Don't allow",
   "ingestionConsent.noticeBody":
-    "Studio ingests your store's orders to power the Monitor. You can stop it at any time.",
+    "Studio ingests your store's orders and Google Analytics reports to power the Monitor. You can stop it at any time.",
   "ingestionConsent.noticeManage": "Manage",
   "ingestionConsent.noticeDismiss": "Dismiss",
   "ingestionConsent.settingsTitle": "Data ingestion",

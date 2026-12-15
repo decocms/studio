@@ -9,11 +9,15 @@ import type { OrderMonitorPlatform } from "@decocms/shared/order-monitor";
 import { isCustomerLakeConfigured } from "@/customer-lake/client";
 import { getSettings } from "@/settings";
 
-/** The path each platform but VTEX installs at, on the VTEX ingest's origin. */
+/** What the ingest worker reads: the Monitor's store platforms, and GA4 reports, which are never a store. */
+export type IngestSource = OrderMonitorPlatform | "ga4";
+
+/** The path each source but VTEX installs at, on the VTEX ingest's origin. */
 const INGEST_PATH = {
   shopify: "/shopify/mcp",
   wake: "/wake/mcp",
-} as const satisfies Partial<Record<OrderMonitorPlatform, string>>;
+  ga4: "/ga/mcp",
+} as const satisfies Partial<Record<IngestSource, string>>;
 
 type PathPlatform = keyof typeof INGEST_PATH;
 
@@ -52,10 +56,11 @@ export function orderIngestUrls(): OrderIngestUrls | null {
     vtex,
     shopify: platformIngestUrl(vtex, "shopify"),
     wake: platformIngestUrl(vtex, "wake"),
+    ga4: platformIngestUrl(vtex, "ga4"),
   };
 }
 
-/** Every URL an ingest install sits at, VTEX's first. */
+/** Every URL a store's ingest install sits at, VTEX's first. */
 export function installUrls(urls: OrderIngestUrls): string[] {
   return [urls.vtex, urls.shopify, urls.wake].filter(
     (url): url is string => url !== null,
@@ -78,16 +83,17 @@ export function ingestPlatform(
  * The key of an ingest's `configuration_state` that holds its binding to the
  * platform's own connection. The ingest worker declares the same keys.
  */
-export const INGEST_BINDING_KEY: Record<OrderMonitorPlatform, string> = {
+export const INGEST_BINDING_KEY: Record<IngestSource, string> = {
   vtex: "VTEX",
   shopify: "SHOPIFY",
   wake: "WAKE",
+  ga4: "GA",
 };
 
 /** What an ingest is bound to, as its configuration saves it: the platform connection's id; undefined while unbound. */
 export function ingestBoundTo(
   configurationState: Record<string, unknown> | null | undefined,
-  platform: OrderMonitorPlatform,
+  platform: IngestSource,
 ): unknown {
   const binding = configurationState?.[INGEST_BINDING_KEY[platform]];
   return binding && typeof binding === "object" && "value" in binding
