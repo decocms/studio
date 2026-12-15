@@ -810,10 +810,32 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.mux.ServeHTTP(w, r)
 		return
 	}
+	// Before the extra-app check: a page load there restarts a stopped app,
+	// which would bring it back up on the wrong branch.
+	if d.serveCheckoutFailed(w, r) {
+		return
+	}
 	if d.serveStoppedExtraApp(w, r) {
 		return
 	}
 	d.proxyHandler.ServeHTTP(w, r)
+}
+
+// serveCheckoutFailed answers the preview while the requested branch could not
+// be checked out. Whatever still listens on the dev port belongs to another
+// branch (the orchestrator stops the dev server on that failure, but the port
+// can outlive it), and proxying to it showed that branch's page under this
+// branch's preview URL with nothing to say so.
+func (d *daemon) serveCheckoutFailed(w http.ResponseWriter, r *http.Request) bool {
+	if d.lifecycle == nil {
+		return false
+	}
+	state := d.lifecycle.Current()
+	if state.Phase != events.PhaseCloneFailed {
+		return false
+	}
+	proxy.ServeCheckoutFailed(w, r, state.Error)
+	return true
 }
 
 func (d *daemon) shutdown() {
