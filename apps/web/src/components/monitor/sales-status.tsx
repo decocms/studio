@@ -505,7 +505,7 @@ export function SalesStatus({
               const reference =
                 r === "w1"
                   ? t("monitor.sales.vsLast", { weekday })
-                  : refLabel[r];
+                  : t("monitor.compare.vs", { ref: refLabel[r] });
               return (
                 <li key={r}>
                   {change === null ? (
@@ -519,28 +519,32 @@ export function SalesStatus({
           </ul>
         </div>
         {projection && (
-          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-t border-border/50 p-4 sm:border-t-0 sm:border-l">
+          <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-t border-border/50 p-4 sm:border-t-0 sm:border-l">
             <div className="flex flex-col gap-1">
+              {/* The number moves through the day: say when it was last redone. */}
               <span className="text-meta">
-                {t("monitor.sales.projection", { to: "23:59" })}
+                {t("monitor.sales.projection", { to: "23:59" })} ·{" "}
+                {t("monitor.sales.recomputed", { time: until })}
               </span>
               <span className="tnum text-3xl font-medium text-success">
                 {show(pick(projection.close))}
               </span>
             </div>
-            <ul className="text-meta tnum flex flex-col gap-1 pt-1">
+            <ul className="text-meta tnum flex flex-col gap-1 pb-1">
               {band && (
                 <li>
-                  {t("monitor.sales.between", {
-                    low: show(pick(today) + band.inner.low[23]!),
-                    high: show(pick(today) + band.inner.high[23]!),
-                  })}
+                  {t("monitor.sales.likely")}{" "}
+                  <span className="text-foreground">
+                    {show(pick(today) + band.inner.low[23]!)} –{" "}
+                    {show(pick(today) + band.inner.high[23]!)}
+                  </span>
                 </li>
               )}
-              <li className="inline-flex items-center gap-1.5">
-                {t("monitor.sales.opened", {
-                  amount: show(pick(projection.initial)),
-                })}
+              <li className="inline-flex flex-wrap items-center gap-x-1.5">
+                {t("monitor.sales.openedLabel")}
+                <span className="text-foreground">
+                  {show(pick(projection.initial))}
+                </span>
                 <Trend
                   change={relativeChange(
                     pick(projection.close),
@@ -1027,11 +1031,13 @@ export function SalesStatus({
                 <th className="py-2 text-left font-normal">
                   {t("monitor.sales.hour")}
                 </th>
-                <th className="py-2 text-right font-normal">
+                <th className="py-2 pl-4 text-right font-normal">
                   {t("monitor.sales.capturedShort")}
                 </th>
                 {hasW1 && (
-                  <th className="py-2 text-right font-normal">{refLabel.w1}</th>
+                  <th className="py-2 pl-4 text-right leading-tight font-normal">
+                    {refLabel.w1}
+                  </th>
                 )}
                 {hasW1 && <th />}
               </tr>
@@ -1063,14 +1069,14 @@ export function SalesStatus({
                     </td>
                     <td
                       className={cn(
-                        "py-2 text-right",
+                        "py-2 pl-4 text-right",
                         future ? "text-muted-foreground" : "text-foreground",
                       )}
                     >
                       {amount === null ? "—" : show(amount)}
                     </td>
                     {hasW1 && (
-                      <td className="py-2 text-right text-muted-foreground">
+                      <td className="py-2 pl-4 text-right text-muted-foreground">
                         {row.w1 === null ? "—" : show(row.w1)}
                       </td>
                     )}
@@ -1092,23 +1098,34 @@ export function SalesStatus({
               })}
             </tbody>
           </table>
-          {live && (
-            <p className="text-meta flex flex-wrap items-center gap-x-1.5">
-              <span className="size-1.5 rounded-full bg-success" />
-              {t("monitor.sales.soFarNote")}
-              {ahead && <span aria-hidden>·</span>}
-              {ahead && t("monitor.sales.expectedNote")}
-            </p>
-          )}
           {ahead && (
-            <p className="text-meta">
-              {t("monitor.sales.ahead", {
-                amount: show(
-                  total(ahead, Math.min(24, hour + HOURS_AFTER + 1)),
-                ),
-                until: clock(Math.min(96, (hour + HOURS_AFTER + 1) * 4)),
-              })}
-            </p>
+            <div className="flex items-baseline justify-between gap-3 border-t border-border/50 pt-3">
+              <span className="text-meta">
+                {t("monitor.sales.aheadLabel", {
+                  until: clock(Math.min(96, (hour + HOURS_AFTER + 1) * 4)),
+                })}
+              </span>
+              <span className="tnum text-base font-medium text-foreground">
+                +{show(total(ahead, Math.min(24, hour + HOURS_AFTER + 1)))}
+              </span>
+            </div>
+          )}
+          {live && (
+            <ul className="text-meta flex flex-wrap items-center gap-x-4 gap-y-1">
+              <li
+                className="inline-flex items-center gap-1.5"
+                title={t("monitor.sales.soFarNote")}
+              >
+                <span className="size-1.5 rounded-full bg-success" />
+                {t("monitor.sales.liveHour")}
+              </li>
+              {ahead && (
+                <li className="inline-flex items-center gap-1.5">
+                  <span className="size-1.5 rounded-full bg-muted-foreground/50" />
+                  {t("monitor.sales.expectedNote")}
+                </li>
+              )}
+            </ul>
           )}
         </div>
       </div>
