@@ -25,6 +25,8 @@ import {
 import type { Database } from "@/storage/types";
 import {
   type DmChannelDeps,
+  dmConversationId,
+  dropEarlierDmAutomation,
   ensureDmAutomation,
   shareDmChannel,
 } from "./dm-channel";
@@ -202,23 +204,47 @@ async function addDmChannel(
       );
     }
     // Only with the channel: a person's later choice (the automation
-    // removed) stands. Orgs that had it before are migration 308's.
-    if (result.status === "added") {
-      const automation = await ensureDmAutomation(deps.db, {
-        organizationId,
-        dexId,
-        connectionId: result.connectionId,
-        account,
-      });
-      if (automation === "added") {
-        console.info(
-          JSON.stringify({
-            event: "channel_account_dm_automation_added",
-            channel: account.channel,
+    // removed) stands. Orgs that had it before are migration 308's. One an
+    // earlier release made on a channel already there is made Dex's now.
+    const channel =
+      result.status === "added" || result.status === "present"
+        ? result.connectionId
+        : undefined;
+    const chat = dmConversationId(account);
+    // One transaction: an earlier one is never taken out without Dex's
+    // added in its place.
+    const replace = async (trx: Kysely<Database>, connectionId: string) => {
+      const earlier =
+        result.status === "present" && chat
+          ? await dropEarlierDmAutomation(trx, {
+              organizationId,
+              dexId,
+              connectionId,
+              chat,
+            })
+          : 0;
+      return result.status === "added" || earlier > 0
+        ? ensureDmAutomation(trx, {
             organizationId,
-          }),
-        );
-      }
+            dexId,
+            connectionId,
+            account,
+          })
+        : null;
+    };
+    const automation = channel
+      ? await (deps.db.isTransaction
+          ? replace(deps.db, channel)
+          : deps.db.transaction().execute((trx) => replace(trx, channel)))
+      : null;
+    if (automation === "added") {
+      console.info(
+        JSON.stringify({
+          event: "channel_account_dm_automation_added",
+          channel: account.channel,
+          organizationId,
+        }),
+      );
     }
   } catch (err) {
     console.error(

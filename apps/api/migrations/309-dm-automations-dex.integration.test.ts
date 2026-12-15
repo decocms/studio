@@ -15,8 +15,13 @@ import {
 } from "../src/database/test-db-pg";
 import { createAutomationsStorage } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import { DM_CUTOVER_AT } from "../src/tools/channel-accounts/dm-channel";
+import {
+  DM_CUTOVER_AT,
+  DM_CUTOVER_PENDING,
+  triggerStartsAt,
+} from "../src/tools/channel-accounts/dm-channel";
 import { up as up309 } from "./309-dm-automations-dex";
+import { up as up310 } from "./310-dm-automations-again";
 
 const SOURCE_ORG = "org_1";
 const DEX = "user_dex";
@@ -125,6 +130,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         params: JSON.stringify({
           connection_ids: [channel],
           conversation_ids: [chat],
+          thread_id: crypto.randomUUID(),
+          segmentation: { idle_gap_s: null },
         }),
       });
     }
@@ -219,6 +226,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     const { channel, chat } = await provisioned("5511999990004", "org_456");
     const on = await before("org_456", channel, chat, { active: true });
     const own = await before("org_456", channel, chat, { name: "Mine" });
+    // As made, but Dex's couldn't take its place beside the person's own.
+    const exact = await before("org_456", channel, chat);
 
     await migrate();
 
@@ -227,7 +236,77 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       [
         [on, true, "user_123"],
         [own, false, "user_123"],
+        [exact, false, "user_123"],
       ].sort(),
+    );
+  });
+
+  it("keeps one changed in any way since an earlier release made it", async () => {
+    const { channel, chat } = await provisioned("5511999990006", "org_456");
+    const changes = [
+      (id: string) =>
+        sql`UPDATE automations SET updated_at = now() WHERE id = ${id}`,
+      (id: string) =>
+        sql`UPDATE automations SET messages = '[{"role":"user"}]',
+          updated_at = created_at WHERE id = ${id}`,
+      (id: string) =>
+        sql`UPDATE automation_triggers
+          SET params = (params::jsonb || '{"per_conversation_per_minute": 2}')::text
+          WHERE automation_id = ${id}`,
+      (id: string) =>
+        sql`INSERT INTO automation_triggers (id, automation_id, type, cron_expression, created_at)
+          VALUES (${crypto.randomUUID()}, ${id}, 'cron', '0 * * * *', now())`,
+    ];
+    for (const change of changes) {
+      const id = await before("org_456", channel, chat);
+      await change(id).execute(database.db);
+      await migrate();
+      expect((await automations("org_456")).map((r) => r.id)).toContain(id);
+      await database.db
+        .deleteFrom("automations")
+        .where("organization_id", "=", "org_456")
+        .execute();
+    }
+  });
+
+  it("310 makes Dex's one an earlier release added after 309 ran", async () => {
+    const { channel, chat } = await provisioned("5511999990005", "org_456");
+    await migrate();
+    // A pod still on the earlier release provisions the account again.
+    await database.db
+      .deleteFrom("automations")
+      .where("organization_id", "=", "org_456")
+      .execute();
+    const old = await before("org_456", channel, chat);
+
+    await database.db
+      .transaction()
+      .execute((trx) => up310(trx as unknown as Kysely<unknown>));
+
+    const [automation, ...others] = await automations("org_456");
+    expect(others).toEqual([]);
+    expect(automation?.id).not.toBe(old);
+    expect(automation).toMatchObject({
+      active: true,
+      created_by: DEX,
+      created_at: DM_CUTOVER_PENDING,
+    });
+
+    // One a person deleted since stays deleted.
+    await database.db
+      .deleteFrom("automations")
+      .where("organization_id", "=", "org_456")
+      .execute();
+    await database.db
+      .transaction()
+      .execute((trx) => up310(trx as unknown as Kysely<unknown>));
+    expect(await automations("org_456")).toEqual([]);
+  });
+
+  it("a trigger stamped pending starts at the cutover the code names now", () => {
+    expect(triggerStartsAt(DM_CUTOVER_PENDING)).toBe(Date.parse(DM_CUTOVER_AT));
+    expect(triggerStartsAt("2026-01-02T03:04:05.000Z")).toBe(
+      Date.parse("2026-01-02T03:04:05.000Z"),
     );
   });
 

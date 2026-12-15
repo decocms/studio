@@ -34,6 +34,9 @@ export interface SegmentedMessage {
   topLevelThreads: boolean;
   /** The trigger's `thread_id`: the Studio thread a new segment takes. */
   adoptThreadId?: string | null;
+  /** The thread the source's agent has for the conversation now: the
+   *  segment moves to it (a reset there), else takes `adoptThreadId`. */
+  agentThreadId?: string | null;
 }
 
 export interface SegmentPlacement {
@@ -74,6 +77,9 @@ export interface UndeliveredMessage {
   authorId: string | null;
   authorName: string | null;
   text: string | null;
+  /** What the source read from it beyond `text` (a transcript, the text a
+   *  file holds, what it answers); none when that is all `text` shows. */
+  derivedText?: string | null;
   replyTo: string | null;
   threadId: string | null;
 }
@@ -163,7 +169,10 @@ export class ChannelSegmentsStorage {
     config: SegmentationConfig,
     message: SegmentedMessage,
   ): Promise<SegmentPlacement> {
-    return await this.db.transaction().execute(async (trx) => {
+    // Inside the caller's transaction when it runs in one.
+    const within = <T>(fn: (trx: Kysely<Database>) => Promise<T>) =>
+      this.db.isTransaction ? fn(this.db) : this.db.transaction().execute(fn);
+    return await within(async (trx) => {
       await sql`SELECT pg_advisory_xact_lock(hashtext(${`chseg:${message.automationId}:${message.connectionId}:${message.conversationId}`}))`.execute(
         trx,
       );
@@ -247,6 +256,19 @@ export class ChannelSegmentsStorage {
         replied_segment_key: replied?.segment_key ?? null,
       });
 
+      // Only a thread the automation's runs may write: in its org, with its
+      // agent, started by its creator. Anything else is null, and the pump
+      // opens one.
+      const adopt = (id: string | null | undefined) =>
+        id
+          ? sql<string | null>`(SELECT t.id FROM threads t
+              JOIN automations a ON a.id = ${message.automationId}
+              WHERE t.id = ${id}
+                AND t.organization_id = a.organization_id
+                AND t.organization_id = ${message.organizationId}
+                AND t.virtual_mcp_id = a.virtual_mcp_id
+                AND t.created_by = a.created_by)`
+          : sql<null>`NULL::text`;
       const segment = await trx
         .insertInto("channel_segments")
         .values({
@@ -264,18 +286,9 @@ export class ChannelSegmentsStorage {
           scope_author_id:
             decision.kind === "new" ? decision.scope_author_id : null,
           native_thread: decision.key === threadKey,
-          // Only a thread the automation's runs may write: in its org, with
-          // its agent, started by its creator. Anything else is left unset,
-          // and the pump opens one.
-          thread_id: message.adoptThreadId
-            ? sql<string | null>`(SELECT t.id FROM threads t
-                JOIN automations a ON a.id = ${message.automationId}
-                WHERE t.id = ${message.adoptThreadId}
-                  AND t.organization_id = a.organization_id
-                  AND t.organization_id = ${message.organizationId}
-                  AND t.virtual_mcp_id = a.virtual_mcp_id
-                  AND t.created_by = a.created_by)`
-            : null,
+          thread_id: sql<
+            string | null
+          >`coalesce(${adopt(message.agentThreadId)}, ${adopt(message.adoptThreadId)})`,
           last_message_at: message.ts,
           delivered_through_id: null,
           closed_why: null,
@@ -286,11 +299,12 @@ export class ChannelSegmentsStorage {
             last_message_at: sql<Date>`greatest(channel_segments.last_message_at, excluded.last_message_at)`,
             closed_at: null,
             closed_why: null,
-            // One left without a thread (none to take then, or its thread
-            // deleted) takes the trigger's when it can now.
+            // The source agent's thread when it names one; else one left
+            // without a thread (none to take then, or its thread deleted)
+            // takes the trigger's when it can now.
             thread_id: sql<
               string | null
-            >`coalesce(channel_segments.thread_id, excluded.thread_id)`,
+            >`coalesce(${adopt(message.agentThreadId)}, channel_segments.thread_id, excluded.thread_id)`,
           }),
         )
         .returning("id")
@@ -390,6 +404,7 @@ export class ChannelSegmentsStorage {
       author_id: string | null;
       author_name: string | null;
       text: string | null;
+      derived_text: string | null;
       reply_to: string | null;
       thread_id: string | null;
     }>`
@@ -398,6 +413,9 @@ export class ChannelSegmentsStorage {
         CASE WHEN c.deleted_at IS NULL
           AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
           THEN coalesce(c.text, c.derived_text) END AS text,
+        CASE WHEN c.deleted_at IS NULL
+          AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
+          AND c.text IS NOT NULL THEN c.derived_text END AS derived_text,
         c.reply_to, c.thread_id
       FROM channel_segment_messages m
       JOIN channel_segments s ON s.id = m.segment_id
@@ -419,6 +437,7 @@ export class ChannelSegmentsStorage {
       authorId: r.author_id,
       authorName: r.author_name,
       text: r.text,
+      derivedText: r.derived_text,
       replyTo: r.reply_to,
       threadId: r.thread_id,
     }));

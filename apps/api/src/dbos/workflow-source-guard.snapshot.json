@@ -1,11 +1,11 @@
 {
   "auth/install-studio-pack-workflow.ts": "2d29e13a9ada45c4dca448391957c75323e1a9d5e5b76d9b79c60a31171dbe29",
   "automations/board-column-transition-workflows.ts": "58aa3b56b8acb3b89823df7784ed8967a17179377d2437f49b97f1d104e21df6",
-  "automations/channel-segment-pump.ts": "1ffaab44ef2ada57bf25e769db4199f7b988da1c4ce37d4cc66366e37d5d0059",
+  "automations/channel-segment-pump.ts": "aa125f530bb63bf409005dcd73ca63295130a2a3eab10de7b0b6e3dd24a66add",
   "automations/dbos-workflow.ts": "2c5091bc59509231dfd1b9de3615d3bf65d717fd5bb754125a5967efcadf7f16",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
   "dispatch-queue/hosted-harness-workflow.ts": "5cabf3f03759e55c1264eb78e50fa1047b6e67b5a62eb582f60dc6848dd54f01",
-  "dispatch-queue/thread-gate-workflow.ts": "59794e5a413fffc2148381a8ba85b99eed1a56ca8d4c1b0a11d2f04959a8b5e1",
+  "dispatch-queue/thread-gate-workflow.ts": "2fa5c590fe6249bac848c439c300a7126ea9e9e0a9df48c59f269b3e93dce861",
   "file-storage/dbos-org-repo-sync.ts": "60e34fb4d43f48e35f5a91c573546d15a7a9776e4dbed4e0bd8597c6a1f5b3d1",
   "file-storage/dbos-public-sets-sync.ts": "816e1ae7d1d3a12f9e1213f1a1e5efdcc5e46efbcc203ce42a91c15ed0b59760",
   "harnesses/decopilot/background-tool-workflow.ts": "0bd9c7e8a0f07b6a8dfad7b9d93eb24574994ff308139a3d0f581df0e1fc6711",

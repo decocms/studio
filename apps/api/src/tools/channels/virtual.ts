@@ -209,6 +209,12 @@ export interface EventShare {
    *  not offered, so a reply sent through the share never comes back. */
   originAccountId: string | null;
   conversationIds: Set<string>;
+  /** Of those, the accounts' direct chats with the number, each with
+   *  whether the account is mapped to this organization now: from the
+   *  cutover, only those are offered, and only a message handed over
+   *  (`handed_over`, `dispatchChannelMessages`). Null when that couldn't
+   *  be read. */
+  dmChats: Map<string, boolean> | null;
 }
 
 /** Key metadata as Better Auth stores it: JSON text, at times twice over. */
@@ -239,7 +245,8 @@ function keyScope(raw: unknown): { labelValueIds: string[] } | null {
  * trigger that may take the virtual connection (`listening`), and one of
  * the key's labels is on one of the batch's external conversations, read
  * from the stored key row by its hash. The checks that decide stay on the
- * opened key.
+ * opened key. An account's direct chat with the number says whether the
+ * account is mapped to the share's org now (`channelAccountChats`).
  */
 export async function eventShares(
   deps: {
@@ -249,6 +256,7 @@ export async function eventShares(
       | "externalConversationLabels"
       | "apiKeyMetadataByHash"
       | "connectionAccounts"
+      | "channelAccountChats"
     >;
     /** Of these virtual connections, the ids a `channel_message` trigger of
      *  their organization may take messages from. */
@@ -289,6 +297,18 @@ export async function eventShares(
   const accounts = await deps.channels.connectionAccounts(organizationId, [
     ...origins,
   ]);
+  // An account's direct chat is answered only in the org it is mapped to
+  // now: one it left (a claim elsewhere, a disconnect) keeps its channel.
+  // Not read, the shares still stand (`dmChats` null).
+  const mappedTo = await deps.channels
+    .channelAccountChats(
+      organizationId,
+      conversations.filter((c) => origins.has(c.connectionId)),
+    )
+    .catch((err) => {
+      console.error("[channels] direct chats' accounts not read", err);
+      return null;
+    });
 
   const shares: EventShare[] = [];
   for (const virtual of virtuals) {
@@ -314,6 +334,7 @@ export async function eventShares(
     ).get(virtual.id);
     if (!origin?.events || origin.organizationId !== organizationId) continue;
     const conversationIds = new Set<string>();
+    const dmChats = mappedTo && new Map<string, boolean>();
     for (const c of candidates) {
       if (
         await ctx.storage.channels.holdsConversation(
@@ -323,6 +344,12 @@ export async function eventShares(
         )
       ) {
         conversationIds.add(c.conversationId);
+        if (dmChats && mappedTo?.has(conversationKey(c))) {
+          dmChats.set(
+            c.conversationId,
+            mappedTo?.get(conversationKey(c)) === virtual.organizationId,
+          );
+        }
       }
     }
     if (conversationIds.size > 0) {
@@ -332,6 +359,7 @@ export async function eventShares(
         originId: virtual.originId,
         originAccountId: accounts.get(virtual.originId)?.externalId ?? null,
         conversationIds,
+        dmChats,
       });
     }
   }
