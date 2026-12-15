@@ -197,15 +197,23 @@ const SITE_SCREEN_TITLE = {
   heatmap: "monitor.locked.heatmap.title",
 } as const satisfies Record<SiteScreen, TranslationKey>;
 
-/** Performance and Logs read a deco site: with none yet, add one. */
-function AddSiteGuide({ screen }: { screen: "performance" | "logs" }) {
+const ADD_SITE_DESCRIPTION = {
+  performance: "monitor.locked.performance.description",
+  logs: "monitor.locked.logs.description",
+  experiments: "monitor.locked.experiments.description",
+} as const satisfies Record<string, TranslationKey>;
+
+/** Performance, Logs and Experiments need a deco site: with none yet, add one. */
+export function AddSiteGuide({
+  screen,
+}: {
+  screen: keyof typeof ADD_SITE_DESCRIPTION;
+}) {
   const t = useT();
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm text-muted-foreground">
-        {screen === "performance"
-          ? t("monitor.locked.performance.description")
-          : t("monitor.locked.logs.description")}
+        {t(ADD_SITE_DESCRIPTION[screen])}
       </p>
       <Button
         size="sm"

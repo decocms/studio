@@ -392,7 +392,7 @@ export const monitor = {
   "monitor.deploys.project": "Projeto",
   "monitor.deploys.title": "Deploys de hoje",
   "monitor.deploys.when": "Quando",
-  "monitor.locked.deploys.title": "Veja o que cada deploy fez",
+  "monitor.locked.deploys.title": "Veja os deploys dos seus sites",
   "monitor.repos.toggle": "Acompanhar deploys de {repo}",
   "monitor.view.deploys": "Deploys",
   "monitor.connect.firstExperiment": "Criar experimento",
@@ -403,6 +403,12 @@ export const monitor = {
   "monitor.experiments.external.orgDescription":
     "Os sites desta organização rodam fora da deco. Se quiser trazer um deles para cá, a gente ajuda na migração, e você passa a testar versões do site com visitas reais.",
   "monitor.experiments.external.cta": "Conversar com a deco",
+  "monitor.experiments.off.title":
+    "Os testes A/B ainda não estão liberados para vocês",
+  "monitor.experiments.off.description":
+    "O site já está aqui, só falta liberar os testes. Fale com a deco para ativar.",
+  "monitor.locked.experiments.description":
+    "Compare duas versões do site com visitas reais. Adicione o seu para começar.",
   "monitor.locked.experiments.title": "Rode experimentos nos seus sites",
   "monitor.locked.firstExperiment.title": "Nenhum experimento ainda",
   "monitor.org.unreadable": "Não deu para ler {names}",
