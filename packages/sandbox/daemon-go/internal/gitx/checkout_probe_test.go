@@ -8,9 +8,9 @@ import (
 
 func noProbeDelays(t *testing.T) {
 	t.Helper()
-	prev := probeRetryDelays
-	probeRetryDelays = []time.Duration{0, 0, 0, 0}
-	t.Cleanup(func() { probeRetryDelays = prev })
+	prev := NetworkRetryDelays
+	NetworkRetryDelays = []time.Duration{0, 0, 0, 0}
+	t.Cleanup(func() { NetworkRetryDelays = prev })
 }
 
 type probeResult struct {
@@ -67,10 +67,10 @@ func TestProbeRemoteBranchRetries(t *testing.T) {
 // The backoff spans about a minute over five attempts.
 func TestProbeRetryBudget(t *testing.T) {
 	var total time.Duration
-	for _, d := range probeRetryDelays {
+	for _, d := range NetworkRetryDelays {
 		total += d
 	}
-	if n := len(probeRetryDelays) + 1; n != 5 {
+	if n := len(NetworkRetryDelays) + 1; n != 5 {
 		t.Fatalf("%d attempts, want 5", n)
 	}
 	if total < 45*time.Second || total > 90*time.Second {

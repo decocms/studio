@@ -42,15 +42,16 @@ type CheckoutBranchParams struct {
 
 const lsRemoteNoMatch = 2
 
-// probeRetryDelays is the wait before each retry of a probe that failed on the
-// network: five attempts spread over about a minute, enough to ride out a DNS
-// blip or a dropped connection on a pod that just started. A var so tests can
-// run without sleeping.
-var probeRetryDelays = []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second}
+// NetworkRetryDelays is the wait before each retry of a git network step that
+// failed on the network: five attempts spread over about a minute, enough to
+// ride out a DNS blip or a dropped connection on a pod that just started. Used
+// by the checkout probe here and by the clone path (setup/clone.go). A var so
+// tests can run without sleeping.
+var NetworkRetryDelays = []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second}
 
 // transientNetworkErrors are git/curl messages for failures that a retry can
 // fix. Auth failures and a missing repository are not here: they stay
-// terminal. A superset of the clone path's list (setup/clone.go).
+// terminal. Shared by the checkout probe and the clone path.
 var transientNetworkErrors = []string{
 	"Could not resolve host",
 	"early EOF",
@@ -81,6 +82,25 @@ func IsTransientNetworkError(output string) bool {
 	return false
 }
 
+// RetryNetwork runs a git network step until it succeeds, fails with output
+// that is not a network error (auth, not found, a missing branch: terminal), or
+// NetworkRetryDelays runs out. onRetry, when set, is called before each wait
+// with the delay, the attempt about to run (2-based) and the attempt count.
+func RetryNetwork(run func() (int, string), onRetry func(delay time.Duration, attempt, attempts int)) (int, string) {
+	code, output := run()
+	for i, delay := range NetworkRetryDelays {
+		if code == 0 || !IsTransientNetworkError(output) {
+			break
+		}
+		if onRetry != nil {
+			onRetry(delay, i+2, len(NetworkRetryDelays)+1)
+		}
+		time.Sleep(delay)
+		code, output = run()
+	}
+	return code, output
+}
+
 // probeRemoteBranch runs the `ls-remote --exit-code` probe, retrying network
 // failures with backoff. Exit 0 (found) and 2 (no such branch) are answers and
 // return at once, as does any failure whose output is not a network error.
@@ -88,18 +108,18 @@ func probeRemoteBranch(p CheckoutBranchParams, argv []string) int {
 	if p.RunProbe == nil {
 		return p.RunStep(argv)
 	}
-	code, output := p.RunProbe(argv)
-	for attempt, delay := range probeRetryDelays {
-		if code == 0 || code == lsRemoteNoMatch || !IsTransientNetworkError(output) {
-			return code
+	code, _ := RetryNetwork(func() (int, string) {
+		code, output := p.RunProbe(argv)
+		if code == lsRemoteNoMatch {
+			output = ""
 		}
+		return code, output
+	}, func(delay time.Duration, attempt, attempts int) {
 		if p.Log != nil {
 			p.Log(fmt.Sprintf("\r\n[orchestrator] network error reaching the remote, retrying in %s (attempt %d/%d)\r\n",
-				delay, attempt+2, len(probeRetryDelays)+1))
+				delay, attempt, attempts))
 		}
-		time.Sleep(delay)
-		code, output = p.RunProbe(argv)
-	}
+	})
 	return code
 }
 
