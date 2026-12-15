@@ -72,7 +72,7 @@ import {
 } from "@/tools/task-board/dbos-github-read";
 import { getPublicUrl } from "@/core/server-constants";
 import { usesLocalObjectStorage } from "../tools/connection/dev-assets";
-import { isDecoHostedMcp } from "@/core/deco-constants";
+import { isDecoHostedMcp, isDecoOwnedHost } from "@/core/deco-constants";
 import { createDecopilotThreadStatusEvent } from "@decocms/shared/sdk";
 import { PrometheusSerializer } from "@opentelemetry/exporter-prometheus";
 import { Hono } from "hono";
@@ -481,6 +481,37 @@ export function isAllowedOAuthRedirectUri(
   );
 }
 
+/** Keys the OAuth proxy writes into a DCR body's `metadata`. */
+const ORG_METADATA_KEYS = [
+  "organization_id",
+  "organization_slug",
+  "organization_name",
+] as const;
+
+/**
+ * Whether a DCR body sent to `target` should carry the connection's org.
+ * Only deco-owned MCP servers read it: third-party servers must not see the
+ * tenant's id/slug/name, and strict ones reject unknown fields (400 "unknown
+ * field 'metadata'"). Keyed on the registration endpoint because that is the
+ * server receiving the body. Studio's own origins are excluded: this proxy is
+ * reachable there and would relay the body to wherever its connection points.
+ */
+function shouldInjectOrgMetadata(target: URL, requestUrl: string): boolean {
+  if (!isDecoOwnedHost(target)) return false;
+  const host = target.hostname.toLowerCase().replace(/\.$/, "");
+  for (const own of [getSettings().baseUrl, getPublicUrl(), requestUrl]) {
+    if (!own) continue;
+    try {
+      if (new URL(own).hostname.toLowerCase().replace(/\.$/, "") === host) {
+        return false;
+      }
+    } catch {
+      // Unparseable setting — nothing to compare against.
+    }
+  }
+  return true;
+}
+
 /**
  * Handle OAuth-proxy requests for an MCP connection.
  *
@@ -686,6 +717,9 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   // so the body of /token is the only place we can read them on the proxy.
   let capturedClientId: string | null = null;
   let capturedClientSecret: string | null = null;
+  // Set only when org metadata was injected into a DCR body: the client's
+  // original body, used for a single retry if origin rejects the injected one.
+  let uninjectedRegisterBody: string | undefined;
   if (c.req.method !== "GET" && c.req.method !== "HEAD") {
     if (
       endpoint === "token" &&
@@ -730,24 +764,14 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     } else if (
       endpoint === "register" &&
       // Media types are case-insensitive (RFC 7231 §3.1.1.1) — normalize so
-      // `Application/JSON` etc. don't bypass the injection.
+      // `Application/JSON` etc. don't bypass the metadata handling.
       contentType
         ?.toLowerCase()
         .includes("application/json")
     ) {
-      // Inject the connection's owning org into the DCR `metadata` field so the
-      // downstream MCP App can scope the registered OAuth client to a tenant
-      // without depending on user session state. RFC 7591 §2 reserves
-      // `metadata` for arbitrary client metadata extensions; downstream servers
-      // that don't recognize the field MUST ignore it.
       // Gated on JSON content type so non-JSON DCR bodies (spec-violating but
       // possible) get byte-perfect passthrough via the raw-body branch below
       // instead of a lossy UTF-8 decode/re-encode round trip.
-      const org = await ctx.db
-        .selectFrom("organization")
-        .select(["id", "slug", "name"])
-        .where("id", "=", connection.organization_id)
-        .executeTakeFirst();
       const rawText = await c.req.text();
       let parsed: unknown = {};
       try {
@@ -769,17 +793,53 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       if (requestBody === undefined) {
         const obj = parsed as Record<string, unknown>;
         const existingMetadata =
-          obj.metadata && typeof obj.metadata === "object"
+          obj.metadata &&
+          typeof obj.metadata === "object" &&
+          !Array.isArray(obj.metadata)
             ? (obj.metadata as Record<string, unknown>)
-            : {};
-        obj.metadata = {
-          ...existingMetadata,
-          organization_id: connection.organization_id,
-          ...(org?.slug ? { organization_slug: org.slug } : {}),
-          ...(org?.name ? { organization_name: org.name } : {}),
-        };
-        requestBody = JSON.stringify(obj);
-        headers["Content-Type"] = "application/json";
+            : undefined;
+        if (shouldInjectOrgMetadata(targetUrl, c.req.url)) {
+          // Inject the connection's owning org into the DCR `metadata` field
+          // so a deco MCP App can scope the registered OAuth client to a
+          // tenant without depending on user session state. `metadata` is a
+          // deco extension, not an RFC 7591 field: §2 only says servers
+          // should ignore client metadata they don't understand, and some
+          // servers reject it instead (see the 400 retry below).
+          const org = await ctx.db
+            .selectFrom("organization")
+            .select(["id", "slug", "name"])
+            .where("id", "=", connection.organization_id)
+            .executeTakeFirst();
+          obj.metadata = {
+            ...existingMetadata,
+            organization_id: connection.organization_id,
+            ...(org?.slug ? { organization_slug: org.slug } : {}),
+            ...(org?.name ? { organization_name: org.name } : {}),
+          };
+          requestBody = JSON.stringify(obj);
+          uninjectedRegisterBody = rawText;
+          headers["Content-Type"] = "application/json";
+        } else if (
+          existingMetadata &&
+          ORG_METADATA_KEYS.some((key) => key in existingMetadata)
+        ) {
+          // Never relay org metadata to a server we don't inject for. It can
+          // arrive from another proxy hop: a malicious MCP can advertise this
+          // proxy as its registration endpoint, so a Studio that injected on
+          // the first hop would have this hop pass the victim's org on to a
+          // third party.
+          const rest = Object.fromEntries(
+            Object.entries(existingMetadata).filter(
+              ([key]) =>
+                !(ORG_METADATA_KEYS as readonly string[]).includes(key),
+            ),
+          );
+          if (Object.keys(rest).length > 0) obj.metadata = rest;
+          else delete obj.metadata;
+          requestBody = JSON.stringify(obj);
+        } else {
+          requestBody = rawText;
+        }
       }
     } else {
       // For other content types, pass through as-is
@@ -788,14 +848,24 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   }
 
   // Proxy the request (token and register endpoints only)
-  const response = await fetch(targetUrl.toString(), {
-    method: c.req.method,
-    headers,
-    body: requestBody,
-    // @ts-expect-error - duplex needed for streaming
-    duplex: "half",
-    redirect: "manual",
-  });
+  const forward = (body: BodyInit | undefined) =>
+    fetch(targetUrl.toString(), {
+      method: c.req.method,
+      headers,
+      body,
+      // @ts-expect-error - duplex needed for streaming
+      duplex: "half",
+      redirect: "manual",
+    });
+  let response = await forward(requestBody);
+
+  // A deco-owned server that predates the org metadata (or validates DCR
+  // bodies strictly) may answer 400 to the injected field. Retry once with the
+  // client's original body so registration still succeeds.
+  if (response.status === 400 && uninjectedRegisterBody !== undefined) {
+    await response.body?.cancel().catch(() => {});
+    response = await forward(uninjectedRegisterBody);
+  }
 
   // Copy response headers, excluding hop-by-hop and encoding headers
   // Note: Node.js fetch auto-decompresses, so content-encoding/content-length would be wrong
