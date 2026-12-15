@@ -6,11 +6,17 @@
  * an action already bound. Messages come in outside it: a worker pushes
  * them with its connection's token, a native source through its own route
  * or through the native webhook route (`verifyWebhook`, `handleWebhook`).
+ * A native source that keeps its messages at the source is read there
+ * (`readMessages`).
  */
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
 import type { NativeCredential } from "@/storage/channel-credentials";
-import { type ChannelEvent, NATIVE_SOURCES } from "@/storage/channels";
+import {
+  type ChannelEvent,
+  type ChannelMessage,
+  NATIVE_SOURCES,
+} from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
 import { nativeProviderOf } from "./native";
 import type {
@@ -90,6 +96,30 @@ export interface ChannelProvider {
     payload: unknown,
     webhook: NativeWebhookContext,
   ): Promise<ChannelEvent[]>;
+  /**
+   * A conversation's messages read at the source, newest first, for a
+   * source Studio doesn't copy (CHANNELS_MESSAGE_LIST). The caller has
+   * checked the conversation is the connection's and one it may read. Null
+   * when it can't read there now: Studio shows what it stored.
+   */
+  readMessages?(read: LiveRead): Promise<LiveMessages | null>;
+}
+
+/** One page of a conversation to read at its source. */
+export interface LiveRead {
+  ctx: StudioContext;
+  target: ChannelTarget;
+  conversationId: string;
+  limit: number;
+  /** The `nextBefore` of the page before, as this provider wrote it. */
+  before?: string;
+  /** Only that thread (a message's `thread_id`). */
+  threadId?: string;
+}
+
+export interface LiveMessages {
+  messages: ChannelMessage[];
+  nextBefore: string | null;
 }
 
 export interface ProviderCall {

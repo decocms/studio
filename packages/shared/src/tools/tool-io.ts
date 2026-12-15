@@ -768,7 +768,8 @@ export interface StudioToolIO {
         | "whatsapp"
         | "grain"
         | "gchat"
-        | "jira";
+        | "jira"
+        | "chat";
       external_id?: string | undefined;
       credentials?:
         | { site_url: string; email: string; api_token: string }

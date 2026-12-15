@@ -458,7 +458,7 @@ export const CHANNEL_TOKEN_PREFIX = "chit_";
  * connections are created by Studio code from a credential the org saved,
  * and never take an ingestion token.
  */
-export const NATIVE_SOURCES = ["jira"] as const;
+export const NATIVE_SOURCES = ["jira", "chat"] as const;
 
 export type NativeSource = (typeof NATIVE_SOURCES)[number];
 

@@ -3,7 +3,8 @@
  * named secrets such as a webhook signing secret, a bot token or an
  * installer's OAuth token, kept as one JSON object the credential vault
  * encrypts. Its provider reads the names it needs. Written by Studio code
- * only: no tool or route sets or shows it.
+ * only (a provider's setup action, such as deco.chat's `save_bot`); no tool
+ * or route shows it.
  */
 import type { Kysely } from "kysely";
 import { sql } from "kysely";
