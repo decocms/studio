@@ -1,16 +1,11 @@
-import { ForbiddenError } from "../../core/access-control";
 import { defineTool } from "../../core/define-tool";
-import {
-  getUserId,
-  requireAuth,
-  requireOrganization,
-} from "../../core/studio-context";
-import { canReadPersonal } from "../../file-storage/personal-home";
+import { requireAuth, requireOrganization } from "../../core/studio-context";
 import { parseOrgFsKey } from "../../file-storage/org-fs-path";
 import {
   GetObjectMetadataInputSchema,
   GetObjectMetadataOutputSchema,
   requireObjectStorage,
+  requireOrgFsRead,
 } from "./schema";
 
 export const GET_OBJECT_METADATA = defineTool({
@@ -31,14 +26,9 @@ export const GET_OBJECT_METADATA = defineTool({
     requireOrganization(ctx);
     await ctx.access.check();
 
-    // Enforce the same personal-folder ACL the `/api/:org/fs` routes apply.
+    // Enforce the same ACL the `/api/:org/fs` routes apply.
     const fsTarget = parseOrgFsKey(input.key);
-    if (fsTarget) {
-      const userId = getUserId(ctx);
-      if (!userId || !canReadPersonal(fsTarget.volume, fsTarget.path, userId)) {
-        throw new ForbiddenError("This file belongs to another member");
-      }
-    }
+    if (fsTarget) await requireOrgFsRead(ctx, fsTarget);
 
     const storage = requireObjectStorage(ctx);
 

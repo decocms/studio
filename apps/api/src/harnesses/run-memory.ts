@@ -6,6 +6,11 @@
  * A thread the task board or an automation created gets none. The rule follows
  * how the thread was born, so a person commenting on a card or typing into a
  * board run's thread does not turn memory on there.
+ *
+ * A run with a conversation scope gets none either: a member's memory is
+ * shared by all their chats, so it would carry other conversations into this
+ * one, and anything the run wrote there would reach them. Its conversation's
+ * own memory is in the files it reaches (`dex/conversations/<dir>`).
  */
 
 import { userMemoryDir } from "@decocms/shared/memory";
@@ -33,7 +38,10 @@ export function resolveRunMemory(args: {
   /** The member the run acts as. */
   userId: string;
   thread: RunThread | null | undefined;
+  /** The run has a conversation scope (`RunAccess.conversations`). */
+  scoped?: boolean;
 }): RunMemory | undefined {
+  if (args.scoped) return OFF;
   if (!args.enabled) return undefined;
   const { thread, userId } = args;
   if (!thread || isUnattendedThread(thread)) return OFF;

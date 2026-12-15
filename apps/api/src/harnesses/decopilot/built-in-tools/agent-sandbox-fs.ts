@@ -9,7 +9,13 @@
 
 import { createSandboxFsHooks } from "@decocms/sandbox/provider";
 import type { SandboxProvider } from "@decocms/sandbox/provider/agent-sandbox";
-import type { StudioContext } from "@/core/studio-context";
+import { WellKnownOrgMCPId } from "@decocms/shared/sdk";
+import { getUserId, type StudioContext } from "@/core/studio-context";
+import {
+  agentSurfaceGrantsFor,
+  memberAuthority,
+} from "@/harnesses/org-mcp-grants";
+import { virtualMcpExposedTools } from "@/mcp-clients/virtual-mcp";
 import { mintMcpEndpoint } from "@/mcp-clients/virtual-mcp/mint-endpoint";
 import { getAgentSandboxProvider } from "@/sandbox/lifecycle";
 import { ensureSandbox } from "@/tools/sandbox/start";
@@ -26,8 +32,12 @@ import type { SandboxFsHooks } from "@/harnesses/lib/decopilot/built-in-tools/vm
  * decopilot's stream input carries the in-process sentinel `mcp.url === ""`,
  * and minting lazily keys the endpoint's TTL to the actual provisioning.
  * Failures only warn: the run must never depend on it.
+ *
+ * The key carries what the user could call through the agent's surface
+ * themselves, never more: an API key is authorized by its allowlist alone, so
+ * a wider key would be the escalation.
  */
-async function syncToolsCatalog(
+export async function syncToolsCatalog(
   ctx: StudioContext,
   runner: SandboxProvider,
   handle: string,
@@ -35,12 +45,36 @@ async function syncToolsCatalog(
 ): Promise<void> {
   try {
     const organization = ctx.organization;
-    if (!organization) return;
+    const userId = getUserId(ctx);
+    if (!organization || !userId) return;
+    const [agent, authority] = await Promise.all([
+      ctx.storage.virtualMcps.findById(vm.virtualMcpId, organization.id),
+      memberAuthority(ctx.db, organization.id, userId),
+    ]);
+    if (agent?.organization_id !== organization.id) return;
+    const permissions = agentSurfaceGrantsFor({
+      ...authority,
+      exposed: await virtualMcpExposedTools(agent, ctx),
+      selfConnectionId: WellKnownOrgMCPId.SELF(organization.id),
+    });
+    // A key mints nothing wider than itself, as API_KEY_CREATE requires.
+    if (
+      ctx.boundAuth.isApiKeyPrincipal &&
+      !(await ctx.access.canGrant(permissions))
+    ) {
+      console.warn(
+        "[agent-sandbox-fs] tools/sync skipped: the run's grants exceed the calling key",
+      );
+      return;
+    }
     const mcp = await mintMcpEndpoint(
       ctx,
       vm.virtualMcpId,
       organization,
       "tool-scripting",
+      "agent-tools",
+      undefined,
+      permissions,
     );
     const res = await runner.proxyDaemonRequest(
       handle,

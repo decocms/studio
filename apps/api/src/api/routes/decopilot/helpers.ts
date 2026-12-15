@@ -14,6 +14,7 @@ import {
   toolNeedsApproval,
   type ToolApprovalLevel,
 } from "@/harnesses/lib/decopilot/mcp-tools";
+import { threadHiddenByRunScope } from "@/tools/thread/run-scope";
 
 export {
   buildSanitizedNameMap,
@@ -72,7 +73,8 @@ export async function validateThreadAccess(
     throw new HTTPException(400, { message: "Invalid thread ID" });
   }
   const thread = await ctx.storage.threads.get(taskId);
-  if (!thread) {
+  // A thread out of a run's scope answers as one that isn't there.
+  if (!thread || (await threadHiddenByRunScope(ctx, thread.id))) {
     throw new HTTPException(404, { message: "Thread not found" });
   }
   return { ctx, organization, thread, taskId, userId };

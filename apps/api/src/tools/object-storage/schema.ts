@@ -8,6 +8,11 @@ import { notifyOrgFsChangeFromServer } from "../../file-storage/org-fs-notify";
 import { fsObjectKey, normalizeFsPath } from "../../file-storage/org-fs-path";
 import { orgFsWriteDenial } from "../../file-storage/org-fs-write-guard";
 import { canReadPersonal } from "../../file-storage/personal-home";
+import {
+  runFsCanRead,
+  runFsCanWrite,
+  runFsScopeOf,
+} from "../../file-storage/run-fs-scope";
 
 export function requireObjectStorage(ctx: StudioContext): BoundObjectStorage {
   if (!ctx.objectStorage) {
@@ -61,6 +66,11 @@ export async function requireOrgFsWrite(
     );
   }
   const path = normalizeFsPath(target.path);
+  const scope = await runFsScopeOf(ctx);
+  if (!runFsCanRead(scope, target.volume, path)) throw notFound(path);
+  if (!runFsCanWrite(scope, target.volume, path)) {
+    throw new ForbiddenError("This folder holds other conversations' files");
+  }
   const denial = await orgFsWriteDenial(ctx.storage, {
     organizationId,
     volume: target.volume,
@@ -77,17 +87,21 @@ export async function requireOrgFsWrite(
   };
 }
 
+/** What a conversation-scoped run hears about a file outside its scope. */
+const notFound = (path: string) => new Error(`No such file: ${path}`);
+
 /**
  * Guards a read against a Library file (`_fs/<volume>/<path>` key): the
  * object-storage tools read any key in the bucket directly, which would
- * otherwise let a member fetch another member's `home/users/<id>/` files —
- * the one carve-out the `/api/:org/fs` routes enforce on top of "every
- * member reads every volume" (see org-fs.ts's ACL note).
+ * otherwise let a member fetch another member's `home/users/<id>/` files, or
+ * a conversation-scoped run another conversation's — the carve-outs the
+ * `/api/:org/fs` routes enforce on top of "every member reads every volume"
+ * (see org-fs.ts's ACL note).
  */
-export function requireOrgFsRead(
+export async function requireOrgFsRead(
   ctx: StudioContext,
   target: { volume: string; path: string },
-): void {
+): Promise<void> {
   const userId = getUserId(ctx);
   if (!userId) {
     throw new Error(
@@ -97,6 +111,9 @@ export function requireOrgFsRead(
   const path = normalizeFsPath(target.path);
   if (!canReadPersonal(target.volume, path, userId)) {
     throw new ForbiddenError("This file belongs to another member");
+  }
+  if (!runFsCanRead(await runFsScopeOf(ctx), target.volume, path)) {
+    throw notFound(path);
   }
 }
 

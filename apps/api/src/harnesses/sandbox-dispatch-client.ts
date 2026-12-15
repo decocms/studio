@@ -75,7 +75,8 @@ import {
   orgMcpServers,
   runKeyPermissions,
 } from "@/mcp-clients/virtual-mcp/mint-endpoint";
-import { type RunAccess, runAccessFor } from "@/harnesses/run-access";
+import { type RunAccess, runScopeInputOf } from "@/harnesses/run-access";
+import { sandboxRunScope } from "@/harnesses/run-sandbox-scope";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import {
   getDecopilotId,
@@ -86,16 +87,11 @@ import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
-import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
-import {
-  getProjectScope,
-  unionProjectScopes,
-} from "@decocms/shared/auth/project-scope";
-import { fetchRolePermissions } from "@/core/context-factory";
-import type { OrganizationSettings, Permission, Thread } from "@/storage/types";
+import type { OrganizationSettings, Thread } from "@/storage/types";
 import {
   cmsKeyGrantsFor,
   connectionGrantsFor,
+  memberAuthority,
   selfToolGrantsFor,
 } from "@/harnesses/org-mcp-grants";
 import {
@@ -104,6 +100,7 @@ import {
   resolveRunScopedToolNames,
   resolveThreadToolNames,
 } from "@/tools/task-board/task-run-context";
+import type { RunScopeInput } from "@/core/run-scope";
 import { getPublicUrl } from "@/core/server-constants";
 import { getAgentSandboxProvider } from "@/sandbox/lifecycle";
 import { getSettings } from "@/settings";
@@ -267,6 +264,7 @@ export function harnessRunsInSandbox(
 
 export class SandboxDispatchClient {
   private readonly ctx: StudioContext;
+  private readonly access: RunAccess;
   private readonly harnessId: HarnessId;
   private readonly virtualMcpId: string;
   private readonly branch: string;
@@ -278,6 +276,8 @@ export class SandboxDispatchClient {
 
   constructor(args: {
     ctx: StudioContext;
+    /** What the run may reach (`resolveRunAccess`), read once per run. */
+    access: RunAccess;
     /** The thread's pinned harness; the runner in the sandbox switches on it. */
     harnessId: HarnessId;
     virtualMcpId: string;
@@ -308,6 +308,7 @@ export class SandboxDispatchClient {
     interactive?: boolean;
   }) {
     this.ctx = args.ctx;
+    this.access = args.access;
     this.harnessId = args.harnessId;
     this.virtualMcpId = args.virtualMcpId;
     this.branch = args.branch;
@@ -409,7 +410,7 @@ export class SandboxDispatchClient {
     const [{ candidates, homeChat }, authority, thread, ownAgent, settings] =
       await Promise.all([
         this.orgMcpConnections(organization, agent, settingsRead, threadRead),
-        this.dispatcherAuthority(organization.id, dispatcherUserId),
+        memberAuthority(this.ctx.db, organization.id, dispatcherUserId),
         threadRead,
         agent,
         settingsRead,
@@ -465,6 +466,7 @@ export class SandboxDispatchClient {
       key.threadId,
       key.permissions,
       key.runMetadata,
+      key.runScope,
     );
     const ownIds = new Set(
       (ownAgent?.connections ?? []).map(
@@ -520,6 +522,7 @@ export class SandboxDispatchClient {
    * Only Claude Code has one; Codex gets no field.
    */
   private async memoryForRun(
+    access: RunAccess,
     userId: string,
     threadRead: Promise<Thread | null>,
     settingsRead: Promise<OrganizationSettings | null>,
@@ -531,6 +534,7 @@ export class SandboxDispatchClient {
       orgFsMounted: !getSettings().orgFsMountsDisabled,
       userId,
       thread,
+      scoped: access.conversations !== undefined,
     });
     return memory ? { memory } : {};
   }
@@ -562,49 +566,6 @@ export class SandboxDispatchClient {
       name: server.name,
       url,
       headers: { Authorization: `Bearer ${token.accessToken}` },
-    };
-  }
-
-  /**
-   * The dispatching user's role and custom-role statements — the authority the
-   * run's key is cut down to, for its connections and its Studio tools.
-   *
-   * The role is read from the member row rather than taken off the context: a
-   * dispatch can arrive from the board or a worker, where the context was not
-   * built from that user's session, and a missing role would silently strip
-   * every grant.
-   */
-  private async dispatcherAuthority(
-    organizationId: string,
-    dispatcherUserId: string,
-  ): Promise<{
-    role: string | undefined;
-    roleStatements: Permission[];
-    projectScope: string[] | null;
-  }> {
-    const member = await this.ctx.db
-      .selectFrom("member")
-      .select(["role"])
-      .where("organizationId", "=", organizationId)
-      .where("userId", "=", dispatcherUserId)
-      .executeTakeFirst();
-    const role = member?.role;
-    if (hasAdminRole(role ?? undefined)) {
-      return { role, roleStatements: [], projectScope: null };
-    }
-    const statements = await Promise.all(
-      rolesOf(role).map((one) =>
-        fetchRolePermissions(this.ctx.db, organizationId, one),
-      ),
-    );
-    return {
-      role,
-      roleStatements: statements.filter((statement): statement is Permission =>
-        Boolean(statement),
-      ),
-      // As `resolveCallerProjectScope` reads it: a built-in role (no stored
-      // statement) is unrestricted.
-      projectScope: unionProjectScopes(statements.map(getProjectScope)),
     };
   }
 
@@ -666,11 +627,7 @@ export class SandboxDispatchClient {
           `to mint its MCP endpoint; this run has none`,
       );
     }
-    const access = runAccessFor({
-      organization: this.ctx.organization,
-      runClass: this.ctx.metadata?.runMetadata?.[RUN_CLASS_METADATA_KEY],
-      threadId: input.threadId,
-    });
+    const { access } = this;
 
     // Resolved before the pod exists; model credential wins — see `mergeRunEnv`.
     const runEnv = mergeRunEnv(await resolveOrgRunEnv(this.ctx), modelEnv);
@@ -717,7 +674,12 @@ export class SandboxDispatchClient {
       // The org's own MCP connections come alongside it (`orgMcps`), behind
       // the `coding_agent_org_mcps` flag — see `mcpForRun`.
       ...studioSurface,
-      ...(await this.memoryForRun(input.user.id, threadRead, settingsRead)),
+      ...(await this.memoryForRun(
+        access,
+        input.user.id,
+        threadRead,
+        settingsRead,
+      )),
       // Hosted Decopilot mounts no working directory; this harness edits the
       // checkout the daemon prepared.
       workspace: await this.resolveWorkspace(input.threadId, agent),
@@ -733,6 +695,7 @@ export class SandboxDispatchClient {
     const runId = daemonRunId(input.threadId, this.fenceToken);
     const { ctx, harnessId, virtualMcpId, branch, interactive, streamBuffer } =
       this;
+    const runScope = sandboxRunScope(access, input.threadId);
     const credentialProviderId = this.credential.providerId;
     // The repo the sandbox pushes to, whose token must outlive a long run.
     const repository =
@@ -768,6 +731,7 @@ export class SandboxDispatchClient {
             purpose: interactive ? "interactive" : "harness-run",
             // A continuation lost this sandbox; its claim surviving proves nothing.
             revalidate,
+            ...(runScope ? { runScope } : {}),
             // The longest silence in the run: pod boot, clone, and
             // (interactive) install. The chat has no per-thread stream here, so
             // this rides the org `/watch`. Only on a cold start — an
@@ -1855,8 +1819,11 @@ export function runKeyRequest(args: {
   threadId: string;
   permissions: Record<string, string[]>;
   runMetadata: Record<string, string> | undefined;
+  /** The run's conversation scope; absent for a run without one. */
+  runScope?: RunScopeInput;
 } {
   const { id, slug, name } = args.access.host;
+  const runScope = runScopeInputOf(args.access);
   return {
     organization: { id, slug, name },
     apiKeyName: `${SANDBOX_HOSTED_HARNESS}-run`,
@@ -1867,6 +1834,7 @@ export function runKeyRequest(args: {
       grants: args.grants,
     }),
     runMetadata: args.runMetadata,
+    ...(runScope ? { runScope } : {}),
   };
 }
 

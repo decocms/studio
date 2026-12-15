@@ -14,6 +14,7 @@ import { getUserId, type StudioContext } from "@/core/studio-context";
 import { OrgFsNotFoundError } from "@/file-storage/org-fs";
 import { normalizeFsPath } from "@/file-storage/org-fs-path";
 import { canReadPersonal } from "@/file-storage/personal-home";
+import { runFsCanRead, runFsScopeOf } from "@/file-storage/run-fs-scope";
 import { sniffAvatarType } from "@/file-storage/user-fs";
 import { waitForEntry } from "@/file-storage/wait-for-entry";
 import type { BoundAction, FileArg } from "./action-binding";
@@ -111,6 +112,9 @@ export async function withSentFile(
   const notFound = new Error(
     `File not found: ${HOME_ROOT}${path}. Save it in the home folder first.`,
   );
+  if (!runFsCanRead(await runFsScopeOf(files), HOME_VOLUME, path)) {
+    throw notFound;
+  }
   const entry = await waitForEntry(files.orgFs, HOME_VOLUME, path, {
     timeoutMs: waitMs,
   });
