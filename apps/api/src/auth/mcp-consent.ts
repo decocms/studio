@@ -29,16 +29,39 @@ const BLOCKED_SCHEMES = new Set([
 ]);
 
 /**
+ * Lowercased `hostname[:port]` with a default port (80/443) dropped and any
+ * trailing dots removed. Browsers send `studio.example.com.` to the same
+ * server as `studio.example.com`, so both must compare equal.
+ */
+export function canonicalHost(host: string): string {
+  const lower = host.trim().toLowerCase();
+  // IPv6 literals keep their brackets; the port, if any, follows `]`.
+  const portAt = lower.startsWith("[")
+    ? lower.indexOf(":", lower.indexOf("]"))
+    : lower.lastIndexOf(":");
+  const name = (portAt === -1 ? lower : lower.slice(0, portAt)).replace(
+    /\.+$/,
+    "",
+  );
+  const port = portAt === -1 ? "" : lower.slice(portAt + 1);
+  return port && port !== "80" && port !== "443" ? `${name}:${port}` : name;
+}
+
+/**
  * Loopback HTTP (CLI and desktop clients), native app schemes, and HTTPS
  * hosts other than Studio itself. On Studio's hosts only the callback page
  * is allowed: any other path may serve member-authored HTML that would read
  * the code from its own URL. Hosts are matched without the scheme, since a
- * self-hosted instance may sit behind a TLS-terminating proxy.
+ * self-hosted instance may sit behind a TLS-terminating proxy, and after
+ * {@link canonicalHost}, so `studio.example.com.` is still Studio.
  */
 export function isAllowedMcpRedirectUri(
   raw: string,
   studioHosts: ReadonlySet<string>,
 ): boolean {
+  // Better Auth stores a client's redirect URIs comma-joined, so a comma
+  // would smuggle a second, unchecked URI into the registered list.
+  if (raw.includes(",")) return false;
   let url: URL;
   try {
     url = new URL(raw);
@@ -47,7 +70,10 @@ export function isAllowedMcpRedirectUri(
   }
   if (BLOCKED_SCHEMES.has(url.protocol)) return false;
   if (url.username || url.password) return false;
-  if (studioHosts.has(url.host.toLowerCase())) {
+  // A fully qualified name is an alias of a host we may not recognize as
+  // Studio; no legitimate client needs one.
+  if (url.hostname.endsWith(".")) return false;
+  if (studioHosts.has(canonicalHost(url.host))) {
     return url.pathname === STUDIO_CALLBACK_PATH && !url.search;
   }
   if (url.protocol === "http:") return LOOPBACK_HOSTS.has(url.hostname);
@@ -57,6 +83,7 @@ export function isAllowedMcpRedirectUri(
 /**
  * The configured base URL's host plus the host this request reached, so the
  * rule still holds on a self-hosted instance whose BASE_URL is unset or stale.
+ * Every entry is a {@link canonicalHost}.
  */
 export function studioHostsOf(
   baseURL: string,
@@ -66,14 +93,14 @@ export function studioHostsOf(
   for (const raw of [baseURL, request?.url]) {
     if (!raw) continue;
     try {
-      hosts.add(new URL(raw).host.toLowerCase());
+      hosts.add(canonicalHost(new URL(raw).host));
     } catch {
       // unparsable: contributes no host
     }
   }
   const forwarded = request?.headers.get("x-forwarded-host");
   for (const host of forwarded?.split(",") ?? []) {
-    if (host.trim()) hosts.add(host.trim().toLowerCase());
+    if (host.trim()) hosts.add(canonicalHost(host));
   }
   return hosts;
 }
