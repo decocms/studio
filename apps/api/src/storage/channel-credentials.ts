@@ -14,7 +14,7 @@ import type { Database } from "./types";
 export type NativeCredential = Readonly<Record<string, string>>;
 
 /** The shortest `webhook_secret` a connection may sign deliveries with. */
-export const MIN_WEBHOOK_SECRET_LENGTH = 32;
+const MIN_WEBHOOK_SECRET_LENGTH = 32;
 
 const NativeCredentialSchema = z
   .record(
