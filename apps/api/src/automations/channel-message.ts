@@ -277,7 +277,7 @@ export async function dispatchChannelMessages(
       "[automations] channel_message shared connections not read",
       err,
     );
-    failures.errors.push(err);
+    failures.failed = true;
     failures.all = true;
     // Not "none took it": an earlier copy may have been taken.
     loseHandedOver();
@@ -302,7 +302,7 @@ export async function dispatchChannelMessages(
       );
     } catch (err) {
       console.error("[automations] Dex's user or its hand-overs not read", err);
-      failures.errors.push(err);
+      failures.failed = true;
       failures.all = true;
       unread = true;
       loseHandedOver();
@@ -408,7 +408,7 @@ export async function dispatchChannelMessages(
       started.push(pump);
     } catch (err) {
       failed.add(pumpWorkflowId(pump));
-      failures.errors.push(err);
+      failures.failed = true;
       // Placed, its pump not started: offered again, which starts it.
       for (const ref of placedIn.get(pumpWorkflowId(pump)) ?? []) {
         failures.refs.add(ref);
@@ -652,7 +652,7 @@ async function offer(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,
           err,
         );
-        failures.errors.push(err);
+        failures.failed = true;
         failures.refs.add(ref);
         // Never "not taken": a claim may stand (an earlier copy took it, or
         // one is deciding it now), or, its transaction rolled back, a retry
@@ -767,16 +767,17 @@ export function channelMessageDispatch(): ChannelMessageDeps | null {
   return wired;
 }
 
-/** What an offer failed on: every message is offered again (`all`), or
- *  those a failure left undecided (`refs`, by `conversationRef`). */
+/** What an offer failed on (`failed`: anything, each failure logged):
+ *  every message is offered again (`all`), or those a failure left
+ *  undecided (`refs`, by `conversationRef`). */
 interface OfferFailures {
-  errors: unknown[];
+  failed: boolean;
   refs: Set<string>;
   all: boolean;
 }
 
 const offerFailures = (): OfferFailures => ({
-  errors: [],
+  failed: false,
   refs: new Set(),
   all: false,
 });
@@ -826,14 +827,14 @@ export async function offerIngestedMessages(
       `[automations] channel_message dispatch failed for ${inserted.length} messages:`,
       err,
     );
-    failures.errors.push(err);
+    failures.failed = true;
     if (inserted.some((m) => m.handedOver)) {
       return { handed: null, failed: true };
     }
   }
   return {
     handed: unsettled.size > 0 ? null : taken.size,
-    failed: failures.errors.length > 0,
+    failed: failures.failed,
   };
 }
 

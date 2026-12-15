@@ -180,13 +180,40 @@ describe("a worker's batch once DBOS is up", () => {
     expect(started).toEqual([]);
   });
 
-  it("records even a body the workflow will refuse: it only answers how many it got", async () => {
+  it("answers 400 and starts nothing for a body that isn't a batch, as before", async () => {
     recording();
     const post = eventsRoute(connection(null));
-    const res = await post("not json");
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ accepted: 0 });
-    expect(started).toHaveLength(1);
+    for (const body of [
+      "not json",
+      JSON.stringify({}),
+      JSON.stringify({ events: [] }),
+      JSON.stringify({ events: [{ type: "message.upsert" }] }),
+    ]) {
+      expect((await post(body)).status).toBe(400);
+    }
+    expect(started).toEqual([]);
+  });
+
+  it("answers 400 and starts nothing for a file path that isn't Studio's own", async () => {
+    recording();
+    const post = eventsRoute(connection(null));
+    const res = await post(
+      JSON.stringify({
+        events: [
+          {
+            type: "person.upsert",
+            // Another channel's picture path, not this connection's.
+            person: { id: "p-1", avatar_path: "channels/avatars/slack/p-1" },
+          },
+        ],
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect(
+      ((await res.json()) as { details: { path: unknown[] }[] }).details[0]
+        ?.path,
+    ).toEqual(["events", 0, "person", "avatar_path"]);
+    expect(started).toEqual([]);
   });
 
   it("that can't be recorded answers 500, for the worker to send again", async () => {

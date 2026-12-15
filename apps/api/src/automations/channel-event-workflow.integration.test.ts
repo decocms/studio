@@ -20,7 +20,10 @@ import {
   seedCommonTestPgFixtures,
 } from "@/database/test-db-pg";
 import { buildDbosConfig } from "@/dbos/config";
-import { CHANNEL_SEGMENTS_QUEUE } from "@/dispatch-queue/queue-names";
+import {
+  CHANNEL_EVENTS_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
+} from "@/dispatch-queue/queue-names";
 import {
   type AutomationsStorage,
   createAutomationsStorage,
@@ -31,6 +34,7 @@ import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
+  stopChannelEventRetries,
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
@@ -101,6 +105,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       partitionQueue: true,
       concurrency: 1,
     });
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, { workerConcurrency: 50 });
 
     setChannelEventRuntime({ db: database.db });
     setChannelSegmentPumpRuntime({
@@ -273,7 +278,14 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     expect(await first.json()).toEqual({ accepted: 1 });
     expect(again.status).toBe(200);
     await ingest(connection.id, post, body);
-    expect(await runsOf(connection.id)).toHaveLength(3);
+    const runs = await runsOf(connection.id);
+    expect(runs).toHaveLength(3);
+    // Enqueued on the queue the worker pods run, not run where it came.
+    expect(runs.map((w) => w.queueName)).toEqual([
+      CHANNEL_EVENTS_QUEUE,
+      CHANNEL_EVENTS_QUEUE,
+      CHANNEL_EVENTS_QUEUE,
+    ]);
     expect(await storedIds(connection.id)).toEqual(["m-1"]);
     const segment = await segmentOf(connection.id);
     await until(async () => turns.get(segment.id)?.length);
@@ -330,7 +342,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     }
   }, 30_000);
 
-  it("a hand-over not settled answers 503, and so does one whose store gives up; the resend answers it once", async () => {
+  it("a hand-over not settled answers 503, and so does one not decided in 10s; the resend answers it once", async () => {
     const { connection, post } = await setup();
     process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
     try {
@@ -366,11 +378,10 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       } finally {
         setChannelEventRuntime({ db: database.db });
       }
-      // Its run gave up unanswered (a failure that passes); the resend
-      // stores it and answers.
-      const resent2 = await post(batch("m-2", { handed_over: true }));
-      expect(resent2.status).toBe(200);
-      expect(await resent2.json()).toEqual({ accepted: 1, handed: 0 });
+      // Its run stores it once the database is back.
+      for (const r of await runsOf(connection.id)) {
+        await DBOS.retrieveWorkflow(r.workflowID).getResult();
+      }
       expect((await storedIds(connection.id)).sort()).toEqual(["m-1", "m-2"]);
     } finally {
       setChannelMessageDispatcher(dispatch);
@@ -483,34 +494,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     ]);
   });
 
-  it("a run whose store keeps failing ends in an error after its tries (7s of waits), well inside a shutdown's grace", async () => {
-    const { connection, post } = await setup();
-    let tries = 0;
-    setChannelEventRuntime({
-      db: failing(() => {
-        tries++;
-        return true;
-      }),
-    });
-    const started = Date.now();
-    try {
-      expect((await post(batch("m-1"))).status).toBe(200);
-      const [run] = await runsOf(connection.id);
-      await expect(
-        DBOS.retrieveWorkflow(run!.workflowID).getResult(),
-      ).rejects.toThrow();
-      expect((await DBOS.getWorkflowStatus(run!.workflowID))?.status).toBe(
-        "ERROR",
-      );
-    } finally {
-      setChannelEventRuntime({ db: database.db });
-    }
-    const took = Date.now() - started;
-    expect(tries).toBe(4);
-    expect(took).toBeGreaterThanOrEqual(7_000);
-    expect(took).toBeLessThan(12_000);
-  }, 30_000);
-
   it("a hand-over whose batch can never be stored is answered 'none took it', so the worker answers", async () => {
     const { connection, post } = await setup();
     process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
@@ -553,5 +536,42 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     expect((await DBOS.getWorkflowStatus(run!.workflowID))?.status).toBe(
       "SUCCESS",
     );
+    // And offered: its turn is placed.
+    const segment = await segmentOf(connection.id);
+    await until(async () => turns.get(segment.id)?.length);
+    expect(turns.get(segment.id)).toEqual([
+      turnMessageId(segment.segment_key, "m-1"),
+    ]);
+  }, 60_000);
+
+  it("a shutdown stops a run retrying its store at its next wait, left PENDING for the hand-off, which a live pod finishes", async () => {
+    const { connection, post } = await setup();
+    let tries = 0;
+    setChannelEventRuntime({
+      db: failing(() => {
+        tries++;
+        return true;
+      }),
+    });
+    let id: string;
+    try {
+      expect((await post(batch("m-1"))).status).toBe(200);
+      await until(async () => tries > 0);
+      stopChannelEventRetries();
+      const left = tries;
+      // Still trying, it would have tried again by now (1s, then 2s).
+      await new Promise((r) => setTimeout(r, 5_000));
+      expect(tries).toBe(left);
+      const [run] = await runsOf(connection.id);
+      id = run!.workflowID;
+      expect((await DBOS.getWorkflowStatus(id))?.status).toBe("PENDING");
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+      // This process is the live pod now.
+      stopChannelEventRetries(false);
+    }
+    // What the hand-off does (`resumeWorkflows`), for a live executor.
+    await (await DBOS.resumeWorkflow(id)).getResult();
+    expect(await storedIds(connection.id)).toEqual(["m-1"]);
   }, 60_000);
 });

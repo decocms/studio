@@ -286,6 +286,7 @@ import {
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
+  stopChannelEventRetries,
 } from "@/automations/channel-event-workflow";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
@@ -319,6 +320,7 @@ import {
 } from "../dispatch-queue";
 import {
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
@@ -2647,6 +2649,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   const markShuttingDown = () => {
     isShuttingDown = true;
+    stopChannelEventRetries();
   };
 
   const shutdown = async () => {
@@ -2751,8 +2754,11 @@ export async function createApp(options: CreateAppOptions = {}) {
       partitionQueue: true,
       concurrency: 1,
     });
-    // DBOS is up: a worker's batch is recorded as a workflow before the
-    // route answers (`channel-event-workflow.ts`).
+    // A worker's batch is enqueued here before the route answers
+    // (`channel-event-workflow.ts`). No global cap: a run waiting out a
+    // failure sleeps in its slot, and a cap would let those hold every slot.
+    // Per pod, a bound on the database work at once.
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, { workerConcurrency: 50 });
     setChannelEventStarter(startChannelEvent);
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {

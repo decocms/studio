@@ -1,29 +1,29 @@
 /**
  * `channelEvent`: one delivery of channel events, durable from the moment
- * the route answers. The route checks who sent it (a worker's `chit_` token
- * today; a provider's signature later) and starts this workflow with the
- * body as it came. Every step is idempotent, so a resend is simply another
- * run. Everything else runs here, in steps DBOS retries and recovers:
+ * the route answers. The route checks who sent it and the body, enqueues
+ * this workflow on the worker pods' `channel-events` queue with the body as
+ * it came, and answers. Every step is idempotent, so a resend is simply
+ * another run:
  *
- *   1. `normalize`: the body, a worker's batch, parsed into the generic
- *      events.
- *   2. `store`: the events into the connection (`storeChannelEvents`); it
+ *   1. `store`: the events into the connection (`storeChannelEvents`); it
  *      returns the messages never offered (`offered_at`) and hand-overs.
  *      Tried again while it fails in a way that passes (`store`).
- *   3. `offer`: those to the `channel_message` triggers, each claim and
+ *   2. `offer`: those to the `channel_message` triggers, each claim and
  *      placement in one transaction, then each segment's pump started, as
  *      the in-place ingestion does (`offerIngestedMessages`); marked
  *      offered once every trigger decided them. Failures are offered again
  *      after a durable sleep; a claimed message isn't placed twice.
- *   4. `tidy`: people's pictures and the folders of deleted messages.
+ *   3. `tidy`: people's pictures and the folders of deleted messages, also
+ *      after an offer that never settles.
  *
  * A batch that hands a founder's DM over sets `handed` (`HandedAnswer`)
  * right after each offer, for the route to answer the worker with.
  */
 
-import { DBOS } from "@dbos-inc/dbos-sdk";
+import { DBOS, Error as DBOSError } from "@dbos-inc/dbos-sdk";
 import { exponentialBackoffWithJitter } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
+import { CHANNEL_EVENTS_QUEUE } from "@/dispatch-queue/queue-names";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
@@ -62,19 +62,6 @@ export type HandedAnswer =
       issues: { path: (string | number)[]; message: string }[];
     };
 
-/** Rounds of the offer while some of it fails. */
-const OFFER_ROUNDS = 3;
-
-/** A first-time message as a workflow step records it: its date as an ISO
- *  string, which every serializer keeps. */
-type RecordedMessage = Omit<InsertedMessage, "ts"> & { ts: string };
-
-const recordMessages = (messages: InsertedMessage[]) =>
-  messages.map((m): RecordedMessage => ({ ...m, ts: m.ts.toISOString() }));
-
-const readMessages = (messages: RecordedMessage[]) =>
-  messages.map((m): InsertedMessage => ({ ...m, ts: new Date(m.ts) }));
-
 export interface ChannelEventRuntime {
   db: Kysely<Database>;
 }
@@ -91,43 +78,12 @@ function requireRuntime(): ChannelEventRuntime {
   return runtime;
 }
 
-type Normalized =
-  | { ok: true; events: unknown[]; handsOver: boolean }
-  | Extract<HandedAnswer, { refused: "invalid" }>;
-
-/** The body into the generic events. */
-function normalizeChannelEvent(input: ChannelEventInput): Normalized {
-  let body: unknown;
-  try {
-    body = JSON.parse(input.body);
-  } catch {
-    return { refused: "invalid", issues: [{ path: [], message: "Not JSON" }] };
-  }
-  const parsed = ChannelEventsBodySchema.safeParse(body);
-  if (!parsed.success) {
-    return {
-      refused: "invalid",
-      issues: parsed.error.issues.map((i) => ({
-        path: i.path.filter((p): p is string | number => typeof p !== "symbol"),
-        message: i.message,
-      })),
-    };
-  }
-  // As posted: `store` parses them again, into what it writes.
-  const { events } = body as { events: unknown[] };
-  return {
-    ok: true,
-    events,
-    handsOver: handsOver(input.connectionId, events),
-  };
-}
-
 type Stored =
   | {
       ok: true;
       organizationId: string;
       source: string;
-      messages: RecordedMessage[];
+      messages: InsertedMessage[];
       files: BatchFiles;
       handsOver: boolean;
     }
@@ -156,7 +112,7 @@ async function storeStep(
     ok: true,
     organizationId: connection.organizationId,
     source: connection.source,
-    messages: recordMessages(batch.stored.inserted),
+    messages: batch.stored.inserted,
     files: batch.files,
     handsOver: batch.handsOver,
   };
@@ -174,7 +130,7 @@ async function offerStep(
     deps,
     stored.organizationId,
     stored.source,
-    readMessages(stored.messages),
+    stored.messages,
     receivedAt,
   );
 }
@@ -192,24 +148,15 @@ async function tidyStep(connectionId: string, files: BatchFiles) {
 }
 
 async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
-  const normalized = await DBOS.runStep(
-    async () => normalizeChannelEvent(input),
-    { name: "normalize" },
-  );
-  if (!("ok" in normalized)) {
-    console.warn(
-      `[channels] connection ${input.connectionId}: a delivery was refused: ${normalized.issues[0]?.message ?? ""}`,
-    );
-    await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, normalized);
-    return;
-  }
+  // The route checked the body before it enqueued it.
+  const { events } = JSON.parse(input.body) as { events: unknown[] };
   let stored: Stored;
   try {
-    stored = await store(input.connectionId, normalized.events);
+    stored = await store(input.connectionId, events);
   } catch (err) {
     // It can never be stored, so Studio never answers it: the worker does.
     // Not after a failure that passes: a 503 and the worker's resend.
-    if (normalized.handsOver && neverStores(err)) {
+    if (handsOver(input.connectionId, events) && neverStores(err)) {
       await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
     }
     throw err;
@@ -219,14 +166,24 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     return;
   }
 
-  if (stored.messages.length > 0) await offer(stored, input.receivedAt);
-  // Nothing of it left to offer: none of it is taken now.
-  else if (stored.handsOver) {
-    await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
-  }
-
   try {
-    await DBOS.runStep(() => tidyStep(input.connectionId, stored.files), {
+    if (stored.messages.length > 0) await offer(stored, input.receivedAt);
+    // Nothing of it left to offer: none of it is taken now.
+    else if (stored.handsOver) {
+      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
+    }
+  } catch (err) {
+    // Left for a live pod (`leaveIfStopping`) or cancelled: nothing more here.
+    if (err instanceof DBOSError.DBOSWorkflowCancelledError) throw err;
+    await tidy(input.connectionId, stored.files);
+    throw err;
+  }
+  await tidy(input.connectionId, stored.files);
+}
+
+async function tidy(connectionId: string, files: BatchFiles) {
+  try {
+    await DBOS.runStep(() => tidyStep(connectionId, files), {
       name: "tidy",
       retriesAllowed: true,
       maxAttempts: 3,
@@ -234,9 +191,9 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
       backoffRate: 2,
     });
   } catch (err) {
-    // The messages are stored and offered; the next batch tidies again.
+    // The messages are stored; the next batch tidies again.
     console.error(
-      `[channels] connection ${input.connectionId}: files not tidied`,
+      `[channels] connection ${connectionId}: files not tidied`,
       err,
     );
   }
@@ -244,18 +201,20 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
 
 /**
  * Store the batch, again while it fails in a way that passes (the database
- * down, a deadlock, a timeout): `STORE_TRIES` tries, 1s + 2s + 4s of waits.
- * Ends the run in an error, logged with the run's id (whose input is the
- * body), on a failure no retry passes (`neverStores`) or after the last try.
+ * down, a deadlock, a timeout), for up to `RETRY_FOR_MS` of waits. Ends the
+ * run in an error, logged with the run's id (whose input is the body), on a
+ * failure no retry passes (`neverStores`) or once that time is spent.
  */
 async function store(connectionId: string, events: unknown[]): Promise<Stored> {
+  let waited = 0;
   for (let attempt = 1; ; attempt++) {
     try {
       return await DBOS.runStep(() => storeStep(connectionId, events), {
         name: "store",
       });
     } catch (err) {
-      if (neverStores(err) || attempt >= STORE_TRIES) {
+      const wait = backoff(attempt - 1);
+      if (neverStores(err) || waited + wait > RETRY_FOR_MS) {
         console.error(
           `[channels] connection ${connectionId}: a batch was not stored and is dropped (${neverStores(err) ? "it can't be" : `still failing after ${attempt} tries`}); its body is the input of workflow ${DBOS.workflowID}`,
           err,
@@ -266,28 +225,53 @@ async function store(connectionId: string, events: unknown[]): Promise<Stored> {
         `[channels] connection ${connectionId}: storing a batch failed (try ${attempt}); trying again`,
         err,
       );
-      await DBOS.sleep(backoff(attempt - 1));
+      await pause(wait);
+      waited += wait;
     }
   }
 }
 
-/**
- * The wait before a store's or an offer's next try: 1s, doubling. A run's
- * waits add up to at most 13s (store 1+2+4, offer 1+2, tidy 1+2), so
- * `DBOS.shutdown()`, which waits for every running workflow, ends well
- * inside the shutdown grace period.
- */
+/** The wait before a store's or an offer's next try: 1s, doubling, at most
+ *  10s, so a run notices a shutdown soon (`leaveIfStopping`). */
 const backoff = (attempt: number) =>
-  exponentialBackoffWithJitter(4_000, 1_000, attempt, 2, 0);
+  exponentialBackoffWithJitter(10_000, 1_000, attempt, 2, 0);
 /**
- * A store's tries. One that gives up leaves the messages to the hub
- * forwarder, which copies the same conversations every minute and offers
- * what was never offered (`forwardConnection` → `dispatchIngestedMessages`;
- * `offered_at` is null), each judged against `max_age_s` when it copies.
- * A hand-over isn't answered then: the worker gets a 503 and sends it
- * again.
+ * How long a store or an offer keeps trying: an hour of waits. The batch is
+ * durable as the run's input from the moment the worker got its 200, and a
+ * trigger judges `max_age_s` against when the request came (`receivedAt`),
+ * so a message stored late is still news where it would have been.
  */
-const STORE_TRIES = 4;
+const RETRY_FOR_MS = 60 * 60_000;
+
+let stopping = false;
+
+/**
+ * The process is shutting down (`markShuttingDown`). `DBOS.shutdown()` waits
+ * for every running workflow (dbos-sdk 4.21.6: `DBOSExecutor.destroy` →
+ * `awaitRunningWorkflows`) and a `DBOS.sleep` doesn't wake for it, so a run
+ * retrying would hold shutdown for up to an hour. Instead, at its next wait,
+ * it leaves (`leaveIfStopping`).
+ */
+export function stopChannelEventRetries(stop = true): void {
+  stopping = stop;
+}
+
+/**
+ * Leave the run as it is, PENDING on this executor: DBOS records nothing
+ * for a run that throws its own `DBOSWorkflowCancelledError`. The shutdown's
+ * hand-off re-enqueues it for a live pod, which replays it from its last
+ * step (`handOffInFlightWorkflows`, index.ts).
+ */
+function leaveIfStopping(): void {
+  if (stopping)
+    throw new DBOSError.DBOSWorkflowCancelledError(DBOS.workflowID ?? "");
+}
+
+async function pause(ms: number): Promise<void> {
+  leaveIfStopping();
+  await DBOS.sleep(ms);
+  leaveIfStopping();
+}
 
 /**
  * A failure no retry of the same batch passes: the events don't parse
@@ -309,15 +293,17 @@ export function neverStores(err: unknown): boolean {
 }
 
 /** Offer the stored messages and start their segments' pumps, again while
- *  some of it fails. A hand-over's answer is set after each offer: null
- *  while one is not settled (a failure on it, in this round, leaves it
- *  so), never "none took it" beside a take a later round makes. Throws
- *  when it doesn't settle, so the run ends in an error, its messages left
- *  unoffered for the next batch or resend that carries them. */
+ *  some of it fails, for up to `RETRY_FOR_MS` of waits. A hand-over's
+ *  answer is set after each offer: null while one is not settled (a
+ *  failure on it, in this round, leaves it so), never "none took it" beside
+ *  a take a later round makes. Throws when it doesn't settle, so the run
+ *  ends in an error, its messages left unoffered for the next batch or
+ *  resend that carries them. */
 async function offer(
   stored: Extract<Stored, { ok: true }>,
   receivedAt: number,
 ): Promise<void> {
+  let waited = 0;
   for (let round = 1; ; round++) {
     let offered: Offered;
     try {
@@ -334,12 +320,14 @@ async function offer(
       });
     }
     if (!offered.failed) return;
-    if (round >= OFFER_ROUNDS) {
+    const wait = backoff(round - 1);
+    if (waited + wait > RETRY_FOR_MS) {
       throw new Error(
         `The offer of ${stored.messages.length} channel messages is unsettled after ${round} rounds`,
       );
     }
-    await DBOS.sleep(backoff(round - 1));
+    await pause(wait);
+    waited += wait;
   }
 }
 
@@ -360,8 +348,9 @@ export function registerChannelEventWorkflow(): void {
 }
 
 /**
- * Start the workflow for one request; returns its id once DBOS has recorded
- * it. A resend is another run: every step is idempotent (the store's
+ * Enqueue the workflow for one request, on the queue the worker pods run
+ * (`RUN_QUEUES`, index.ts), under a fresh id; returns the id once DBOS has
+ * recorded it. A resend is another run: every step is idempotent (the store's
  * upserts, an offer of only the messages never offered, a hand-over's claim
  * answering again as it did), so it applies what the first one didn't and
  * answers a hand-over as the first one would.
@@ -371,7 +360,9 @@ export async function startChannelEvent(
 ): Promise<string> {
   if (!registered)
     throw new Error("The channelEvent workflow is not registered");
-  const handle = await DBOS.startWorkflow(registered)(input);
+  const handle = await DBOS.startWorkflow(registered, {
+    queueName: CHANNEL_EVENTS_QUEUE,
+  })(input);
   return handle.workflowID;
 }
 

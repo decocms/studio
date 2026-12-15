@@ -11,11 +11,12 @@
  *   { "events": ChannelEvent[] }  (1..500)
  *   → 200 { "accepted": n }
  *
- * The events are recorded as a durable `channelEvent` workflow before the
- * 200 (`automations/channel-event-workflow.ts`), which validates, stores
- * and offers them; a resend is another run, which applies only what the
- * first didn't. A body the workflow refuses is only logged, except for a
- * hand-over, whose answer waits for it (`handed`, below).
+ * The body is checked here (400 when it isn't a batch, or names a file
+ * path that isn't Studio's own), then recorded as a durable
+ * `channelEvent` workflow, on the worker pods' queue, before the 200
+ * (`automations/channel-event-workflow.ts`), which stores and offers it; a
+ * resend is another run, which applies only what the first didn't. A
+ * hand-over waits for its answer (`handed`, below).
  *   POST /api/channels/ingest/uploads
  *
  * all three with `Authorization: Bearer chit_<64 hex>`. The older addresses
@@ -66,10 +67,15 @@ import { isOrgBlocked } from "@/core/org-notice-gate";
 import { getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
 import { mintOrgFsUploadToken } from "@/file-storage/upload-grant";
-import { CHANNEL_TOKEN_PREFIX, type TokenConnection } from "@/storage/channels";
+import {
+  CHANNEL_TOKEN_PREFIX,
+  type ChannelEvent,
+  type TokenConnection,
+} from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
+  resolveEventFiles,
 } from "@/tools/channels/channel-uploads";
 import {
   ChannelEventsBodySchema,
@@ -161,17 +167,6 @@ function parseJson(body: string): unknown {
   }
 }
 
-/** The events as posted, read leniently: the workflow validates them. */
-function postedEvents(body: string): unknown[] {
-  const parsed = parseJson(body);
-  return typeof parsed === "object" &&
-    parsed !== null &&
-    "events" in parsed &&
-    Array.isArray(parsed.events)
-    ? parsed.events
-    : [];
-}
-
 /**
  * Record the batch as a `channelEvent` workflow and answer. A failure to
  * record it answers 500 and the worker sends it again. A hand-over (the
@@ -184,15 +179,25 @@ async function recordEvents(
   c: Ctx,
   owner: TokenConnection,
   body: string,
+  events: ChannelEvent[],
   start: ChannelEventStarter,
 ) {
+  // Only the paths: whether each file is there yet is the workflow's.
+  const files = await resolveEventFiles(
+    owner.source,
+    events,
+    async () => new Set(),
+  );
+  if (!files.ok) {
+    return c.json({ error: "Invalid body", details: files.issues }, 400);
+  }
   const workflowID = await start({
     connectionId: owner.id,
     body,
     receivedAt: Date.now(),
   });
-  const events = postedEvents(body);
-  if (!handsOver(owner.id, events)) {
+  const posted = (JSON.parse(body) as { events: unknown[] }).events;
+  if (!handsOver(owner.id, posted)) {
     return c.json({ accepted: events.length });
   }
   const answer = await handedAnswer(workflowID, HANDOVER_WAIT_MS);
@@ -222,14 +227,14 @@ async function ingestEvents(c: Ctx) {
   const owner = c.get("channelConnection");
   const body = await c.req.text();
 
-  const start = channelEventStarter();
-  if (start) return recordEvents(c, owner, body, start);
-
-  // Before DBOS is up (scripts, tests): in the request.
   const parsed = ChannelEventsBodySchema.safeParse(parseJson(body));
   if (!parsed.success) {
     return c.json({ error: "Invalid body", details: parsed.error.issues }, 400);
   }
+  const start = channelEventStarter();
+  if (start) return recordEvents(c, owner, body, parsed.data.events, start);
+
+  // Before DBOS is up (scripts, tests): in the request.
   // A failure after the messages answers 500, and the worker's retry of
   // the batch does what is left.
   const result = await ingestChannelEvents(
