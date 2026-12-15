@@ -10,8 +10,16 @@
  * one turn on that thread.
  *
  * A message older than its trigger (`triggerStartsAt`), or than the
- * trigger's `max_age_s` when it arrives, starts nothing; neither does one past the trigger's
- * `per_conversation_per_minute`.
+ * trigger's `max_age_s` when it arrives, starts nothing; neither does one
+ * dated more than `MAX_FUTURE_SKEW_MS` ahead, one the connection's own
+ * account wrote (its replies would answer themselves), or one past the
+ * trigger's `per_conversation_per_minute` or the hourly caps of its
+ * automation and organization (`storage/channel-segments.ts`).
+ *
+ * A trigger with `addressed: "any"` starts nothing for now: it would take
+ * every message of a group, the bot's own included, and the own-account
+ * check works from the connection's id and name, not from an author kind the
+ * workers report. AUTOMATION_TRIGGER_ADD refuses it.
  */
 
 import { createHash } from "node:crypto";
@@ -38,7 +46,11 @@ import {
   isDexDmTrigger,
   triggerStartsAt,
 } from "@/tools/channel-accounts/dm-channel";
-import { isDirect } from "@/tools/channels/conversation-display";
+import {
+  type ConnectionAccount,
+  isDirect,
+  isOwnAccount,
+} from "@/tools/channels/conversation-display";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type { ContextMessagePart } from "./dbos-workflow";
@@ -77,6 +89,22 @@ export function topLevelThreads(source: string, kind: string | null): boolean {
   );
 }
 
+/** How far ahead of our clock a message's timestamp may be. */
+const MAX_FUTURE_SKEW_MS = 2 * 60_000;
+
+/** Whether the connection's own account wrote the message. */
+export function writtenByOwnAccount(
+  account: ConnectionAccount | undefined,
+  message: Pick<InsertedMessage, "authorId" | "authorName">,
+): boolean {
+  if (!account) return false;
+  return isOwnAccount(account, {
+    id: message.authorId ?? "",
+    name: message.authorName,
+    email: null,
+  });
+}
+
 export interface ChannelMessageDeps {
   automations: Pick<
     AutomationsStorage,
@@ -85,7 +113,7 @@ export interface ChannelMessageDeps {
   segments: Pick<
     ChannelSegmentsStorage,
     | "conversationFacts"
-    | "recentCount"
+    | "connectionAccounts"
     | "place"
     | "handedOver"
     | "markHandedOver"
@@ -410,7 +438,11 @@ async function offer(
     organizationId,
   )) {
     const config = channelMessageConfig(trigger.params);
-    if (config) {
+    if (config?.addressed === "any") {
+      console.warn(
+        `[automations] channel_message trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
+      );
+    } else if (config) {
       triggers.push({ trigger, config });
     } else {
       console.warn(
@@ -420,12 +452,25 @@ async function offer(
   }
   if (triggers.length === 0) return;
 
+  const accounts = await deps.segments.connectionAccounts(organizationId, [
+    ...new Set(inserted.map((m) => m.connectionId)),
+  ]);
+
   const ordered = [...inserted].sort(
     (a, b) =>
       a.ts.getTime() - b.ts.getTime() || (a.externalId < b.externalId ? -1 : 1),
   );
   for (const message of ordered) {
     const conversation = await factsOf(message);
+    if (message.ts.getTime() > now + MAX_FUTURE_SKEW_MS) {
+      console.warn(
+        `[automations] channel message ${message.externalId} is dated ${message.ts.toISOString()}, ahead of now; it starts nothing`,
+      );
+      continue;
+    }
+    if (writtenByOwnAccount(accounts.get(message.connectionId), message)) {
+      continue;
+    }
     const ref = conversationRef(message.conversationId, message.externalId);
     for (const { trigger, config } of triggers) {
       const took = handover?.only.get(ref);
@@ -460,24 +505,34 @@ async function offer(
         const ts = message.ts.getTime();
         if (ts < triggerStartsAt(trigger.created_at)) continue;
         // `again`: a copy of one taken before, which doesn't move the
-        // segment's thread (the worker may have reset it since).
+        // segment's thread (the worker may have reset it since) and was held
+        // to the rate and caps when it was taken.
         const place = (tx: Store, again = false) =>
-          tx.segments.place(config.segmentation, {
-            organizationId,
-            automationId: trigger.automation_id,
-            triggerId: trigger.id,
-            connectionId: message.connectionId,
-            conversationId: message.conversationId,
-            messageId: message.externalId,
-            authorId: message.authorId,
-            ts: message.ts,
-            threadId: message.threadId,
-            replyTo: message.replyTo,
-            topLevelThreads: topLevelThreads(source, conversation.kind),
-            adoptThreadId: config.thread_id ?? null,
-            // Dex's DM automation continues the thread the worker has now.
-            agentThreadId: handed && !again ? message.agentThreadId : null,
-          });
+          tx.segments.place(
+            config.segmentation,
+            {
+              organizationId,
+              automationId: trigger.automation_id,
+              triggerId: trigger.id,
+              connectionId: message.connectionId,
+              conversationId: message.conversationId,
+              messageId: message.externalId,
+              authorId: message.authorId,
+              ts: message.ts,
+              threadId: message.threadId,
+              replyTo: message.replyTo,
+              topLevelThreads: topLevelThreads(source, conversation.kind),
+              adoptThreadId: config.thread_id ?? null,
+              // Dex's DM automation continues the thread the worker has now.
+              agentThreadId: handed && !again ? message.agentThreadId : null,
+            },
+            again
+              ? undefined
+              : {
+                  perConversationPerMinute: config.per_conversation_per_minute,
+                  now: new Date(now),
+                },
+          );
         const pumpOf = (placed: SegmentPlacement): PumpInput => ({
           organizationId,
           segmentId: placed.segmentId,
@@ -507,7 +562,8 @@ async function offer(
             }
             // Taken by an earlier copy, placed with its claim: its pump is
             // started again (the same pump, a no-op once it exists).
-            return place(tx, true);
+            const again = await place(tx, true);
+            return again.placed ? again : null;
           }
           // A later copy of a hand-over refused here is not taken either.
           const refuse = async () => {
@@ -520,19 +576,13 @@ async function offer(
             return null;
           };
           if (now - ts > config.max_age_s * 1000) return refuse();
-          const recent = await tx.segments.recentCount(
-            trigger.automation_id,
-            message.connectionId,
-            message.conversationId,
-            new Date(now - 60_000),
-          );
-          if (recent >= config.per_conversation_per_minute) {
+          const placed = await place(tx);
+          if (!placed.placed) {
             console.warn(
-              `[automations] channel_message trigger ${trigger.id} is over ${config.per_conversation_per_minute} messages a minute in one conversation; message skipped`,
+              `[automations] channel_message trigger ${trigger.id} skipped a message: ${placed.why}`,
             );
             return refuse();
           }
-          const placed = await place(tx);
           // Taken as a hand-over: found by its key on a retry, whatever
           // is deleted since.
           if (handed) {

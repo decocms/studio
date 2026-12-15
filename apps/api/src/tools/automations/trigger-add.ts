@@ -22,7 +22,8 @@
  *   thread per segment of a conversation (`automations/channel-message.ts`).
  *   The config is validated and stored in `params`; the caller must read
  *   the channel connections it names, and a share key narrowed to some
- *   conversations must name them.
+ *   conversations must name them. `addressed: "any"` is refused until the
+ *   dispatcher can tell the bot's own messages by author kind.
  */
 
 import {
@@ -147,7 +148,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "never in parallel. Its `channel_message` config (all optional): " +
     "connection_ids, conversation_ids, label_value_ids, addressed " +
     '("addressed" default: a DM, mention or reply to the account; ' +
-    '"mention_or_reply"; "any"), author {ids}, text {contains}, ' +
+    '"mention_or_reply"; "any" is not accepted yet), author {ids}, text {contains}, ' +
     "message_kinds, max_age_s (300), segmentation {native_threads, " +
     "follow_replies, idle_gap_s (2700, null never splits), scope " +
     '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
@@ -238,6 +239,11 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       if (input.params || input.event_type || input.connection_id) {
         throw new Error(
           "A channel_message trigger takes its config in `channel_message`",
+        );
+      }
+      if (parsed.data.addressed === "any") {
+        throw new Error(
+          "A channel_message trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
         );
       }
       await assertReadsChannels(ctx, organization.id, parsed.data);

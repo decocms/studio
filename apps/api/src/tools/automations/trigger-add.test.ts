@@ -234,7 +234,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
     await add(ctx);
     const config = {
       connection_ids: ["chan_1"],
-      addressed: "any",
+      addressed: "mention_or_reply",
       segmentation: { idle_gap_s: null },
     };
     await add(ctx, { channel_message: config });
@@ -270,6 +270,14 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
         ctx,
       ),
     ).rejects.toThrow(/channel_message is for channel_message triggers/);
+    expect(added).toHaveLength(0);
+  });
+
+  it("refuses a trigger on every message until the bot's own can be told apart", async () => {
+    const { ctx, added } = channelContext();
+    await expect(
+      add(ctx, { channel_message: { addressed: "any" } }),
+    ).rejects.toThrow(/can't take every message yet/);
     expect(added).toHaveLength(0);
   });
 

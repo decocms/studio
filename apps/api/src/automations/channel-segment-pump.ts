@@ -15,7 +15,14 @@
  * message opens the next pump.
  *
  * The run acts as the automation's creator, who must still read the
- * conversation.
+ * conversation. Its harness is chosen as for any automation run
+ * (`dbos-workflow.ts`): the thread is created on claude-code when chats run
+ * in sandboxes, else on decopilot, and each turn runs on its thread's
+ * harness.
+ *
+ * Each turn is claimed against the hourly caps of the segment, the
+ * automation and the organization (`claimTurn`); a turn over a cap is
+ * dropped.
  */
 
 import { DBOS, DBOSClient } from "@dbos-inc/dbos-sdk";
@@ -62,7 +69,7 @@ const MAX_WAIT_ROUNDS = 20;
 export interface ChannelSegmentPumpRuntime {
   segments: Pick<
     ChannelSegmentsStorage,
-    "pumpSegment" | "undelivered" | "bindThread" | "markDelivered"
+    "pumpSegment" | "undelivered" | "bindThread" | "markDelivered" | "claimTurn"
   >;
   automations: Pick<
     AutomationsStorage,
@@ -207,7 +214,7 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   const pending = await rt.segments.undelivered(segment.id, TURN_MESSAGES);
   const pendingLast = pending.at(-1);
   if (!pendingLast) return { skipped: "nothing_to_deliver" };
-  const through = { ts: pendingLast.ts, id: pendingLast.id };
+  const through = pendingLast.cursor;
 
   const automation = await rt.automations.findById(
     segment.automationId,
@@ -241,6 +248,19 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
   const [first] = messages;
   const last = messages.at(-1);
   if (!first || !last) return { skipped: "nothing_to_deliver" };
+
+  const messageId = turnMessageId(segment.segmentKey, last.id);
+  const turn = await rt.segments.claimTurn({
+    turnId: messageId,
+    segmentId: segment.id,
+    automationId: automation.id,
+    organizationId: automation.organization_id,
+  });
+  if (!turn.claimed) {
+    await rt.segments.markDelivered(segment.id, through);
+    await noticeDropped(rt, input, segment, through.id);
+    return { skipped: turn.why };
+  }
 
   let thread = segment.threadId
     ? await ctx.storage.threads.get(segment.threadId)
@@ -276,7 +296,6 @@ export async function deliverTurn(input: PumpInput): Promise<TurnOutcome> {
     undefined,
     harnessId,
   );
-  const messageId = turnMessageId(segment.segmentKey, last.id);
   // The automation's system prompt on every turn; its instruction opens the
   // thread's first turn.
   const system = base.messages
@@ -341,10 +360,7 @@ export async function dropStep(input: PumpInput): Promise<DeliverOutcome> {
     await rt.segments.undelivered(input.segmentId, TURN_MESSAGES)
   ).at(-1);
   if (last) {
-    await rt.segments.markDelivered(input.segmentId, {
-      ts: last.ts,
-      id: last.id,
-    });
+    await rt.segments.markDelivered(input.segmentId, last.cursor);
     const segment = await rt.segments.pumpSegment(input.segmentId);
     if (segment) await noticeDropped(rt, input, segment, last.id);
   }

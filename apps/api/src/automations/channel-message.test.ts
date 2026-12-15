@@ -7,6 +7,7 @@ import {
   segmentTurnParts,
   topLevelThreads,
   turnMessageId,
+  writtenByOwnAccount,
 } from "./channel-message";
 
 const at = (s: number) => new Date(Date.UTC(2026, 11, 14, 12, 0, s));
@@ -113,6 +114,7 @@ describe("segmentTurnParts", () => {
     {
       id: "m-1",
       ts: at(0),
+      cursor: { at: at(0).toISOString(), id: "m-1" },
       authorId: "u-1",
       authorName: "Ana",
       text: "first",
@@ -122,6 +124,7 @@ describe("segmentTurnParts", () => {
     {
       id: "m-2",
       ts: at(1),
+      cursor: { at: at(1).toISOString(), id: "m-2" },
       authorId: "u-2",
       authorName: null,
       text: "x".repeat(5000),
@@ -197,5 +200,42 @@ describe("segmentTurnParts", () => {
     expect(parts[0]?.type === "text" && parts[0].text).toContain(
       "New messages in a channel conversation",
     );
+  });
+});
+
+describe("writtenByOwnAccount", () => {
+  const account = { externalId: "5511999990000", name: "Support Bot" };
+
+  it("knows the connection's account by its id, a namespaced id or its name", () => {
+    for (const authorId of [
+      "5511999990000",
+      "users/5511999990000",
+      "wa:5511999990000",
+    ]) {
+      expect(writtenByOwnAccount(account, { authorId, authorName: null })).toBe(
+        true,
+      );
+    }
+    expect(
+      writtenByOwnAccount(account, {
+        authorId: null,
+        authorName: "support bot",
+      }),
+    ).toBe(true);
+  });
+
+  it("lets everyone else through, and anyone when the account is unknown", () => {
+    expect(
+      writtenByOwnAccount(account, {
+        authorId: "5511888880000",
+        authorName: "Ana",
+      }),
+    ).toBe(false);
+    expect(
+      writtenByOwnAccount(undefined, {
+        authorId: "5511999990000",
+        authorName: null,
+      }),
+    ).toBe(false);
   });
 });
