@@ -76,6 +76,17 @@ describe("PERMISSION_REQUEST_CREATE input", () => {
   });
 });
 
+describe("PERMISSION_REQUEST_CREATE description", () => {
+  it("asks for CMS_READ with CMS_PUBLISH to publish", () => {
+    expect(PERMISSION_REQUEST_CREATE.description).toContain(
+      '{"self": ["CMS_READ", "CMS_PUBLISH"]}',
+    );
+    expect(PERMISSION_REQUEST_CREATE.description).not.toContain(
+      '{"self": ["CMS_PUBLISH"]}',
+    );
+  });
+});
+
 describe("requestedPermissions", () => {
   it("stores a whole connection as * over any tools named for it", () => {
     expect(

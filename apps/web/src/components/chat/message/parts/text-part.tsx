@@ -16,6 +16,8 @@ interface MessageTextPartProps {
   alwaysShowActions?: boolean;
   /** Fade newly streamed words in — true only while the last message streams. */
   animate?: boolean;
+  /** Show permission request links as their inline card. */
+  permissionRequestCards?: boolean;
 }
 
 export function MessageTextPart({
@@ -25,6 +27,7 @@ export function MessageTextPart({
   extraActions,
   alwaysShowActions = false,
   animate = false,
+  permissionRequestCards = false,
 }: MessageTextPartProps) {
   const { handleCopy } = useCopy();
   const t = useT();
@@ -46,7 +49,12 @@ export function MessageTextPart({
 
   return (
     <div className="group/part relative">
-      <MemoizedMarkdown id={id} text={part.text} animate={animate} />
+      <MemoizedMarkdown
+        id={id}
+        text={part.text}
+        animate={animate}
+        permissionRequestCards={permissionRequestCards}
+      />
       {showActions && (
         <div
           className={cn(

@@ -1,6 +1,13 @@
 /* eslint-disable ban-memoization/ban-memoization */
 import { marked, type Token } from "marked";
-import React, { memo, useCallback, useContext, useMemo, useRef } from "react";
+import React, {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+} from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { remarkFileReferences } from "./remark-file-references";
@@ -17,6 +24,8 @@ import { ImageLightbox } from "./image-lightbox.tsx";
 import { groupImageRuns } from "./markdown-image-runs.ts";
 import { resolveOrgFileBrowsePath } from "./org-file-ref.ts";
 import { OrgFileOpenContext } from "./org-file-open-context.tsx";
+import { parsePermissionRequestHref } from "./permission-request-card/parse-href.ts";
+import { PermissionRequestCard } from "./permission-request-card/permission-request-card.tsx";
 import { fsUrl } from "@/hooks/use-org-fs.ts";
 import { useT } from "@/i18n/use-t.ts";
 import {
@@ -257,6 +266,9 @@ function MarkdownCode({ node: _n, className, children, ...p }: MdProps) {
   );
 }
 
+/** Whether permission request links render as their inline card. */
+const PermissionRequestCardsContext = createContext(false);
+
 // Markdown links whose href is an org file path open the in-chat preview;
 // all other links keep their external-tab behavior. `animate` routes the label
 // through the streaming word-fade animator. Like MarkdownCode, the in-chat
@@ -268,6 +280,7 @@ function MarkdownAnchor({
   ...p
 }: MdProps & { animate?: boolean }) {
   const ctx = useContext(OrgFileOpenContext);
+  const permissionRequestCards = useContext(PermissionRequestCardsContext);
   const href = typeof p.href === "string" ? p.href : undefined;
   const browsePath =
     ctx && href
@@ -304,7 +317,7 @@ function MarkdownAnchor({
       </button>
     );
   }
-  return (
+  const link = (
     <a
       {...p}
       target="_blank"
@@ -314,6 +327,22 @@ function MarkdownAnchor({
       {label}
     </a>
   );
+  // Not while streaming: a half-written link would fetch a truncated id.
+  const permissionRequest =
+    permissionRequestCards && !animate && href
+      ? parsePermissionRequestHref(href)
+      : null;
+  if (href && permissionRequest) {
+    return (
+      <PermissionRequestCard
+        org={permissionRequest.org}
+        id={permissionRequest.id}
+        href={href}
+        fallback={link}
+      />
+    );
+  }
+  return link;
 }
 
 // Same design-system styling as `markdownComponents`, but text-bearing elements
@@ -434,14 +463,27 @@ interface MemoizedMarkdownProps {
   animate?: boolean;
   /** Lay images that follow one another side by side, wrapping, instead of stacked. */
   imageGallery?: boolean;
+  /** Show permission request links as their inline card (assistant messages). */
+  permissionRequestCards?: boolean;
 }
 
 export const MemoizedMarkdown = ({
+  permissionRequestCards = false,
+  ...props
+}: MemoizedMarkdownProps) => (
+  <PermissionRequestCardsContext.Provider value={permissionRequestCards}>
+    <MarkdownBlocks {...props} />
+  </PermissionRequestCardsContext.Provider>
+);
+
+MemoizedMarkdown.displayName = "MemoizedMarkdown";
+
+const MarkdownBlocks = ({
   id,
   text,
   animate,
   imageGallery,
-}: MemoizedMarkdownProps) => {
+}: Omit<MemoizedMarkdownProps, "permissionRequestCards">) => {
   const blocks = useMemo(() => marked.lexer(text), [text]);
 
   const renderBlock = (block: Token, index: number) => {
@@ -480,5 +522,3 @@ export const MemoizedMarkdown = ({
     ),
   );
 };
-
-MemoizedMarkdown.displayName = "MemoizedMarkdown";

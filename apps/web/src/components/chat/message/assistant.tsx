@@ -389,6 +389,7 @@ function MessagePart({
           copyable
           alwaysShowActions={!!usageStats && !isLoading}
           animate={isLoading && isLastMessage}
+          permissionRequestCards
         />
       );
     case "reasoning":
