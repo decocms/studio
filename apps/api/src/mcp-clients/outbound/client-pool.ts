@@ -123,6 +123,9 @@ export function createClientPool(options: ClientPoolOptions = {}): (<
       return cachedPromise;
     }
 
+    // Set once the client exists; restarts its idle timer on checkout.
+    const idle = { touch: () => {} };
+
     // Create the connection promise immediately and store it
     // This ensures concurrent requests for the same key get the same promise
     const clientPromise: Promise<Client> = (async () => {
@@ -154,7 +157,7 @@ export function createClientPool(options: ClientPoolOptions = {}): (<
       // Installed before connect() so the initialize handshake counts as in flight
       // and the timer starts when it finishes.
       if (idleTimeoutMs !== undefined) {
-        touchers.set(clientPromise, closeWhenIdle(client, idleTimeoutMs).touch);
+        idle.touch = closeWhenIdle(client, idleTimeoutMs).touch;
       }
 
       try {
@@ -172,6 +175,7 @@ export function createClientPool(options: ClientPoolOptions = {}): (<
     });
 
     clientMap.set(key, clientPromise);
+    touchers.set(clientPromise, () => idle.touch());
 
     return clientPromise;
   }
