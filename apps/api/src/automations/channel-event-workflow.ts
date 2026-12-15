@@ -280,11 +280,12 @@ async function store(connectionId: string, events: unknown[]): Promise<Stored> {
 /** The longest wait between two tries of a store. */
 const STORE_BACKOFF_MAX_MS = 60_000;
 /**
- * How long a store keeps trying: an hour of waits. Past the default
- * `max_age_s` (45 minutes) a message stored late starts nothing anyway,
- * and the hub forwarder copies what the hub has of the conversation every
- * tick, so a longer wait would only keep a run pending for data that comes
- * by another road.
+ * How long a store keeps trying: an hour of waits. A trigger judges
+ * `max_age_s` against when the batch is stored (`receivedAt`), and its
+ * default is 5 minutes, so a message stored that late starts nothing on
+ * most triggers anyway; what the wait still saves is the conversation's
+ * data, which the hub forwarder also copies every tick. Only a trigger with
+ * a `max_age_s` over an hour loses a turn to a longer outage.
  */
 const STORE_GIVE_UP_MS = 60 * 60_000;
 
