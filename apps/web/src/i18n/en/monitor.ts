@@ -1,9 +1,6 @@
 export const monitor = {
   "monitor.statusOk": "Normal",
   "monitor.statusLowVolume": "Little activity",
-  "monitor.signals.allClear": "Nothing needs attention",
-  "monitor.signals.watching":
-    "Watching orders, cancellations and payment denials",
   "monitor.connect.more": "Connect more sources",
   "monitor.connect.ordersAlerts":
     "Alerts when orders drop or cancellations spike",
@@ -314,6 +311,25 @@ export const monitor = {
   "monitor.chart.today": "Today",
   "monitor.chart.deploy": "Deploy",
   "monitor.filter.project": "Project",
+  "monitor.sales.summary.today.up":
+    "Today's sales are {pct} above the same day and time last week",
+  "monitor.sales.summary.today.down":
+    "Today's sales are {pct} below the same day and time last week",
+  "monitor.sales.summary.today.same":
+    "Today's sales match the same day and time last week",
+  "monitor.sales.summary.past.up":
+    "The day's sales closed {pct} above the same day the week before",
+  "monitor.sales.summary.past.down":
+    "The day's sales closed {pct} below the same day the week before",
+  "monitor.sales.summary.past.same":
+    "The day's sales closed level with the same day the week before",
+  "monitor.sales.summary.missing.one":
+    "This leaves out 1 store that didn't load.",
+  "monitor.sales.summary.missing.many":
+    "This leaves out {count} stores that didn't load.",
+  "monitor.sales.summary.orders": "{count} orders",
+  "monitor.sales.summary.closes": "and should close at {amount}.",
+  "monitor.sales.summary.onlyCloses": "Today's sales should close at {amount}.",
   "monitor.sales.title": "Sales today",
   "monitor.sales.titleOn": "Sales on {date}",
   "monitor.sales.live": "live · {time}",
