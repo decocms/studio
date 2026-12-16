@@ -407,9 +407,14 @@ let shuttingDown = false;
  * it after shutdown would filter on the wrong id. Filtering on the wrong id
  * silently matches zero gates and the handoff no-ops (the original bug).
  */
-/** The queues whose in-flight runs are handed off: thread gates, and
- *  channel events a shutdown stopped mid-retry (`stopChannelEventRetries`). */
-const HANDED_OFF_QUEUES = [THREAD_GATE_QUEUE, CHANNEL_EVENTS_QUEUE];
+/** The queues whose in-flight runs are handed off: thread gates, channel
+ *  events a shutdown stopped mid-retry (`stopChannelEventRetries`), and sandbox
+ *  runs that left after `handOffSandboxRuns` had looked. */
+const HANDED_OFF_QUEUES = [
+  THREAD_GATE_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
+  HOSTED_HARNESS_SANDBOXED_QUEUE,
+];
 
 async function handOffInFlightWorkflows(executorId: string) {
   let client: Awaited<ReturnType<typeof DBOSClient.create>> | undefined;
@@ -460,15 +465,11 @@ async function handOffSandboxRuns() {
   try {
     // The queue poller stops first, so this pod can't take them back.
     await DBOS.deactivateEventReceivers();
-    const { leaveSandboxRuns } = await import(
+    const { leaveSandboxRuns, requeueLeftRuns } = await import(
       "./dispatch-queue/hosted-harness-workflow"
     );
     const left = await leaveSandboxRuns();
-    if (left.length > 0) {
-      await DBOS.resumeWorkflows(left, {
-        queueName: HOSTED_HARNESS_SANDBOXED_QUEUE,
-      });
-    }
+    await requeueLeftRuns(left);
     console.log(`[shutdown] left ${left.length} sandbox run(s) going:`, left);
   } catch (err) {
     console.error("[shutdown] handing off sandbox runs failed:", err);

@@ -265,6 +265,14 @@ export class RunDetachedError extends Error {
 /** Runs streaming into this process, each with how to leave it. */
 const liveRuns = new Map<string, () => Promise<boolean>>();
 
+/** Set at shutdown: a run that starts streaming after the sweep leaves too. */
+let leaving = false;
+
+/** Tests play the leaving pod and the next one in one process. */
+export function __resetLeavingForTesting(): void {
+  leaving = false;
+}
+
 /**
  * Leave every sandbox run streaming into this process without stopping it: each
  * stream ends in a `RunDetachedError` once it has delivered what the daemon
@@ -272,6 +280,7 @@ const liveRuns = new Map<string, () => Promise<boolean>>();
  * without the route) keeps streaming here as if nothing had been asked.
  */
 export async function detachLiveRuns(): Promise<number> {
+  leaving = true;
   const agreed = await Promise.all(
     [...liveRuns.values()].map((leave) => leave()),
   );
@@ -1480,9 +1489,14 @@ export async function* dispatchToDaemon(args: {
   // it. The claim's own deadline is a separate clock and this is the only thing
   // that moves it.
   const stopTtlRenew = renewWhileStreaming(args.provider, args.handle);
-  liveRuns.set(args.runId, () =>
-    detachDaemonRun(args.provider, args.handle, args.runId),
-  );
+  // Only once the harness's `start` is out: the next attempt drops the one it
+  // sees, and a reply without any gets a new id on every projection.
+  const allowLeaving = () => {
+    const leave = () => detachDaemonRun(args.provider, args.handle, args.runId);
+    liveRuns.set(args.runId, leave);
+    if (leaving) void leave();
+  };
+  if (args.input.resume) allowLeaving();
   let total = 0;
   // Sticky, and only acted on after every frame's chunks are yielded: partial
   // work first, THEN the throw, because the consumer's error path is what
@@ -1528,6 +1542,9 @@ export async function* dispatchToDaemon(args: {
         yield chunk.type === "error"
           ? { ...chunk, errorText: sanitizeStreamError(chunk.errorText) }
           : chunk;
+      }
+      if (parsed.data.chunks.length > 0 && !liveRuns.has(args.runId)) {
+        allowLeaving();
       }
       error ??= parsed.data.error;
       if (parsed.data.done) done = true;

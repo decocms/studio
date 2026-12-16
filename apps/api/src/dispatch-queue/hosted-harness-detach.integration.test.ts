@@ -12,12 +12,16 @@ import type { UIMessageChunk } from "ai";
 import { buildAgentSandboxUiStream } from "@/api/routes/decopilot/dispatch-run";
 import type { StudioContext } from "@/core/studio-context";
 import { buildDbosConfig } from "@/dbos/config";
-import { dispatchToDaemon } from "@/harnesses/sandbox-dispatch-client";
+import {
+  __resetLeavingForTesting,
+  dispatchToDaemon,
+} from "@/harnesses/sandbox-dispatch-client";
 import {
   type HostedHarnessInput,
   type HostedHarnessRuntime,
   hostedChildWorkflowId,
   leaveSandboxRuns,
+  requeueLeftRuns,
   setHostedHarnessRuntime,
   startHostedHarness,
 } from "./hosted-harness-workflow";
@@ -129,7 +133,10 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
   });
 
   afterAll(() => DBOS.shutdown());
-  afterEach(() => daemon.server.stop(true));
+  afterEach(() => {
+    __resetLeavingForTesting();
+    return daemon.server.stop(true);
+  });
 
   /** Start the child; `log` is what the run's subject would hold. */
   async function startRun(name: string) {
@@ -235,15 +242,40 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     expect(await DBOS.listWorkflowSteps(child.workflowID)).toEqual([]);
 
     daemon.open(); // the harness works on with nobody attached
-    await DBOS.resumeWorkflows([child.workflowID], {
-      queueName: HOSTED_HARNESS_SANDBOXED_QUEUE,
-    });
+    __resetLeavingForTesting();
+    await requeueLeftRuns([child.workflowID]);
     await until(async () => (await child.status()) === "SUCCESS");
 
     expectWholeTurnOnce(child.log);
     expect(child.done).toEqual([6]);
     expect(child.attempts).toHaveLength(2);
     expect(child.attempts[1]?.error).toBeUndefined();
+  }, 30_000);
+
+  it("a run stopped after it was left is not revived", async () => {
+    daemon = fakeDaemon({ detachRoute: true });
+    const child = await startRun("stopped");
+    expect(await leaveSandboxRuns()).toContain(child.workflowID);
+
+    await DBOS.cancelWorkflow(child.workflowID);
+    await requeueLeftRuns([child.workflowID]);
+    expect(await child.status()).toBe("CANCELLED");
+  }, 30_000);
+
+  it("a run that starts streaming after the sweep leaves too, and stays recoverable", async () => {
+    daemon = fakeDaemon({ detachRoute: true });
+    await leaveSandboxRuns();
+    const child = await startRun("late");
+
+    await until(() => child.attempts[0]?.error !== undefined);
+    expect(child.log[0]?.chunk.type).toBe("start");
+    expect(await child.status()).toBe("PENDING");
+
+    daemon.open();
+    __resetLeavingForTesting();
+    await requeueLeftRuns([child.workflowID]);
+    await until(async () => (await child.status()) === "SUCCESS");
+    expectWholeTurnOnce(child.log);
   }, 30_000);
 
   it("a daemon without the detach route keeps streaming here", async () => {

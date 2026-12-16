@@ -479,6 +479,26 @@ export async function leaveSandboxRuns(): Promise<string[]> {
   return leftRuns;
 }
 
+/**
+ * Re-enqueue the runs this pod left. Only those still PENDING here:
+ * `resumeWorkflows` would also revive one a user has stopped since.
+ */
+export async function requeueLeftRuns(workflowIDs: string[]): Promise<void> {
+  if (workflowIDs.length === 0) return;
+  const pending = await DBOS.listWorkflows({
+    workflowIDs,
+    status: "PENDING",
+    executorId: DBOS.executorID,
+    loadInput: false,
+    loadOutput: false,
+  });
+  if (pending.length === 0) return;
+  await DBOS.resumeWorkflows(
+    pending.map((w) => w.workflowID),
+    { queueName: HOSTED_HARNESS_SANDBOXED_QUEUE },
+  );
+}
+
 async function hostedHarnessWorkflowFn(
   input: HostedHarnessInput,
 ): Promise<void> {
