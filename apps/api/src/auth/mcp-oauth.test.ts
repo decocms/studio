@@ -15,6 +15,7 @@ import { createMcpOAuthCompatRoutes } from "../api/routes/mcp-oauth-compat";
 import { mcpOAuthBeforeHook } from "./mcp-consent";
 import {
   MCP_OAUTH_TABLES,
+  mcpIdTokenClaims,
   mcpOAuthProviderOptions,
   mcpProtectedResourceMetadata,
 } from "./mcp-oauth";
@@ -121,7 +122,7 @@ function authorizeQuery(
 }
 
 /** Register, authorize, consent and exchange the code, through the old paths. */
-async function connect(h: Harness) {
+async function connect(h: Harness, scope = "openid") {
   const cookie = await signUp(h.auth);
   const registered = await register(h, "/api/auth/mcp/register");
   expect(registered.status).toBe(201);
@@ -131,13 +132,14 @@ async function connect(h: Harness) {
   const authorize = await h.request(
     `/api/auth/mcp/authorize?${authorizeQuery(client_id, challenge, {
       resource: `${STUDIO}/api/acme/mcp/self`,
+      scope,
     })}`,
     { headers: { cookie } },
   );
   const consentUrl = authorize.headers.get("location") ?? "";
   expect(consentUrl).toStartWith("/oauth/consent?");
   const signed = new URL(consentUrl, STUDIO).searchParams;
-  expect(signed.get("scope")).toBe("openid offline_access");
+  expect(signed.get("scope")).toBe(`${scope} offline_access`);
   expect(signed.has("resource")).toBe(false);
 
   const consent = await h.request("/api/auth/oauth2/consent", {
@@ -280,6 +282,42 @@ describe("MCP OAuth server", () => {
   it("finds no session for an unknown token", async () => {
     const h = createAuth();
     expect(await sessionOf(h.auth, "not-a-token")).toBeNull();
+  });
+});
+
+describe("id_token identity claims", () => {
+  const idTokenClaims = (idToken: string | undefined) =>
+    JSON.parse(
+      Buffer.from(idToken?.split(".")[1] ?? "", "base64url").toString("utf8"),
+    ) as Record<string, unknown>;
+
+  it("carries email and name, as the deco CLI reads them", async () => {
+    const h = createAuth();
+    const { tokens } = await connect(h, "openid profile email");
+    const claims = idTokenClaims(tokens.id_token);
+    expect(claims.sub).toBe(h.db.user?.[0]?.id as string);
+    expect(claims.email).toBe("person@example.com");
+    expect(claims.email_verified).toBe(false);
+    expect(claims.name).toBe("P");
+  });
+
+  it("leaves them out without the email and profile scopes", async () => {
+    const h = createAuth();
+    const { tokens } = await connect(h);
+    const claims = idTokenClaims(tokens.id_token);
+    expect(claims.email).toBeUndefined();
+    expect(claims.name).toBeUndefined();
+  });
+
+  it("follows the scopes", () => {
+    const user = { email: "a@example.com", emailVerified: true, name: " Ada " };
+    expect(mcpIdTokenClaims(user, ["openid"])).toEqual({});
+    expect(mcpIdTokenClaims(user, ["openid", "email"])).toEqual({
+      email: "a@example.com",
+      email_verified: true,
+    });
+    expect(mcpIdTokenClaims(user, ["profile"])).toEqual({ name: "Ada" });
+    expect(mcpIdTokenClaims({ ...user, name: "  " }, ["profile"])).toEqual({});
   });
 });
 

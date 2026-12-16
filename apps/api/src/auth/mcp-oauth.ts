@@ -38,6 +38,31 @@ export const MCP_OAUTH_TABLES = {
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+/**
+ * Identity claims in the id_token. The removed mcp() plugin put the user's
+ * email and name there; the OAuth provider only serves them from userinfo,
+ * and released `deco` CLIs read them from the id_token ("Logged in as ...",
+ * `whoami`). Same scope rules as userinfo: `email` for the email claims,
+ * `profile` for the name.
+ */
+export function mcpIdTokenClaims(
+  user: {
+    email?: string | null;
+    emailVerified?: boolean | null;
+    name?: string | null;
+  },
+  scopes: readonly string[],
+): Record<string, string | boolean> {
+  const claims: Record<string, string | boolean> = {};
+  if (scopes.includes("email") && user.email) {
+    claims.email = user.email;
+    claims.email_verified = user.emailVerified === true;
+  }
+  const name = user.name?.trim();
+  if (scopes.includes("profile") && name) claims.name = name;
+  return claims;
+}
+
 /** Access tokens: 1 hour, as before. */
 const ACCESS_TOKEN_EXPIRES_IN = 60 * 60;
 /** Refresh tokens: 7 days, as before (the provider's default is 30). */
@@ -74,6 +99,7 @@ export function mcpOAuthProviderOptions(
     // A client that retries a refresh gets the same response for 30s instead
     // of losing the grant (what `@better-auth/mcp` sets for MCP clients).
     refreshTokenReuseInterval: 30,
+    customIdTokenClaims: ({ user, scopes }) => mcpIdTokenClaims(user, scopes),
     // The provider's own per-IP limits (5 registrations, 20 token calls a
     // minute) would throttle hosted clients that call from a few shared IPs.
     // The global limit in auth/index.ts still applies.
