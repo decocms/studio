@@ -1034,7 +1034,8 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     console.warn(`[${LOG_LABEL}] ${handle} went silent: ${step}`);
     const restartedAt = this.restartedAt.get(handle) ?? silentSince;
     // Another run restarted it since: pausing it again would cut that run off.
-    const restarted = restartedAt > silentSince;
+    // That comes at least a whole silence later, so 10s of clock skew is safe.
+    const restarted = restartedAt - silentSince > 10_000;
     const worked = silentSince - restartedAt > RESTART_WORKED_MS;
     if (step === "restart" || restarted || worked) {
       try {
