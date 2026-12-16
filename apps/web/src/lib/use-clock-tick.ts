@@ -29,6 +29,12 @@ interface TickStore {
   now: number;
   subscribers: Set<() => void>;
   intervalId: ReturnType<typeof setInterval> | null;
+  /**
+   * One identity for the store's lifetime. A new function per render makes
+   * React re-subscribe on every commit, and subscribing re-samples the clock:
+   * an endless re-render as soon as a commit takes over a millisecond.
+   */
+  subscribe: (listener: () => void) => () => void;
 }
 
 const stores = new Map<number, TickStore>();
@@ -36,7 +42,12 @@ const stores = new Map<number, TickStore>();
 function getStore(intervalMs: number): TickStore {
   let store = stores.get(intervalMs);
   if (!store) {
-    store = { now: Date.now(), subscribers: new Set(), intervalId: null };
+    store = {
+      now: Date.now(),
+      subscribers: new Set(),
+      intervalId: null,
+      subscribe: (listener) => subscribe(intervalMs, listener),
+    };
     stores.set(intervalMs, store);
   }
   return store;
@@ -65,9 +76,5 @@ function subscribe(intervalMs: number, listener: () => void): () => void {
 /** Wall-clock ms as of the most recent tick. Changes every `intervalMs`. */
 export function useClockTick(intervalMs: number = 60_000): number {
   const read = () => getStore(intervalMs).now;
-  return useSyncExternalStore(
-    (listener) => subscribe(intervalMs, listener),
-    read,
-    read,
-  );
+  return useSyncExternalStore(getStore(intervalMs).subscribe, read, read);
 }

@@ -13,6 +13,7 @@
  */
 
 import type { RepositoryBinding } from "@decocms/shared/sdk";
+import { sleep } from "@decocms/shared/std";
 import type { StudioContext } from "@/core/studio-context";
 import { getAgentSandboxProvider } from "@/sandbox/lifecycle";
 import type { Thread } from "@/storage/types";
@@ -80,8 +81,14 @@ function withLiveRunId<M extends LiveMessage>(
   };
 }
 
-/** Past the daemon's own wait for the runner's ack (30s), so its answer arrives. */
-const LIVE_MESSAGE_TIMEOUT_MS = 40_000;
+/**
+ * How long each attempt has; one refused sooner waits out the rest, so a run
+ * still starting is asked at 0, 5 and 15s. The last outlasts the daemon's own
+ * wait for the runner's ack (30s), and the 50s total fits the chat's 60s POST
+ * timeout. Cutting an earlier one short is safe: the daemon keeps the message
+ * by id, so the next attempt shares its wait instead of sending it again.
+ */
+const LIVE_MESSAGE_ATTEMPTS_MS = [5_000, 10_000, 35_000];
 
 /**
  * Hand a message to the harness running `runId`. True only when the daemon says
@@ -97,6 +104,7 @@ async function postDaemonLiveMessage(
   handle: string,
   runId: string,
   message: { id: string; text: string },
+  timeoutMs: number,
 ): Promise<boolean> {
   try {
     const res = await provider.proxyDaemonRequest(
@@ -106,7 +114,7 @@ async function postDaemonLiveMessage(
         method: "POST",
         headers: new Headers({ "content-type": "application/json" }),
         body: JSON.stringify(message),
-        signal: AbortSignal.timeout(LIVE_MESSAGE_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       },
     );
     if (res.ok) return true;
@@ -221,10 +229,23 @@ export async function deliverLiveMessage<M extends LiveMessage>(args: {
       });
       if (!handle) return false;
       const provider = await getAgentSandboxProvider(ctx);
-      return await postDaemonLiveMessage(provider, handle, runId, {
-        id: message.id,
-        text,
-      });
+      let attemptEndsAt: number | null = null;
+      for (const timeoutMs of LIVE_MESSAGE_ATTEMPTS_MS) {
+        if (attemptEndsAt !== null) {
+          await sleep(attemptEndsAt - Date.now());
+          const current = await ctx.storage.threads.get(thread.id);
+          if (current?.status !== "in_progress") return false;
+        }
+        attemptEndsAt = Date.now() + timeoutMs;
+        // Always the same run: one restarted by a deploy keeps its fence.
+        const body = { id: message.id, text };
+        if (
+          await postDaemonLiveMessage(provider, handle, runId, body, timeoutMs)
+        ) {
+          return true;
+        }
+      }
+      return false;
     } catch (err) {
       console.warn("[live-messages] delivery failed", {
         threadId: thread.id,
