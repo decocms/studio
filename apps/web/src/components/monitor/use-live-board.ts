@@ -85,15 +85,19 @@ export function useLiveBoard(
       at: date ? localInstant(date, "23:59:59", storeTimezone(s)) : undefined,
     })),
   );
-  const dayOf = new Map(
-    scopedStores.flatMap((store, i) => {
-      const day = dayQueries[i]?.data;
-      return day ? [[store.connectionId, day] as const] : [];
-    }),
-  );
   const { readable: stores, unread: unreadStores } = splitUnreadStores(
     scopedStores,
     dayQueries,
+    date ? null : new Date(),
+  );
+  const unreadIds = new Set(unreadStores.map((u) => u.store.connectionId));
+  const dayOf = new Map(
+    scopedStores.flatMap((store, i) => {
+      const day = dayQueries[i]?.data;
+      return day && !unreadIds.has(store.connectionId)
+        ? [[store.connectionId, day] as const]
+        : [];
+    }),
   );
   const days = [...dayOf.values()];
   const ownProjects = useVirtualMCPsNonBlocking();
