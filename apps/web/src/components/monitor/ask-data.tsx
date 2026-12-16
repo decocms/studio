@@ -111,8 +111,7 @@ export function AskData({
   const send = (question: string) => {
     const trimmed = question.trim();
     if (!trimmed) return;
-    ask(trimmed);
-    setText("");
+    setText(ask(trimmed) ? "" : trimmed);
   };
   // A starter flies into the chat beside the page before it is asked there.
   const sendStarter = async (question: string, chip: HTMLElement) => {
