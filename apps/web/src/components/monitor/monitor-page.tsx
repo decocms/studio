@@ -54,7 +54,7 @@ import { MonitorFrame } from "./monitor-frame";
 import { monitorScope, ProjectFilter } from "./project-filter";
 import { connectLink, localDay } from "./parts";
 import { ConnectMore, Locked } from "./locked";
-import { AllClear, SignalsPanel } from "./signals-panel";
+import { AllClear, SignalsPanel, UnreadStores } from "./signals-panel";
 import { StoreDay } from "./store-day";
 import { NumberCards, OverviewNumbers } from "./overview-numbers";
 import { MonitorOrgPicker } from "./monitor-org";
@@ -201,7 +201,12 @@ function Board({
           onOpenStore={(store) => onSelect({ ...selection, store })}
         />
       ) : (
-        today && board.stores.length > 0 && <AllClear />
+        today &&
+        board.stores.length > 0 &&
+        board.unreadStores.length === 0 && <AllClear />
+      )}
+      {board.unreadStores.length > 0 && (
+        <UnreadStores stores={board.unreadStores} />
       )}
       <OverviewSales
         board={board}

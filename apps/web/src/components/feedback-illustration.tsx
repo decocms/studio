@@ -2,6 +2,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 
 const FEEDBACK_ILLUSTRATIONS = {
   newVersion: "/feedback/nova-versao.jpg",
+  storesUnread: "/feedback/lojas.jpg",
 } as const;
 
 type FeedbackIllustrationKind = keyof typeof FEEDBACK_ILLUSTRATIONS;
