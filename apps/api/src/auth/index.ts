@@ -311,7 +311,16 @@ async function refuseSecondOrg(
   }
 }
 
-const plugins = [
+/**
+ * Keeps the plugin list a tuple. Better Auth 1.7 infers plugin types (the
+ * organization fields on the session, its server API) only from a tuple; an
+ * array variable widens to a union of plugins and loses them.
+ */
+function pluginTuple<T extends unknown[]>(...items: T): T {
+  return items;
+}
+
+const plugins = pluginTuple(
   // Organization plugin for multi-tenant organization management
   // https://www.better-auth.com/docs/plugins/organization
   organization({
@@ -524,7 +533,7 @@ const plugins = [
 
   // Role entries on Better Auth's own role routes name one role each.
   roleEntryGuard(),
-];
+);
 
 const databaseUrl = getDatabaseUrl();
 

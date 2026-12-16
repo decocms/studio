@@ -34,10 +34,6 @@ async function invitationReaderRole(
   }
 }
 
-async function canReadInvitations(c: Context, orgId: string): Promise<boolean> {
-  return (await invitationReaderRole(c, orgId)) !== null;
-}
-
 const roleList = (role: unknown) =>
   String(role ?? "")
     .split(",")
@@ -57,22 +53,38 @@ export async function fenceListInvitations(c: Context, next: Next) {
   // (Studio's custom roles grant tools instead), so the list is read here.
   // Like Better Auth, invitations to the creator role (owner) are shown only
   // to owners.
+  return c.json(await invitationsFor(orgId, role));
+}
+
+/**
+ * The org's invitations as Better Auth lists them, for a reader Studio
+ * allowed: invitations to the creator role (owner) only for owners.
+ */
+async function invitationsFor(orgId: string, role: string) {
+  return visibleTo(await orgInvitations(orgId), role);
+}
+
+async function orgInvitations(orgId: string) {
   const { adapter } = await auth.$context;
-  const invitations = await adapter.findMany<{ role?: unknown }>({
+  return adapter.findMany<{ role?: unknown }>({
     model: "invitation",
     where: [{ field: "organizationId", value: orgId }],
   });
-  const isOwner = roleList(role).includes("owner");
-  return c.json(
-    isOwner
-      ? invitations
-      : invitations.filter((i) => !roleList(i.role).includes("owner")),
-  );
+}
+
+function visibleTo<T extends { role?: unknown }>(
+  invitations: T[],
+  role: string,
+) {
+  return roleList(role).includes("owner")
+    ? invitations
+    : invitations.filter((i) => !roleList(i.role).includes("owner"));
 }
 
 /**
  * `GET /api/auth/organization/get-full-organization`: every member's app shell
- * reads it, so it stays open and only drops `invitations` for other callers.
+ * reads it, so it stays open; `invitations` holds the org's invitations for
+ * callers who may read them and is empty for everyone else.
  */
 export async function serveFullOrganization(c: Context) {
   const res = await auth.handler(c.req.raw);
@@ -81,11 +93,17 @@ export async function serveFullOrganization(c: Context) {
     .clone()
     .json()
     .catch(() => null)) as { id?: string; invitations?: unknown[] } | null;
-  if (!org?.id || !org.invitations?.length) return res;
-  if (await canReadInvitations(c, org.id)) return res;
+  if (!org?.id) return res;
+  // Better Auth 1.7 keeps invitations to roles holding `invitation:
+  // ["create"]`; Studio's rule is the tools in INVITATION_READ_TOOLS, so the
+  // list is filled or emptied here.
+  const all = await orgInvitations(org.id);
+  if (all.length === 0) return res;
+  const role = await invitationReaderRole(c, org.id);
+  const invitations = role ? visibleTo(all, role) : [];
   const headers = new Headers(res.headers);
   headers.delete("content-length");
-  return new Response(JSON.stringify({ ...org, invitations: [] }), {
+  return new Response(JSON.stringify({ ...org, invitations }), {
     status: res.status,
     headers,
   });

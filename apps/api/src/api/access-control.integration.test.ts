@@ -59,7 +59,7 @@ interface BetterAuthApiKeyResult {
   key?: {
     id: string;
     name: string;
-    userId: string;
+    referenceId: string;
     permissions: Permission;
     metadata?: Record<string, unknown>;
   };

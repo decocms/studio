@@ -17,6 +17,10 @@ export const KEYS = {
   mcpOAuthConsent: (authorizeQuery: string) =>
     ["mcp-oauth-consent", authorizeQuery] as const,
 
+  // Invitations addressed to the signed-in user (sidebar inbox)
+  userInvitations: (userId: string | undefined) =>
+    ["user-invitations", userId] as const,
+
   // Polled separately from publicConfig (which is cached forever) to detect
   // a deployed version newer than the client's own build.
   appVersionCheck: () => ["appVersionCheck"] as const,

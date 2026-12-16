@@ -37,8 +37,9 @@
  *   - An empty request `{}`: Better Auth denies ("Not authorized"); this grants,
  *     like `checkApiKeyPermission` and `checkRolePermission` do for keys and
  *     custom roles.
- *   - A request with an empty action list (`{ member: [] }`): denied, the
- *     same as Better Auth 1.7 (1.4 granted it when the key existed).
+ *   - A request with an empty action list (`{ member: [] }`): denied unless
+ *     the statement's list holds "*", the same as Better Auth 1.7's two
+ *     probes (1.4 granted it whenever the key existed).
  *   - Several resources, one granted by the role's `"*"` and another by a
  *     literal action: each Better Auth probe needs every resource, so it
  *     denies; this grants. Only a statement holding `"*"` tells them apart.
@@ -148,8 +149,10 @@ export function matchStatement(
 ): boolean {
   for (const [resource, actions] of Object.entries(requested)) {
     const allowed = statement[resource];
-    // Better Auth 1.7 denies an empty action list, so this does too.
-    if (!allowed || actions.length === 0) return false;
+    if (!allowed) return false;
+    // Better Auth 1.7 denies an empty action list; the wildcard probe still
+    // grants it when the statement holds "*".
+    if (actions.length === 0 && !allowed.includes("*")) return false;
     for (const action of actions) {
       if (!allowed.includes(action) && !allowed.includes("*")) {
         return false;
