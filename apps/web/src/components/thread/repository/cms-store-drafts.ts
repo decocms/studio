@@ -26,7 +26,7 @@ export interface StoreDraft {
   name: string;
   /** The Studio user id that created it. */
   createdBy: string;
-  /** How it was created: `studio`, `cli`, `token` or `studio-agent`. */
+  /** How it was created: `studio`, `cli`, `token`, `studio-agent` or `editor`. */
   via: string;
   createdAt: string;
 }
@@ -63,6 +63,8 @@ export function storeDraftVia(via: string): string {
       return "API";
     case "studio-agent":
       return "Studio";
+    case "editor":
+      return "Editor";
     default:
       return via;
   }
@@ -119,7 +121,9 @@ export function isForeignStoreDraft(
   drafts: readonly StoreDraft[] | undefined,
 ): boolean | undefined {
   if (drafts === undefined) return undefined;
-  return drafts.some((d) => d.name === branch && d.via !== "studio");
+  return drafts.some(
+    (d) => d.name === branch && d.via !== "studio" && d.via !== "editor",
+  );
 }
 
 /**

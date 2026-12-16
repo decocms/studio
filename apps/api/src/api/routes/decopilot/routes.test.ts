@@ -6,7 +6,8 @@
  * dispatch-queue, the sandbox-kind resolver, and a fabricated StudioContext) —
  * the bad zone. It now runs through the real front door in
  * packages/e2e/tests/decopilot-messages.spec.ts. What remains is genuinely
- * pure: computeIdempotencyKey takes a message and returns a string, no I/O.
+ * pure: the thread lock and runtime guards take values and return or throw,
+ * no I/O.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -17,134 +18,10 @@ import {
   assertThreadOwnedByCaller,
   assertHostedHarness,
   assertPersistedHostedRuntime,
-  computeIdempotencyKey,
-  shouldPersistRequestMessage,
 } from "./routes";
 
 import { StreamRequestSchema } from "./schemas";
-import type { ChatMessage } from "./types";
 import type { Thread } from "@/storage/types";
-
-describe("computeIdempotencyKey", () => {
-  test("returns undefined for no message", () => {
-    expect(computeIdempotencyKey(undefined)).toBeUndefined();
-  });
-
-  test("user turn: returns the message id verbatim", () => {
-    const msg = {
-      id: "user-123",
-      role: "user",
-      parts: [{ type: "text", text: "hi" }],
-    } as unknown as ChatMessage;
-    expect(computeIdempotencyKey(msg)).toBe("user-123");
-  });
-
-  test("assistant continuation: hashes the message contents", () => {
-    const msg = {
-      id: "msg_abc",
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-bash",
-          state: "approval-responded",
-          approval: { id: "ap_1", approved: true },
-        },
-      ],
-    } as unknown as ChatMessage;
-    const key = computeIdempotencyKey(msg);
-    expect(key).toMatch(/^[0-9a-f]{40}$/);
-  });
-
-  test("identical assistant messages produce the same hash (retry safety)", () => {
-    const msg = {
-      id: "msg_abc",
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-bash",
-          state: "approval-responded",
-          approval: { id: "ap_1", approved: true },
-        },
-      ],
-    } as unknown as ChatMessage;
-    expect(computeIdempotencyKey(msg)).toBe(computeIdempotencyKey(msg)!);
-  });
-
-  test("different approval states on the same message id produce different hashes", () => {
-    // Regression: the previous implementation used `lastMsg.id` for both
-    // branches, so two distinct approval rounds on the same assistant
-    // message collapsed onto the first workflow and bricked the chat.
-    const base = {
-      id: "msg_abc",
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-bash",
-          state: "approval-responded",
-          approval: { id: "ap_1", approved: true },
-        },
-      ],
-    } as unknown as ChatMessage;
-    const next = {
-      ...base,
-      parts: [
-        ...base.parts,
-        {
-          type: "tool-write",
-          state: "approval-responded",
-          approval: { id: "ap_2", approved: true },
-        },
-      ],
-    } as unknown as ChatMessage;
-    expect(computeIdempotencyKey(base)).not.toBe(computeIdempotencyKey(next));
-  });
-
-  test("user message without id falls back to content hash", () => {
-    const msg = {
-      role: "user",
-      parts: [{ type: "text", text: "hi" }],
-    } as unknown as ChatMessage;
-    const key = computeIdempotencyKey(msg);
-    expect(key).toMatch(/^[0-9a-f]{40}$/);
-  });
-
-  test("key-order-canonical: same message with different key insertion order produces the SAME hash", () => {
-    // Simulate two Objects built with different key-insertion order but
-    // semantically identical content — as can happen between a fresh
-    // round-trip serialization and the original runtime value.
-    const msgA = {
-      id: "msg_abc",
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-bash",
-          state: "approval-responded",
-          approval: { id: "ap_1", approved: true },
-        },
-      ],
-    } as unknown as ChatMessage;
-
-    // msgB has the same data but keys inserted in reverse order inside `approval`.
-    const msgB = {
-      id: "msg_abc",
-      role: "assistant",
-      parts: [
-        {
-          // biome-ignore lint/suspicious/noExplicitAny: intentional key-order test
-          ...(Object.fromEntries(
-            Object.entries({
-              state: "approval-responded",
-              type: "tool-bash",
-              approval: { approved: true, id: "ap_1" },
-            }).reverse(),
-          ) as any),
-        },
-      ],
-    } as unknown as ChatMessage;
-
-    expect(computeIdempotencyKey(msgA)).toBe(computeIdempotencyKey(msgB));
-  });
-});
 
 describe("StreamRequestSchema", () => {
   test("rejects every explicit hosted harness selector", () => {
@@ -209,29 +86,6 @@ describe("assertPersistedHostedRuntime", () => {
     expect(() => assertPersistedHostedRuntime("opencode")).toThrow(
       /Studio desktop app/,
     );
-  });
-});
-
-describe("shouldPersistRequestMessage", () => {
-  test("persists fresh user requests", () => {
-    expect(
-      shouldPersistRequestMessage({ alreadyPersisted: false, role: "user" }),
-    ).toBe(true);
-  });
-
-  test("keeps the first persisted user request on retry", () => {
-    expect(
-      shouldPersistRequestMessage({ alreadyPersisted: true, role: "user" }),
-    ).toBe(false);
-  });
-
-  test("replaces assistant continuation snapshots", () => {
-    expect(
-      shouldPersistRequestMessage({
-        alreadyPersisted: true,
-        role: "assistant",
-      }),
-    ).toBe(true);
   });
 });
 
@@ -426,7 +280,7 @@ describe("cancelActiveThreadRun (T7: stop cancels the detached hosted child)", (
 
   test("imports cancelHostedHarness through the dispatch-queue barrel — the same single source of truth startHostedHarness uses, not a reconstructed id", () => {
     expect(src).toContain(
-      'import { cancelHostedHarness, enqueueThreadRun } from "@/dispatch-queue";',
+      'import { cancelHostedHarness } from "@/dispatch-queue";',
     );
   });
 

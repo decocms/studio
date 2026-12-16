@@ -74,7 +74,6 @@ import {
   useStartJiraRun,
   useUpsertJiraIntegration,
 } from "@/hooks/use-jira-integration";
-import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useAutomationActions, useAutomations } from "@/hooks/use-automations";
 import { getDecopilotId, useProjectContext } from "@/sdk";
 import { TaskSystemPromptSettings } from "./task-system-prompt";
@@ -239,16 +238,9 @@ function BoardRow({ integration }: { integration: JiraIntegration }) {
   const t = useT();
   const upsert = useUpsertJiraIntegration();
   const boards = useJiraBoards(true);
-  // Boards past the first 200 are only reachable by a name search.
-  const [search, setSearch] = useState("");
-  const query = useDebouncedValue(search.trim(), 300);
-  const searched = useJiraBoards(query !== "", query);
-  const listed = boards.data ?? [];
-  const listedIds = new Set(listed.map((board) => board.id));
-  const matches = query
-    ? (searched.data ?? []).filter((board) => !listedIds.has(board.id))
-    : [];
-  const boardOptions = [...listed, ...matches].map((board) => {
+  // All boards load at once and the search runs here, so a board is found by
+  // the project name it shows, not only by Jira's own board name.
+  const boardOptions = (boards.data?.boards ?? []).map((board) => {
     const { primary, secondary } = boardLabels(board);
     return {
       value: String(board.id),
@@ -278,13 +270,17 @@ function BoardRow({ integration }: { integration: JiraIntegration }) {
           placeholder={t("settings.jira.boardPlaceholder")}
           searchPlaceholder={t("settings.jira.boardSearchPlaceholder")}
           filter={boardSearchFilter}
-          onSearchChange={setSearch}
           emptyMessage={
-            boards.isPending ||
-            search.trim() !== query ||
-            (query !== "" && searched.isFetching)
+            boards.isPending
               ? t("settings.jira.loadingBoards")
               : t("settings.jira.noBoardsMatch")
+          }
+          footer={
+            boards.data?.truncated ? (
+              <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+                {t("settings.jira.boardsTruncated")}
+              </p>
+            ) : null
           }
           renderTrigger={() => (
             <Button

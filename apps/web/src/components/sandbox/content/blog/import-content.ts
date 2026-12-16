@@ -658,22 +658,102 @@ const COMPONENT_FOR_KIND: Record<ImportedSection["kind"], string> = {
   callout: "Callout",
 };
 
+/** A section the site has no block for: carried in another block it has, or left out. */
+export interface SkippedSection {
+  kind: Exclude<ImportedSection["kind"], "divider">;
+  /** The block it came in as, or null when the site had nothing to hold it. */
+  as: "List" | "Paragraph" | null;
+}
+
+export interface ImportedBlocks {
+  blocks: Array<Record<string, unknown>>;
+  /** What did not land as its own block, so the caller can tell the author. */
+  skipped: SkippedSection[];
+}
+
+/**
+ * A table row as one line, each cell led by its column's header so the row
+ * still reads once it is out of the grid. Cells and headers are already
+ * sanitized inline HTML, so they go in as-is.
+ */
+function tableRowLine(headers: string[], cells: string[]): string {
+  return cells
+    .map((cell, i) => {
+      if (!stripTags(cell)) return "";
+      const header = headers[i] ?? "";
+      return stripTags(header) ? `<strong>${header}:</strong> ${cell}` : cell;
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
+ * A table on a site with no Table block, kept as the rows' text in a List (or
+ * one Paragraph per row) instead of being dropped: the words and links the
+ * author pasted still reach the post.
+ */
+function tableFallback(
+  section: Extract<ImportedSection, { kind: "table" }>,
+  resolveTypes: Record<string, string>,
+): { blocks: Array<Record<string, unknown>>; as: SkippedSection["as"] } {
+  const lines = (
+    section.rows.length > 0
+      ? section.rows.map((row) => tableRowLine(section.headers, row))
+      : [section.headers.filter((h) => stripTags(h)).join(" · ")]
+  ).filter(Boolean);
+  if (lines.length === 0) return { blocks: [], as: null };
+  if (resolveTypes.List) {
+    return {
+      blocks: [
+        {
+          __resolveType: resolveTypes.List,
+          items: lines.join("\n"),
+          style: "unordered",
+        },
+      ],
+      as: "List",
+    };
+  }
+  if (resolveTypes.Paragraph) {
+    return {
+      blocks: lines.map((html) => ({
+        __resolveType: resolveTypes.Paragraph,
+        html,
+      })),
+      as: "Paragraph",
+    };
+  }
+  return { blocks: [], as: null };
+}
+
 /**
  * Bind parsed sections to concrete decofile blocks using the site's
  * component→resolveType map (see `sectionResolveTypes`). A kind the site does
- * not expose is dropped — better a shorter post than a block that renders empty,
- * matching how generated drafts are built.
+ * not expose never vanishes silently: a table comes in as a list of its rows,
+ * anything else is left out, and both are reported in `skipped` so the author
+ * is told instead of finding a shorter post.
  */
 export function sectionsToBlocks(
   sections: ImportedSection[],
   resolveTypes: Record<string, string>,
   /** The variants the site's Callout declares: one it does not know can break its render. */
   calloutVariants: readonly string[] = [],
-): Array<Record<string, unknown>> {
+): ImportedBlocks {
   const blocks: Array<Record<string, unknown>> = [];
+  const skipped: SkippedSection[] = [];
   for (const section of sections) {
     const __resolveType = resolveTypes[COMPONENT_FOR_KIND[section.kind]];
-    if (!__resolveType) continue;
+    if (!__resolveType) {
+      if (section.kind === "divider") continue;
+      if (section.kind === "table") {
+        const fallback = tableFallback(section, resolveTypes);
+        blocks.push(...fallback.blocks);
+        skipped.push({ kind: "table", as: fallback.as });
+      } else {
+        skipped.push({ kind: section.kind, as: null });
+      }
+      continue;
+    }
     switch (section.kind) {
       case "heading":
         blocks.push({
@@ -730,7 +810,7 @@ export function sectionsToBlocks(
       }
     }
   }
-  return blocks;
+  return { blocks, skipped };
 }
 
 /**

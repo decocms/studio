@@ -25,6 +25,7 @@ import { createCredentialVaultRoutes } from "./credential-vault";
 import { createDownstreamTokenRoutes } from "./downstream-token";
 import { createSandboxSignInRoutes } from "./sandbox-sign-in";
 import { createGitProviderRoutes } from "./git-providers";
+import { createWordpressConnectRoutes } from "./wordpress-connect";
 import { createFileUploadRoutes } from "./file-uploads";
 import { createKVRoutes } from "./kv";
 import { createOrgFsRoutes } from "./org-fs";
@@ -113,6 +114,7 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   app.route("/", createDownstreamTokenRoutes()); // /api/:org/connections/:connectionId/oauth-token
   app.route("/", createSandboxSignInRoutes()); // /api/:org/connections/:connectionId/sandbox-sign-in
   app.route("/", createGitProviderRoutes()); // /api/:org/git-providers/:type/connect
+  app.route("/", createWordpressConnectRoutes()); // /api/:org/wordpress/{connect,callback}
   app.route("/", createCredentialVaultRoutes()); // /api/:org/vault/connections/:connectionId/access-token
   app.route("/", createTaskBoardImportRoutes()); // /api/:org/internal/task-board/import — service-token batch import
   app.route("/", createTaskBoardResolveRoutes()); // /api/:org/internal/task-board/resolve, service-token call for cards whose Deco Score check passes

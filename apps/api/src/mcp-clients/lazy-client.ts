@@ -29,8 +29,10 @@ import {
   assertCircuitClosed,
   recordFailure,
   recordSuccess,
+  releaseProbe,
 } from "./circuit-breaker";
 import { clientFromConnection } from "./client";
+import { classifyConnectionFailure } from "./connection-failure";
 import { invalidateConnectionCaches } from "./mcp-cache-invalidation";
 import {
   fetchWithCache,
@@ -161,7 +163,13 @@ export function createLazyClient(
           // Clear cached promise so transient failures don't permanently
           // break the client — next call will retry the connection.
           realClientPromise = null;
-          recordFailure(connection.id);
+          // Local outbound backpressure says nothing about the downstream
+          // server: it must not count toward opening the circuit.
+          if (classifyConnectionFailure(err) === "backpressure") {
+            releaseProbe(connection.id);
+          } else {
+            recordFailure(connection.id);
+          }
           throw err;
         });
       realClientPromise = pending;

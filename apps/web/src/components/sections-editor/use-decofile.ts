@@ -261,10 +261,12 @@ export function useDecofile(
     },
     retryDelay: contentReadRetryDelay,
   });
+  // Keyed on the data, not on `query`: the query result is a new object on
+  // every render, and a listing rebuilt each time is a new decofile for every
+  // view that derives from it.
+  const loaded = query.data as Record<string, unknown> | undefined;
   const hostedListing =
-    hostedIndex && query.data
-      ? listingOf(hostedIndex, query.data as Record<string, unknown>)
-      : undefined;
+    hostedIndex && loaded ? listingOf(hostedIndex, loaded) : undefined;
   return protocol?.hosted && hostedListing
     ? ({ ...query, data: hostedListing } as typeof query)
     : query;

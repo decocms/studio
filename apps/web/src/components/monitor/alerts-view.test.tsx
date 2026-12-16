@@ -83,6 +83,7 @@ function renderView() {
         nothingMonitored={false}
         scoped={false}
         onOpenStore={() => {}}
+        onOpenDay={() => {}}
       />
     ),
   });

@@ -651,8 +651,11 @@ export const KEYS = {
 
   // Jira integration (Settings → Jira)
   jiraIntegration: (orgId: string) => ["jira-integration", orgId] as const,
-  jiraBoards: (orgId: string, query: string) =>
-    ["jira-boards", orgId, query] as const,
+  // The whole JIRA_INTEGRATION_GET answer (the webhook's secrets); under the
+  // integration, so refreshing it refreshes this.
+  jiraWebhook: (orgId: string) =>
+    ["jira-integration", orgId, "webhook"] as const,
+  jiraBoards: (orgId: string) => ["jira-boards", orgId] as const,
   jiraBoardColumns: (orgId: string, boardId: string | null) =>
     ["jira-board-columns", orgId, boardId] as const,
   jiraAutomations: (orgId: string) => ["jira-automations", orgId] as const,
@@ -749,6 +752,9 @@ export const KEYS = {
   // Every list of a connection's conversations, whatever its search and filters.
   channelsConversationLists: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId] as const,
+  // A Jira connection's boards (its `board:` conversations), for backfills.
+  channelsJiraBoards: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,
   channelsConversations: (
     orgId: string,
     connectionId: string,
@@ -773,6 +779,28 @@ export const KEYS = {
     connectionId: string,
     conversationId: string,
   ) => ["channels", orgId, "messages", connectionId, conversationId] as const,
+  // What a connection's worker lets the caller run on it.
+  channelsActions: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "actions", connectionId] as const,
+  // A connection's picker of what it ingests, as its worker lists it.
+  channelsPicker: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "picker", connectionId] as const,
+  // One thread of a conversation; under its messages, so refreshing those refreshes it
+  channelsThread: (
+    orgId: string,
+    connectionId: string,
+    conversationId: string,
+    threadId: string,
+  ) =>
+    [
+      "channels",
+      orgId,
+      "messages",
+      connectionId,
+      conversationId,
+      "thread",
+      threadId,
+    ] as const,
   // The caller's own channel accounts (per user; the tool call is org-scoped)
   channelAccounts: (orgId: string, userId: string) =>
     ["channel-accounts", orgId, userId] as const,
@@ -782,6 +810,29 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-account-claim", orgSlug, claimId, userId] as const,
+  // Whether a connect link's claim hands its org over, for this person
+  channelClaimTakeover: (
+    orgSlug: string,
+    claimId: string,
+    userId: string | null,
+  ) => ["channel-claim-takeover", orgSlug, claimId, userId] as const,
+  // Whether a connect link's claim signs in as its account's user, for this viewer
+  channelClaimSignIn: (
+    orgSlug: string,
+    claimId: string,
+    userId: string | null,
+  ) => ["channel-claim-sign-in", orgSlug, claimId, userId] as const,
+  // A connect link's connection (outside the shell, so not the collection cache)
+  connectLinkConnection: (orgSlug: string, connectionId: string) =>
+    ["connect-link-connection", orgSlug, connectionId] as const,
+  // Whether this Studio can connect self-hosted WordPress sites (connect-wp link)
+  connectWordpressAvailable: (orgSlug: string) =>
+    ["connect-wordpress-available", orgSlug] as const,
+  // A connect link back from OAuth: its one code exchange, by OAuth state
+  connectLinkOAuth: (state: string) => ["connect-link-oauth", state] as const,
+  // A connect link opened already connected: the bot that would get it, if any
+  connectLinkGrantee: (orgSlug: string, connectionId: string) =>
+    ["connect-link-grantee", orgSlug, connectionId] as const,
   // Permission requests in Settings: the viewer's own, or the ones waiting for them
   permissionRequestList: (orgId: string, scope: "mine" | "to_decide") =>
     ["permission-request-list", orgId, scope] as const,

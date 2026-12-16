@@ -8,6 +8,11 @@
  * `openOnce` keys the alert on the judged hour, so a replayed tick, the next
  * tick in the same hour, or an ack in between opens it once.
  *
+ * The alerts' `alert_opened` automations start in a step of their own after
+ * the orgs' steps. Each tick of the hour hands that step the hour's alert
+ * again, so a tick that crashed after opening it still starts its runs; the
+ * runs' workflow ids keep them to one.
+ *
  * Off unless the customer lake is configured.
  */
 
@@ -17,15 +22,21 @@ import {
   SITE_TRAFFIC_RULES,
 } from "@decocms/shared/alerts";
 import type { Kysely } from "kysely";
+import type { OpenedAlert } from "@/automations/automation-event-dispatcher";
 import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
 import { isCustomerLakeConfigured } from "@/customer-lake/client";
 import { AlertStorage } from "@/storage/alerts";
 import type { Database } from "@/storage/types";
-import { emitAlertsUpdated } from "@/tools/alerts/events";
+import {
+  dispatchAlertsOpened,
+  emitAlertsUpdated,
+  openedAlert,
+} from "@/tools/alerts/events";
 import {
   loadTrafficThresholds,
   siteNames,
   trafficAlertBody,
+  trafficAlertLink,
   trafficAlertTitle,
 } from "./traffic-alerts";
 import {
@@ -93,15 +104,24 @@ async function loadMonitoredOrgs(): Promise<MonitoredOrg[]> {
     .map(([organizationId, o]) => ({ organizationId, slug: o.slug }));
 }
 
-/** One org's sites, folded to a result — the step body must never throw. */
+/**
+ * One org's sites, folded to a result — the step body must never throw.
+ * `dispatch` is the hour's alerts, opened by this tick or an earlier one.
+ */
 async function evaluateOrg(
   { organizationId, slug }: MonitoredOrg,
   at: Date,
   allOrgIds: readonly string[],
-): Promise<{ organizationId: string; opened: number; error?: string }> {
+): Promise<{
+  organizationId: string;
+  opened: number;
+  dispatch: OpenedAlert[];
+  error?: string;
+}> {
+  const dispatch: OpenedAlert[] = [];
   try {
     const sites = await listTrafficSites(organizationId, at);
-    if (sites.length === 0) return { organizationId, opened: 0 };
+    if (sites.length === 0) return { organizationId, opened: 0, dispatch };
     const db = requireDb();
     const alerts = new AlertStorage(db);
     const timezone = await loadOrgTimezone(organizationId);
@@ -111,7 +131,7 @@ async function evaluateOrg(
         organizationId,
         hour: hourStart.toISOString(),
       });
-      return { organizationId, opened: 0 };
+      return { organizationId, opened: 0, dispatch };
     }
     const thresholds = await loadTrafficThresholds(alerts, organizationId);
     let names: Map<string, string> | null = null;
@@ -131,16 +151,17 @@ async function evaluateOrg(
           continue;
         }
         names ??= await siteNames(db, organizationId, sites);
-        const alert = await alerts.openOnce({
+        const input = {
           organizationId,
           source: SITE_TRAFFIC_ALERT_SOURCE,
           subjectId: site,
           rule,
           title: trafficAlertTitle(rule, names.get(site) ?? site, now[rule]),
           body: trafficAlertBody(rule, now[rule]),
-          link: `/${encodeURIComponent(slug)}/monitoring`,
+          link: trafficAlertLink(slug, hourStart, timezone),
           createdAt: hourStart,
-        });
+        };
+        const alert = await alerts.openOnce(input);
         console.log("[traffic-monitor] alert", {
           organizationId,
           site,
@@ -154,13 +175,16 @@ async function evaluateOrg(
           opened++;
           emitAlertsUpdated(organizationId, alert.id);
         }
+        const ofHour = alert ?? (await alerts.openedAt(input));
+        if (ofHour) dispatch.push(openedAlert(organizationId, ofHour));
       }
     }
-    return { organizationId, opened };
+    return { organizationId, opened, dispatch };
   } catch (err) {
     return {
       organizationId,
       opened: 0,
+      dispatch,
       error: err instanceof Error ? err.message : String(err),
     };
   }
@@ -174,6 +198,7 @@ async function trafficMonitorWorkflowFn(
     name: "loadMonitoredOrgs",
   });
   const orgIds = orgs.map((o) => o.organizationId);
+  const dispatch: OpenedAlert[] = [];
   for (let i = 0; i < orgs.length; i += ORGS_PER_BATCH) {
     const results = await Promise.all(
       orgs.slice(i, i + ORGS_PER_BATCH).map((org) =>
@@ -183,12 +208,26 @@ async function trafficMonitorWorkflowFn(
       ),
     );
     for (const r of results) {
+      dispatch.push(...r.dispatch);
       if (r.error) {
         console.warn(
           `[traffic-monitor] org ${r.organizationId} failed: ${r.error}`,
         );
       }
     }
+  }
+  if (dispatch.length === 0) return;
+  try {
+    await DBOS.runStep(() => dispatchAlertsOpened(dispatch), {
+      name: "dispatchAlertsOpened",
+      retriesAllowed: true,
+      maxAttempts: 5,
+    });
+  } catch (err) {
+    console.error("[traffic-monitor] alert_opened dispatch failed", {
+      alerts: dispatch.map((a) => a.id),
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 

@@ -4,10 +4,12 @@
  * The in-memory circuit breaker (./circuit-breaker) fast-fails per replica to
  * bound latency, but it can't decide to durably disable a connection: behind a
  * load balancer each replica only sees a fraction of the traffic, so no single
- * replica's count reflects the fleet. This store aggregates non-auth failures
- * across ALL replicas in NATS JetStream KV, so any one replica can flip a
- * persistently-failing connection to status="error" — after which every replica
- * fast-fails via the cheap DB status gate, with no downstream handshake.
+ * replica's count reflects the fleet. This store aggregates persistent failures
+ * (see ./connection-failure — never load-related ones such as backpressure,
+ * timeouts, network errors or 5xx) across ALL replicas in NATS JetStream KV, so
+ * any one replica can flip a persistently-failing connection to status="error"
+ * — after which every replica fast-fails via the cheap DB status gate, with no
+ * downstream handshake.
  *
  * Entries carry a bucket TTL, so a connection that stops failing has its window
  * self-reset; a single success clears the counter immediately.

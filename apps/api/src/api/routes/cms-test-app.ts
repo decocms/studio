@@ -44,6 +44,11 @@ export function cmsTestApp(
     blocksV8?: boolean;
     /** Called as the plan and block gates start and finish (`start:plan`, `end:blocked`, ...). */
     gateLog?: (event: string) => void;
+    /**
+     * Mounts more routes on the app after the CMS routes, as app.ts mounts
+     * `/api/:org` after `/api/cms`.
+     */
+    mountAfter?: (app: Hono<Env>) => void;
   } = {},
 ) {
   const delivery = memoryDeliveryStore();
@@ -120,9 +125,9 @@ export function cmsTestApp(
     c.set("studioContext", context());
     await next();
   });
-  // Mounted as app.ts mounts it, at /api/cms (tests call /cms).
+  // Mounted as app.ts mounts it, at /api/cms.
   app.route(
-    "/cms",
+    "/api/cms",
     createCmsRoutes({
       buckets: () =>
         options.configured === false
@@ -160,13 +165,14 @@ export function cmsTestApp(
       },
     }),
   );
+  options.mountAfter?.(app);
   const call = async (
     method: string,
     path: string,
     body?: unknown,
     raw?: string,
   ) => {
-    const res = await app.request(`/cms/${path}`, {
+    const res = await app.request(`/api/cms/${path}`, {
       method,
       ...(body !== undefined || raw !== undefined
         ? {

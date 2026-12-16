@@ -5,6 +5,7 @@
  * Handles configuration token issuance and OAuth token refresh.
  */
 
+import { serviceTokenFor } from "./service-tokens";
 import { extractConnectionPermissions } from "@/auth/configuration-scopes";
 import { createHash } from "node:crypto";
 import { issueStudioToken, stateProof } from "@/auth/jwt";
@@ -369,6 +370,10 @@ async function _buildRequestHeaders(
     accessToken = connection.connection_token;
     accessTokenIsRawConnectionToken = true;
   }
+  const serviceToken = accessToken
+    ? null
+    : serviceTokenFor(connection.connection_url);
+  if (serviceToken) accessToken = serviceToken;
 
   // Add authorization header if we have a token
   if (accessToken) {
