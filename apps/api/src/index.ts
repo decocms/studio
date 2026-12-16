@@ -451,6 +451,30 @@ async function handOffInFlightWorkflows(executorId: string) {
   }
 }
 
+/**
+ * Leave sandbox runs going and queue them for a live pod, which reattaches to
+ * them (see `leaveSandboxRuns`). Best-effort: a run left but not queued is
+ * still recovered by the Conductor, within the daemon's detach grace.
+ */
+async function handOffSandboxRuns() {
+  try {
+    // The queue poller stops first, so this pod can't take them back.
+    await DBOS.deactivateEventReceivers();
+    const { leaveSandboxRuns } = await import(
+      "./dispatch-queue/hosted-harness-workflow"
+    );
+    const left = await leaveSandboxRuns();
+    if (left.length > 0) {
+      await DBOS.resumeWorkflows(left, {
+        queueName: HOSTED_HARNESS_SANDBOXED_QUEUE,
+      });
+    }
+    console.log(`[shutdown] left ${left.length} sandbox run(s) going:`, left);
+  } catch (err) {
+    console.error("[shutdown] handing off sandbox runs failed:", err);
+  }
+}
+
 async function gracefulShutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -493,6 +517,8 @@ async function gracefulShutdown(signal: string) {
     // 3. Force-close connections (SSE streams are long-lived and would block
     //    graceful drain indefinitely).
     await server.stop(true);
+
+    await handOffSandboxRuns();
 
     // Capture the REAL executor id before DBOS.shutdown() resets it to 'local'.
     // With a Conductor configured this is a random UUID (NOT settings.podName),

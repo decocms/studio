@@ -42,6 +42,7 @@ import {
   type HarnessStreamInputWire,
 } from "@decocms/sandbox/dispatch/schemas";
 import {
+  DETACHED_TERMINAL_CODE,
   SANDBOX_GONE_TERMINAL_CODE,
   SANDBOX_UNREACHABLE_PREFIX,
   SUPERSEDED_TERMINAL_CODE,
@@ -246,6 +247,35 @@ export function isRunSuperseded(err: unknown): boolean {
     err instanceof Error &&
     (err as Error & { superseded?: boolean }).superseded === true
   );
+}
+
+/**
+ * This pod is shutting down and left the run going in its sandbox (see
+ * `detachLiveRuns`). Everything the run produced so far has been yielded; the
+ * next dispatch of the same runId continues from there. Never crosses a DBOS
+ * step, so `instanceof` is enough.
+ */
+export class RunDetachedError extends Error {
+  constructor() {
+    super("this pod left the run going in its sandbox");
+    this.name = "RunDetachedError";
+  }
+}
+
+/** Runs streaming into this process, each with how to leave it. */
+const liveRuns = new Map<string, () => Promise<boolean>>();
+
+/**
+ * Leave every sandbox run streaming into this process without stopping it: each
+ * stream ends in a `RunDetachedError` once it has delivered what the daemon
+ * already sent. Returns how many daemons agreed. One that did not (a version
+ * without the route) keeps streaming here as if nothing had been asked.
+ */
+export async function detachLiveRuns(): Promise<number> {
+  const agreed = await Promise.all(
+    [...liveRuns.values()].map((leave) => leave()),
+  );
+  return agreed.filter(Boolean).length;
 }
 
 /**
@@ -755,6 +785,7 @@ export class SandboxDispatchClient {
     // returns — see `sandboxStateInstruction`. Re-read per attempt: a
     // continuation lands on a replacement pod, which may be the other kind.
     let warmPoolAdopted = false;
+    let detached = false;
     const dispatchOnce = (
       resume: { reason: string } | null,
       revalidate: boolean,
@@ -858,6 +889,9 @@ export class SandboxDispatchClient {
             ? null
             : describeTermination(await provider.lastTermination(handle)),
       });
+    } catch (err) {
+      detached = err instanceof RunDetachedError;
+      throw err;
     } finally {
       // Losing the client only detaches the daemon's run, so a stop has to be said.
       if (
@@ -878,6 +912,7 @@ export class SandboxDispatchClient {
       // short a sandbox another turn just extended.
       if (
         lastHandle &&
+        !detached &&
         !this.interactive &&
         getSettings().sandboxReleaseOnRunEndEnabled
       ) {
@@ -1292,6 +1327,34 @@ export async function cancelDaemonRun(
   }
 }
 
+/** Ask the daemon to end this pod's stream of `runId` and keep the run going. */
+async function detachDaemonRun(
+  provider: Pick<SandboxProvider, "proxyDaemonRequest">,
+  handle: string,
+  runId: string,
+): Promise<boolean> {
+  try {
+    const res = await provider.proxyDaemonRequest(
+      handle,
+      `/_sandbox/runs/${encodeURIComponent(runId)}/detach`,
+      {
+        method: "POST",
+        headers: new Headers(),
+        body: null,
+        signal: AbortSignal.timeout(CANCEL_RUN_TIMEOUT_MS),
+      },
+    );
+    console.log("[sandbox-dispatch] detach run", { runId, status: res.status });
+    return res.ok;
+  } catch (err) {
+    console.warn("[sandbox-dispatch] detach run failed", {
+      runId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
 /**
  * `signal` is an AbortSignal and the run context is attached out-of-band; both
  * are dropped here. The runner only consumes the workspace directory and branch;
@@ -1343,7 +1406,7 @@ function renewWhileStreaming(
   return () => clearInterval(timer);
 }
 
-async function* dispatchToDaemon(args: {
+export async function* dispatchToDaemon(args: {
   provider: Pick<SandboxProvider, "proxyDaemonRequest" | "renewTtl">;
   handle: string;
   harnessId: HarnessId;
@@ -1417,6 +1480,9 @@ async function* dispatchToDaemon(args: {
   // it. The claim's own deadline is a separate clock and this is the only thing
   // that moves it.
   const stopTtlRenew = renewWhileStreaming(args.provider, args.handle);
+  liveRuns.set(args.runId, () =>
+    detachDaemonRun(args.provider, args.handle, args.runId),
+  );
   let total = 0;
   // Sticky, and only acted on after every frame's chunks are yielded: partial
   // work first, THEN the throw, because the consumer's error path is what
@@ -1471,6 +1537,7 @@ async function* dispatchToDaemon(args: {
     // leaked interval would keep a dead sandbox's claim alive for the rest of
     // the process's life.
     stopTtlRenew();
+    liveRuns.delete(args.runId);
   }
   console.log("[sandbox-dispatch] run ended", {
     runId: args.runId,
@@ -1493,12 +1560,13 @@ async function* dispatchToDaemon(args: {
 }
 
 /**
- * What a daemon terminal frame means to this side. Three outcomes, and which
+ * What a daemon terminal frame means to this side. Four outcomes, and which
  * one a code gets decides whether the turn is continued, dropped quietly, or
  * failed — so it is pure and unit-tested rather than buried in the stream loop.
  *
  * - `superseded`: another dispatch owns this run now. Whatever this attempt
  *   streamed is already yielded; the successor publishes the terminal.
+ * - `detached`: this pod asked to leave the run, which is still going.
  * - `sandbox_gone`: the pod could not finish — it was shutting down (eviction,
  *   scale-in) or our connection to it dropped. Nobody cancelled anything, so it
  *   continues on a replacement pod exactly like a broken stream does. The
@@ -1510,6 +1578,7 @@ async function* dispatchToDaemon(args: {
  */
 export function errorForTerminal(code: string, message: string): Error {
   if (code === SUPERSEDED_TERMINAL_CODE) return new RunSupersededError(message);
+  if (code === DETACHED_TERMINAL_CODE) return new RunDetachedError();
   if (code === SANDBOX_GONE_TERMINAL_CODE) {
     return new SandboxUnreachableError(message);
   }

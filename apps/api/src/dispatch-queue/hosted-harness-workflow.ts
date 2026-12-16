@@ -69,7 +69,7 @@
  * recovery executor can replay it after a crash.
  */
 
-import { DBOS } from "@dbos-inc/dbos-sdk";
+import { DBOS, Error as DBOSError } from "@dbos-inc/dbos-sdk";
 import type { UIMessageChunk } from "ai";
 import {
   HeartbeatEmitter,
@@ -84,12 +84,15 @@ import type {
 } from "@/api/routes/decopilot/dispatch-run";
 import { synthesizedErrorMessageId } from "@/api/routes/decopilot/message-ids";
 import {
+  detachLiveRuns,
   harnessRunsInSandbox,
   isRunSuperseded,
+  RunDetachedError,
 } from "@/harnesses/sandbox-dispatch-client";
 import type { WithLastAckSeq } from "@/api/routes/decopilot/ingest-run";
 import type { StudioContext } from "@/core/studio-context";
 import { meter } from "@/observability";
+import { sleep } from "@decocms/shared/std";
 import type { UpDownCounter } from "@opentelemetry/api";
 
 export {
@@ -454,9 +457,32 @@ export async function publishHostedHarnessFailure(
   await streamBuffer.publishDone(input.runId, input.fenceToken, finalSeq);
 }
 
+/** Children that left their run going in its sandbox, PENDING on this pod. */
+const leftRuns: string[] = [];
+
+/** How long a shutdown waits for detached runs to publish what they had read. */
+const LEAVE_TIMEOUT_MS = 10_000;
+
+/**
+ * Shutdown: stop streaming sandbox runs without stopping the runs. Returns the
+ * child workflows that left, for the caller to re-enqueue: the pod that picks
+ * one up dispatches the same run id, and the daemon reattaches it. Has to come
+ * before `DBOS.shutdown()`, which drops the Conductor connection and then waits
+ * for running workflows: the Conductor recovers the run elsewhere while this pod
+ * is still streaming it, and the daemon takes that for a second writer and
+ * kills the harness.
+ */
+export async function leaveSandboxRuns(): Promise<string[]> {
+  const agreed = await detachLiveRuns();
+  const deadline = Date.now() + LEAVE_TIMEOUT_MS;
+  while (leftRuns.length < agreed && Date.now() < deadline) await sleep(50);
+  return leftRuns;
+}
+
 async function hostedHarnessWorkflowFn(
   input: HostedHarnessInput,
 ): Promise<void> {
+  const left = Promise.withResolvers<never>();
   try {
     // ONE step (happy path): run the agent loop to completion, streaming to
     // NATS + publishing {done}. NOT retriable: an application-level throw
@@ -475,11 +501,31 @@ async function hostedHarnessWorkflowFn(
     // throwing) is a separate concern already covered by the workflow's own
     // `maxRecoveryAttempts` below — that mechanism doesn't need
     // `retriesAllowed` here; the two were conflated by the previous comment.
-    await DBOS.runStep(() => runHostedHarness(input), {
-      name: "runHostedHarness",
-      retriesAllowed: false,
-    });
+    //
+    // A detached run ends the workflow but never the step: DBOS records
+    // whatever a step throws, and the pod that continues the run would replay
+    // that as its failure.
+    await Promise.race([
+      left.promise,
+      DBOS.runStep(
+        () =>
+          runHostedHarness(input).catch((err) => {
+            if (!(err instanceof RunDetachedError)) throw err;
+            left.reject(err);
+            return new Promise<never>(() => {});
+          }),
+        { name: "runHostedHarness", retriesAllowed: false },
+      ),
+    ]);
   } catch (err) {
+    // DBOS records nothing for a workflow that throws its own cancellation, so
+    // it stays PENDING (as `leaveIfStopping` in channel-event-workflow.ts).
+    // Same steps on every other path, so no DBOS_WORKFLOW_VERSION bump.
+    if (err instanceof RunDetachedError) {
+      const workflowID = hostedChildWorkflowId(input.runId, input.fenceToken);
+      leftRuns.push(workflowID);
+      throw new DBOSError.DBOSWorkflowCancelledError(workflowID);
+    }
     // A takeover is not a failure. `RunSupersededError` means a newer dispatch
     // of this same run displaced our attempt — the successor is the run's writer
     // and publishes its terminal under the same fence, so publishing one here

@@ -815,3 +815,48 @@ func TestRunCancelledDuringTheGraceIsNotRestarted(t *testing.T) {
 		t.Fatal("a tombstoned run must resolve to nothing, so the handler answers 410")
 	}
 }
+
+// The seam a deploy goes through: frames before the handoff belong to the old
+// client, frames after it to the next one. None lost, none twice, and the
+// harness is never touched.
+func TestHandOffSplitsTheStreamBetweenClients(t *testing.T) {
+	reg := NewRegistry()
+	run := &activeRun{done: make(chan struct{})}
+	run.cancel = func() { t.Error("a handoff must not cancel the run") }
+	reg.activeRuns["run-1"] = run
+	oldRec := httptest.NewRecorder()
+	oldSink := newBodyWriter(oldRec)
+	run.attach(oldSink)
+
+	run.emit([]byte("1\n"))
+	if !run.handOff() {
+		t.Fatal("an attached run must hand off")
+	}
+	select {
+	case <-oldSink.released:
+	default:
+		t.Fatal("the old body must be released, or its request never ends")
+	}
+	run.emit([]byte("2\n"))
+	if run.handOff() {
+		t.Fatal("a run with no client has nothing to hand off")
+	}
+
+	next, fresh, _ := reg.claimOrAttach("run-1", func() (*activeRun, context.CancelFunc) {
+		t.Fatal("a handed-off run must be reattached, not restarted")
+		return nil, nil
+	})
+	if fresh || next != run {
+		t.Fatal("the next dispatch must adopt the running harness")
+	}
+	newRec := httptest.NewRecorder()
+	next.attach(newBodyWriter(newRec))
+	run.emit([]byte("3\n"))
+
+	if got, want := oldRec.Body.String(), "1\n"+string(terminalFrame(detachedCode, "the client handed this run off")); got != want {
+		t.Fatalf("old client got %q, want %q", got, want)
+	}
+	if got := newRec.Body.String(); got != "2\n3\n" {
+		t.Fatalf("new client got %q", got)
+	}
+}
