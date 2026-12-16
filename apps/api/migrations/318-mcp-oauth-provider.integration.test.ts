@@ -173,6 +173,19 @@ describe("migration 318 — MCP OAuth provider", () => {
     expect([...rows[0]!.scopes].sort()).toEqual(["offline_access", "openid"]);
   });
 
+  it("lets an insert that doesn't name apikey.configId through", async () => {
+    await up318(database.db);
+    const now = new Date();
+    await sql`
+      INSERT INTO apikey (id, key, "userId", "createdAt", "updatedAt")
+      VALUES ('k_raw', 'hash-k_raw', ${USER}, ${now}, ${now})
+    `.execute(database.db);
+    const { rows } = await sql<{ configId: string }>`
+      SELECT "configId" FROM apikey WHERE id = 'k_raw'
+    `.execute(database.db);
+    expect(rows[0]?.configId).toBe("default");
+  });
+
   it("runs twice without copying anything twice", async () => {
     await app("cli", "http://127.0.0.1:53682/", "public");
     await token("live", "cli", HOUR, HOUR);

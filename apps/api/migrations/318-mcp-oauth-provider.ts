@@ -18,6 +18,9 @@
  *   since every authorization request now asks for it
  *   (src/api/routes/mcp-oauth-compat.ts).
  *
+ * It also gives `apikey."configId"` its default where the table was created
+ * fresh (see `defaultApiKeyConfigId`).
+ *
  * The old tables stay as they are: the previous release reads them during
  * the deploy and after a rollback. A database that never had them (a fresh
  * install) gets them empty, for the same reason. A later release drops them.
@@ -106,7 +109,27 @@ const scopesWithOfflineAccess = (column: string) => sql`
     WHERE s <> '')
 `;
 
+/**
+ * `apikey."configId"` (Better Auth 1.5+) is NOT NULL with a default of
+ * 'default' in Better Auth's schema, but the database only gets that default
+ * when the column is added to an existing table. On a table Better Auth
+ * creates fresh it has none, and inserts that don't name it fail: the
+ * previous release's (after a rollback) and Studio's raw SQL.
+ */
+async function defaultApiKeyConfigId(db: Kysely<unknown>): Promise<void> {
+  const { rows } = await sql<{ n: number }>`
+    SELECT count(*)::int AS n FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'apikey'
+      AND column_name = 'configId'
+  `.execute(db);
+  if (!rows[0]?.n) return;
+  await sql`
+    ALTER TABLE "apikey" ALTER COLUMN "configId" SET DEFAULT 'default'
+  `.execute(db);
+}
+
 export async function up(db: Kysely<unknown>): Promise<void> {
+  await defaultApiKeyConfigId(db);
   if (!(await tableExists(db, "user"))) return;
   await ensureLegacyTables(db);
 
