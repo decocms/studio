@@ -37,8 +37,11 @@ const TURN: UIMessageChunk[] = [
   { type: "finish", finishReason: "stop" },
 ];
 
-/** A daemon with one run, whose harness stops at `gate` until `open()`. */
-function fakeDaemon(opts: { detachRoute: boolean }) {
+/**
+ * A daemon with one run, whose harness stops at `gate` until `open()`. With
+ * `boot`, the harness says nothing until that resolves.
+ */
+function fakeDaemon(opts: { detachRoute: boolean; boot?: Promise<void> }) {
   const encoder = new TextEncoder();
   const gate = Promise.withResolvers<void>();
   let harnessStarts = 0;
@@ -56,6 +59,7 @@ function fakeDaemon(opts: { detachRoute: boolean }) {
   };
   const runHarness = async () => {
     harnessStarts++;
+    await opts.boot;
     for (const [i, chunk] of TURN.entries()) {
       if (i === 3) await gate.promise;
       emit({ chunks: [chunk] });
@@ -139,7 +143,7 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
   });
 
   /** Start the child; `log` is what the run's subject would hold. */
-  async function startRun(name: string) {
+  async function startRun(name: string, streaming = true) {
     const log: { seq: number; chunk: UIMessageChunk }[] = [];
     const done: number[] = [];
     const attempts: { error?: unknown }[] = [];
@@ -212,7 +216,7 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
       },
     });
     await startHostedHarness(input);
-    await until(() => log.length === 3);
+    if (streaming) await until(() => log.length === 3);
     const workflowID = hostedChildWorkflowId(input.runId, input.fenceToken);
     return {
       log,
@@ -262,10 +266,30 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     expect(await child.status()).toBe("CANCELLED");
   }, 30_000);
 
-  it("a run that starts streaming after the sweep leaves too, and stays recoverable", async () => {
+  it("a run not dispatched yet stays off the sandbox, and stays recoverable", async () => {
     daemon = fakeDaemon({ detachRoute: true });
     await leaveSandboxRuns();
-    const child = await startRun("late");
+    const child = await startRun("undispatched", false);
+
+    await until(() => child.attempts[0]?.error !== undefined);
+    expect(daemon.harnessStarts()).toBe(0);
+    expect(child.done).toEqual([]);
+    expect(await child.status()).toBe("PENDING");
+
+    daemon.open();
+    __resetLeavingForTesting();
+    await requeueLeftRuns([child.workflowID]);
+    await until(async () => (await child.status()) === "SUCCESS");
+    expectWholeTurnOnce(child.log);
+  }, 30_000);
+
+  it("a run that starts streaming after the sweep leaves too, and stays recoverable", async () => {
+    const boot = Promise.withResolvers<void>();
+    daemon = fakeDaemon({ detachRoute: true, boot: boot.promise });
+    const child = await startRun("late", false);
+    await until(() => daemon.harnessStarts() === 1);
+    expect(await leaveSandboxRuns()).not.toContain(child.workflowID);
+    boot.resolve();
 
     await until(() => child.attempts[0]?.error !== undefined);
     expect(child.log[0]?.chunk.type).toBe("start");

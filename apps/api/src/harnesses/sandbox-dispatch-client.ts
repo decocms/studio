@@ -1423,6 +1423,9 @@ export async function* dispatchToDaemon(args: {
   input: HarnessStreamInput;
   signal?: AbortSignal;
 }): AsyncIterable<UIMessageChunk> {
+  // Another worker may have recovered this run already. Dispatching would take
+  // it over from that healthy worker only to leave it right after.
+  if (leaving) throw new RunDetachedError();
   // Attribute the outcome. A transport-level failure here arrives as a bare
   // "operation timed out" with no run, no handle and no duration on it, which is
   // indistinguishable from a model error until you go read pod logs.
