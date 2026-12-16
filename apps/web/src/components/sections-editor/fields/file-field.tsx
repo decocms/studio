@@ -10,7 +10,10 @@ import {
   FilePickerDialog,
   LAST_CONFIG_KEY,
 } from "@/components/file-picker/file-picker-dialog";
-import { matchSiteSlugConfig } from "@/components/file-picker/match-site-slug-config";
+import {
+  managedSiteConfig,
+  matchSiteSlugConfig,
+} from "@/components/file-picker/match-site-slug-config";
 import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
 import { useServeAssetSrc, useServeAssetUpload } from "@/cms/use-asset-upload";
@@ -21,6 +24,35 @@ import type { FieldProps } from "./field-props";
 import { basename, extension } from "./media-filename";
 import { MediaTransformControls } from "./media-transform-controls";
 import { resolveTargetConfigId } from "./resolve-target-config-id";
+import { videoEmbedUrl } from "./video-embed";
+
+/** Media Transforms' limits: a longer or larger video is delivered as uploaded. */
+const OPTIMIZABLE_VIDEO_BYTES = 16 * 1024 * 1024;
+const OPTIMIZABLE_VIDEO_SECONDS = 60;
+
+/** The file's duration in seconds, NaN when the browser cannot read it. */
+function videoDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    const src = URL.createObjectURL(file);
+    const done = (seconds: number) => {
+      URL.revokeObjectURL(src);
+      resolve(seconds);
+    };
+    video.preload = "metadata";
+    video.onloadedmetadata = () => done(video.duration);
+    video.onerror = () => done(Number.NaN);
+    video.src = src;
+  });
+}
+
+/** Whether the delivery CDN will serve this upload as is instead of an optimized copy. */
+async function exceedsVideoOptimization(file: File): Promise<boolean> {
+  return (
+    file.size > OPTIMIZABLE_VIDEO_BYTES ||
+    (await videoDuration(file)) >= OPTIMIZABLE_VIDEO_SECONDS
+  );
+}
 
 function ExtBadge({ ext }: { ext: string }) {
   if (!ext) return null;
@@ -44,6 +76,7 @@ export function FileField({
   const explicitConfigId = project?.metadata?.assetStorageConfigId;
   const isVideo = schema.format === "video-uri";
   const strValue = extractUrl(value);
+  const embedSrc = isVideo ? videoEmbedUrl(strValue) : null;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const fileName = strValue ? basename(strValue) : "";
@@ -65,6 +98,9 @@ export function FileField({
     explicitConfigId,
   );
   const lockedConfigId = lockedConfig?.id ?? null;
+  const fallbackConfigId =
+    managedSiteConfig(configsQuery.data?.configs ?? [], sandbox?.siteSlug)
+      ?.id ?? null;
 
   async function handleFiles(files: FileList | File[] | null) {
     if (!files) return;
@@ -107,8 +143,17 @@ export function FileField({
       const result = await upload.mutateAsync({
         configId: targetConfigId,
         file: list[0]!,
+        virtualMcpId: sandbox?.virtualMcpId,
+        fallbackConfigId,
       });
       onChange(result.publicUrl);
+      if (isVideo && (await exceedsVideoOptimization(list[0]!))) {
+        toast.info(
+          t("sectionsEditor.fileField.videoNotOptimized", {
+            name: list[0]!.name,
+          }),
+        );
+      }
       if (list.length > 1) {
         toast.info(
           t("sectionsEditor.fileField.multiFileWarning", {
@@ -169,7 +214,17 @@ export function FileField({
         )}
       >
         {strValue ? (
-          isVideo ? (
+          embedSrc ? (
+            <iframe
+              key={embedSrc}
+              src={embedSrc}
+              title={t("sectionsEditor.fileField.videoPreview")}
+              allow="encrypted-media; picture-in-picture"
+              sandbox="allow-scripts allow-presentation"
+              referrerPolicy="strict-origin-when-cross-origin"
+              className="block h-40 w-full border-0 bg-black"
+            />
+          ) : isVideo ? (
             <>
               <button
                 type="button"
@@ -262,7 +317,7 @@ export function FileField({
             {t("sectionsEditor.fileField.browseButton")}
           </Button>
         )}
-        {isVideo && strValue && (
+        {isVideo && strValue && !embedSrc && (
           <MediaTransformControls
             value={strValue}
             onChange={onChange}
@@ -283,6 +338,12 @@ export function FileField({
         )}
       </div>
 
+      {isVideo && (
+        <p className="text-xs text-muted-foreground">
+          {t("sectionsEditor.fileField.videoUrlHint")}
+        </p>
+      )}
+
       {serveUpload ? (
         <input
           ref={fileInputRef}
@@ -301,6 +362,8 @@ export function FileField({
           mode="any"
           onSelect={(url) => onChange(url)}
           lockedConfigId={lockedConfigId ?? null}
+          virtualMcpId={sandbox?.virtualMcpId}
+          fallbackConfigId={fallbackConfigId}
         />
       )}
     </div>

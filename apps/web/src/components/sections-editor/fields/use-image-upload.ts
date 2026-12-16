@@ -2,7 +2,10 @@ import { useVirtualMCP } from "@/sdk/hooks/use-virtual-mcp";
 import { useState } from "react";
 import { toast } from "sonner";
 import { LAST_CONFIG_KEY } from "@/components/file-picker/file-picker-dialog";
-import { matchSiteSlugConfig } from "@/components/file-picker/match-site-slug-config";
+import {
+  managedSiteConfig,
+  matchSiteSlugConfig,
+} from "@/components/file-picker/match-site-slug-config";
 import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
 import { useT } from "@/i18n/use-t.ts";
@@ -69,6 +72,8 @@ export function useImageUpload({
     explicitConfigId,
   );
   const lockedConfigId = lockedConfig?.id ?? null;
+  const fallbackConfigId =
+    managedSiteConfig(configsQuery.data?.configs ?? [], siteSlug)?.id ?? null;
 
   async function handleFiles(files: FileList | File[] | null) {
     if (!files) return;
@@ -109,6 +114,8 @@ export function useImageUpload({
       const result = await upload.mutateAsync({
         configId: targetConfigId,
         file: list[0]!,
+        virtualMcpId,
+        fallbackConfigId,
       });
       const uploaded = httpUrl(result.publicUrl);
       if (!uploaded) {
@@ -136,6 +143,7 @@ export function useImageUpload({
     isDragging,
     isPending: upload.isPending,
     lockedConfigId,
+    fallbackConfigId,
     handleFiles,
     dropProps: {
       onDragOver: (e: React.DragEvent) => {

@@ -109,14 +109,20 @@ export function ImageField({
   const browse = () =>
     serveUpload ? fileInputRef.current?.click() : setPickerOpen(true);
 
-  const { isDragging, isPending, lockedConfigId, dropProps, handleFiles } =
-    useImageUpload({
-      siteSlug: sandbox?.siteSlug,
-      virtualMcpId: sandbox?.virtualMcpId,
-      onUploaded: setValue,
-      onNeedsPicker: () => setPickerOpen(true),
-      serveUpload,
-    });
+  const {
+    isDragging,
+    isPending,
+    lockedConfigId,
+    fallbackConfigId,
+    dropProps,
+    handleFiles,
+  } = useImageUpload({
+    siteSlug: sandbox?.siteSlug,
+    virtualMcpId: sandbox?.virtualMcpId,
+    onUploaded: setValue,
+    onNeedsPicker: () => setPickerOpen(true),
+    serveUpload,
+  });
 
   return (
     // grid-cols-[minmax(0,1fr)] forces every child to be at most 100% of
@@ -299,6 +305,8 @@ export function ImageField({
           mode="image"
           onSelect={(url) => setValue(url)}
           lockedConfigId={lockedConfigId}
+          virtualMcpId={sandbox?.virtualMcpId}
+          fallbackConfigId={fallbackConfigId}
         />
       )}
     </div>

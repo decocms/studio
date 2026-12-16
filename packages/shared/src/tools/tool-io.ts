@@ -145,6 +145,7 @@ export interface StudioToolIO {
             multi_app_preview?: boolean | undefined;
             cms_auto_commit?: boolean | undefined;
             cms_background_commit?: boolean | undefined;
+            cms_vtex_image_upload?: boolean | undefined;
             hide_default_blog_blocks?: boolean | undefined;
             plan_goals_enabled?: boolean | undefined;
             plan_engine_native?: boolean | undefined;
@@ -248,6 +249,7 @@ export interface StudioToolIO {
             multi_app_preview?: boolean | undefined;
             cms_auto_commit?: boolean | undefined;
             cms_background_commit?: boolean | undefined;
+            cms_vtex_image_upload?: boolean | undefined;
             hide_default_blog_blocks?: boolean | undefined;
             plan_goals_enabled?: boolean | undefined;
             plan_engine_native?: boolean | undefined;
@@ -343,6 +345,7 @@ export interface StudioToolIO {
             multi_app_preview?: boolean | undefined;
             cms_auto_commit?: boolean | undefined;
             cms_background_commit?: boolean | undefined;
+            cms_vtex_image_upload?: boolean | undefined;
             hide_default_blog_blocks?: boolean | undefined;
             plan_goals_enabled?: boolean | undefined;
             plan_engine_native?: boolean | undefined;

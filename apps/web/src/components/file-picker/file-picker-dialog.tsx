@@ -54,7 +54,16 @@ interface FilePickerDialogProps {
   mode: FilePickerMode;
   onSelect: (publicUrl: string) => void;
   lockedConfigId?: string | null;
+  /** The CMS project uploading: an image may go to its VTEX store first. */
+  virtualMcpId?: string | null;
+  /** The site's managed bucket, used when the chosen bucket fails. */
+  fallbackConfigId?: string | null;
 }
+
+type UploadTarget = Pick<
+  FilePickerDialogProps,
+  "virtualMcpId" | "fallbackConfigId"
+>;
 
 export const LAST_CONFIG_KEY = "file-picker:last-config-id";
 
@@ -87,6 +96,10 @@ export function FilePickerDialog(props: FilePickerDialogProps) {
             <PickerBody
               mode={props.mode}
               lockedConfigId={props.lockedConfigId}
+              target={{
+                virtualMcpId: props.virtualMcpId,
+                fallbackConfigId: props.fallbackConfigId,
+              }}
               onSelect={(url) => {
                 props.onSelect(url);
                 props.onOpenChange(false);
@@ -111,10 +124,12 @@ function PickerError({ error }: { error: Error }) {
 function PickerBody({
   mode,
   lockedConfigId,
+  target,
   onSelect,
 }: {
   mode: FilePickerMode;
   lockedConfigId?: string | null;
+  target: UploadTarget;
   onSelect: (url: string) => void;
 }) {
   const configs = useFileConfigs();
@@ -127,7 +142,14 @@ function PickerBody({
   if (lockedConfigId) {
     const locked = configs.find((config) => config.id === lockedConfigId);
     if (locked) {
-      return <BucketPanel config={locked} mode={mode} onSelect={onSelect} />;
+      return (
+        <BucketPanel
+          config={locked}
+          mode={mode}
+          target={target}
+          onSelect={onSelect}
+        />
+      );
     }
     return (
       <p className="p-6 text-sm text-muted-foreground">
@@ -138,7 +160,14 @@ function PickerBody({
 
   if (configs.length === 1) {
     const cfg = configs[0]!;
-    return <BucketPanel config={cfg} mode={mode} onSelect={onSelect} />;
+    return (
+      <BucketPanel
+        config={cfg}
+        mode={mode}
+        target={target}
+        onSelect={onSelect}
+      />
+    );
   }
 
   const lastSelected =
@@ -171,7 +200,12 @@ function PickerBody({
           value={c.id}
           className="min-h-0 flex-1 overflow-hidden flex flex-col"
         >
-          <BucketPanel config={c} mode={mode} onSelect={onSelect} />
+          <BucketPanel
+            config={c}
+            mode={mode}
+            target={target}
+            onSelect={onSelect}
+          />
         </TabsContent>
       ))}
     </Tabs>
@@ -200,10 +234,12 @@ function NoConfigsEmpty() {
 function BucketPanel({
   config,
   mode,
+  target,
   onSelect,
 }: {
   config: FileConfigInfo;
   mode: FilePickerMode;
+  target: UploadTarget;
   onSelect: (url: string) => void;
 }) {
   const t = useT();
@@ -233,6 +269,7 @@ function BucketPanel({
         const result = await upload.mutateAsync({
           configId: config.id,
           file: f,
+          ...target,
         });
         firstUrl ??= result.publicUrl;
       } catch (err) {

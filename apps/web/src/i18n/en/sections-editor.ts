@@ -212,6 +212,11 @@ export const sectionsEditor = {
   "sectionsEditor.fileField.uploading": "Uploading…",
   "sectionsEditor.fileField.videoFileError":
     "Please drop a video file (mp4, webm, …).",
+  "sectionsEditor.fileField.videoUrlHint":
+    "Paste a YouTube, Vimeo or direct video link, or upload the file.",
+  "sectionsEditor.fileField.videoPreview": "Video preview",
+  "sectionsEditor.fileField.videoNotOptimized":
+    "{name} is served as uploaded: bandwidth optimization covers videos up to 16 MB and under 60 seconds. Compress it to save bandwidth.",
   "sectionsEditor.generalSeoForm.useDefault": "Use default",
   "sectionsEditor.imageField.browse": "Browse",
   "sectionsEditor.imageField.dropImageOrClickToBrowse":

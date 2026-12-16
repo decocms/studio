@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import type { FileConfigContext } from "@/file-storage/file-config-s3";
@@ -37,7 +37,9 @@ beforeAll(() => {
 
 afterAll(() => server.stop(true));
 
-function fileConfig(): FileConfigContext {
+function fileConfig(
+  info: Partial<FileConfigContext["info"]> = {},
+): FileConfigContext {
   return {
     info: {
       id: "fcfg_test",
@@ -57,12 +59,25 @@ function fileConfig(): FileConfigContext {
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedBy: "user-1",
       updatedAt: "2026-01-01T00:00:00.000Z",
+      ...info,
     },
     credentials: { type: "static", accessKeyId: "a", secretAccessKey: "b" },
   };
 }
 
-function createApp() {
+/** What the org's storage holds for the VTEX tests; the defaults leave VTEX out. */
+interface Setup {
+  config?: FileConfigContext;
+  flags?: Record<string, unknown>;
+  project?: {
+    organization_id: string;
+    metadata: { siteSlug?: string };
+    connections: { connection_id: string }[];
+  };
+  connections?: Record<string, unknown>;
+}
+
+function createApp(setup: Setup = {}) {
   const app = new Hono<{ Variables: { studioContext: StudioContext } }>();
   app.use("*", async (c, next) => {
     c.set("studioContext", {
@@ -70,8 +85,15 @@ function createApp() {
       organization: { id: "org-1", slug: "acme" },
       access: { check: async () => {} },
       storage: {
-        orgFileConfigs: { resolveById: async () => fileConfig() },
+        orgFileConfigs: {
+          resolveById: async () => setup.config ?? fileConfig(),
+        },
         orgSites: { isOwnedBy: async () => true },
+        organizationSettings: { get: async () => ({ flags: setup.flags }) },
+        virtualMcps: { findById: async () => setup.project ?? null },
+        connections: {
+          findById: async (id: string) => setup.connections?.[id] ?? null,
+        },
       },
     } as unknown as StudioContext);
     await next();
@@ -92,8 +114,9 @@ async function upload(
   query: string,
   body: Uint8Array<ArrayBuffer>,
   contentType: string,
+  setup?: Setup,
 ) {
-  const res = await createApp().request(
+  const res = await createApp(setup).request(
     `/file-configs/fcfg_test/upload?${query}`,
     {
       method: "POST",
@@ -106,7 +129,12 @@ async function upload(
   );
   // A rejection is an HTTPException, answered as plain text.
   const json = res.ok
-    ? ((await res.json()) as { key: string; contentType: string })
+    ? ((await res.json()) as {
+        key: string;
+        publicUrl: string;
+        contentType: string;
+        vtex?: string;
+      })
     : null;
   return { status: res.status, json: json! };
 }
@@ -195,4 +223,146 @@ describe("POST /file-configs/:id/upload", () => {
     expect(json.key).toBe(legacy);
     expect(objects.get(legacy)!.contentType).toBe("image/svg+xml");
   });
+});
+
+describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
+  const store = {
+    app_id: "deco/vtex",
+    app_name: "vtex",
+    status: "active",
+    connection_token: null,
+    configuration_state: {
+      accountName: "storea",
+      appKey: "synthetic-key",
+      appToken: "synthetic-token",
+    },
+  };
+  // A function: the bucket's endpoint exists once the mock S3 is up.
+  const ready = (): Setup => ({
+    config: fileConfig({ credentialType: "managed", siteSlug: "storefront" }),
+    flags: { cms_vtex_image_upload: true },
+    project: {
+      organization_id: "org-1",
+      metadata: { siteSlug: "storefront" },
+      connections: [{ connection_id: "conn-vtex" }],
+    },
+    connections: { "conn-vtex": store },
+  });
+  const fileUrl =
+    "https://storea.vtexassets.com/assets/vtex.file-manager-graphql/images/a___b.png";
+
+  const realFetch = globalThis.fetch;
+  let vtexCalls = 0;
+  function vtexAnswers(body: unknown) {
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.includes(".myvtex.com/")) return realFetch(input, init);
+      vtexCalls++;
+      return new Response(JSON.stringify(body));
+    }) as typeof fetch;
+  }
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vtexCalls = 0;
+  });
+
+  it("stores an image in the project's VTEX store", async () => {
+    vtexAnswers({ data: { uploadFile: { fileUrl } } });
+    const { status, json } = await upload(
+      "filename=hero.png&project=proj-1",
+      PNG,
+      "image/png",
+      ready(),
+    );
+    expect(status).toBe(200);
+    expect(json.publicUrl).toBe(fileUrl);
+    expect(json.vtex).toBe("uploaded");
+    expect(objects.has(json.key)).toBe(false);
+  });
+
+  it("saves to the bucket and says why when VTEX refuses the key", async () => {
+    vtexAnswers({ errors: [{ message: "Fail to save file" }] });
+    const { status, json } = await upload(
+      "filename=hero.png&project=proj-1",
+      PNG,
+      "image/png",
+      ready(),
+    );
+    expect(status).toBe(200);
+    expect(json.vtex).toBe("missing_permission");
+    expect(json.publicUrl).toStartWith("https://assets.example.com/");
+    expect(objects.get(json.key)!.body).toEqual(PNG);
+  });
+
+  it("sends a video to the bucket, telling the editor VTEX does not take it", async () => {
+    vtexAnswers({});
+    const mp4 = new Uint8Array([
+      0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    ]);
+    const { status, json } = await upload(
+      "filename=clip.mp4&project=proj-1",
+      mp4,
+      "video/mp4",
+      ready(),
+    );
+    expect(status).toBe(200);
+    expect(json.vtex).toBe("unsupported_type");
+    expect(vtexCalls).toBe(0);
+  });
+
+  for (const [name, setup] of [
+    ["the flag is off", (r: Setup): Setup => ({ ...r, flags: {} })],
+    [
+      "the bucket is the client's own",
+      (r: Setup): Setup => ({
+        ...r,
+        config: fileConfig({ siteSlug: "storefront" }),
+      }),
+    ],
+    [
+      "the project belongs to another site",
+      (r: Setup): Setup => ({
+        ...r,
+        project: { ...r.project!, metadata: { siteSlug: "other" } },
+      }),
+    ],
+    [
+      "the project belongs to another org",
+      (r: Setup): Setup => ({
+        ...r,
+        project: { ...r.project!, organization_id: "org-2" },
+      }),
+    ],
+    [
+      "the project has two VTEX stores",
+      (r: Setup): Setup => ({
+        ...r,
+        project: {
+          ...r.project!,
+          connections: [
+            { connection_id: "conn-vtex" },
+            { connection_id: "conn-2" },
+          ],
+        },
+        connections: { "conn-vtex": store, "conn-2": store },
+      }),
+    ],
+  ] as const) {
+    it(`leaves VTEX out when ${name}`, async () => {
+      vtexAnswers({ data: { uploadFile: { fileUrl } } });
+      const { status, json } = await upload(
+        "filename=hero.png&project=proj-1",
+        PNG,
+        "image/png",
+        setup(ready()),
+      );
+      expect(status).toBe(200);
+      expect(json.vtex).toBeUndefined();
+      expect(vtexCalls).toBe(0);
+      expect(objects.get(json.key)!.body).toEqual(PNG);
+    });
+  }
 });

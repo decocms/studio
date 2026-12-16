@@ -268,3 +268,39 @@ test("file: plain (non-video) files expose no ⋮ media-options menu", async ({
     component.getByRole("button", { name: "Media options" }),
   ).toHaveCount(0);
 });
+
+test("video: the field says a YouTube or Vimeo link works", async ({
+  mount,
+}) => {
+  const component = await mount(
+    <FieldHarness schema={VIDEO_SCHEMA} label="Clip" path="clip" />,
+  );
+
+  await expect(
+    component.getByText(
+      "Paste a YouTube, Vimeo or direct video link, or upload the file.",
+    ),
+  ).toBeVisible();
+});
+
+test("video: a YouTube link previews in the player, without CDN options", async ({
+  mount,
+}) => {
+  const component = await mount(
+    <FieldHarness
+      schema={VIDEO_SCHEMA}
+      label="Clip"
+      path="clip"
+      initialValue="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    />,
+  );
+
+  await expect(component.locator("iframe")).toHaveAttribute(
+    "src",
+    "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+  );
+  await expect(component.locator("video")).toHaveCount(0);
+  await expect(
+    component.getByRole("button", { name: "Media options" }),
+  ).toHaveCount(0);
+});

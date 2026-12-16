@@ -6,6 +6,9 @@
  * through `@aws-sdk/lib-storage` `Upload` to the configured bucket using
  * the server-side decrypted credentials.
  * `?replace=<key>` overwrites that existing object in place (see `assertReplaceable`).
+ * `?project=<id>` names the CMS project uploading into its site's managed
+ * bucket: an image may then go to the project's VTEX store first
+ * (`vtex-file-manager.ts`), and the answer's `vtex` says what happened.
  * The object is stored with the type its bytes prove, under a key whose
  * extension matches it (see `sniff-content-type.ts`).
  *
@@ -28,6 +31,7 @@ import type { StudioContext } from "@/core/studio-context";
 import {
   buildPublicUrl,
   buildS3Client,
+  type FileConfigContext,
   FileConfigForbiddenError,
   headObjectContentType,
   resolveFileConfig,
@@ -44,8 +48,47 @@ import {
   peekStream,
   resolveContentType,
 } from "@/file-storage/sniff-content-type";
+import {
+  pickProjectVtexStore,
+  uploadToVtexFileManager,
+  VTEX_MAX_BYTES,
+  type VtexStore,
+  type VtexUploadOutcome,
+  vtexSkipReason,
+} from "@/file-storage/vtex-file-manager";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 
 type Variables = { studioContext: StudioContext };
+
+/**
+ * The VTEX store an upload into `fileCfg` may go to first: only into a site's
+ * managed bucket (a client's own bucket always takes its uploads), only for
+ * the project of that same site, and only with the org's flag on.
+ */
+async function vtexStoreFor(
+  ctx: StudioContext,
+  orgId: string,
+  projectId: string,
+  fileCfg: FileConfigContext,
+): Promise<VtexStore | null> {
+  const siteSlug = fileCfg.info.siteSlug?.toLowerCase();
+  if (fileCfg.info.credentialType !== "managed" || !siteSlug) return null;
+  const settings = await ctx.storage.organizationSettings.get(orgId);
+  if (!orgFlagEnabled(settings?.flags, "cms_vtex_image_upload")) return null;
+  const project = await ctx.storage.virtualMcps.findById(projectId, orgId);
+  if (
+    project?.organization_id !== orgId ||
+    project.metadata?.siteSlug?.toLowerCase() !== siteSlug
+  ) {
+    return null;
+  }
+  const connections = await Promise.all(
+    project.connections.map((c) =>
+      ctx.storage.connections.findById(c.connection_id, orgId),
+    ),
+  );
+  return pickProjectVtexStore(connections.filter((c) => c !== null));
+}
 
 export const createFileUploadRoutes = () => {
   const app = new Hono<{ Variables: Variables }>();
@@ -197,6 +240,44 @@ export const createFileUploadRoutes = () => {
       });
     }
 
+    let s3Body: ReadableStream<Uint8Array> | Uint8Array = peeked.stream;
+    let vtex: VtexUploadOutcome | undefined;
+    const projectId = c.req.query("project");
+    const store =
+      projectId && !replaceKey
+        ? await vtexStoreFor(ctx, orgId, projectId, fileCfg)
+        : null;
+    if (store) {
+      vtex = vtexSkipReason(contentType, contentLength) ?? undefined;
+      if (!vtex) {
+        // Holds at most VTEX_MAX_BYTES + 1: a body the Content-Length
+        // understated stops there and goes on to the bucket whole.
+        const whole = await peekStream(peeked.stream, VTEX_MAX_BYTES + 1);
+        s3Body = whole.stream;
+        if (whole.head.byteLength > VTEX_MAX_BYTES) {
+          vtex = "too_large";
+        } else {
+          const bytes = new Uint8Array(whole.head);
+          s3Body = bytes;
+          const result = await uploadToVtexFileManager(store, {
+            bytes,
+            filename: key.split("/").pop()!,
+            contentType,
+          });
+          if ("url" in result) {
+            return c.json({
+              key: new URL(result.url).pathname.slice(1),
+              publicUrl: result.url,
+              contentType,
+              size: bytes.byteLength,
+              vtex: "uploaded" satisfies VtexUploadOutcome,
+            });
+          }
+          vtex = result.failure;
+        }
+      }
+    }
+
     const client = buildS3Client(fileCfg);
 
     try {
@@ -205,7 +286,7 @@ export const createFileUploadRoutes = () => {
         params: {
           Bucket: fileCfg.info.bucket,
           Key: key,
-          Body: peeked.stream,
+          Body: s3Body,
           ContentType: contentType,
           // Intentionally omit ContentLength: when the client lies in
           // the header, lib-storage doesn't enforce the stream against
@@ -236,6 +317,7 @@ export const createFileUploadRoutes = () => {
       publicUrl: buildPublicUrl(fileCfg.info, key),
       contentType,
       size: bytesRead,
+      ...(vtex ? { vtex } : {}),
     });
   });
 

@@ -47,4 +47,15 @@ export const filePicker = {
   "filePicker.filePickerDialog.uploadSizeLimit": "Até 100 MB.",
   "filePicker.filePickerDialog.uploading": "Enviando…",
   "filePicker.filePickerDialog.useThis": "Usar este",
+  "filePicker.upload.bucketFallback":
+    "Seu bucket recusou {name}, então ele foi salvo no armazenamento do Studio ({error}).",
+  "filePicker.upload.vtexUploaded": "Salvo no File Manager da VTEX da loja.",
+  "filePicker.upload.vtexMissingPermission":
+    "Salvo no armazenamento do Studio: a chave VTEX não tem permissão de File Manager (vtex.file-manager:file-manager-read-write).",
+  "filePicker.upload.vtexTooLarge":
+    "Salvo no armazenamento do Studio: a VTEX aceita imagens de até 4 MB.",
+  "filePicker.upload.vtexUnsupportedType":
+    "Salvo no armazenamento do Studio: a VTEX não aceita esse formato de imagem.",
+  "filePicker.upload.vtexFailed":
+    "Salvo no armazenamento do Studio: a VTEX não aceitou a imagem.",
 } satisfies Record<keyof typeof filePickerEn, string>;
