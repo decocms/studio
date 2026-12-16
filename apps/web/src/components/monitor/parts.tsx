@@ -22,16 +22,9 @@ export function MonitorStatusMark({ status }: { status: MonitorStatus }) {
   const t = useT();
   switch (status) {
     case "ok":
-      return (
-        <span className="flex items-center gap-1.5 text-meta">
-          <span className="size-1.5 rounded-full bg-success" />
-          {t("monitor.statusOk")}
-        </span>
-      );
+      return <Badge variant="success">{t("monitor.statusOk")}</Badge>;
     case "low-volume":
-      return (
-        <Badge variant="muted">{t("orderMonitor.status.lowVolume")}</Badge>
-      );
+      return <Badge variant="muted">{t("monitor.statusLowVolume")}</Badge>;
     case "warning":
       return (
         <Badge variant="warning">{t("orderMonitor.status.warning")}</Badge>

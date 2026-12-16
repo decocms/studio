@@ -1,7 +1,8 @@
 import type { monitor as monitorEn } from "../en/monitor.ts";
 
 export const monitor = {
-  "monitor.statusOk": "OK",
+  "monitor.statusOk": "Normal",
+  "monitor.statusLowVolume": "Pouco movimento",
   "monitor.signals.allClear": "Nada precisa de atenção",
   "monitor.signals.watching":
     "Vigiando pedidos, cancelamentos e pagamentos negados",
@@ -245,6 +246,7 @@ export const monitor = {
   "monitor.store.channels": "Por canal de venda",
   "monitor.store.expected": "Esperado",
   "monitor.store.yesterday": "Ontem",
+  "monitor.store.tooFew": "{observed} na última hora",
   "monitor.store.verdict": "{observed} de {expected} esperados na última hora",
   "monitor.store.cardsVerdict":
     "{observed} de {tried} clientes no cartão aprovados em 45 minutos",
