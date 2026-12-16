@@ -85,6 +85,10 @@ export function useAlerts(orgSlug: string) {
   return {
     alerts: query.data ?? [],
     loading: query.isLoading,
+    /** A read has succeeded: `alerts` stands even if a later refresh failed. */
+    loaded: query.data !== undefined,
+    error: query.error,
+    retry: () => void query.refetch(),
     ack: (id: string, note?: string, onFailed?: () => void) =>
       ack.mutate({ id, note }, { onError: () => onFailed?.() }),
   };
@@ -195,7 +199,11 @@ export function useAlertEmails(orgSlug: string) {
     queryKey,
     queryFn: async ({ signal }) => {
       const res = await fetch(url, { signal });
-      if (!res.ok) throw new Error(`request failed (${res.status})`);
+      if (!res.ok) {
+        throw Object.assign(new Error(`request failed (${res.status})`), {
+          status: res.status,
+        });
+      }
       return AlertEmailSettings.parse(await res.json());
     },
     enabled: !!orgSlug && !!userId,
@@ -218,6 +226,11 @@ export function useAlertEmails(orgSlug: string) {
     settings: query.data,
     subscribed: query.data?.subscribed,
     failed: query.isError,
+    /** The plan leaves monitoring out (403): no retry turns the emails on. */
+    notInPlan:
+      query.error !== null &&
+      "status" in query.error &&
+      query.error.status === 403,
     retry: () => void query.refetch(),
     set: set.mutate,
     saving: set.isPending,

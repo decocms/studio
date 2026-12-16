@@ -2,14 +2,13 @@
 
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart10 } from "@untitledui/icons";
-import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
 import {
   isValidSiteSlug,
   resolveAgentSiteSlug,
   resolveAnalyticsSiteSlug,
 } from "@decocms/shared/site-slug";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { Page } from "@/components/page";
 import { Panel } from "@/components/panel";
 import { useControlPlaneViews } from "@/hooks/use-organization-settings";
@@ -28,6 +27,7 @@ import { PerformanceScreen } from "./performance-view";
 import { AnalyticsGuide, AnalyticsPreview, Locked } from "./locked";
 import type { SiteProject } from "./org-insights";
 import { connectLink } from "./parts";
+import { SkeletonNotice } from "./skeleton-notice";
 
 export type MonitorView =
   | "metrics"
@@ -162,21 +162,63 @@ export function useSiteProjects(): SiteProject[] {
   );
 }
 
+/** Why a Monitor screen is off: the org isn't let in, or this Studio has no warehouse. */
+export type MonitorOff = "org" | "deployment";
+
+/**
+ * The org gate comes first: an org without Monitor gets nothing from a wired
+ * warehouse. Only screens that read the warehouse pass `needsWarehouse`.
+ */
+export function useMonitorOff(needsWarehouse = false): MonitorOff | null {
+  const views = useControlPlaneViews();
+  const config = usePublicConfig();
+  if (!views.monitor) return "org";
+  if (
+    needsWarehouse &&
+    config.monitorEnabled !== true &&
+    config.auth.localMode !== true
+  ) {
+    return "deployment";
+  }
+  return null;
+}
+
 /** One project's screen, or every site project's across the org; the connect card when none. */
 export function ProjectScreen({
   scopeId,
-  enabled,
+  off,
   children,
 }: {
   scopeId: string | null;
-  /** The org has this screen on at all. */
-  enabled: boolean;
+  /** Why this screen is off, or null when it's on. */
+  off: MonitorOff | null;
   children: ReactNode;
 }) {
   const t = useT();
   const { org } = useProjectContext();
   const projects = useSiteProjects();
-  if (!enabled || (!scopeId && projects.length === 0)) {
+  // Off for this org or deployment: no install would turn it on, so no install card.
+  if (off) {
+    return (
+      <div className="px-4 pt-6 pb-10 md:px-10">
+        <SkeletonNotice
+          shape="page"
+          illustration={<FeedbackIllustration kind="monitoringNotConfigured" />}
+          title={
+            off === "org"
+              ? t("monitor.off.org.title")
+              : t("monitor.read.notConfigured.title")
+          }
+          description={
+            off === "org"
+              ? t("monitor.off.org.description")
+              : t("monitor.read.notConfigured.description")
+          }
+        />
+      </div>
+    );
+  }
+  if (!scopeId && projects.length === 0) {
     return (
       <div className="px-4 pt-6 pb-10 md:px-10">
         <Locked
@@ -202,8 +244,9 @@ export function ProjectScreen({
 export function NoSite() {
   const t = useT();
   return (
-    <EmptyState
-      icon={<BarChart10 size={20} />}
+    <SkeletonNotice
+      shape="page"
+      illustration={<FeedbackIllustration kind="noSite" />}
       title={t("mainPanelTabs.cdnTab.noSiteTitle")}
     />
   );
@@ -217,17 +260,10 @@ export function PerformanceView({
   scopeId: string | null;
   onProject: (projectId: string) => void;
 }) {
-  const views = useControlPlaneViews();
-  const config = usePublicConfig();
+  const off = useMonitorOff(true);
   const projects = useSiteProjects();
   return (
-    <ProjectScreen
-      scopeId={scopeId}
-      enabled={
-        views.monitor &&
-        (config.monitorEnabled === true || config.auth.localMode === true)
-      }
-    >
+    <ProjectScreen scopeId={scopeId} off={off}>
       <PerformanceScreen
         projects={projects}
         scopeId={scopeId}
@@ -245,11 +281,11 @@ export function MonitorHeatmap({
   scopeId: string | null;
   onProject: (projectId: string) => void;
 }) {
-  const views = useControlPlaneViews();
+  const off = useMonitorOff();
   const projects = useSiteProjects();
   const project = projects.find((p) => p.id === scopeId);
   return (
-    <ProjectScreen scopeId={scopeId} enabled={views.monitor}>
+    <ProjectScreen scopeId={scopeId} off={off}>
       {scopeId && !project ? (
         <div className="mx-auto w-full max-w-[1200px] px-4 pt-6 pb-10 md:px-10">
           <NoSite />
@@ -273,10 +309,10 @@ export function AudienceView({
   scopeId: string | null;
   onOpen: (next: AnalyticsTarget) => void;
 }) {
-  const views = useControlPlaneViews();
+  const off = useMonitorOff();
   const projects = useSiteProjects();
   return (
-    <ProjectScreen scopeId={scopeId} enabled={views.monitor}>
+    <ProjectScreen scopeId={scopeId} off={off}>
       <AudienceScreen projects={projects} scopeId={scopeId} onOpen={onOpen} />
     </ProjectScreen>
   );

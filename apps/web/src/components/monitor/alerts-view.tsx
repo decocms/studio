@@ -37,6 +37,7 @@ import {
   alertSeverity,
 } from "@decocms/shared/alerts";
 import { taskKey } from "@decocms/shared/task-key";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import {
   type Alert,
   useAckedAlerts,
@@ -57,6 +58,8 @@ import { HistoryFilters } from "./history-filters";
 import { type MonitorBoard, type MonitoredStore, storeTimezone } from "./board";
 import { localDay } from "./parts";
 import { ConnectButton } from "./locked";
+import { readProblem, ReadProblemState } from "./read-problem";
+import { SkeletonNotice } from "./skeleton-notice";
 
 /** Where "Ver" lands: the store or the site's day, at the alert's hour. */
 export interface AlertTarget {
@@ -1084,16 +1087,27 @@ function Empty({ children }: { children: ReactNode }) {
   );
 }
 
+function AlertsFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="mx-auto flex w-full max-w-[1200px] flex-col px-4 pt-6 pb-10 md:px-10">
+      {children}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- view
 
 export function AlertsView({
   orgSlug,
   board,
+  nothingMonitored,
   scoped,
   onOpen,
 }: {
   orgSlug: string;
   board: MonitorBoard;
+  /** No store or site is connected, so no rule has anything to watch. */
+  nothingMonitored: boolean;
   /** A project's tab: alerts about stores outside it are left out. */
   scoped: boolean;
   onOpen: (target: AlertTarget) => void;
@@ -1208,6 +1222,59 @@ export function AlertsView({
     d.incidents = incidents(d.incidents.flatMap((i) => i.readings));
   }
 
+  const problem = openQuery.error ? readProblem(openQuery.error) : null;
+  // A failed refresh keeps the rows already read; losing access doesn't.
+  const outdated = problem === "failed" && openQuery.loaded;
+
+  // An unread list would read as "no alerts": say it couldn't be read instead.
+  if (openQuery.error && !outdated) {
+    return (
+      <AlertsFrame>
+        {problem === "failed" ? (
+          <SkeletonNotice
+            shape="page"
+            illustration={<FeedbackIllustration kind="alertsUnread" />}
+            title={t("monitor.alerts.unread.title")}
+            description={t("monitor.alerts.unread.description")}
+            action={
+              <Button variant="outline" size="sm" onClick={openQuery.retry}>
+                {t("monitor.read.retry")}
+              </Button>
+            }
+          />
+        ) : (
+          <ReadProblemState
+            error={openQuery.error}
+            icon={<AlertCircle className="size-5" />}
+            shape="page"
+            failedTitle={t("monitor.alerts.unread.title")}
+          />
+        )}
+      </AlertsFrame>
+    );
+  }
+  // Nothing connected reads as healthy too; say there is nothing to watch yet.
+  // A period picked in the history may match nothing, so it doesn't count.
+  if (
+    nothingMonitored &&
+    !openQuery.loading &&
+    !ackedQuery.loading &&
+    filter.range === null &&
+    openQuery.alerts.length === 0 &&
+    acked.length === 0
+  ) {
+    return (
+      <AlertsFrame>
+        <SkeletonNotice
+          shape="page"
+          illustration={<FeedbackIllustration kind="nothingMonitored" />}
+          title={t("monitor.alerts.nothing.title")}
+          description={t("monitor.alerts.nothing.description")}
+        />
+      </AlertsFrame>
+    );
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-4 pt-6 pb-10 md:px-10">
       <Summary
@@ -1232,6 +1299,24 @@ export function AlertsView({
             </span>
           )}
         </h2>
+        {outdated && (
+          <div
+            role="status"
+            className="surface flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4"
+          >
+            <span className="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+              <span className="text-sm font-medium text-foreground">
+                {t("monitor.alerts.outdated.title")}
+              </span>
+              <span className="text-meta">
+                {t("monitor.alerts.outdated.description")}
+              </span>
+            </span>
+            <Button variant="outline" size="sm" onClick={openQuery.retry}>
+              {t("monitor.read.retry")}
+            </Button>
+          </div>
+        )}
         {openQuery.loading ? (
           <Skeleton className="h-40" />
         ) : open.length === 0 ? (

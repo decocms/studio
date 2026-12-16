@@ -54,6 +54,7 @@ import { Group } from "./analytics/panels";
 import { DecoSection } from "./analytics/sections";
 import { SegmentActions, SegmentChips } from "./analytics/segment-bar";
 import { useAnalyticsSegment } from "./analytics/segment";
+import { ReadProblemState } from "./read-problem";
 
 const COLOR_VISITORS = "var(--chart-1)";
 
@@ -502,10 +503,12 @@ function AudienceOverview({
   }
   if (summary.error) {
     return (
-      <EmptyState
+      <ReadProblemState
+        error={summary.error}
         icon={<BarChart10 size={20} />}
-        title={t("monitor.audience.error")}
-        description={summary.error.message}
+        shape="performance"
+        failedTitle={t("monitor.audience.error")}
+        onRetry={() => void summary.refetch()}
       />
     );
   }

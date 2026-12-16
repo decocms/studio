@@ -4,7 +4,6 @@ import { useState, type ReactNode } from "react";
 import { Activity, GitBranch01 } from "@untitledui/icons";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Combobox } from "@decocms/ui/components/combobox.tsx";
-import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import {
   Popover,
   PopoverContent,
@@ -60,6 +59,7 @@ import { NumberCards, OverviewNumbers } from "./overview-numbers";
 import { MonitorOrgPicker } from "./monitor-org";
 import { SalesStatus, salesHeadline } from "./sales-status";
 import { Sparkline } from "./sparkline";
+import { ReadProblemState } from "./read-problem";
 
 export interface MonitorSelection {
   view?: MonitorView;
@@ -337,6 +337,7 @@ export function MonitorPage({
         <AlertsView
           orgSlug={orgSlug}
           board={board}
+          nothingMonitored={board.sources.every((s) => s.state === "off")}
           scoped={scopeId !== null}
           onOpen={(target) =>
             onSelect({ project: selection.project, ...target })
@@ -431,10 +432,11 @@ export function MonitorPage({
     );
   } else if (error) {
     body = (
-      <EmptyState
+      <ReadProblemState
+        error={error}
         icon={<Activity size={20} />}
-        title={t("monitor.loadError")}
-        description={error.message}
+        shape="page"
+        failedTitle={t("monitor.loadError")}
       />
     );
   } else if (unconnected) {

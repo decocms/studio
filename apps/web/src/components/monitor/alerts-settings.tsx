@@ -277,6 +277,13 @@ function RulesForm({
 function EmailSettings({ orgSlug }: { orgSlug: string }) {
   const t = useT();
   const emails = useAlertEmails(orgSlug);
+  if (emails.notInPlan) {
+    return (
+      <div className="surface px-5 py-4 text-sm text-muted-foreground">
+        {t("monitor.alerts.email.notInPlan")}
+      </div>
+    );
+  }
   if (emails.failed) {
     return (
       <div className="surface flex items-center gap-4 px-5 py-4">
