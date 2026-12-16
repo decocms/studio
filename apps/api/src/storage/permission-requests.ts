@@ -1,6 +1,8 @@
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
 import { z } from "zod";
+import { MCP_OAUTH_TABLES } from "../auth/mcp-oauth";
+import { hashOAuthToken } from "../auth/mcp-session";
 import type {
   Database,
   Permission,
@@ -249,8 +251,10 @@ export class PermissionRequestStorage {
    * Studio itself would carry the person's own Studio access.
    */
   async isStudioAccessToken(accessToken: string): Promise<boolean> {
+    // The OAuth provider stores a hash of each token (auth/mcp-session.ts).
     const { rows } = await sql`
-      SELECT 1 FROM "oauthAccessToken" WHERE "accessToken" = ${accessToken}
+      SELECT 1 FROM ${sql.table(MCP_OAUTH_TABLES.accessToken)}
+        WHERE "token" = ${hashOAuthToken(accessToken)}
     `.execute(this.db);
     return rows.length > 0;
   }

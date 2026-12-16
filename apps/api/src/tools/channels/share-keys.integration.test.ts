@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey, organization } from "better-auth/plugins";
+import { apiKey } from "@better-auth/api-key";
+import { organization } from "better-auth/plugins";
 import { sql } from "kysely";
 import {
   apiKeyForSessionCall,
@@ -41,6 +42,7 @@ import {
   CHANNELS_SHARE_KEY_LIST,
   CHANNELS_SHARE_KEY_REVOKE,
 } from "./index";
+import { API_KEY_SCHEMA_OPTIONS } from "../../auth/schema-options";
 
 /**
  * Share keys through the tools: a key with `metadata.channelsScope` reads
@@ -770,6 +772,7 @@ describe("channels share keys", () => {
       plugins: [
         organization(),
         apiKey({
+          ...API_KEY_SCHEMA_OPTIONS,
           enableMetadata: true,
           enableSessionForAPIKeys: true,
           customAPIKeyGetter: apiKeyForSessionCall,

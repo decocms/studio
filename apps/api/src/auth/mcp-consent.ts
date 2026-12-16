@@ -1,18 +1,13 @@
 /**
- * Consent and redirect rules for the MCP OAuth server.
+ * Redirect rules for the MCP OAuth server.
  *
- * Better Auth's `mcp()` plugin has no consent step of its own. These hooks
- * ask the user to approve each client before it receives a code, and limit
- * the redirect targets a client may register.
+ * The OAuth provider asks for consent itself (it sends the browser to
+ * `/oauth/consent`, see mcp-oauth.ts). These hooks limit the redirect targets
+ * a client may register or use: a code must never land on a Studio page that
+ * could read it from its own URL.
  */
 
-import {
-  APIError,
-  createAuthMiddleware,
-  getSessionFromCtx,
-} from "better-auth/api";
-
-const MCP_CONSENT_PAGE = "/oauth/consent";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 
 /** The only Studio page that may receive a code: it posts it to its opener only. */
 const STUDIO_CALLBACK_PATH = "/oauth/callback";
@@ -84,23 +79,16 @@ export function parseScopes(scope: unknown): string[] {
   return scopes.length > 0 ? scopes : ["openid"];
 }
 
-/** True when every requested scope was already granted. */
-export function consentCovers(
-  granted: string | null | undefined,
-  requested: string[],
-): boolean {
-  if (!granted) return false;
-  const set = new Set(granted.split(" ").filter(Boolean));
-  return requested.every((scope) => set.has(scope));
-}
-
-interface ConsentRow {
-  scopes: string | null;
-  consentGiven: boolean;
+function stringParam(
+  source: Record<string, unknown> | undefined,
+  key: string,
+): string | undefined {
+  const value = source?.[key];
+  return typeof value === "string" ? value : undefined;
 }
 
 export const mcpOAuthBeforeHook = createAuthMiddleware(async (ctx) => {
-  if (ctx.path === "/mcp/register") {
+  if (ctx.path === "/oauth2/register") {
     const studioHosts = studioHostsOf(ctx.context.baseURL, ctx.request);
     const body = ctx.body as { redirect_uris?: unknown } | undefined;
     const uris = Array.isArray(body?.redirect_uris) ? body.redirect_uris : [];
@@ -117,14 +105,22 @@ export const mcpOAuthBeforeHook = createAuthMiddleware(async (ctx) => {
     return;
   }
 
-  if (ctx.path !== "/mcp/authorize") return;
+  if (ctx.path !== "/oauth2/authorize") return;
 
   // Registration enforces this too, but clients registered before it did may
-  // still hold a script URI or a Studio page.
-  const query = ctx.query as Record<string, unknown> | undefined;
-  const redirectUri = query?.redirect_uri;
+  // still hold a script URI or a Studio page. The provider reads a POSTed
+  // authorization request from the body.
+  const redirectUri =
+    stringParam(
+      ctx.query as Record<string, unknown> | undefined,
+      "redirect_uri",
+    ) ??
+    stringParam(
+      ctx.body as Record<string, unknown> | undefined,
+      "redirect_uri",
+    );
   if (
-    typeof redirectUri === "string" &&
+    redirectUri !== undefined &&
     !isAllowedMcpRedirectUri(
       redirectUri,
       studioHostsOf(ctx.context.baseURL, ctx.request),
@@ -135,33 +131,4 @@ export const mcpOAuthBeforeHook = createAuthMiddleware(async (ctx) => {
       error_description: "redirect_uri is not allowed",
     });
   }
-
-  const search = ctx.request ? new URL(ctx.request.url).search : "";
-  const session = await getSessionFromCtx(ctx);
-  if (!session) {
-    // Skip the plugin's login-prompt cookie: its after-login hook issues a code without consent.
-    throw ctx.redirect(`/login${search}`);
-  }
-
-  const clientId = query?.client_id;
-  if (typeof clientId !== "string") return;
-
-  const prompt = typeof query?.prompt === "string" ? query.prompt : "";
-  if (!prompt.split(" ").includes("consent")) {
-    const consent = await ctx.context.adapter.findOne<ConsentRow>({
-      model: "oauthConsent",
-      where: [
-        { field: "clientId", value: clientId },
-        { field: "userId", value: session.user.id },
-      ],
-    });
-    if (
-      consent?.consentGiven &&
-      consentCovers(consent.scopes, parseScopes(query?.scope))
-    ) {
-      return;
-    }
-  }
-
-  throw ctx.redirect(`${MCP_CONSENT_PAGE}${search}`);
 });

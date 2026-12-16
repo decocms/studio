@@ -18,7 +18,7 @@
  * staleness risk over the existing flow: the role assignment is the only fresh
  * input, and we already have it.
  *
- * PARITY WITH BETTER AUTH (checked against better-auth@1.4.22)
+ * PARITY WITH BETTER AUTH (checked against better-auth@1.7.30)
  * ------------------------------------------------------------
  * Better Auth's `authorize(request)` (`better-auth/plugins/access`, `role()`)
  * matches actions LITERALLY: `allowedActions.includes(action)`, no wildcard
@@ -37,8 +37,9 @@
  *   - An empty request `{}`: Better Auth denies ("Not authorized"); this grants,
  *     like `checkApiKeyPermission` and `checkRolePermission` do for keys and
  *     custom roles.
- *   - A request with an empty action list (`{ member: [] }`): granted when
- *     the key exists, the same as Better Auth 1.4.22.
+ *   - A request with an empty action list (`{ member: [] }`): denied unless
+ *     the statement's list holds "*", the same as Better Auth 1.7's two
+ *     probes (1.4 granted it whenever the key existed).
  *   - Several resources, one granted by the role's `"*"` and another by a
  *     literal action: each Better Auth probe needs every resource, so it
  *     denies; this grants. Only a statement holding `"*"` tells them apart.
@@ -46,10 +47,9 @@
  *     one, and they bypass before Flow 2. Custom roles do hold `"*"` (on
  *     connections, `self` and the scope keys), but they never reach this
  *     matcher: Flow 2 decides them with `checkRolePermission`.
- * Newer Better Auth (1.7.x) denies a request with an empty action list (a
- * stored empty list still grants nothing), merges a stored row into the
- * static role of the same name, skips unknown resources under the "OR"
- * connector (Studio never passes one) and caches roles per request.
+ * Better Auth 1.7 also merges a stored row into the static role of the same
+ * name (no such rows exist for static roles), skips unknown resources under
+ * the "OR" connector (Studio never passes one) and caches roles per request.
  *
  * FALL-BACK (fail-safe to existing behavior)
  * ------------------------------------------
@@ -150,6 +150,9 @@ export function matchStatement(
   for (const [resource, actions] of Object.entries(requested)) {
     const allowed = statement[resource];
     if (!allowed) return false;
+    // Better Auth 1.7 denies an empty action list; the wildcard probe still
+    // grants it when the statement holds "*".
+    if (actions.length === 0 && !allowed.includes("*")) return false;
     for (const action of actions) {
       if (!allowed.includes(action) && !allowed.includes("*")) {
         return false;

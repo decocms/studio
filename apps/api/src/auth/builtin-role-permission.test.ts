@@ -186,10 +186,18 @@ describe("resolveBuiltinRolePermission", () => {
   });
 
   it("resolves multi-resource requests (all must pass)", () => {
+    // An empty action list asks for nothing; Better Auth 1.7 denies it.
     expect(
       resolveBuiltinRolePermission(
         "user",
         { self: ["TOOL_A"], member: [] },
+        STATEMENTS,
+      ),
+    ).toBe("deny");
+    expect(
+      resolveBuiltinRolePermission(
+        "user",
+        { self: ["TOOL_A"], ac: ["read"] },
         STATEMENTS,
       ),
     ).toBe("grant");

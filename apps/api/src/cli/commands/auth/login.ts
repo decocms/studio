@@ -1,6 +1,10 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { startOAuthCallbackServer } from "../../lib/oauth-callback";
+import {
+  postToStudioOAuth,
+  STUDIO_OAUTH_PATHS,
+} from "../../lib/oauth-endpoints";
 import { generatePkcePair } from "../../lib/pkce";
 import { MAX_EXPIRES_IN_SECONDS } from "../../lib/refresh-session";
 import { DEFAULT_TARGET, type Session, writeSession } from "../../lib/session";
@@ -137,18 +141,23 @@ async function registerClient(
   target: string,
   redirectUri: string,
 ): Promise<string> {
-  const res = await fetchImpl(`${target}/api/auth/mcp/register`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      client_name: "decocms-cli",
-      redirect_uris: [redirectUri],
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
-      application_type: "native",
-    }),
-  });
+  const res = await postToStudioOAuth(
+    fetchImpl,
+    target,
+    STUDIO_OAUTH_PATHS.register,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "decocms-cli",
+        redirect_uris: [redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+        application_type: "native",
+      }),
+    },
+  );
   if (!res.ok) {
     throw new Error(
       `Client registration failed: HTTP ${res.status} ${await res.text().catch(() => "")}`,
@@ -176,11 +185,16 @@ async function exchangeToken(
     client_id: clientId,
     code_verifier: verifier,
   });
-  const res = await fetchImpl(`${target}/api/auth/mcp/token`, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: body.toString(),
-  });
+  const res = await postToStudioOAuth(
+    fetchImpl,
+    target,
+    STUDIO_OAUTH_PATHS.token,
+    {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    },
+  );
   if (!res.ok) {
     throw new Error(
       `Token exchange failed: HTTP ${res.status} ${await res.text().catch(() => "")}`,

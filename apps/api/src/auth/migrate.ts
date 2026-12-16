@@ -6,23 +6,26 @@
  *
  * IMPORTANT: Does NOT import auth/index.ts to avoid triggering the full
  * Better Auth initialization (which requires Settings to be initialized).
- * Instead, constructs minimal options needed for migration discovery.
+ * The plugins come from `schemaPlugins()`, which auth/index.ts builds its
+ * schema-affecting options from too, so both see the same tables.
  */
 
-import { getMigrations } from "better-auth/db";
-import { passkey } from "@better-auth/passkey";
-import { sso } from "@better-auth/sso";
-import { organization } from "better-auth/plugins";
-import {
-  admin as adminPlugin,
-  apiKey,
-  jwt,
-  magicLink,
-  mcp,
-  openAPI,
-} from "better-auth/plugins";
-import { emailOTP } from "better-auth/plugins/email-otp";
+import { getMigrations } from "better-auth/db/migration";
 import { getDatabaseUrl, getDbDialect } from "../database";
+import { schemaPlugins } from "./schema-options";
+
+/** Whether a migration plan has anything to run. */
+export function hasPendingChanges(plan: {
+  toBeCreated: unknown[];
+  toBeAdded: unknown[];
+  toBeAddedIndexes: unknown[];
+}): boolean {
+  return (
+    plan.toBeCreated.length > 0 ||
+    plan.toBeAdded.length > 0 ||
+    plan.toBeAddedIndexes.length > 0
+  );
+}
 
 /**
  * Run Better Auth migrations programmatically.
@@ -34,40 +37,22 @@ import { getDatabaseUrl, getDbDialect } from "../database";
 export async function migrateBetterAuth(databaseUrl?: string): Promise<string> {
   const freshDatabase = getDbDialect(databaseUrl || getDatabaseUrl());
 
-  // Minimal options — only needs plugins to discover which tables to create.
-  // Does not need auth config, rate limiting, hooks, etc.
-  //
-  // Plugin options that change which tables get created (e.g. organization's
-  // dynamicAccessControl, which gates the organizationRole table) must mirror
-  // the real auth config in ../auth/index.ts so the in-process migration
-  // matches the CLI migration.
-  const options = {
+  const plan = await getMigrations({
     database: freshDatabase,
-    plugins: [
-      organization({
-        dynamicAccessControl: { enabled: true },
-      }),
-      adminPlugin(),
-      apiKey(),
-      jwt(),
-      openAPI(),
-      mcp({ loginPage: "/login" }),
-      sso(),
-      magicLink({ sendMagicLink: async () => {} }),
-      emailOTP({ sendVerificationOTP: async () => {} }),
-      passkey(),
-    ],
-  };
+    plugins: schemaPlugins(),
+  });
 
-  const { toBeAdded, toBeCreated, runMigrations } =
-    await getMigrations(options);
-
-  if (!toBeAdded.length && !toBeCreated.length) {
+  // Since 1.7 a plan can hold only new indexes (on tables and columns that
+  // already exist); those must run too.
+  if (!hasPendingChanges(plan)) {
     return "up to date";
   }
 
-  await runMigrations();
+  await plan.runMigrations();
 
-  const count = toBeCreated.length + toBeAdded.length;
-  return `${count} table(s) migrated`;
+  const count =
+    plan.toBeCreated.length +
+    plan.toBeAdded.length +
+    plan.toBeAddedIndexes.length;
+  return `${count} table(s)/index(es) migrated`;
 }

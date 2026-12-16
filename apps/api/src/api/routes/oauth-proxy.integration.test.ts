@@ -150,7 +150,7 @@ describe("MCP OAuth Proxy E2E", () => {
       key: {
         id: "test-key-id",
         name: "Test API Key",
-        userId: "test-user-id",
+        referenceId: "test-user-id",
         permissions: { self: ["COLLECTION_CONNECTIONS_LIST"] },
         metadata: {
           organization: {
