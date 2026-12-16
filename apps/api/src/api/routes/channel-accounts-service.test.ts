@@ -153,8 +153,8 @@ describe("what the channels service may send", () => {
 });
 
 describe("the channels routes resolve the organization by id", () => {
-  test("exactly these three paths", () => {
-    for (const path of ["", "/token", "/claims"]) {
+  test("exactly these four paths", () => {
+    for (const path of ["", "/token", "/claims", "/ingestion-token"]) {
       expect(
         isServiceTokenPath(`/api/org_1/internal/channel-accounts${path}`),
       ).toBe(true);

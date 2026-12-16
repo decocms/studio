@@ -1284,6 +1284,29 @@ export class ChannelsStorage {
     return Number(res.numUpdatedRows) > 0 ? token : null;
   }
 
+  /**
+   * `rotateToken` for the channels service, which names the account and not
+   * the connection: only one linked to that account in the hub.
+   */
+  async rotateLinkedToken(
+    organizationId: string,
+    source: string,
+    externalId: string,
+  ): Promise<string | null> {
+    const { token, hash } = newToken();
+    const res = await this.db
+      .updateTable("channels.connections")
+      .set({ token_hash: hash, updated_at: new Date() })
+      .where("organization_id", "=", organizationId)
+      .where("source", "=", source)
+      .where("external_id", "=", externalId)
+      .where("source_linked_at", "is not", null)
+      .where("virtual_origin_id", "is", null)
+      .where("source", "not in", NATIVE_SOURCES)
+      .executeTakeFirst();
+    return Number(res.numUpdatedRows) > 0 ? token : null;
+  }
+
   /** Under a share key, only connections with a conversation it may read. */
   async listConnections(
     organizationId: string,
