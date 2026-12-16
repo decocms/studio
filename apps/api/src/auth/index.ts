@@ -189,6 +189,14 @@ const deploymentAdminUserIds: string[] = [];
  * request; the grant logic and the shallow-spread caveat live here in one place
  * rather than the route poking the module array directly. Push-only + deduped.
  */
+/** Whether `userId` holds the admin-plugin privilege granted above. */
+export function isGrantedDeploymentAdmin(userId: string): boolean {
+  return deploymentAdminUserIds.includes(userId);
+}
+
+/** The admin plugin's `adminRoles`. */
+export const ADMIN_PLUGIN_ROLES = ["admin", "owner"];
+
 export function grantDeploymentAdmin(userId: string): void {
   if (!deploymentAdminUserIds.includes(userId)) {
     deploymentAdminUserIds.push(userId);
@@ -453,7 +461,7 @@ const plugins = [
   // https://www.better-auth.com/docs/plugins/admin
   adminPlugin({
     defaultRole: "user",
-    adminRoles: ["admin", "owner"],
+    adminRoles: ADMIN_PLUGIN_ROLES,
     roles: {
       ...systemDefaultRoles,
       owner: systemAdminAc,

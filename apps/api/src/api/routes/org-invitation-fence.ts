@@ -14,21 +14,35 @@ import {
 
 const INVITATION_READ_TOOLS = ["ORGANIZATION_MEMBER_LIST", "ORGANIZATION_GET"];
 
-async function canReadInvitations(c: Context, orgId: string): Promise<boolean> {
+/** The caller's role in `orgId` when it may read invitations, else null. */
+async function invitationReaderRole(
+  c: Context,
+  orgId: string,
+): Promise<string | null> {
   try {
     const ctx = await ContextFactory.create(c.req.raw);
     const userId = ctx.auth.user?.id;
-    if (!userId || scopedToAnotherOrganization(ctx, orgId)) return false;
+    if (!userId || scopedToAnotherOrganization(ctx, orgId)) return null;
     const role = await memberRole(c, ctx.db, userId, orgId);
-    if (!role) return false;
+    if (!role) return null;
     ctx.access.setOrganizationId(orgId);
     ctx.access.setRole(role);
     await ctx.access.check(...INVITATION_READ_TOOLS);
-    return true;
+    return role;
   } catch {
-    return false;
+    return null;
   }
 }
+
+async function canReadInvitations(c: Context, orgId: string): Promise<boolean> {
+  return (await invitationReaderRole(c, orgId)) !== null;
+}
+
+const roleList = (role: unknown) =>
+  String(role ?? "")
+    .split(",")
+    .map((r) => r.trim())
+    .filter(Boolean);
 
 /** `GET /api/auth/organization/list-invitations`: 403 unless the caller may read invitations. */
 export async function fenceListInvitations(c: Context, next: Next) {
@@ -36,10 +50,24 @@ export async function fenceListInvitations(c: Context, next: Next) {
   // The endpoint's own resolution; without a session or org it answers 401/400 itself.
   const orgId =
     c.req.query("organizationId") || session?.session.activeOrganizationId;
-  if (session && orgId && !(await canReadInvitations(c, orgId))) {
-    return c.json({ error: "Forbidden" }, 403);
-  }
-  return next();
+  if (!session || !orgId) return next();
+  const role = await invitationReaderRole(c, orgId);
+  if (!role) return c.json({ error: "Forbidden" }, 403);
+  // Better Auth 1.7 serves this only to roles holding `invitation: ["create"]`
+  // (Studio's custom roles grant tools instead), so the list is read here.
+  // Like Better Auth, invitations to the creator role (owner) are shown only
+  // to owners.
+  const { adapter } = await auth.$context;
+  const invitations = await adapter.findMany<{ role?: unknown }>({
+    model: "invitation",
+    where: [{ field: "organizationId", value: orgId }],
+  });
+  const isOwner = roleList(role).includes("owner");
+  return c.json(
+    isOwner
+      ? invitations
+      : invitations.filter((i) => !roleList(i.role).includes("owner")),
+  );
 }
 
 /**

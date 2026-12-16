@@ -23,10 +23,12 @@ import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import {
+  ADMIN_PLUGIN_ROLES,
   auth,
   authOrganizationApi,
   getTrustedOrigins,
   grantDeploymentAdmin,
+  isGrantedDeploymentAdmin,
 } from "@/auth";
 import { isAlreadyMemberError } from "@/auth/is-already-member-error";
 import { BOT_MEMBER_ROLE, BOT_ROLE } from "@decocms/shared/auth/roles";
@@ -349,6 +351,23 @@ export function createAdminRoutes(): Hono<Env> {
         { error: "Already impersonating — stop impersonating first" },
         409,
       );
+    }
+
+    // Better Auth 1.4 refused to impersonate an admin (an admin role or an
+    // id in adminUserIds) unless `allowImpersonatingAdmins`. 1.7 lets anyone
+    // with the `impersonate-admins` permission do it, and every id in
+    // adminUserIds holds every permission, so the rule is kept here.
+    const target = await getDb()
+      .db.selectFrom("user")
+      .select("role")
+      .where("id", "=", userId)
+      .executeTakeFirst();
+    const targetRoles = (target?.role ?? "").split(",").map((r) => r.trim());
+    if (
+      isGrantedDeploymentAdmin(userId) ||
+      targetRoles.some((role) => ADMIN_PLUGIN_ROLES.includes(role))
+    ) {
+      return c.json({ error: "Admins can't be impersonated" }, 403);
     }
 
     // asResponse forwards the Set-Cookie headers (new session + admin_session
