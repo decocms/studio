@@ -313,8 +313,10 @@ const plugins = [
     ...(getSettings().plansEnabled && {
       membershipLimit: Number.MAX_SAFE_INTEGER,
     }),
-    organizationCreation: {
-      afterCreate: async (data) => {
+    organizationHooks: {
+      // `organizationCreation.afterCreate` before Better Auth 1.7, which
+      // dropped that option.
+      afterCreateOrganization: async (data) => {
         await seedOrgDb(data.organization.id, data.member.userId);
         await addDexToNewOrg(
           getDb().db,
@@ -323,8 +325,6 @@ const plugins = [
           data.member.userId,
         );
       },
-    },
-    organizationHooks: {
       // However it's added (a tool, an invitation, a join request).
       beforeAddMember: async ({ member, user }) => {
         assertRoleList(member.role);

@@ -18,8 +18,9 @@
  *   since every authorization request now asks for it
  *   (src/api/routes/mcp-oauth-compat.ts).
  *
- * It also gives `apikey."configId"` its default where the table was created
- * fresh (see `defaultApiKeyConfigId`).
+ * It also gives an `apikey` table Better Auth 1.7 created fresh what older
+ * ones have: a default for `configId` and the foreign key from `userId` to
+ * the user (`defaultApiKeyConfigId`, `apiKeyUserForeignKey`).
  *
  * The old tables stay as they are: the previous release reads them during
  * the deploy and after a rollback. A database that never had them (a fresh
@@ -128,8 +129,35 @@ async function defaultApiKeyConfigId(db: Kysely<unknown>): Promise<void> {
   `.execute(db);
 }
 
+/**
+ * Since 1.5 the API key's owner (`referenceId`, our `userId` column) carries no
+ * foreign key, so a table Better Auth creates fresh has none, while every
+ * database created before has `apikey."userId"` → `user.id` ON DELETE
+ * CASCADE. Keys must go with their user, and the channel-account takeover
+ * finds a user's rows through these foreign keys.
+ */
+async function apiKeyUserForeignKey(db: Kysely<unknown>): Promise<void> {
+  if (!(await tableExists(db, "apikey")) || !(await tableExists(db, "user"))) {
+    return;
+  }
+  const { rows } = await sql<{ n: number }>`
+    SELECT count(*)::int AS n
+    FROM pg_constraint k
+    JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1]
+    WHERE k.conrelid = 'public.apikey'::regclass
+      AND k.contype = 'f'
+      AND a.attname = 'userId'
+  `.execute(db);
+  if (rows[0]?.n) return;
+  await sql`
+    ALTER TABLE "apikey" ADD CONSTRAINT "apikey_userId_fkey"
+      FOREIGN KEY ("userId") REFERENCES "user" ("id") ON DELETE CASCADE
+  `.execute(db);
+}
+
 export async function up(db: Kysely<unknown>): Promise<void> {
   await defaultApiKeyConfigId(db);
+  await apiKeyUserForeignKey(db);
   if (!(await tableExists(db, "user"))) return;
   await ensureLegacyTables(db);
 

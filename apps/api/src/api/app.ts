@@ -1798,9 +1798,9 @@ export async function createApp(options: CreateAppOptions = {}) {
   // URL family. The handler is the same regardless of which path it's mounted
   // at (Better Auth derives the resource from `baseURL`), so the legacy and
   // new mounts share the same closure. Legacy mount gets the deprecation log.
-  const betterAuthProtectedResourceHandler: MiddlewareHandler<Env> = async (
-    c,
-  ) => {
+  const betterAuthProtectedResourceHandler: MiddlewareHandler<
+    Env
+  > = async () => {
     const { options } = await auth.$context;
     return Response.json(mcpProtectedResourceMetadata(String(options.baseURL)));
   };

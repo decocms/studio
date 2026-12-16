@@ -334,7 +334,7 @@ function CommerceOnboardingContent({
   const [creatingOrg, setCreatingOrg] = useState(false);
 
   const activeOrganizations: CommerceOrganization[] =
-    organizationsQuery.data?.map((org: CommerceOrganization) => ({
+    organizationsQuery.data?.map((org) => ({
       id: org.id,
       name: org.name,
       slug: org.slug,

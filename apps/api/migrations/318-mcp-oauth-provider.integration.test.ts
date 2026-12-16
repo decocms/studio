@@ -4,7 +4,7 @@
  * looks them up.
  */
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { sql } from "kysely";
+import { type Kysely, sql } from "kysely";
 import { hashOAuthToken } from "../src/auth/mcp-session";
 import type { StudioDatabase } from "../src/database";
 import {
@@ -75,7 +75,7 @@ describe("migration 318 — MCP OAuth provider", () => {
       "public",
     );
 
-    await up318(database.db);
+    await up318(database.db as unknown as Kysely<unknown>);
 
     const { rows } = await sql<{
       clientId: string;
@@ -127,7 +127,7 @@ describe("migration 318 — MCP OAuth provider", () => {
     await token("refresh_only", "cli", -HOUR, 24 * HOUR);
     await token("dead", "cli", -2 * HOUR, -HOUR);
 
-    await up318(database.db);
+    await up318(database.db as unknown as Kysely<unknown>);
 
     const refresh = await sql<{ token: string; scopes: string[] }>`
       SELECT token, scopes FROM "oauthRefreshToken" ORDER BY id
@@ -164,7 +164,7 @@ describe("migration 318 — MCP OAuth provider", () => {
       `.execute(database.db);
     }
 
-    await up318(database.db);
+    await up318(database.db as unknown as Kysely<unknown>);
 
     const { rows } = await sql<{ id: string; scopes: string[] }>`
       SELECT id, scopes FROM "oauth2Consent"
@@ -174,7 +174,7 @@ describe("migration 318 — MCP OAuth provider", () => {
   });
 
   it("lets an insert that doesn't name apikey.configId through", async () => {
-    await up318(database.db);
+    await up318(database.db as unknown as Kysely<unknown>);
     const now = new Date();
     await sql`
       INSERT INTO apikey (id, key, "userId", "createdAt", "updatedAt")
@@ -189,8 +189,8 @@ describe("migration 318 — MCP OAuth provider", () => {
   it("runs twice without copying anything twice", async () => {
     await app("cli", "http://127.0.0.1:53682/", "public");
     await token("live", "cli", HOUR, HOUR);
-    await up318(database.db);
-    await up318(database.db);
+    await up318(database.db as unknown as Kysely<unknown>);
+    await up318(database.db as unknown as Kysely<unknown>);
     const { rows } = await sql<{ n: number }>`
       SELECT count(*)::int AS n FROM "oauthRefreshToken"
     `.execute(database.db);

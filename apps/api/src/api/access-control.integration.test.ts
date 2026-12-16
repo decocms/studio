@@ -270,7 +270,7 @@ describe("Access Control Integration Tests", () => {
           key: {
             id: storedKey.id,
             name: `API Key ${storedKey.id}`,
-            userId: storedKey.userId,
+            referenceId: storedKey.userId,
             permissions: storedKey.permissions,
             metadata,
           },

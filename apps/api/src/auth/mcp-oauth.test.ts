@@ -184,7 +184,7 @@ describe("MCP OAuth server", () => {
     expect(tokens.refresh_token).toBeString();
     expect(tokens.id_token).toBeString();
     const session = await sessionOf(h.auth, tokens.access_token);
-    expect(session?.userId).toBe(h.db.user[0]?.id as string);
+    expect(session?.userId).toBe(h.db.user?.[0]?.id as string);
     expect(session?.clientId).toBe(client_id);
     expect(session?.scopes.split(" ").sort()).toEqual([
       "offline_access",

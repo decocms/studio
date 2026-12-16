@@ -68,10 +68,11 @@ export function PasskeysSection() {
         name: defaultPasskeyName(),
       });
       if (result?.error) {
+        const code = "code" in result.error ? result.error.code : undefined;
         // Closing the browser prompt is a choice, not an error.
-        if (result.error.code === "ERROR_CEREMONY_ABORTED") return false;
+        if (code === "ERROR_CEREMONY_ABORTED") return false;
         throw new Error(
-          result.error.code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED"
+          code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED"
             ? t("settings.passkeys.alreadyRegistered")
             : result.error.message || t("settings.passkeys.addError"),
         );
