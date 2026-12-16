@@ -8,8 +8,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { sleep } from "@decocms/shared/std";
-import type { UIMessageChunk } from "ai";
+import { readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { buildAgentSandboxUiStream } from "@/api/routes/decopilot/dispatch-run";
+import { projectChunks } from "@/api/routes/decopilot/project-chunks";
 import type { StudioContext } from "@/core/studio-context";
 import { buildDbosConfig } from "@/dbos/config";
 import {
@@ -27,24 +28,55 @@ import {
 } from "./hosted-harness-workflow";
 import { HOSTED_HARNESS_SANDBOXED_QUEUE } from "./queue-names";
 
-/** One turn. A handoff after the 3rd chunk lands inside its text block. */
+/** One turn with every kind of block a handoff can land inside. */
 const TURN: UIMessageChunk[] = [
   { type: "start", messageId: "msg_1" },
+  { type: "start-step" },
+  { type: "reasoning-start", id: "r1" },
+  { type: "reasoning-delta", id: "r1", delta: "think " },
+  { type: "reasoning-delta", id: "r1", delta: "more" },
+  { type: "reasoning-end", id: "r1" },
+  { type: "tool-input-start", toolCallId: "c1", toolName: "bash" },
+  { type: "tool-input-delta", toolCallId: "c1", inputTextDelta: '{"command"' },
+  { type: "tool-input-delta", toolCallId: "c1", inputTextDelta: ':"ls"}' },
+  {
+    type: "tool-input-available",
+    toolCallId: "c1",
+    toolName: "bash",
+    input: { command: "ls" },
+  },
+  { type: "tool-output-available", toolCallId: "c1", output: "a.txt" },
   { type: "text-start", id: "t1" },
   { type: "text-delta", id: "t1", delta: "before " },
   { type: "text-delta", id: "t1", delta: "after" },
   { type: "text-end", id: "t1" },
+  { type: "finish-step" },
   { type: "finish", finishReason: "stop" },
 ];
 
+/** How many chunks are out when the handoff lands. */
+const CUTS = {
+  "mid-reasoning": 4,
+  "mid-tool-input": 8,
+  "between a tool call and its output": 10,
+  "mid-text": 13,
+};
+
 /**
- * A daemon with one run, whose harness stops at `gate` until `open()`. With
- * `boot`, the harness says nothing until that resolves.
+ * A daemon with one run, whose harness stops after `cut` chunks until `open()`.
+ * With `boot`, the harness says nothing until that resolves. A dispatch that
+ * finds another client attached waits for it to leave, then takes the run over.
  */
-function fakeDaemon(opts: { detachRoute: boolean; boot?: Promise<void> }) {
+function fakeDaemon(opts: {
+  detachRoute: boolean;
+  boot?: Promise<void>;
+  cut?: number;
+}) {
   const encoder = new TextEncoder();
   const gate = Promise.withResolvers<void>();
   let harnessStarts = 0;
+  let dispatches = 0;
+  let detached = false;
   let sink: ReadableStreamDefaultController<Uint8Array> | null = null;
   const pending: string[] = [];
   let finished = false;
@@ -58,20 +90,28 @@ function fakeDaemon(opts: { detachRoute: boolean; boot?: Promise<void> }) {
     }
   };
   const runHarness = async () => {
-    harnessStarts++;
+    const self = ++harnessStarts;
     await opts.boot;
     for (const [i, chunk] of TURN.entries()) {
-      if (i === 3) await gate.promise;
+      if (i === (opts.cut ?? CUTS["mid-text"])) await gate.promise;
+      if (self !== harnessStarts) return;
       emit({ chunks: [chunk] });
     }
     emit({ chunks: [], done: true });
     finished = true;
   };
+  const end = (code: string) =>
+    emit({ chunks: [], done: true, error: { code, message: "" } });
   const server = Bun.serve({
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const { pathname } = new URL(req.url);
       if (pathname === "/_sandbox/dispatch") {
+        dispatches++;
+        const grace = Date.now() + 1_000;
+        while (sink && Date.now() < grace) await sleep(10);
+        const takeover = sink !== null;
+        if (takeover) end("superseded");
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
             for (const line of pending.splice(0)) {
@@ -79,17 +119,14 @@ function fakeDaemon(opts: { detachRoute: boolean; boot?: Promise<void> }) {
             }
             if (finished) return controller.close();
             sink = controller;
-            if (harnessStarts === 0) void runHarness();
+            if (harnessStarts === 0 || takeover) void runHarness();
           },
         });
         return new Response(body);
       }
       if (opts.detachRoute && pathname.endsWith("/detach")) {
-        emit({
-          chunks: [],
-          done: true,
-          error: { code: "detached", message: "" },
-        });
+        end("detached");
+        detached = true;
         return new Response(null, { status: 204 });
       }
       return new Response("Not found", { status: 404 });
@@ -99,12 +136,55 @@ function fakeDaemon(opts: { detachRoute: boolean; boot?: Promise<void> }) {
     server,
     open: () => gate.resolve(),
     harnessStarts: () => harnessStarts,
+    dispatches: () => dispatches,
+    detached: () => detached,
     provider: {
       renewTtl: async () => {},
       proxyDaemonRequest: (_handle: string, path: string, init: RequestInit) =>
         fetch(new URL(path, server.url), init),
     } as unknown as Parameters<typeof dispatchToDaemon>[0]["provider"],
   };
+}
+
+type Log = { seq: number; chunk: UIMessageChunk }[];
+
+const streamOf = (log: Log) =>
+  new ReadableStream<UIMessageChunk>({
+    start(controller) {
+      for (const { chunk } of log) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+
+/** The message a browser tailing the run's subject ends up showing. */
+async function browserParts(log: Log) {
+  let message: UIMessage | undefined;
+  for await (const next of readUIMessageStream({
+    stream: streamOf(log),
+    terminateOnError: true,
+  })) {
+    message = next;
+  }
+  return message?.parts;
+}
+
+/** The message the projector stores from the same subject. */
+async function storedParts(log: Log) {
+  let parts: UIMessage["parts"] | undefined;
+  const { failed } = await projectChunks({
+    chunkStream: streamOf(log),
+    persistence: {
+      emitStepParts: async () => {},
+      emitFinal: async (message) => {
+        parts = message.parts as UIMessage["parts"];
+      },
+      emitError: async (_id, text) => {
+        throw new Error(text);
+      },
+    },
+  });
+  expect(failed).toBe(false);
+  return parts;
 }
 
 async function until(done: () => boolean | Promise<boolean>) {
@@ -142,9 +222,12 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     return daemon.server.stop(true);
   });
 
-  /** Start the child; `log` is what the run's subject would hold. */
-  async function startRun(name: string, streaming = true) {
-    const log: { seq: number; chunk: UIMessageChunk }[] = [];
+  /**
+   * Start the child; `log` is what the run's subject would hold. Publishing the
+   * chunk numbered `slowSeq` takes a while.
+   */
+  async function startRun(name: string, streaming = true, slowSeq?: number) {
+    const log: Log = [];
     const done: number[] = [];
     const attempts: { error?: unknown }[] = [];
     let ackedSeq = 0;
@@ -154,7 +237,11 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
         chunk: UIMessageChunk,
         dedup: { seq: number },
       ) => {
-        log.push({ seq: dedup.seq, chunk });
+        if (dedup.seq === slowSeq) await sleep(300);
+        // JetStream acks a seq it already has, and drops the chunk.
+        if (!log.some((entry) => entry.seq === dedup.seq)) {
+          log.push({ seq: dedup.seq, chunk });
+        }
         return true;
       },
       publishDone: async (_id: string, _fence: string, seq: number) => {
@@ -174,65 +261,70 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
         runMetadata: { taskBoardItemId: "card" },
       },
     } as unknown as HostedHarnessInput;
+    const dispatchRun = async () => {
+      const attempt: { error?: unknown } = {};
+      attempts.push(attempt);
+      const stream = buildAgentSandboxUiStream({
+        runId: input.runId,
+        fenceToken: input.fenceToken,
+        streamBuffer,
+        chunks: dispatchToDaemon({
+          provider: daemon.provider,
+          handle: "handle",
+          harnessId: "claude-code",
+          runId: `${input.runId}:${input.fenceToken}`,
+          input: { workspace: { cwd: null } } as Parameters<
+            typeof dispatchToDaemon
+          >[0]["input"],
+        }),
+        startSeq: ackedSeq,
+        initialAckSeq: ackedSeq,
+        readAckedSeq: async () => ackedSeq,
+        onPublished: (seq) => {
+          ackedSeq = Math.max(ackedSeq, seq);
+        },
+        title: {
+          currentThreadTitle: null,
+          threadId: input.threadId,
+          persistTitle: async () => {},
+        },
+        hooks: {},
+      });
+      try {
+        await stream.getReader().read();
+      } catch (error) {
+        attempt.error = error;
+        throw error;
+      }
+      return { taskId: input.runId };
+    };
     setHostedHarnessRuntime({
       studioContextFactory: async () =>
         ({ metadata: {} }) as unknown as StudioContext,
       deps: { streamBuffer } as unknown as HostedHarnessRuntime["deps"],
-      dispatchRunFn: async () => {
-        const attempt: { error?: unknown } = {};
-        attempts.push(attempt);
-        const stream = buildAgentSandboxUiStream({
-          runId: input.runId,
-          fenceToken: input.fenceToken,
-          streamBuffer,
-          chunks: dispatchToDaemon({
-            provider: daemon.provider,
-            handle: "handle",
-            harnessId: "claude-code",
-            runId: `${input.runId}:${input.fenceToken}`,
-            input: { workspace: { cwd: null } } as Parameters<
-              typeof dispatchToDaemon
-            >[0]["input"],
-          }),
-          startSeq: ackedSeq,
-          initialAckSeq: ackedSeq,
-          onPublished: (seq) => {
-            ackedSeq = seq;
-          },
-          title: {
-            currentThreadTitle: null,
-            threadId: input.threadId,
-            persistTitle: async () => {},
-          },
-          hooks: {},
-        });
-        try {
-          await stream.getReader().read();
-        } catch (error) {
-          attempt.error = error;
-          throw error;
-        }
-        return { taskId: input.runId };
-      },
+      dispatchRunFn: dispatchRun,
     });
     await startHostedHarness(input);
-    if (streaming) await until(() => log.length === 3);
+    if (streaming) await until(() => log.length === CUTS["mid-text"]);
     const workflowID = hostedChildWorkflowId(input.runId, input.fenceToken);
     return {
       log,
       done,
       attempts,
       workflowID,
+      /** What another worker runs when it recovers the workflow. */
+      dispatchRun,
       status: async () => (await DBOS.getWorkflowStatus(workflowID))?.status,
     };
   }
 
-  const expectWholeTurnOnce = (
-    log: { seq: number; chunk: UIMessageChunk }[],
-  ) => {
+  const expectWholeTurnOnce = async (log: Log) => {
     expect(log.map((entry) => entry.chunk)).toEqual(TURN);
-    expect(log.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(log.map((entry) => entry.seq)).toEqual(TURN.map((_, i) => i + 1));
     expect(daemon.harnessStarts()).toBe(1);
+    const whole = TURN.map((chunk, i) => ({ seq: i + 1, chunk }));
+    expect(await browserParts(log)).toEqual(await browserParts(whole));
+    expect(await storedParts(log)).toEqual(await storedParts(whole));
   };
 
   it("the next attempt continues the same run, mid-text, with no gap or repeat", async () => {
@@ -250,10 +342,57 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     await requeueLeftRuns([child.workflowID]);
     await until(async () => (await child.status()) === "SUCCESS");
 
-    expectWholeTurnOnce(child.log);
-    expect(child.done).toEqual([6]);
+    await expectWholeTurnOnce(child.log);
+    expect(child.done).toEqual([TURN.length]);
     expect(child.attempts).toHaveLength(2);
     expect(child.attempts[1]?.error).toBeUndefined();
+  }, 30_000);
+
+  it.each(Object.entries(CUTS))(
+    "an attempt that was already waiting when the run left continues it, %s",
+    async (_name, cut) => {
+      const boot = Promise.withResolvers<void>();
+      daemon = fakeDaemon({ detachRoute: true, boot: boot.promise, cut });
+      const child = await startRun(`waiting-${cut}`, false, cut);
+      await until(() => daemon.harnessStarts() === 1);
+      // Another worker recovers the run while this one still streams it.
+      const recovered = child.dispatchRun();
+      await until(() => daemon.dispatches() === 2);
+      await leaveSandboxRuns();
+      boot.resolve();
+      await until(daemon.detached);
+
+      // The new attempt gets its first chunk while the one that left is still
+      // publishing its last.
+      __resetLeavingForTesting();
+      daemon.open();
+      await recovered;
+      await expectWholeTurnOnce(child.log);
+      expect(child.done).toEqual([TURN.length]);
+      await DBOS.cancelWorkflow(child.workflowID);
+    },
+    30_000,
+  );
+
+  it("a daemon without the detach route restarts the turn after what was already streamed", async () => {
+    const boot = Promise.withResolvers<void>();
+    daemon = fakeDaemon({ detachRoute: false, boot: boot.promise });
+    const child = await startRun("taken-over", false);
+    await until(() => daemon.harnessStarts() === 1);
+    const recovered = child.dispatchRun();
+    await until(() => daemon.dispatches() === 2);
+    boot.resolve();
+    await until(() => daemon.harnessStarts() === 2);
+    daemon.open();
+    await recovered;
+
+    // The message keeps the id it was opened with: one `start`.
+    expect(child.log.map((entry) => entry.chunk)).toEqual([
+      ...TURN.slice(0, CUTS["mid-text"]),
+      ...TURN.slice(1),
+    ]);
+    expect(child.done).toEqual([child.log.length]);
+    expect(await browserParts(child.log)).toEqual(await storedParts(child.log));
   }, 30_000);
 
   it("a run stopped after it was left is not revived", async () => {
@@ -280,7 +419,7 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     __resetLeavingForTesting();
     await requeueLeftRuns([child.workflowID]);
     await until(async () => (await child.status()) === "SUCCESS");
-    expectWholeTurnOnce(child.log);
+    await expectWholeTurnOnce(child.log);
   }, 30_000);
 
   it("a run that starts streaming after the sweep leaves too, and stays recoverable", async () => {
@@ -299,7 +438,7 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     __resetLeavingForTesting();
     await requeueLeftRuns([child.workflowID]);
     await until(async () => (await child.status()) === "SUCCESS");
-    expectWholeTurnOnce(child.log);
+    await expectWholeTurnOnce(child.log);
   }, 30_000);
 
   it("a daemon without the detach route keeps streaming here", async () => {
@@ -310,8 +449,8 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     daemon.open();
     await until(async () => (await child.status()) === "SUCCESS");
 
-    expectWholeTurnOnce(child.log);
-    expect(child.done).toEqual([6]);
+    await expectWholeTurnOnce(child.log);
+    expect(child.done).toEqual([TURN.length]);
     expect(child.attempts).toHaveLength(1);
   }, 30_000);
 });

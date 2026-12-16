@@ -36,7 +36,13 @@ import type { StreamBuffer } from "./stream-buffer";
 export interface IngestRunInput {
   runId: string;
   fenceToken: string;
-  chunks: AsyncIterable<{ seq: number; chunk: UIMessageChunk }>;
+  /** `ackedSeq`: another worker published up to here since `initialAckSeq` was
+   *  read, so this stream continues from there. */
+  chunks: AsyncIterable<{
+    seq: number;
+    chunk: UIMessageChunk;
+    ackedSeq?: number;
+  }>;
   /** Re-checked per chunk; when it returns false the chunk is dropped (no
    *  publish, no hook). Defaults to always-true. */
   fenceOk?: () => boolean | Promise<boolean>;
@@ -187,14 +193,18 @@ export async function ingestRun(
   // as a rejection on its own — we re-raise it after `whenComplete` to (a) keep
   // the run from being marked {done} and (b) propagate failure to the caller.
   let sourceError: unknown;
-  const folds = ackSeq > 0 ? foldsWithoutPrefix() : () => true;
+  let folds = ackSeq > 0 ? foldsWithoutPrefix() : () => true;
 
   // The deduped chunk stream: publish-then-yield, in lockstep with the kernel's
   // pull. Each NEW chunk is published (awaited) with its seq-keyed msgId before
   // it reaches the kernel, so hooks + title injection see it exactly once.
   async function* dedupedChunks(): AsyncGenerator<UIMessageChunk> {
     try {
-      for await (const { seq, chunk } of input.chunks) {
+      for await (const { seq, chunk, ackedSeq = 0 } of input.chunks) {
+        if (ackedSeq > ackSeq) {
+          ackSeq = ackedSeq;
+          folds = foldsWithoutPrefix();
+        }
         if (!(await fenceOk())) continue;
         // Replayed prefix already contiguous-acked, or a duplicate still pending.
         if (seq <= ackSeq || pending.has(seq)) continue;
