@@ -1777,9 +1777,10 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       });
       if (statusCode === 0) return await retire("nothing unsaved");
       // A user who came back while this ran keeps their VM running.
-      const idleMs = await daemonIdleMs(this.daemonUrl(handle));
+      // Measured before asking: the time the answer takes is not use.
       const quietFor =
         refreshedAt === null ? RETIRE_MARGIN_MS : Date.now() - refreshedAt;
+      const idleMs = await daemonIdleMs(this.daemonUrl(handle));
       if (idleMs !== null && idleMs < quietFor) return null;
       // The daemon's shutdown sync pushes the work, to a rescue branch when
       // the remote branch moved on.
