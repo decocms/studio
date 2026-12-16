@@ -1,8 +1,8 @@
 <h1 align="center">deco Studio</h1>
 
 <p align="center">
-<em>Open-source · TypeScript-first · Deploy anywhere</em><br/><br/>
-<b>Open-source private AI workspace for organizations.</b>
+<em>Open-source · Deploy anywhere</em><br/><br/>
+<b>Open-source context layer for AI agents and organizations.</b>
 </p>
 
 <p align="center">
@@ -20,7 +20,6 @@
 <a href="https://decocms.com/discord"><img alt="Discord" src="https://img.shields.io/badge/discord-join-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 <br/>
 <img alt="Model Context Protocol" src="https://img.shields.io/badge/MCP-control%20plane-black?style=flat-square">
-<img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white">
 <img alt="Bun" src="https://img.shields.io/badge/Bun-000000?style=flat-square&logo=bun&logoColor=white">
 <img alt="React 19" src="https://img.shields.io/badge/React%2019-61DAFB?style=flat-square&logo=react&logoColor=black">
 <img alt="Hono" src="https://img.shields.io/badge/Hono-E36002?style=flat-square&logo=hono&logoColor=white">
@@ -28,15 +27,15 @@
 <img alt="OpenTelemetry" src="https://img.shields.io/badge/OpenTelemetry-425CC7?style=flat-square&logo=opentelemetry&logoColor=white">
 </p>
 
-> **TL;DR:** Your team needs a secure internal vibecoding platform. You just found it. Configure agents with team context. Connect private MCPs once — share capabilities, not credentials. Keep the model layer interchangeable. Roll out across the organization with SSO, RBAC, audit logs, and cost controls — all through one MCP endpoint. Local-first. Self-host or use the cloud.
+> TL;DR: Studio is the open-source context layer for AI agents. Create connections and MCPs once, then give your agents access wherever they run. Share capabilities, not credentials, with SSO, RBAC, audit logs, and cost controls. Self-host or use the cloud.
 
 ---
 
 ## What is deco Studio?
 
-Studio packages the infrastructure behind an internal AI rollout: model routing, MCP authentication, agent configuration, SSO, RBAC, audit logs, and usage accounting. Your teams get chat. You keep control.
+Studio is the open-source context layer for AI agents. It provides model routing, MCP authentication, SSO, RBAC, audit logs, and usage accounting. Studio does not create agents or provide a conversational interface; deco Chat is a separate product.
 
-Under the hood it's one control plane for your AI agents — one MCP endpoint for all your agents, tools, and models. Agents package context, tools, and policy into something you publish to the organization. Connections give them governed access to your systems — GitHub, Slack, Postgres, Sentry, anything that speaks MCP — with tokens stored in an encrypted vault. Models stay interchangeable: OpenRouter or direct providers, chosen per agent and per tool.
+Studio connects tools and data through MCPs, giving agents governed access to systems such as GitHub, Slack, Postgres, and Sentry without sharing credentials. Create and manage connections and MCPs in Studio, then give your agent access wherever it runs. Models remain interchangeable through OpenRouter or direct providers.
 
 Start with one team. Standardize approved models, tools, and context. Expand across the organization without copying secrets or rebuilding the platform. Install locally and it stays private; sync to the cloud for remote access, team roles, and shared billing.
 
@@ -49,7 +48,7 @@ Start with one team. Standardize approved models, tools, and context. Expand acr
                             ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                           DECO STUDIO                           │
-│      Agents · Connections · Models · Vault · Observability      │
+│      MCPs   · Connections · Models · Vault · Observability      │
 └───────────────────────────┬─────────────────────────────────────┘
                             │
                             ▼
@@ -79,13 +78,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contributor setup and worktrees.
 
 ## What you get
 
-### Agents
-
-Package context, tools, and policy into an agent. Define instructions, add skills and files, grant approved MCP access, choose a model policy, then publish the agent to the organization. Each agent is its own MCP endpoint — callable from Cursor, Claude Desktop, your own code, or another agent. Agents compose, and every action is tracked with cost attribution.
-
 ### Connections
 
-Connect private systems once, securely. Register MCP servers at the organization level through a web UI with one-click OAuth — no JSON configs. Tokens live in the encrypted vault, and you grant tool-level access by organization, role, or agent. Share MCP capabilities — not credentials.
+Connect private systems once, securely. Register MCP servers at the organization level through a web UI with one-click OAuth — no JSON configs. Tokens live in the encrypted vault, and you grant tool-level access by organization or role. Share MCP capabilities with agents wherever they run — not credentials.
 
 As tool surfaces grow, Studio exposes **Virtual MCPs** — one endpoint, different strategies for which tools to surface:
 
@@ -95,15 +90,15 @@ As tool surfaces grow, Studio exposes **Virtual MCPs** — one endpoint, differe
 
 ### Models
 
-Keep the AI layer interchangeable. Use OpenRouter or connect Anthropic, OpenAI, Google, or any compatible provider directly — the best model for each agent and tool, behind one router. For coding work, engineers can link their own Claude Code or Codex session and use the subscription already authenticated on their machine.
+Keep the AI layer interchangeable. Use OpenRouter or connect Anthropic, OpenAI, Google, or any compatible provider directly — bringing models together, behind one router. For coding work, engineers can link their own Claude Code or Codex session and use the subscription already authenticated on their machine.
 
 ### Projects
 
-Projects bring agents and connections together around a goal. The project's UI adapts to what's inside — add a content agent and a CMS connection, the sidebar shows content management; add an analytics agent and a database, it shows dashboards and queries. The UI you see is the UI that's relevant for operating that project.
+Projects organize connections and context around a goal. The project's UI adapts to what's inside, showing the tools relevant to operating that project.
 
 ### Observability
 
-Account for every model and tool call. Trace the user, agent, model, tools, latency, errors, tokens, and cost for every thread. Break usage down by agent, connection, organization, or teammate — one dashboard.
+Account for model and tool calls. Trace users, models, tools, latency, errors, tokens, and cost. Break usage down by connection, organization, or teammate — one dashboard.
 
 ### From your desktop to your org
 
@@ -120,16 +115,15 @@ Account for every model and tool call. Trace the user, agent, model, tools, late
 
 | Capability | What it does |
 |---|---|
-| **Agents** | Package context, tools, and policy into publishable agents with cost attribution |
 | **Connections** | Route MCP traffic through one governed endpoint with auth, proxy, and encrypted token vault |
-| **Models** | Interchangeable AI layer — OpenRouter or direct providers, model policy per agent |
-| **Projects** | Organize agents and connections around goals with an adaptive UI |
+| **Models** | Interchangeable AI layer — OpenRouter or direct providers |
+| **Projects** | Organize connections and context around goals with an adaptive UI |
 | **Virtual MCPs** | Compose and expose governed toolsets as new MCP endpoints |
-| **Observability** | Traces, costs, errors, and latency per user, agent, and connection — one dashboard |
+| **Observability** | Traces, costs, errors, and latency per user and connection — one dashboard |
 | **Access Control** | SSO + RBAC via Better Auth — OAuth 2.1 and tool-scoped API keys per workspace/project |
 | **Multi-tenancy** | Organization/project isolation for config, credentials, policies, and audit logs |
 | **Bindings** | Capability contracts so tools target interfaces, not specific implementations |
-| **Store** | Discover and install agents, tools, and templates |
+| **Store** | Discover and install tools and templates |
 
 ---
 
@@ -300,7 +294,6 @@ Every box is optional except Studio and PostgreSQL — start small, turn on the 
 
 ## Roadmap
 
-- [ ] Agent marketplace — discover, hire, and compose agents
 - [ ] Declarative planning engine
 - [ ] Cost analytics and spend caps
 - [ ] Remote access from any browser
