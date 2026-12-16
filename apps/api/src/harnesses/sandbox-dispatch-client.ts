@@ -47,7 +47,11 @@ import {
   SANDBOX_UNREACHABLE_PREFIX,
   SUPERSEDED_TERMINAL_CODE,
 } from "@decocms/sandbox/dispatch/error-codes";
-import type { PodTermination } from "@decocms/sandbox/provider";
+import type {
+  EnsureOptions,
+  PodTermination,
+  Sandbox,
+} from "@decocms/sandbox/provider";
 import type { SandboxProvider } from "@decocms/sandbox/provider/agent-sandbox";
 import { isTransientStreamError } from "@/harnesses/decopilot/built-in-tools/subtask";
 import type { HarnessId, HarnessStreamInput } from "@/harnesses/lib/types";
@@ -196,7 +200,12 @@ export class SandboxUnreachableError extends Error {
    */
   readonly reason: string;
 
-  constructor(reason: string, infra?: string) {
+  constructor(
+    reason: string,
+    infra?: string,
+    /** Set when an open stream went silent: since when, epoch ms. */
+    readonly silentSince?: number,
+  ) {
     // Prefixed in the CONSTRUCTOR, so the marker `isTransientRunFailure` reads
     // downstream cannot be forgotten by a new throw site. See
     // SANDBOX_UNREACHABLE_PREFIX.
@@ -790,6 +799,7 @@ export class SandboxDispatchClient {
     // targets the pod that survived the continuation rather than one already
     // replaced. Written per attempt; read once, after the run settles.
     let lastHandle: string | null = null;
+    let recovered: Sandbox["recovered"];
     // Which kind of pod this attempt bound, known only once `ensureSandbox`
     // returns — see `sandboxStateInstruction`. Re-read per attempt: a
     // continuation lands on a replacement pod, which may be the other kind.
@@ -798,8 +808,10 @@ export class SandboxDispatchClient {
     const dispatchOnce = (
       resume: { reason: string } | null,
       revalidate: boolean,
+      recover: EnsureOptions["recover"],
     ): AsyncIterable<UIMessageChunk> =>
       (async function* () {
+        recovered = undefined;
         const sandbox = await ensureSandbox(
           {
             virtualMcpId,
@@ -808,6 +820,7 @@ export class SandboxDispatchClient {
             purpose: interactive ? "interactive" : "harness-run",
             // A continuation lost this sandbox; its claim surviving proves nothing.
             revalidate,
+            recover,
             // The longest silence in the run: pod boot, clone, and
             // (interactive) install. The chat has no per-thread stream here, so
             // this rides the org `/watch`. Only on a cold start — an
@@ -815,6 +828,7 @@ export class SandboxDispatchClient {
             // boot on every message made a warm resume look like a re-boot.
             onBound: (info) => {
               warmPoolAdopted = info.warmPoolAdopted;
+              recovered = info.recovered;
             },
             onColdStart: () => {
               markTurn(runId, "cold-start");
@@ -848,6 +862,7 @@ export class SandboxDispatchClient {
               identity,
               wireInput.agent.instructions,
               sandboxStateInstruction(warmPoolAdopted, wireInput.workspace),
+              recovered === "replaced" && REPLACED_SANDBOX_INSTRUCTION,
               orgOutputFallbackInstruction(input.threadId),
             ]
               .filter(Boolean)
@@ -893,6 +908,7 @@ export class SandboxDispatchClient {
         aborted: () => input.signal?.aborted === true,
         dispatchOnce,
         lastHandle: () => lastHandle,
+        recovered: () => recovered,
         describeTermination: async (handle) =>
           handle === null
             ? null
@@ -963,6 +979,7 @@ export async function* dispatchWithContinuation(args: {
   dispatchOnce: (
     resume: { reason: string } | null,
     revalidate: boolean,
+    recover: EnsureOptions["recover"],
   ) => AsyncIterable<UIMessageChunk>;
   /**
    * Ask the infrastructure why the sandbox went away, once it has. Answers the
@@ -976,6 +993,8 @@ export async function* dispatchWithContinuation(args: {
   describeTermination?: (handle: string | null) => Promise<string | null>;
   /** The handle the failed attempt ran on, for `describeTermination`. */
   lastHandle?: () => string | null;
+  /** What the failed attempt's ensure did about the silence before it. */
+  recovered?: () => Sandbox["recovered"];
   /** Consecutive no-progress dispatches allowed. */
   maxAttempts?: number;
   /** Dispatches allowed in total, progress or not. */
@@ -987,6 +1006,7 @@ export async function* dispatchWithContinuation(args: {
   let forwardedStart = resume !== null;
   /** Consecutive failures whose dispatch streamed nothing. */
   let stalled = 0;
+  let recover: EnsureOptions["recover"];
 
   for (let attempt = 1; ; attempt++) {
     let progressed = false;
@@ -994,6 +1014,7 @@ export async function* dispatchWithContinuation(args: {
       for await (const chunk of args.dispatchOnce(
         resume,
         attempt > 1 || args.resume !== null,
+        recover,
       )) {
         progressed = true;
         if ((chunk as { type?: string }).type === "start") {
@@ -1006,6 +1027,18 @@ export async function* dispatchWithContinuation(args: {
     } catch (err) {
       if (args.aborted()) throw err;
       stalled = progressed ? 0 : stalled + 1;
+      const silentSince =
+        err instanceof SandboxUnreachableError ? err.silentSince : undefined;
+      // Restarting the sandbox did not help, so a new one gets an attempt of
+      // its own. Only a provider that restarts reports it.
+      const replace =
+        silentSince !== undefined &&
+        !progressed &&
+        args.recovered?.() === "restarted";
+      recover =
+        silentSince === undefined
+          ? undefined
+          : { step: replace ? "replace" : "restart", silentSince };
       const infra =
         err instanceof SandboxUnreachableError
           ? ((await args
@@ -1015,7 +1048,7 @@ export async function* dispatchWithContinuation(args: {
       if (
         isRunSuperseded(err) ||
         !(err instanceof SandboxUnreachableError) ||
-        stalled >= maxAttempts ||
+        (stalled >= maxAttempts && !replace) ||
         attempt >= maxTotalAttempts
       ) {
         // Out of attempts — this message is the run's error terminal, what the user reads.
@@ -1039,6 +1072,13 @@ export async function* dispatchWithContinuation(args: {
     }
   }
 }
+
+/** Whatever the turn had done: an earlier turn's unpushed work is gone too. */
+const REPLACED_SANDBOX_INSTRUCTION =
+  "Your previous sandbox stopped responding and was REPLACED by a new one, " +
+  "which has only what had been pushed to git. Files and edits that were not " +
+  "pushed, yours or the user's, may be missing. Check the checkout rather than " +
+  "trusting your memory of them, and tell the user this happened.";
 
 /**
  * What the harness is told about the pod it is running in — the one fact about
@@ -1691,13 +1731,12 @@ export async function* ndjsonLines(
       }
     }
   };
-  const reader = (body as unknown as AsyncIterable<Uint8Array>)[
-    Symbol.asyncIterator
-  ]();
+  const reader = body.getReader();
   try {
     for (;;) {
+      const lastRead = Date.now();
       const idle = new AbortController();
-      const next = reader.next().then((r) => {
+      const next = reader.read().then((r) => {
         idle.abort();
         return r;
       });
@@ -1723,6 +1762,8 @@ export async function* ndjsonLines(
         throw new SandboxUnreachableError(
           `no output from the sandbox for ${DAEMON_SILENCE_TIMEOUT_MS / 1000}s ` +
             `(its keepalive is every 15s, so the pod is gone)`,
+          undefined,
+          lastRead,
         );
       }
       // The read resolved first and aborted the timer; loop for the next one.
@@ -1741,8 +1782,9 @@ export async function* ndjsonLines(
     yield* drain(false);
   } finally {
     // Close the socket on every exit path — a thrown silence timeout otherwise
-    // leaves the request (and the daemon's run) hanging behind us.
-    await reader.return?.().catch(() => {});
+    // leaves the request (and the daemon's run) hanging behind us. `cancel`, not
+    // an iterator's `return`: that one waits for the read that never settles.
+    await reader.cancel().catch(() => {});
   }
 }
 

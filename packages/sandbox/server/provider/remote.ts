@@ -411,6 +411,7 @@ export class RemoteSandboxProvider implements SandboxProvider {
       warmPoolAdopted: out.warmPoolAdopted,
       provider: out.provider,
       ...(out.placement && { placement: out.placement }),
+      ...(out.recovered && { recovered: out.recovered }),
     };
   }
 
