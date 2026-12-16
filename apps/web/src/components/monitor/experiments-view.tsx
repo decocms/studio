@@ -32,6 +32,7 @@ import {
 } from "@/hooks/use-blocks-v8-project";
 import { useT } from "@/i18n/use-t.ts";
 import {
+  ExperimentConfirmDialog,
   ExperimentRow,
   ExperimentsTab,
 } from "@/layouts/main-panel-tabs/experiments-tab";
@@ -346,6 +347,10 @@ function LiveAndEarlierExperiments({
   });
   const update = useUpdateExperiment(site);
   const del = useDeleteExperiment(site);
+  const [deleting, setDeleting] = useState<{
+    kind: "delete";
+    key: string;
+  } | null>(null);
   // Kept with the `?test=` it was opened over, so Back and Forward to a live
   // test show that test.
   const { name: liveTest } = useOpenTestSearch();
@@ -404,15 +409,8 @@ function LiveAndEarlierExperiments({
                 actions={{
                   onStatusChange: (status) =>
                     update.mutate({ key: experiment.key, status }),
-                  onDelete: () => {
-                    if (
-                      window.confirm(
-                        t("experiments.deleteConfirm", { key: experiment.key }),
-                      )
-                    ) {
-                      del.mutate(experiment.key);
-                    }
-                  },
+                  onDelete: () =>
+                    setDeleting({ kind: "delete", key: experiment.key }),
                 }}
               />
             ))}
@@ -420,10 +418,18 @@ function LiveAndEarlierExperiments({
         </section>
       )}
       {isError && !data && (
-        <p className="text-meta px-4 pb-4" role="status">
+        <p
+          className="text-meta px-4 pb-4 group-has-data-[slot=experiment-live-detail]/experiments:hidden"
+          role="status"
+        >
           {t("monitor.experiments.earlier.unreadable")}
         </p>
       )}
+      <ExperimentConfirmDialog
+        confirm={deleting}
+        onClose={() => setDeleting(null)}
+        onConfirm={({ key }) => del.mutate(key)}
+      />
     </div>
   );
 }

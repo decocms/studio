@@ -1633,7 +1633,51 @@ export function ExperimentRow({
   );
 }
 
-type PendingConfirm = { kind: "delete" | "implement"; key: string } | null;
+type PendingConfirm = { kind: "delete" | "implement"; key: string };
+
+/** Asks before deleting or implementing an experiment. */
+export function ExperimentConfirmDialog({
+  confirm,
+  onClose,
+  onConfirm,
+}: {
+  confirm: PendingConfirm | null;
+  onClose: () => void;
+  onConfirm: (confirm: PendingConfirm) => void;
+}) {
+  const t = useT();
+  // Keeps the question on screen while the dialog animates out.
+  const [asked, setAsked] = useState(confirm);
+  if (confirm && confirm !== asked) setAsked(confirm);
+  return (
+    <AlertDialog open={!!confirm} onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {asked?.kind === "delete"
+              ? t("experiments.deleteTitle")
+              : t("experiments.implementTitle")}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {asked?.kind === "delete"
+              ? t("experiments.deleteConfirm", { key: asked.key })
+              : t("experiments.implementConfirm", { key: asked?.key ?? "" })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>
+            {t("experiments.dialog.cancel")}
+          </AlertDialogCancel>
+          <AlertDialogAction onClick={() => confirm && onConfirm(confirm)}>
+            {asked?.kind === "delete"
+              ? t("experiments.action.delete")
+              : t("experiments.implementProceed")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
 
 function ExperimentsTabV2({
   virtualMcpId,
@@ -1658,7 +1702,7 @@ function ExperimentsTabV2({
   const setOpenKey = studioTest?.set ?? setOwnKey;
   const [statusFilter, setStatusFilter] = useState<ExperimentStatus[]>([]);
   const [search, setSearch] = useState("");
-  const [confirm, setConfirm] = useState<PendingConfirm>(null);
+  const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
 
   const { data: experiments, isLoading } = useExperiments(siteSlug ?? "");
   const update = useUpdateExperiment(siteSlug ?? "");
@@ -1687,45 +1731,18 @@ function ExperimentsTabV2({
   });
 
   const confirmDialog = (
-    <AlertDialog
-      open={!!confirm}
-      onOpenChange={(open) => !open && setConfirm(null)}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {confirm?.kind === "delete"
-              ? t("experiments.deleteTitle")
-              : t("experiments.implementTitle")}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {confirm?.kind === "delete"
-              ? t("experiments.deleteConfirm", { key: confirm.key })
-              : t("experiments.implementConfirm", { key: confirm?.key ?? "" })}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>
-            {t("experiments.dialog.cancel")}
-          </AlertDialogCancel>
-          <AlertDialogAction
-            onClick={() => {
-              if (!confirm) return;
-              if (confirm.kind === "delete") {
-                del.mutate(confirm.key);
-                if (openKey === confirm.key) setOpenKey(null);
-              } else {
-                implement.mutate(confirm.key);
-              }
-            }}
-          >
-            {confirm?.kind === "delete"
-              ? t("experiments.action.delete")
-              : t("experiments.implementProceed")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ExperimentConfirmDialog
+      confirm={confirm}
+      onClose={() => setConfirm(null)}
+      onConfirm={({ kind, key }) => {
+        if (kind === "delete") {
+          del.mutate(key);
+          if (openKey === key) setOpenKey(null);
+        } else {
+          implement.mutate(key);
+        }
+      }}
+    />
   );
 
   const opened = experiments?.find((e) => e.key === openKey) ?? null;
