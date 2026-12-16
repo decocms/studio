@@ -51,6 +51,7 @@ import {
 import {
   harnessRunsInSandbox,
   isRunSuperseded,
+  RunDetachedError,
   SandboxDispatchClient,
 } from "@/harnesses/sandbox-dispatch-client";
 import { RUN_CLASS_METADATA_KEY } from "@/dispatch-queue/run-priority";
@@ -1814,6 +1815,8 @@ async function prepareRun(
               });
               return;
             }
+            // Still running in its sandbox; another pod continues it.
+            if (error instanceof RunDetachedError) return;
             // A takeover is the successor's terminal to write, not ours.
             if (isRunSuperseded(error)) {
               console.log(
