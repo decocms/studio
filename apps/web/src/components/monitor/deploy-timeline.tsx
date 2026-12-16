@@ -1,10 +1,18 @@
 /**
- * The deploys themselves, two weeks of them: one lane per project, each
- * deploy a dot at the moment it shipped, a rollout a diamond. Hover a dot for
- * what shipped, who shipped it and when.
+ * The deploys themselves, two weeks of them: one lane per project. Deploys of
+ * the same day share one dot with their count, a rollout a diamond, so
+ * neighbours never pile into overlapping marks. Hover a dot for what shipped,
+ * who shipped it and when; click it for the day's whole list.
  */
 
 import { useState } from "react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@decocms/ui/components/dialog.tsx";
 import {
   Tooltip,
   TooltipContent,
@@ -17,6 +25,9 @@ import type { Deploy } from "./board";
 
 const DAY_MS = 86_400_000;
 const DAYS = 14;
+// One mark per day, in the middle of the day's column, stays clear of the next one.
+const BUCKET_MS = DAY_MS;
+const TIP_ROWS = 3;
 
 const startOfDay = (ms: number) => {
   const d = new Date(ms);
@@ -24,35 +35,142 @@ const startOfDay = (ms: number) => {
   return d.getTime();
 };
 
-function Tip({
-  deploy,
-  showProject,
-}: {
-  deploy: Deploy;
-  showProject: boolean;
-}) {
-  const t = useT();
-  const when = new Date(deploy.at).toLocaleString(undefined, {
-    weekday: "short",
+interface Group {
+  key: string;
+  kind: Deploy["kind"];
+  /** Where its mark sits inside the day's column. */
+  at: number;
+  deploys: Deploy[];
+}
+
+/** The lane's deploys, one group per day and kind, newest first inside. */
+function groupDeploys(deploys: readonly Deploy[], start: number) {
+  const groups = new Map<string, Group>();
+  for (const deploy of deploys) {
+    const bucket = Math.floor((Date.parse(deploy.at) - start) / BUCKET_MS);
+    const key = `${deploy.kind}:${bucket}`;
+    const group = groups.get(key) ?? {
+      key,
+      kind: deploy.kind,
+      // A rollout sits beside the day's deploys, not on top of them.
+      at:
+        start +
+        bucket * BUCKET_MS +
+        BUCKET_MS * (deploy.kind === "rollout" ? 0.8 : 0.5),
+      deploys: [],
+    };
+    group.deploys.push(deploy);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    group.deploys.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  }
+  return [...groups.values()];
+}
+
+const dayOf = (group: Group, weekday: "short" | "long") =>
+  new Date(group.at).toLocaleDateString(undefined, {
+    weekday,
     day: "numeric",
     month: "short",
+  });
+
+const timeOf = (deploy: Deploy) =>
+  new Date(deploy.at).toLocaleTimeString(undefined, {
     hour: "2-digit",
     minute: "2-digit",
   });
+
+function useGroupName() {
+  const t = useT();
+  return (group: Group) => {
+    const count = group.deploys.length;
+    if (group.kind === "rollout") {
+      return count > 1
+        ? t("monitor.deploys.rollouts", { count })
+        : t("monitor.chart.rollout");
+    }
+    return count > 1
+      ? t("monitor.deploys.group", { count })
+      : t("monitor.chart.deploy");
+  };
+}
+
+function Tip({ group, showProject }: { group: Group; showProject: boolean }) {
+  const t = useT();
+  const name = useGroupName();
+  const shown = group.deploys.slice(0, TIP_ROWS);
+  const rest = group.deploys.length - shown.length;
   return (
-    <div className="flex max-w-72 flex-col gap-0.5">
+    <div className="flex max-w-72 flex-col gap-2">
       <span className="text-xs text-muted-foreground">
-        {deploy.kind === "rollout"
-          ? t("monitor.chart.rollout")
-          : t("monitor.chart.deploy")}{" "}
-        · {when}
+        {name(group)} · {dayOf(group, "short")}
       </span>
-      <span className="text-sm font-medium">{deploy.message}</span>
+      {shown.map((deploy) => (
+        <div key={deploy.id} className="flex flex-col gap-0.5">
+          <span className="line-clamp-2 text-sm font-medium">
+            {deploy.message}
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {timeOf(deploy)} · {deploy.author}
+            {showProject && ` · ${deploy.projectTitle}`}
+          </span>
+        </div>
+      ))}
+      {rest > 0 && (
+        <span className="text-xs text-muted-foreground">
+          {t("monitor.deploys.more", { count: rest })}
+        </span>
+      )}
       <span className="text-xs text-muted-foreground">
-        {deploy.author}
-        {showProject && ` · ${deploy.projectTitle}`}
+        {t("monitor.deploys.openDay")}
       </span>
     </div>
+  );
+}
+
+/** Every deploy of the dot's day, newest first. */
+function DayDialog({
+  group,
+  lane,
+  showProject,
+  onClose,
+}: {
+  group: Group;
+  lane: string;
+  showProject: boolean;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const name = useGroupName();
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            {name(group)} · {dayOf(group, "long")}
+          </DialogTitle>
+          <DialogDescription>
+            {showProject ? lane : t("monitor.deploys.caption")}
+          </DialogDescription>
+        </DialogHeader>
+        <ul className="-mx-6 max-h-[60vh] divide-y divide-border overflow-y-auto border-y border-border">
+          {group.deploys.map((deploy) => (
+            <li key={deploy.id} className="flex gap-4 px-6 py-3">
+              <span className="w-12 shrink-0 pt-px text-sm text-muted-foreground tabular-nums">
+                {timeOf(deploy)}
+              </span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-sm font-medium break-words text-foreground">
+                  {deploy.message}
+                </span>
+                <span className="text-meta">{deploy.author}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -65,6 +183,7 @@ export function DeployTimeline({
   showProject: boolean;
 }) {
   const t = useT();
+  const [open, setOpen] = useState<{ group: Group; lane: string } | null>(null);
   // The window ends at first render; a re-render must not slide it.
   const [end] = useState(() => Date.now());
   const start = startOfDay(end) - (DAYS - 1) * DAY_MS;
@@ -111,64 +230,92 @@ export function DeployTimeline({
         </ul>
       }
     >
-      <div className="flex flex-col">
-        {lanes.map((lane) => (
-          <div
-            key={lane}
-            className="flex h-10 items-center gap-3 border-b border-border/50"
-          >
+      {/* On a phone two weeks don't fit the card: the days scroll, the project stays. */}
+      <div className="-mx-4 overflow-x-auto px-4">
+        <div className="flex min-w-[520px] flex-col">
+          {lanes.map((lane) => (
+            <div
+              key={lane}
+              className="flex h-10 items-center gap-3 border-b border-border/50"
+            >
+              {showProject && (
+                <span className="sticky left-0 z-10 w-32 shrink-0 truncate bg-card text-sm text-muted-foreground">
+                  {lane}
+                </span>
+              )}
+              <div className="relative h-full flex-1">
+                {grid}
+                {groupDeploys(
+                  inRange.filter(
+                    (d) => !showProject || d.projectTitle === lane,
+                  ),
+                  start,
+                ).map((group) => {
+                  const count = group.deploys.length;
+                  return (
+                    <Tooltip key={group.key}>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={
+                            count > 1
+                              ? t("monitor.deploys.group", { count })
+                              : group.deploys[0]?.message
+                          }
+                          className={cn(
+                            "focus-ring absolute top-1/2 flex cursor-pointer -translate-x-1/2 -translate-y-1/2 items-center justify-center border-2 border-background transition-transform hover:scale-125",
+                            group.kind === "rollout"
+                              ? "size-3 rotate-45 rounded-[2px] bg-foreground"
+                              : count > 1
+                                ? "h-4 min-w-4 rounded-full bg-chart-1 px-1 text-[10px] leading-none font-medium text-background tabular-nums"
+                                : "size-3 rounded-full bg-chart-1",
+                          )}
+                          style={{ left: x(group.at) }}
+                          onClick={() => setOpen({ group, lane })}
+                        >
+                          {group.kind !== "rollout" && count > 1 ? count : null}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        <Tip group={group} showProject={showProject} />
+                      </TooltipContent>
+                    </Tooltip>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          <div className="flex h-6 items-end gap-3">
             {showProject && (
-              <span className="w-32 shrink-0 truncate text-sm text-muted-foreground">
-                {lane}
-              </span>
+              <span className="sticky left-0 z-10 w-32 shrink-0 bg-card" />
             )}
             <div className="relative h-full flex-1">
-              {grid}
-              {inRange
-                .filter((d) => !showProject || d.projectTitle === lane)
-                .map((deploy) => (
-                  <Tooltip key={deploy.id}>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label={deploy.message}
-                        className={cn(
-                          "focus-ring absolute top-1/2 -translate-x-1/2 -translate-y-1/2 border-2 border-background transition-transform hover:scale-150",
-                          deploy.kind === "rollout"
-                            ? "size-3 rotate-45 rounded-[2px] bg-foreground hover:rotate-45"
-                            : "size-3 rounded-full bg-chart-1",
-                        )}
-                        style={{ left: x(Date.parse(deploy.at)) }}
-                      />
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <Tip deploy={deploy} showProject={showProject} />
-                    </TooltipContent>
-                  </Tooltip>
-                ))}
+              {days.map((day, i) =>
+                i % 2 === 0 || days.length <= 7 ? (
+                  <span
+                    key={day}
+                    className="text-meta absolute bottom-0 -translate-x-1/2 whitespace-nowrap"
+                    style={{ left: x(day + DAY_MS / 2) }}
+                  >
+                    {new Date(day).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </span>
+                ) : null,
+              )}
             </div>
-          </div>
-        ))}
-        <div className="flex h-6 items-end gap-3">
-          {showProject && <span className="w-32 shrink-0" />}
-          <div className="relative h-full flex-1">
-            {days.map((day, i) =>
-              i % 2 === 0 || days.length <= 7 ? (
-                <span
-                  key={day}
-                  className="text-meta absolute bottom-0 -translate-x-1/2 whitespace-nowrap"
-                  style={{ left: x(day + DAY_MS / 2) }}
-                >
-                  {new Date(day).toLocaleDateString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                  })}
-                </span>
-              ) : null,
-            )}
           </div>
         </div>
       </div>
+      {open && (
+        <DayDialog
+          group={open.group}
+          lane={open.lane}
+          showProject={showProject}
+          onClose={() => setOpen(null)}
+        />
+      )}
     </MetricCard>
   );
 }

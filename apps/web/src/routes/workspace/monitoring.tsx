@@ -16,6 +16,7 @@ import {
   type MonitorView,
   useSiteProjects,
 } from "@/components/monitor/monitor-views";
+import { OWN_ORG } from "@/components/monitor/monitor-org";
 import { MonitorOrgContext } from "@/components/monitor/monitor-org-context";
 import { useLiveBoard } from "@/components/monitor/use-live-board";
 import { beginMonitorVisit } from "@/components/monitor/ask-data";
@@ -23,6 +24,7 @@ import {
   DESTINATION_ROUTE,
   PROJECT_ROUTE,
 } from "@/hooks/use-destination-route";
+import { useOrderMonitorAdminOrgs } from "@/hooks/use-order-monitor";
 import { useScopeId } from "@/hooks/use-project-scope";
 import { isScopableProject } from "@decocms/shared/sdk";
 import { useProjectContext } from "@/sdk";
@@ -171,10 +173,16 @@ function MonitoringContent() {
     }
   };
 
+  // An admin org opens on all its customers; a project, a project filter or
+  // the own-org pick keeps it on its own board.
+  const admin = useOrderMonitorAdminOrgs(org.slug);
+  const picked =
+    selection.customer ??
+    (admin.data?.isAdmin && !routeId && !selection.project ? "all" : OWN_ORG);
   // Another org's numbers are the Overview's only: the other tabs read your own.
   const customer =
-    (selection.view ?? "metrics") === "metrics"
-      ? selection.customer
+    (selection.view ?? "metrics") === "metrics" && picked !== OWN_ORG
+      ? picked
       : undefined;
   return (
     <MonitorOrgContext.Provider value={customer}>
