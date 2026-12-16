@@ -877,26 +877,30 @@ describe("org-scoped API coexistence", () => {
     }
   });
 
-  it("proxy refresh adds no secret to a grant saved with a request-supplied endpoint", async () => {
+  /** POST /oauth-token as a member, the way the browser saves a grant. */
+  function saveGrant(body: Record<string, unknown>) {
+    return app.fetch(
+      new Request(
+        "http://studio.localhost/api/org_1/connections/conn_oauth/oauth-token",
+        {
+          method: "POST",
+          headers: { ...member, "Content-Type": "application/json" },
+          body: JSON.stringify({ accessToken: "at", ...body }),
+        },
+      ),
+    );
+  }
+
+  it("proxy refresh never follows a request-supplied endpoint", async () => {
     await seedOAuthConnection();
     const { tokenRequests, fetchSpy } = serveChangingOrigin();
     try {
       // A member saves a grant pointing refreshes at a URL of their choice.
-      const saved = await app.fetch(
-        new Request(
-          "http://studio.localhost/api/org_1/connections/conn_oauth/oauth-token",
-          {
-            method: "POST",
-            headers: { ...member, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              accessToken: "at",
-              refreshToken: "rt",
-              clientId: "some-other-client",
-              tokenEndpoint: "https://198.51.100.7/token",
-            }),
-          },
-        ),
-      );
+      const saved = await saveGrant({
+        refreshToken: "rt",
+        clientId: "some-other-client",
+        tokenEndpoint: "https://198.51.100.7/token",
+      });
       expect(saved.status).toBe(200);
 
       const res = await tokenRequest(
@@ -904,11 +908,56 @@ describe("org-scoped API coexistence", () => {
         member,
       );
       expect(res.status).toBe(200);
-      expect(tokenRequests).toHaveLength(1);
+      // The refresh (and the secret the proxy adds) goes to the endpoint
+      // discovered for the connection, not the saved one.
+      expect(tokenRequests.map((r) => r.url)).toEqual([
+        "https://203.0.113.10/token",
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("a request-supplied endpoint never ends up holding the hand-registered secret", async () => {
+    await seedOAuthConnection();
+    const { tokenRequests, fetchSpy } = serveChangingOrigin();
+    const vault = new CredentialVault(getSettings().encryptionKey);
+    const storage = new DownstreamTokenStorage(database.db, vault);
+    try {
+      // 1. Another client id, so the request's endpoint is stored as given.
       expect(
-        new URLSearchParams(tokenRequests[0]!.body).has("client_secret"),
-      ).toBe(false);
-      expect(tokenRequests[0]!.body).not.toContain("secret-xyz");
+        (
+          await saveGrant({
+            refreshToken: "rt",
+            clientId: "some-other-client",
+            tokenEndpoint: "https://198.51.100.7/token",
+          })
+        ).status,
+      ).toBe(200);
+      expect((await storage.get("conn_oauth"))?.tokenEndpointSource).toBe(
+        "client_supplied",
+      );
+
+      // 2. The hand-registered client id, no secret: the server fills the
+      // secret in, and must not pair it with the endpoint stored in step 1.
+      expect(
+        (await saveGrant({ refreshToken: "rt", clientId: "client-abc" }))
+          .status,
+      ).toBe(200);
+      const grant = await storage.get("conn_oauth");
+      expect(grant?.clientSecret).toBe("secret-xyz");
+      expect(grant?.tokenEndpoint).toBe("https://203.0.113.10/token");
+      expect(grant?.tokenEndpointSource).toBe("server_discovered");
+
+      // 3. Neither refresh path sends anything to the supplied endpoint.
+      const res = await tokenRequest(
+        { grant_type: "refresh_token", refresh_token: "rt" },
+        member,
+      );
+      expect(res.status).toBe(200);
+      expect(
+        tokenRequests.filter((r) => r.url.startsWith("https://198.51.100.7")),
+      ).toEqual([]);
     } finally {
       fetchSpy.mockRestore();
     }

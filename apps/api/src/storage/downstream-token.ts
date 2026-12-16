@@ -7,7 +7,7 @@
 
 import type { Kysely } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
-import type { Database, DownstreamToken } from "./types";
+import type { Database, DownstreamToken, TokenEndpointSource } from "./types";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 
 /**
@@ -23,6 +23,39 @@ export interface DownstreamTokenData {
   clientId: string | null;
   clientSecret: string | null;
   tokenEndpoint: string | null;
+  /**
+   * Where `tokenEndpoint` came from. Left out, the row reads as unknown,
+   * which refresh treats like `client_supplied`.
+   */
+  tokenEndpointSource?: TokenEndpointSource | null;
+}
+
+const TOKEN_ENDPOINT_SOURCES: readonly TokenEndpointSource[] = [
+  "proxy_pinned",
+  "server_discovered",
+  "server_configured",
+  "client_supplied",
+];
+
+function parseTokenEndpointSource(
+  value: string | null | undefined,
+): TokenEndpointSource | null {
+  return TOKEN_ENDPOINT_SOURCES.find((source) => source === value) ?? null;
+}
+
+/**
+ * Whether Studio's server code chose this token endpoint, so a client secret
+ * Studio holds may go there. An endpoint from a request body, or from a row
+ * saved before sources were recorded, is not.
+ */
+export function isServerControlledTokenEndpoint(
+  source: TokenEndpointSource | null | undefined,
+): boolean {
+  return (
+    source === "proxy_pinned" ||
+    source === "server_discovered" ||
+    source === "server_configured"
+  );
 }
 
 /**
@@ -58,6 +91,9 @@ export class DownstreamTokenStorage {
       ? await this.vault.encrypt(data.clientSecret)
       : null;
     const expiresAt = data.expiresAt?.toISOString() ?? null;
+    const tokenEndpointSource = data.tokenEndpoint
+      ? (data.tokenEndpointSource ?? null)
+      : null;
 
     // Atomic upsert on the connectionId unique index — race-free under concurrent calls.
     const row = await this.db
@@ -72,6 +108,7 @@ export class DownstreamTokenStorage {
         clientId: data.clientId,
         clientSecret: encryptedClientSecret,
         tokenEndpoint: data.tokenEndpoint,
+        tokenEndpointSource,
         createdAt: now as unknown as string,
         updatedAt: now as unknown as string,
       })
@@ -84,6 +121,7 @@ export class DownstreamTokenStorage {
           clientId: data.clientId,
           clientSecret: encryptedClientSecret,
           tokenEndpoint: data.tokenEndpoint,
+          tokenEndpointSource,
           updatedAt: now,
         }),
       )
@@ -102,6 +140,7 @@ export class DownstreamTokenStorage {
       clientId: data.clientId,
       clientSecret: data.clientSecret,
       tokenEndpoint: data.tokenEndpoint,
+      tokenEndpointSource,
     };
   }
 
@@ -154,6 +193,7 @@ export interface RawDownstreamTokenRow {
   clientId: string | null;
   clientSecret: string | null;
   tokenEndpoint: string | null;
+  tokenEndpointSource?: string | null;
 }
 
 /**
@@ -189,6 +229,7 @@ export async function decryptDownstreamTokenRow(
       clientId: row.clientId,
       clientSecret,
       tokenEndpoint: row.tokenEndpoint,
+      tokenEndpointSource: parseTokenEndpointSource(row.tokenEndpointSource),
     };
   } catch (error) {
     console.warn("[DownstreamToken] failed to decrypt token row", {

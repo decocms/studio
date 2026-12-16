@@ -1164,6 +1164,8 @@ export interface DownstreamTokenTable {
   clientId: string | null;
   clientSecret: string | null; // Encrypted
   tokenEndpoint: string | null;
+  /** A {@link TokenEndpointSource}; NULL on rows saved before it existed. */
+  tokenEndpointSource: string | null;
 }
 
 export interface ConnectionWorkloadTokenTable {
@@ -1253,7 +1255,23 @@ export interface DownstreamToken {
   clientId: string | null;
   clientSecret: string | null;
   tokenEndpoint: string | null;
+  /** Where `tokenEndpoint` came from; absent or null means unknown. */
+  tokenEndpointSource?: TokenEndpointSource | null;
 }
+
+/**
+ * Where a grant's token endpoint came from. Only server code sets it.
+ * - `proxy_pinned`: the endpoint the OAuth proxy pinned when the user
+ *   authorized (or a refresh at that endpoint).
+ * - `server_discovered`: Studio's own discovery from the connection URL.
+ * - `server_configured`: fixed by Studio's code, as for git providers.
+ * - `client_supplied`: named in a request body.
+ */
+export type TokenEndpointSource =
+  | "proxy_pinned"
+  | "server_discovered"
+  | "server_configured"
+  | "client_supplied";
 
 // ============================================================================
 // Database Schema

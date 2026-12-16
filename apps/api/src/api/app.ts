@@ -126,8 +126,10 @@ import { createDecopilotRoutes } from "./routes/decopilot/routes";
 import { createDownstreamTokenRoutes } from "./routes/downstream-token";
 import {
   DownstreamTokenStorage,
+  isServerControlledTokenEndpoint,
   type DownstreamTokenData,
 } from "../storage/downstream-token";
+import type { TokenEndpointSource } from "../storage/types";
 import { resolveOriginTokenEndpoint } from "../oauth/resolve-token-endpoint";
 import {
   createLogDeprecatedRoute,
@@ -810,6 +812,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   let uninjectedRegisterBody: string | undefined;
   let tokenAuthMethods = endpoints.token_endpoint_auth_methods_supported;
   let pinnedTokenEndpoint: string | null = null;
+  let pinnedTokenEndpointSource: TokenEndpointSource | null = null;
   if (
     endpoint === "token" &&
     (c.req.method !== "POST" ||
@@ -856,12 +859,16 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       // The code or refresh token only goes where the connection's grant
       // was pinned, never to a token endpoint this request's metadata names.
       const grantType = formData.get("grant_type");
-      let pin: { tokenEndpoint: string; authMethods?: unknown } | null = null;
+      let pin: {
+        tokenEndpoint: string;
+        authMethods?: unknown;
+        source: TokenEndpointSource;
+      } | null = null;
       // Whether a hand-registered secret may go to the pinned endpoint.
       let secretBound = false;
       if (grantType === "authorization_code") {
         const verifier = formData.get("code_verifier");
-        pin =
+        const pinned =
           typeof verifier === "string" && verifier
             ? await new AuthorizationPins(ctx.db).consume(
                 connection.organization_id,
@@ -869,29 +876,40 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
                 verifier,
               )
             : null;
+        pin = pinned ? { ...pinned, source: "proxy_pinned" } : null;
         secretBound = true;
       } else if (grantType === "refresh_token") {
         const stored = await new DownstreamTokenStorage(ctx.db, ctx.vault)
           .get(connectionId)
           .catch(() => null);
         const storedEndpoint = stored?.tokenEndpoint;
-        pin =
-          storedEndpoint && !storedEndpoint.includes("/oauth-proxy/")
-            ? {
-                tokenEndpoint: storedEndpoint,
-                authMethods:
-                  endpoints.token_endpoint === storedEndpoint
-                    ? endpoints.token_endpoint_auth_methods_supported
-                    : undefined,
-              }
-            : null;
-        // Only a grant saved with the hand-registered secret was bound to a
-        // server-side endpoint; a row saved from a request body was not.
-        const handSecret = handRegisteredClientSecret(
-          connection.oauth_config,
-          stored?.clientId,
-        );
-        secretBound = !!handSecret && stored?.clientSecret === handSecret;
+        if (
+          storedEndpoint &&
+          !storedEndpoint.includes("/oauth-proxy/") &&
+          stored?.tokenEndpointSource &&
+          isServerControlledTokenEndpoint(stored.tokenEndpointSource)
+        ) {
+          // The endpoint the grant was issued through.
+          pin = {
+            tokenEndpoint: storedEndpoint,
+            authMethods:
+              endpoints.token_endpoint === storedEndpoint
+                ? endpoints.token_endpoint_auth_methods_supported
+                : undefined,
+            source: stored.tokenEndpointSource,
+          };
+        } else if (stored && endpoints.token_endpoint) {
+          // A request body named the stored endpoint (or the row predates
+          // sources), so a member may have pointed it anywhere: refresh at
+          // the endpoint discovered server-side for this connection.
+          pin = {
+            tokenEndpoint: endpoints.token_endpoint,
+            authMethods: endpoints.token_endpoint_auth_methods_supported,
+            source: "server_discovered",
+          };
+        }
+        // Either way Studio's server code chose the endpoint.
+        secretBound = !!pin;
       } else {
         return c.json({ error: "unsupported_grant_type" }, 400);
       }
@@ -913,6 +931,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       targetUrl.search = reqUrl.search;
       originEndpointUrl = pin.tokenEndpoint;
       pinnedTokenEndpoint = pin.tokenEndpoint;
+      pinnedTokenEndpointSource = pin.source;
       tokenAuthMethods = pin.authMethods;
       const cidRaw = formData.get("client_id");
       const csRaw = formData.get("client_secret");
@@ -1087,12 +1106,17 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
         // Prefer the origin's real token endpoint so future refreshes don't
         // self-loop through the proxy.
         let tokenEndpoint: string | null = pinnedTokenEndpoint;
-        try {
-          tokenEndpoint ??=
-            (await resolveOriginTokenEndpoint(connection.connection_url)) ??
-            originEndpointUrl;
-        } catch {
-          tokenEndpoint = originEndpointUrl;
+        let tokenEndpointSource: TokenEndpointSource | null =
+          pinnedTokenEndpointSource;
+        if (!tokenEndpoint) {
+          tokenEndpointSource = "server_discovered";
+          try {
+            tokenEndpoint =
+              (await resolveOriginTokenEndpoint(connection.connection_url)) ??
+              originEndpointUrl;
+          } catch {
+            tokenEndpoint = originEndpointUrl;
+          }
         }
         const tokenData: DownstreamTokenData = {
           connectionId,
@@ -1106,6 +1130,7 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
           clientId: capturedClientId,
           clientSecret: capturedClientSecret,
           tokenEndpoint,
+          tokenEndpointSource,
         };
         const tokenStorage = new DownstreamTokenStorage(ctx.db, ctx.vault);
         await tokenStorage.upsert(tokenData);

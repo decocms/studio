@@ -1,5 +1,8 @@
 import { describe, it, expect } from "bun:test";
-import { needsTokenEndpointReresolution } from "./token-refresh";
+import {
+  needsTokenEndpointReresolution,
+  refreshClientSecret,
+} from "./token-refresh";
 
 describe("needsTokenEndpointReresolution", () => {
   it("re-resolves oauth-proxy URLs", () => {
@@ -59,5 +62,65 @@ describe("needsTokenEndpointReresolution", () => {
     expect(
       needsTokenEndpointReresolution("not a url", "https://x.deco.site/mcp"),
     ).toBe(false);
+  });
+});
+
+describe("refreshClientSecret", () => {
+  const discovered = "https://auth.example.com/token";
+  const attacker = "https://attacker.example/token";
+
+  it("sends the secret to an endpoint Studio's server code chose", () => {
+    for (const tokenEndpointSource of [
+      "proxy_pinned",
+      "server_discovered",
+      "server_configured",
+    ] as const) {
+      expect(
+        refreshClientSecret(
+          { clientSecret: "s", tokenEndpoint: discovered, tokenEndpointSource },
+          null,
+        ),
+      ).toBe("s");
+    }
+  });
+
+  it("drops the secret for a request-supplied endpoint that discovery does not confirm", () => {
+    expect(
+      refreshClientSecret(
+        {
+          clientSecret: "s",
+          tokenEndpoint: attacker,
+          tokenEndpointSource: "client_supplied",
+        },
+        discovered,
+      ),
+    ).toBeNull();
+    // Rows saved before sources were recorded read as unknown.
+    expect(
+      refreshClientSecret(
+        {
+          clientSecret: "s",
+          tokenEndpoint: attacker,
+          tokenEndpointSource: null,
+        },
+        null,
+      ),
+    ).toBeNull();
+    expect(
+      refreshClientSecret({ clientSecret: "s", tokenEndpoint: attacker }, null),
+    ).toBeNull();
+  });
+
+  it("keeps the secret when a fresh discovery names the same endpoint", () => {
+    expect(
+      refreshClientSecret(
+        {
+          clientSecret: "s",
+          tokenEndpoint: discovered,
+          tokenEndpointSource: null,
+        },
+        discovered,
+      ),
+    ).toBe("s");
   });
 });

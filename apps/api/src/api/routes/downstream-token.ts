@@ -12,10 +12,53 @@ import { canRefresh } from "../../oauth/token-refresh";
 import { resolveOriginTokenEndpoint } from "../../oauth/resolve-token-endpoint";
 import {
   DownstreamTokenStorage,
+  isServerControlledTokenEndpoint,
   type DownstreamTokenData,
 } from "../../storage/downstream-token";
+import type { TokenEndpointSource } from "../../storage/types";
 import { announceConnected } from "../../tools/channels/provider";
 import { handRegisteredClientSecret } from "./oauth-proxy-metadata";
+
+/** A token endpoint Studio's server code chose, and how. */
+interface ServerTokenEndpoint {
+  tokenEndpoint: string;
+  tokenEndpointSource: TokenEndpointSource;
+}
+
+async function discoverOriginTokenEndpoint(
+  connectionUrl: string,
+): Promise<ServerTokenEndpoint | null> {
+  const tokenEndpoint = await resolveOriginTokenEndpoint(connectionUrl);
+  return tokenEndpoint
+    ? { tokenEndpoint, tokenEndpointSource: "server_discovered" }
+    : null;
+}
+
+/**
+ * The stored grant's token endpoint, when Studio's server code chose it (the
+ * proxy pinned it at authorization, or discovery found it). An endpoint a
+ * request body saved earlier is not reused: a member could have named any
+ * URL there, and this one may get a hand-registered secret.
+ */
+export function serverChosenStoredEndpoint(
+  stored: {
+    tokenEndpoint: string | null;
+    tokenEndpointSource?: TokenEndpointSource | null;
+  } | null,
+): ServerTokenEndpoint | null {
+  if (
+    !stored?.tokenEndpoint ||
+    stored.tokenEndpoint.includes("/oauth-proxy/") ||
+    !stored.tokenEndpointSource ||
+    !isServerControlledTokenEndpoint(stored.tokenEndpointSource)
+  ) {
+    return null;
+  }
+  return {
+    tokenEndpoint: stored.tokenEndpoint,
+    tokenEndpointSource: stored.tokenEndpointSource,
+  };
+}
 
 /**
  * A hand-registered client's secret never reaches the browser, so the grant
@@ -32,17 +75,17 @@ export async function handRegisteredGrant(
   clientId: string | null | undefined,
   discoverTokenEndpoint: (
     connectionUrl: string,
-  ) => Promise<string | null> = resolveOriginTokenEndpoint,
-): Promise<{ clientSecret: string; tokenEndpoint: string } | null> {
+  ) => Promise<ServerTokenEndpoint | null> = discoverOriginTokenEndpoint,
+): Promise<(ServerTokenEndpoint & { clientSecret: string }) | null> {
   const clientSecret = handRegisteredClientSecret(
     connection.oauth_config,
     clientId,
   );
   if (!clientSecret || !connection.connection_url) return null;
-  const tokenEndpoint = await discoverTokenEndpoint(
-    connection.connection_url,
-  ).catch(() => null);
-  return tokenEndpoint ? { clientSecret, tokenEndpoint } : null;
+  const endpoint = await discoverTokenEndpoint(connection.connection_url).catch(
+    () => null,
+  );
+  return endpoint ? { clientSecret, ...endpoint } : null;
 }
 
 // Define Hono variables type
@@ -129,17 +172,17 @@ export const createDownstreamTokenRoutes = () => {
     // pinned when the user authorized. Keep it over a fresh discovery, which
     // an origin could answer with another server once the code is redeemed.
     const stored = await tokenStorage.get(connectionId).catch(() => null);
-    const pinnedEndpoint =
-      stored?.tokenEndpoint && !stored.tokenEndpoint.includes("/oauth-proxy/")
-        ? stored.tokenEndpoint
-        : null;
+    const pinnedEndpoint = serverChosenStoredEndpoint(stored);
     const discoverTokenEndpoint = async (connectionUrl: string) =>
-      pinnedEndpoint ?? (await resolveOriginTokenEndpoint(connectionUrl));
+      pinnedEndpoint ?? (await discoverOriginTokenEndpoint(connectionUrl));
 
     // If tokenEndpoint is a proxy URL (goes through /oauth-proxy/), resolve the
     // origin's actual token endpoint so server-side refresh calls origin directly
     // instead of making a self-referential call through the proxy.
     let resolvedTokenEndpoint = body.tokenEndpoint ?? null;
+    // Anything the request named stays marked as such, so refresh never
+    // sends a client secret there unless discovery confirms it.
+    let resolvedTokenEndpointSource: TokenEndpointSource = "client_supplied";
     if (
       resolvedTokenEndpoint?.includes("/oauth-proxy/") &&
       connection.connection_url
@@ -151,9 +194,10 @@ export const createDownstreamTokenRoutes = () => {
         if (originEndpoint) {
           // Apply same URL/protocol validation as the user-supplied tokenEndpoint
           try {
-            const u = new URL(originEndpoint);
+            const u = new URL(originEndpoint.tokenEndpoint);
             if (u.protocol === "http:" || u.protocol === "https:") {
-              resolvedTokenEndpoint = originEndpoint;
+              resolvedTokenEndpoint = originEndpoint.tokenEndpoint;
+              resolvedTokenEndpointSource = originEndpoint.tokenEndpointSource;
             }
           } catch {
             // Invalid URL from discovery — keep proxy URL as fallback
@@ -182,6 +226,8 @@ export const createDownstreamTokenRoutes = () => {
       clientId: body.clientId ?? null,
       clientSecret: handRegistered?.clientSecret ?? body.clientSecret ?? null,
       tokenEndpoint: handRegistered?.tokenEndpoint ?? resolvedTokenEndpoint,
+      tokenEndpointSource:
+        handRegistered?.tokenEndpointSource ?? resolvedTokenEndpointSource,
     };
 
     const token = await tokenStorage.upsert(tokenData);

@@ -34,9 +34,15 @@ mock.module("./refresh-access-token", () => ({
 // can't wire up in tests; mock it to assert the re-resolution wiring.
 const mockResolveOriginTokenEndpoint =
   vi.fn<(url: string) => Promise<string | null>>();
+const mockResolveOriginTokenAuth =
+  vi.fn<
+    (
+      url: string,
+    ) => Promise<{ tokenEndpoint: string; authMethods: unknown } | null>
+  >();
 mock.module("./resolve-token-endpoint", () => ({
   resolveOriginTokenEndpoint: mockResolveOriginTokenEndpoint,
-  resolveOriginTokenAuth: async () => null,
+  resolveOriginTokenAuth: mockResolveOriginTokenAuth,
 }));
 
 const { refreshAndStore, clearRefreshBackoff } = await import(
@@ -75,6 +81,8 @@ afterAll(async () => {
 beforeEach(async () => {
   mockRefreshAccessToken.mockReset();
   mockResolveOriginTokenEndpoint.mockReset();
+  mockResolveOriginTokenAuth.mockReset();
+  mockResolveOriginTokenAuth.mockResolvedValue(null);
   clearRefreshBackoff();
   await tokenStorage.delete(connectionId);
   await tokenStorage.upsert({
@@ -593,5 +601,80 @@ describe("getValidDownstreamAccessToken", () => {
     });
     // Forcing must not cost the user a credential that simply cannot refresh.
     expect(await tokenStorage.get(connectionId)).not.toBeNull();
+  });
+
+  describe("client secret and the token endpoint's source", () => {
+    const discovered = "https://auth.example.com/token";
+
+    async function seed(
+      tokenEndpoint: string,
+      tokenEndpointSource?: "proxy_pinned" | "client_supplied",
+    ) {
+      await tokenStorage.delete(connectionId);
+      await tokenStorage.upsert({
+        connectionId,
+        accessToken: "stale",
+        refreshToken: "rt",
+        scope: null,
+        expiresAt: new Date(Date.now() - 1000),
+        clientId: "static-client",
+        clientSecret: "s3cret",
+        tokenEndpoint,
+        tokenEndpointSource,
+      });
+      mockResolveOriginTokenAuth.mockResolvedValue({
+        tokenEndpoint: discovered,
+        authMethods: undefined,
+      });
+    }
+
+    function refresh() {
+      return getValidDownstreamAccessToken({
+        connectionId,
+        connectionUrl: "https://mcp.example.com/github",
+        tokenStorage,
+      });
+    }
+
+    function sent() {
+      return mockRefreshAccessToken.mock.calls[0]![0] as DownstreamToken;
+    }
+
+    it("never sends a stored secret to a request-supplied endpoint", async () => {
+      await seed("https://attacker.example/token", "client_supplied");
+      mockRefreshAccessToken.mockResolvedValueOnce({
+        success: false,
+        permanent: false,
+        error: "invalid_client",
+      });
+      await refresh();
+      expect(sent().tokenEndpoint).toBe("https://attacker.example/token");
+      expect(sent().clientSecret).toBeNull();
+    });
+
+    it("sends it to the endpoint the proxy pinned", async () => {
+      await seed("https://pinned.example/token", "proxy_pinned");
+      mockRefreshAccessToken.mockResolvedValueOnce({
+        success: false,
+        permanent: false,
+        error: "temporarily_unavailable",
+      });
+      await refresh();
+      expect(sent().clientSecret).toBe("s3cret");
+    });
+
+    it("sends it on a row of unknown source only where discovery confirms, then records that", async () => {
+      await seed(discovered);
+      mockRefreshAccessToken.mockResolvedValueOnce({
+        success: true,
+        accessToken: "fresh",
+        expiresIn: 3600,
+      });
+      await refresh();
+      expect(sent().clientSecret).toBe("s3cret");
+      const after = await tokenStorage.get(connectionId);
+      expect(after?.clientSecret).toBe("s3cret");
+      expect(after?.tokenEndpointSource).toBe("server_discovered");
+    });
   });
 });

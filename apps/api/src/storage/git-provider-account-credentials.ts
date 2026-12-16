@@ -139,6 +139,8 @@ export async function decryptGitProviderAccountCredentialRow(
       clientId: row.client_id,
       clientSecret,
       tokenEndpoint: row.token_endpoint,
+      // Git provider token endpoints are fixed by Studio's code.
+      tokenEndpointSource: "server_configured",
     };
   } catch (error) {
     console.warn(

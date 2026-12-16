@@ -13,9 +13,10 @@
 
 import { exponentialBackoffWithJitter } from "@decocms/shared/std";
 import type { DownstreamToken } from "../storage/types";
-import type {
-  DownstreamTokenData,
-  DownstreamTokenStorage,
+import {
+  isServerControlledTokenEndpoint,
+  type DownstreamTokenData,
+  type DownstreamTokenStorage,
 } from "../storage/downstream-token";
 import { refreshAccessToken } from "./refresh-access-token";
 import { isStudioDeploymentHost } from "../core/deco-constants";
@@ -188,6 +189,7 @@ async function refreshAndStoreOnce(
       clientId: token.clientId,
       clientSecret: token.clientSecret,
       tokenEndpoint: token.tokenEndpoint,
+      tokenEndpointSource: token.tokenEndpointSource,
     });
   } catch (error) {
     // A cache miss, not a failure — the token is already valid on the upstream.
@@ -291,6 +293,7 @@ export async function getValidDownstreamAccessToken(params: {
 
   let tokenEndpoint = token.tokenEndpoint;
   let clientSecret = token.clientSecret;
+  let tokenEndpointSource = token.tokenEndpointSource;
   if (
     connectionUrl &&
     tokenEndpoint &&
@@ -299,6 +302,7 @@ export async function getValidDownstreamAccessToken(params: {
     const originEndpoint = await resolveOriginTokenEndpoint(connectionUrl);
     if (originEndpoint) {
       tokenEndpoint = originEndpoint;
+      tokenEndpointSource = "server_discovered";
       // A client secret only goes to the endpoint its grant was issued
       // through, never to one found later.
       clientSecret = null;
@@ -307,15 +311,26 @@ export async function getValidDownstreamAccessToken(params: {
 
   // A confidential client authenticates the way the origin accepts.
   let authMethods: unknown;
-  if (clientSecret && connectionUrl) {
-    const origin = await resolveOriginTokenAuth(connectionUrl);
+  if (clientSecret) {
+    const origin = connectionUrl
+      ? await resolveOriginTokenAuth(connectionUrl)
+      : null;
     if (origin?.tokenEndpoint === tokenEndpoint) {
       authMethods = origin.authMethods;
     }
+    const secret = refreshClientSecret(
+      { clientSecret, tokenEndpoint, tokenEndpointSource },
+      origin?.tokenEndpoint,
+    );
+    // Discovery confirmed an endpoint of unknown origin: record that.
+    if (secret && !isServerControlledTokenEndpoint(tokenEndpointSource)) {
+      tokenEndpointSource = "server_discovered";
+    }
+    clientSecret = secret;
   }
 
   const accessToken = await refreshAndStore(
-    { ...token, tokenEndpoint, clientSecret },
+    { ...token, tokenEndpoint, clientSecret, tokenEndpointSource },
     tokenStorage,
     authMethods,
   );
@@ -329,6 +344,30 @@ export async function getValidDownstreamAccessToken(params: {
     expiresAt:
       stored?.accessToken === accessToken ? expiryOf(stored) : expiryOf(token),
   };
+}
+
+/**
+ * The client secret a refresh may send. A secret only goes to a token
+ * endpoint Studio's server code chose (pinned by the proxy, discovered, or
+ * fixed in code), or to one a fresh server-side discovery for the connection
+ * names. An endpoint a request body supplied, or one on a row saved before
+ * sources were recorded, gets no secret otherwise: a member could have named
+ * any URL there.
+ */
+export function refreshClientSecret(
+  token: Pick<
+    DownstreamToken,
+    "clientSecret" | "tokenEndpoint" | "tokenEndpointSource"
+  >,
+  discoveredTokenEndpoint: string | null | undefined,
+): string | null {
+  if (!token.clientSecret || !token.tokenEndpoint) return null;
+  if (isServerControlledTokenEndpoint(token.tokenEndpointSource)) {
+    return token.clientSecret;
+  }
+  return discoveredTokenEndpoint === token.tokenEndpoint
+    ? token.clientSecret
+    : null;
 }
 
 /** Null when the token never expires; an unparseable expiry reads as now. */
