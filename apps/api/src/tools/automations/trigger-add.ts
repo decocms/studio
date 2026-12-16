@@ -5,7 +5,9 @@
  * automation.
  * - Cron triggers: validated with croner, minimum interval enforced
  *   (`AUTOMATION_CRON_MIN_INTERVAL_MS`) to keep one tenant from flooding the
- *   DBOS scheduler and gate queues.
+ *   DBOS scheduler and gate queues. With `run_at` instead of an expression,
+ *   a cron trigger runs once at that minute and then removes itself
+ *   (`automations/one-off.ts`).
  * - Event triggers: fail-atomic — if TRIGGER_CONFIGURE call fails, trigger is not inserted
  * - Webhook triggers: mint a Better Auth API key scoped to the trigger and
  *   return the plaintext token + URL. Token is shown only here.
@@ -33,6 +35,11 @@ import {
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { builtinOwningStarter } from "../../automations/builtin";
 import { computeNextRunAt } from "../../automations/fire";
+import {
+  ONE_OFF_PARAM,
+  oneOffCron,
+  parseOneOffRunAt,
+} from "../../automations/one-off";
 import { syncTriggerCreated } from "../../automations/dbos-sync";
 import { Cron } from "croner";
 import { z } from "zod";
@@ -126,7 +133,10 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
   name: "AUTOMATION_TRIGGER_ADD",
   description:
     "Add a cron, event, webhook, board column transition, Jira transition " +
-    "or GitHub pull request trigger to an automation. For webhook triggers the response includes a " +
+    "or GitHub pull request trigger to an automation. A cron trigger takes " +
+    "`cron_expression` to repeat, or `run_at` (ISO 8601 with a time zone, " +
+    "up to a year ahead) to run once at that minute: the trigger removes " +
+    "itself after that run. For webhook triggers the response includes a " +
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
     "a few seconds), with the card as the run's task. A jira_transition " +
@@ -165,6 +175,14 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     automation_id: z.string(),
     type: AutomationTriggerTypeSchema,
     cron_expression: z.string().optional(),
+    run_at: z
+      .string()
+      .optional()
+      .describe(
+        "For cron: run once at this date and time instead of repeating " +
+          "(ISO 8601 with a time zone, e.g. 2026-12-24T09:00:00-03:00). " +
+          "Takes the place of cron_expression.",
+      ),
     connection_id: z.string().optional(),
     event_type: z.string().optional(),
     params: z.record(z.string(), z.string()).optional(),
@@ -251,13 +269,32 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       throw new Error("channel_message is for channel_message triggers");
     }
 
-    if (input.type === "cron") {
-      if (!input.cron_expression) {
-        throw new Error("cron_expression is required for cron triggers");
+    if (input.run_at !== undefined && input.type !== "cron") {
+      throw new Error("run_at is for cron triggers");
+    }
+    // A one-off is a cron trigger pinned to one minute; it removes itself
+    // after its run (automations/one-off.ts).
+    let cronExpression = input.cron_expression;
+    let oneOffRunAt: Date | null = null;
+    if (input.type === "cron" && input.run_at !== undefined) {
+      if (input.cron_expression) {
+        throw new Error("Pass cron_expression or run_at, not both");
+      }
+      const parsed = parseOneOffRunAt(input.run_at, new Date());
+      if ("error" in parsed) throw new Error(parsed.error);
+      oneOffRunAt = parsed.runAt;
+      cronExpression = oneOffCron(parsed.runAt);
+    }
+
+    if (input.type === "cron" && !oneOffRunAt) {
+      if (!cronExpression) {
+        throw new Error(
+          "cron_expression (or run_at, to run once) is required for cron triggers",
+        );
       }
 
       // Validate cron expression
-      const cron = new Cron(input.cron_expression, { timezone: "UTC" });
+      const cron = new Cron(cronExpression, { timezone: "UTC" });
       const runs = cron.nextRuns(CRON_PROBE_RUNS);
 
       // Validate the expression has future runs
@@ -334,6 +371,9 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     }
 
     let params = input.params;
+    if (oneOffRunAt) {
+      params = { [ONE_OFF_PARAM]: oneOffRunAt.toISOString() };
+    }
     if (input.type === "github_pull_request") {
       const parsed = GithubPullRequestEventSchema.safeParse(input.event_type);
       if (!parsed.success) {
@@ -398,14 +438,14 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     }
 
     const nextRunAt =
-      input.type === "cron" && input.cron_expression
-        ? computeNextRunAt(input.cron_expression, new Date())
+      input.type === "cron" && cronExpression
+        ? computeNextRunAt(cronExpression, new Date())
         : null;
 
     const trigger = await ctx.storage.automations.addTrigger({
       automation_id: input.automation_id,
       type: input.type,
-      cron_expression: input.type === "cron" ? input.cron_expression : null,
+      cron_expression: input.type === "cron" ? cronExpression : null,
       connection_id: input.type === "event" ? input.connection_id : null,
       event_type:
         input.type === "event" || input.type === "github_pull_request"
