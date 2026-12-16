@@ -2,6 +2,9 @@
 {{- if $g.create }}
 {{- $placed := or $g.nodeSelector $g.tolerations }}
 {{- $infra := deepCopy ($g.infrastructure | default dict) }}
+{{- if and $placed $infra.parametersRef }}
+{{- fail "gateway.nodeSelector/gateway.tolerations render their own <gateway.name>-params ConfigMap and point gateway.infrastructure.parametersRef at it, which would silently replace the parametersRef you supplied. Remove gateway.infrastructure.parametersRef, or drop gateway.nodeSelector/gateway.tolerations and put the placement into your own ConfigMap." }}
+{{- end }}
 {{- if $placed }}
 {{- $_ := set $infra "parametersRef" (dict "group" "" "kind" "ConfigMap" "name" (printf "%s-params" $g.name)) }}
 {{- end }}

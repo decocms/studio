@@ -118,6 +118,7 @@ gateway:
   # Placement of the Envoy Deployment the Gateway controller generates. Set
   # either and the chart renders a `<name>-params` ConfigMap (a strategic-merge
   # patch for that Deployment) and adds `infrastructure.parametersRef` to it.
-  # Empty = nothing rendered.
+  # Rendering fails if `infrastructure.parametersRef` is also set: put the
+  # placement into that ConfigMap instead. Empty = nothing rendered.
   nodeSelector: {}
   tolerations: []
