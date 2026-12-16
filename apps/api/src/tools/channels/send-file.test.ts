@@ -2,12 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { StudioContext } from "@/core/studio-context";
 import { OrgFsNotFoundError } from "@/file-storage/org-fs";
 import { bindAction } from "./action-binding";
-import {
-  base64Arguments,
-  fileArguments,
-  homeFilePath,
-  withSentFile,
-} from "./send-file";
+import { fileArguments, homeFilePath, withSentFile } from "./send-file";
 
 const ACCOUNT = "account-1";
 const MB = 1024 * 1024;
@@ -117,40 +112,6 @@ describe("fileArguments", () => {
   });
 });
 
-describe("base64Arguments", () => {
-  const encoded = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
-
-  test("types the bytes by their content and drops whitespace", () => {
-    const png = encoded(bytesOf(PNG));
-    expect(base64Arguments(png, IMAGE)).toEqual({
-      image: png,
-      mimetype: "image/png",
-    });
-    const wrapped = `${png.slice(0, 8)}\n${png.slice(8)}`;
-    expect(base64Arguments(wrapped, IMAGE).image).toBe(png);
-    expect(base64Arguments(encoded(bytesOf(WEBP)), IMAGE).mimetype).toBe(
-      "image/webp",
-    );
-  });
-
-  test("refuses what isn't base64, isn't an image the worker sends, or is too big", () => {
-    for (const value of ["data:image/png;base64,iVBO", "not base64!", 42, {}]) {
-      expect(() => base64Arguments(value, IMAGE)).toThrow(
-        "'image' must be base64.",
-      );
-    }
-    expect(() => base64Arguments(encoded(bytesOf(GIF)), IMAGE)).toThrow(
-      "'image' is not a JPEG, PNG or WebP image.",
-    );
-    expect(() =>
-      base64Arguments(encoded(bytesOf(PNG, 5 * MB + 1)), IMAGE),
-    ).toThrow("'image' is larger than 5 MB.");
-    expect(() =>
-      base64Arguments(encoded(bytesOf(PNG, 5 * MB - 2)), IMAGE),
-    ).not.toThrow();
-  });
-});
-
 describe("withSentFile", () => {
   type Entry = { kind: "file" | "dir"; size: number };
 
@@ -219,43 +180,55 @@ describe("withSentFile", () => {
   });
 
   test("leaves a send without a file as it was", async () => {
-    for (const args of [{ text: "hi" }, { text: "hi", image: "" }]) {
-      const bound = sendWith(args);
-      expect(await withSentFile(bound, null)).toBe(bound);
-    }
+    const bound = sendWith({ text: "hi" });
+    expect(await withSentFile(bound, null)).toBe(bound);
   });
 
-  test("checks base64 the caller sent, a share key's too", async () => {
+  test("never takes the caller's own base64, a share key's either", () => {
     const jpeg = Buffer.from(bytesOf(JPEG)).toString("base64");
     for (const share of [false, true]) {
-      const sent = await withSentFile(
-        sendWith({ image: jpeg, mimetype: "image/png" }, share),
-        null,
-      );
-      // The bytes decide the type.
-      expect(sent.arguments).toMatchObject({
-        image: jpeg,
-        mimetype: "image/jpeg",
-      });
-      await expect(
-        withSentFile(sendWith({ image: "aGk=" }, share), null),
-      ).rejects.toThrow("'image' is not a JPEG, PNG or WebP image.");
+      expect(() =>
+        sendWith({ image: jpeg, mimetype: "image/jpeg" }, share),
+      ).toThrow("Studio doesn't take 'image' in base64");
     }
   });
 
   test("reads nothing for a caller whose organization Studio can't tell", async () => {
     await expect(
       withSentFile(sendWith({ image_path: "a.png" }, true), null),
-    ).rejects.toThrow("sends a file only in base64");
+    ).rejects.toThrow("A shared channels key can't send a file");
   });
 
   test("answers a missing file, a folder and a vanished object alike", async () => {
     const { ctx } = filesOf({ shots: "dir", "gone.png": "vanished" });
     for (const image_path of ["missing.png", "shots", "gone.png"]) {
-      await expect(withSentFile(sendWith({ image_path }), ctx)).rejects.toThrow(
-        "File not found: /app/org/home/",
-      );
+      await expect(
+        withSentFile(sendWith({ image_path }), ctx, 0),
+      ).rejects.toThrow("File not found: /app/org/home/");
     }
+  });
+
+  test("waits a bounded time for a file the sandbox is still syncing", async () => {
+    const png = bytesOf(PNG);
+    const files: Record<string, Uint8Array> = {};
+    const { ctx } = filesOf(files);
+    setTimeout(() => {
+      files["late.png"] = png;
+    }, 100);
+    const sent = await withSentFile(
+      sendWith({ image_path: "late.png" }),
+      ctx,
+      2_000,
+    );
+    expect(sent.arguments.mimetype).toBe("image/png");
+
+    const start = performance.now();
+    await expect(
+      withSentFile(sendWith({ image_path: "never.png" }), ctx, 500),
+    ).rejects.toThrow(
+      "File not found: /app/org/home/never.png. Save it in the home folder first.",
+    );
+    expect(performance.now() - start).toBeGreaterThanOrEqual(450);
   });
 
   test("refuses a file of the wrong type or past the limit before sending", async () => {

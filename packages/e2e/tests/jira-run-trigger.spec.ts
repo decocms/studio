@@ -124,10 +124,28 @@ test.describe("Jira run trigger", () => {
     // The secret is the webhook's whole authentication, so it has to come back.
     expect(integration.webhookSecret).toBeTruthy();
 
-    const { boards } = await callSelfMcpTool<{
-      boards: Array<{ id: number; name: string }>;
-    }>(api, orgSlug, "JIRA_BOARDS_LIST", {});
-    expect(boards.map((b) => b.name)).toContain("DECO");
+    // The stub lists 122 boards over three pages; the one people look for is
+    // on the last page, under a generated name only its project explains.
+    const listBoards = (input: { query?: string }) =>
+      callSelfMcpTool<{
+        boards: Array<{ id: number; name: string; projectName?: string }>;
+        truncated: boolean;
+      }>(api, orgSlug, "JIRA_BOARDS_LIST", input);
+    const all = await listBoards({});
+    expect(all.boards).toHaveLength(122);
+    expect(all.truncated).toBe(false);
+    expect(all.boards.map((b) => b.name)).toContain("DECO");
+    expect(all.boards.map((b) => b.id)).toContain(4000);
+
+    // Found by its project name, case- and order-insensitive, which Jira's own
+    // `name` filter cannot do; the query never reaches Jira.
+    const found = await listBoards({ query: "alpha team x" });
+    expect(found.boards.map((b) => b.id)).toEqual([4000]);
+    expect(
+      (await listBoards({ query: "txa" })).boards.map((b) => b.id),
+    ).toEqual([4000]);
+    const stub = await (await api.get(`${JIRA_STUB_ORIGIN}/__state`)).json();
+    expect(stub.boardNameSearches).toBe(0);
 
     const { columns } = await callSelfMcpTool<{
       columns: Array<{ name: string; statuses: string[] }>;

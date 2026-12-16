@@ -630,7 +630,9 @@ describe("sectionsToBlocks", () => {
       { kind: "divider" },
       { kind: "image", url: "u", alt: "a", caption: "c" },
     ];
-    expect(sectionsToBlocks(sections, resolveTypes)).toEqual([
+    const { blocks, skipped } = sectionsToBlocks(sections, resolveTypes);
+    expect(skipped).toEqual([]);
+    expect(blocks).toEqual([
       { __resolveType: resolveTypes.Heading, text: "T", level: "2" },
       { __resolveType: resolveTypes.Paragraph, html: "<strong>b</strong>" },
       { __resolveType: resolveTypes.List, items: "a\nb", style: "ordered" },
@@ -646,24 +648,94 @@ describe("sectionsToBlocks", () => {
     ]);
   });
 
-  test("drops a kind the site does not expose", () => {
+  test("leaves out a kind the site does not expose, and reports it", () => {
     const sections: ImportedSection[] = [
       { kind: "heading", text: "T", level: "1" },
       { kind: "image", url: "u", alt: "", caption: "" },
+      { kind: "divider" },
     ];
-    expect(sectionsToBlocks(sections, { Heading: "rt/Heading" })).toEqual([
-      { __resolveType: "rt/Heading", text: "T", level: "1" },
-    ]);
+    expect(sectionsToBlocks(sections, { Heading: "rt/Heading" })).toEqual({
+      blocks: [{ __resolveType: "rt/Heading", text: "T", level: "1" }],
+      // A divider carries no content, so leaving it out is not reported.
+      skipped: [{ kind: "image", as: null }],
+    });
   });
 
   test("a table is stored as JSON-encoded headers and rows", () => {
     const sections: ImportedSection[] = [
       { kind: "table", headers: ["A"], rows: [["1"], ["2"]] },
     ];
-    expect(sectionsToBlocks(sections, { Table: "rt/Table" })).toEqual([
-      { __resolveType: "rt/Table", headers: '["A"]', rows: '[["1"],["2"]]' },
-    ]);
-    expect(sectionsToBlocks(sections, resolveTypes)).toEqual([]);
+    expect(sectionsToBlocks(sections, { Table: "rt/Table" })).toEqual({
+      blocks: [
+        { __resolveType: "rt/Table", headers: '["A"]', rows: '[["1"],["2"]]' },
+      ],
+      skipped: [],
+    });
+  });
+
+  describe("a table on a site with no Table block", () => {
+    const table: ImportedSection = {
+      kind: "table",
+      headers: ["Modelo", "Preço", ""],
+      rows: [
+        ["Bagaggio P", "<strong>R$ 599</strong>", ""],
+        ["Bagaggio M", '<a href="/mala-m">R$ 699</a>', "extra"],
+      ],
+    };
+
+    test("comes in as a list of its rows, each cell led by its header", () => {
+      expect(sectionsToBlocks([table], resolveTypes)).toEqual({
+        blocks: [
+          {
+            __resolveType: resolveTypes.List,
+            items: [
+              "<strong>Modelo:</strong> Bagaggio P · <strong>Preço:</strong> <strong>R$ 599</strong>",
+              '<strong>Modelo:</strong> Bagaggio M · <strong>Preço:</strong> <a href="/mala-m">R$ 699</a> · extra',
+            ].join("\n"),
+            style: "unordered",
+          },
+        ],
+        skipped: [{ kind: "table", as: "List" }],
+      });
+    });
+
+    test("joins the cells of a headerless table", () => {
+      const headerless: ImportedSection = {
+        kind: "table",
+        headers: [],
+        rows: [["a", "", "b"]],
+      };
+      expect(sectionsToBlocks([headerless], resolveTypes).blocks).toEqual([
+        {
+          __resolveType: resolveTypes.List,
+          items: "a · b",
+          style: "unordered",
+        },
+      ]);
+    });
+
+    test("falls back to one paragraph per row when there is no List either", () => {
+      expect(sectionsToBlocks([table], { Paragraph: "rt/Paragraph" })).toEqual({
+        blocks: [
+          {
+            __resolveType: "rt/Paragraph",
+            html: "<strong>Modelo:</strong> Bagaggio P · <strong>Preço:</strong> <strong>R$ 599</strong>",
+          },
+          {
+            __resolveType: "rt/Paragraph",
+            html: '<strong>Modelo:</strong> Bagaggio M · <strong>Preço:</strong> <a href="/mala-m">R$ 699</a> · extra',
+          },
+        ],
+        skipped: [{ kind: "table", as: "Paragraph" }],
+      });
+    });
+
+    test("is reported as left out when nothing can hold it", () => {
+      expect(sectionsToBlocks([table], { Heading: "rt/Heading" })).toEqual({
+        blocks: [],
+        skipped: [{ kind: "table", as: null }],
+      });
+    });
   });
 
   describe("callouts", () => {
@@ -682,33 +754,36 @@ describe("sectionsToBlocks", () => {
 
     test("takes the variant its classes name, among those the block declares", () => {
       expect(
-        sectionsToBlocks([callout], rt, ["info", "tip", "warning", "product"]),
+        sectionsToBlocks([callout], rt, ["info", "tip", "warning", "product"])
+          .blocks,
       ).toEqual([{ ...base, variant: "warning" }]);
     });
 
     test("writes the variant as the block spells it", () => {
-      expect(sectionsToBlocks([callout], rt, ["Info", "Warning"])).toEqual([
-        { ...base, variant: "Warning" },
-      ]);
+      expect(
+        sectionsToBlocks([callout], rt, ["Info", "Warning"]).blocks,
+      ).toEqual([{ ...base, variant: "Warning" }]);
     });
 
     test("writes no variant the block does not declare", () => {
-      expect(sectionsToBlocks([callout], rt, ["info", "success"])).toEqual([
-        base,
-      ]);
-      expect(sectionsToBlocks([callout], rt)).toEqual([base]);
+      expect(
+        sectionsToBlocks([callout], rt, ["info", "success"]).blocks,
+      ).toEqual([base]);
+      expect(sectionsToBlocks([callout], rt).blocks).toEqual([base]);
     });
 
     test("writes no variant when its classes name none", () => {
       expect(
-        sectionsToBlocks([{ ...callout, variants: [] }], rt, ["info", "tip"]),
+        sectionsToBlocks([{ ...callout, variants: [] }], rt, ["info", "tip"])
+          .blocks,
       ).toEqual([base]);
     });
 
-    test("is dropped on a site with no Callout block", () => {
-      expect(sectionsToBlocks([callout], resolveTypes, ["warning"])).toEqual(
-        [],
-      );
+    test("is left out and reported on a site with no Callout block", () => {
+      expect(sectionsToBlocks([callout], resolveTypes, ["warning"])).toEqual({
+        blocks: [],
+        skipped: [{ kind: "callout", as: null }],
+      });
     });
   });
 });

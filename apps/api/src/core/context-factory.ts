@@ -64,7 +64,8 @@ import { ExperimentStorage } from "../storage/experiments";
 import { OrganizationBillingStorage } from "../storage/organization-billing";
 import type { Database, Permission } from "../storage/types";
 import { UserStorage } from "../storage/user";
-import { AccessControl } from "./access-control";
+import { isProvisionalUserId } from "../storage/channel-account-takeover";
+import { AccessControl, ForbiddenError } from "./access-control";
 import {
   getFullOrganizationForUser,
   listOrganizationsForUser,
@@ -281,7 +282,7 @@ function getOrgSlugFromRequestPath(req: Request): string | undefined {
   return undefined;
 }
 
-// Type for the hasPermission API (from @decocms/better-auth organization plugin)
+// Type for the hasPermission API (from the Better Auth organization plugin)
 type HasPermissionAPI = (params: {
   headers: Headers;
   body: { permission: Permission; organizationId?: string };
@@ -408,13 +409,13 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       // Flow 2: Browser sessions.
       //
-      // Fast path: resolve BUILT-IN roles in-memory. The caller
+      // Fast path: resolve static roles (built-in and `bot`) in-memory. The caller
       // (AccessControl.checkResource) passes the member's role for the SAME
       // effective org as `organizationId`, so this matches what Better Auth
       // would resolve server-side — without two DB-backed calls. For custom /
       // multi-role / unknown roles this returns "fallback" and we drop to the
       // unchanged Better Auth path below. Admin/owner already bypassed above and
-      // in AccessControl, so in practice only `user` is resolved here.
+      // in AccessControl, so in practice only `user` and `bot` resolve here.
       // See auth/builtin-role-permission.ts for the full parity argument.
       const builtinDecision = resolveBuiltinRolePermission(
         options?.role,
@@ -584,6 +585,12 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
     apiKey: {
       create: async (data) => {
+        // Every key minted for the caller comes through here. A channel
+        // account's provisional user (signed in from a connect link, or its
+        // MCP OAuth token) gets none: a key would outlive the org's takeover.
+        if (db && userId && (await isProvisionalUserId(db, userId))) {
+          throw new ForbiddenError("This account can't create API keys.");
+        }
         // Don't pass headers - Better Auth treats requests with headers as "client" requests
         // and blocks server-only properties like `permissions`. By not passing headers and
         // providing userId in the body, Better Auth treats this as a server-side call.
@@ -699,11 +706,14 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 import { createMCPProxy } from "@/api/routes/mcp-proxy-factory";
 import { ConnectionEntity } from "@/tools/connection/schema";
 import {
+  BOT_ROLE,
   BUILTIN_ROLES,
   type BuiltinRole,
   hasAdminRole,
+  isStaticRole,
   rolesOf,
 } from "@decocms/shared/auth/roles";
+import { botRolePermission } from "../auth/bot-role";
 import {
   API_KEY_SESSION_CALL,
   checkApiKeyPermission,
@@ -718,7 +728,10 @@ import {
   OrgScopedAsyncResearchJobStorage,
   SqlAsyncResearchJobStorage,
 } from "@/storage/async-research-jobs";
-import { createClientPool } from "@/mcp-clients/outbound/client-pool";
+import {
+  createClientPool,
+  OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+} from "@/mcp-clients/outbound/client-pool";
 import { AIProviderKeyStorage } from "@/storage/ai-provider-keys";
 import { SecretStorage } from "@/storage/secrets";
 import { OrgFileConfigStorage } from "@/storage/org-file-configs";
@@ -740,6 +753,8 @@ import { DemoBoardStorage } from "@/storage/demo-board";
 import { NotificationStorage } from "@/storage/notifications";
 import { AlertStorage } from "@/storage/alerts";
 import { ChannelAccountStorage } from "@/storage/channel-accounts";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
+import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import { PermissionRequestStorage } from "@/storage/permission-requests";
 import { OrganizationRoleStorage } from "@/storage/organization-roles";
@@ -761,6 +776,7 @@ import { decorateStorageWithAssetHoisting } from "../object-storage/asset-hoiste
  * Built-in roles have no row in the organizationRole table, so this returns
  * undefined for them. owner/admin additionally bypass all checks at runtime;
  * `user` falls through to its (intentionally empty) Better Auth role grant.
+ * `bot` has no row either; its statement comes from code.
  */
 export async function fetchRolePermissions(
   db: Kysely<Database>,
@@ -771,6 +787,7 @@ export async function fetchRolePermissions(
   if (BUILTIN_ROLES.includes(role as BuiltinRole)) {
     return undefined;
   }
+  if (role === BOT_ROLE) return botRolePermission();
 
   // Query custom role permissions from the organizationRole table
   const roleRecord = await db
@@ -795,16 +812,21 @@ export async function fetchRolePermissions(
 
 /**
  * `fetchRolePermissions` for many (organization, role) pairs in one query,
- * keyed by `rolePermissionKey`. Built-in roles and unparseable rows are absent.
+ * keyed by `rolePermissionKey`. Built-in roles and unparseable rows are absent;
+ * `bot` maps to its static statement.
  */
 export async function fetchRolePermissionsForOrgs(
   db: Kysely<Database>,
   pairs: readonly { organizationId: string; role: string }[],
 ): Promise<Map<string, Permission>> {
-  const custom = pairs.filter(
-    ({ role }) => !BUILTIN_ROLES.includes(role as BuiltinRole),
-  );
-  if (custom.length === 0) return new Map();
+  const out = new Map<string, Permission>();
+  for (const { organizationId, role } of pairs) {
+    if (role === BOT_ROLE) {
+      out.set(rolePermissionKey(organizationId, role), botRolePermission());
+    }
+  }
+  const custom = pairs.filter(({ role }) => !isStaticRole(role));
+  if (custom.length === 0) return out;
   const rows = await db
     .selectFrom("organizationRole")
     .select(["organizationId", "role", "permission"])
@@ -813,7 +835,6 @@ export async function fetchRolePermissionsForOrgs(
     ])
     .where("role", "in", [...new Set(custom.map((p) => p.role))])
     .execute();
-  const out = new Map<string, Permission>();
   for (const row of rows) {
     if (!row.permission) continue;
     try {
@@ -833,7 +854,7 @@ export const rolePermissionKey = (organizationId: string, role: string) =>
 
 /**
  * The statements behind a member's role — each entry of Better Auth's
- * comma-joined multi-role string, OR-ed by the caller. Built-in roles come
+ * comma-joined multi-role string, OR-ed by the caller. Static roles come
  * from code; a custom role with no stored row contributes an empty statement,
  * which grants nothing.
  */
@@ -845,7 +866,7 @@ async function fetchRoleStatements(
   const builtin = getCachedBuiltinRoleStatements();
   return Promise.all(
     rolesOf(role).map(async (one) => {
-      if (BUILTIN_ROLES.includes(one as BuiltinRole)) return builtin[one] ?? {};
+      if (isStaticRole(one)) return builtin[one] ?? {};
       return (await fetchRolePermissions(db, organizationId, one)) ?? {};
     }),
   );
@@ -1803,6 +1824,8 @@ export async function createStudioContextFactory(
     alerts: new AlertStorage(config.db),
     channelAccounts: new ChannelAccountStorage(config.db),
     channels: new ChannelsStorage(config.db),
+    channelCredentials: new ChannelCredentialStorage(config.db, vault),
+    channelWebhooks: new ChannelWebhookStorage(config.db),
     permissionRequests: new PermissionRequestStorage(config.db),
     organizationRoles: new OrganizationRoleStorage(config.db),
     orgFsEntries: new OrgFsEntryStorage(config.db),
@@ -1841,7 +1864,11 @@ export async function createStudioContextFactory(
     // request cycle (e.g., virtual MCP calling multiple tools on the same connection).
     // Must NOT be a singleton — per-request Studio token headers get baked into
     // the transport at creation time and would go stale across requests.
-    const clientPool = createClientPool();
+    // Nothing disposes it when the request ends (streamed responses outlive the
+    // handler), so idle clients close themselves instead of staying connected.
+    const clientPool = createClientPool({
+      idleTimeoutMs: OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+    });
     // Authenticate request (OAuth session or API key)
     const authResult = req
       ? await config.observability.tracer.startActiveSpan(

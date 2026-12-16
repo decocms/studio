@@ -356,7 +356,9 @@ export default function PermissionRequestRoute() {
       {r.status === "pending" && !can_decide && (
         <p className="flex items-start gap-2 text-left text-sm text-muted-foreground">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          {t("common.permissionRequestScreen.cannotDecide")}
+          {r.requester.id === user.id
+            ? t("common.permissionRequestScreen.cannotDecideOwn")
+            : t("common.permissionRequestScreen.cannotDecide")}
         </p>
       )}
       {r.status === "approved" && (

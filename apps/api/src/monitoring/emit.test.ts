@@ -231,6 +231,21 @@ describe("withoutSecretArguments", () => {
     expect(args.key).toBe("sk_example_0123456789");
   });
 
+  it("blanks a Jira site's credentials when a channel connection is created", () => {
+    const args = {
+      source: "jira",
+      credentials: {
+        site_url: "example.atlassian.net",
+        email: "bot@example.com",
+        api_token: "example-token",
+      },
+    };
+    expect(withoutSecretArguments("CHANNELS_CONNECTION_CREATE", args)).toEqual({
+      source: "jira",
+      credentials: "[REDACTED:api_key]",
+    });
+  });
+
   it("leaves every other tool's arguments as they are", () => {
     const args = { key: "account", value: "x" };
     expect(withoutSecretArguments("CHANNELS_LABEL_CREATE", args)).toBe(args);

@@ -12,7 +12,7 @@
 import { getMigrations } from "better-auth/db";
 import { passkey } from "@better-auth/passkey";
 import { sso } from "@better-auth/sso";
-import { organization } from "@decocms/better-auth/plugins";
+import { organization } from "better-auth/plugins";
 import {
   admin as adminPlugin,
   apiKey,
@@ -38,14 +38,14 @@ export async function migrateBetterAuth(databaseUrl?: string): Promise<string> {
   // Does not need auth config, rate limiting, hooks, etc.
   //
   // Plugin options that change which tables get created (e.g. organization's
-  // dynamicAccessControl, which gates the organizationRole and
-  // organizationResource tables) must mirror the real auth config in
-  // ../auth/index.ts so the in-process migration matches the CLI migration.
+  // dynamicAccessControl, which gates the organizationRole table) must mirror
+  // the real auth config in ../auth/index.ts so the in-process migration
+  // matches the CLI migration.
   const options = {
     database: freshDatabase,
     plugins: [
       organization({
-        dynamicAccessControl: { enabled: true, enableCustomResources: true },
+        dynamicAccessControl: { enabled: true },
       }),
       adminPlugin(),
       apiKey(),

@@ -177,6 +177,11 @@ async function instantiate(
         commitSigning: readCommitSigning(),
         meter,
         repoSnapshotStore: new KyselyRepoSnapshotStore(db),
+        // The retire sweep pushes a VM's unsaved work hours after its token expired.
+        mintCloneUrl: sandboxCredentialMinters(
+          db,
+          new CredentialVault(getSettings().encryptionKey),
+        ).mintCloneUrl,
       }),
     },
     { freestyleShare: readFreestyleShare() },

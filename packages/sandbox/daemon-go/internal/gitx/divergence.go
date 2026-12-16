@@ -58,7 +58,7 @@ func ComputeBranchDivergence(repoDir string, tryGit func(args []string) (string,
 	// fetched from the same tip as the base, the two share no ancestor in this
 	// clone and `A...B` degenerates into "everything reachable on both sides":
 	// git answers 1 ahead / 1 behind for a branch that is IDENTICAL to base and
-	// fully merged. The header read that as work and offered "Review & Publish"
+	// fully merged. The header read that as work and offered "Review changes"
 	// on an untouched branch (while the publish dialog, which deepens to 100
 	// before diffing — see status.go — correctly reported 0 changes).
 	//

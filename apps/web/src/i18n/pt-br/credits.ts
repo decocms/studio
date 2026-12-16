@@ -17,7 +17,9 @@ export const credits = {
   "credits.invoice.confirm": "Colocar na fatura",
   "credits.invoice.cancel": "Cancelar",
   "credits.invoice.pending":
-    "US$ {total} já está esperando a sua próxima fatura. Você pode adicionar mais depois que ela for cobrada.",
+    "US$ {total} já está esperando a sua próxima fatura. O que você adicionar agora soma com isso.",
+  "credits.invoice.full":
+    "Você chegou a US$ 250 esperando a fatura. Dá para adicionar mais depois que ela for cobrada.",
   "credits.invoice.added":
     "US$ {credit} em créditos de IA adicionados. US$ {total} entra na sua próxima fatura.",
   "credits.invoice.failed": "Não deu para adicionar os créditos: {message}",

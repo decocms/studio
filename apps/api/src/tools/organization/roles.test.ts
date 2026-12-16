@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { applyRoleChange } from "./roles";
+import { applyRoleChange, dropUnknownStudioTools } from "./roles";
 
 describe("applyRoleChange", () => {
   it("adds tools, keeps the rest of the role, and sorts each list", () => {
@@ -105,5 +105,30 @@ describe("applyRoleChange", () => {
         { self: ["A"] },
       ),
     ).toEqual({ self: ["B"], connections: ["*"] });
+  });
+});
+
+describe("dropUnknownStudioTools", () => {
+  it("drops self entries naming tools Studio doesn't have, denials included", () => {
+    expect(
+      dropUnknownStudioTools({
+        self: ["MONITORING_STATS", "OLD_TOOL", "!OLD_DENIED"],
+        conn_a: ["OLD_TOOL"],
+      }),
+    ).toEqual({
+      permission: { self: ["MONITORING_STATS"], conn_a: ["OLD_TOOL"] },
+      removed: ["OLD_TOOL", "!OLD_DENIED"],
+    });
+  });
+
+  it("drops self when nothing is left and keeps a wildcard", () => {
+    expect(
+      dropUnknownStudioTools({ self: ["OLD_TOOL"], models: ["*:*"] }),
+    ).toEqual({ permission: { models: ["*:*"] }, removed: ["OLD_TOOL"] });
+    const all = { self: ["*", "!MONITORING_STATS"] };
+    expect(dropUnknownStudioTools(all)).toEqual({
+      permission: all,
+      removed: [],
+    });
   });
 });

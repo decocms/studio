@@ -911,6 +911,54 @@ export function isTransientProviderRejection(message: string): boolean {
 }
 
 /**
+ * The error to end a run with when the CLI starts retrying a 401 on a member's
+ * linked plan, or null.
+ *
+ * The CLI retries a refused token with backoff for about three minutes before
+ * it gives up, and a linked plan's token never recovers within a run: it
+ * expired or was revoked. Studio reads this error's `401` and
+ * `authentication_error`, stops using the plan and tells the member to re-link
+ * it, so ending at the first retry turns three silent minutes into an
+ * immediate answer. Limited to linked plans (a Claude OAuth token, or a GitHub
+ * token on Copilot's endpoint), where nothing else would fix it mid-run.
+ *
+ * Exported for the unit test. Pure.
+ */
+export function linkedPlanAuthRetryError(
+  message: SDKMessage,
+  env: Record<string, string | undefined>,
+): string | null {
+  const retry = message as {
+    type: string;
+    subtype?: unknown;
+    error_status?: unknown;
+    error?: unknown;
+  };
+  if (retry.type !== "system" || retry.subtype !== "api_retry") return null;
+  if (retry.error_status !== 401 && retry.error !== "authentication_failed") {
+    return null;
+  }
+  const copilot = /(^|\.)githubcopilot\.com$/.test(
+    hostOf(env.ANTHROPIC_BASE_URL) ?? "",
+  );
+  if (!env.CLAUDE_CODE_OAUTH_TOKEN && !copilot) return null;
+  return (
+    `Failed to authenticate. API Error: 401 authentication_error: the ` +
+    `linked plan's token was refused (${copilot ? "GitHub Copilot" : "Claude"}); ` +
+    `stopped at the CLI's first retry`
+  );
+}
+
+function hostOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Equal-jitter exponential backoff for {@link PROVIDER_RETRIES}.
  *
  * Hand-rolled rather than `exponentialBackoffWithJitter` from
@@ -1572,6 +1620,8 @@ async function runTurn(
           "subtype" in message && message.subtype ? `/${message.subtype}` : ""
         } +${Math.round((Date.now() - startedAt) / 1000)}s`,
       );
+      const planAuth = linkedPlanAuthRetryError(message, process.env);
+      if (planAuth) throw new Error(planAuth);
       // A failed MCP connection is not an error the SDK raises — the tools just
       // aren't in the model's list, and the run reads as "the agent ignored its
       // instructions". The init message is the only place that distinguishes

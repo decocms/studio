@@ -39,7 +39,8 @@ import { ORGANIZATION_SETTINGS_UPDATE } from "../organization";
 import * as fetchToolsModule from "./fetch-tools";
 import { getSettings, setGlobalSettings } from "../../settings";
 import {
-  installShopifyOrderIngests,
+  installAllOrderIngests,
+  installOrderIngestsForFlagsTurnedOn,
   setOrderIngestBackfillRuntime,
 } from "../../monitoring/dbos-order-ingest-backfill";
 import { orderIngestId } from "../../monitoring/order-ingest-install";
@@ -149,6 +150,8 @@ describe("Connection Tools", () => {
         alerts: null as never,
         channelAccounts: null as never,
         channels: null as never,
+        channelCredentials: null as never,
+        channelWebhooks: null as never,
         permissionRequests: null as never,
         organizationRoles: null as never,
         orgFsEntries: null as never,
@@ -1594,7 +1597,9 @@ describe("Connection Tools", () => {
   describe("VTEX order ingest", () => {
     const ingestUrl = "https://order-ingest.invalid/mcp";
     const original = getSettings();
-    beforeAll(() =>
+    let consented = true;
+    let readSettings: StudioContext["storage"]["organizationSettings"]["get"];
+    beforeAll(() => {
       setGlobalSettings({
         ...original,
         plansEnabled: false,
@@ -1602,9 +1607,21 @@ describe("Connection Tools", () => {
         customerLakeUrl: "https://lake.invalid",
         customerLakeAdminPassword: "lake-admin",
         customerLakeTenantSecret: "lake-tenant",
-      }),
-    );
-    afterAll(() => setGlobalSettings(original));
+      });
+      readSettings = ctx.storage.organizationSettings.get;
+      ctx.storage.organizationSettings.get = async () =>
+        ({
+          ingestion_consent: {
+            granted: consented,
+            by: "user_1",
+            at: new Date().toISOString(),
+          },
+        }) as never;
+    });
+    afterAll(() => {
+      setGlobalSettings(original);
+      ctx.storage.organizationSettings.get = readSettings;
+    });
 
     const keys = { accountName: "store", appKey: "key", appToken: "token" };
 
@@ -1632,6 +1649,25 @@ describe("Connection Tools", () => {
         connection_token: null,
         tools: null,
       });
+
+    it("installs no ingest in an org that hasn't consented", async () => {
+      consented = false;
+      try {
+        const vtex = await createVtex("conn_vtex_no_consent");
+        setMockMcpClient({ callTool: vi.fn().mockResolvedValue({}) });
+        vi.spyOn(fetchToolsModule, "fetchToolsFromMCP").mockResolvedValue({
+          tools: null,
+          scopes: null,
+        });
+        await COLLECTION_CONNECTIONS_UPDATE.execute(
+          { id: vtex.id, data: { configuration_state: keys } },
+          ctx,
+        );
+        expect(await ingestsBoundTo(vtex.id)).toEqual([]);
+      } finally {
+        consented = true;
+      }
+    });
 
     it("installs the ingest once the VTEX connection has its keys, and only once", async () => {
       const vtex = await createVtex("conn_vtex_auto_ingest");
@@ -1789,7 +1825,7 @@ describe("Connection Tools", () => {
       | "automations"
       | "triggerCallbackTokens"
     >;
-    beforeAll(() => {
+    beforeAll(async () => {
       setGlobalSettings(monitorSettings(vtexIngestUrl));
       // The flag is read from the org's real settings row, and deleting a
       // connection reads what else refers to it.
@@ -1803,6 +1839,11 @@ describe("Connection Tools", () => {
       storage.organizationSettings = new OrganizationSettingsStorage(
         database.db,
       );
+      await storage.organizationSettings.setIngestionConsent("org_123", {
+        granted: true,
+        by: "user_1",
+        at: new Date().toISOString(),
+      });
       storage.virtualMcps = new VirtualMCPStorage(database.db);
       storage.automations = createAutomationsStorage(database.db);
       storage.triggerCallbackTokens = new KyselyTriggerCallbackTokenStorage(
@@ -2025,6 +2066,71 @@ describe("Connection Tools", () => {
         },
       });
       expect(installs()).toHaveLength(4);
+    });
+
+    it("configures a bound ingest again when the org consents again", async () => {
+      await setFlag(true);
+      const shopify = await createShopify("conn_shopify_resumed");
+      const installs = mockIngest();
+      const ofStore = () =>
+        installs().filter(
+          (call) => call.arguments.state.SHOPIFY.value === shopify.id,
+        ).length;
+      await COLLECTION_CONNECTIONS_UPDATE.execute(
+        {
+          id: shopify.id,
+          data: { configuration_state: store, connection_token: "token-1" },
+        },
+        ctx,
+      );
+      const before = ofStore();
+      await installAllOrderIngests("org_123");
+      expect(ofStore()).toBe(before + 1);
+    });
+
+    it("installs the GA4 reports ingest with its property, again when that changes, and removes it with the connection", async () => {
+      const ga = await ctx.storage.connections.create({
+        id: "conn_ga_auto_ingest",
+        organization_id: "org_123",
+        created_by: "user_1",
+        title: "Google Analytics",
+        app_id: "deco/google-analytics",
+        app_name: "google-analytics",
+        connection_type: "HTTP",
+        connection_url: "https://ga.invalid/mcp",
+        connection_token: null,
+        tools: null,
+      });
+      const callTool = vi.fn().mockResolvedValue({});
+      setMockMcpClient({ callTool });
+      vi.spyOn(fetchToolsModule, "fetchToolsFromMCP").mockResolvedValue({
+        tools: null,
+        scopes: null,
+      });
+      const installs = () =>
+        callTool.mock.calls.filter(([call]) => call.arguments.state?.GA).length;
+      const saveProperty = (propertyId: string) =>
+        COLLECTION_CONNECTIONS_UPDATE.execute(
+          { id: ga.id, data: { configuration_state: { propertyId } } },
+          ctx,
+        );
+      const ingest = () =>
+        ctx.storage.connections.findById(orderIngestId(ga.id));
+
+      await saveProperty("1");
+      expect(await ingest()).toMatchObject({
+        title: "Google Analytics reports",
+        connection_url: new URL("/ga/mcp", vtexIngestUrl).toString(),
+        configuration_state: {
+          GA: { __type: "google-analytics", value: ga.id },
+        },
+      });
+      expect(installs()).toBe(1);
+      await saveProperty("2");
+      expect(installs()).toBe(2);
+
+      await COLLECTION_CONNECTIONS_DELETE.execute({ id: ga.id }, ctx);
+      expect(await ingest()).toBeNull();
     });
 
     it("keeps the ingest, its grants and the save when configuring it again fails", async () => {
@@ -2505,6 +2611,12 @@ describe("Connection Tools", () => {
     });
 
     it("installs for one org's Shopify connections only, whoever turned its flag on", async () => {
+      const installShopifyOrderIngests = (organizationId: string) =>
+        installOrderIngestsForFlagsTurnedOn(
+          organizationId,
+          {},
+          { order_monitor_shopify: true },
+        );
       await setFlag(true);
       const mine = await createShopify("conn_shopify_flag_on_mine", {
         configuration_state: store,

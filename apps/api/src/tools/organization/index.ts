@@ -11,10 +11,15 @@ export { ORGANIZATION_UPDATE } from "./update";
 export { ORGANIZATION_DELETE } from "./delete";
 export { ORGANIZATION_SETTINGS_GET } from "./settings-get";
 export { ORGANIZATION_HAS_SITE } from "./has-site";
+export { SITE_SLUG_CHECK } from "./site-slug-check";
 export { ORGANIZATION_SETTINGS_UPDATE } from "./settings-update";
 export { ORGANIZATION_BLOCKS_EDITOR_SET } from "./blocks-editor-set";
 export { ORGANIZATION_PLAN_OBJECTIVE_SET } from "./plan-objective-set";
 export { ORGANIZATION_PLAN_OBJECTIVE_FIND } from "./plan-objective-find";
+export {
+  ORGANIZATION_INGESTION_CONSENT_GET,
+  ORGANIZATION_INGESTION_CONSENT_SET,
+} from "./ingestion-consent";
 export { PLAN_CASE_NEXT_QUESTION } from "./plan-case-question";
 
 // Domain management
@@ -47,7 +52,11 @@ export { ORGANIZATION_MEMBER_LIST } from "./member-list";
 export { ORGANIZATION_MEMBER_UPDATE_ROLE } from "./member-update-role";
 
 // Custom roles
-export { ORGANIZATION_ROLE_GET, ORGANIZATION_ROLE_UPDATE } from "./roles";
+export {
+  ORGANIZATION_ROLE_CREATE,
+  ORGANIZATION_ROLE_GET,
+  ORGANIZATION_ROLE_UPDATE,
+} from "./roles";
 
 // Billing (per-org subscription)
 export { ORGANIZATION_BILLING_CHECKOUT_START } from "./billing-checkout";

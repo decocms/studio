@@ -79,6 +79,8 @@ export function useAlerts(orgSlug: string) {
   return {
     alerts: query.data ?? [],
     loading: query.isLoading,
+    /** A read has succeeded: `alerts` stands even if a later refresh failed. */
+    loaded: query.data !== undefined,
     error: query.error,
     retry: () => void query.refetch(),
     ack: (id: string) => ack.mutate(id),

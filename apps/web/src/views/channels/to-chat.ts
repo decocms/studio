@@ -14,6 +14,7 @@
  */
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import type {
+  ChatIssue,
   ChatMedia,
   ChatMessage,
 } from "@/components/channel-skins/index.tsx";
@@ -87,6 +88,57 @@ export function toMedia(
   });
 }
 
+/** Jira's status categories → the card's badge colour. */
+const STAGES: Record<string, NonNullable<ChatIssue["stage"]>> = {
+  new: "todo",
+  indeterminate: "doing",
+  done: "done",
+};
+
+export const issueStage = (
+  category: string | null | undefined,
+): ChatIssue["stage"] =>
+  category && Object.hasOwn(STAGES, category) ? STAGES[category] : null;
+
+/**
+ * An issue's root message → its card and its description. The text starts
+ * with `**KEY** summary` (`jira/channel-mapper.ts`); the rest, after a blank
+ * line, is the description. `photoOf` finds the assignee's picture among the
+ * loaded authors: the card has no join of its own.
+ */
+function toIssue(
+  issue: NonNullable<MessageRow["issue"]>,
+  text: string | null,
+  photoOf: (id: string) => string | undefined,
+): { card: ChatIssue; description: string | null } {
+  const [head = "", ...rest] = (text ?? "").split("\n\n");
+  const prefix = `**${issue.key}**`;
+  const summary = head.startsWith(prefix)
+    ? head.slice(prefix.length).trim()
+    : head.trim();
+  const description = rest.join("\n\n").trim();
+  const photo = issue.assignee ? photoOf(issue.assignee.id) : undefined;
+  return {
+    card: {
+      key: issue.key,
+      url: issue.url,
+      summary,
+      status: issue.status,
+      stage: issueStage(issue.status_category),
+      assignee: issue.assignee
+        ? {
+            id: issue.assignee.id,
+            name: issue.assignee.name,
+            ...(photo ? { photo } : {}),
+          }
+        : null,
+      type: issue.issue_type,
+      priority: issue.priority,
+    },
+    description: description || null,
+  };
+}
+
 /** Where the browser loads a file of the org's `home` volume from. */
 export const homeFileUrl = (orgSlug: string, path: string) =>
   `/api/${encodeURIComponent(orgSlug)}/fs/home/read?path=${encodeURIComponent(path)}`;
@@ -105,6 +157,15 @@ export function toChat(
   const byId = new Map(rows.map((m) => [m.id, m] as const));
   const nameOf = (m: MessageRow) =>
     m.author_name ?? phoneOf(m.author_id) ?? m.author_id;
+  const photoOf = (m: MessageRow) =>
+    fileUrl && m.author_avatar_path
+      ? fileUrl(m.author_avatar_path)
+      : (m.author_avatar_url ?? undefined);
+  const photos = new Map<string, string>();
+  for (const m of rows) {
+    const photo = photoOf(m);
+    if (m.author_id && photo) photos.set(m.author_id, photo);
+  }
   return [...rows].reverse().map((m) => {
     // The message a reply points to, when it is among the ones loaded.
     const quoted = m.reply_to ? byId.get(m.reply_to) : undefined;
@@ -127,6 +188,10 @@ export function toChat(
       };
     }
     const kind = mediaKind(m.kind ?? "");
+    const issue =
+      m.issue && !m.withheld && !m.deleted_at
+        ? toIssue(m.issue, text, (id) => photos.get(id))
+        : null;
     return {
       id: m.id,
       ts: m.ts,
@@ -136,17 +201,13 @@ export function toChat(
             name: nameOf(m),
             // Only when stored: without one the skin draws the initials. A
             // connection added with a key sends the address itself.
-            ...(fileUrl && m.author_avatar_path
-              ? { photo: fileUrl(m.author_avatar_path) }
-              : m.author_avatar_url
-                ? { photo: m.author_avatar_url }
-                : {}),
+            ...(photoOf(m) ? { photo: photoOf(m) } : {}),
             // Beside a name, the number it came from (WhatsApp shows it).
             handle: m.author_name && phone ? phone : null,
           }
         : null,
       // A voice note's transcript is its text; beside a caption it goes under it.
-      text,
+      text: issue ? issue.description : text,
       note: m.text ? m.derived_text : null,
       placeholder: empty
         ? t(kind ? MEDIA_LABEL[kind] : "channelSkins.unsupported")
@@ -163,6 +224,8 @@ export function toChat(
         : null,
       media,
       offsetMs: m.offset_ms,
+      issue: issue?.card ?? null,
+      change: m.kind === "event",
     };
   });
 }

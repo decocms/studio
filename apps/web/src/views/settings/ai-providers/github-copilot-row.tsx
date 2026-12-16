@@ -67,6 +67,8 @@ export function GithubCopilotRow() {
   });
 
   const connected = status.data?.connected === true;
+  // Still stored but no longer live: a run was rejected with it.
+  const expired = !connected && Boolean(status.data?.linkedAt);
   const orgShare = status.data?.orgShare ?? null;
   // Someone else holds the org's single share: theirs covers members without
   // a plan of their own, and the caller can't share until they stop.
@@ -86,7 +88,7 @@ export function GithubCopilotRow() {
     <AccountRow
       icon={<GitHubIcon size={18} className="text-foreground" />}
       title={t("settings.githubCopilot.title")}
-      status={connected ? "linked" : null}
+      status={connected ? "linked" : expired ? "expired" : null}
       meta={
         otherShare
           ? t(

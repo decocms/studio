@@ -1,4 +1,5 @@
 import type { SandboxImage } from "@decocms/shared/git-providers";
+import type { VmSize } from "@decocms/shared/runtime-defaults";
 
 /** Shared inputs and outputs for the hosted AgentSandboxProvider. */
 
@@ -234,6 +235,11 @@ export interface EnsureOptions {
    * Without it, only a sandbox whose branch checkout fetches does that.
    */
   repoSnapshotFallback?: boolean;
+  /**
+   * The size of a new sandbox's VM; absent is `medium`. Freestyle only. An
+   * existing VM keeps the size it was created with.
+   */
+  vmSize?: VmSize;
   /** Frozen for the sandbox's lifetime — changing requires recreate. */
   env?: Record<string, string>;
   /**

@@ -8,7 +8,7 @@
 import { z } from "zod";
 import { UrlSlugSchema } from "../../url-slug";
 import { THREAD_RUNTIMES } from "../../thread/session-runtime";
-import { RUNTIME_COMMAND_MAX } from "../../runtime-defaults";
+import { RUNTIME_COMMAND_MAX, VM_SIZES } from "../../runtime-defaults";
 
 /**
  * Virtual MCP connection schema - defines which connection and tools/resources/prompts are included
@@ -491,6 +491,13 @@ const RuntimeMetadataSchema = z.object({
     .describe(
       "Shell command that starts the main app's dev server instead of the package manager's `dev`/`start` script. Runs in `path` (repo root when unset) and must bind to $PORT. Null/absent/blank means the script lookup.",
     ),
+  vmSize: z
+    .enum(VM_SIZES)
+    .nullable()
+    .optional()
+    .describe(
+      "Size of the Freestyle VM a new sandbox runs on: `medium` (4 vCPU, 8 GiB, 32 GB disk) or `small` (2 vCPU, 4 GiB, 32 GB disk). Null/absent means `medium`. A sandbox keeps the size it was created with; Kubernetes sandboxes ignore it.",
+    ),
   env: z
     .array(RuntimeEnvEntrySchema)
     .max(RUNTIME_ENV_MAX)
@@ -814,21 +821,6 @@ const fastPreviewInPlaceMetadataField = z
   );
 
 /**
- * Reusable `metadata.pullRequestDrafts` field — per-project opt-in layered on
- * Fast Preview. When on, picking an open pull request in the version switcher
- * opens it as a CMS draft on its branch, rendered on the pull request's deploy
- * preview (its code, the branch's content through `?__draft=`), instead of
- * starting a coding sandbox. Requires `fastPreview`; inert on its own.
- */
-const pullRequestDraftsMetadataField = z
-  .boolean()
-  .nullable()
-  .optional()
-  .describe(
-    "With Fast Preview on, open a pull request from the version switcher as a CMS draft rendered on its deploy preview, instead of a coding sandbox. Requires fastPreview.",
-  );
-
-/**
  * Reusable `metadata.previewServerUrl` field — the deployment the CMS preview
  * renders against. Usually the live production site, but any deco-runtime
  * deployment works (a local `https://localhost:3100` during development, a
@@ -977,7 +969,6 @@ const VirtualMcpMetadataFields = {
   fastPreview: fastPreviewMetadataField,
   releases: releasesMetadataField,
   fastPreviewInPlace: fastPreviewInPlaceMetadataField,
-  pullRequestDrafts: pullRequestDraftsMetadataField,
 } as const satisfies z.ZodRawShape;
 
 /**

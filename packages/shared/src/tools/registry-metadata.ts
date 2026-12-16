@@ -63,6 +63,8 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_BLOCKS_EDITOR_SET",
   "ORGANIZATION_PLAN_OBJECTIVE_SET",
   "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+  "ORGANIZATION_INGESTION_CONSENT_GET",
+  "ORGANIZATION_INGESTION_CONSENT_SET",
   "PLAN_CASE_NEXT_QUESTION",
   "PLAN_GOAL_LIST",
   "PLAN_GOAL_CREATE",
@@ -73,6 +75,7 @@ const ALL_TOOL_NAMES = [
   "PLAN_GOAL_CASES",
   "PLAN_GOAL_SUGGEST",
   "ORGANIZATION_HAS_SITE",
+  "SITE_SLUG_CHECK",
   "BLOG_SITE_GROUND",
   "BLOG_SITE_CATALOGUE",
   "BLOG_BRAND_EXTRACT",
@@ -99,6 +102,7 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_MEMBER_LIST",
   "ORGANIZATION_MEMBER_UPDATE_ROLE",
   "ORGANIZATION_ROLE_GET",
+  "ORGANIZATION_ROLE_CREATE",
   "ORGANIZATION_ROLE_UPDATE",
   "ORGANIZATION_BILLING_CHECKOUT_START",
   "ORGANIZATION_BILLING_GET",
@@ -410,6 +414,9 @@ const ALL_TOOL_NAMES = [
   "PERMISSION_REQUEST_LIST",
   "PERMISSION_REQUEST_DECIDE",
   "PERMISSION_REQUEST_CLAIM_KEY",
+  "PERMISSION_REQUEST_GRANT_CONNECTION",
+  "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+  "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
   "CHANNEL_ACCOUNT_CLAIM_GET",
   "CHANNEL_ACCOUNT_CONNECT",
   "CHANNEL_ACCOUNT_LIST",
@@ -423,6 +430,7 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_CONVERSATION_LIST",
   "CHANNELS_MESSAGE_LIST",
   "CHANNELS_MESSAGE_SEARCH",
+  "CHANNELS_MESSAGE_FEED",
   "CHANNELS_ACTION_LIST",
   "CHANNELS_ACTION_CALL",
   "CHANNELS_ACTION_SEND",
@@ -430,6 +438,7 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_LABEL_CREATE",
   "CHANNELS_LABEL_DELETE",
   "CHANNELS_CONVERSATION_LABEL",
+  "CHANNELS_CONVERSATION_DISPATCHER_SET",
   "CHANNELS_SHARE_KEY_CREATE",
   "CHANNELS_SHARE_KEY_LIST",
   "CHANNELS_SHARE_KEY_REVOKE",
@@ -510,6 +519,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "ORGANIZATION_PLAN_OBJECTIVE_FIND",
     description:
       "Find the store goal in what the brand's people wrote and said",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INGESTION_CONSENT_GET",
+    description: "See whether store data may be ingested, and who decided",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INGESTION_CONSENT_SET",
+    description: "Allow or stop the ingestion of store data",
     category: "Organizations",
   },
   {
@@ -700,6 +719,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Organizations",
   },
   {
+    name: "ORGANIZATION_ROLE_CREATE",
+    description: "Create a custom role",
+    category: "Organizations",
+    dangerous: true,
+  },
+  {
     name: "ORGANIZATION_ROLE_UPDATE",
     description: "Edit a custom role's permissions",
     category: "Organizations",
@@ -757,6 +782,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "ORGANIZATION_HAS_SITE",
     description:
       "Whether this organization owns at least one legacy deco.cx site",
+    category: "Organizations",
+  },
+  {
+    name: "SITE_SLUG_CHECK",
+    description: "Whether a site slug is free for a new site (read-only)",
     category: "Organizations",
   },
   // Connection tools
@@ -1879,6 +1909,22 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Users",
   },
   {
+    name: "PERMISSION_REQUEST_GRANT_CONNECTION",
+    description: "Give a bot the connection it created, once you connect it",
+    category: "Users",
+    dangerous: true,
+  },
+  {
+    name: "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+    description: "See which bot a connected connection would go to",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
+    description: "Tell a bot the connection it created is already connected",
+    category: "Users",
+  },
+  {
     name: "CHANNEL_ACCOUNT_CLAIM_GET",
     description: "Read a link to connect a channel account",
     category: "Users",
@@ -1946,6 +1992,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Connections",
   },
   {
+    name: "CHANNELS_MESSAGE_FEED",
+    description: "Read channel messages across conversations in time order",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_ACTION_LIST",
     description: "List what a channel connection's worker can do",
     category: "Connections",
@@ -1981,6 +2032,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "CHANNELS_CONVERSATION_LABEL",
     description: "Label a channel conversation and set its visibility",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
+    description: "Turn a channel conversation's dispatcher on or off",
     category: "Connections",
     dangerous: true,
   },
@@ -2358,12 +2415,17 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "USER_GET",
       // Boolean "org owns a legacy site" (no slugs) — gates the home's CMS-training card.
       "ORGANIZATION_HAS_SITE",
+      // Is a site slug free (slugs are global)? Yes/no and a coarse reason only.
+      "SITE_SLUG_CHECK",
       // Any member picks the org's blocks editor; writes only that one flag.
       "ORGANIZATION_BLOCKS_EDITOR_SET",
       // Any member states the store goal on the Plan page; writes only that.
       "ORGANIZATION_PLAN_OBJECTIVE_SET",
       // Any member asks the AI for the store goal; proposes, never saves.
       "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+      // Any member decides for the org; who did is kept and shown.
+      "ORGANIZATION_INGESTION_CONSENT_GET",
+      "ORGANIZATION_INGESTION_CONSENT_SET",
       // Any member starts a business case; asks the fast tier, saves nothing.
       "PLAN_CASE_NEXT_QUESTION",
       // Any member reads, adds and picks Plan goals; rewording or archiving
@@ -2464,6 +2526,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "PERMISSION_REQUEST_LIST",
       "PERMISSION_REQUEST_DECIDE",
       "PERMISSION_REQUEST_CLAIM_KEY",
+      "PERMISSION_REQUEST_GRANT_CONNECTION",
+      "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+      "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
       // A member's own channel accounts never reach another member's.
       "CHANNEL_ACCOUNT_CLAIM_GET",
       "CHANNEL_ACCOUNT_CONNECT",
@@ -2524,6 +2589,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_MEMBER_UPDATE_ROLE",
       // Editing a custom role also needs owner or admin, as in Settings → Roles.
       "ORGANIZATION_ROLE_GET",
+      "ORGANIZATION_ROLE_CREATE",
       "ORGANIZATION_ROLE_UPDATE",
       // The org's plan subscription and billing — the same trust tier as
       // adding/removing a member.
@@ -2571,7 +2637,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:manage",
     label: "Manage channels",
     description:
-      "Connect and remove channel accounts, issue their tokens, change their setup, and edit the label vocabulary",
+      "Connect and remove channel accounts, issue their tokens, change their setup, edit the label vocabulary, and turn a conversation's dispatcher on or off",
     section: "Connections & Agents",
     tools: [
       // A channel connection's token lets its worker write into the org.
@@ -2585,6 +2651,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       // conversation and cuts the share keys that read through it.
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",
+      // Whether the bot answers in a conversation, as the organization.
+      "CHANNELS_CONVERSATION_DISPATCHER_SET",
     ],
     dangerous: true,
   },
@@ -2602,6 +2670,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_CONVERSATION_LIST",
       "CHANNELS_MESSAGE_LIST",
       "CHANNELS_MESSAGE_SEARCH",
+      "CHANNELS_MESSAGE_FEED",
       "CHANNELS_ACTION_LIST",
       "CHANNELS_LABEL_LIST",
     ],
@@ -2866,12 +2935,15 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
 /**
  * Resource keys of the hosted CMS HTTP API (`/api/cms/:site`), checked under
  * `self`. Not MCP tools. Reads cover drafts, releases and the site-token
- * list; writes cover drafts, saves, publish, rollback and schema push.
- * Issuing a site token is separate because it mints a credential.
+ * list; writes cover drafts, saves and schema push. Publishing and rollback
+ * change the live site, so they are separate: a chat run's key carries read
+ * and write, and asks for publish through a permission request. Issuing a
+ * site token is separate because it mints a credential.
  */
 export const CMS_PERMISSIONS = {
   read: "CMS_READ",
   write: "CMS_WRITE",
+  publish: "CMS_PUBLISH",
   issueSiteToken: "CMS_SITE_TOKEN_ISSUE",
 } as const;
 
@@ -2900,8 +2972,8 @@ export const BASIC_USAGE_TOOLS: ReadonlySet<string> = new Set([
   // changes. See `.context/org-filesystem-proposal.md`.
   "ORG_FS_READ",
   "ORG_FS_WRITE",
-  // Hosted CMS HTTP-API resource keys: every member may edit, publish and
-  // issue site tokens. An API key needs them in its own allowlist.
+  // Hosted CMS HTTP-API resource keys: every member may edit, publish, roll
+  // back and issue site tokens. An API key needs them in its own allowlist.
   ...Object.values(CMS_PERMISSIONS),
   // First-party app permissions (app-catalog.ts), e.g. `editor:site.publish`:
   // every member holds them, as the CMS keys above. An API key needs them in
@@ -2943,21 +3015,34 @@ export const USER_ROLE_TOOLS: ReadonlySet<string> = new Set(
 
 /**
  * Gated capabilities of the platform-managed `bot` role (BOT_ROLE): read
- * monitoring and the data lake, manage automations. Everything else a bot
- * reads comes from basic-usage, which AccessControl grants to every member.
+ * monitoring and the data lake, manage automations, read and post in the
+ * org's channels (Dex posts what it found about an alert in the org's own
+ * WhatsApp groups), and browse the registry. Everything else a bot reads
+ * comes from basic-usage, which AccessControl grants to every member.
  */
 const BOT_ROLE_CAPABILITY_IDS: string[] = [
   "monitoring:view",
   "lake:read",
   "automations:manage",
+  "channels:read",
+  "channels:send",
+  "registry:manage",
 ];
 
+/**
+ * Single tools the `bot` role holds without their whole capability. Dex
+ * creates a connection it found in the registry and sends the person a link
+ * to authorize it; updating or deleting connections stays out.
+ */
+const BOT_ROLE_EXTRA_TOOLS: string[] = ["COLLECTION_CONNECTIONS_CREATE"];
+
 /** Tools of the `bot` role's `self` statement. Specific names only, never `"*"`. */
-export const BOT_ROLE_TOOLS: ReadonlySet<string> = new Set(
-  PERMISSION_CAPABILITIES.filter((c) =>
+export const BOT_ROLE_TOOLS: ReadonlySet<string> = new Set([
+  ...PERMISSION_CAPABILITIES.filter((c) =>
     BOT_ROLE_CAPABILITY_IDS.includes(c.id),
   ).flatMap((c) => c.tools),
-);
+  ...BOT_ROLE_EXTRA_TOOLS,
+]);
 
 /**
  * Group gated capabilities by their UI section (e.g., "Organization", "Automations").
@@ -2983,35 +3068,6 @@ export function getCapabilitySections(): Array<{
     }),
   );
   return cachedCapabilitySections;
-}
-
-/**
- * Check whether all tools in a capability are granted.
- */
-export function isCapabilityEnabled(
-  cap: PermissionCapability,
-  enabledTools: string[],
-  allowAll: boolean,
-): boolean {
-  if (allowAll) return true;
-  const enabledSet = new Set(enabledTools);
-  return cap.tools.every((tool) => enabledSet.has(tool));
-}
-
-/**
- * Enable or disable all tools in a capability within a tool set.
- */
-export function toggleCapabilityInTools(
-  cap: PermissionCapability,
-  currentTools: string[],
-  enable: boolean,
-): string[] {
-  const toolSet = new Set(currentTools);
-  for (const tool of cap.tools) {
-    if (enable) toolSet.add(tool);
-    else toolSet.delete(tool);
-  }
-  return Array.from(toolSet);
 }
 
 /**

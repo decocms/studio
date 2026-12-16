@@ -57,6 +57,40 @@ describe("AccessControl", () => {
     });
   });
 
+  describe("fork", () => {
+    it("starts with nothing granted, for the same principal", async () => {
+      const parent = new AccessControl(
+        "user_1",
+        "TEST_TOOL",
+        createMockBoundAuth({ self: ["ALLOWED_TOOL"] }),
+        "user",
+      );
+      parent.grant();
+
+      const fork = parent.fork();
+
+      expect(fork.granted()).toBe(false);
+      await expect(fork.check("OTHER_TOOL")).rejects.toThrow(ForbiddenError);
+      await fork.check("ALLOWED_TOOL");
+      expect(fork.granted()).toBe(true);
+    });
+
+    it("keeps a grant on the fork from reaching its parent", async () => {
+      const parent = new AccessControl(
+        "user_1",
+        "TEST_TOOL",
+        createMockBoundAuth({ self: ["ALLOWED_TOOL"] }),
+        "user",
+      );
+
+      parent.fork().grant();
+      await parent.fork().check("ALLOWED_TOOL");
+
+      expect(parent.granted()).toBe(false);
+      await expect(parent.check("OTHER_TOOL")).rejects.toThrow(ForbiddenError);
+    });
+  });
+
   describe("check", () => {
     it("should grant access when permission exists", async () => {
       const ac = new AccessControl(
