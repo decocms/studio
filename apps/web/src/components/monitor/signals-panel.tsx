@@ -24,7 +24,7 @@ import type {
 } from "./board";
 import { connectLink, formatPct, projectLink } from "./parts";
 
-export function metricLabel(metric: ImpactMetric, t: TFunction): string {
+function metricLabel(metric: ImpactMetric, t: TFunction): string {
   switch (metric) {
     case "orders":
       return t("monitor.metric.orders");

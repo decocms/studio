@@ -1,8 +1,7 @@
 /**
  * The deploys themselves, two weeks of them: one lane per project, each
- * deploy a dot at the moment it shipped, coloured by what it did, a rollout
- * a diamond. A cluster of red on one lane is the story the counts hid.
- * Hover a dot for what shipped, who shipped it and when.
+ * deploy a dot at the moment it shipped, a rollout a diamond. Hover a dot for
+ * what shipped, who shipped it and when.
  */
 
 import { useState } from "react";
@@ -14,27 +13,10 @@ import {
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { MetricCard } from "@/layouts/task-board/analytics-sections";
-import type { Deploy, DeployVerdict } from "./board";
-import { verdictName } from "./parts";
+import type { Deploy } from "./board";
 
 const DAY_MS = 86_400_000;
 const DAYS = 14;
-
-const VERDICTS: readonly DeployVerdict[] = [
-  "improvement",
-  "neutral",
-  "regression",
-  "settling",
-  "unmeasured",
-];
-
-const DOT: Record<DeployVerdict, string> = {
-  improvement: "bg-success",
-  neutral: "bg-chart-1",
-  regression: "bg-destructive",
-  settling: "bg-muted-foreground",
-  unmeasured: "bg-muted-foreground/40",
-};
 
 const startOfDay = (ms: number) => {
   const d = new Date(ms);
@@ -68,8 +50,7 @@ function Tip({
       <span className="text-sm font-medium">{deploy.message}</span>
       <span className="text-xs text-muted-foreground">
         {deploy.author}
-        {showProject && ` · ${deploy.projectTitle}`} ·{" "}
-        {verdictName(deploy.verdict, t)}
+        {showProject && ` · ${deploy.projectTitle}`}
       </span>
     </div>
   );
@@ -94,11 +75,6 @@ export function DeployTimeline({
     ? [...new Set(inRange.map((d) => d.projectTitle))]
     : [""];
   const days = Array.from({ length: DAYS }, (_, i) => start + i * DAY_MS);
-  const regressions = inRange.filter((d) => d.verdict === "regression").length;
-  const pct = inRange.length
-    ? `${Math.round((100 * regressions) / inRange.length)}%`
-    : "0%";
-
   const grid = (
     <>
       {days.map((day) => {
@@ -122,19 +98,12 @@ export function DeployTimeline({
     <MetricCard
       title={t("monitor.deploys.history")}
       value={inRange.length}
-      caption={
-        <span className="text-meta">
-          {t("monitor.deploys.historyCaption", { count: regressions, pct })}
-        </span>
-      }
       aside={
         <ul className="flex flex-wrap justify-end gap-x-3 gap-y-1">
-          {VERDICTS.map((v) => (
-            <li key={v} className="text-meta flex items-center gap-1.5">
-              <span className={cn("size-2 rounded-full", DOT[v])} />
-              {verdictName(v, t)}
-            </li>
-          ))}
+          <li className="text-meta flex items-center gap-1.5">
+            <span className="size-2 rounded-full bg-chart-1" />
+            {t("monitor.chart.deploy")}
+          </li>
           <li className="text-meta flex items-center gap-1.5">
             <span className="size-2 rotate-45 rounded-[1px] bg-foreground" />
             {t("monitor.chart.rollout")}
@@ -167,7 +136,7 @@ export function DeployTimeline({
                           "focus-ring absolute top-1/2 -translate-x-1/2 -translate-y-1/2 border-2 border-background transition-transform hover:scale-150",
                           deploy.kind === "rollout"
                             ? "size-3 rotate-45 rounded-[2px] bg-foreground hover:rotate-45"
-                            : cn("size-3 rounded-full", DOT[deploy.verdict]),
+                            : "size-3 rounded-full bg-chart-1",
                         )}
                         style={{ left: x(Date.parse(deploy.at)) }}
                       />

@@ -6,13 +6,17 @@
 
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight } from "@untitledui/icons";
+import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { resolveAgentSiteSlug } from "@decocms/shared/site-slug";
+import { Button } from "@decocms/ui/components/button.tsx";
 import { Card } from "@decocms/ui/components/card.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { ProjectExperimentsLive } from "@/components/experiments/experiments-live";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { ProjectIcon } from "@/components/project-icon";
 import { useControlPlaneViews } from "@/hooks/use-organization-settings";
+import { usePreferences } from "@/hooks/use-preferences.ts";
 import { type Experiment, experimentsQuery } from "@/hooks/use-experiments";
 import {
   blocksV8Project,
@@ -25,6 +29,7 @@ import {
 } from "@/layouts/main-panel-tabs/experiments-tab";
 import { experimentsTabVisible } from "@/layouts/main-panel-tabs/experiments-tab-choice";
 import { useStudioTools } from "@/lib/studio-tools";
+import { buildScheduleMeetingUrl } from "@/routes/reports-onboarding/schedule-meeting";
 import {
   useProjectContext,
   useVirtualMCP,
@@ -34,6 +39,7 @@ import { Locked } from "./locked";
 import { useSiteProjects } from "./monitor-views";
 import type { SiteProject } from "./org-insights";
 import { connectLink, projectLink } from "./parts";
+import { SkeletonNotice } from "./skeleton-notice";
 
 /** The faded list behind the connect card. */
 function ListPreview() {
@@ -77,6 +83,50 @@ function useProjectsV8(projects: readonly SiteProject[]): boolean[] {
   const entities = useVirtualMCPsNonBlocking();
   return projects.map((p) =>
     blocksV8Project(entities.find((e) => e.id === p.id)),
+  );
+}
+
+/**
+ * A site that runs outside deco has no tests to show: they run on deco's CMS.
+ * Instead of an empty list, an invitation to bring the site over.
+ */
+function ExperimentsOutsideDeco({ whole }: { whole: "site" | "org" }) {
+  const t = useT();
+  const [preferences] = usePreferences();
+  return (
+    <SkeletonNotice
+      shape="page"
+      illustration={<FeedbackIllustration kind="experimentsOutsideDeco" />}
+      title={t("monitor.experiments.external.title")}
+      description={
+        whole === "org"
+          ? t("monitor.experiments.external.orgDescription")
+          : t("monitor.experiments.external.description")
+      }
+      action={
+        <Button asChild variant="default" size="sm">
+          <a
+            href={buildScheduleMeetingUrl({ locale: preferences.language })}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t("monitor.experiments.external.cta")}
+            <ArrowUpRight size={14} />
+          </a>
+        </Button>
+      }
+    />
+  );
+}
+
+/** Whether each project's site runs outside deco, in the projects' order. */
+function useProjectsExternal(projects: readonly SiteProject[]): boolean[] {
+  const entities = useVirtualMCPsNonBlocking();
+  return projects.map(
+    (p) =>
+      storedExternalRegistration(
+        entities.find((e) => e.id === p.id)?.metadata,
+      ) !== null,
   );
 }
 
@@ -250,7 +300,8 @@ function ProjectExperiments({ scopeId }: { scopeId: string }) {
   const v8 = useBlocksV8Project(scopeId);
   const { locator } = useProjectContext();
   const studio = useStudioTools();
-  const site = resolveAgentSiteSlug(useVirtualMCP(scopeId)) ?? "";
+  const entity = useVirtualMCP(scopeId);
+  const site = resolveAgentSiteSlug(entity) ?? "";
   // A site moved to Blocks v8 can still run a test Studio keeps, with its
   // results: those stay here until none is left.
   const studioTests = useQuery({
@@ -258,6 +309,13 @@ function ProjectExperiments({ scopeId }: { scopeId: string }) {
     enabled: v8 && !!site,
     retry: false,
   });
+  if (storedExternalRegistration(entity?.metadata)) {
+    return (
+      <div className="px-4 pt-6 md:px-10">
+        <ExperimentsOutsideDeco whole="site" />
+      </div>
+    );
+  }
   if (v8 && studioTests.isLoading) {
     return (
       <div className="flex flex-col gap-3 px-4 pt-6 md:px-10">
@@ -300,6 +358,14 @@ function OrgExperimentsView() {
   const views = useControlPlaneViews();
   const projects = useSiteProjects();
   const v8 = useProjectsV8(projects);
+  const external = useProjectsExternal(projects);
+  if (projects.length > 0 && external.every(Boolean)) {
+    return (
+      <div className="px-4 pt-6 md:px-10">
+        <ExperimentsOutsideDeco whole="org" />
+      </div>
+    );
+  }
   if (
     projects.length === 0 ||
     !experimentsTabVisible(views.experiments, v8.some(Boolean))
