@@ -221,11 +221,11 @@ export const sectionsEditor = {
   "sectionsEditor.fileField.uploading": "Enviando…",
   "sectionsEditor.fileField.videoFileError":
     "Por favor, solte um arquivo de vídeo (mp4, webm, …).",
-  "sectionsEditor.fileField.videoUrlHint":
-    "Cole um link do YouTube, do Vimeo ou do arquivo de vídeo, ou envie o arquivo.",
+  "sectionsEditor.fileField.videoUrlPlaceholder": "YouTube, Vimeo ou URL",
   "sectionsEditor.fileField.videoPreview": "Prévia do vídeo",
-  "sectionsEditor.fileField.videoNotOptimized":
-    "{name} será servido como foi enviado: a otimização de banda vale para vídeos de até 16 MB e menos de 60 segundos. Comprima o vídeo para economizar banda.",
+  "sectionsEditor.fileField.videoNotOptimized": "Vídeo não será otimizado",
+  "sectionsEditor.fileField.videoNotOptimizedHint":
+    "Só vídeos de até 16 MB e menos de 60 s são. Comprima para economizar banda.",
   "sectionsEditor.generalSeoForm.useDefault": "Usar padrão",
   "sectionsEditor.imageField.browse": "Procurar",
   "sectionsEditor.imageField.dropImageOrClickToBrowse":

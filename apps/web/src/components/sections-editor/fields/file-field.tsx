@@ -149,11 +149,9 @@ export function FileField({
       });
       onChange(result.publicUrl);
       if (isVideo && (await exceedsVideoOptimization(list[0]!))) {
-        toast.info(
-          t("sectionsEditor.fileField.videoNotOptimized", {
-            name: list[0]!.name,
-          }),
-        );
+        toast.info(t("sectionsEditor.fileField.videoNotOptimized"), {
+          description: t("sectionsEditor.fileField.videoNotOptimizedHint"),
+        });
       }
       if (list.length > 1) {
         toast.info(
@@ -304,7 +302,11 @@ export function FileField({
           type="url"
           value={strValue}
           onChange={(e) => onChange(e.target.value)}
-          placeholder="https://..."
+          placeholder={
+            isVideo
+              ? t("sectionsEditor.fileField.videoUrlPlaceholder")
+              : "https://..."
+          }
           className="h-9 min-w-0 flex-1"
         />
         {!strValue && (
@@ -339,12 +341,6 @@ export function FileField({
           </Button>
         )}
       </div>
-
-      {isVideo && (
-        <p className="text-xs text-muted-foreground">
-          {t("sectionsEditor.fileField.videoUrlHint")}
-        </p>
-      )}
 
       {serveUpload ? (
         <input

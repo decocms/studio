@@ -269,18 +269,17 @@ test("file: plain (non-video) files expose no ⋮ media-options menu", async ({
   ).toHaveCount(0);
 });
 
-test("video: the field says a YouTube or Vimeo link works", async ({
+test("video: the empty URL input says a YouTube or Vimeo link works", async ({
   mount,
 }) => {
   const component = await mount(
     <FieldHarness schema={VIDEO_SCHEMA} label="Clip" path="clip" />,
   );
 
-  await expect(
-    component.getByText(
-      "Paste a YouTube, Vimeo or direct video link, or upload the file.",
-    ),
-  ).toBeVisible();
+  await expect(component.getByLabel("Clip")).toHaveAttribute(
+    "placeholder",
+    "YouTube, Vimeo or URL",
+  );
 });
 
 test("video: a YouTube link previews in the player, without CDN options", async ({
@@ -291,13 +290,13 @@ test("video: a YouTube link previews in the player, without CDN options", async 
       schema={VIDEO_SCHEMA}
       label="Clip"
       path="clip"
-      initialValue="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+      initialValue="https://www.youtube.com/watch?v=aqz-KE-bpKQ"
     />,
   );
 
   await expect(component.locator("iframe")).toHaveAttribute(
     "src",
-    "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+    "https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ",
   );
   // YouTube's player stays blank in an opaque origin.
   await expect(component.locator("iframe")).toHaveAttribute(

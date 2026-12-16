@@ -41,15 +41,13 @@ export const filePicker = {
   "filePicker.filePickerDialog.uploadSizeLimit": "Up to 100 MB.",
   "filePicker.filePickerDialog.uploading": "Uploading…",
   "filePicker.filePickerDialog.useThis": "Use this",
-  "filePicker.upload.bucketFallback":
-    "Your bucket refused {name}, so it was saved to Studio storage ({error}).",
-  "filePicker.upload.vtexUploaded": "Saved to the store's VTEX File Manager.",
+  "filePicker.upload.vtexUploaded": "Saved to the store's VTEX",
+  "filePicker.upload.savedToStudio": "Saved to Studio storage",
+  "filePicker.upload.bucketRefused": "Your bucket refused the file.",
   "filePicker.upload.vtexMissingPermission":
-    "Saved to Studio storage: the VTEX key has no File Manager permission (vtex.file-manager:file-manager-read-write).",
-  "filePicker.upload.vtexTooLarge":
-    "Saved to Studio storage: VTEX takes images up to 4 MB.",
+    "The VTEX key has no File Manager permission.",
+  "filePicker.upload.vtexTooLarge": "VTEX takes images up to 4 MB.",
   "filePicker.upload.vtexUnsupportedType":
-    "Saved to Studio storage: VTEX does not take this image format.",
-  "filePicker.upload.vtexFailed":
-    "Saved to Studio storage: VTEX did not take the image.",
+    "VTEX doesn't take this image format.",
+  "filePicker.upload.vtexFailed": "VTEX didn't take the image.",
 } as const;

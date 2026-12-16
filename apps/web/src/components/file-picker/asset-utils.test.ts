@@ -87,6 +87,14 @@ describe("displayName", () => {
     ).toBe("hero-verao.webp");
   });
 
+  it("drops the hash VTEX's File Manager appends", () => {
+    expect(
+      displayName(
+        "assets/vtex.file-manager-graphql/images/3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90-hero___8f3a1c2d.png",
+      ),
+    ).toBe("hero.png");
+  });
+
   it("keeps names without a uuid prefix", () => {
     expect(displayName("2026/01/hero-verao.webp")).toBe("hero-verao.webp");
     expect(displayName("flat.png")).toBe("flat.png");

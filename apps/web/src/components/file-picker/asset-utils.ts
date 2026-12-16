@@ -33,9 +33,14 @@ export function basename(key: string): string {
 const UPLOAD_ID_PREFIX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-(?=.)/i;
 
-/** The file name a person uploaded: the basename without the upload's uuid prefix. */
+/** The hash VTEX's File Manager appends to a stored image's name (`hero___3f9a….png`). */
+const VTEX_HASH_SUFFIX = /(?<=.)___[0-9a-z]+(?=\.[^.]+$|$)/i;
+
+/** The file name a person uploaded: the basename without the upload's uuid prefix or VTEX's hash. */
 export function displayName(key: string): string {
-  return basename(key).replace(UPLOAD_ID_PREFIX, "");
+  return basename(key)
+    .replace(UPLOAD_ID_PREFIX, "")
+    .replace(VTEX_HASH_SUFFIX, "");
 }
 
 function formatExtension(name: string): string {

@@ -14,10 +14,10 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { useT } from "@/i18n/use-t.ts";
 import { useStudioTools } from "@/lib/studio-tools";
 import { KEYS } from "../lib/query-keys";
+import { toastUploadOutcome, type VtexUploadOutcome } from "./upload-toasts";
 
 export interface PickerObject {
   key: string;
@@ -73,14 +73,6 @@ export function useFilePickerObjects(params: {
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   });
 }
-
-/** What happened to an image a VTEX project sent to its store; see `vtex-file-manager.ts` in the API. */
-type VtexUploadOutcome =
-  | "uploaded"
-  | "missing_permission"
-  | "too_large"
-  | "unsupported_type"
-  | "failed";
 
 export interface UploadResult {
   key: string;
@@ -151,13 +143,6 @@ async function postUpload(
   return (await response.json()) as UploadResult;
 }
 
-const VTEX_NOTICE = {
-  missing_permission: "filePicker.upload.vtexMissingPermission",
-  too_large: "filePicker.upload.vtexTooLarge",
-  unsupported_type: "filePicker.upload.vtexUnsupportedType",
-  failed: "filePicker.upload.vtexFailed",
-} as const;
-
 /**
  * Upload a file to a configured bucket via the studio proxy endpoint. We
  * don't presign + PUT directly from the browser because that requires
@@ -188,6 +173,7 @@ export function useFilePickerUpload() {
       fallbackConfigId?: string | null;
     }): Promise<UploadResult> => {
       let result: UploadResult;
+      let bucketRefused = false;
       try {
         result = await postUpload(org.slug, input);
       } catch (err) {
@@ -203,18 +189,11 @@ export function useFilePickerUpload() {
           throw err;
         }
         result = await postUpload(org.slug, { ...input, configId: fallback });
-        toast.warning(
-          t("filePicker.upload.bucketFallback", {
-            name: input.file.name,
-            error: err instanceof Error ? err.message : String(err),
-          }),
-        );
+        bucketRefused = true;
+        // The bucket's own error is for whoever configures it, not the toast.
+        console.warn("Bucket upload failed; saved to Studio storage:", err);
       }
-      if (result.vtex === "uploaded") {
-        toast.success(t("filePicker.upload.vtexUploaded"));
-      } else if (result.vtex) {
-        toast.warning(t(VTEX_NOTICE[result.vtex]));
-      }
+      toastUploadOutcome(t, { vtex: result.vtex, bucketRefused });
       return result;
     },
   });
