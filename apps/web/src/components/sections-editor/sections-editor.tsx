@@ -120,7 +120,10 @@ import {
   planNamedRulePick,
 } from "./named-rule-picker";
 import type { NamedRulePickerProps } from "./matcher-picker";
+import { planCampaignForCopy } from "./named-rule-edits";
+import { copyScope, useCopyEpochs } from "./held-copy";
 import {
+  type CampaignDatesSupport,
   type NamedRuleBlocksLoad,
   NamedRuleFieldProvider,
   type NamedRuleFieldSupport,
@@ -128,7 +131,9 @@ import {
 import { RootVariantFocusProvider } from "./fields/multivariate-field-wrapper";
 import {
   NAMED_RULE_BLOCKS,
+  namedRule,
   namedRuleKindInfo,
+  namedRuleKindOfMatcher,
   namedRuleOf,
   readNamedRuleBlock,
   readNamedRuleValues,
@@ -680,6 +685,9 @@ export function SectionsEditor({
   const saveReferencedBlock = referencedBlockSave.save;
   const deleteBlock = useDeleteBlock({ orgSlug, virtualMcpId, branch });
   const applyNamedRule = useApplyNamedRule({ orgSlug, virtualMcpId, branch });
+  const campaignsCopyEpoch = useCopyEpochs(
+    copyScope({ orgSlug, virtualMcpId, branch }),
+  )(namedRuleKindInfo("campaigns").blockKey);
   const [renameVariantPending, setRenameVariantPending] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSectionSaveRef = useRef<{
@@ -1053,8 +1061,14 @@ export function SectionsEditor({
   const effectivePageRules = pageVariants.map((variant) =>
     resolveEffectiveMatcherRule(variant.rule, decofile, meta),
   );
-  const pageVariantSchedules = effectivePageRules.map((rule) =>
-    variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
+  const pageVariantSchedules = effectivePageRules.map((rule, index) =>
+    variantSchedule(
+      rule,
+      namedRuleValues,
+      protocolProject,
+      clockNow,
+      getSavedMatcherBlockKey(pageVariants[index]?.rule, decofile, meta),
+    ),
   );
   // A campaign's dates and a test's share live in the site's campaigns and
   // experiments blocks, which a hosted site loads on demand.
@@ -1509,7 +1523,12 @@ export function SectionsEditor({
 
   const savePageSections = (
     updatedSections: RawSection[],
-    options?: { onSuccess?: () => void; onError?: () => void },
+    options?: {
+      onSuccess?: () => void;
+      onError?: () => void;
+      /** Created in the same save (a duplicated variant's own campaign). */
+      campaign?: NamedRulePick | null;
+    },
   ) => {
     if (!activePageKey) return;
     // Cancel pending field/rule autosave timers — they capture a section index
@@ -1541,6 +1560,15 @@ export function SectionsEditor({
       safeVariantIndex,
       pageVariants,
     );
+    if (options?.campaign) {
+      void saveNamedRulePick(options.campaign, decofile, () => ({
+        blockKey: activePageKey,
+        data: fullPageData,
+      })).then((saved) => {
+        if (saved) options.onSuccess?.() ?? onSaved?.();
+      });
+      return;
+    }
     saveBlock.mutate(
       { blockKey: activePageKey, data: fullPageData },
       {
@@ -2625,35 +2653,63 @@ export function SectionsEditor({
     const mvObj = getMultivariateSectionObject(rawSection, parsed);
     if (!mvObj) return;
 
-    const updatedMvObj = duplicateMultivariateSectionVariant(
-      mvObj,
-      variantIndex,
-      protocolProject,
+    const campaign = campaignForCopy(
+      parseSectionFlagVariants(mvObj, formatMatcher)[variantIndex]?.rule,
     );
-    const updatedSections = [...rawSections];
-    updatedSections[selectedSectionIndex] = rebuildSectionWithMultivariate(
-      rawSection,
-      parsed,
-      updatedMvObj,
-    );
+    if (campaign === "loading") return;
 
     const nextIndex = duplicateVariantIndex(
       (mvObj.variants as unknown[]) ?? [],
       variantIndex,
       protocolProject,
     );
-    setActiveSectionVariantIndex(nextIndex);
-    setFieldBreadcrumbs([]);
-    setFormResetKey((key) => key + 1);
-    // v8: the copy is now the variant being edited, so the preview shows it
-    // (a v7 preview stays where it is).
-    applySectionVariant(
-      updatedSections[selectedSectionIndex],
-      parsed,
-      nextIndex,
-      selectedSectionIndex,
+    let updatedMvObj = duplicateMultivariateSectionVariant(
+      mvObj,
+      variantIndex,
       protocolProject,
     );
+    if (campaign) {
+      updatedMvObj = updateMultivariateSectionVariantRule(
+        updatedMvObj,
+        nextIndex,
+        namedRule(campaign.kind, campaign.name),
+      );
+    }
+    const updatedSection = rebuildSectionWithMultivariate(
+      rawSection,
+      parsed,
+      updatedMvObj,
+    );
+    const updatedSections = [...rawSections];
+    updatedSections[selectedSectionIndex] = updatedSection;
+
+    const showCopy = () => {
+      setActiveSectionVariantIndex(nextIndex);
+      setFieldBreadcrumbs([]);
+      setFormResetKey((key) => key + 1);
+      // v8: the copy is now the variant being edited, so the preview shows it
+      // (a v7 preview stays where it is).
+      applySectionVariant(
+        updatedSection,
+        parsed,
+        nextIndex,
+        selectedSectionIndex,
+        protocolProject,
+      );
+    };
+    if (campaign) {
+      // The copy is opened once its save landed: refused, there is none.
+      savePageSections(updatedSections, {
+        campaign,
+        onSuccess: () => {
+          if (latestRef.current.selectedSectionIndex === selectedSectionIndex) {
+            showCopy();
+          }
+        },
+      });
+      return;
+    }
+    showCopy();
     savePageSections(updatedSections);
   };
 
@@ -2906,6 +2962,51 @@ export function SectionsEditor({
     protocolProject && meta && decofile
       ? namedRulePickerKinds(meta, decofile)
       : [];
+  /** A variant's rule, with a saved rule it refers to in its place. */
+  const effectiveRule = (rule: Record<string, unknown> | undefined) =>
+    resolveEffectiveMatcherRule(rule, decofile ?? {}, meta ?? undefined);
+  /**
+   * The campaign the copy of a variant gets (`planCampaignForCopy`), or `null`
+   * when the copy keeps the variant's rule. `"loading"`: nothing may be copied
+   * yet, and the user is told.
+   */
+  const campaignForCopy = (
+    rule: Record<string, unknown> | undefined,
+  ): NamedRulePick | null | "loading" => {
+    const effective = effectiveRule(rule);
+    if (
+      namedRuleOf(effective)?.kind !== "campaigns" ||
+      !namedRuleKinds.some((k) => k.kind === "campaigns")
+    ) {
+      return null;
+    }
+    // Hosted v8: until the campaigns are loaded, every name looks missing.
+    if (!namedRuleLoad.ready) {
+      namedRuleLoad.request();
+      toast.info(t("sectionsEditor.namedRulePicker.duplicateLoading"));
+      return "loading";
+    }
+    return planCampaignForCopy(decofile, effective);
+  };
+  const campaignDates: CampaignDatesSupport = {
+    pending: applyNamedRule.isPending,
+    holdsCopy: applyNamedRule.holdsCopy,
+    copyEpoch: campaignsCopyEpoch,
+    onSave: async (change) => {
+      if (!change) return false;
+      const outcome = await applyNamedRule.apply(change);
+      if (!outcome.ok) return false;
+      if (outcome.keptTheirs) toastKeptTheirs(t, false);
+      else {
+        toast.success(t("sectionsEditor.namedRules.saved"), {
+          ...SAVE_TOAST,
+          description: t("sectionsEditor.namedRules.savedHint"),
+        });
+      }
+      onSaved?.();
+      return true;
+    },
+  };
   const namedRulePropsFor = (
     rule: unknown,
     onPick: (pick: NamedRulePick) => Promise<void>,
@@ -2918,6 +3019,7 @@ export function SectionsEditor({
       campaignPrefill: inlineDateWindow(rule),
       onPick,
       load: namedRuleLoad,
+      dates: campaignDates,
     };
   };
   const canAddSection =
@@ -3128,6 +3230,8 @@ export function SectionsEditor({
       ? {
           kinds: namedRuleKinds,
           load: namedRuleLoad,
+          dates: campaignDates,
+          campaignForCopy,
           prepare: async (pick) => {
             const saved = await saveNamedRulePick(
               pick,
@@ -3522,20 +3626,24 @@ export function SectionsEditor({
     ? parseSectionFlagVariants(sectionMvObj, formatMatcher, protocolProject)
     : [];
   // The open section's tests and campaigns, as the page's variants show them.
-  const sectionVariantSchedules = sectionFlagVariants.map((variant) =>
+  const effectiveSectionRules = sectionFlagVariants.map((variant) =>
+    resolveEffectiveMatcherRule(variant.rule, decofile, meta),
+  );
+  const sectionVariantSchedules = effectiveSectionRules.map((rule, index) =>
     variantSchedule(
-      resolveEffectiveMatcherRule(variant.rule, decofile, meta),
+      rule,
       namedRuleValues,
       protocolProject,
       clockNow,
+      getSavedMatcherBlockKey(sectionFlagVariants[index]?.rule, decofile, meta),
     ),
   );
   const sectionNamesNamedRules =
     protocolProject &&
-    sectionFlagVariants.some(
-      (variant) =>
-        variant.rule?.__resolveType === "campaign" ||
-        variant.rule?.__resolveType === "experiment",
+    effectiveSectionRules.some(
+      (rule) =>
+        rule?.__resolveType === "campaign" ||
+        rule?.__resolveType === "experiment",
     );
   if (sectionNamesNamedRules && !namedRuleBlocksWanted) {
     setNamedRuleBlocksWanted(true);
@@ -3767,6 +3875,8 @@ export function SectionsEditor({
     ) => Array<Record<string, unknown>> | null,
     onSaved?: () => void,
     orphanMatcherBlockKeys?: string | string[] | null,
+    /** Created in the same save (a duplicated variant's own campaign). */
+    campaign?: NamedRulePick | null,
   ) => {
     if (!activePageKey) return;
     // Cancel a pending rule-autosave timer — it writes into
@@ -3800,6 +3910,15 @@ export function SectionsEditor({
       ...decofile,
       [activePageKey]: { ...fullPageData, sections: updatedSections },
     };
+    if (campaign) {
+      void saveNamedRulePick(campaign, decofile, () => ({
+        blockKey: activePageKey,
+        data: projectedDecofile[activePageKey] as Record<string, unknown>,
+      })).then((saved) => {
+        if (saved) onSaved?.();
+      });
+      return;
+    }
     saveBlock.mutate(
       {
         blockKey: activePageKey,
@@ -3923,6 +4042,8 @@ export function SectionsEditor({
   };
 
   const handleDuplicatePageVariant = (variantIndex: number) => {
+    const campaign = campaignForCopy(pageVariants[variantIndex]?.rule);
+    if (campaign === "loading") return;
     let copyIndex = variantIndex + 1;
     mutatePageVariants(
       (variants) => {
@@ -3931,11 +4052,18 @@ export function SectionsEditor({
           variantIndex,
           protocolProject,
         );
-        return duplicatePageVariantEntry(
+        const next = duplicatePageVariantEntry(
           variants,
           variantIndex,
           protocolProject,
         );
+        if (next && campaign) {
+          next[copyIndex] = {
+            ...next[copyIndex],
+            rule: namedRule(campaign.kind, campaign.name),
+          };
+        }
+        return next;
       },
       () => {
         // Land the user on the freshly-created clone.
@@ -3947,6 +4075,8 @@ export function SectionsEditor({
         setRuleFormValue(null);
         setRuleResolveType(null);
       },
+      null,
+      campaign,
     );
   };
 
@@ -4024,7 +4154,10 @@ export function SectionsEditor({
         return;
       }
 
-      if (unwrapped.blockKey) {
+      if (
+        unwrapped.blockKey &&
+        !namedRuleKindOfMatcher(unwrapped.resolveType)
+      ) {
         await saveBlock.mutateAsync({
           blockKey: unwrapped.blockKey,
           data: buildMatcherBlockData(
@@ -4039,6 +4172,11 @@ export function SectionsEditor({
       }
 
       const blockId = suggestBlockId(trimmed);
+      // The label it already has (a saved test or campaign rule's key).
+      if (blockId === unwrapped.blockKey) {
+        setRenameVariantIndex(null);
+        return;
+      }
       const validationError = validateBlockId(blockId, latestDecofile, meta);
       if (validationError) {
         toast.error(validationError);
@@ -4200,7 +4338,10 @@ export function SectionsEditor({
         return;
       }
 
-      if (unwrapped.blockKey) {
+      if (
+        unwrapped.blockKey &&
+        !namedRuleKindOfMatcher(unwrapped.resolveType)
+      ) {
         await saveBlock.mutateAsync({
           blockKey: unwrapped.blockKey,
           data: buildMatcherBlockData(
@@ -4215,6 +4356,11 @@ export function SectionsEditor({
       }
 
       const blockId = suggestBlockId(trimmed);
+      // The label it already has (a saved test or campaign rule's key).
+      if (blockId === unwrapped.blockKey) {
+        setRenameSectionVariantIndex(null);
+        return;
+      }
       const validationError = validateBlockId(blockId, latestDecofile, meta);
       if (validationError) {
         toast.error(validationError);
@@ -4483,7 +4629,7 @@ export function SectionsEditor({
     waitingFormSavesRef.current.clear();
     const { activePageKey: targetBlockKey, decofile: latestDecofile } =
       latestRef.current;
-    if (!targetBlockKey) return;
+    if (!targetBlockKey) return false;
     let data: Record<string, unknown> | null = null;
     const saved = await saveNamedRulePick(pick, latestDecofile, (rule) => {
       const variants = Array.isArray(wrapperValue.variants)
@@ -4495,9 +4641,10 @@ export function SectionsEditor({
       data = { ...wrapperValue, variants };
       return { blockKey: targetBlockKey, data };
     });
-    if (!saved || !data) return;
+    if (!saved || !data) return false;
     setFormValue(data);
     onSaved?.();
+    return true;
   };
 
   const fieldVariantMatcherOps: VariantMatcherOps = {
@@ -4806,7 +4953,10 @@ export function SectionsEditor({
                 activeVariant?.rule,
                 handlePageVariantPickNamedRule,
               )}
-              namedRow={namedRuleRowState(activeVariant?.rule, namedRuleKinds)}
+              namedRow={namedRuleRowState(
+                effectiveRule(activeVariant?.rule),
+                namedRuleKinds,
+              )}
               rule={activeVariant?.rule}
               schema={ruleSchema}
               formValue={ruleFormValue}
@@ -4869,7 +5019,7 @@ export function SectionsEditor({
             handleSectionVariantPickNamedRule,
           )}
           namedRow={namedRuleRowState(
-            activeSectionFlagVariant?.rule,
+            effectiveRule(activeSectionFlagVariant?.rule),
             namedRuleKinds,
           )}
           rule={activeSectionFlagVariant?.rule}
@@ -5069,7 +5219,7 @@ export function SectionsEditor({
                   handlePageVariantPickNamedRule,
                 )}
                 namedRow={namedRuleRowState(
-                  activeVariant?.rule,
+                  effectiveRule(activeVariant?.rule),
                   namedRuleKinds,
                 )}
                 rule={activeVariant?.rule}

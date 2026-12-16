@@ -110,6 +110,10 @@ export const sectionsEditor = {
     "To change who sees it, open Experiments.",
   "sectionsEditor.namedRulePicker.campaignRowHint":
     "To change its dates, open Calendar.",
+  "sectionsEditor.namedRulePicker.campaignRowSharedHint":
+    "These dates apply to every variant that uses this campaign. For separate dates, duplicate the variant: the copy gets its own campaign, with the same dates to start from.",
+  "sectionsEditor.namedRulePicker.duplicateLoading":
+    "Your campaigns are still loading. Try duplicating again in a moment.",
   "sectionsEditor.namedRulePicker.missingTest":
     "This test isn't in your A/B tests. Pick another, create it, or remove this variant.",
   "sectionsEditor.namedRulePicker.missingCampaign":

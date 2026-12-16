@@ -7,6 +7,7 @@ import {
   isSavedMatcherBlockReference,
   unwrapMatcherRule,
 } from "./matcher-rules";
+import { namedRuleKindOfMatcher } from "./named-rules";
 import { suggestBlockId, validateBlockId } from "./page-sections";
 
 /**
@@ -38,7 +39,7 @@ export interface VariantMatcherOps {
     wrapperValue: Record<string, unknown>,
     variantIndex: number,
     pick: NamedRulePick,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }
 
 /**
@@ -104,7 +105,7 @@ export function planVariantMatcherRename(
     return { kind: "error", reason: "unreadable-rule" };
   }
 
-  if (unwrapped.blockKey) {
+  if (unwrapped.blockKey && !namedRuleKindOfMatcher(unwrapped.resolveType)) {
     return {
       kind: "updateBlock",
       blockKey: unwrapped.blockKey,
@@ -117,6 +118,8 @@ export function planVariantMatcherRename(
   }
 
   const blockId = suggestBlockId(trimmed);
+  // The label it already has (a saved test or campaign rule's key).
+  if (blockId === unwrapped.blockKey) return { kind: "noop" };
   const validationError = validateBlockId(blockId, decofile);
   if (validationError) {
     return {

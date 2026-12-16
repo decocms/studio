@@ -48,6 +48,19 @@ describe("variantSchedule", () => {
     );
   });
 
+  test("a renamed variant goes by its label, with its campaign's dates", () => {
+    const of = (rule: Record<string, unknown>) =>
+      variantSchedule(rule, named, true, NOW, "Gift banner");
+    expect(of(campaign("Running"))).toEqual({
+      ...v8Schedule(campaign("Running"))!,
+      name: "Gift banner",
+    } as VariantSchedule);
+    expect(of({ __resolveType: "experiment", name: "Hero" })).toMatchObject({
+      name: "Gift banner",
+      share: 30,
+    });
+  });
+
   test("a campaign missing from the site's campaigns has no schedule", () => {
     expect(v8Schedule(campaign("Unknown"))).toBeNull();
     expect(v8Schedule({ __resolveType: "campaign" })).toBeNull();

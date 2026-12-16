@@ -116,6 +116,10 @@ export const sectionsEditor = {
     "Para mudar quem vê, abra Experimentos.",
   "sectionsEditor.namedRulePicker.campaignRowHint":
     "Para mudar as datas, abra o Calendário.",
+  "sectionsEditor.namedRulePicker.campaignRowSharedHint":
+    "Estas datas valem para todas as variantes que usam esta campanha. Para ter datas separadas, duplique a variante: a cópia ganha uma campanha só dela, que começa com as mesmas datas.",
+  "sectionsEditor.namedRulePicker.duplicateLoading":
+    "Suas campanhas ainda estão carregando. Tente duplicar de novo em instantes.",
   "sectionsEditor.namedRulePicker.missingTest":
     "Este teste não está nos seus testes A/B. Escolha outro, crie-o ou remova esta variante.",
   "sectionsEditor.namedRulePicker.missingCampaign":

@@ -15,7 +15,9 @@ import {
   newNameProblem,
 } from "./named-rule-picker";
 import { useT } from "@/i18n/use-t.ts";
+import { CampaignDatesForm } from "./campaign-dates-form";
 import { NamedRuleCreateForm, NamedRuleRow } from "./named-rule-step";
+import { readNamedRuleBlock } from "./named-rules";
 import { VariantRuleForm } from "./sections-editor-panels";
 import { type LiveMeta, type SchemaProperty } from "./resolve-schema";
 import type { SandboxConfig } from "./fields/field-props";
@@ -68,7 +70,7 @@ function LoadedVariantRuleEditor({
   /** v8: tests and campaigns by name in the picker. */
   named?: NamedRulePickerProps;
   /**
-   * The rule names a test or campaign (or is an inline date): a locked row
+   * The rule, or the saved rule it refers to, names a test or campaign (or is an inline date): a locked row
    * replaces the free-text form, so the name only changes through the picker.
    */
   namedRow?: NamedRuleRowState | null;
@@ -98,14 +100,18 @@ function LoadedVariantRuleEditor({
   const seemsMissingWithin = named
     ? missingNamedRuleWithin(rule, named.kinds, decofile)
     : null;
-  const seemsMissing = !!namedRow?.missing || seemsMissingWithin !== null;
+  const dates = namedRow?.kind === "campaigns" ? named?.dates : undefined;
+  // The dates are edited here, so the campaigns are loaded with the row.
+  const needsNames =
+    !!namedRow?.missing || seemsMissingWithin !== null || !!dates;
   const requestNames = named?.load?.request;
   // oxlint-disable-next-line ban-use-effect/ban-use-effect -- loads the blocks the row reads once it would call a name missing, as a view loads what it opens (hosted-content.ts)
   useEffect(() => {
-    if (seemsMissing && !namesLoaded) requestNames?.();
-  }, [seemsMissing, namesLoaded, requestNames]);
-  const missingWithin = namesLoaded ? seemsMissingWithin : null;
+    if (needsNames && !namesLoaded) requestNames?.();
+  }, [needsNames, namesLoaded, requestNames]);
   const rowMissing = !!namedRow?.missing && namesLoaded;
+  // A saved rule's row already says its name is missing: said once.
+  const missingWithin = namesLoaded && !rowMissing ? seemsMissingWithin : null;
   // A name the rule uses but the site doesn't have can be created right
   // here, as the picker would, when its kind takes new names.
   const rowKind =
@@ -121,6 +127,14 @@ function LoadedVariantRuleEditor({
     !!rowKind &&
     rowKind.state !== "conflict" &&
     newNameProblem(namedRow.name, existingNames) === null;
+  const campaigns =
+    dates && decofile && namesLoaded
+      ? readNamedRuleBlock(decofile, "campaigns")
+      : null;
+  const campaignWindow =
+    namedRow && campaigns?.kind === "saved"
+      ? campaigns.values[namedRow.name]
+      : undefined;
   const create = async (pick: NamedRulePick) => {
     if (!named) return;
     setCreatePending(true);
@@ -143,7 +157,7 @@ function LoadedVariantRuleEditor({
         onSelectGlobal={onSelectGlobal}
         named={named}
       />
-      {named && namedRow && !currentGlobalKey ? (
+      {named && namedRow ? (
         <div className={formWrapperClassName}>
           {canCreate && creating ? (
             <div className="rounded-[var(--studio-control-radius,var(--radius-md))] border border-border/80">
@@ -170,7 +184,20 @@ function LoadedVariantRuleEditor({
               {...(canCreate
                 ? { onCreate: () => setCreatingFor(createFor) }
                 : {})}
-            />
+            >
+              {dates && decofile && campaignWindow && (
+                <CampaignDatesForm
+                  key={`${createFor}\u0000${dates.copyEpoch}`}
+                  idPrefix="variant-campaign"
+                  name={namedRow.name}
+                  window={campaignWindow}
+                  decofile={decofile}
+                  pending={dates.pending}
+                  holdsCopy={dates.holdsCopy}
+                  onSave={dates.onSave}
+                />
+              )}
+            </NamedRuleRow>
           )}
         </div>
       ) : (

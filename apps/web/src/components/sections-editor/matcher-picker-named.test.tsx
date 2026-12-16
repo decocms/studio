@@ -23,9 +23,9 @@ import {
   NamedRuleCreateForm,
   NamedRuleRow,
   CampaignWindowInputs,
-  NamedRuleViewsProvider,
   namedRuleIconName,
 } from "./named-rule-step";
+import { NamedRuleViewsProvider } from "./named-rule-views";
 import { resolveMatcherIconName } from "./matcher-icons";
 import { getIconComponent } from "../agent-icon";
 
@@ -349,6 +349,34 @@ describe("the locked row", () => {
     ).toBe(
       "This rule uses a test that isn't in your A/B tests. Change the rule or remove this variant.",
     );
+  });
+
+  test("a saved rule naming a deleted test: its row says so, once", () => {
+    const saved = { __resolveType: "experiment", name: "gone" };
+    const rule = { __resolveType: "Saved rule" };
+    render(
+      <VariantRuleEditor
+        currentRt="Saved rule"
+        currentLabel="Saved rule"
+        currentGlobalKey="Saved rule"
+        matchers={MATCHERS}
+        globals={[]}
+        onSelect={() => {}}
+        onSelectGlobal={() => {}}
+        schema={null}
+        formValue={null}
+        onChange={() => {}}
+        formKey="rule"
+        formWrapperClassName=""
+        named={{ kinds: KINDS, selected: null, onPick: () => {} }}
+        namedRow={namedRuleRowState(saved, KINDS)}
+        rule={rule}
+        decofile={{ "Saved rule": saved }}
+      />,
+    );
+    const body = within(document.body);
+    expect(body.getByTestId("named-rule-missing")).toBeInTheDocument();
+    expect(body.queryByTestId("named-rule-missing-within")).toBeNull();
   });
 
   test("Create it makes the missing test under the same name, in one pick", async () => {
@@ -916,5 +944,85 @@ describe("a variant's rule on a hosted draft: a name is missing only once the te
     expect(
       within(document.body).queryByTestId("named-rule-missing-within"),
     ).toBeNull();
+  });
+});
+
+describe("the dates of the campaign a variant shows with", () => {
+  const decofile = {
+    campaigns: {
+      __resolveType: "calendar",
+      Launch: { start: "2026-12-02T09:00:00-03:00" },
+    },
+  };
+  const kinds: NamedRulePickerKind[] = [
+    {
+      kind: "campaigns",
+      state: "saved",
+      entries: [{ name: "Launch", summary: "" }],
+    },
+  ];
+  const rule = { __resolveType: "campaign", name: "Launch" };
+  const editor = (
+    ready: boolean,
+    request = () => {},
+    name = "Launch",
+    currentGlobalKey?: string,
+  ) => (
+    <VariantRuleEditor
+      currentRt="campaign"
+      currentLabel="Campaign: Launch"
+      currentGlobalKey={currentGlobalKey}
+      matchers={MATCHERS}
+      globals={[]}
+      onSelect={() => {}}
+      onSelectGlobal={() => {}}
+      named={{
+        kinds,
+        selected: { kind: "campaigns", name },
+        onPick: () => {},
+        load: { ready, failed: false, retry: () => {}, request },
+        dates: {
+          pending: false,
+          holdsCopy: true,
+          copyEpoch: 0,
+          onSave: async () => true,
+        },
+      }}
+      namedRow={namedRuleRowState({ ...rule, name }, kinds)}
+      rule={rule}
+      schema={null}
+      formValue={{}}
+      onChange={() => {}}
+      formKey="0"
+      formWrapperClassName=""
+      decofile={decofile}
+    />
+  );
+  const startInput = () =>
+    document.body.querySelector<HTMLInputElement>("#variant-campaign-start");
+
+  test("are edited in the variant's rule, and say who else they change", () => {
+    render(editor(true));
+    expect(startInput()?.value).toContain("2026-12-02T");
+    expect(document.body.textContent).toContain(
+      "every variant that uses this campaign",
+    );
+  });
+
+  test("are edited through a saved rule too", () => {
+    render(editor(true, undefined, "Launch", "Banner"));
+    expect(startInput()).not.toBeNull();
+  });
+
+  test("ask for the campaigns and wait for them", () => {
+    const request = mock(() => {});
+    render(editor(false, request));
+    expect(request).toHaveBeenCalled();
+    expect(startInput()).toBeNull();
+  });
+
+  test("aren't offered for a campaign that isn't there", () => {
+    render(editor(true, undefined, "Gone"));
+    expect(startInput()).toBeNull();
   });
 });

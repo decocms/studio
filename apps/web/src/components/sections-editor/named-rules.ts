@@ -67,7 +67,9 @@ export const NAMED_RULE_BLOCKS: readonly string[] = NAMED_RULE_KINDS.map(
 );
 
 /** The kind whose rule is `resolveType`, if any. */
-function namedRuleKindOfMatcher(resolveType: unknown): NamedRuleKind | null {
+export function namedRuleKindOfMatcher(
+  resolveType: unknown,
+): NamedRuleKind | null {
   for (const kind of NAMED_RULE_KINDS) {
     if (NAMED_RULES[kind].matcher === resolveType) return kind;
   }

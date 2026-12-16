@@ -6,16 +6,23 @@
  * every change goes live with the normal Publish.
  */
 
+import { nextUniqueName } from "@/components/sandbox/content/content-mutations";
 import {
   type CampaignWindow,
+  namedRuleExists,
   type NamedRuleKind,
   namedRuleKindInfo,
+  namedRuleOf,
   type NamedRuleValue,
   readNamedRuleBlock,
   withNamedRuleEntry,
   withoutNamedRuleEntry,
 } from "./named-rules";
-import { newNameProblem, type NewNameProblem } from "./named-rule-picker";
+import {
+  type NamedRulePick,
+  newNameProblem,
+  type NewNameProblem,
+} from "./named-rule-picker";
 import type { NamedRuleChange } from "./use-apply-named-rule";
 
 /**
@@ -62,6 +69,30 @@ export function planNamedRuleCreate<K extends NamedRuleKind>(
   const problem = newNameProblem(name, Object.keys(read.values));
   if (problem) return { problem };
   return { change: planNamedRuleSet(decofile, kind, name.trim(), value)! };
+}
+
+/**
+ * Duplicating a variant whose rule (`rule`, with a saved rule resolved) names
+ * a campaign: the pick that gives the copy its own campaign, under a free
+ * name, with the same dates. `null` when the copy just keeps the rule: it
+ * names no campaign, or one whose dates can't be read (without them the new
+ * campaign would always run).
+ */
+export function planCampaignForCopy(
+  decofile: Record<string, unknown>,
+  rule: unknown,
+): NamedRulePick | null {
+  const named = namedRuleOf(rule);
+  if (named?.kind !== "campaigns") return null;
+  const read = readNamedRuleBlock(decofile, "campaigns");
+  if (!namedRuleExists(read, named.name) || read.kind === "conflict") {
+    return null;
+  }
+  return {
+    kind: "campaigns",
+    name: nextUniqueName(new Set(Object.keys(read.block)), named.name),
+    create: { window: read.values[named.name]! },
+  };
 }
 
 /**
