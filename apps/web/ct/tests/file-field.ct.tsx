@@ -299,6 +299,11 @@ test("video: a YouTube link previews in the player, without CDN options", async 
     "src",
     "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
   );
+  // YouTube's player stays blank in an opaque origin.
+  await expect(component.locator("iframe")).toHaveAttribute(
+    "sandbox",
+    /\ballow-same-origin\b/,
+  );
   await expect(component.locator("video")).toHaveCount(0);
   await expect(
     component.getByRole("button", { name: "Media options" }),

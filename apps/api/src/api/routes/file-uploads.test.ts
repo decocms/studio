@@ -259,7 +259,9 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       init?: RequestInit,
     ) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (!url.includes(".myvtex.com/")) return realFetch(input, init);
+      if (!new URL(url).hostname.endsWith(".myvtex.com")) {
+        return realFetch(input, init);
+      }
       vtexCalls++;
       return new Response(JSON.stringify(body));
     }) as typeof fetch;
@@ -297,7 +299,7 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
     expect(objects.get(json.key)!.body).toEqual(PNG);
   });
 
-  it("sends a video to the bucket, telling the editor VTEX does not take it", async () => {
+  it("sends a video to the bucket without a VTEX note", async () => {
     vtexAnswers({});
     const mp4 = new Uint8Array([
       0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
@@ -306,6 +308,23 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       "filename=clip.mp4&project=proj-1",
       mp4,
       "video/mp4",
+      ready(),
+    );
+    expect(status).toBe(200);
+    expect(json.vtex).toBeUndefined();
+    expect(vtexCalls).toBe(0);
+    expect(objects.get(json.key)!.body).toEqual(mp4);
+  });
+
+  it("tells the editor VTEX does not take an image type it refuses", async () => {
+    vtexAnswers({});
+    const avif = new Uint8Array([
+      0, 0, 0, 0x14, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66,
+    ]);
+    const { status, json } = await upload(
+      "filename=hero.avif&project=proj-1",
+      avif,
+      "image/avif",
       ready(),
     );
     expect(status).toBe(200);

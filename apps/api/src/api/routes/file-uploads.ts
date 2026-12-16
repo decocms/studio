@@ -243,8 +243,10 @@ export const createFileUploadRoutes = () => {
     let s3Body: ReadableStream<Uint8Array> | Uint8Array = peeked.stream;
     let vtex: VtexUploadOutcome | undefined;
     const projectId = c.req.query("project");
+    // Only images are VTEX candidates; a video or a document goes to the
+    // bucket without a `vtex` note.
     const store =
-      projectId && !replaceKey
+      projectId && !replaceKey && contentType.toLowerCase().startsWith("image/")
         ? await vtexStoreFor(ctx, orgId, projectId, fileCfg)
         : null;
     if (store) {

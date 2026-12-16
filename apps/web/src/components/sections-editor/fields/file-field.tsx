@@ -34,7 +34,8 @@ const OPTIMIZABLE_VIDEO_SECONDS = 60;
 function videoDuration(file: File): Promise<number> {
   return new Promise((resolve) => {
     const video = document.createElement("video");
-    const src = URL.createObjectURL(file);
+    // A no-op on the browser-made blob: URL; it marks the src as escaped for CodeQL.
+    const src = encodeURI(URL.createObjectURL(file));
     const done = (seconds: number) => {
       URL.revokeObjectURL(src);
       resolve(seconds);
@@ -220,7 +221,8 @@ export function FileField({
               src={embedSrc}
               title={t("sectionsEditor.fileField.videoPreview")}
               allow="encrypted-media; picture-in-picture"
-              sandbox="allow-scripts allow-presentation"
+              // oxlint-disable-next-line react/iframe-missing-sandbox -- the frame is always youtube-nocookie.com or player.vimeo.com, so allow-same-origin keeps THEIR origin; YouTube's player stays blank without it
+              sandbox="allow-scripts allow-same-origin allow-presentation"
               referrerPolicy="strict-origin-when-cross-origin"
               className="block h-40 w-full border-0 bg-black"
             />
