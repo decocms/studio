@@ -105,6 +105,7 @@ describe("channel_message triggers (real Postgres)", () => {
       startPump: async (pump) => {
         pumps.push(pump);
       },
+      markOffered: (messages) => channels.markOffered(messages),
     };
     setChannelMessageDispatcher(deps);
   });
@@ -260,9 +261,17 @@ describe("channel_message triggers (real Postgres)", () => {
     const base = Date.now();
     const message = inserted(connection.id, "m-1", base, 0);
     await dispatch([message], base);
-    // The forwarder's copy, or a replay of the batch.
+    // The forwarder's copy, or a replay of the batch: placed once, its
+    // pump (the same one) started again while it is undelivered.
     await dispatch([message], base + 1000);
-    expect(pumps).toHaveLength(1);
+    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    expect(
+      await database.db
+        .selectFrom("channel_segment_messages")
+        .select("message_id")
+        .where("message_id", "=", "m-1")
+        .execute(),
+    ).toHaveLength(1);
   });
 
   it("skips old messages, unaddressed ones, and those past the rate", async () => {
@@ -984,6 +993,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
         if (pumpFails) throw new Error("queue down");
         pumps.push(pump);
       },
+      markOffered: (messages) => channels.markOffered(messages),
       dexId: async () => {
         if (dexFails) throw new Error("db down");
         return dexMissing ? null : dexUserId(database.db);
@@ -1803,20 +1813,25 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(secondDone).toBe(false);
     placeFails = true;
     release();
-    // The first's placement failed, its claim went with it: none took it
-    // there, and the second decides afresh and takes it.
-    expect(await first).toBe(0);
+    // The first's placement failed, its claim went with it: not settled
+    // (the source asks again, and no one answers beside the take), and the
+    // second decides afresh and takes it.
+    await expect(first).rejects.toThrow("not settled");
     expect(await second).toBe(1);
     expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
   });
 
-  it("a hand-over whose placement failed left no claim, so none took it; a retry decides it afresh", async () => {
+  it("a hand-over whose trigger throws inside its transaction is never answered 'none took it'; the retry takes it, once", async () => {
     const { say } = await founderDm("5511999990009");
-    // Failing the same way every time: answered by the worker, not left
-    // unsettled until its retries run out.
+    // Thrown inside the transaction (a deadlock, a lock timeout): rolled
+    // back, no claim. Not "none took it", or the worker would answer the
+    // founder and the retry's take would answer again.
     placeFails = true;
-    expect(await say("m-1", { handed_over: true })).toBe(0);
+    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
+      "not settled",
+    );
     expect(pumps).toEqual([]);
+    // The worker asks again: Dex takes it, so only Studio answers.
     expect(await say("m-1", { handed_over: true })).toBe(1);
     expect(pumps).toHaveLength(1);
     // A retry of one taken that fails on the way is not "none took it".

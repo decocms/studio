@@ -308,6 +308,7 @@ import * as migration202redactbase64threadparts from "./202-redact-base64-thread
 import * as migration203taskboardpreviewroutes from "./203-task-board-preview-routes.ts";
 import * as migration204gitprovideraccountsandrepositories from "./204-git-provider-accounts-and-repositories.ts";
 import * as migration205repositoryreferences from "./205-repository-references.ts";
+import * as migration315channelofferedat from "./315-channel-offered-at";
 
 /**
  * Core migrations for the Studio application.
@@ -663,6 +664,7 @@ const migrations: Record<string, Migration> = {
   "312-channels-native-webhooks": migration312channelsnativewebhooks,
   "313-channel-segment-turns": migration313channelsegmentturns,
   "314-org-ingestion-consent": migration314orgingestionconsent,
+  "315-channel-offered-at": migration315channelofferedat,
 };
 
 export default migrations;
