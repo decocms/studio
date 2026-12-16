@@ -1,6 +1,7 @@
 /**
  * AI credits on invoice: shown only to orgs deco enabled, with the fee and the
- * total before confirming, and locked while a purchase waits for its invoice.
+ * total before confirming. Purchases stack until billed, so one waiting shows
+ * its total and only the amounts that still fit under US$ 250 are offered.
  */
 import { expect, test } from "@playwright/experimental-ct-react";
 import type { Page } from "@playwright/test";
@@ -19,6 +20,8 @@ async function shot(page: Page, name: string) {
 interface World {
   available: boolean;
   pending: { priceCents: number; createdAt: string } | null;
+  /** How much more credit fits; the tool returns 25000 minus what waits. */
+  roomCents?: number;
   calls: { tool: string; input: Record<string, unknown> }[];
 }
 
@@ -33,7 +36,12 @@ async function serve(page: Page, w: World) {
   await page.route("**/api/auth/**", (route) => route.fulfill({ json: null }));
   await page.route("**/api/acme/tools/AI_CREDITS_INVOICE_STATUS", (route) =>
     route.fulfill({
-      json: { available: w.available, feePercent: 15, pending: w.pending },
+      json: {
+        available: w.available,
+        feePercent: 15,
+        pending: w.pending,
+        roomCents: w.roomCents ?? 25000,
+      },
     }),
   );
   await page.route("**/api/acme/tools/AI_CREDITS_INVOICE_TOPUP", (route) => {
@@ -86,23 +94,44 @@ test("the credits dialog offers the card and, for an enabled org, the invoice", 
   await shot(page, "studio-1-picker");
 });
 
-test("a purchase waiting for its invoice locks the option", async ({
+test("a purchase waiting stacks: only the amounts that still fit are offered", async ({
   mount,
   page,
 }) => {
   await serve(page, {
     available: true,
     pending: { priceCents: 5750, createdAt: "2026-12-04T12:00:00.000Z" },
+    roomCents: 20000,
     calls: [],
   });
   const c = await mount(<InvoiceTopUpHarness />);
   await expect(
     c.getByText(
-      "US$ 57.50 is already waiting for your next invoice. You can add more after it is billed.",
+      "US$ 57.50 is already waiting for your next invoice. Anything you add now goes on top.",
     ),
   ).toBeVisible();
-  await expect(c.getByRole("button", { name: "US$ 50" })).toHaveCount(0);
+  await expect(c.getByRole("button", { name: "US$ 100" })).toBeVisible();
+  await expect(c.getByRole("button", { name: "US$ 250" })).toHaveCount(0);
   await shot(page, "studio-4-pending");
+});
+
+test("an org at the cap is told to wait for the invoice", async ({
+  mount,
+  page,
+}) => {
+  await serve(page, {
+    available: true,
+    pending: { priceCents: 28750, createdAt: "2026-12-04T12:00:00.000Z" },
+    roomCents: 0,
+    calls: [],
+  });
+  const c = await mount(<InvoiceTopUpHarness />);
+  await expect(
+    c.getByText(
+      "You have US$ 250 waiting for your invoice. You can add more after it is billed.",
+    ),
+  ).toBeVisible();
+  await expect(c.getByRole("button", { name: "US$ 20" })).toHaveCount(0);
 });
 
 test("an org deco did not enable sees nothing", async ({ mount, page }) => {

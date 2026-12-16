@@ -1,0 +1,161 @@
+import { expect, test } from "@playwright/experimental-ct-react";
+import {
+  PageVariantTabsHarness,
+  VariantSelectHarness,
+} from "../harness/variant-harnesses";
+import { readEvents } from "../harness/ct-utils";
+import type { PageVariant } from "@/components/sections-editor/page-variants";
+import type { VariantSchedule } from "@/components/sections-editor/variant-schedule";
+
+/**
+ * Dated variants (campaigns) show whether they are running and their whole
+ * dates: in the header select's menu and in the variant list, where a long
+ * campaign label used to be cut off.
+ */
+const LONG_NAME = "Window 2026-11-27T03:00 to 2026-12-02T12:00";
+const LONG_DATES = "Nov 27, 2026, 12:00 AM – Dec 2, 2026, 9:00 AM";
+
+const VARIANTS: PageVariant[] = [
+  {
+    label: `Campaign: ${LONG_NAME} (${LONG_DATES})`,
+    sections: [],
+    rule: { __resolveType: "campaign", name: LONG_NAME },
+  },
+  {
+    label: "Campaign: Holidays (Dec 2 – Dec 16)",
+    sections: [],
+    rule: { __resolveType: "campaign", name: "Holidays" },
+  },
+  { label: "Default", sections: [] },
+];
+
+const SCHEDULES: Array<VariantSchedule | null> = [
+  { kind: "dated", name: LONG_NAME, dates: LONG_DATES, status: "ended" },
+  { kind: "dated", name: "Holidays", dates: "Dec 2 – Dec 16", status: "live" },
+  null,
+];
+
+test("the select names the open campaign and lists every variant's dates and status", async ({
+  mount,
+  page,
+}) => {
+  const component = await mount(
+    <VariantSelectHarness
+      variants={VARIANTS}
+      schedules={SCHEDULES}
+      activeIndex={1}
+    />,
+  );
+  const trigger = component.getByRole("button", { name: /Holidays/ });
+  await expect(trigger).toHaveAttribute(
+    "title",
+    "Campaign: Holidays (Dec 2 – Dec 16) · Live now",
+  );
+  await trigger.click();
+
+  const ended = page.getByRole("menuitem", { name: new RegExp(LONG_NAME) });
+  await expect(ended).toContainText(`Ended · ${LONG_DATES}`);
+  // The dates wrap instead of being cut off.
+  await expect(ended.getByText(`Ended · ${LONG_DATES}`)).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Holidays/ })).toContainText(
+    "Live now · Dec 2 – Dec 16",
+  );
+  await expect(
+    page.getByRole("menuitem", { name: "Default", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("menuitem", { name: new RegExp(LONG_NAME) }).click();
+  await expect
+    .poll(() => readEvents(component))
+    .toEqual([{ type: "select", index: 0 }]);
+});
+
+test("without schedules the select reads as before", async ({ mount }) => {
+  const component = await mount(
+    <VariantSelectHarness
+      variants={[{ label: "Default" }, { label: "Mobile" }]}
+      activeIndex={1}
+    />,
+  );
+  await expect(
+    component.getByRole("button", { name: "Mobile" }),
+  ).toHaveAttribute("title", "Mobile");
+});
+
+test("the variant list shows a campaign's name, status and whole dates", async ({
+  mount,
+}) => {
+  const component = await mount(
+    <PageVariantTabsHarness
+      variants={VARIANTS}
+      schedules={SCHEDULES}
+      activeIndex={1}
+    />,
+  );
+  await expect(component.getByText("Holidays", { exact: true })).toBeVisible();
+  await expect(component.getByText("Live now · Dec 2 – Dec 16")).toBeVisible();
+  await expect(component.getByText(`Ended · ${LONG_DATES}`)).toBeVisible();
+  await expect(component.getByText("Default", { exact: true })).toBeVisible();
+});
+
+const TEST_VARIANTS: PageVariant[] = [
+  {
+    label: "A/B test: Hero headline (30%)",
+    sections: [],
+    rule: { __resolveType: "experiment", name: "Hero headline" },
+  },
+  {
+    label: "A/B test: Old banner (0%)",
+    sections: [],
+    rule: { __resolveType: "experiment", name: "Old banner" },
+  },
+  { label: "Default", sections: [] },
+];
+
+const TEST_SCHEDULES: Array<VariantSchedule | null> = [
+  { kind: "experiment", name: "Hero headline", share: 30, status: "running" },
+  { kind: "experiment", name: "Old banner", share: 0, status: "off" },
+  null,
+];
+
+test("an A/B test variant shows its name, status and share", async ({
+  mount,
+  page,
+}) => {
+  const component = await mount(
+    <VariantSelectHarness
+      variants={TEST_VARIANTS}
+      schedules={TEST_SCHEDULES}
+      activeIndex={0}
+    />,
+  );
+  const trigger = component.getByRole("button", { name: /Hero headline/ });
+  await expect(trigger).toHaveAttribute(
+    "title",
+    "A/B test: Hero headline (30%) · Running",
+  );
+  await trigger.click();
+  await expect(
+    page.getByRole("menuitem", { name: /Hero headline/ }),
+  ).toContainText("Running · 30% of visitors");
+  await expect(
+    page.getByRole("menuitem", { name: /Old banner/ }),
+  ).toContainText("Off");
+});
+
+test("the variant list shows an A/B test's status and share", async ({
+  mount,
+}) => {
+  const component = await mount(
+    <PageVariantTabsHarness
+      variants={TEST_VARIANTS}
+      schedules={TEST_SCHEDULES}
+      activeIndex={0}
+    />,
+  );
+  await expect(
+    component.getByText("A/B test: Hero headline", { exact: true }),
+  ).toBeVisible();
+  await expect(component.getByText("Running · 30% of visitors")).toBeVisible();
+  await expect(component.getByText("Off", { exact: true })).toBeVisible();
+});

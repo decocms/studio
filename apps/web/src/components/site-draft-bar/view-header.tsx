@@ -4,7 +4,7 @@
  * test, Delete, New campaign) on the right. On a list it opens with the
  * view's intro sentence: the breadcrumb already names the view, so there is
  * no title row. On a detail it holds the way back to the list. The draft
- * bar above it (environment and Review & Publish) stays the same on every
+ * bar above it (environment and Review changes) stays the same on every
  * view, so a view's actions never go in it and never move Publish.
  */
 

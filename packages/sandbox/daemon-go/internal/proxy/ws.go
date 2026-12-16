@@ -20,8 +20,6 @@ func IsWebSocketUpgrade(r *http.Request) bool {
 
 type WsDeps struct {
 	GetDevPort func() int
-	// OnClientData bumps activity on client → upstream traffic.
-	OnClientData func()
 }
 
 // ServeWs proxies a WebSocket upgrade by splicing raw TCP bytes between the
@@ -59,7 +57,7 @@ func ServeWs(w http.ResponseWriter, r *http.Request, deps WsDeps) {
 	}
 	defer upstream.Close()
 
-	serveUpstream(clientConn, clientBuf, r, port, upstream, deps.OnClientData)
+	serveUpstream(clientConn, clientBuf, r, port, upstream)
 }
 
 // serveUpstream forwards the upgrade request to an already-dialed upstream and
@@ -67,7 +65,7 @@ func ServeWs(w http.ResponseWriter, r *http.Request, deps WsDeps) {
 // write-failure branch below — the dial succeeded but the upstream dropped
 // before the handshake could be forwarded, e.g. a dev server still restarting
 // — is exercisable with a fake `upstream` in tests, without a real TCP dial.
-func serveUpstream(clientConn net.Conn, clientBuf io.Reader, r *http.Request, port int, upstream net.Conn, onClientData func()) {
+func serveUpstream(clientConn net.Conn, clientBuf io.Reader, r *http.Request, port int, upstream net.Conn) {
 	// Same "connect then close" contract as ServeWs's two failure branches: the
 	// client gets a clean WebSocket close instead of a bare TCP reset it can't
 	// interpret as anything but a broken connection.
@@ -78,7 +76,7 @@ func serveUpstream(clientConn net.Conn, clientBuf io.Reader, r *http.Request, po
 		return
 	}
 
-	splice(clientConn, clientBuf, upstream, onClientData)
+	splice(clientConn, clientBuf, upstream)
 }
 
 // splice pumps bytes bidirectionally between the client and the upstream dev
@@ -89,16 +87,13 @@ func serveUpstream(clientConn net.Conn, clientBuf io.Reader, r *http.Request, po
 // leaking the goroutine and the hijacked connection for the life of the
 // daemon. So once either side finishes, both connections are closed to force
 // the other Read to return before this function waits for it.
-func splice(clientConn net.Conn, clientBuf io.Reader, upstream net.Conn, onClientData func()) {
+func splice(clientConn net.Conn, clientBuf io.Reader, upstream net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() {
 		buf := make([]byte, 32*1024)
 		for {
 			n, rerr := clientBuf.Read(buf)
 			if n > 0 {
-				if onClientData != nil {
-					onClientData()
-				}
 				if _, werr := upstream.Write(buf[:n]); werr != nil {
 					break
 				}

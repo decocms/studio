@@ -13,9 +13,17 @@ describe("orderMonitorRules", () => {
     expect(orderMonitorRules("vtex")).toEqual([...ORDER_MONITOR_RULES]);
   });
 
-  test("a Shopify store is judged by neither failed checkouts nor payment denials", () => {
+  test("a Shopify store is judged by neither failed checkouts, payment denials nor card payments", () => {
     expect(orderMonitorRules("shopify")).toEqual([
       "orders_drop",
+      "cancel_spike",
+    ]);
+  });
+
+  test("a Wake store is judged by every rule but failed checkouts and card payments", () => {
+    expect(orderMonitorRules("wake")).toEqual([
+      "orders_drop",
+      "denied_spike",
       "cancel_spike",
     ]);
   });
@@ -52,6 +60,9 @@ describe("orderMonitorPlatformNames", () => {
     expect(orderMonitorPlatformNames(["shopify", "shopify"])).toBe("Shopify");
     expect(orderMonitorPlatformNames(["shopify", "vtex", "shopify"])).toBe(
       "VTEX + Shopify",
+    );
+    expect(orderMonitorPlatformNames(["wake", "vtex", "shopify"])).toBe(
+      "VTEX + Shopify + Wake",
     );
   });
 

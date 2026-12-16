@@ -4,10 +4,12 @@ import { join } from "node:path";
 import {
   claimRunFenceForDispatch,
   assertHarnessRunsInCluster,
+  runTurnId,
   setThreadGateRuntime,
   THREAD_GATE_PARTITION_CONCURRENCY,
   THREAD_GATE_QUEUE,
   type ThreadGateRuntime,
+  trackMessageFailedStep,
 } from "./thread-gate-workflow";
 import type { SerializableDispatchRunInput } from "./thread-gate-workflow";
 
@@ -69,6 +71,84 @@ describe("claimRunFenceForDispatch", () => {
     expect(claim.claimedRequest.runFenceToken).toBe("claimed-fence");
     expect(claim.shouldPersistFence).toBe(true);
   });
+});
+
+describe("runTurnId", () => {
+  it("names the message a run answers, durable or with its messages", () => {
+    expect(
+      runTurnId({ messageId: "msg-1" } as SerializableDispatchRunInput),
+    ).toBe("msg-1");
+    expect(
+      runTurnId({
+        messages: [
+          { id: "chmsg-1:system:0", role: "system", parts: [] },
+          { id: "chmsg-1", role: "user", parts: [] },
+        ],
+      } as unknown as SerializableDispatchRunInput),
+    ).toBe("chmsg-1");
+  });
+});
+
+describe("trackMessageFailedStep", () => {
+  it("tells a run that failed before it started, by its turn, and a failure to tell fails nothing", async () => {
+    const told: unknown[] = [];
+    let fails = false;
+    setThreadGateRuntime({
+      studioContextFactory: async () => null,
+      deps: {
+        runRegistry: {} as ThreadGateRuntime["deps"]["runRegistry"],
+        cancelBroadcast: {} as ThreadGateRuntime["deps"]["cancelBroadcast"],
+        streamBuffer: undefined,
+      },
+      onSetupFailed: async (run) => {
+        told.push(run);
+        if (fails) throw new Error("send failed");
+      },
+    });
+    const ctx = {
+      threadId: "thread-1",
+      source: "automation" as const,
+      request: {
+        taskId: "thread-1",
+        messages: [
+          { id: "chmsg-1:system:0", role: "system", parts: [] },
+          { id: "chmsg-1", role: "user", parts: [] },
+        ],
+      } as unknown as SerializableDispatchRunInput,
+    };
+    await trackMessageFailedStep(ctx, "membership lost");
+    fails = true;
+    await trackMessageFailedStep(ctx, "membership lost");
+    expect(told).toEqual([
+      { runId: "thread-1", turnId: "chmsg-1" },
+      { runId: "thread-1", turnId: "chmsg-1" },
+    ]);
+  });
+
+  it("doesn't wait on a notice that hangs past its timeout", async () => {
+    setThreadGateRuntime({
+      studioContextFactory: async () => null,
+      deps: {
+        runRegistry: {} as ThreadGateRuntime["deps"]["runRegistry"],
+        cancelBroadcast: {} as ThreadGateRuntime["deps"]["cancelBroadcast"],
+        streamBuffer: undefined,
+      },
+      onSetupFailed: () => new Promise(() => {}),
+    });
+    const started = Date.now();
+    await trackMessageFailedStep(
+      {
+        threadId: "thread-1",
+        source: "automation",
+        request: {
+          taskId: "thread-1",
+          messageId: "chmsg-1",
+        } as unknown as SerializableDispatchRunInput,
+      },
+      "membership lost",
+    );
+    expect(Date.now() - started).toBeLessThan(20_000);
+  }, 25_000);
 });
 
 describe("assertHarnessRunsInCluster", () => {

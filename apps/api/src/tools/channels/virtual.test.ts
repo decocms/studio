@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   fileOf,
+  isOwnAuthor,
   mergeConversations,
   mergeMessages,
   virtualConversation,
@@ -76,7 +77,7 @@ describe("what a virtual connection shows", () => {
     expect(id).not.toBe(virtualExternalId("key_1", "chan_other"));
   });
 
-  it("drops the issuing org's labels and visibility from a conversation", () => {
+  it("drops the issuing org's labels, visibility and dispatcher from a conversation", () => {
     expect(
       virtualConversation({
         connection_id: "chan_v",
@@ -97,8 +98,14 @@ describe("what a virtual connection shows", () => {
             source: "manual",
           },
         ],
+        dispatcher_enabled: true,
       }),
-    ).toMatchObject({ id: "c1", visibility: "internal", labels: [] });
+    ).toMatchObject({
+      id: "c1",
+      visibility: "internal",
+      labels: [],
+      dispatcher_enabled: false,
+    });
   });
 
   it("addresses a file under the org and connection that read it", () => {
@@ -120,5 +127,48 @@ describe("what a virtual connection shows", () => {
     });
     expect(fileOf({ path: "elsewhere/f" })).toBeNull();
     expect(fileOf("channels/media/x")).toBeNull();
+  });
+});
+
+describe("isOwnAuthor", () => {
+  it("knows the account by its id on any channel", () => {
+    expect(isOwnAuthor("slack", "U0123ABCD", "U0123ABCD")).toBe(true);
+    expect(isOwnAuthor("discord", "42", "users/42")).toBe(true);
+    expect(isOwnAuthor("slack", "U0123ABCD", "U0999ABCD")).toBe(false);
+    expect(isOwnAuthor("whatsapp", null, "5511999990000@s.whatsapp.net")).toBe(
+      false,
+    );
+    expect(isOwnAuthor("whatsapp", "+5511999990000", null)).toBe(false);
+  });
+
+  it("knows a WhatsApp account by its phone, with or without a device", () => {
+    const account = "+5511999990000";
+    for (const author of [
+      "5511999990000@s.whatsapp.net",
+      "5511999990000:12@s.whatsapp.net",
+      "5511999990000",
+    ]) {
+      expect(isOwnAuthor("whatsapp", account, author)).toBe(true);
+    }
+    expect(
+      isOwnAuthor("whatsapp", account, "5511999990001@s.whatsapp.net"),
+    ).toBe(false);
+    // An @lid names no phone.
+    expect(isOwnAuthor("whatsapp", account, "5511999990000@lid")).toBe(false);
+  });
+
+  it("never matches ids of other channels by their digits", () => {
+    expect(isOwnAuthor("slack", "+5511999990000", "U5511999990000")).toBe(
+      false,
+    );
+    expect(isOwnAuthor("slack", "T5511999990000", "U5511999990000")).toBe(
+      false,
+    );
+    expect(isOwnAuthor("teams", "5511999990000", "29:5511999990000x")).toBe(
+      false,
+    );
+    expect(isOwnAuthor("whatsapp", "+5511999990000", "U5511999990000")).toBe(
+      false,
+    );
   });
 });

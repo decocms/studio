@@ -147,7 +147,7 @@ function LinkedRepositories({
   );
 }
 
-function ProviderSearch({
+export function ProviderSearch({
   account,
   onLink,
   pendingPath,

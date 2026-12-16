@@ -153,6 +153,25 @@ describe("UiChunkTranslator", () => {
   test("unknown message types and blocks are ignored", () => {
     const t = new UiChunkTranslator();
     expect(t.translate({ type: "system" })).toEqual([]);
+    // System events a newer CLI emits mid-turn (auto-compaction, a disk-full
+    // transcript) and top-level types this harness has never seen.
+    expect(
+      t.translate({
+        type: "system",
+        subtype: "compact_boundary",
+        compact_metadata: { trigger: "auto", pre_tokens: 380_000 },
+      }),
+    ).toEqual([]);
+    expect(
+      t.translate({
+        type: "system",
+        subtype: "session_writes_lost",
+        error_code: "ENOSPC",
+        lost: ["transcript"],
+      }),
+    ).toEqual([]);
+    expect(t.translate({ type: "keep_alive" })).toEqual([]);
+    expect(t.translate({ type: "future_message_kind" })).toEqual([]);
     // A stream_event with no `event` payload is still nothing to render — but a
     // populated one is NOT ignored any more; see the streaming tests below.
     expect(t.translate({ type: "stream_event" })).toEqual([]);

@@ -50,15 +50,16 @@ export function useDeleteJiraIntegration() {
 }
 
 /** The first boards Jira lists, or with `query`, the boards whose name holds it. */
-export function useJiraBoards(connected: boolean, query = "") {
+/** Every board the server read (up to its cap); the picker searches them
+ *  locally, by project name as well as board name. */
+export function useJiraBoards(connected: boolean) {
   const { org } = useProjectContext();
   const studio = useStudioTools();
   return useQuery({
-    queryKey: KEYS.jiraBoards(org.id, query),
+    queryKey: KEYS.jiraBoards(org.id),
     enabled: connected,
     staleTime: 60_000,
-    queryFn: async () =>
-      (await studio.call("JIRA_BOARDS_LIST", query ? { query } : {})).boards,
+    queryFn: async () => await studio.call("JIRA_BOARDS_LIST", {}),
   });
 }
 

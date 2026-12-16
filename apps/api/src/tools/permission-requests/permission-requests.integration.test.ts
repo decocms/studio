@@ -1,5 +1,14 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setSystemTime,
+} from "bun:test";
 import { sql } from "kysely";
+import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import {
   getCachedBuiltinRoleStatements,
   resolveBuiltinRolePermission,
@@ -14,16 +23,22 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
+import { getSettings, setGlobalSettings } from "../../settings";
+import { ConnectionStorage } from "../../storage/connection";
+import { DownstreamTokenStorage } from "../../storage/downstream-token";
 import {
   mergePermissions,
   PermissionRequestStorage,
 } from "../../storage/permission-requests";
 import type { Permission } from "../../storage/types";
 import {
+  PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
   PERMISSION_REQUEST_CLAIM_KEY,
+  PERMISSION_REQUEST_CONNECTION_GRANTEE,
   PERMISSION_REQUEST_CREATE,
   PERMISSION_REQUEST_DECIDE,
   PERMISSION_REQUEST_GET,
+  PERMISSION_REQUEST_GRANT_CONNECTION,
   PERMISSION_REQUEST_LIST,
 } from "./index";
 
@@ -37,7 +52,6 @@ const OWNER = "user_1";
 const BOT = "user_bot";
 const MEMBER = "user_member";
 const ADMIN = "user_admin";
-const BOT_ROLE = "bot";
 
 type Caller = {
   userId: string;
@@ -116,13 +130,17 @@ describe("permission requests", () => {
           },
         },
       },
-      storage: { permissionRequests },
+      storage: {
+        permissionRequests,
+        connections: new ConnectionStorage(database.db, vault),
+      },
+      db: database.db,
     } as unknown as StudioContext;
   }
 
   const bot: Caller = {
     userId: BOT,
-    role: BOT_ROLE,
+    role: BOT_MEMBER_ROLE,
     method: "apiKey",
     grants: {
       self: [
@@ -167,7 +185,7 @@ describe("permission requests", () => {
       .selectFrom("organizationRole")
       .select("permission")
       .where("organizationId", "=", ORG_ID)
-      .where("role", "=", BOT_ROLE)
+      .where("role", "=", BOT_EXTRAS_ROLE)
       .executeTakeFirstOrThrow();
     return JSON.parse(row.permission) as Permission;
   };
@@ -180,7 +198,7 @@ describe("permission requests", () => {
     const now = new Date().toISOString();
     for (const [id, role] of [
       [OWNER, "owner"],
-      [BOT, BOT_ROLE],
+      [BOT, BOT_MEMBER_ROLE],
       [MEMBER, "user"],
       [ADMIN, "admin"],
     ] as const) {
@@ -196,7 +214,7 @@ describe("permission requests", () => {
     }
     await sql`
       INSERT INTO "organizationRole" (id, "organizationId", role, permission, "createdAt")
-      VALUES ('role-bot', ${ORG_ID}, ${BOT_ROLE},
+      VALUES ('role-bot-extras', ${ORG_ID}, ${BOT_EXTRAS_ROLE},
         ${JSON.stringify({ self: ["CHANNELS_CONVERSATION_LIST"] })}, ${now})
     `.execute(database.db);
   });
@@ -316,7 +334,7 @@ describe("permission requests", () => {
     expect((await get(id, member)).can_decide).toBe(false);
     await expect(
       decide(id, "approve", { ...bot, method: "session" }),
-    ).rejects.toThrow("your own request");
+    ).rejects.toThrow("Send this link to someone else");
     await expect(
       decide(id, "approve", { ...owner, method: "apiKey" }),
     ).rejects.toThrow("signed in");
@@ -324,7 +342,78 @@ describe("permission requests", () => {
     expect((await get(id, owner)).request.status).toBe("pending");
   });
 
-  it("a role grant adds to the requester's custom role, and only an admin approves it", async () => {
+  it("the requester approves their own temporary grant only for a key they could create", async () => {
+    // An admin's agent asks with the admin's identity; the admin approves it.
+    const mine = await create(
+      {
+        kind: "temporary_grant",
+        permissions: { conn_sales: ["VTEX_GET_ORDER"] },
+        reason: "My agent reads one order",
+      },
+      admin,
+    );
+    expect((await get(mine.id, admin)).can_decide).toBe(true);
+    const { request } = await decide(mine.id, "approve", admin);
+    expect(request.status).toBe("approved");
+    expect(request.decided_by?.id).toBe(ADMIN);
+    expect(minted.at(-1)).toMatchObject({
+      userId: ADMIN,
+      permissions: { conn_sales: ["VTEX_GET_ORDER"] },
+    });
+
+    const holds: Caller = {
+      ...bot,
+      method: "session",
+      grants: {
+        self: ["PERMISSION_REQUEST_GET", "PERMISSION_REQUEST_DECIDE"],
+        conn_sales: ["VTEX_GET_ORDER"],
+      },
+    };
+    const own = await create({
+      kind: "temporary_grant",
+      permissions: { conn_sales: ["VTEX_GET_ORDER"] },
+      reason: "Read one order",
+    });
+    // Holds the tool but can't create API keys: someone else approves.
+    expect((await get(own.id, holds)).can_decide).toBe(false);
+    await expect(decide(own.id, "approve", holds)).rejects.toThrow(
+      "Send this link to someone else",
+    );
+    await expect(decide(own.id, "deny", holds)).rejects.toThrow(
+      "Send this link to someone else",
+    );
+    const canMint: Caller = {
+      ...holds,
+      grants: {
+        ...holds.grants,
+        self: [...(holds.grants?.self ?? []), "API_KEY_CREATE"],
+      },
+    };
+    expect((await get(own.id, canMint)).can_decide).toBe(true);
+    expect((await decide(own.id, "deny", canMint)).request.status).toBe(
+      "denied",
+    );
+
+    // Never their own role, even holding everything it adds.
+    const role = await create({
+      kind: "role_grant",
+      permissions: { self: ["CHANNELS_MESSAGE_SEARCH"] },
+      reason: "Every day",
+    });
+    const holdsAll: Caller = {
+      ...canMint,
+      grants: {
+        ...canMint.grants,
+        self: [...(canMint.grants?.self ?? []), "CHANNELS_MESSAGE_SEARCH"],
+      },
+    };
+    expect((await get(role.id, holdsAll)).can_decide).toBe(false);
+    await expect(decide(role.id, "approve", holdsAll)).rejects.toThrow(
+      "Send this link to someone else",
+    );
+  });
+
+  it("a role grant adds to the bot's bot-extras role, and only an admin approves it", async () => {
     const { id } = await create({
       kind: "role_grant",
       permissions: {
@@ -332,7 +421,7 @@ describe("permission requests", () => {
       },
       reason: "Asked for this every day",
     });
-    expect((await get(id, owner)).request.target_role).toBe(BOT_ROLE);
+    expect((await get(id, owner)).request.target_role).toBe(BOT_EXTRAS_ROLE);
     // Before/after: an admin sees what the role grants today, others don't.
     expect((await get(id, admin)).target_role_permissions).toEqual({
       self: ["CHANNELS_CONVERSATION_LIST"],
@@ -371,6 +460,21 @@ describe("permission requests", () => {
         member,
       ),
     ).rejects.toThrow("custom role");
+  });
+
+  it("a member with two custom roles can't ask to extend either", async () => {
+    await expect(
+      create(
+        {
+          kind: "role_grant",
+          permissions: { self: ["CHANNELS_MESSAGE_SEARCH"] },
+          reason: "x",
+        },
+        { ...bot, role: `${BOT_EXTRAS_ROLE},billing-manager` },
+      ),
+    ).rejects.toThrow(
+      "Only a member with exactly one custom role can ask to extend it. Ask for a temporary_grant instead.",
+    );
   });
 
   it("a decided or expired request can't be decided again", async () => {
@@ -459,7 +563,7 @@ describe("permission requests", () => {
         "no longer has the role",
       );
     } finally {
-      await sql`UPDATE member SET role = ${BOT_ROLE} WHERE "userId" = ${BOT}`.execute(
+      await sql`UPDATE member SET role = ${BOT_MEMBER_ROLE} WHERE "userId" = ${BOT}`.execute(
         database.db,
       );
     }
@@ -490,5 +594,341 @@ describe("permission requests", () => {
         (r) => r.id,
       ),
     ).not.toContain(id);
+  });
+
+  it("a bot whose org has no bot-extras row gets one rather than a refusal", async () => {
+    await database.db
+      .deleteFrom("organizationRole")
+      .where("organizationId", "=", ORG_ID)
+      .where("role", "=", BOT_EXTRAS_ROLE)
+      .execute();
+    const { id } = await create({
+      kind: "role_grant",
+      permissions: { self: ["CHANNELS_LABEL_LIST"] },
+      reason: "Labels",
+    });
+    expect((await get(id, owner)).request.target_role).toBe(BOT_EXTRAS_ROLE);
+    expect(await rolePermissions()).toEqual({});
+    await decide(id, "approve", admin);
+    expect(await rolePermissions()).toEqual({ self: ["CHANNELS_LABEL_LIST"] });
+  });
+
+  describe("connecting a connection a bot created grants it to the bot", () => {
+    async function connection(
+      id: string,
+      opts: {
+        createdBy?: string;
+        type?: "HTTP" | "VIRTUAL";
+        status?: "active" | "inactive";
+        oauth?: boolean;
+        url?: string;
+        connectionToken?: string;
+        organizationId?: string;
+      } = {},
+    ) {
+      const now = new Date().toISOString();
+      await database.db
+        .insertInto("connections")
+        .values({
+          id,
+          organization_id: opts.organizationId ?? ORG_ID,
+          created_by: opts.createdBy ?? BOT,
+          title: id,
+          connection_type: opts.type ?? "HTTP",
+          connection_url:
+            opts.url ??
+            (opts.type === "VIRTUAL" ? "virtual://vmcp_1" : "https://mcp.test"),
+          connection_token: opts.connectionToken
+            ? await vault.encrypt(opts.connectionToken)
+            : null,
+          status: opts.status ?? "active",
+          pinned: false,
+          created_at: now,
+          updated_at: now,
+        })
+        .execute();
+      if (opts.oauth ?? true) {
+        await new DownstreamTokenStorage(database.db, vault).upsert({
+          connectionId: id,
+          accessToken: `provider_token_${id}`,
+          refreshToken: null,
+          scope: null,
+          expiresAt: null,
+          clientId: null,
+          clientSecret: null,
+          tokenEndpoint: null,
+        });
+      }
+      return id;
+    }
+
+    const grant = (connectionId: string, caller: Caller = owner) =>
+      PERMISSION_REQUEST_GRANT_CONNECTION.handler(
+        { connection_id: connectionId },
+        makeCtx("PERMISSION_REQUEST_GRANT_CONNECTION", caller),
+      );
+    const notGranted = { granted: false, grantee: null };
+
+    it("adds every tool of it to the bot's bot-extras role, keeping what it had", async () => {
+      const before = await rolePermissions();
+      const keys = minted.length;
+      const id = await connection("conn_grant_new");
+      expect(await grant(id)).toEqual({
+        granted: true,
+        grantee: { id: BOT, name: BOT },
+      });
+      expect(await rolePermissions()).toEqual(
+        mergePermissions(before, { [id]: ["*"] }),
+      );
+      // No key and no request: the bot's own credential now reaches it.
+      expect(minted.length).toBe(keys);
+      const requests = await database.db
+        .selectFrom("permission_requests")
+        .select("permissions")
+        .where("requester_user_id", "=", BOT)
+        .execute();
+      expect(requests.filter((r) => id in r.permissions)).toHaveLength(0);
+    });
+
+    it("connecting again, or two connects at once, add it once", async () => {
+      const a = await connection("conn_grant_a");
+      const b = await connection("conn_grant_b");
+      await Promise.all([grant(a), grant(b, admin), grant(a, admin)]);
+      await grant(a);
+      const role = await rolePermissions();
+      expect(role[a]).toEqual(["*"]);
+      expect(role[b]).toEqual(["*"]);
+    });
+
+    it("makes the org's bot-extras role when it has none", async () => {
+      await database.db
+        .deleteFrom("organizationRole")
+        .where("organizationId", "=", ORG_ID)
+        .where("role", "=", BOT_EXTRAS_ROLE)
+        .execute();
+      const id = await connection("conn_grant_no_role");
+      expect((await grant(id)).granted).toBe(true);
+      expect(await rolePermissions()).toEqual({ [id]: ["*"] });
+    });
+
+    it("never grants a connection holding a token this Studio issued", async () => {
+      const id = await connection("conn_to_studio");
+      const now = new Date();
+      await sql`
+        INSERT INTO "oauthApplication" (id, name, "clientId", "redirectUrls", type, "createdAt", "updatedAt")
+        VALUES ('app_1', 'client', 'client_1', 'https://studio.example.com/cb', 'public', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "oauthAccessToken" (id, "accessToken", "refreshToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "clientId", "userId", scopes, "createdAt", "updatedAt")
+        VALUES ('oat_1', ${`provider_token_${id}`}, 'refresh_1', ${now}, ${now}, 'client_1', ${OWNER}, 'openid', ${now}, ${now})
+      `.execute(database.db);
+      expect(await grant(id)).toEqual(notGranted);
+      // Nor one whose fallback token is Studio's, or that points at Studio.
+      const fallback = await connection("conn_studio_fallback", {
+        connectionToken: `provider_token_${id}`,
+      });
+      expect(await grant(fallback)).toEqual(notGranted);
+      const self = await connection("conn_studio_url", {
+        url: "https://studio.example.com/mcp/self",
+      });
+      expect(await grant(self)).toEqual(notGranted);
+      const role = await rolePermissions();
+      for (const one of [id, fallback, self]) expect(role[one]).toBeUndefined();
+    });
+
+    it("grants nothing when it isn't a bot's or the caller isn't an owner or admin", async () => {
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_bare_bot', 'user_bare_bot@test.com', true, 'user_bare_bot', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem-user_bare_bot', 'user_bare_bot', ${ORG_ID}, 'bot', ${now})
+      `.execute(database.db);
+      const before = await rolePermissions();
+      // Created by a person, not a bot.
+      expect(
+        await grant(await connection("conn_by_member", { createdBy: MEMBER })),
+      ).toEqual(notGranted);
+      // A bot without the bot-extras role.
+      expect(
+        await grant(
+          await connection("conn_by_bare_bot", { createdBy: "user_bare_bot" }),
+        ),
+      ).toEqual(notGranted);
+      const id = await connection("conn_grant_refused");
+      // A member, even one holding every tool of the connection.
+      expect(await grant(id, member)).toEqual(notGranted);
+      expect(
+        await grant(id, {
+          userId: MEMBER,
+          role: "editor",
+          grants: {
+            self: ["PERMISSION_REQUEST_GRANT_CONNECTION"],
+            [id]: ["*"],
+          },
+        }),
+      ).toEqual(notGranted);
+      // The bot itself, even in a session.
+      expect(await grant(id, { ...bot, method: "session" })).toEqual(
+        notGranted,
+      );
+      // An agent or a key, never.
+      await expect(grant(id, { ...owner, method: "apiKey" })).rejects.toThrow(
+        "signed in",
+      );
+      // Not connected through OAuth, turned off, or an agent.
+      expect(
+        await grant(await connection("conn_no_oauth", { oauth: false })),
+      ).toEqual(notGranted);
+      expect(
+        await grant(await connection("conn_off", { status: "inactive" })),
+      ).toEqual(notGranted);
+      expect(
+        await grant(await connection("conn_agent", { type: "VIRTUAL" })),
+      ).toEqual(notGranted);
+      await expect(grant("conn_missing")).rejects.toThrow("not found");
+      // Another org's connection is not found here.
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES ('org_other', 'Other', 'org-other', now())
+        ON CONFLICT (id) DO NOTHING
+      `.execute(database.db);
+      await expect(
+        grant(
+          await connection("conn_other_org", { organizationId: "org_other" }),
+        ),
+      ).rejects.toThrow("not found");
+      expect(await rolePermissions()).toEqual(before);
+    });
+
+    it("only a connection id is accepted", () => {
+      for (const connection_id of ["org_123_self", "*", "conn_"]) {
+        for (const tool of [
+          PERMISSION_REQUEST_GRANT_CONNECTION,
+          PERMISSION_REQUEST_CONNECTION_GRANTEE,
+          PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
+        ]) {
+          expect(tool.inputSchema.safeParse({ connection_id }).success).toBe(
+            false,
+          );
+        }
+      }
+    });
+
+    describe("opened already connected, the bot's channel hears of it again", () => {
+      const original = getSettings();
+      const notices: unknown[] = [];
+      const worker = Bun.serve({
+        port: 0,
+        fetch: async (req) => {
+          if (new URL(req.url).pathname === "/api/studio/connected") {
+            notices.push(await req.json());
+          }
+          return new Response(null, { status: 202 });
+        },
+      });
+      beforeAll(() =>
+        setGlobalSettings({
+          ...original,
+          channelsWorkers: {
+            whatsapp: { url: worker.url.origin, token: "wa-token" },
+          },
+        }),
+      );
+      afterEach(() => {
+        setSystemTime();
+        notices.length = 0;
+      });
+      afterAll(() => {
+        setGlobalSettings(original);
+        worker.stop(true);
+      });
+
+      const announce = (connectionId: string, caller: Caller = owner) =>
+        PERMISSION_REQUEST_ANNOUNCE_CONNECTION.handler(
+          { connection_id: connectionId },
+          makeCtx("PERMISSION_REQUEST_ANNOUNCE_CONNECTION", caller),
+        );
+      const grantee = async (connectionId: string, caller: Caller = owner) =>
+        (
+          await PERMISSION_REQUEST_CONNECTION_GRANTEE.handler(
+            { connection_id: connectionId },
+            makeCtx("PERMISSION_REQUEST_CONNECTION_GRANTEE", caller),
+          )
+        ).grantee;
+
+      it("tells the worker once per call, and once in a while however often it's asked", async () => {
+        const id = await connection("conn_announce");
+        const before = await rolePermissions();
+        // Asking who would get it tells and grants nothing.
+        expect(await grantee(id)).toEqual({ id: BOT, name: BOT });
+        expect(notices).toEqual([]);
+        expect(await rolePermissions()).toEqual(before);
+        const start = Date.now();
+        expect(await announce(id)).toEqual({ announced: true });
+        expect(notices).toEqual([
+          {
+            org_id: ORG_ID,
+            connection_id: id,
+            token_at: expect.any(String),
+          },
+        ]);
+        // A reload, or a second tab: nothing more.
+        expect(await announce(id, admin)).toEqual({ announced: false });
+        expect(notices).toHaveLength(1);
+        setSystemTime(new Date(start + 16_000));
+        expect(await announce(id, admin)).toEqual({ announced: true });
+        expect(notices).toHaveLength(2);
+      });
+
+      it("announces nothing it wouldn't grant, nor a token that no longer works", async () => {
+        const id = await connection("conn_announce_refused");
+        // A member, or the bot itself.
+        for (const who of [member, { ...bot, method: "session" as const }]) {
+          expect(await announce(id, who)).toEqual({ announced: false });
+          expect(await grantee(id, who)).toBeNull();
+        }
+        await expect(
+          announce(id, { ...owner, method: "apiKey" }),
+        ).rejects.toThrow("signed in");
+        await expect(
+          grantee(id, { ...owner, method: "apiKey" }),
+        ).rejects.toThrow("signed in");
+        // Not a bot's, no OAuth token, turned off, or an agent.
+        for (const other of [
+          await connection("conn_announce_member", { createdBy: MEMBER }),
+          await connection("conn_announce_no_oauth", { oauth: false }),
+          await connection("conn_announce_off", { status: "inactive" }),
+          await connection("conn_announce_agent", { type: "VIRTUAL" }),
+        ]) {
+          expect(await announce(other)).toEqual({ announced: false });
+          expect(await grantee(other)).toBeNull();
+        }
+        // Expired with no way to refresh it.
+        const expired = await connection("conn_announce_expired", {
+          oauth: false,
+        });
+        await new DownstreamTokenStorage(database.db, vault).upsert({
+          connectionId: expired,
+          accessToken: "provider_token_expired",
+          refreshToken: null,
+          scope: null,
+          expiresAt: new Date(Date.now() - 60_000),
+          clientId: null,
+          clientSecret: null,
+          tokenEndpoint: null,
+        });
+        expect(await announce(expired)).toEqual({ announced: false });
+        expect(await grantee(expired)).toBeNull();
+        await expect(announce("conn_announce_missing")).rejects.toThrow(
+          "not found",
+        );
+        expect(notices).toEqual([]);
+        // None of these took the connection's turn.
+        expect(await announce(id)).toEqual({ announced: true });
+      });
+    });
   });
 });

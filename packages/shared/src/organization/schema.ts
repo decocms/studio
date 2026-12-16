@@ -170,6 +170,18 @@ export const PlanObjectiveSchema = z.object({
 
 export type PlanObjective = z.infer<typeof PlanObjectiveSchema>;
 
+/** Whether the org lets Studio ingest its stores' data, and who decided. */
+export const IngestionConsentSchema = z.object({
+  granted: z.boolean(),
+  by: z
+    .string()
+    .nullable()
+    .describe("User id; null for an org ingesting before consent was asked."),
+  at: z.string().datetime(),
+});
+
+export type IngestionConsent = z.infer<typeof IngestionConsentSchema>;
+
 /**
  * Org-level boolean toggles, stored in the `organization_settings.flags`
  * jsonb bag. THE single source of truth: adding a flag is one line here —
@@ -273,7 +285,7 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Use Codex for new sandbox chats of members with a Codex credential: their linked ChatGPT subscription, or an org Responses API provider other than the deco gateway. Everyone else stays on Claude Code. Off by default; requires hosted sandboxes. Existing chats keep their pinned runtime.",
+      "Use Codex for new sandbox chats of members with a Codex credential: their linked ChatGPT subscription, or an org Responses API provider other than the deco gateway. With this off, only a member who linked ChatGPT and has no Claude or Copilot plan (their own or one shared with the org) gets Codex. Everyone else stays on Claude Code. Off by default; requires hosted sandboxes. Existing chats keep their pinned runtime.",
     ),
   sandbox_run_metadata: z
     .boolean()
@@ -407,6 +419,12 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Channels: connect outside sources (WhatsApp, Discord, Slack…) whose workers push conversations into Studio, and read and search them. Off by default; with it off the CHANNELS_* tools refuse. Ingestion still answers for connections already created.",
     ),
+  channels_dispatcher: z
+    .boolean()
+    .optional()
+    .describe(
+      "Channels dispatcher: messages addressed to the channel's bot (a DM, a mention, a reply to it) in a conversation whose dispatcher is on (CHANNELS_CONVERSATION_DISPATCHER_SET) are handed to an agent. Off by default. Nothing dispatches yet: this release only stores which messages were addressed.",
+    ),
   sandbox_snapshot_fallback: z
     .boolean()
     .optional()
@@ -418,6 +436,12 @@ export const OrgFlagsSchema = z.object({
     .optional()
     .describe(
       "Order monitoring for Shopify stores: a Shopify connection with its store domain and token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Shopify connections the organization already has. Off by default; with it off no Shopify ingest is installed, and one already installed is neither evaluated nor listed, though it keeps writing orders to the lake until its connection is deleted.",
+    ),
+  order_monitor_wake: z
+    .boolean()
+    .optional()
+    .describe(
+      "Order monitoring for Wake stores: a Wake connection with its admin API token gets the order ingest, as a VTEX one does, and its stores show in the Monitor. Turning it on installs the ingest on the Wake connections the organization already has. Off by default; with it off no Wake ingest is installed, and one already installed is neither evaluated nor listed, though it keeps writing orders to the lake until its connection is deleted.",
     ),
 });
 

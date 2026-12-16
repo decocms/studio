@@ -74,6 +74,9 @@ export const monitor = {
   "monitor.alerts.unread.title": "Não conseguimos ler os alertas agora",
   "monitor.alerts.unread.description":
     "Isso não quer dizer que está tudo bem, nem que tem algo errado. Tente de novo em alguns minutos.",
+  "monitor.alerts.outdated.title": "Não conseguimos atualizar os alertas agora",
+  "monitor.alerts.outdated.description":
+    "Esta é a última lista que carregou. Pode faltar um alerta novo.",
   "monitor.alerts.nothing.title": "Ainda não há nada sendo monitorado",
   "monitor.alerts.nothing.description":
     "Os alertas aparecem depois que uma loja ou um site é conectado ao Monitor. Conecte um na Visão geral para começar.",
@@ -136,6 +139,9 @@ export const monitor = {
   "monitor.alerts.rules.unitDenials": "negados",
   "monitor.alerts.rules.unitCancellations": "cancelamentos",
   "monitor.alerts.rules.unitCheckoutFailures": "checkouts com falha",
+  "monitor.alerts.rules.unitCardCustomers": "clientes no cartão",
+  "monitor.alerts.rules.cardFailuresHelp":
+    "Últimos 45 minutos com menos que esta parcela de clientes aprovados no cartão",
   "monitor.alerts.rules.note":
     "Vale a partir da próxima verificação, em até 5 minutos.",
   "monitor.alerts.rules.reset": "Voltar aos padrões",
@@ -275,6 +281,8 @@ export const monitor = {
   "monitor.store.expected": "Esperado",
   "monitor.store.yesterday": "Ontem",
   "monitor.store.verdict": "{observed} de {expected} esperados na última hora",
+  "monitor.store.cardsVerdict":
+    "{observed} de {tried} clientes no cartão aprovados em 45 minutos",
   "monitor.compare.w1": "Semana passada",
   "monitor.compare.d1": "Ontem",
   "monitor.compare.y1": "Ano passado",

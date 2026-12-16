@@ -159,7 +159,7 @@ function LabelsEditor({
   canManage,
 }: {
   keys: LabelKey[];
-  /** The viewer's keys, to say which ones a delete cuts off. */
+  /** The organization's share keys, to say which ones a delete cuts off. */
   shareKeys: ShareKey[];
   canManage: boolean;
 }) {
@@ -457,6 +457,11 @@ function ShareKeyList({
                         ? t("channelsSharing.readAndSend")
                         : t("channelsSharing.readOnly")}
                     </Badge>
+                    {k.events && (
+                      <Badge variant="info">
+                        {t("channelsSharing.events")}
+                      </Badge>
+                    )}
                     {expired && (
                       <Badge variant="destructive">
                         {t("channelsSharing.expired", {
@@ -487,11 +492,13 @@ function ShareKeyList({
                   )}
                   <p className="text-xs text-muted-foreground">
                     {[
-                      k.created_at
-                        ? t("channelsSharing.created", {
-                            time: ago(k.created_at),
-                          })
-                        : null,
+                      t("channelsSharing.createdBy", {
+                        name:
+                          k.created_by?.name ||
+                          k.created_by?.email ||
+                          t("channelsSharing.unknownMember"),
+                      }),
+                      k.created_at ? ago(k.created_at) : null,
                       expired
                         ? null
                         : k.expires_at

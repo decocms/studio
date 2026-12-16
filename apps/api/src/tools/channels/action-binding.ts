@@ -1,24 +1,32 @@
 /**
- * What Studio lets a caller ask of a channel worker. A worker's MCP trusts
- * Studio's token for every account it holds and knows no organization, so
- * Studio decides here: each worker tool it runs is listed with the argument
- * that names the account (Studio fills it from the connection, whatever the
- * caller sent), the argument that names a conversation (checked against the
- * connection's own), and the closed list of what else a caller may set.
- * A tool that isn't listed doesn't run, so a new worker tool starts closed.
+ * What Studio lets a caller ask of a channel. A worker's MCP trusts Studio's
+ * token for every account it holds and knows no organization, so Studio
+ * decides here, from the inventory each provider declares (`actions`): each
+ * tool it runs is listed with the argument that names the account (Studio
+ * fills it from the connection, whatever the caller sent), the argument that
+ * names a conversation (checked against the connection's own), and the
+ * closed list of what else a caller may set. A tool that isn't listed
+ * doesn't run, so a new worker tool starts closed.
  */
 
 import {
   HOME_MOUNT_PATH,
   SANDBOX_ORG_ROOT,
 } from "@decocms/shared/organization/home-mount";
-
-export type ActionScope = "channels:send" | "channels:manage";
+import { CHANNEL_SOURCES, providerOf } from "./provider";
 
 /**
- * A file the caller names by its path in its own organization's files
- * instead of sending its bytes: Studio reads it and fills the worker's
- * arguments (`send-file.ts`). The path itself never reaches the worker.
+ * What running an action takes. `channels:read` is a live read at the
+ * source (a Jira issue's transitions, a search); it runs for whoever runs
+ * `channels:send` actions, so it opens nothing new. Unrelated to the
+ * `channels:read` tool capability, whose name it only shares.
+ */
+export type ActionScope = "channels:send" | "channels:read" | "channels:manage";
+
+/**
+ * A file the caller names by its path in its own organization's files:
+ * Studio reads it and fills the worker's arguments (`send-file.ts`). The
+ * path never reaches the worker, and a caller can't send the bytes itself.
  */
 export interface FileArg {
   /** The argument naming the file. */
@@ -43,13 +51,18 @@ export interface ActionSpec {
    * The argument naming a conversation, which must be one the connection
    * holds. `replyTo` optionally names a message of it to answer; `message`
    * names the message of it the action is about, and must be given. `shape`
-   * leaves out ids the worker would send through some other account.
+   * leaves out ids the worker would send through some other account;
+   * `shapeOn` lets more through on an account of the hub's kind it names.
+   * `root` is the shape of a thread's root message id: the message named
+   * must be one.
    */
   conversation?: {
     arg: string;
     replyTo?: string;
     message?: string;
     shape?: RegExp;
+    shapeOn?: Record<string, RegExp>;
+    root?: RegExp;
   };
   /**
    * The argument naming a queued message, which must be one the account
@@ -68,8 +81,15 @@ export interface ActionSpec {
     key: string;
     from: readonly { tool: string; list: string; key: string }[];
   };
-  /** A file the caller may name by path for one of `args`. */
+  /** A file the caller may name by path; its worker arguments stay Studio's. */
   file?: FileArg;
+  /**
+   * Run only from a virtual connection (a channel added with a key), never
+   * by a member nor with the key alone. The key's scope is the whole
+   * authorization: the conversation must be one the key reads, and the
+   * worker takes who acts from it. No organization is sent.
+   */
+  virtualOnly?: true;
   /** What else a caller may set. */
   args: readonly string[];
   /**
@@ -81,6 +101,12 @@ export interface ActionSpec {
   rows?: { list: string; account: string };
   /** Result fields that name other accounts, removed wherever they appear. */
   omit?: readonly string[];
+  /**
+   * It chooses what the account ingests. On an account that is one person's
+   * own login (`personalAccount`), only the person who connected it runs it:
+   * the organization's admins list what it holds but don't pick for them.
+   */
+  personal?: true;
 }
 
 /** Why a worker tool stays closed. */
@@ -94,399 +120,36 @@ const CLOSED = {
     "the worker doesn't tie what it names to an account Studio can check",
 } as const;
 
-type ClosedReason = keyof typeof CLOSED;
+export type ClosedReason = keyof typeof CLOSED;
 
-type Inventory = Record<string, ActionSpec | ClosedReason>;
-
-const closed = (reason: ClosedReason, tools: readonly string[]): Inventory =>
-  Object.fromEntries(tools.map((tool) => [tool, reason]));
-
-/** A setup action on one account: `arg` names it, `args` is what a caller sets. */
-const manage = (
-  arg: string,
-  args: readonly string[] = [],
-  omit?: readonly string[],
-): ActionSpec => ({
-  scope: "channels:manage",
-  account: arg,
-  args,
-  ...(omit ? { omit } : {}),
-});
-
-/** Tokens and webhooks: every worker has these, for the whole deployment. */
-const ACCESS_TOOLS = [
-  "list_tokens",
-  "create_token",
-  "revoke_token",
-  "list_webhooks",
-  "save_webhook",
-  "set_webhook_active",
-  "delete_webhook",
-  "test_webhook",
-  "api_reference",
-];
-
-/** A WhatsApp image, as the worker's `imageOf` checks it (≤ 5 MB). */
-const WHATSAPP_IMAGE: FileArg = {
-  path: "image_path",
-  data: "image",
-  type: "mimetype",
-  types: ["image/jpeg", "image/png", "image/webp"],
-  kinds: "a JPEG, PNG or WebP image",
-  maxBytes: 5 * 1024 * 1024,
-};
+/** A provider's tools: the spec of each one Studio runs, or why it's closed. */
+export type ActionInventory = Record<string, ActionSpec | ClosedReason>;
 
 /**
- * Every tool of every worker (their `tools/index.ts`), and what Studio does
- * with it. The account id is the one the hub mirrors as the connection's
- * `external_id`: a WhatsApp number's id, a Discord bot's, a Slack
- * installation's, a Google or Microsoft account's.
+ * The hub's kinds for an account that isn't one person's own login: a bot,
+ * a WhatsApp Cloud API business number. Any other kind (`indexer`, or none
+ * known yet) is a person's own Google or Microsoft account or paired phone.
+ * A native source's account is the organization's own credential: `bot`
+ * (`createNativeConnection`).
  */
-const INVENTORY: Record<string, Inventory> = {
-  whatsapp: {
-    send_message: {
-      scope: "channels:send",
-      account: "bot",
-      // A customer chat (`…@s.whatsapp.net`) goes out through whichever Cloud
-      // API number talks to it: the worker ignores `bot` there.
-      conversation: { arg: "group_jid", replyTo: "reply_to", shape: /@g\.us$/ },
-      // Discord's embed takes only a public URL and Slack only text: no
-      // other worker sends a file's bytes.
-      file: WHATSAPP_IMAGE,
-      args: ["text", "image", "mimetype", "source"],
-      share: ["text", "image", "mimetype"],
-    },
-    // The bot's agent: a short line right away, mid-task. The worker also
-    // refuses a chat where nobody wrote to the account in the last day.
-    bot_say: {
-      scope: "channels:send",
-      account: "bot",
-      conversation: { arg: "chat", shape: /@g\.us$/ },
-      args: ["text"],
-      share: ["text"],
-    },
-    // An emoji on a message of the conversation (an empty one removes it).
-    // `participant`, who wrote it, only completes the message's key inside
-    // that same group.
-    react_message: {
-      scope: "channels:send",
-      account: "bot",
-      conversation: { arg: "chat", message: "message_id", shape: /@g\.us$/ },
-      args: ["participant", "emoji"],
-      share: ["participant", "emoji"],
-    },
-    list_outbox: {
-      scope: "channels:send",
-      account: "account",
-      args: ["status", "id", "limit", "cursor"],
-      rows: { list: "items", account: "bot" },
-    },
-    cancel_message: { scope: "channels:send", outbox: "id", args: [] },
-    get_number: manage("account", ["live"], ["duplicate"]),
-    list_number_groups: manage("account", [], ["others"]),
-    get_pairing: manage("account", [], ["duplicate"]),
-    request_pairing_code: manage("account", ["phone"]),
-    reconnect_number: manage("account", [], ["duplicate"]),
-    restart_number: manage("account"),
-    save_selection: {
-      ...manage("account", ["finish"]),
-      picks: {
-        arg: "groups",
-        key: "jid",
-        from: [
-          { tool: "list_number_groups", list: "groups", key: "jid" },
-          { tool: "list_number_directs", list: "items", key: "jid" },
-        ],
-      },
-    },
-    list_number_directs: manage("account"),
-    get_selection_draft: manage("account"),
-    save_selection_draft: manage("account", ["groups"]),
-    set_profile: manage("account", ["name", "about"]),
-    set_profile_picture: manage("account", ["jpeg_base64"]),
-    remove_profile_picture: manage("account"),
-    resync_contacts: manage("account"),
-    disconnect_number: manage("account", ["confirm"]),
-    remove_number: manage("account", ["confirm", "force"]),
-    set_bot_settings: manage("account", [
-      "per_minute",
-      "paused",
-      "notify_discord",
-      "answer_in_groups",
-    ]),
-    bot_leave_group: manage("account", ["group", "confirm"]),
-    get_bot_stats: manage("account", ["days"]),
-    forget_bot_chat: manage("account", ["chat", "confirm"]),
-    point_cloud_webhook: manage("account", ["confirm"]),
-    ...closed("creates", [
-      "start_pairing",
-      "pair_with_phone",
-      "connect_cloud_number",
-    ]),
-    ...closed("deployment", [
-      ...ACCESS_TOOLS,
-      "update_person",
-      "reindex_group",
-      "block_group",
-      "unblock_group",
-      "refresh_avatars",
-      "set_bot_org_key",
-      "list_bot_org_keys",
-      "report_bot_feedback",
-    ]),
-    ...closed("reads_all", [
-      "get_overview",
-      "list_groups",
-      "list_group_messages",
-      "search_messages",
-      "list_people",
-      "get_counts",
-      "list_numbers",
-      "list_bot_messages",
-      "list_studio_destinations",
-    ]),
-    ...closed("unbound", [
-      "add_bot_to_group",
-      // The worker reads the permission request (`ref`) in, and resumes the
-      // chat as, the organization it resolves for the group itself, not the
-      // caller's: Studio can't make that the organization whose request it
-      // checked, and every chat of a number shares one list of 50 watches.
-      "wait_for",
-      "bot_studio_link",
-      "set_studio_destination",
-      "remove_studio_destination",
-      "push_media_backfill",
-    ]),
-  },
-  discord: {
-    send_message: {
-      scope: "channels:send",
-      account: "bot",
-      // `user_id` (a DM) names no conversation Studio holds: not listed.
-      conversation: { arg: "channel_id", replyTo: "reply_to" },
-      args: ["text", "components", "embed", "source"],
-      share: ["text"],
-    },
-    list_outbox: {
-      scope: "channels:send",
-      account: "bot",
-      args: ["status", "id", "limit", "cursor"],
-      rows: { list: "items", account: "bot" },
-    },
-    cancel_message: { scope: "channels:send", outbox: "id", args: [] },
-    // `message_id` and `interaction_id` name a message by ids no bot is asked for.
-    update_message: {
-      scope: "channels:send",
-      outbox: "outbox_id",
-      args: ["text", "components"],
-    },
-    get_bot: manage("id"),
-    disconnect_bot: manage("id"),
-    retry_bot: manage("bot"),
-    // `default_for_dm` rewrites every other bot's settings: not listed.
-    set_bot_settings: manage("id", [
-      "per_minute",
-      "per_channel_per_minute",
-      "paused",
-      "dm_policy",
-      "dm_allow",
-      "status",
-      "activity",
-      "activities",
-      "rotate_minutes",
-      "auto_idle_when_paused",
-      "embed_color",
-      "embed_footer",
-      "log_channel_id",
-      "interactions_from",
-      "studio_agent",
-    ]),
-    set_bot_profile: manage("bot", [
-      "name",
-      "avatar_base64",
-      "banner_base64",
-      "bio",
-    ]),
-    list_bot_channels: manage("bot", [], ["primary_bot", "selected_by"]),
-    save_channel_selection: manage("bot", ["channels"]),
-    set_bot_nickname: manage("bot", ["guild_id", "nick"]),
-    list_guild_emojis: manage("bot", ["guild_id"]),
-    list_bot_commands: manage("bot"),
-    save_bot_command: manage("bot", [
-      "guild_id",
-      "rename_from",
-      "name",
-      "description",
-      "options",
-    ]),
-    delete_bot_command: manage("bot", ["guild_id", "name"]),
-    ...closed("creates", ["connect_bot"]),
-    ...closed("deployment", [
-      ...ACCESS_TOOLS,
-      "set_person_email",
-      "set_guild_settings",
-      "block_channel",
-      "unblock_channel",
-      "list_blocked_channels",
-      "list_my_discord_links",
-      "disconnect_my_discord",
-    ]),
-    ...closed("reads_all", [
-      "list_bots",
-      "get_overview",
-      "list_channels",
-      "list_channel_messages",
-      "list_people",
-      "list_guilds",
-      "search_messages",
-    ]),
-  },
-  slack: {
-    send_message: {
-      scope: "channels:send",
-      account: "installation",
-      conversation: { arg: "conversation_id", replyTo: "thread" },
-      args: ["text", "source"],
-      share: ["text"],
-    },
-    list_outbox: {
-      scope: "channels:send",
-      account: "installation",
-      args: ["limit"],
-      rows: { list: "messages", account: "installation_id" },
-    },
-    disconnect_installation: manage("installation", ["confirm"]),
-    set_auto_tick: manage("installation", ["types"]),
-    list_installation_conversations: manage(
-      "installation",
-      ["refresh"],
-      ["indexed_by_other"],
-    ),
-    join_conversation: manage("installation", ["channel"]),
-    save_conversation_selection: manage("installation", ["conversation_ids"]),
-    set_installation_settings: manage("installation", [
-      "agent_id",
-      "answer_in_channels",
-      "per_minute",
-      "index_all",
-    ]),
-    ...closed("creates", ["create_bot", "install_bot"]),
-    ...closed("deployment", [
-      ...ACCESS_TOOLS,
-      "update_person",
-      "block_conversation",
-      "unblock_conversation",
-      "list_blocked_conversations",
-    ]),
-    ...closed("reads_all", [
-      "get_overview",
-      "list_conversations",
-      "list_conversation_messages",
-      "search_messages",
-      "list_people",
-      "list_bots",
-      "list_installations",
-    ]),
-    ...closed("unbound", [
-      // Its outbox can't be asked for one message, so the owner can't be checked.
-      "cancel_message",
-      // A bot is installed in many workspaces, each its own connection.
-      "get_bot_manifest",
-      "save_bot_credentials",
-      "set_bot_state",
-      "update_bot",
-      "refresh_bot_profile",
-      "delete_bot",
-      "authorize_studio",
-      "revoke_studio",
-      "link_my_slack",
-      "confirm_slack_link",
-      "list_my_slack_links",
-      "unlink_my_slack",
-    ]),
-  },
-  gchat: {
-    disconnect_account: manage("account", ["confirm"]),
-    set_auto_tick: manage("account", ["types"]),
-    list_account_spaces: manage("account", ["refresh"], ["indexed_by_other"]),
-    save_space_selection: manage("account", ["space_ids"]),
-    set_products: manage("account", ["products"]),
-    list_account_labels: manage("account", ["refresh"]),
-    save_label_selection: manage("account", ["label_ids"]),
-    ...closed("creates", ["connect_account"]),
-    ...closed("deployment", [
-      ...ACCESS_TOOLS,
-      "update_person",
-      "block_space",
-      "unblock_space",
-      "list_blocked_spaces",
-    ]),
-    ...closed("reads_all", [
-      "get_overview",
-      "list_spaces",
-      "list_space_messages",
-      "search_messages",
-      "list_people",
-      "list_accounts",
-      "list_mail_threads",
-      "list_thread_messages",
-    ]),
-  },
-  teams: {
-    disconnect_account: manage("account", ["confirm"]),
-    set_auto_tick: manage("account", ["types"]),
-    list_account_spaces: manage("account", ["refresh"], ["indexed_by_other"]),
-    save_space_selection: manage("account", ["space_ids"]),
-    ...closed("creates", ["connect_account"]),
-    ...closed("deployment", [
-      ...ACCESS_TOOLS,
-      "update_person",
-      "block_space",
-      "unblock_space",
-      "list_blocked_spaces",
-    ]),
-    ...closed("reads_all", [
-      "get_overview",
-      "list_spaces",
-      "list_space_messages",
-      "search_messages",
-      "list_people",
-      "list_accounts",
-    ]),
-  },
-  // One Grain token for the whole deployment: nothing here is one account's.
-  grain: {
-    ...closed("deployment", [
-      ...ACCESS_TOOLS,
-      "get_source_status",
-      "retry_failures",
-      "list_problem_calls",
-      "retry_calls",
-      "embed_now",
-      "resync",
-      "get_privacy",
-      "set_privacy",
-      "get_internal_domains",
-      "set_internal_domains",
-      "save_block",
-      "delete_block",
-    ]),
-    ...closed("reads_all", [
-      "search_calls",
-      "list_calls",
-      "get_call",
-      "get_transcript",
-      "list_action_items",
-      "get_overview",
-    ]),
-  },
-};
+const SHARED_KINDS: readonly string[] = ["bot", "cloud"];
+
+/** Whether an account of the hub's `kind` is one person's own login. */
+export function personalAccount(kind: string | null): boolean {
+  return kind === null || !SHARED_KINDS.includes(kind);
+}
+
+/**
+ * Whether only the person who connected the account runs `spec` there: it
+ * chooses what the account ingests, and the account is a person's own.
+ */
+export function ownerOnly(spec: ActionSpec, kind: string | null): boolean {
+  return spec.personal === true && personalAccount(kind);
+}
 
 function entryOf(source: string, tool: string) {
-  const tools = Object.hasOwn(INVENTORY, source)
-    ? INVENTORY[source]
-    : undefined;
-  return tools && Object.hasOwn(tools, tool) ? tools[tool] : undefined;
+  const tools = providerOf(source).actions;
+  return Object.hasOwn(tools, tool) ? tools[tool] : undefined;
 }
 
 /** The spec of a tool Studio runs on `source`, or the refusal. */
@@ -507,7 +170,7 @@ export function actionOf(source: string, tool: string): ActionSpec {
 export function conversationArgs(
   tool: string,
 ): { source: string; arg: string }[] {
-  return Object.keys(INVENTORY).flatMap((source) => {
+  return CHANNEL_SOURCES.flatMap((source) => {
     const entry = entryOf(source, tool);
     return typeof entry === "object" && entry.conversation
       ? [{ source, arg: entry.conversation.arg }]
@@ -544,6 +207,7 @@ const STAMPED = [
   "_access",
   "_sender",
   "_scope",
+  "_on_behalf_of",
 ];
 
 /** What a caller may set on `spec`, the account aside. */
@@ -556,7 +220,7 @@ function settable(spec: ActionSpec, share: boolean): string[] {
     ...(spec.outbox ? [spec.outbox] : []),
     ...(spec.picks ? [spec.picks.arg] : []),
     ...args,
-    ...(spec.file && args.includes(spec.file.data) ? [spec.file.path] : []),
+    ...(spec.file ? [spec.file.path] : []),
   ];
 }
 
@@ -597,10 +261,13 @@ export function bindAction(
   {
     share = false,
     who = "A shared channels key",
+    kind = null,
   }: {
     share?: boolean;
     /** Who a share refusal names: a key, or the channel that stores one. */
     who?: string;
+    /** The account's kind at the hub (`ActionTarget.kind`). */
+    kind?: string | null;
   } = {},
 ): BoundAction {
   if (share && !shareable(source, tool)) {
@@ -611,6 +278,20 @@ export function bindAction(
     );
   }
   const spec = actionOf(source, tool);
+  if (spec.virtualOnly && !share) {
+    throw new Error(
+      `'${tool}' runs only from a channel added in the organization whose conversation it is.`,
+    );
+  }
+  const file = spec.file;
+  if (
+    file &&
+    (args[file.data] !== undefined || args[file.type] !== undefined)
+  ) {
+    throw new Error(
+      `Studio doesn't take '${file.data}' in base64: save the file in the organization's home folder and pass its path as '${file.path}'.`,
+    );
+  }
   const allowed = settable(spec, share);
   const ignored = share ? [] : [...STAMPED, spec.account];
   const extra = Object.keys(args).filter(
@@ -633,14 +314,8 @@ export function bindAction(
   if (spec.account) forward[spec.account] = account;
 
   let filePath: string | null = null;
-  const file = spec.file;
-  if (file && allowed.includes(file.path) && args[file.path] !== undefined) {
+  if (file && args[file.path] !== undefined) {
     const named = args[file.path];
-    if (forward[file.data] !== undefined || forward[file.type] !== undefined) {
-      throw new Error(
-        `Send '${file.data}' (with '${file.type}') or '${file.path}', not both.`,
-      );
-    }
     if (typeof named !== "string" || named.length === 0) {
       throw new Error(`'${file.path}' must be a file's path.`);
     }
@@ -655,12 +330,15 @@ export function bindAction(
       replyTo: replyArg,
       message: messageArg,
       shape,
+      shapeOn,
+      root,
     } = spec.conversation;
     const named = forward[arg];
     if (typeof named !== "string" || named.length === 0) {
       throw new Error(`'${arg}' must name the conversation.`);
     }
-    if (shape && !shape.test(named)) {
+    const alsoOn = kind && shapeOn ? shapeOn[kind] : undefined;
+    if (shape && !shape.test(named) && !alsoOn?.test(named)) {
       throw new Error(
         `'${tool}' through Studio doesn't reach '${arg}' of that kind.`,
       );
@@ -671,6 +349,9 @@ export function bindAction(
     if (id !== undefined || messageArg) {
       if (typeof id !== "string" || !id) {
         throw new Error(`'${idArg}' must be a message id.`);
+      }
+      if (root && !root.test(id)) {
+        throw new Error(`'${idArg}' must name a thread's root message.`);
       }
       messageId = id;
     }
@@ -819,8 +500,21 @@ export function boundResult(
 function filePathSchema(file: FileArg) {
   return {
     type: "string",
-    description: `Instead of '${file.data}': ${file.kinds} of at most ${file.maxBytes / (1024 * 1024)} MB in the organization's home folder, as '${SANDBOX_ORG_ROOT}/${HOME_MOUNT_PATH}/<path>' or <path> inside it. Studio reads it as you and sends its bytes.`,
+    description: `The file to send: ${file.kinds} of at most ${file.maxBytes / (1024 * 1024)} MB in the organization's home folder, as '${SANDBOX_ORG_ROOT}/${HOME_MOUNT_PATH}/<path>' or <path> inside it. Studio reads it as you and sends its bytes.`,
   };
+}
+
+/**
+ * A worker tool's description, with how Studio takes its file: the worker
+ * describes the base64 it is handed, which a caller can't send here.
+ */
+function listedDescription(
+  description: string | undefined,
+  file: FileArg | undefined,
+): string | null {
+  if (!file) return description ?? null;
+  const note = `Through Studio, send ${file.kinds} by its path in the organization's home folder as '${file.path}'; '${file.data}' in base64 isn't taken.`;
+  return description ? `${description} ${note}` : note;
 }
 
 /** A tool's input schema with only what a caller may set. */
@@ -853,22 +547,35 @@ function listedSchema(
 
 /**
  * Of a worker's tools, the actions Studio runs, as a caller sets them. For a
- * share key (`share`), only what it runs, with only what it may set.
+ * share key (`share`), only what it runs, with only what it may set. `kind`
+ * is the account's at the hub: on a person's own account, `owner_only` marks
+ * what only the person who connected it runs.
  */
 export function listedActions(
   source: string,
   tools: { name: string; description?: string; inputSchema?: unknown }[],
-  { share = false }: { share?: boolean } = {},
+  {
+    share = false,
+    kind = null,
+    virtual = false,
+  }: {
+    share?: boolean;
+    kind?: string | null;
+    /** A virtual connection's list: the only one with `virtualOnly` tools. */
+    virtual?: boolean;
+  } = {},
 ) {
   return tools.flatMap((tool) => {
     const spec = entryOf(source, tool.name);
     if (typeof spec !== "object") return [];
     if (share && !spec.share) return [];
+    if (spec.virtualOnly && !virtual) return [];
     return [
       {
         name: tool.name,
-        description: tool.description ?? null,
+        description: listedDescription(tool.description, spec.file),
         scope: spec.scope,
+        owner_only: ownerOnly(spec, kind),
         input_schema: listedSchema(
           tool.inputSchema,
           settable(spec, share),
@@ -882,14 +589,25 @@ export function listedActions(
 /** What a share key learns of a send: its outcome, never the sending account. */
 export function shareSendResult(result: unknown): Record<string, unknown> {
   if (typeof result !== "object" || result === null) return {};
-  const { id, status, eta_seconds, ok }: Record<string, unknown> = {
-    ...result,
-  };
+  const {
+    id,
+    status,
+    eta_seconds,
+    ok,
+    invites_left,
+    link,
+  }: Record<string, unknown> = { ...result };
   return {
     ...(typeof id === "number" || typeof id === "string" ? { id } : {}),
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
     ...(typeof ok === "boolean" ? { ok } : {}),
+    // How many invites the founder has left (`invite`); null: no limit.
+    ...(typeof invites_left === "number" || invites_left === null
+      ? { invites_left }
+      : {}),
+    // A preview's short link (`preview_link`), the worker's public /p/ page.
+    ...(typeof link === "string" ? { link } : {}),
   };
 }
 
@@ -899,8 +617,8 @@ export function inventory(): {
   tool: string;
   decision: ActionSpec | ClosedReason;
 }[] {
-  return Object.entries(INVENTORY).flatMap(([source, tools]) =>
-    Object.entries(tools).map(([tool, decision]) => ({
+  return CHANNEL_SOURCES.flatMap((source) =>
+    Object.entries(providerOf(source).actions).map(([tool, decision]) => ({
       source,
       tool,
       decision,
