@@ -81,6 +81,27 @@ function fake(
 }
 
 describe("SandboxProviderRouter", () => {
+  test("lists both providers' sandboxes for the credential push", () => {
+    const listing = (handle: string) => ({
+      handle,
+      tenant: { orgId: "o", userId: "u" },
+      repos: [{ repositoryId: "r" }],
+      orgFs: false,
+    });
+    const router = new SandboxProviderRouter({
+      kubernetes: Object.assign(fake("k8s"), {
+        listSandboxes: () => [listing("pod")],
+      }),
+      freestyle: Object.assign(fake("fs"), {
+        listSandboxes: () => [listing("vm")],
+      }),
+    });
+    expect(router.listSandboxes().map((l) => l.handle)).toEqual(["pod", "vm"]);
+    expect(
+      new SandboxProviderRouter({ freestyle: fake("fs") }).listSandboxes(),
+    ).toEqual([]);
+  });
+
   test("honors the requested provider for a new sandbox", async () => {
     const router = new SandboxProviderRouter({
       kubernetes: fake("k8s"),

@@ -16,6 +16,7 @@ import {
   FreestyleSandboxProvider,
   fetchesOnClaim,
   pickRepoSnapshot,
+  repoMetadata,
 } from "./freestyle";
 import type {
   RepoSnapshotPointer,
@@ -67,6 +68,7 @@ describe("FreestyleSandboxProvider", () => {
     const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
     await provider.ensure(ID);
     expect(creates.at(-1)?.autoDeleteSeconds).toBe(4 * 60 * 60);
+    expect(creates.at(-1)?.maxRunSeconds).toBe(3 * 60 * 60);
     provider.close();
   });
 
@@ -425,6 +427,108 @@ describe("pauseIdle", () => {
     } as unknown as Freestyle;
     const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
     expect(await provider.pauseIdle()).toEqual([]);
+    provider.close();
+  });
+});
+
+describe("a VM started from a long pause", () => {
+  const TOKEN = "vm-token";
+  /** Its daemon reports idle since the last bearer call, 2h ago before this. */
+  function longPausedVm({ running = false, edge502s = 0 } = {}) {
+    let lastUse = Date.now() - 2 * 60 * 60_000;
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === "/_sandbox/idle") {
+          return Response.json({ idleMs: Date.now() - lastUse });
+        }
+        if (pathname.startsWith("/_sandbox") && edge502s > 0) {
+          edge502s--;
+          return new Response("bad gateway", { status: 502 });
+        }
+        const auth = new Headers(init?.headers).get("authorization");
+        if (pathname.startsWith("/_sandbox") && auth === `Bearer ${TOKEN}`) {
+          lastUse = Date.now();
+        }
+        return Response.json({});
+      },
+      { preconnect: realFetch.preconnect },
+    );
+    const pauses: string[] = [];
+    const client = {
+      vms: {
+        get: async (slug: string) => ({
+          id: `id-${slug}`,
+          metadata: { "studio-daemon-token": TOKEN },
+        }),
+        ref: (id: string) => ({
+          data: async () => ({
+            state: running ? "running" : "paused",
+            metadata: {},
+          }),
+          start: async () => {
+            running = true;
+            return {};
+          },
+          pause: async () => {
+            pauses.push(id);
+            running = false;
+          },
+        }),
+        list: async () => ({
+          vms: running
+            ? [
+                {
+                  id: "id-feature-x",
+                  slug: "feature-x",
+                  state: "running",
+                  metadata: { "studio-daemon-token": TOKEN },
+                  createdAt: new Date(
+                    Date.now() - 24 * 60 * 60_000,
+                  ).toISOString(),
+                },
+              ]
+            : [],
+        }),
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client,
+      idlePauseMs: 10 * 60_000,
+    });
+    return { provider, pauses };
+  }
+
+  test("is not paused by the idle sweep before ensure's caller uses it", async () => {
+    const { provider, pauses } = longPausedVm();
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("is not paused by the idle sweep right after a wake", async () => {
+    const { provider, pauses } = longPausedVm();
+    await provider.wake("feature-x");
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("still restarts the clock when the edge first answers 502", async () => {
+    const { provider, pauses } = longPausedVm({ edge502s: 1 });
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("restarts the clock of one domain traffic already resumed", async () => {
+    const { provider, pauses } = longPausedVm({ running: true });
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
     provider.close();
   });
 });
@@ -890,6 +994,73 @@ describe("repo snapshots", () => {
       workload: filtered,
     });
     expect(creates.at(-1)?.snapshotId).toBe(snapshots[1]);
+    provider.close();
+  });
+
+  test("a small VM boots its own grown base and forks only small repo snapshots", async () => {
+    const { fake, snapshots, creates, commands } = client();
+    // Bases are built here too, so the Freestyle base each size boots shows.
+    (fake.vms.snapshots as { get: (slug: string) => Promise<unknown> }).get =
+      async (slug) => {
+        if (snapshots.includes(slug)) return {};
+        throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+      };
+    const resizes: { at: number; storage?: number }[] = [];
+    const create = fake.vms.create.bind(fake.vms);
+    (fake.vms as { create: unknown }).create = async (
+      o: Parameters<typeof create>[0],
+    ) => {
+      const r = await create(o);
+      Object.assign(r.vm, {
+        resize: async (opts: { storage?: number }) => {
+          resizes.push({ at: commands.length, ...opts });
+        },
+      });
+      return r;
+    };
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client: fake,
+    });
+    const built = (prefix: string) =>
+      snapshots.filter((s) => s.startsWith(prefix));
+    const opts = { tenant: TENANT, repo: REPO, repoSnapshot: true };
+
+    await provider.ensure(ref("a"), opts);
+    await settled(() => built("studio-repo-").length > 0);
+    await provider.ensure(ref("b"), { ...opts, vmSize: "small" });
+    await settled(() => built("studio-repo-").length > 1);
+
+    const [base, small] = built("studio-sandbox-");
+    expect(small).toBeDefined();
+    expect(small).not.toBe(base);
+    // Only base builds boot a Freestyle base; the default size names none.
+    expect(
+      creates
+        .map((c) => c.snapshotId)
+        .filter((id) => !String(id).startsWith("studio-")),
+    ).toEqual([undefined, "freestyle/ubuntu-sm"]);
+    // Its disk is grown to 32 GB, filesystem included, before anything lands on it.
+    expect(resizes).toHaveLength(1);
+    expect(resizes[0]?.storage).toBe(32_768);
+    const grow = commands[resizes[0]!.at];
+    expect(grow).toContain("resize2fs");
+    expect(
+      commands
+        .slice(resizes[0]!.at + 1)
+        .some((c) => c.startsWith("docker pull")),
+    ).toBe(true);
+    const [repoBase, repoSmall] = built("studio-repo-");
+    expect(repoSmall).not.toBe(repoBase);
+
+    await provider.ensure(ref("c"), { ...opts, vmSize: "small" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoSmall);
+    await provider.ensure(ref("d"), opts);
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    // `medium` is the default by name: same base, same repo snapshot.
+    await provider.ensure(ref("e"), { ...opts, vmSize: "medium" });
+    expect(creates.at(-1)?.snapshotId).toBe(repoBase);
+    expect(built("studio-sandbox-")).toHaveLength(2);
     provider.close();
   });
 
@@ -1423,22 +1594,37 @@ describe("retireIdle", () => {
     state: "paused",
     metadata: { "studio-daemon-token": "t" },
     autoDeleteSeconds: DAY,
-    createdAt: ago(3 * DAY * 1000),
+    createdAt: ago(2 * DAY * 1000),
     updatedAt: ago(23 * 60 * 60_000),
     lastNetworkActivity: ago(23 * 60 * 60_000),
     ...extra,
   });
 
-  function fleet(vms: ReturnType<typeof vm>[], unsaved: Set<string>) {
+  function fleet(
+    vms: ReturnType<typeof vm>[],
+    unsaved: Set<string>,
+    synced = new Set<string>(),
+  ) {
     const log: string[] = [];
     const client = {
       vms: {
         list: async () => ({ vms }),
         ref: (id: string) => ({
+          data: async () => ({ state: "running" }),
           start: async () => void log.push(`start ${id}`),
           pause: async () => void log.push(`pause ${id}`),
           delete: async () => void log.push(`delete ${id}`),
-          exec: async () => ({ statusCode: unsaved.has(id) ? 1 : 0 }),
+          exec: async ({ command }: { command: string }) => {
+            if (command.includes("docker stop")) {
+              log.push(`sync ${id}`);
+              return { statusCode: synced.has(id) ? 0 : 1 };
+            }
+            if (command.startsWith("docker start")) {
+              log.push(`restart ${id}`);
+              return { statusCode: 0 };
+            }
+            return { statusCode: unsaved.has(id) ? 1 : 0 };
+          },
         }),
       },
     } as unknown as Freestyle;
@@ -1465,19 +1651,64 @@ describe("retireIdle", () => {
       "start id-clean",
       "delete id-clean",
       "start id-unsaved",
+      "sync id-unsaved",
+      "restart id-unsaved",
       "pause id-unsaved",
     ]);
     provider.close();
   });
 
-  test("leaves VMs that aren't due, aren't ours, never auto-delete, or are past keeping", async () => {
+  test("deletes a VM with unsaved work once its shutdown sync pushed it", async () => {
+    globalThis.fetch = Object.assign(
+      async () => Response.json({ idleMs: DAY * 1000 }),
+      { preconnect: realFetch.preconnect },
+    );
+    const { provider, log } = fleet(
+      [vm("pushed")],
+      new Set(["id-pushed"]),
+      new Set(["id-pushed"]),
+    );
+    expect(await provider.retireIdle()).toEqual(["pushed"]);
+    expect(log).toEqual([
+      "start id-pushed",
+      "sync id-pushed",
+      "delete id-pushed",
+    ]);
+    provider.close();
+  });
+
+  test("keeps unsaved work for 3 days at most", async () => {
+    globalThis.fetch = Object.assign(
+      async () => Response.json({ idleMs: DAY * 1000 }),
+      { preconnect: realFetch.preconnect },
+    );
+    const { provider, log } = fleet(
+      [
+        vm("young", { createdAt: ago(3 * DAY * 1000 - 60_000) }),
+        vm("old", { createdAt: ago(3 * DAY * 1000 + 60_000) }),
+      ],
+      new Set(["id-young", "id-old"]),
+    );
+    expect(await provider.retireIdle()).toEqual(["old"]);
+    expect(log).toEqual([
+      "start id-young",
+      "sync id-young",
+      "restart id-young",
+      "pause id-young",
+      "start id-old",
+      "sync id-old",
+      "delete id-old",
+    ]);
+    provider.close();
+  });
+
+  test("leaves VMs that aren't due, aren't ours, or never auto-delete", async () => {
     const { provider, log } = fleet(
       [
         vm("recent", { lastNetworkActivity: ago(60 * 60_000) }),
         vm("foreign", { metadata: {} }),
         vm("detached", { slug: "" }),
         vm("forever", { autoDeleteSeconds: null }),
-        vm("ancient", { createdAt: ago(40 * DAY * 1000) }),
       ],
       new Set(),
     );
@@ -1496,7 +1727,7 @@ describe("retireIdle", () => {
     provider.close();
   });
 
-  test("the check reads the repo locally: unsaved means a changed file or an unpushed commit", async () => {
+  test("unsaved means a changed file or a commit the remote lacks", async () => {
     let command = "";
     const client = {
       vms: {
@@ -1562,9 +1793,249 @@ describe("retireIdle", () => {
       git(repo, "push", "-q", "origin", "HEAD:feature");
       git(repo, "fetch", "-q", "origin");
       expect(check(repo)).toBe(0);
+
+      // A `--depth 1` clone tracks only its branch, so a branch pushed later
+      // has no remote-tracking ref: the remote's own heads say it is pushed.
+      const shallow = join(root, "shallow");
+      git(root, "clone", "-q", "--depth", "1", `file://${remote}`, shallow);
+      git(shallow, "config", "user.email", "t@example.com");
+      git(shallow, "config", "user.name", "t");
+      git(shallow, "checkout", "-q", "-b", "later");
+      git(shallow, "commit", "-q", "--allow-empty", "-m", "c");
+      expect(check(shallow)).not.toBe(0);
+      git(shallow, "push", "-q", "-u", "origin", "later");
+      expect(check(shallow)).toBe(0);
+
+      // An unreachable remote leaves the decision to the local refs.
+      git(repo, "remote", "set-url", "origin", join(root, "gone.git"));
+      expect(check(repo)).toBe(0);
+      git(repo, "commit", "-q", "--allow-empty", "-m", "d");
+      expect(check(repo)).not.toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe("with a fresh clone credential", () => {
+    const FRESH = "https://x-access-token:fresh@github.com/acme/site.git";
+    const owned = (slug: string, extra: Record<string, unknown> = {}) =>
+      vm(slug, {
+        metadata: {
+          "studio-daemon-token": "t",
+          "studio-org-id": "org1",
+          "studio-user-id": "user1",
+          "studio-repository-id": "repo_1",
+        },
+        ...extra,
+      });
+
+    /** Every step in order: VM calls, the daemon's config writes, the check. */
+    function credentialFleet(
+      vms: ReturnType<typeof vm>[],
+      opts: {
+        mint: (repo: unknown, o: unknown) => Promise<string | null>;
+        configStatus?: number;
+        idleMs?: number;
+      },
+    ) {
+      const log: string[] = [];
+      const configs: unknown[] = [];
+      // Like the daemon, any request but /idle restarts its idle clock.
+      let lastRequestAt = Date.now() - DAY * 1000;
+      globalThis.fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith("/idle")) {
+            return Response.json({
+              idleMs: opts.idleMs ?? Date.now() - lastRequestAt,
+            });
+          }
+          lastRequestAt = Date.now();
+          log.push(`config ${url.hostname.split(".")[0]}`);
+          configs.push(JSON.parse(String(init?.body)));
+          return Response.json({}, { status: opts.configStatus ?? 200 });
+        },
+        { preconnect: realFetch.preconnect },
+      );
+      const client = {
+        vms: {
+          list: async () => ({ vms }),
+          ref: (id: string) => ({
+            data: async () => ({ state: "running" }),
+            start: async () => void log.push(`start ${id}`),
+            pause: async () => void log.push(`pause ${id}`),
+            delete: async () => void log.push(`delete ${id}`),
+            exec: async ({ command }: { command: string }) => {
+              if (command.includes("docker stop")) {
+                log.push(`sync ${id}`);
+                return { statusCode: 0 };
+              }
+              if (command.startsWith("docker start")) return { statusCode: 0 };
+              log.push(`check ${id}`);
+              await sleep(5);
+              return { statusCode: 1 };
+            },
+          }),
+        },
+      } as unknown as Freestyle;
+      const provider = new FreestyleSandboxProvider({
+        apiKey: "k",
+        client,
+        idlePauseMs: 0,
+        retireSweep: false,
+        mintCloneUrl: opts.mint,
+      });
+      return { provider, log, configs };
+    }
+
+    test("hands the daemon the fresh credential before the check and the stop", async () => {
+      const mints: unknown[] = [];
+      const { provider, log, configs } = credentialFleet([owned("v")], {
+        mint: async (repo, o) => {
+          mints.push({ repo, o });
+          return FRESH;
+        },
+      });
+      expect(await provider.retireIdle()).toEqual(["v"]);
+      expect(log).toEqual([
+        "start id-v",
+        "config v",
+        "check id-v",
+        "sync id-v",
+        "delete id-v",
+      ]);
+      expect(configs).toEqual([{ git: { repository: { cloneUrl: FRESH } } }]);
+      expect(mints).toEqual([
+        {
+          repo: expect.objectContaining({ repositoryId: "repo_1" }),
+          o: {
+            tenant: { orgId: "org1", userId: "user1" },
+            bufferMs: 5 * 60_000,
+          },
+        },
+      ]);
+      provider.close();
+    });
+
+    test("a failed refresh leaves the sweep as it was", async () => {
+      for (const failure of [
+        { mint: async () => FRESH, configStatus: 500 },
+        {
+          mint: async () => {
+            throw new Error("mint down");
+          },
+        },
+      ]) {
+        const { provider, log } = credentialFleet([owned("v")], failure);
+        expect(await provider.retireIdle()).toEqual(["v"]);
+        expect(log.filter((l) => !l.startsWith("config"))).toEqual([
+          "start id-v",
+          "check id-v",
+          "sync id-v",
+          "delete id-v",
+        ]);
+        provider.close();
+      }
+    });
+
+    test("a user who came back after the refresh keeps the VM running", async () => {
+      const { provider, log } = credentialFleet([owned("v")], {
+        mint: async () => FRESH,
+        idleMs: 0,
+      });
+      expect(await provider.retireIdle()).toEqual([]);
+      expect(log).toEqual(["start id-v", "config v", "check id-v"]);
+      provider.close();
+    });
+
+    test("lists a VM a sweep before it is due, for the host's credential push", async () => {
+      const { provider, log } = credentialFleet(
+        [
+          owned("soon", { lastNetworkActivity: ago(21.75 * 60 * 60_000) }),
+          owned("later", { lastNetworkActivity: ago(20 * 60 * 60_000) }),
+          vm("unowned", { lastNetworkActivity: ago(21.75 * 60 * 60_000) }),
+        ],
+        { mint: async () => FRESH },
+      );
+      expect(await provider.retireIdle()).toEqual([]);
+      expect(log).toEqual([]);
+      expect(provider.listSandboxes()).toEqual([
+        {
+          handle: "soon",
+          tenant: { orgId: "org1", userId: "user1" },
+          repos: [{ repositoryId: "repo_1" }],
+          orgFs: false,
+        },
+      ]);
+      provider.close();
+    });
+
+    test("waits one sweep for a credential when first seen already due, then goes on without", async () => {
+      const vms = [
+        owned("v", { lastNetworkActivity: ago(22.5 * 60 * 60_000) }),
+      ];
+      const { provider, log } = credentialFleet(vms, {
+        mint: async () => null,
+      });
+      expect(await provider.retireIdle()).toEqual([]);
+      expect(log).toEqual([]);
+      expect(provider.listSandboxes().map((l) => l.handle)).toEqual(["v"]);
+      expect(await provider.retireIdle()).toEqual(["v"]);
+      expect(log).toEqual([
+        "start id-v",
+        "check id-v",
+        "sync id-v",
+        "delete id-v",
+      ]);
+      expect(provider.listSandboxes()).toEqual([]);
+      provider.close();
+    });
+
+    test("forgets a listed VM that is no longer paused", async () => {
+      const vms = [
+        owned("v", { lastNetworkActivity: ago(21.75 * 60 * 60_000) }),
+      ];
+      const { provider } = credentialFleet(vms, { mint: async () => FRESH });
+      await provider.retireIdle();
+      expect(provider.listSandboxes()).toHaveLength(1);
+      vms.length = 0;
+      await provider.retireIdle();
+      expect(provider.listSandboxes()).toEqual([]);
+      provider.close();
+    });
+  });
+});
+
+describe("repoMetadata", () => {
+  const repo = (extra: Record<string, string>) => ({
+    cloneUrl: "https://x-access-token:t@github.com/Acme/Site.git",
+    userName: "",
+    userEmail: "",
+    ...extra,
+  });
+
+  test("names a repository record, or a connection and its GitHub repo", () => {
+    expect(repoMetadata(repo({ repositoryId: "repo_1" }))).toEqual({
+      "studio-repository-id": "repo_1",
+    });
+    expect(repoMetadata(repo({ connectionId: "conn_1" }))).toEqual({
+      "studio-connection-id": "conn_1",
+      "studio-repo-owner": "acme",
+      "studio-repo-name": "site",
+    });
+  });
+
+  test("writes nothing it could not mint for or Freestyle might refuse", () => {
+    expect(repoMetadata(undefined)).toEqual({});
+    expect(repoMetadata(repo({}))).toEqual({});
+    expect(
+      repoMetadata({
+        ...repo({ connectionId: "conn_1" }),
+        cloneUrl: "https://gitlab.com/acme/site.git",
+      }),
+    ).toEqual({});
+    expect(repoMetadata(repo({ repositoryId: "repo_1-" }))).toEqual({});
+    expect(repoMetadata(repo({ repositoryId: "r".repeat(64) }))).toEqual({});
   });
 });
 

@@ -17,15 +17,26 @@ function connection(overrides: Partial<ConnectionEntity> = {}) {
   } as ConnectionEntity;
 }
 
-function ctx(role: string, oauthTokenStored = false) {
-  const query = {
-    select: () => query,
-    where: () => query,
-    executeTakeFirst: async () => (oauthTokenStored ? { id: "t1" } : undefined),
+function ctx(role: string, oauthTokenStored = false, provisional = false) {
+  const query = (found: boolean) => {
+    const q = {
+      select: () => q,
+      where: () => q,
+      executeTakeFirst: async () => (found ? { id: "t1" } : undefined),
+    };
+    return q;
   };
   return {
+    auth: { user: { id: "user_1" } },
     access: { getRole: () => role },
-    db: { selectFrom: () => query },
+    db: {
+      selectFrom: (table: string) =>
+        query(
+          table === "channel_account_provisional_users"
+            ? provisional
+            : oauthTokenStored,
+        ),
+    },
   } as unknown as Parameters<typeof assertMayMoveCredentials>[0];
 }
 
@@ -81,6 +92,14 @@ describe("assertMayMoveCredentials", () => {
       connection({ connection_token: "t" }),
       "https://mcp.example.com/v2",
     );
+  });
+
+  test("a channel account's provisional user can't, owner or not, credentials or not", async () => {
+    for (const conn of [connection({ connection_token: "t" }), connection()]) {
+      await expect(
+        assertMayMoveCredentials(ctx("owner", false, true), conn, elsewhere),
+      ).rejects.toThrow(/This account can't/);
+    }
   });
 
   test("owners and admins can move it", async () => {

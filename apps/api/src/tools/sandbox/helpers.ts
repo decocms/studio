@@ -35,6 +35,7 @@ export type RuntimeConfigMeta = {
     apps?: { path?: unknown }[] | null;
     installCommand?: string | null;
     devCommand?: string | null;
+    vmSize?: string | null;
     env?: RuntimeEnvEntry[] | null;
   } | null;
 };

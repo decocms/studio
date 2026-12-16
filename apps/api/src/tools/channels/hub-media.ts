@@ -59,6 +59,23 @@ const servedInert = (fileName: string) => {
   );
 };
 
+/** Types a browser runs script in, whatever name the file is stored under. */
+const ACTIVE_TYPES =
+  /^(text\/html|application\/xhtml\+xml|image\/svg\+xml|(text|application)\/xml|(text|application)\/(x-)?(javascript|ecmascript))$/;
+
+/**
+ * Whether a file is a page or a script, by the type the source names or the
+ * one its name tells: Studio leaves such a file at the source rather than
+ * keep it under a renamed `.bin`.
+ */
+export function activeContent(file: { name?: string; type?: string }): boolean {
+  const type = file.type?.split(";")[0]?.trim().toLowerCase() ?? "";
+  return (
+    ACTIVE_TYPES.test(type) ||
+    (file.name !== undefined && ACTIVE_TYPES.test(detectContentType(file.name)))
+  );
+}
+
 /** Longest original name kept; a longer one is named by its position. */
 const MAX_NAME_BYTES = 60;
 

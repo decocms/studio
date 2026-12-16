@@ -86,6 +86,7 @@ const VIAS: ReadonlySet<string> = new Set([
   "cli",
   "token",
   "studio-agent",
+  "editor",
 ]);
 
 function isVia(value: unknown): value is CmsVia {

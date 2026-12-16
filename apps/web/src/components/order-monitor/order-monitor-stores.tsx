@@ -18,6 +18,7 @@ import {
 } from "@decocms/ui/components/table.tsx";
 import {
   type OrderMonitorRule,
+  orderMonitorPlatformNames,
   orderMonitorRulesOfAny,
   type OrderMonitorStore,
 } from "@decocms/shared/order-monitor";
@@ -73,10 +74,15 @@ function StoreRow({
                   </span>
                 </div>
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  {t("orderMonitor.observedOfExpected", {
-                    observed: state.verdict.observed,
-                    expected: Math.round(state.verdict.expected),
-                  })}
+                  {rule === "card_failures"
+                    ? t("orderMonitor.cardsThroughShort", {
+                        observed: state.verdict.observed,
+                        tried: state.verdict.expected,
+                      })
+                    : t("orderMonitor.observedOfExpected", {
+                        observed: state.verdict.observed,
+                        expected: Math.round(state.verdict.expected),
+                      })}
                 </span>
               </div>
             ) : (
@@ -103,6 +109,7 @@ export function OrderMonitorStoresTab({
 }) {
   const t = useT();
   const shopifyMonitor = useOrgFlag("order_monitor_shopify");
+  const wakeMonitor = useOrgFlag("order_monitor_wake");
   const storesQuery = useOrderMonitorStores(orgSlug, true);
   const stores = storesQuery.data ?? [];
   // A rule no store here is judged by has no column.
@@ -154,11 +161,17 @@ export function OrderMonitorStoresTab({
     return (
       <EmptyState
         title={t("orderMonitor.noStoresTitle")}
-        description={t(
-          shopifyMonitor
-            ? "orderMonitor.noStoresBodyAnyPlatform"
-            : "orderMonitor.noStoresBody",
-        )}
+        description={
+          shopifyMonitor || wakeMonitor
+            ? t("orderMonitor.noStoresBodyAnyPlatform", {
+                platforms: orderMonitorPlatformNames([
+                  "vtex",
+                  ...(shopifyMonitor ? (["shopify"] as const) : []),
+                  ...(wakeMonitor ? (["wake"] as const) : []),
+                ]),
+              })
+            : t("orderMonitor.noStoresBody")
+        }
       />
     );
   }

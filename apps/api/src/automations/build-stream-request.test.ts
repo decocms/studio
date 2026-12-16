@@ -4,6 +4,10 @@ import {
   RUN_PRIORITY,
   runPriority,
 } from "@/dispatch-queue/run-priority";
+import {
+  claudeCodeEnvForRun,
+  MODEL_CLASS_METADATA_KEY,
+} from "@/harnesses/claude-code-env";
 import type { Automation } from "@/storage/types";
 import {
   buildStreamRequest,
@@ -303,6 +307,62 @@ describe("buildStreamRequest", () => {
     );
     expect(result.runMetadata).toBeUndefined();
     expect(runPriority(result.runMetadata)).toBe(RUN_PRIORITY.interactive);
+  });
+
+  it("names the model class only on a claude-code run", () => {
+    const run = (triggerId: string | null, harnessId?: "claude-code") =>
+      buildStreamRequest(
+        makeAutomation(),
+        triggerId,
+        "thrd_1",
+        makeResolvedModel(),
+        undefined,
+        harnessId,
+      ).runMetadata;
+    expect(run("trig_1")).toEqual({ [RUN_CLASS_METADATA_KEY]: "new_task" });
+    expect(run(null, "claude-code")).toEqual({
+      [MODEL_CLASS_METADATA_KEY]: "automation",
+    });
+    expect(runPriority(run(null, "claude-code"))).toBe(
+      RUN_PRIORITY.interactive,
+    );
+  });
+
+  it("runs the configured model on claude-code, fired by a trigger or by hand", () => {
+    const plan = { providerId: "claude-subscription", apiKey: "k" };
+    const resolved = makeResolvedModel({
+      credentialId: "cred_live",
+      thinking: { id: "anthropic/claude-sonnet-5.5" },
+    });
+    for (const triggerId of ["trig_1", null]) {
+      const request = buildStreamRequest(
+        makeAutomation(),
+        triggerId,
+        "thrd_1",
+        resolved,
+        undefined,
+        "claude-code",
+      );
+      expect(
+        claudeCodeEnvForRun(
+          plan,
+          request.runMetadata,
+          request.models.thinking.id,
+        ).CLAUDE_CODE_MODEL,
+      ).toBe("claude-sonnet-5-5");
+    }
+  });
+
+  it("does not let a webhook payload pick the run's model class", () => {
+    const result = buildStreamRequest(
+      makeAutomation(),
+      "trig_1",
+      "thrd_1",
+      makeResolvedModel(),
+      { [MODEL_CLASS_METADATA_KEY]: "reviewer" },
+      "claude-code",
+    );
+    expect(result.runMetadata?.[MODEL_CLASS_METADATA_KEY]).toBe("automation");
   });
 
   it("preserves a webhook's other run_metadata keys alongside the class", () => {

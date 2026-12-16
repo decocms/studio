@@ -2,7 +2,9 @@
  * AUTOMATION_DELETE Tool
  *
  * Deletes an automation. Before deleting, disables all event triggers
- * on their MCP connections (best-effort).
+ * on their MCP connections (best-effort). After deleting, revokes the API
+ * keys its webhook triggers owned (the cascade drops the trigger rows but
+ * not the Better Auth keys they point at).
  */
 
 import { z } from "zod";
@@ -15,11 +17,12 @@ import {
   requireOrganization,
 } from "../../core/studio-context";
 import { configureTriggerOnMcp } from "./configure-trigger";
+import { revokeWebhookTriggerKey } from "./webhook-trigger";
 
 export const AUTOMATION_DELETE = defineTool({
   name: "AUTOMATION_DELETE",
   description:
-    "Permanently delete an automation. Disables all event triggers on connected MCPs first.",
+    "Permanently delete an automation. Disables all event triggers on connected MCPs first and revokes its webhook triggers' tokens.",
   annotations: {
     title: "Delete Automation",
     readOnlyHint: false,
@@ -76,6 +79,15 @@ export const AUTOMATION_DELETE = defineTool({
     // Drop schedules for every cron trigger. The DB cascade is invisible to
     // DBOS so we delete here rather than waiting for the boot-time reconciler.
     await syncAutomationDeleted(triggers);
+
+    // The cascade removed the webhook triggers but not their API keys.
+    // Revoke them the way AUTOMATION_TRIGGER_REMOVE does, one at a time so a
+    // missing key doesn't stop the others.
+    if (success) {
+      for (const trigger of triggers) {
+        await revokeWebhookTriggerKey(ctx, trigger, "automation-delete");
+      }
+    }
 
     const userId = getUserId(ctx);
     if (userId) {

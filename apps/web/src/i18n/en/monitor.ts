@@ -1,5 +1,6 @@
 export const monitor = {
-  "monitor.statusOk": "OK",
+  "monitor.statusOk": "Normal",
+  "monitor.statusLowVolume": "Little activity",
   "monitor.signals.allClear": "Nothing needs attention",
   "monitor.signals.watching":
     "Watching orders, cancellations and payment denials",
@@ -100,6 +101,9 @@ export const monitor = {
   "monitor.alerts.rules.unitDenials": "denials",
   "monitor.alerts.rules.unitCancellations": "cancellations",
   "monitor.alerts.rules.unitCheckoutFailures": "failed checkouts",
+  "monitor.alerts.rules.unitCardCustomers": "card customers",
+  "monitor.alerts.rules.cardFailuresHelp":
+    "Last 45 minutes below this share of card customers getting through",
   "monitor.alerts.rules.note": "Applies from the next check, within 5 minutes.",
   "monitor.alerts.rules.reset": "Reset to defaults",
   "monitor.alerts.rules.hint":
@@ -198,6 +202,10 @@ export const monitor = {
   "monitor.sales.y1": "Y-1",
   "monitor.sales.projection": "Projection for {to}",
   "monitor.sales.opened": "opened at {amount}",
+  "monitor.sales.projectedAtOpen": "Forecast before the day began",
+  "monitor.sales.projectionHint":
+    "An estimate from the store's history, not sales.",
+  "monitor.sales.vsProjection": "sold vs. forecast",
   "monitor.sales.chart": "Sales so far, today against W-1, and the projection",
   "monitor.sales.stackedChart":
     "Sales per hour by store: captured, then projected, against W-1",
@@ -237,7 +245,10 @@ export const monitor = {
   "monitor.store.channels": "By sales channel",
   "monitor.store.expected": "Expected",
   "monitor.store.yesterday": "Yesterday",
+  "monitor.store.tooFew": "{observed} in the last hour",
   "monitor.store.verdict": "{observed} vs {expected} expected in the last hour",
+  "monitor.store.cardsVerdict":
+    "{observed} of {tried} card customers through in 45 minutes",
   "monitor.compare.w1": "Last week",
   "monitor.compare.d1": "Yesterday",
   "monitor.compare.y1": "Last year",

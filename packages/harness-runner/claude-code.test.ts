@@ -11,6 +11,7 @@ import {
   interactiveToolHook,
   planModeStudioCliHook,
   isTransientProviderRejection,
+  linkedPlanAuthRetryError,
   mcpServersFor,
   memorySettings,
   skillOverrides,
@@ -610,6 +611,59 @@ describe("mcpServersFor", () => {
         ),
       ),
     ).toEqual(["linear"]);
+  });
+});
+
+describe("linkedPlanAuthRetryError", () => {
+  const retry = (error_status: number | null, error = "unknown") =>
+    ({
+      type: "system",
+      subtype: "api_retry",
+      attempt: 1,
+      max_retries: 10,
+      retry_delay_ms: 500,
+      error_status,
+      error,
+    }) as unknown as Parameters<typeof linkedPlanAuthRetryError>[0];
+  const copilot = { ANTHROPIC_BASE_URL: "https://api.githubcopilot.com" };
+  const claudePlan = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-example" };
+
+  test("stops at the first 401 retry on a linked Copilot or Claude plan", () => {
+    const text = linkedPlanAuthRetryError(retry(401), copilot);
+    // Studio's isPlanAuthRejection keys on both of these.
+    expect(text).toContain("401");
+    expect(text).toContain("authentication_error");
+    expect(text).toContain("GitHub Copilot");
+    expect(
+      linkedPlanAuthRetryError(
+        retry(null, "authentication_failed"),
+        claudePlan,
+      ),
+    ).toContain("(Claude)");
+  });
+
+  test("lets the CLI retry anything else", () => {
+    expect(linkedPlanAuthRetryError(retry(429), copilot)).toBeNull();
+    expect(linkedPlanAuthRetryError(retry(529), claudePlan)).toBeNull();
+    expect(linkedPlanAuthRetryError(retry(null), copilot)).toBeNull();
+  });
+
+  test("leaves the org's own key alone", () => {
+    expect(
+      linkedPlanAuthRetryError(retry(401), {
+        ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
+        ANTHROPIC_AUTH_TOKEN: "sk-or-example",
+      }),
+    ).toBeNull();
+    expect(linkedPlanAuthRetryError(retry(401), {})).toBeNull();
+  });
+
+  test("ignores other SDK messages", () => {
+    const init = {
+      type: "system",
+      subtype: "init",
+    } as unknown as Parameters<typeof linkedPlanAuthRetryError>[0];
+    expect(linkedPlanAuthRetryError(init, copilot)).toBeNull();
   });
 });
 

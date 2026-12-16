@@ -1,7 +1,8 @@
 import type { monitor as monitorEn } from "../en/monitor.ts";
 
 export const monitor = {
-  "monitor.statusOk": "OK",
+  "monitor.statusOk": "Normal",
+  "monitor.statusLowVolume": "Pouco movimento",
   "monitor.signals.allClear": "Nada precisa de atenção",
   "monitor.signals.watching":
     "Vigiando pedidos, cancelamentos e pagamentos negados",
@@ -104,6 +105,9 @@ export const monitor = {
   "monitor.alerts.rules.unitDenials": "negados",
   "monitor.alerts.rules.unitCancellations": "cancelamentos",
   "monitor.alerts.rules.unitCheckoutFailures": "checkouts com falha",
+  "monitor.alerts.rules.unitCardCustomers": "clientes no cartão",
+  "monitor.alerts.rules.cardFailuresHelp":
+    "Últimos 45 minutos com menos que esta parcela de clientes aprovados no cartão",
   "monitor.alerts.rules.note":
     "Vale a partir da próxima verificação, em até 5 minutos.",
   "monitor.alerts.rules.reset": "Voltar aos padrões",
@@ -203,6 +207,10 @@ export const monitor = {
   "monitor.sales.y1": "Ano-1",
   "monitor.sales.projection": "Projeção para {to}",
   "monitor.sales.opened": "abriu em {amount}",
+  "monitor.sales.projectedAtOpen": "Previsto antes do dia começar",
+  "monitor.sales.projectionHint":
+    "Estimativa feita com o histórico da loja. Não são vendas.",
+  "monitor.sales.vsProjection": "vendido vs. previsto",
   "monitor.sales.chart": "Vendas até agora, hoje contra Sem-1, e a projeção",
   "monitor.sales.stackedChart":
     "Vendas por hora por loja: captado, depois projetado, contra Sem-1",
@@ -242,7 +250,10 @@ export const monitor = {
   "monitor.store.channels": "Por canal de venda",
   "monitor.store.expected": "Esperado",
   "monitor.store.yesterday": "Ontem",
+  "monitor.store.tooFew": "{observed} na última hora",
   "monitor.store.verdict": "{observed} de {expected} esperados na última hora",
+  "monitor.store.cardsVerdict":
+    "{observed} de {tried} clientes no cartão aprovados em 45 minutos",
   "monitor.compare.w1": "Semana passada",
   "monitor.compare.d1": "Ontem",
   "monitor.compare.y1": "Ano passado",

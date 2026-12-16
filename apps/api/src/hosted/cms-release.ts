@@ -451,6 +451,7 @@ const VIAS: ReadonlySet<string> = new Set([
   "cli",
   "token",
   "studio-agent",
+  "editor",
 ]);
 
 function parseMeta(value: unknown): RevisionMeta | null {

@@ -31,7 +31,10 @@ import type {
   StdioConnectionParameters,
 } from "../tools/connection/schema";
 import { isStdioParameters } from "../tools/connection/schema";
-import type { PublicConnectionEntity } from "../tools/connection/public-connection";
+import {
+  publicConfiguration,
+  type PublicConnectionEntity,
+} from "../tools/connection/public-connection";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import {
   getWellKnownDecopilotConnection,
@@ -40,7 +43,6 @@ import {
   isReservedConnectionId,
   parseEditorConnectionId,
   isDecopilot,
-  redactSecretConfiguration,
 } from "@decocms/shared/sdk";
 import { getConnectionSlug } from "@decocms/shared/utils/connection-slug";
 import { urlSlugBase } from "@decocms/shared/url-slug";
@@ -820,10 +822,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
       await this.deserializeConnection(row);
     return {
       ...rest,
-      configuration_state: redactSecretConfiguration(
-        rest.configuration_state,
-        rest.configuration_secret_fields,
-      ),
+      ...publicConfiguration(rest),
       has_connection_token: row.has_connection_token,
     };
   }

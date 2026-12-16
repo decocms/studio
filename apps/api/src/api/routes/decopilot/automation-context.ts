@@ -84,6 +84,7 @@ export function createAutomationContextFactory(
       role: membership.role,
       permissions,
       userId,
+      organizationId: orgId,
     });
     ctx.access = new AccessControl(
       userId,
@@ -91,6 +92,10 @@ export function createAutomationContextFactory(
       ctx.boundAuth,
       membership.role,
       "self",
+      undefined, // getToolMeta set later by defineTool
+      // Flow 2 needs it to read a multi-role member's custom statements
+      // (`bot,bot-extras` has no single stored permission to pass above).
+      orgId,
     );
 
     // The base context was built without `req`, so every org-scoped facet
