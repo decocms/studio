@@ -258,7 +258,7 @@ describe("MCP OAuth server", () => {
     const h = createAuth();
     const cookie = await signUp(h.auth);
     const studioPage = `${STUDIO}/api/acme/fs/workspace/read?path=/x.html`;
-    // Copied from the old plugin's table by migration 318.
+    // Copied from the old plugin's table by migration 317.
     h.db[MCP_OAUTH_TABLES.client]!.push({
       id: "legacy",
       clientId: "legacy",
