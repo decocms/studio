@@ -82,6 +82,7 @@ function renderView() {
         stores={new Set(["store-1"])}
         nothingMonitored={false}
         scoped={false}
+        onConnect={() => {}}
         onOpenStore={() => {}}
         onOpenDay={() => {}}
       />
