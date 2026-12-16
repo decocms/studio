@@ -80,6 +80,12 @@ import {
   readProblem,
   readProblemShort,
 } from "./read-problem";
+import {
+  ContactDecoButton,
+  LinkSiteButton,
+  RetryButton,
+} from "./notice-actions";
+import { SiteTokenNotice } from "./site-token-notice";
 import { SkeletonNotice } from "./skeleton-notice";
 import { ViewSwitch } from "./view-switch";
 
@@ -469,11 +475,17 @@ function UsageChart({ points }: { points: TimelinePoint[] }) {
 
 /** One v7 site's CDN performance, inside the Monitor. */
 function CdnPerformance({
+  projectId,
   base,
   analyticsSite,
+  offCdnNotice,
   after,
 }: {
+  /** The project whose site this is, when there is one. */
+  projectId?: string;
   base: string;
+  /** Shown in place of the off-CDN screen when the cause is known to be another. */
+  offCdnNotice?: ReactNode;
   /** The site in Deco Analytics, whose Web Vitals still show off deco's CDN. */
   analyticsSite?: string;
   /** Drawn under the CDN, read over the same period. */
@@ -513,6 +525,8 @@ function CdnPerformance({
           icon={<Globe01 className="size-5" />}
           shape="performance"
           failedTitle={t("mainPanelTabs.cdnTab.errorTitle")}
+          projectId={projectId}
+          onRetry={() => void summary.refetch()}
         />
       </>
     );
@@ -524,6 +538,7 @@ function CdnPerformance({
       summary.data.total_requests === 0 &&
       !timeline.data?.some((p) => p.requests > 0));
   if (offCdn) {
+    if (offCdnNotice) return offCdnNotice;
     return (
       <>
         {action}
@@ -678,6 +693,7 @@ function SitePerformance({
             illustration={<FeedbackIllustration kind="noSite" />}
             title={t("mainPanelTabs.cdnTab.noSiteTitle")}
             description={t("mainPanelTabs.monitorV8.noSiteBody")}
+            action={<LinkSiteButton projectId={projectId} />}
           />
         </Frame>
       );
@@ -692,7 +708,13 @@ function SitePerformance({
         key={v8Site}
         base={base}
         telemetry={telemetry}
-        cdn={<CdnSitePerformance projectId={projectId} project={project} />}
+        cdn={
+          <CdnSitePerformance
+            projectId={projectId}
+            project={project}
+            noTelemetry
+          />
+        }
       />
     );
   }
@@ -730,6 +752,7 @@ function OffCdnNotice() {
       illustration={<FeedbackIllustration kind="offCdn" />}
       title={t("monitor.performance.offCdnNotice.title")}
       description={t("monitor.performance.offCdnNotice.description")}
+      action={<ContactDecoButton />}
     />
   );
 }
@@ -788,7 +811,9 @@ function ExternalVitals({ site }: { site: string }) {
       <EmptyState
         icon={<Globe01 className="size-5" />}
         title={t("mainPanelTabs.analyticsTab.statusError")}
-      />
+      >
+        <RetryButton onRetry={() => void status.refetch()} />
+      </EmptyState>
     );
   } else if (!status.data?.registered) {
     body = <ExternalEmpty />;
@@ -846,9 +871,12 @@ function TelemetryOrCdn({
 function CdnSitePerformance({
   projectId,
   project,
+  noTelemetry = false,
 }: {
   projectId: string;
   project: SiteProject | undefined;
+  /** A v8 site that sent nothing: off the CDN too, it is missing its token. */
+  noTelemetry?: boolean;
 }) {
   const t = useT();
   const { org } = useProjectContext();
@@ -862,6 +890,7 @@ function CdnSitePerformance({
           illustration={<FeedbackIllustration kind="noSite" />}
           title={t("mainPanelTabs.cdnTab.noSiteTitle")}
           description={t("mainPanelTabs.cdnTab.noSiteBody")}
+          action={<LinkSiteButton projectId={projectId} />}
         />
       </Frame>
     );
@@ -870,8 +899,14 @@ function CdnSitePerformance({
     <Frame>
       <CdnPerformance
         key={site}
+        projectId={projectId}
         base={`/api/${org.slug}/monitor/${encodeURIComponent(site)}`}
         analyticsSite={project?.analyticsSite}
+        offCdnNotice={
+          noTelemetry ? (
+            <SiteTokenNotice shape="performance" projectId={projectId} />
+          ) : undefined
+        }
         after={(range) =>
           project && (
             <>

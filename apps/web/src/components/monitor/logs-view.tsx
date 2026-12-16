@@ -43,18 +43,16 @@ import { usePreferences } from "@/hooks/use-preferences.ts";
 import { LOCALE_TAG } from "@/i18n/locale.ts";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import { CopyButton, fetchJson } from "@/layouts/main-panel-tabs/analytics-tab";
+import { useSiteSendsTelemetry } from "@/layouts/main-panel-tabs/monitor-v8-tab";
 import { AXIS_TICK, MetricCard } from "@/layouts/task-board/analytics-sections";
 import { KEYS } from "@/lib/query-keys";
 import { useProjectContext, useVirtualMCP } from "@/sdk";
 import { Panel } from "./analytics/panels";
 import { PickProject } from "./locked";
-import {
-  NoSite,
-  ProjectScreen,
-  useMonitorOff,
-  useSiteProjects,
-} from "./monitor-views";
+import { ProjectScreen, useMonitorOff, useSiteProjects } from "./monitor-views";
+import { ContactDecoButton, NoSite } from "./notice-actions";
 import { ReadProblemState } from "./read-problem";
+import { SiteTokenNotice } from "./site-token-notice";
 import { SkeletonNotice } from "./skeleton-notice";
 import {
   SITE_EVENT_KINDS,
@@ -243,7 +241,7 @@ export function LogsView({
   const project = projects.find((p) => p.id === scopeId);
   const scroller = useRef<HTMLDivElement>(null);
   return (
-    <ProjectScreen scopeId={scopeId} off={off}>
+    <ProjectScreen screen="logs" scopeId={scopeId} off={off}>
       <div
         ref={scroller}
         className="flex h-full min-h-0 flex-col overflow-auto"
@@ -257,9 +255,13 @@ export function LogsView({
               scroller={scroller}
             />
           ) : scopeId ? (
-            <NoSite />
+            <NoSite projectId={scopeId} />
           ) : (
-            <PickProject projects={projects} onProject={onProject}>
+            <PickProject
+              illustration="logs"
+              projects={projects}
+              onProject={onProject}
+            >
               <LogsPreview />
             </PickProject>
           )}
@@ -280,8 +282,12 @@ function ProjectLogs({
   scroller: RefObject<HTMLElement | null>;
 }) {
   const t = useT();
+  const { org } = useProjectContext();
   const entity = useVirtualMCP(projectId);
   const v8 = useBlocksV8Project(projectId);
+  const sends = useSiteSendsTelemetry(
+    `/api/${org.slug}/monitor/${encodeURIComponent(site)}`,
+  );
   if (storedExternalRegistration(entity?.metadata)) {
     return (
       <SkeletonNotice
@@ -289,17 +295,26 @@ function ProjectLogs({
         illustration={<FeedbackIllustration kind="logsOutsideDeco" />}
         title={t("monitor.logs.external.title")}
         description={t("monitor.logs.external.description")}
+        action={<ContactDecoButton />}
       />
     );
   }
-  return <Explorer site={site} v8={v8} scroller={scroller} />;
+  // A v8 site with no token sends nothing: zeros would read as a quiet site.
+  if (v8 && sends === false) {
+    return <SiteTokenNotice shape="logs" projectId={projectId} />;
+  }
+  return (
+    <Explorer projectId={projectId} site={site} v8={v8} scroller={scroller} />
+  );
 }
 
 function Explorer({
+  projectId,
   site,
   v8,
   scroller,
 }: {
+  projectId: string;
   site: string;
   /** Only Blocks v8 sites send their logs. */
   v8: boolean;
@@ -381,6 +396,8 @@ function Explorer({
           icon={<File06 size={20} />}
           shape="logs"
           failedTitle={t("monitor.logs.loadError")}
+          projectId={projectId}
+          onRetry={() => void events.refetch()}
         />
       </>
     );
@@ -424,6 +441,7 @@ function Explorer({
         illustration={<FeedbackIllustration kind="logsEarlierVersion" />}
         title={t("monitor.logs.notV8.title")}
         description={t("monitor.logs.notV8.description")}
+        action={<ContactDecoButton />}
       />
     );
   }

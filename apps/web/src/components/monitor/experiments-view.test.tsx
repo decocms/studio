@@ -205,9 +205,12 @@ describe("Monitor › Experiments of one project", () => {
     expect(body().queryByTestId("crud-tab")).toBeNull();
   });
 
-  test("a v7 project without the rollout stays locked", async () => {
+  test("a v7 project without the rollout says tests are off", async () => {
     await renderView(<ExperimentsView scopeId="vm-7" />);
-    expect(await body().findByTestId("locked")).toBeTruthy();
+    expect(
+      await body().findByText("A/B tests aren't available to you yet"),
+    ).toBeTruthy();
+    expect(body().queryByTestId("locked")).toBeNull();
   });
 });
 
@@ -295,8 +298,17 @@ describe("Monitor › Experiments of the org", () => {
     ).toBeNull();
   });
 
-  test("with neither, it stays locked", async () => {
+  test("with sites but neither, it says tests are off", async () => {
     state.projects = [{ id: "vm-7", title: "Store", site: "store" }];
+    await renderView(<ExperimentsView scopeId={null} />);
+    expect(
+      await body().findByText("A/B tests aren't available to you yet"),
+    ).toBeTruthy();
+    expect(body().queryByTestId("locked")).toBeNull();
+  });
+
+  test("without a site, it offers to add one", async () => {
+    state.projects = [];
     await renderView(<ExperimentsView scopeId={null} />);
     expect(await body().findByTestId("locked")).toBeTruthy();
   });

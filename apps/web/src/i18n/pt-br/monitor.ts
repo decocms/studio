@@ -50,6 +50,29 @@ export const monitor = {
   "monitor.logs.external.title": "Este site não fica na deco",
   "monitor.logs.external.description":
     "Os logs só aparecem aqui para sites que ficam na deco.",
+  "monitor.siteToken.title": "Este site ainda não está conectado ao Monitor",
+  "monitor.siteToken.description":
+    "Falta o token do site: sem ele, o site não manda logs nem métricas para a deco. Configurar é rápido:",
+  "monitor.siteToken.step1":
+    "Em Configurações › CMS, clique em Emitir token e copie.",
+  "monitor.siteToken.step2":
+    "Quem cuida do código do site guarda o token como segredo e o passa em createCMS({ site, token }).",
+  "monitor.siteToken.step3":
+    "Depois do próximo deploy, os dados aparecem aqui em minutos.",
+  "monitor.siteToken.open": "Abrir configurações do site",
+  "monitor.noVisits.title": "Nenhuma visita chegou neste período",
+  "monitor.noVisits.description":
+    "O site está no Analytics, mas o contador de visitas não registrou ninguém. Quase sempre é porque o contador não está no código do site, ou o site está no ar em outro domínio.",
+  "monitor.noVisits.step1":
+    "O contador vai no <head> do site. O agente instala para você e abre um PR com a mudança.",
+  "monitor.noVisits.step2":
+    "Depois do deploy, confira se o domínio em que o site está no ar é o mesmo das configurações.",
+  "monitor.noVisits.step3":
+    "As visitas começam a aparecer aqui em poucos minutos.",
+  "monitor.noVisits.install": "Instalar com o agente",
+  "monitor.noVisits.configure": "Ver configurações",
+  "monitor.noVisits.prompt":
+    "Instale o Deco Analytics no site {site}: o contador não está registrando visitas.",
   "monitor.logs.notV8.title": "Este site ainda não manda logs",
   "monitor.logs.notV8.description":
     "Ele está numa versão mais antiga da deco. Quando for atualizado, os logs começam a aparecer aqui.",
@@ -68,6 +91,8 @@ export const monitor = {
     "Peça para a deco liberar. Depois disso, os dados aparecem aqui sozinhos.",
   "monitor.read.failed.description":
     "Algo deu errado do nosso lado. Tente de novo em alguns minutos.",
+  "monitor.notice.linkSite": "Ligar o site",
+  "monitor.notice.contactDeco": "Falar com a deco",
   "monitor.read.retry": "Tentar de novo",
   "monitor.alerts.unread.title": "Não conseguimos ler os alertas agora",
   "monitor.alerts.unread.description":
@@ -77,7 +102,7 @@ export const monitor = {
     "Esta é a última lista que carregou. Pode faltar um alerta novo.",
   "monitor.alerts.nothing.title": "Ainda não há nada sendo monitorado",
   "monitor.alerts.nothing.description":
-    "Os alertas aparecem depois que uma loja ou um site é conectado ao Monitor. Conecte um na Visão geral para começar.",
+    "Conecte uma loja ou um site para os alertas começarem.",
   "monitor.alerts.email.notInPlan":
     "Seu plano não inclui o monitoramento, então os alertas por e-mail ficam desligados.",
   "monitor.read.failed.short": "Não deu para ler agora",
@@ -342,9 +367,6 @@ export const monitor = {
   "monitor.audience.devices": "Dispositivos",
   "monitor.audience.noRows": "Nada neste período.",
   "monitor.audience.error": "Não deu para carregar a audiência",
-  "monitor.analyticsSoon.title": "O Deco Analytics chega em breve",
-  "monitor.analyticsSoon.powers": "Visitantes, vendas e web vitals",
-  "monitor.analyticsSoon.badge": "Em breve",
   "monitor.audience.org.site": "Site",
   "monitor.audience.org.source": "Fonte",
   "monitor.audience.org.noSource": "Sem fonte",
@@ -458,6 +480,17 @@ export const monitor = {
   "monitor.orgAnalytics.noTag":
     "Nenhum site aqui tem a tag de analytics ainda.",
   "monitor.connect.orders": "Conectar VTEX",
+  "monitor.locked.performance.title": "Veja a velocidade dos seus sites",
+  "monitor.locked.performance.description":
+    "Tempo de resposta, erros e cache de cada site da deco. Adicione o seu para começar.",
+  "monitor.locked.logs.title": "Veja os logs dos seus sites",
+  "monitor.locked.logs.description":
+    "Cada requisição e erro do site, em tempo real. Adicione o seu para começar.",
+  "monitor.locked.heatmap.title": "Veja onde clicam no seu site",
+  "monitor.analyticsGuide.noRepository":
+    "O contador entra no código do site. Conecte o repositório do GitHub para instalar com um clique.",
+  "monitor.analyticsGuide.connectRepository": "Conectar repositório",
+  "monitor.alerts.nothing.action": "Conectar fontes",
   "monitor.locked.analytics.title": "Veja o tráfego dos seus sites",
   "monitor.locked.metrics.title": "Conecte suas fontes",
   "monitor.connect.short": "Conectar",
@@ -469,7 +502,7 @@ export const monitor = {
   "monitor.analyticsGuide.intro":
     "O agente adiciona uma tag ao código do site e abre um pull request para você revisar. Visitantes e conversões aparecem aqui depois do merge.",
   "monitor.analyticsGuide.introEmpty":
-    "O analytics entra no código do site, então precisa de um site com o repositório do GitHub conectado. Adicione um a partir do repositório e instale com um clique.",
+    "O contador entra no código do site. Adicione um site com o repositório do GitHub e instale com um clique.",
   "monitor.analyticsGuide.install": "Instalar",
   "monitor.analyticsGuide.installing": "Iniciando…",
   "monitor.analyticsGuide.domain":
@@ -519,7 +552,7 @@ export const monitor = {
   "monitor.deploys.project": "Projeto",
   "monitor.deploys.title": "Deploys de hoje",
   "monitor.deploys.when": "Quando",
-  "monitor.locked.deploys.title": "Veja o que cada deploy fez",
+  "monitor.locked.deploys.title": "Veja os deploys dos seus sites",
   "monitor.repos.toggle": "Acompanhar deploys de {repo}",
   "monitor.view.deploys": "Deploys",
   "monitor.connect.firstExperiment": "Criar experimento",
@@ -530,6 +563,12 @@ export const monitor = {
   "monitor.experiments.external.orgDescription":
     "Os sites desta organização rodam fora da deco. Se quiser trazer um deles para cá, a gente ajuda na migração, e você passa a testar versões do site com visitas reais.",
   "monitor.experiments.external.cta": "Conversar com a deco",
+  "monitor.experiments.off.title":
+    "Os testes A/B ainda não estão liberados para vocês",
+  "monitor.experiments.off.description":
+    "O site já está aqui, só falta liberar os testes. Fale com a deco para ativar.",
+  "monitor.locked.experiments.description":
+    "Compare duas versões do site com visitas reais. Adicione o seu para começar.",
   "monitor.locked.experiments.title": "Rode experimentos nos seus sites",
   "monitor.locked.firstExperiment.title": "Nenhum experimento ainda",
   "monitor.org.unreadable": "Não deu para ler {names}",

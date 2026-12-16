@@ -69,6 +69,7 @@ export function SkeletonNotice({
   title,
   description,
   action,
+  wide = false,
 }: {
   /** The screen this stands in for. */
   shape: SkeletonShape;
@@ -77,9 +78,16 @@ export function SkeletonNotice({
   description?: string;
   /** A way out, under the text. */
   action?: ReactNode;
+  /** A wider card, for a notice with steps to follow. */
+  wide?: boolean;
 }) {
   return (
-    <div className="relative h-[calc(100dvh-11rem)] min-h-[520px] overflow-hidden">
+    <div
+      className={cn(
+        "relative h-[calc(100dvh-11rem)] overflow-hidden",
+        wide ? "min-h-[720px]" : "min-h-[520px]",
+      )}
+    >
       <div
         aria-hidden
         className="pointer-events-none flex flex-col gap-4 opacity-30 select-none [mask-image:linear-gradient(to_bottom,black_40%,transparent)]"
@@ -87,7 +95,12 @@ export function SkeletonNotice({
         <Outline shape={shape} />
       </div>
       <div className="absolute inset-0 flex items-center justify-center p-4">
-        <div className="glass flex max-h-full w-full max-w-sm flex-col items-center gap-4 overflow-y-auto rounded-2xl p-6 text-center">
+        <div
+          className={cn(
+            "glass flex max-h-full w-full flex-col items-center gap-4 overflow-y-auto rounded-2xl p-6 text-center",
+            wide ? "max-w-md" : "max-w-sm",
+          )}
+        >
           {illustration}
           <div className="flex flex-col gap-1">
             <h3 className="text-base font-medium text-foreground">{title}</h3>
@@ -99,5 +112,21 @@ export function SkeletonNotice({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Numbered steps under a notice's text: how to make the screen fill in. */
+export function NoticeSteps({ steps }: { steps: readonly string[] }) {
+  return (
+    <ol className="flex flex-col gap-2 text-left text-sm text-muted-foreground">
+      {steps.map((step, i) => (
+        <li key={step} className="flex gap-2.5">
+          <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+            {i + 1}
+          </span>
+          <span>{step}</span>
+        </li>
+      ))}
+    </ol>
   );
 }

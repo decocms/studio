@@ -1,11 +1,19 @@
 import type { ComponentType } from "react";
 import {
   AlertCircle,
+  BarChart10,
   Beaker02,
+  CursorClick02,
+  Dataflow03,
+  File06,
+  Rocket02,
+  Speedometer03,
   ClockRewind,
   Eye,
   Globe01,
   Globe02,
+  Key01,
+  Users01,
   Lock01,
   RefreshCw01,
   Route,
@@ -28,6 +36,8 @@ const FEEDBACK_ILLUSTRATIONS = {
     icon: Tool02,
   },
   noSite: { image: "/feedback/sem-site.jpg", icon: Globe01 },
+  noSiteToken: { image: "/feedback/sem-token.jpg", icon: Key01 },
+  noVisits: { image: "/feedback/sem-analytics.jpg", icon: Users01 },
   offCdn: { image: "/feedback/fora-da-cdn.jpg", icon: Route },
   alertsUnread: {
     image: "/feedback/alertas-sem-leitura.jpg",
@@ -35,12 +45,19 @@ const FEEDBACK_ILLUSTRATIONS = {
   },
   nothingMonitored: { image: "/feedback/nada-monitorado.jpg", icon: Eye },
   experimentsOutsideDeco: { image: "/feedback/testes-ab.jpg", icon: Beaker02 },
+  connectSources: { image: "/feedback/conectar-fontes.jpg", icon: Dataflow03 },
+  performance: { image: "/feedback/desempenho.jpg", icon: Speedometer03 },
+  logs: { image: "/feedback/logs.jpg", icon: File06 },
+  deploys: { image: "/feedback/deploys.jpg", icon: Rocket02 },
+  experiments: { image: "/feedback/experimentos.jpg", icon: Beaker02 },
+  analytics: { image: "/feedback/analytics.jpg", icon: BarChart10 },
+  heatmap: { image: "/feedback/heatmap.jpg", icon: CursorClick02 },
 } as const satisfies Record<
   string,
   { image: string; icon: ComponentType<{ className?: string }> }
 >;
 
-type FeedbackIllustrationKind = keyof typeof FEEDBACK_ILLUSTRATIONS;
+export type FeedbackIllustrationKind = keyof typeof FEEDBACK_ILLUSTRATIONS;
 
 type FeedbackStyle = "image" | "icon";
 

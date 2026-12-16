@@ -114,6 +114,7 @@ function renderView() {
         board={board}
         nothingMonitored={false}
         scoped={false}
+        onConnect={() => {}}
         onOpen={() => {}}
       />
     ),

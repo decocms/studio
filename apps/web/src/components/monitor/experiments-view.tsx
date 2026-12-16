@@ -36,7 +36,7 @@ import {
   useVirtualMCPsNonBlocking,
 } from "@/sdk";
 import { Locked } from "./locked";
-import { useSiteProjects } from "./monitor-views";
+import { AddSiteGuide, useSiteProjects } from "./monitor-views";
 import type { SiteProject } from "./org-insights";
 import { connectLink, projectLink } from "./parts";
 import { SkeletonNotice } from "./skeleton-notice";
@@ -86,13 +86,30 @@ function useProjectsV8(projects: readonly SiteProject[]): boolean[] {
   );
 }
 
+/** Books a call with deco, the one way to get tests where they can't run yet. */
+function TalkToDecoButton() {
+  const t = useT();
+  const [preferences] = usePreferences();
+  return (
+    <Button asChild variant="default" size="sm">
+      <a
+        href={buildScheduleMeetingUrl({ locale: preferences.language })}
+        target="_blank"
+        rel="noreferrer"
+      >
+        {t("monitor.experiments.external.cta")}
+        <ArrowUpRight size={14} />
+      </a>
+    </Button>
+  );
+}
+
 /**
  * A site that runs outside deco has no tests to show: they run on deco's CMS.
  * Instead of an empty list, an invitation to bring the site over.
  */
 function ExperimentsOutsideDeco({ whole }: { whole: "site" | "org" }) {
   const t = useT();
-  const [preferences] = usePreferences();
   return (
     <SkeletonNotice
       shape="page"
@@ -103,18 +120,7 @@ function ExperimentsOutsideDeco({ whole }: { whole: "site" | "org" }) {
           ? t("monitor.experiments.external.orgDescription")
           : t("monitor.experiments.external.description")
       }
-      action={
-        <Button asChild variant="default" size="sm">
-          <a
-            href={buildScheduleMeetingUrl({ locale: preferences.language })}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {t("monitor.experiments.external.cta")}
-            <ArrowUpRight size={14} />
-          </a>
-        </Button>
-      }
+      action={<TalkToDecoButton />}
     />
   );
 }
@@ -171,7 +177,7 @@ function OrgExperiments({
     const first = projectLink(org.slug, projects[0]?.id ?? "", "experiments");
     return (
       <Locked
-        kind="metrics"
+        illustration="experiments"
         title={t("monitor.locked.firstExperiment.title")}
         steps={[
           {
@@ -270,25 +276,36 @@ function Blocks8Experiments({
   );
 }
 
-function ExperimentsLocked({ scopeId }: { scopeId: string | null }) {
+/** No site in the org yet: add one. */
+function NoSiteToTest() {
   const t = useT();
   const { org } = useProjectContext();
   return (
     <div className="px-4 pt-6 pb-10 md:px-10">
       <Locked
-        kind="metrics"
+        illustration="experiments"
         title={t("monitor.locked.experiments.title")}
-        steps={[
-          {
-            source: "site",
-            state: "off",
-            meta: t("monitor.powers.siteExperiments"),
-          },
-        ]}
-        link={connectLink(org.slug, scopeId)}
+        guide={<AddSiteGuide screen="experiments" />}
+        link={connectLink(org.slug, null)}
       >
         <ListPreview />
       </Locked>
+    </div>
+  );
+}
+
+/** Sites here, but tests aren't on for the org: another project wouldn't turn them on. */
+function ExperimentsOff() {
+  const t = useT();
+  return (
+    <div className="px-4 pt-6 pb-10 md:px-10">
+      <SkeletonNotice
+        shape="page"
+        illustration={<FeedbackIllustration kind="experiments" />}
+        title={t("monitor.experiments.off.title")}
+        description={t("monitor.experiments.off.description")}
+        action={<TalkToDecoButton />}
+      />
     </div>
   );
 }
@@ -340,7 +357,7 @@ function ProjectExperiments({ scopeId }: { scopeId: string }) {
     );
   }
   if (!experimentsTabVisible(views.experiments, v8)) {
-    return <ExperimentsLocked scopeId={scopeId} />;
+    return <ExperimentsOff />;
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -366,11 +383,9 @@ function OrgExperimentsView() {
       </div>
     );
   }
-  if (
-    projects.length === 0 ||
-    !experimentsTabVisible(views.experiments, v8.some(Boolean))
-  ) {
-    return <ExperimentsLocked scopeId={null} />;
+  if (projects.length === 0) return <NoSiteToTest />;
+  if (!experimentsTabVisible(views.experiments, v8.some(Boolean))) {
+    return <ExperimentsOff />;
   }
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto">

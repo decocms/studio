@@ -46,6 +46,7 @@ import {
 import { AXIS_TICK, MetricCard } from "@/layouts/task-board/analytics-sections";
 import { type MonitoredStore, sum } from "./board";
 import { MonitorStatusMark, Trend } from "./parts";
+import { RetryButton } from "./notice-actions";
 import { SalesStatus } from "./sales-status";
 import { Sparkline } from "./sparkline";
 
@@ -554,7 +555,9 @@ function LiveBody({
       <EmptyState
         title={t("orderMonitor.dayErrorTitle")}
         description={day.error?.message ?? t("orderMonitor.dayErrorBody")}
-      />
+      >
+        <RetryButton onRetry={() => void day.refetch()} />
+      </EmptyState>
     );
   }
   return <Body day={day.data} pushes={pushes.data} />;

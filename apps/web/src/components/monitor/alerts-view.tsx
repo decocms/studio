@@ -1102,6 +1102,7 @@ export function AlertsView({
   board,
   nothingMonitored,
   scoped,
+  onConnect,
   onOpen,
 }: {
   orgSlug: string;
@@ -1110,6 +1111,8 @@ export function AlertsView({
   nothingMonitored: boolean;
   /** A project's tab: alerts about stores outside it are left out. */
   scoped: boolean;
+  /** Opens the Overview, where the sources are connected. */
+  onConnect: () => void;
   onOpen: (target: AlertTarget) => void;
 }) {
   const t = useT();
@@ -1270,6 +1273,11 @@ export function AlertsView({
           illustration={<FeedbackIllustration kind="nothingMonitored" />}
           title={t("monitor.alerts.nothing.title")}
           description={t("monitor.alerts.nothing.description")}
+          action={
+            <Button size="sm" onClick={onConnect}>
+              {t("monitor.alerts.nothing.action")}
+            </Button>
+          }
         />
       </AlertsFrame>
     );
