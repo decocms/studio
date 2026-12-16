@@ -521,10 +521,10 @@ export function SalesStatus({
         {projection && (
           <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-t border-border/50 p-4 sm:border-t-0 sm:border-l">
             <div className="flex flex-col gap-1">
-              {/* The number moves through the day: say when it was last redone. */}
+              {/* The sales every store has in, not when the projection was made: stores sync at their own pace. */}
               <span className="text-meta">
                 {t("monitor.sales.projection", { to: "23:59" })} ·{" "}
-                {t("monitor.sales.recomputed", { time: until })}
+                {t("monitor.sales.salesUntil", { time: until })}
               </span>
               <span className="tnum text-3xl font-medium text-success">
                 {show(pick(projection.close))}

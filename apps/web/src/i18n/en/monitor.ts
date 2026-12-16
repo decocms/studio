@@ -198,7 +198,7 @@ export const monitor = {
   "monitor.sales.m1": "M-1",
   "monitor.sales.y1": "Y-1",
   "monitor.sales.projection": "Projection for {to}",
-  "monitor.sales.recomputed": "redone at {time}",
+  "monitor.sales.salesUntil": "from sales up to {time}",
   "monitor.sales.openedLabel": "Before the day began:",
   "monitor.sales.likely": "Likely:",
   "monitor.sales.projectedAtOpen": "Forecast before the day began",
