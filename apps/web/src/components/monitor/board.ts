@@ -80,19 +80,33 @@ export interface UnreadStore {
 }
 
 /**
- * Splits stores by whether their day read failed. A failed store leaves the
- * totals and gets its own notice, so one broken store never blanks the
- * others; one still loading stays readable.
+ * Splits stores by whether their day is missing because its read failed. Such a
+ * store leaves the totals and gets its own notice, so one broken store never
+ * blanks the others; one still loading stays readable. A failed refresh keeps
+ * the day already read, unless midnight passed: that day isn't today's anymore.
  */
 export function splitUnreadStores(
   stores: readonly OrderMonitorStore[],
-  reads: readonly ({ error: Error | null } | undefined)[],
+  reads: readonly (
+    | {
+        error: Error | null;
+        data?: Pick<OrderMonitorDay, "date" | "timezone">;
+      }
+    | undefined
+  )[],
+  /** The instant "today" is read at; null on a past day, which doesn't move. */
+  now: Date | null,
 ): { readable: OrderMonitorStore[]; unread: UnreadStore[] } {
   const readable: OrderMonitorStore[] = [];
   const unread: UnreadStore[] = [];
   stores.forEach((store, i) => {
-    const error = reads[i]?.error;
-    if (error) unread.push({ store, message: error.message });
+    const { error, data } = reads[i] ?? {};
+    const kept =
+      data &&
+      (!now ||
+        data.date ===
+          now.toLocaleDateString("en-CA", { timeZone: data.timezone }));
+    if (error && !kept) unread.push({ store, message: error.message });
     else readable.push(store);
   });
   return { readable, unread };

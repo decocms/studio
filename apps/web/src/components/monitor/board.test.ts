@@ -464,11 +464,15 @@ describe("splitUnreadStores", () => {
   });
   const ok = { error: null };
   const failed = (message: string) => ({ error: new Error(message) });
+  // 23:30 on Nov 10 in São Paulo, already Nov 11 in UTC.
+  const now = new Date("2026-11-11T02:30:00Z");
+  const readOn = (date: string) => ({ date, timezone: "America/Sao_Paulo" });
 
   it("keeps the stores that read when one fails", () => {
     const { readable, unread } = splitUnreadStores(
       [shop("a"), shop("b"), shop("c")],
       [ok, failed("timeout"), ok],
+      now,
     );
     expect(readable.map((s) => s.connectionId)).toEqual(["a", "c"]);
     expect(unread).toEqual([{ store: shop("b"), message: "timeout" }]);
@@ -478,6 +482,7 @@ describe("splitUnreadStores", () => {
     const { readable, unread } = splitUnreadStores(
       [shop("a"), shop("b")],
       [failed("x"), failed("y")],
+      now,
     );
     expect(readable).toEqual([]);
     expect(unread.map((u) => u.message)).toEqual(["x", "y"]);
@@ -487,12 +492,33 @@ describe("splitUnreadStores", () => {
     const { readable, unread } = splitUnreadStores(
       [shop("a"), shop("b")],
       [ok, undefined],
+      now,
     );
     expect(readable.map((s) => s.connectionId)).toEqual(["a", "b"]);
     expect(unread).toEqual([]);
   });
 
+  it("keeps a store whose refresh failed after its day was read", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [{ ...failed("timeout"), data: readOn("2026-11-10") }, ok],
+      now,
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "b"]);
+    expect(unread).toEqual([]);
+  });
+
+  it("drops a failed refresh's day once midnight passed in the store", () => {
+    const reads = [{ ...failed("timeout"), data: readOn("2026-11-09") }];
+    expect(splitUnreadStores([shop("a")], reads, now).unread).toHaveLength(1);
+    // A past day on screen is still that day.
+    expect(splitUnreadStores([shop("a")], reads, null).unread).toEqual([]);
+  });
+
   it("returns nothing for no stores", () => {
-    expect(splitUnreadStores([], [])).toEqual({ readable: [], unread: [] });
+    expect(splitUnreadStores([], [], now)).toEqual({
+      readable: [],
+      unread: [],
+    });
   });
 });
