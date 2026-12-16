@@ -48,7 +48,7 @@ describe("ConnectionStorage: well-known deco Editor connection", () => {
         oauth_config: null,
         configuration_state: null,
         configuration_scopes: null,
-        metadata: on === undefined ? null : JSON.stringify({ editorV8: on }),
+        metadata: on === undefined ? null : JSON.stringify({ blocksV8: on }),
         bindings: null,
         status: "active",
         pinned: false,
