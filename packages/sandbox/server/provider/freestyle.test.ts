@@ -1846,9 +1846,10 @@ describe("retireIdle", () => {
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = new URL(String(input));
           if (url.pathname.endsWith("/idle")) {
-            return Response.json({
-              idleMs: opts.idleMs ?? Date.now() - lastRequestAt,
-            });
+            const idleMs = opts.idleMs ?? Date.now() - lastRequestAt;
+            // The answer takes time to arrive; that must not read as use.
+            await sleep(5);
+            return Response.json({ idleMs });
           }
           lastRequestAt = Date.now();
           log.push(`config ${url.hostname.split(".")[0]}`);
