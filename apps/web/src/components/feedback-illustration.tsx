@@ -15,6 +15,7 @@ import {
   Key01,
   Users01,
   Lock01,
+  RefreshCw01,
   Route,
   Tool02,
 } from "@untitledui/icons";
@@ -22,6 +23,8 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 
 /** Each status screen's capybara scene, and the plain icon that stands in for it. */
 const FEEDBACK_ILLUSTRATIONS = {
+  newVersion: { image: "/feedback/nova-versao.jpg", icon: RefreshCw01 },
+  storesUnread: { image: "/feedback/lojas.jpg", icon: AlertCircle },
   logsOutsideDeco: { image: "/feedback/logs-fora-da-deco.jpg", icon: Globe02 },
   logsEarlierVersion: {
     image: "/feedback/logs-versao-anterior.jpg",

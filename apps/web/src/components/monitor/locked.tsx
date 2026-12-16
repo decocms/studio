@@ -70,7 +70,7 @@ const CONNECT_FIELD: Partial<Record<SourceId, string>> = {
 };
 
 /** The button over a faded tab or card: the source, by name. */
-function ConnectButton({
+export function ConnectButton({
   label,
   link,
   source,

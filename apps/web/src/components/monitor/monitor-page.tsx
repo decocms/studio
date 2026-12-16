@@ -53,11 +53,11 @@ import { MonitorFrame } from "./monitor-frame";
 import { monitorScope, ProjectFilter } from "./project-filter";
 import { connectLink, localDay } from "./parts";
 import { ConnectMore, Locked } from "./locked";
-import { AllClear, SignalsPanel } from "./signals-panel";
+import { SignalsPanel, UnreadStores } from "./signals-panel";
 import { StoreDay } from "./store-day";
 import { NumberCards, OverviewNumbers } from "./overview-numbers";
 import { MonitorOrgPicker } from "./monitor-org";
-import { SalesStatus } from "./sales-status";
+import { SalesStatus, salesHeadline } from "./sales-status";
 import { Sparkline } from "./sparkline";
 import { ReadProblemState } from "./read-problem";
 
@@ -170,7 +170,6 @@ function Board({
   board,
   orgSlug,
   scopeId,
-  today,
   selection,
   onSelect,
   ask,
@@ -180,8 +179,6 @@ function Board({
   board: MonitorBoard;
   orgSlug: string;
   scopeId: string | null;
-  /** A past day has no verdicts of its own, so it can't be all clear. */
-  today: boolean;
   selection: MonitorSelection;
   onSelect: (selection: MonitorSelection) => void;
   ask: ReactNode;
@@ -193,15 +190,16 @@ function Board({
   return (
     <div className="flex flex-col gap-8">
       {ask}
-      {signals.length > 0 ? (
+      {signals.length > 0 && (
         <SignalsPanel
           signals={signals}
           orgSlug={orgSlug}
           scopeId={scopeId}
           onOpenStore={(store) => onSelect({ ...selection, store })}
         />
-      ) : (
-        today && board.stores.length > 0 && <AllClear />
+      )}
+      {board.unreadStores.length > 0 && (
+        <UnreadStores stores={board.unreadStores} />
       )}
       <OverviewSales
         board={board}
@@ -338,16 +336,15 @@ export function MonitorPage({
       <MonitorFrame tabs={tabs}>
         <AlertsView
           orgSlug={orgSlug}
-          stores={new Set(board.stores.map((s) => s.store.connectionId))}
+          board={board}
           nothingMonitored={board.sources.every((s) => s.state === "off")}
           scoped={scopeId !== null}
           onConnect={() =>
             onSelect({ project: selection.project, view: "metrics" })
           }
-          onOpenStore={(store) =>
-            onSelect({ project: selection.project, store })
+          onOpen={(target) =>
+            onSelect({ project: selection.project, ...target })
           }
-          onOpenDay={(date) => onSelect({ project: selection.project, date })}
         />
       </MonitorFrame>
     );
@@ -471,13 +468,24 @@ export function MonitorPage({
         selection={selection}
         orgSlug={orgSlug}
         scopeId={scopeId}
-        today={today}
         onSelect={onSelect}
         ask={
-          // Asking reads your own org's data, not the customer's.
-          selection.customer ? null : (
-            <AskData project={scopeProject?.title ?? null} />
-          )
+          <AskData
+            project={scopeProject?.title ?? null}
+            line={
+              board.stores.length === 0
+                ? null
+                : board.stores.every((s) => s.day)
+                  ? salesHeadline(
+                      board.stores.map((s) => s.day!),
+                      board.unreadStores.length,
+                      t,
+                    )
+                  : "loading"
+            }
+            // Asking reads your own org's data, not the customer's.
+            canAsk={!selection.customer}
+          />
         }
         numbers={
           <OverviewNumbers

@@ -15,7 +15,11 @@ import { Page } from "@/components/page";
 import { SidebarThreadButtonPortal } from "@/components/sidebar/thread-button";
 import { ToolbarIconButton } from "@/components/toolbar-icon-button";
 import { SharePageButton } from "@/components/share-page-button";
-import { ErrorBoundary } from "@/components/error-boundary";
+import {
+  ErrorBoundary,
+  StaleChunkNotice,
+  isChunkLoadError,
+} from "@/components/error-boundary";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -457,6 +461,13 @@ export function ChatLayoutPending() {
 /** Route validation and loading errors keep the content region and navigation mounted. */
 export function ChatLayoutError({ error, reset }: ErrorComponentProps) {
   const t = useT();
+  if (isChunkLoadError(error)) {
+    return (
+      <ChatLayoutContent>
+        <StaleChunkNotice />
+      </ChatLayoutContent>
+    );
+  }
   return (
     <ChatLayoutContent>
       <div

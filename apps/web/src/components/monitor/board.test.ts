@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { OrderMonitorStore } from "@decocms/shared/order-monitor";
 import {
   connectSteps,
   countsAsShopifyStore,
@@ -7,6 +8,7 @@ import {
   ordersSource,
   ordersSourceState,
   type SourceRow,
+  splitUnreadStores,
 } from "./board";
 
 describe("ordersSourceState", () => {
@@ -390,5 +392,74 @@ describe("countsAsShopifyStore", () => {
   it("counts every Shopify connection without the monitor, as before it existed", () => {
     expect(countsAsShopifyStore(null, false)).toBe(true);
     expect(countsAsShopifyStore({}, false)).toBe(true);
+  });
+});
+
+describe("splitUnreadStores", () => {
+  const shop = (connectionId: string): OrderMonitorStore => ({
+    connectionId,
+    title: connectionId,
+    platform: "vtex",
+    agentIds: [],
+    rules: [],
+  });
+  const ok = { error: null };
+  const failed = (message: string) => ({ error: new Error(message) });
+  // 23:30 on Nov 10 in São Paulo, already Nov 11 in UTC.
+  const now = new Date("2026-11-11T02:30:00Z");
+  const readOn = (date: string) => ({ date, timezone: "America/Sao_Paulo" });
+
+  it("keeps the stores that read when one fails", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b"), shop("c")],
+      [ok, failed("timeout"), ok],
+      now,
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "c"]);
+    expect(unread).toEqual([{ store: shop("b"), message: "timeout" }]);
+  });
+
+  it("marks every store unread when all fail", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [failed("x"), failed("y")],
+      now,
+    );
+    expect(readable).toEqual([]);
+    expect(unread.map((u) => u.message)).toEqual(["x", "y"]);
+  });
+
+  it("keeps a store still loading readable", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [ok, undefined],
+      now,
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "b"]);
+    expect(unread).toEqual([]);
+  });
+
+  it("keeps a store whose refresh failed after its day was read", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [{ ...failed("timeout"), data: readOn("2026-11-10") }, ok],
+      now,
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "b"]);
+    expect(unread).toEqual([]);
+  });
+
+  it("drops a failed refresh's day once midnight passed in the store", () => {
+    const reads = [{ ...failed("timeout"), data: readOn("2026-11-09") }];
+    expect(splitUnreadStores([shop("a")], reads, now).unread).toHaveLength(1);
+    // A past day on screen is still that day.
+    expect(splitUnreadStores([shop("a")], reads, null).unread).toEqual([]);
+  });
+
+  it("returns nothing for no stores", () => {
+    expect(splitUnreadStores([], [], now)).toEqual({
+      readable: [],
+      unread: [],
+    });
   });
 });
