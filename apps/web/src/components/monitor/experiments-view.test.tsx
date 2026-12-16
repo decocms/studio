@@ -1,7 +1,13 @@
 import { setupComponentTest } from "../../../test/setup";
 setupComponentTest();
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import { render, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -27,6 +33,9 @@ const state = {
   projects: [] as Array<{ id: string; title: string; site: string }>,
   /** Sites with a test Studio keeps (`EXPERIMENT_LIST`). */
   studioTests: new Set<string>(),
+  studioStatus: "running" as "draft" | "running" | "paused" | "ended",
+  studioStartedAt: "2026-10-01T00:00:00Z" as string | null,
+  studioRead: "ok" as "ok" | "loading" | "failed",
   /** Projects whose site runs outside deco (registered for Deco Analytics only). */
   external: new Set<string>(),
 };
@@ -74,17 +83,30 @@ mock.module("@/layouts/main-panel-tabs/experiments-tab", () => ({
   ...restore.tab,
   ExperimentsTab: ({
     virtualMcpId,
-    studioTests,
+    studioTest,
   }: {
     virtualMcpId: string;
-    studioTests?: boolean;
+    studioTest?: { key: string; set: (key: string | null) => void };
   }) => (
-    <div data-testid="crud-tab" data-studio-tests={String(!!studioTests)}>
+    <div data-testid="crud-tab" data-studio-test={studioTest?.key}>
       {virtualMcpId}
+      {studioTest && (
+        <button type="button" onClick={() => studioTest.set(null)}>
+          back
+        </button>
+      )}
     </div>
   ),
-  ExperimentRow: ({ experiment }: { experiment: { name: string } }) => (
-    <div data-testid="v7-row">{experiment.name}</div>
+  ExperimentRow: ({
+    experiment,
+    onOpen,
+  }: {
+    experiment: { name: string };
+    onOpen: () => void;
+  }) => (
+    <button type="button" data-testid="v7-row" onClick={onOpen}>
+      {experiment.name}
+    </button>
   ),
 }));
 mock.module("@/hooks/use-blocks-v8-project", () => ({
@@ -102,17 +124,22 @@ mock.module("@/hooks/use-experiments", () => ({
   ...restore.experiments,
   experimentsQuery: (locator: string, _studio: unknown, site: string) => ({
     queryKey: KEYS.experiments(locator, site),
-    queryFn: async () =>
-      state.studioTests.has(site)
+    queryFn: async () => {
+      if (state.studioRead === "loading") return new Promise(() => {});
+      if (state.studioRead === "failed") throw new Error("unreadable");
+      return state.studioTests.has(site)
         ? [
             {
               id: `${site}-1`,
+              key: `${site}-key`,
               name: `${site} test`,
-              status: "running",
+              status: state.studioStatus,
+              startedAt: state.studioStartedAt,
               updatedAt: "2026-11-01T00:00:00Z",
             },
           ]
-        : [],
+        : [];
+    },
   }),
 }));
 mock.module("@/lib/studio-tools", () => ({
@@ -145,23 +172,38 @@ beforeEach(() => {
   state.v8 = new Set();
   state.projects = [];
   state.studioTests = new Set();
+  state.studioStatus = "running";
+  state.studioStartedAt = "2026-10-01T00:00:00Z";
+  state.studioRead = "ok";
   state.external = new Set();
 });
 
 const body = () => within(document.body);
 
-async function renderView(ui: ReactNode) {
+async function renderView(ui: ReactNode, client = new QueryClient()) {
   const rootRoute = createRootRoute({ component: () => <>{ui}</> });
   const router = createRouter({
     routeTree: rootRoute,
     history: createMemoryHistory({ initialEntries: ["/acme/monitoring"] }),
   });
   await router.load();
-  return render(
-    <QueryClientProvider client={new QueryClient()}>
+  render(
+    <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return router;
+}
+
+function keepStudioTest(
+  status: typeof state.studioStatus,
+  startedAt: string | null,
+) {
+  state.v8 = new Set(["vm-8"]);
+  state.projects = [{ id: "vm-8", title: "Blocks store", site: "blocks" }];
+  state.studioTests = new Set(["blocks"]);
+  state.studioStatus = status;
+  state.studioStartedAt = startedAt;
 }
 
 describe("Monitor › Experiments of one project", () => {
@@ -172,15 +214,84 @@ describe("Monitor › Experiments of one project", () => {
     expect(body().queryByTestId("crud-tab")).toBeNull();
   });
 
-  test("a Blocks v8 project still running a test Studio keeps shows it, with its results", async () => {
-    state.v8 = new Set(["vm-8"]);
-    state.projects = [{ id: "vm-8", title: "Blocks store", site: "blocks" }];
-    state.studioTests = new Set(["blocks"]);
+  test.each(["running", "paused", "ended"] as const)(
+    "a Blocks v8 project with a %s test in Studio shows it below what is live",
+    async (status) => {
+      keepStudioTest(status, "2026-10-01T00:00:00Z");
+      await renderView(<ExperimentsView scopeId="vm-8" />);
+      const section = within(
+        await body().findByTestId("monitor-earlier-experiments"),
+      );
+      expect(
+        section.getByRole("heading", { name: "Earlier tests" }),
+      ).toBeTruthy();
+      expect(section.getByText("blocks test")).toBeTruthy();
+      expect(body().getByTestId("live-view")).toBeTruthy();
+    },
+  );
+
+  test("a draft that never ran shows no section, only what is live", async () => {
+    keepStudioTest("draft", null);
+    const client = new QueryClient();
+    await renderView(<ExperimentsView scopeId="vm-8" />, client);
+    await waitFor(() =>
+      expect(
+        client.getQueryData(KEYS.experiments("acme/x" as never, "blocks")),
+      ).toHaveLength(1),
+    );
+    expect(body().getByTestId("live-view")).toBeTruthy();
+    expect(body().queryByTestId("monitor-earlier-experiments")).toBeNull();
+    expect(body().queryByText("blocks test")).toBeNull();
+  });
+
+  test("a test that ran and was set back to draft keeps its results reachable", async () => {
+    keepStudioTest("draft", "2026-10-01T00:00:00Z");
     await renderView(<ExperimentsView scopeId="vm-8" />);
+    expect(
+      await body().findByTestId("monitor-earlier-experiments"),
+    ).toBeTruthy();
+  });
+
+  test("a loading read of Studio's tests doesn't hold what is live", async () => {
+    keepStudioTest("running", "2026-10-01T00:00:00Z");
+    state.studioRead = "loading";
+    await renderView(<ExperimentsView scopeId="vm-8" />);
+    expect(await body().findByTestId("live-view")).toBeTruthy();
+    expect(body().queryByTestId("monitor-earlier-experiments")).toBeNull();
+  });
+
+  test("a failed read of Studio's tests says so below what is live", async () => {
+    keepStudioTest("running", "2026-10-01T00:00:00Z");
+    state.studioRead = "failed";
+    await renderView(<ExperimentsView scopeId="vm-8" />);
+    expect(
+      await body().findByText("Couldn't load this site's earlier tests."),
+    ).toBeTruthy();
+    expect(body().getByTestId("live-view")).toBeTruthy();
+  });
+
+  test("a Studio test opens over both lists and closes back to them", async () => {
+    keepStudioTest("ended", "2026-10-01T00:00:00Z");
+    await renderView(<ExperimentsView scopeId="vm-8" />);
+    fireEvent.click(await body().findByText("blocks test"));
     const tab = await body().findByTestId("crud-tab");
-    expect(tab.textContent).toBe("vm-8");
-    expect(tab.getAttribute("data-studio-tests")).toBe("true");
+    expect(tab.getAttribute("data-studio-test")).toBe("blocks-key");
     expect(body().queryByTestId("live-view")).toBeNull();
+    fireEvent.click(body().getByText("back"));
+    expect(await body().findByTestId("live-view")).toBeTruthy();
+    expect(body().queryByTestId("crud-tab")).toBeNull();
+  });
+
+  test("going to a live test's URL shows it, not the Studio test left open", async () => {
+    keepStudioTest("ended", "2026-10-01T00:00:00Z");
+    const router = await renderView(<ExperimentsView scopeId="vm-8" />);
+    fireEvent.click(await body().findByText("blocks test"));
+    await body().findByTestId("crud-tab");
+    await act(() =>
+      router.navigate({ to: ".", search: { test: "Live" } as never }),
+    );
+    expect(await body().findByTestId("live-view")).toBeTruthy();
+    expect(body().queryByTestId("crud-tab")).toBeNull();
   });
 
   test("a v7 project keeps today's tab under the org's rollout", async () => {
@@ -251,6 +362,17 @@ describe("Monitor › Experiments of the org", () => {
       "blocks test",
     );
     expect(body().getByTestId("monitor-blocks8-experiments")).toBeTruthy();
+  });
+
+  test("leaves out a Blocks v8 project's draft, not a v7 project's", async () => {
+    state.orgFlag = true;
+    keepStudioTest("draft", null);
+    state.projects.push({ id: "vm-7", title: "Store", site: "store" });
+    state.studioTests.add("store");
+    await renderView(<ExperimentsView scopeId={null} />);
+    await body().findByTestId("v7-row");
+    await waitFor(() => expect(body().queryByText("blocks test")).toBeNull());
+    expect(body().getByText("store test")).toBeTruthy();
   });
 
   test("Blocks v8 projects open the view without the v7 rollout, listing no v7 tests", async () => {

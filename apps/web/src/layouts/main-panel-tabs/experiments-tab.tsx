@@ -2,7 +2,10 @@ import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { Link, useSearch } from "@tanstack/react-router";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { LegacyExperimentsTab } from "./experiments-tab-legacy";
-import { pickExperimentsTab } from "./experiments-tab-choice";
+import {
+  type OpenStudioTest,
+  pickExperimentsTab,
+} from "./experiments-tab-choice";
 import { ExperimentsBlockTab } from "./experiments-block-tab";
 import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 
@@ -1551,7 +1554,7 @@ export function ExperimentRow({
 }: {
   experiment: Experiment;
   onOpen: () => void;
-  actions?: ExperimentActions;
+  actions?: Pick<ExperimentActions, "onStatusChange" | "onDelete">;
   project?: ReactNode;
 }) {
   const t = useT();
@@ -1632,7 +1635,13 @@ export function ExperimentRow({
 
 type PendingConfirm = { kind: "delete" | "implement"; key: string } | null;
 
-function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
+function ExperimentsTabV2({
+  virtualMcpId,
+  studioTest,
+}: {
+  virtualMcpId: string;
+  studioTest?: OpenStudioTest;
+}) {
   const t = useT();
   const statusLabel = useStatusLabel();
   const entity = useVirtualMCP(virtualMcpId);
@@ -1644,7 +1653,9 @@ function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
     open: boolean;
     initial: SuggestedExperiment | null;
   }>({ open: false, initial: null });
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [ownKey, setOwnKey] = useState<string | null>(null);
+  const openKey = studioTest?.key ?? ownKey;
+  const setOpenKey = studioTest?.set ?? setOwnKey;
   const [statusFilter, setStatusFilter] = useState<ExperimentStatus[]>([]);
   const [search, setSearch] = useState("");
   const [confirm, setConfirm] = useState<PendingConfirm>(null);
@@ -1878,22 +1889,29 @@ function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
  */
 export function ExperimentsTab({
   virtualMcpId,
-  studioTests = false,
+  studioTest,
 }: {
   virtualMcpId: string;
-  /** The site's tests kept by Studio (`EXPERIMENT_*`), even on a Blocks v8
-   *  project: one moved to v8 while such a test still runs. */
-  studioTests?: boolean;
+  /** Opens one test kept by Studio (`EXPERIMENT_*`), even on a Blocks v8
+   *  project: one moved to v8 after such a test ran. */
+  studioTest?: OpenStudioTest;
 }) {
   const { ui } = useSearch({ strict: false }) as { ui?: string };
   const flagEnabled = useOrgFlag("experiments_v2_enabled");
-  const v8 = useBlocksV8Project(virtualMcpId) && !studioTests;
+  const v8 = useBlocksV8Project(virtualMcpId) && !studioTest;
   switch (pickExperimentsTab({ flagEnabled, v8, ui })) {
     case "v8":
       return <ExperimentsBlockTab virtualMcpId={virtualMcpId} />;
     case "v2":
-      return <ExperimentsTabV2 virtualMcpId={virtualMcpId} />;
+      return (
+        <ExperimentsTabV2 virtualMcpId={virtualMcpId} studioTest={studioTest} />
+      );
     case "legacy":
-      return <LegacyExperimentsTab virtualMcpId={virtualMcpId} />;
+      return (
+        <LegacyExperimentsTab
+          virtualMcpId={virtualMcpId}
+          studioTest={studioTest}
+        />
+      );
   }
 }
