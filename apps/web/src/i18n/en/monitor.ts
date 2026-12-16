@@ -552,6 +552,11 @@ export const monitor = {
   "monitor.repos.toggle": "Follow deploys of {repo}",
   "monitor.view.deploys": "Deploys",
   "monitor.connect.firstExperiment": "Create an experiment",
+  "monitor.experiments.earlier.title": "Earlier tests",
+  "monitor.experiments.earlier.description":
+    "Created before this site's A/B tests moved into its content. Their results are still here.",
+  "monitor.experiments.earlier.unreadable":
+    "Couldn't load this site's earlier tests.",
   "monitor.experiments.external.title": "A/B tests only run on sites on deco",
   "monitor.experiments.external.description":
     "This site runs outside deco. If you'd like to bring it over, we'll help you move it, and you can test versions of your site with real visits.",

@@ -1,9 +1,11 @@
 /**
  * The Experiments tab: one project's experiments in its own screen, or every
  * project's in one list. A Blocks v8 project's tests are read-only here (what
- * is live); they are edited in its Experiments app.
+ * is live); they are edited in its Experiments app. The tests Studio ran for
+ * it before are listed below them.
  */
 
+import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowUpRight } from "@untitledui/icons";
 import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
@@ -13,11 +15,17 @@ import { Button } from "@decocms/ui/components/button.tsx";
 import { Card } from "@decocms/ui/components/card.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { ProjectExperimentsLive } from "@/components/experiments/experiments-live";
+import { useOpenTestSearch } from "@/components/experiments/use-open-test-search";
 import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { ProjectIcon } from "@/components/project-icon";
 import { useControlPlaneViews } from "@/hooks/use-organization-settings";
 import { usePreferences } from "@/hooks/use-preferences.ts";
-import { type Experiment, experimentsQuery } from "@/hooks/use-experiments";
+import {
+  type Experiment,
+  experimentsQuery,
+  useDeleteExperiment,
+  useUpdateExperiment,
+} from "@/hooks/use-experiments";
 import {
   blocksV8Project,
   useBlocksV8Project,
@@ -76,6 +84,11 @@ function byRunningThenRecent(
     running ||
     Date.parse(b.experiment.updatedAt) - Date.parse(a.experiment.updatedAt)
   );
+}
+
+/** A draft never ran, unless it was running before and was set back. */
+function hasRun(experiment: Experiment): boolean {
+  return experiment.status !== "draft" || experiment.startedAt !== null;
 }
 
 /** Each project's "Blocks v8 site" switch, in the projects' order. */
@@ -149,8 +162,8 @@ function OrgExperiments({
   const studio = useStudioTools();
   const navigate = useNavigate();
   // A Blocks v8 site keeps its tests in its content, edited in its own
-  // Experiments app: linked below. Tests Studio still keeps for it (made
-  // before it moved to v8) are listed with everyone's.
+  // Experiments app: linked below. Tests Studio ran for it (made before it
+  // moved to v8) are listed with everyone's, as in the project's own view.
   const v8 = useProjectsV8(projects);
   const listed = listV7 ? projects : [];
   const blocks8 = projects.filter((_, i) => v8[i]);
@@ -164,7 +177,9 @@ function OrgExperiments({
   const failed = listed.filter((_, i) => results[i]?.isError);
   const rows = listed
     .flatMap((project, i) =>
-      (results[i]?.data ?? []).map((experiment) => ({ project, experiment })),
+      (results[i]?.data ?? [])
+        .filter((experiment) => !v8[i] || hasRun(experiment))
+        .map((experiment) => ({ project, experiment })),
     )
     .sort(byRunningThenRecent);
 
@@ -310,22 +325,115 @@ function ExperimentsOff() {
   );
 }
 
+/**
+ * A Blocks v8 project: what is live, always, and below it the tests Studio
+ * ran before the site's tests moved into its content, with their results. A
+ * test opened from either list takes the whole view.
+ */
+function LiveAndEarlierExperiments({
+  scopeId,
+  site,
+}: {
+  scopeId: string;
+  site: string;
+}) {
+  const t = useT();
+  const { locator } = useProjectContext();
+  const studio = useStudioTools();
+  const { data, isError } = useQuery({
+    ...experimentsQuery(locator, studio, site),
+    retry: false,
+  });
+  const update = useUpdateExperiment(site);
+  const del = useDeleteExperiment(site);
+  // Kept with the `?test=` it was opened over, so Back and Forward to a live
+  // test show that test.
+  const { name: liveTest } = useOpenTestSearch();
+  const [open, setOpen] = useState<{
+    key: string;
+    over: string | null;
+  } | null>(null);
+  const kept = (data ?? [])
+    .filter(hasRun)
+    .sort((a, b) => byRunningThenRecent({ experiment: a }, { experiment: b }));
+  const openKey = (key: string | null) =>
+    setOpen(key === null ? null : { key, over: liveTest });
+
+  if (open?.over === liveTest && kept.some((e) => e.key === open.key)) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <ExperimentsTab
+          virtualMcpId={scopeId}
+          studioTest={{ key: open.key, set: openKey }}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="group/experiments h-full min-h-0 overflow-auto">
+      {/* Not a flex child: the live page takes its content's height. */}
+      <div>
+        <ProjectExperimentsLive virtualMcpId={scopeId} />
+      </div>
+      {kept.length > 0 && (
+        <section
+          className="flex flex-col gap-2 px-4 pt-2 pb-4 group-has-data-[slot=experiment-live-detail]/experiments:hidden"
+          aria-labelledby="monitor-earlier-experiments-title"
+          data-testid="monitor-earlier-experiments"
+        >
+          <div className="flex flex-col gap-0.5">
+            <h2
+              id="monitor-earlier-experiments-title"
+              className="text-sm font-medium"
+            >
+              {t("monitor.experiments.earlier.title")}
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              {t("monitor.experiments.earlier.description")}
+            </p>
+          </div>
+          <Card
+            size="flush"
+            className="gap-0 divide-y divide-border overflow-hidden"
+          >
+            {kept.map((experiment) => (
+              <ExperimentRow
+                key={experiment.key}
+                experiment={experiment}
+                onOpen={() => openKey(experiment.key)}
+                actions={{
+                  onStatusChange: (status) =>
+                    update.mutate({ key: experiment.key, status }),
+                  onDelete: () => {
+                    if (
+                      window.confirm(
+                        t("experiments.deleteConfirm", { key: experiment.key }),
+                      )
+                    ) {
+                      del.mutate(experiment.key);
+                    }
+                  },
+                }}
+              />
+            ))}
+          </Card>
+        </section>
+      )}
+      {isError && !data && (
+        <p className="text-meta px-4 pb-4" role="status">
+          {t("monitor.experiments.earlier.unreadable")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** One project's tests: the org's rollout, or any Blocks v8 project, whose
  *  tests are content its editors already own. */
 function ProjectExperiments({ scopeId }: { scopeId: string }) {
   const views = useControlPlaneViews();
   const v8 = useBlocksV8Project(scopeId);
-  const { locator } = useProjectContext();
-  const studio = useStudioTools();
   const entity = useVirtualMCP(scopeId);
-  const site = resolveAgentSiteSlug(entity) ?? "";
-  // A site moved to Blocks v8 can still run a test Studio keeps, with its
-  // results: those stay here until none is left.
-  const studioTests = useQuery({
-    ...experimentsQuery(locator, studio, site),
-    enabled: v8 && !!site,
-    retry: false,
-  });
   if (storedExternalRegistration(entity?.metadata)) {
     return (
       <div className="px-4 pt-6 md:px-10">
@@ -333,27 +441,12 @@ function ProjectExperiments({ scopeId }: { scopeId: string }) {
       </div>
     );
   }
-  if (v8 && studioTests.isLoading) {
-    return (
-      <div className="flex flex-col gap-3 px-4 pt-6 md:px-10">
-        <Skeleton className="h-4 w-1/2" />
-        <Skeleton className="h-4 w-1/3" />
-      </div>
-    );
-  }
-  if (v8 && studioTests.data?.length) {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <ExperimentsTab virtualMcpId={scopeId} studioTests />
-      </div>
-    );
-  }
-  // What is live, read-only: the tests are edited in the Experiments app.
   if (v8) {
     return (
-      <div className="flex h-full min-h-0 flex-col">
-        <ProjectExperimentsLive virtualMcpId={scopeId} />
-      </div>
+      <LiveAndEarlierExperiments
+        scopeId={scopeId}
+        site={resolveAgentSiteSlug(entity) ?? ""}
+      />
     );
   }
   if (!experimentsTabVisible(views.experiments, v8)) {
