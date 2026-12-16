@@ -30,6 +30,13 @@ type CatalogItem = z.infer<typeof RegistryItemSchema>;
 /**
  * Store items Studio ships itself. Figma accepts only Claude Code's OAuth
  * client, so it signs in through a sandbox (see `signsInFromSandbox`).
+ *
+ * Meta advertises a DCR endpoint but rejects unknown clients ("Dynamic
+ * registration is not available for this client"), so the Meta Ads item
+ * carries deco's own Meta app as `oauth_config`. The OAuth proxy answers
+ * `/register` with that client id instead of calling Meta, and the
+ * authorize/token legs run as a public client with PKCE (Meta lists only
+ * `token_endpoint_auth_method: none`). An App ID is public; there is no secret.
  */
 const BUILT_IN_ITEMS: CatalogItem[] = [
   {
@@ -53,6 +60,51 @@ const BUILT_IN_ITEMS: CatalogItem[] = [
         friendly_name: "Official Figma MCP",
         has_remote: true,
         has_oauth: true,
+      },
+    },
+  },
+  {
+    id: "meta/ads-mcp",
+    name: "meta-ads",
+    title: "Official Meta Ads MCP",
+    description:
+      "Meta's own remote MCP server: read and manage ad accounts, campaigns, ad sets, ads, catalogs and insights.",
+    server: {
+      name: "meta-ads",
+      title: "Official Meta Ads MCP",
+      description:
+        "Meta's own remote MCP server: read and manage ad accounts, campaigns, ad sets, ads, catalogs and insights.",
+      icons: [{ src: "https://www.facebook.com/images/icons/meta_icon.png" }],
+      remotes: [{ type: "http", url: "https://mcp.facebook.com/ads" }],
+      websiteUrl:
+        "https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started",
+    },
+    _meta: {
+      "mcp.studio": {
+        verified: true,
+        friendly_name: "Official Meta Ads MCP",
+        has_remote: true,
+        has_oauth: true,
+        oauth_config: {
+          authorizationEndpoint: "https://www.facebook.com/v27.0/dialog/oauth",
+          tokenEndpoint: "https://graph.facebook.com/v27.0/oauth/access_token",
+          clientId: "945529330788181",
+          // What https://mcp.facebook.com/.well-known/oauth-protected-resource/ads
+          // advertises, which is also what the SDK requests.
+          scopes: [
+            "ads_management",
+            "ads_read",
+            "catalog_management",
+            "business_management",
+            "pages_show_list",
+            "pages_manage_ads",
+            "facebook_branded_content_ads_brand",
+            "instagram_basic",
+            "instagram_branded_content_ads_brand",
+            "ads_mcp_management",
+          ],
+          grantType: "authorization_code",
+        },
       },
     },
   },
