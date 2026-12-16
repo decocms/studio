@@ -37,13 +37,7 @@ import { allowedMcpAppUrl } from "@decocms/shared/mcp-apps/app-url";
 import { issueAppToken } from "@/hosted/app-token";
 import { betterAuthSigner } from "@/hosted/app-token-key";
 import { getSettings } from "@/settings";
-
-/**
- * A first-party app's token (hosted/app-token.ts) on Studio's call to that
- * app's connection (`connectionAppToken`): the app decides access from it
- * alone. Every other connection never gets one.
- */
-export const APP_TOKEN_HEADER = "x-deco-app-token";
+import { APP_TOKEN_HEADER } from "@/mcp-clients/url-security";
 
 /**
  * Strip `__binding` from configuration state values before embedding in JWTs.
