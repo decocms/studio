@@ -35,6 +35,18 @@ const flowSchema = z.object({
       avatarUrl: z.string().nullable(),
     }),
   ),
+  /** Accounts the user sees but may not share from, with the reason. */
+  blocked: z
+    .array(
+      z.object({
+        login: z.string(),
+        avatarUrl: z.string().nullable(),
+        reason: z.enum(["not_admin"]),
+      }),
+    )
+    .default([]),
+  /** Where an owner installs the App on a missing account. */
+  appInstallUrl: z.string().url().nullable().default(null),
 });
 
 const repositoryPageSchema = z.object({
@@ -105,12 +117,15 @@ export function GithubConnectDialog({
   flowId,
   initialInstallationId,
   returning,
+  requested = false,
   returnPath,
   onClose,
 }: {
   flowId: string;
   initialInstallationId?: number;
   returning: boolean;
+  /** GitHub reported an install request waiting for an organization owner. */
+  requested?: boolean;
   /** Where GitHub sends the person back to; Settings → Repositories by default. */
   returnPath?: string;
   onClose: () => void;
@@ -122,6 +137,9 @@ export function GithubConnectDialog({
   const [chosenInstallation, setSelectedInstallation] = useState<
     number | null | undefined
   >(undefined);
+  // The returned tab closes itself, so its notice is relayed to this one.
+  const [requestRelayed, setRequestRelayed] = useState(false);
+  const installRequested = requested || requestRelayed;
   const capabilities = useGitProviderCapabilities();
   const path = `/api/${encodeURIComponent(org.slug)}/git-providers/github/flows/${encodeURIComponent(flowId)}`;
   const channelName = `github-connect:${org.id}:${flowId}`;
@@ -163,7 +181,11 @@ export function GithubConnectDialog({
       };
       window.addEventListener("focus", refresh);
       channel.onmessage = (event: MessageEvent<unknown>) => {
-        if (event.data === "refresh" && !returning) {
+        if (
+          (event.data === "refresh" || event.data === "requested") &&
+          !returning
+        ) {
+          if (event.data === "requested") setRequestRelayed(true);
           void flow.refetch();
           channel.postMessage("ack");
         } else if (event.data === "ack" && returning) {
@@ -172,7 +194,7 @@ export function GithubConnectDialog({
           finish();
         }
       };
-      if (returning) channel.postMessage("refresh");
+      if (returning) channel.postMessage(requested ? "requested" : "refresh");
       return () => {
         window.removeEventListener("focus", refresh);
         channel.close();
@@ -283,34 +305,77 @@ export function GithubConnectDialog({
                     : "settings.repositories.githubRefreshFailed",
                 )}
               </p>
-            ) : flow.data.installations.length === 0 ? (
-              <div className="px-4 py-6 text-sm text-muted-foreground">
-                {t("settings.repositories.githubInstallHint")}
-              </div>
             ) : (
-              flow.data.installations.map((installation) => (
-                <Button
-                  key={installation.installationId}
-                  variant="ghost"
-                  disabled={busy || flow.isFetching}
-                  className="w-full h-auto rounded-none justify-start gap-3 px-4 py-3"
-                  onClick={() =>
-                    setSelectedInstallation(installation.installationId)
-                  }
-                >
-                  <Avatar
-                    url={installation.avatarUrl ?? undefined}
-                    fallback={<GitHubIcon size={16} />}
-                    size="sm"
-                    shape="circle"
-                    muted
-                  />
-                  <span className="flex-1 min-w-0 text-left truncate">
-                    {installation.login}
-                  </span>
-                  <ArrowRight size={16} />
-                </Button>
-              ))
+              <>
+                {installRequested && (
+                  <div
+                    role="status"
+                    className="border-b border-border bg-warning/10 px-4 py-3 text-sm"
+                  >
+                    {t("settings.repositories.githubInstallRequested")}{" "}
+                    <AppInstallLink url={flow.data.appInstallUrl} />
+                  </div>
+                )}
+                {flow.data.installations.length === 0 &&
+                  flow.data.blocked.length === 0 && (
+                    <div className="px-4 py-6 text-sm text-muted-foreground">
+                      {t("settings.repositories.githubInstallHint")}
+                    </div>
+                  )}
+                {flow.data.installations.map((installation) => (
+                  <Button
+                    key={installation.installationId}
+                    variant="ghost"
+                    disabled={busy || flow.isFetching}
+                    className="w-full h-auto rounded-none justify-start gap-3 px-4 py-3"
+                    onClick={() =>
+                      setSelectedInstallation(installation.installationId)
+                    }
+                  >
+                    <Avatar
+                      url={installation.avatarUrl ?? undefined}
+                      fallback={<GitHubIcon size={16} />}
+                      size="sm"
+                      shape="circle"
+                      muted
+                    />
+                    <span className="flex-1 min-w-0 text-left truncate">
+                      {installation.login}
+                    </span>
+                    <ArrowRight size={16} />
+                  </Button>
+                ))}
+                {flow.data.blocked.map((account) => (
+                  <div
+                    key={account.login}
+                    className="flex items-start gap-3 px-4 py-3"
+                  >
+                    <Avatar
+                      url={account.avatarUrl ?? undefined}
+                      fallback={<GitHubIcon size={16} />}
+                      size="sm"
+                      shape="circle"
+                      muted
+                    />
+                    <div className="flex-1 min-w-0 text-sm">
+                      <p className="truncate text-muted-foreground">
+                        {account.login}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {t("settings.repositories.githubBlockedNotAdmin", {
+                          account: account.login,
+                        })}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+                {!installRequested && (
+                  <p className="px-4 py-3 text-xs text-muted-foreground">
+                    {t("settings.repositories.githubMissingAccountHint")}{" "}
+                    <AppInstallLink url={flow.data.appInstallUrl} />
+                  </p>
+                )}
+              </>
             )}
           </div>
         )}
@@ -360,6 +425,21 @@ export function GithubConnectDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The App's public install page, which only an account owner can complete. */
+function AppInstallLink({ url }: { url: string | null }) {
+  if (!url) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="break-all text-foreground underline underline-offset-2"
+    >
+      {url.replace(/^https:\/\//, "")}
+    </a>
   );
 }
 
@@ -491,6 +571,11 @@ function RepositoryGrantPicker({
             </p>
           )}
         </div>
+      )}
+      {!repositories.isPending && account && (
+        <p className="text-xs text-muted-foreground">
+          {t("settings.repositories.githubRepoNotSelectedHint", { account })}
+        </p>
       )}
       {(repositories.isError || changed) && (
         <p role="alert" className="text-sm text-destructive">

@@ -288,6 +288,8 @@ export const common = {
     "O login com {name} não está configurado neste Studio.",
   "common.connectLink.gitFailed":
     "O {name} não terminou de conectar. Tente de novo.",
+  "common.connectLink.gitRequested":
+    "Pedido de instalação enviado. Um owner da organização no {name} precisa aprová-lo antes que você possa conectá-la aqui.",
   "common.connectWp.title": "Conectar seu site WordPress",
   "common.connectWp.description":
     "Digite o endereço do seu site. O WordPress vai pedir que você aprove o Dex, e então o Dex consegue editar as páginas e os posts do seu site.",

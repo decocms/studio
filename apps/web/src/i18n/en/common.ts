@@ -277,6 +277,8 @@ export const common = {
   "common.connectLink.gitUnavailable":
     "{name} sign-in isn't set up on this Studio.",
   "common.connectLink.gitFailed": "{name} didn't finish connecting. Try again.",
+  "common.connectLink.gitRequested":
+    "Install request sent. An owner of the {name} organization must approve it before you can connect it here.",
   "common.connectWp.title": "Connect your WordPress site",
   "common.connectWp.description":
     "Enter your site's address. WordPress will ask you to approve Dex, and then Dex can edit your site's pages and posts.",

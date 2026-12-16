@@ -629,6 +629,67 @@ test("installation setup continues authorization with a fresh single-use state",
   ).toBe("invalid_state");
 });
 
+test("an install waiting for an organization owner's approval says so after authorization", async ({
+  authedPage,
+}) => {
+  const { page, orgSlug } = authedPage;
+  const flow = await seedFlow(authedPage);
+  async function installAndReturn(returnTo: string, setupQuery: string) {
+    const install = await page.request.get(
+      `/api/${orgSlug}/git-providers/github/install?returnTo=${encodeURIComponent(returnTo)}`,
+      { maxRedirects: 0 },
+    );
+    const state = new URL(install.headers().location!).searchParams.get(
+      "state",
+    );
+    const setup = await page.request.get(
+      `/api/_git/github/setup?state=${state}&${setupQuery}`,
+      { maxRedirects: 0 },
+    );
+    const authorize = new URL(setup.headers().location!);
+    expect(authorize.pathname).toBe("/login/oauth/authorize");
+    const code = randomUUID();
+    expect(
+      (
+        await page.request.post(`${fixtureOrigin}/__admin/github-codes`, {
+          data: { code, token: flow.token },
+        })
+      ).ok(),
+    ).toBe(true);
+    const callback = await page.request.get(
+      `/api/_git/github/callback?state=${authorize.searchParams.get("state")}&code=${code}`,
+      { maxRedirects: 0 },
+    );
+    const destination = new URL(callback.headers().location!);
+    expect(destination.searchParams.has("git_error")).toBe(false);
+    expect(destination.searchParams.get("git_flow")).toBe(flow.id);
+    return destination;
+  }
+  const chooser = `/${orgSlug}/settings/repositories?git_flow=${flow.id}`;
+  // GitHub sends no installation: none exists until an owner approves.
+  const requested = await installAndReturn(chooser, "setup_action=request");
+  expect(requested.searchParams.get("git_notice")).toBe("requested");
+  await page.goto(requested.pathname + requested.search);
+  const notice = page.getByRole("dialog").getByRole("status");
+  await expect(notice).toContainText(
+    "An owner of the GitHub organization must approve it",
+  );
+  await expect(
+    notice.getByRole("link", {
+      name: "github.com/apps/studio-e2e/installations/new",
+    }),
+  ).toHaveAttribute(
+    "href",
+    "https://github.com/apps/studio-e2e/installations/new",
+  );
+  // A completed install clears a notice left from an earlier request.
+  const installed = await installAndReturn(
+    `${chooser}&git_notice=requested`,
+    "setup_action=install&installation_id=1",
+  );
+  expect(installed.searchParams.has("git_notice")).toBe(false);
+});
+
 test("unknown callback errors show a safe message and a successful return clears it", async ({
   authedPage: { page, orgSlug },
 }) => {
@@ -833,9 +894,23 @@ test("access to a collaborator's personal installation does not authorize sharin
   await expect(
     dialog.getByRole("button", { name: ownOrg.account.login, exact: true }),
   ).toBeVisible();
+  // Shown, so the user learns why, but never as a choice.
+  expect(body.blocked).toEqual([
+    {
+      login: collaborator.account.login,
+      avatarUrl: null,
+      accountType: "User",
+      reason: "not_admin",
+    },
+  ]);
   await expect(
-    dialog.getByText(collaborator.account.login, { exact: true }),
+    dialog.getByRole("button", { name: collaborator.account.login }),
   ).toHaveCount(0);
+  await expect(
+    dialog.getByText(
+      `O app do GitHub está instalado em ${collaborator.account.login}, mas você não é admin`,
+    ),
+  ).toBeVisible();
   await authedPage.page.screenshot({
     path: testInfo.outputPath("github-owner-chooser.png"),
     animations: "disabled",
@@ -867,6 +942,15 @@ test("an organization member shares only the repositories they administer", asyn
   expect(
     listed.installations.map((item: { login: string }) => item.login),
   ).toEqual([owned, member, personal].map((item) => item.account.login));
+  expect(
+    listed.blocked.map((item: { login: string; reason: string }) => [
+      item.login,
+      item.reason,
+    ]),
+  ).toEqual([[external.account.login, "not_admin"]]);
+  expect(listed.appInstallUrl).toBe(
+    "https://github.com/apps/studio-e2e/installations/new",
+  );
   const choices = await (
     await page.request.get(
       `${flow.path}/repositories?installationId=${member.id}`,

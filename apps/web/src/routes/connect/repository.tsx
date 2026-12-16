@@ -164,6 +164,7 @@ function ConnectRepository({ provider }: { provider: GitProviderKind }) {
         flowId={search.git_flow}
         initialInstallationId={search.git_installation}
         returning={search.git_return === true}
+        requested={search.git_notice === "requested"}
         returnPath={returnPath}
         onClose={() => void navigate({ to: ".", search: {}, replace: true })}
       />
@@ -243,7 +244,9 @@ function ConnectRepository({ provider }: { provider: GitProviderKind }) {
                 ? t("common.connectLink.failed", { error: start.error.message })
                 : search.git_error
                   ? t("common.connectLink.gitFailed", { name })
-                  : undefined
+                  : search.git_notice === "requested"
+                    ? t("common.connectLink.gitRequested", { name })
+                    : undefined
         }
       >
         {!leaving && <SignedInAsNote email={email} />}

@@ -763,6 +763,7 @@ export function RepositoriesContent({
           flowId={search.git_flow}
           initialInstallationId={search.git_installation}
           returning={search.git_return === true}
+          requested={search.git_notice === "requested"}
           onClose={() =>
             void navigate({
               to: ".",
@@ -772,6 +773,7 @@ export function RepositoriesContent({
                 git_installation: undefined,
                 git_return: undefined,
                 git_error: undefined,
+                git_notice: undefined,
               }),
               replace: true,
             })

@@ -109,6 +109,35 @@ function installationSettingsUrl(installation: {
   return `https://github.com${path}`;
 }
 
+function githubAppInstallUrl(slug: string): string {
+  return `https://github.com/apps/${encodeURIComponent(slug)}/installations/new`;
+}
+
+type GitNotice = "requested";
+
+/**
+ * The post-flow destination with a notice for the page, such as an install
+ * that now waits for an organization owner's approval.
+ */
+export function withGitNotice(
+  returnTo: string,
+  notice: GitNotice | null,
+): string {
+  const url = new URL(returnTo, "http://return.invalid");
+  url.searchParams.delete("git_notice");
+  if (notice) url.searchParams.set("git_notice", notice);
+  return sanitizeReturnTo(`${url.pathname}${url.search}${url.hash}`);
+}
+
+/**
+ * What GitHub's `setup_action` on the App's setup URL means for the page.
+ * `request`: the organization requires an owner to approve installs, so the
+ * user only sent a request and no installation exists yet.
+ */
+export function setupNotice(setupAction: string | undefined): GitNotice | null {
+  return setupAction === "request" ? "requested" : null;
+}
+
 function callbackUrl(provider: GitProviderKind): string {
   return `${getPublicUrl()}/api/_git/${provider}/callback`;
 }
@@ -238,9 +267,7 @@ export const createGitProviderRoutes = () => {
       host: "github.com",
       returnTo: sanitizeReturnTo(c.req.query("returnTo")),
     });
-    const url = new URL(
-      `https://github.com/apps/${encodeURIComponent(config.slug)}/installations/new`,
-    );
+    const url = new URL(githubAppInstallUrl(config.slug));
     url.searchParams.set("state", state);
     return c.redirect(url.toString());
   });
@@ -262,18 +289,28 @@ export const createGitProviderRoutes = () => {
     if (!flow) return c.json({ error: "flow_expired" }, 410);
     const appAuth = getGithubAppAuth();
     if (!appAuth) return c.json({ error: "not_configured" }, 503);
+    const config = readGithubAppConfig();
     try {
-      const installations = await appAuth.listConnectableInstallations(
-        flow.id,
-        await ctx.vault.decrypt(flow.encrypted_access_token),
-      );
+      const { connectable, blocked } =
+        await appAuth.listConnectableInstallations(
+          flow.id,
+          await ctx.vault.decrypt(flow.encrypted_access_token),
+        );
       return c.json({
-        installations: installations.map((installation) => ({
+        installations: connectable.map((installation) => ({
           installationId: installation.installationId,
           login: installation.login,
           avatarUrl: installation.avatarUrl,
           accountType: installation.accountType,
         })),
+        blocked: blocked.map((installation) => ({
+          login: installation.login,
+          avatarUrl: installation.avatarUrl,
+          accountType: installation.accountType,
+          reason: installation.reason,
+        })),
+        // Where an owner installs the App on an account that is missing.
+        appInstallUrl: config ? githubAppInstallUrl(config.slug) : null,
         expiresAt: flow.expires_at,
       });
     } catch {
@@ -605,7 +642,10 @@ gitProviderCallbackRoutes.get("/github/callback", async (c) => {
  * GitHub App "Setup URL": reached after the user installs/updates the App.
  * The installation id in the query is unauthenticated, so it is NOT trusted —
  * we bounce straight into the OAuth proof, which lists only
- * installations the user can actually see.
+ * installations the user can actually see. When the organization requires
+ * owner approval, GitHub arrives with `setup_action=request` and no
+ * installation: the page then says the request waits for an owner instead of
+ * showing an unexplained empty chooser.
  */
 gitProviderCallbackRoutes.get("/github/setup", async (c) => {
   const ctx = await ContextFactory.create(c.req.raw);
@@ -616,7 +656,10 @@ gitProviderCallbackRoutes.get("/github/setup", async (c) => {
   const { returnTo, state } = consumed;
   const config = readGithubAppConfig();
   if (!config) return c.redirect(finish(returnTo, "not_configured"));
-  const next = await ctx.storage.gitProviderOAuthStates.create(state);
+  const next = await ctx.storage.gitProviderOAuthStates.create({
+    ...state,
+    returnTo: withGitNotice(returnTo, setupNotice(c.req.query("setup_action"))),
+  });
   return c.redirect(
     githubAuthorizeUrl({
       clientId: config.clientId,

@@ -213,6 +213,18 @@ export interface GithubInstallation {
   htmlUrl: string | null;
 }
 
+/**
+ * Why a visible installation is not offered. `not_admin`: the user administers
+ * none of the repositories the App reaches there, and only a repository admin
+ * may delegate one.
+ */
+export type BlockedInstallationReason = "not_admin";
+
+export interface ConnectableInstallations {
+  connectable: GithubInstallation[];
+  blocked: (GithubInstallation & { reason: BlockedInstallationReason })[];
+}
+
 interface InstallationJson {
   id?: unknown;
   html_url?: unknown;
@@ -470,7 +482,9 @@ export class GithubAppAuth {
    * proves they administer nothing. GitHub lists an installation whenever the
    * user can see a single repository in it, and seeing a repository is not
    * authority over it, so a collaborator's personal account or an
-   * organization they merely belong to is left out.
+   * organization they merely belong to is left out. Those come back as
+   * `blocked`, so the chooser can say why an account the user expects is
+   * missing instead of leaving it out silently.
    *
    * One `GET /user/installations` plus one repository page per installation,
    * bounded in parallel; that page seeds the picker's cache, so opening a
@@ -480,11 +494,11 @@ export class GithubAppAuth {
   async listConnectableInstallations(
     flowId: string,
     userToken: string,
-  ): Promise<GithubInstallation[]> {
+  ): Promise<ConnectableInstallations> {
     this.flowAccess.forget(flowId);
     const installations = await this.listUserInstallations(userToken);
     this.flowAccess.rememberInstallations(flowId, installations);
-    const connectable = await mapBounded(installations, 4, async (item) => {
+    const checked = await mapBounded(installations, 4, async (item) => {
       const first = await this.repositoryPage(
         userToken,
         item.installationId,
@@ -497,9 +511,16 @@ export class GithubAppAuth {
           installationAccess([first]),
         );
       }
-      return provesNothingDelegable(first) ? null : item;
+      return { item, blocked: provesNothingDelegable(first) };
     });
-    return connectable.filter((item) => item !== null);
+    return {
+      connectable: checked
+        .filter((entry) => !entry.blocked)
+        .map((entry) => entry.item),
+      blocked: checked
+        .filter((entry) => entry.blocked)
+        .map((entry) => ({ ...entry.item, reason: "not_admin" as const })),
+    };
   }
 
   /**

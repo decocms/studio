@@ -432,3 +432,95 @@ describe("GithubAppAuth.installationToken", () => {
     });
   }
 });
+
+describe("GithubAppAuth.listConnectableInstallations", () => {
+  const privateKeyPem = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  }).privateKey;
+
+  /** A GitHub that lists three installations to one user token. */
+  function fakeGithub() {
+    const repositories: Record<
+      string,
+      { id: number; full_name: string; permissions: { admin: boolean } }[]
+    > = {
+      "11": [{ id: 1, full_name: "own-org/a", permissions: { admin: true } }],
+      "22": [
+        { id: 2, full_name: "member-org/b", permissions: { admin: false } },
+        { id: 3, full_name: "member-org/c", permissions: { admin: false } },
+      ],
+      "33": [],
+    };
+    return Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/user/installations") {
+          return Response.json({
+            installations: [
+              {
+                id: 11,
+                account: { id: 1, login: "own-org", type: "Organization" },
+              },
+              {
+                id: 22,
+                account: { id: 2, login: "member-org", type: "Organization" },
+              },
+              {
+                id: 33,
+                account: { id: 3, login: "empty-org", type: "Organization" },
+              },
+            ],
+          });
+        }
+        const match = /^\/user\/installations\/(\d+)\/repositories$/.exec(
+          url.pathname,
+        );
+        const listed = match ? repositories[match[1]!] : undefined;
+        if (!listed) return new Response("not found", { status: 404 });
+        return Response.json({
+          total_count: listed.length,
+          repositories: listed,
+        });
+      },
+    });
+  }
+
+  test("returns installations the user administers nothing in as blocked, with the reason", async () => {
+    const server = fakeGithub();
+    try {
+      const auth = new GithubAppAuth(
+        {
+          appId: "1",
+          privateKeyPem,
+          clientId: "c",
+          clientSecret: "s",
+          slug: "studio",
+        },
+        { apiBaseUrl: server.url.origin },
+      );
+      const { connectable, blocked } = await auth.listConnectableInstallations(
+        "flow",
+        "synthetic-user-token",
+      );
+      expect(connectable.map((item) => item.login)).toEqual(["own-org"]);
+      expect(
+        blocked.map((item) => ({ login: item.login, reason: item.reason })),
+      ).toEqual([
+        { login: "member-org", reason: "not_admin" },
+        { login: "empty-org", reason: "not_admin" },
+      ]);
+      // A blocked installation still cannot be connected through the picker.
+      const access = await auth.repositoryAccess(
+        "flow",
+        "synthetic-user-token",
+        22,
+      );
+      expect(access).toEqual({ repositories: [], nonAdminCount: 2 });
+    } finally {
+      server.stop(true);
+    }
+  });
+});

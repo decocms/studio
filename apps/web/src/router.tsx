@@ -426,6 +426,7 @@ const connectRepoRoute = createRoute({
         .optional()
         .catch(undefined),
       git_return: z.boolean().optional().catch(undefined),
+      git_notice: z.enum(["requested"]).optional().catch(undefined),
     }),
   ),
 });
@@ -1771,6 +1772,7 @@ const settingsRepositoriesRoute = createRoute({
       .optional()
       .catch(undefined),
     git_return: z.boolean().optional().catch(undefined),
+    git_notice: z.enum(["requested"]).optional().catch(undefined),
   }),
   pendingComponent: settingsGroupPendingComponent("repositories"),
   component: lazyRouteComponent(

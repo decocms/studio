@@ -178,6 +178,14 @@ export const settings = {
     "Choose your personal GitHub account, or an organization where you administer repositories, to share with {organization}. Members with repository permissions in Studio can use this connection.",
   "settings.repositories.githubInstallHint":
     "Nothing here is yours to share yet. Install the GitHub App on your personal account or on repositories you administer, or ask an account owner to connect it to Studio. A repository you only collaborate on is not yours to share.",
+  "settings.repositories.githubMissingAccountHint":
+    "Organization missing? The GitHub App isn't installed there yet. An owner of the organization must install it, then use Check access:",
+  "settings.repositories.githubBlockedNotAdmin":
+    "The GitHub App is installed on {account}, but you aren't an admin of any repository it can reach there, and GitHub only lets repository admins share access. Ask an admin of the repository to connect it, or an owner of {account} to make you an admin of it.",
+  "settings.repositories.githubInstallRequested":
+    "Install request sent. An owner of the GitHub organization must approve it before it shows up here (GitHub notifies them), then use Check access. They can also install it directly:",
+  "settings.repositories.githubRepoNotSelectedHint":
+    "Repository missing? If the GitHub App only reaches selected repositories in {account}, an owner of {account} must add it to the App's repository access.",
   "settings.repositories.installGithubAccount": "Install on another account",
   "settings.repositories.checkGithubAccess": "Check access",
   "settings.repositories.switchGithubUser": "Use another GitHub login",
