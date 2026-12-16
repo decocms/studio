@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { APP_TOKEN_HEADER } from "@/mcp-clients/url-security";
 import { getWellKnownEditorConnection } from "@decocms/shared/sdk";
 import type { StudioContext } from "@/core/studio-context";
 import {
-  APP_TOKEN_HEADER,
   buildAuthorizationHeaderValue,
   allowlistedAppFor,
   appTokenCacheKey,
