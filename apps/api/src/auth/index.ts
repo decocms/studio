@@ -28,6 +28,7 @@ import {
 } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { APIError } from "better-auth/api";
+import { AUTH_IP_ADDRESS_OPTIONS } from "./client-ip";
 import { mcpOAuthBeforeHook } from "./mcp-consent";
 import { mcpOAuthProviderOptions } from "./mcp-oauth";
 import { mcpSession } from "./mcp-session";
@@ -627,6 +628,8 @@ export const auth = betterAuth({
       // (the 1.7 upgrade PR's deploy plan has the follow-up).
       validateSchema: false,
     },
+    // Client IP for rate-limit keys and session.ipAddress. See client-ip.ts.
+    ipAddress: AUTH_IP_ADDRESS_OPTIONS,
   },
 
   // Auth providers from AUTH_* env vars
