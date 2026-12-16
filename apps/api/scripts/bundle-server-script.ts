@@ -77,6 +77,8 @@ const ALWAYS_INCLUDE = [
   // version and nests the rest under their consuming package's
   // node_modules/<dep>/, where Node's resolution walk finds them first.
   "better-auth",
+  "@better-auth/api-key",
+  "@better-auth/oauth-provider",
   "@better-auth/sso",
   // Inlined, tsyringe (via @simplewebauthn/server) ran before reflect-metadata: 4.587.0 crashed on boot.
   "@better-auth/passkey",

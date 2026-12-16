@@ -8,6 +8,7 @@ import {
   setSystemTime,
 } from "bun:test";
 import { sql } from "kysely";
+import { hashOAuthToken } from "../../auth/mcp-session";
 import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import {
   getCachedBuiltinRoleStatements,
@@ -715,12 +716,12 @@ describe("permission requests", () => {
       const id = await connection("conn_to_studio");
       const now = new Date();
       await sql`
-        INSERT INTO "oauthApplication" (id, name, "clientId", "redirectUrls", type, "createdAt", "updatedAt")
-        VALUES ('app_1', 'client', 'client_1', 'https://studio.example.com/cb', 'public', ${now}, ${now})
+        INSERT INTO "oauthClient" (id, "clientId", "redirectUris", "createdAt", "updatedAt")
+        VALUES ('app_1', 'client_1', '["https://studio.example.com/cb"]'::jsonb, ${now}, ${now})
       `.execute(database.db);
       await sql`
-        INSERT INTO "oauthAccessToken" (id, "accessToken", "refreshToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "clientId", "userId", scopes, "createdAt", "updatedAt")
-        VALUES ('oat_1', ${`provider_token_${id}`}, 'refresh_1', ${now}, ${now}, 'client_1', ${OWNER}, 'openid', ${now}, ${now})
+        INSERT INTO "oauth2AccessToken" (id, token, "clientId", "userId", scopes, "expiresAt", "createdAt")
+        VALUES ('oat_1', ${hashOAuthToken(`provider_token_${id}`)}, 'client_1', ${OWNER}, '["openid"]'::jsonb, ${now}, ${now})
       `.execute(database.db);
       expect(await grant(id)).toEqual(notGranted);
       // Nor one whose fallback token is Studio's, or that points at Studio.

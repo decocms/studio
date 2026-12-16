@@ -609,7 +609,10 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
             ? listApiKeysForUser(auth, userId, options)
             : { keys: [], nextCursor: null };
         }
-        return pageApiKeys(await auth.api.listApiKeys(sessionArgs), options);
+        return pageApiKeys(
+          (await auth.api.listApiKeys(sessionArgs)).apiKeys,
+          options,
+        );
       },
 
       get: async (keyId) => {
@@ -658,7 +661,8 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
             valid?: boolean;
             key?: {
               id: string;
-              userId: string;
+              // The owning user (the column is still `userId`, see auth/schema-options.ts).
+              referenceId: string;
               metadata?: Record<string, unknown> | null;
               permissions?: Permission | null;
             } | null;
@@ -690,7 +694,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
           }
           return {
             id: result.key.id,
-            userId: result.key.userId,
+            userId: result.key.referenceId,
             permissions: result.key.permissions ?? {},
             metadata,
           };
@@ -1076,7 +1080,7 @@ async function authenticateRequest(
         } | null>,
     );
 
-    // Better Auth's getMcpSession returns the token row without checking expiry.
+    // getMcpSession (auth/mcp-session.ts) leaves the expiry check to the caller.
     if (session && isTokenUsable(session, new Date())) {
       const userId = session.userId;
 
@@ -1303,7 +1307,8 @@ async function authenticateRequest(
         key?: {
           id: string;
           name?: string | null;
-          userId: string;
+          // The owning user (the column is still `userId`, see auth/schema-options.ts).
+          referenceId: string;
           metadata?: { organization?: OrganizationContext };
           permissions?: Permission;
           expiresAt?: Date | string | null;
@@ -1334,7 +1339,7 @@ async function authenticateRequest(
 
         // Look up user's organization role for admin/owner bypass
         let role: string | undefined;
-        const userId = result.key.userId;
+        const userId = result.key.referenceId;
         if (userId && orgMetadata?.id) {
           role = await resolveAndCacheRole(
             db,
@@ -1370,13 +1375,13 @@ async function authenticateRequest(
           apiKeyId: result.key.id,
           // On-behalf-of fully replaces the principal (id + role) so user/role
           // stay consistent; the actor never inherits the key owner's role.
-          user: onBehalfOf ?? { id: result.key.userId, role },
+          user: onBehalfOf ?? { id: userId, role },
           role: onBehalfOf ? onBehalfOf.role : role,
           permissions, // Store the API key's permissions
           apiKey: {
             id: result.key.id,
             name: result.key.name ?? "",
-            userId: result.key.userId,
+            userId,
             metadata: result.key.metadata as
               | Record<string, unknown>
               | undefined,

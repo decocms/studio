@@ -2,7 +2,7 @@
  * Better Auth Configuration for deco Studio
  *
  * Provides:
- * - MCP OAuth 2.1 server (via MCP plugin)
+ * - MCP OAuth 2.1 server (via the OAuth provider plugin, see mcp-oauth.ts)
  * - API Key management (via API Key plugin)
  * - Role-based access control (via Admin plugin)
  *
@@ -13,22 +13,28 @@ import { JWT_PLUGIN_OPTIONS } from "./jwt-plugin-options";
 import { randomBytes } from "crypto";
 import { getSettings } from "../settings";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
+import { apiKey } from "@better-auth/api-key";
+import { oauthProvider } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { sso } from "@better-auth/sso";
 import { organization } from "better-auth/plugins";
 import { betterAuth, BetterAuthOptions } from "better-auth";
 import {
   admin as adminPlugin,
-  apiKey,
   jwt,
   magicLink,
-  mcp,
   openAPI,
   OrganizationOptions,
 } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { APIError } from "better-auth/api";
 import { mcpOAuthBeforeHook } from "./mcp-consent";
+import { mcpOAuthProviderOptions } from "./mcp-oauth";
+import { mcpSession } from "./mcp-session";
+import {
+  API_KEY_SCHEMA_OPTIONS,
+  ORGANIZATION_SCHEMA_OPTIONS,
+} from "./schema-options";
 import {
   adminAc as systemAdminAc,
   defaultRoles as systemDefaultRoles,
@@ -138,6 +144,20 @@ const owner = ac.newRole(builtinRoleStatements.owner as NewRoleArg) as Role;
 // makes Better Auth refuse a custom role named `bot` and ignore a stale row.
 const bot = ac.newRole(builtinRoleStatements[BOT_ROLE] as NewRoleArg) as Role;
 
+/**
+ * The base URL's origin. It is the `iss` the JWT plugin signs with by default
+ * and the issuer the removed mcp() plugin advertised, so MCP clients keep
+ * finding the authorization server at `/.well-known/oauth-authorization-server`.
+ */
+function oauthIssuer(): string | undefined {
+  try {
+    return new URL(getBaseUrl()).origin;
+  } catch {
+    // An invalid base URL (tests without PORT) keeps the plugin's default.
+    return undefined;
+  }
+}
+
 const scopes = Object.values(getToolsByCategory())
   .map((tool) => tool.map((t) => `self:${t.name}`))
   .flat();
@@ -147,7 +167,7 @@ const scopes = Object.values(getToolsByCategory())
  * the `/api/_admin/*` middleware (apps/api/src/api/routes/admin.ts) on each
  * verified admin's first request. Better Auth's admin plugin shallow-spreads
  * the options object it's given at plugin-init time, so `adminUserIds` below
- * keeps a reference to THIS array — `hasPermission` (better-auth 1.4.22,
+ * keeps a reference to THIS array — `hasPermission` (better-auth 1.7.30,
  * plugins/admin/has-permission.mjs) reads `options.adminUserIds.includes(id)`
  * at call time, so pushing here is visible immediately. Push-only and
  * per-process: it rebuilds empty on every restart, so revocation (removing an
@@ -384,7 +404,7 @@ const plugins = [
     creatorRole: "owner",
     allowUserToCreateOrganization: true, // Users can create organizations by default
     dynamicAccessControl: {
-      enabled: true,
+      ...ORGANIZATION_SCHEMA_OPTIONS.dynamicAccessControl,
       maximumRolesPerOrganization: MAX_ROLES_PER_ORGANIZATION,
     },
     roles: {
@@ -397,22 +417,19 @@ const plugins = [
     invitationExpiresIn: 7 * 24 * 60 * 60, // 7 days (Better Auth default is 48h)
   }),
 
-  // MCP plugin for OAuth 2.1 server
-  // https://www.better-auth.com/docs/plugins/mcp
-  mcp({
-    loginPage: "/login",
-    // Note: Authorization page (/authorize) is served as static HTML
-    // Better Auth will redirect there based on loginPage flow
-    // Tool scopes stay unadvertised: clients request them all, and the URL overflows the proxy (502).
-    oidcConfig: {
-      scopes: scopes,
-      loginPage: "/login",
-    },
-  }),
+  // OAuth 2.1 authorization server for MCP clients and the CLI
+  // https://www.better-auth.com/docs/plugins/oauth-provider
+  // Endpoints live under /api/auth/oauth2/*; the old /api/auth/mcp/* paths
+  // are rewritten to them in api/routes/mcp-oauth-compat.ts.
+  oauthProvider(mcpOAuthProviderOptions(scopes)),
+
+  // `auth.api.getMcpSession`, which the removed mcp() plugin provided.
+  mcpSession(),
 
   // API Key plugin for direct tool access
   // https://www.better-auth.com/docs/plugins/api-key
   apiKey({
+    ...API_KEY_SCHEMA_OPTIONS,
     enableMetadata: true,
     maximumNameLength: 64,
     keyExpiration: {
@@ -451,7 +468,12 @@ const plugins = [
   // JWT plugin for issuing tokens with custom payloads
   // https://www.better-auth.com/docs/plugins/jwt
   // Used by proxy routes to issue short-lived tokens with connection metadata
-  jwt(JWT_PLUGIN_OPTIONS),
+  // The OAuth provider takes its issuer from here; without it the issuer would
+  // be `<base>/api/auth`. The JWT plugin's own default is this same origin.
+  jwt({
+    ...JWT_PLUGIN_OPTIONS,
+    jwt: { ...JWT_PLUGIN_OPTIONS.jwt, issuer: oauthIssuer() },
+  }),
 
   sso({
     ...(authConfig.ssoConfig ? createSSOConfig(authConfig.ssoConfig) : {}),
@@ -576,9 +598,18 @@ export const auth = betterAuth({
   // Better Auth can use the dialect directly
   database,
 
-  // The default of 100 truncated `organization.list` for large memberships.
   advanced: {
-    database: { defaultFindManyLimit: 500 },
+    database: {
+      // The default of 100 truncated `organization.list` for large memberships.
+      defaultFindManyLimit: 500,
+      // Better Auth 1.7 checks on first use that every table and column its
+      // config expects exists, and fails all auth requests if one is missing.
+      // Off for the release that moves to 1.7, so a mismatch the migration
+      // didn't catch degrades one feature instead of all logins. Turn it back
+      // on once that release has run in production
+      // (the 1.7 upgrade PR's deploy plan has the follow-up).
+      validateSchema: false,
+    },
   },
 
   // Auth providers from AUTH_* env vars

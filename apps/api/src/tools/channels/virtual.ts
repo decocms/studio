@@ -12,7 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
-import { defaultKeyHasher } from "better-auth/plugins";
+import { defaultKeyHasher } from "@better-auth/api-key";
 import { z } from "zod";
 import { checkApiKeyPermission } from "@/auth/api-key-permissions";
 import type { StudioContext } from "@/core/studio-context";

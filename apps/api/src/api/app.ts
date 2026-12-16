@@ -1093,9 +1093,11 @@ const prometheusSerializer = new PrometheusSerializer();
 
 // Mount OAuth discovery metadata endpoints (shared across instances)
 import {
-  oAuthDiscoveryMetadata,
-  oAuthProtectedResourceMetadata,
-} from "better-auth/plugins";
+  oauthProviderAuthServerMetadata,
+  oauthProviderOpenIdConfigMetadata,
+} from "@better-auth/oauth-provider";
+import { mcpProtectedResourceMetadata } from "../auth/mcp-oauth";
+import { createMcpOAuthCompatRoutes } from "./routes/mcp-oauth-compat";
 import { MiddlewareHandler } from "hono/types";
 import {
   getToolsByCategory,
@@ -1124,18 +1126,21 @@ const DBOS_QUEUE_NAMES = new Set([
   BACKGROUND_TOOLS_QUEUE,
   GITHUB_READS_QUEUE,
 ]);
-const getHandleOAuthProtectedResourceMetadata = () =>
-  oAuthProtectedResourceMetadata(auth);
-const getHandleOAuthDiscoveryMetadata = () => oAuthDiscoveryMetadata(auth);
+const getHandleOAuthDiscoveryMetadata = () =>
+  oauthProviderAuthServerMetadata(auth);
+const getHandleOpenIdConfiguration = () =>
+  oauthProviderOpenIdConfigMetadata(auth);
 
-/**
- * Resource server metadata type
- */
-interface ResourceServerMetadata {
-  resource: string;
-  scopes_supported: string[];
-  bearer_methods_supported: string[];
-  resource_signing_alg_values_supported: string[];
+/** A client's registered token endpoint auth method, for mcp-oauth-compat. */
+async function oauthClientAuthMethod(clientId: string): Promise<string | null> {
+  const ctx = await auth.$context;
+  const client = await ctx.adapter.findOne<{
+    tokenEndpointAuthMethod?: string | null;
+  }>({
+    model: "oauthClient",
+    where: [{ field: "clientId", value: clientId }],
+  });
+  return client?.tokenEndpointAuthMethod ?? null;
 }
 
 /**
@@ -1707,8 +1712,20 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Auth routes (API key management via web UI)
   app.route("/api/auth/custom/mcp-consent", mcpConsentRoutes);
-  // Served here: the mcp() plugin advertises this path but has no handler.
+  // The userinfo path the removed mcp() plugin advertised.
   app.route("/api/auth/mcp/userinfo", mcpUserinfoRoutes);
+  // Old /api/auth/mcp/* paths and request shapes onto the OAuth provider.
+  app.route(
+    "/",
+    createMcpOAuthCompatRoutes(
+      (request) => auth.handler(request),
+      oauthClientAuthMethod,
+    ),
+  );
+  // Discovery the removed mcp() plugin served under /api/auth.
+  app.get("/api/auth/.well-known/oauth-authorization-server", (c) =>
+    getHandleOAuthDiscoveryMetadata()(c.req.raw),
+  );
   app.route("/api/auth/custom", authRoutes);
 
   // Fence off the raw Better Auth admin plugin (/api/auth/admin/*) from
@@ -1784,11 +1801,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   const betterAuthProtectedResourceHandler: MiddlewareHandler<Env> = async (
     c,
   ) => {
-    const handleOAuthProtectedResourceMetadata =
-      getHandleOAuthProtectedResourceMetadata();
-    const res = await handleOAuthProtectedResourceMetadata(c.req.raw);
-    const data = (await res.json()) as ResourceServerMetadata;
-    return Response.json(data, res);
+    const { options } = await auth.$context;
+    return Response.json(mcpProtectedResourceMetadata(String(options.baseURL)));
   };
   app.use(
     "/mcp/:gateway?/:connectionId/.well-known/oauth-protected-resource/*",
@@ -1812,6 +1826,16 @@ export async function createApp(options: CreateAppOptions = {}) {
     "/.well-known/oauth-authorization-server/*/:gateway?/:connectionId?",
     authorizationServerHandler,
   );
+  // The issuer is Studio's origin, so clients look for its metadata at the
+  // root (RFC 8414, OIDC Discovery).
+  app.get(
+    "/.well-known/oauth-authorization-server",
+    authorizationServerHandler,
+  );
+  app.get("/.well-known/openid-configuration", async (c) => {
+    const res = await getHandleOpenIdConfiguration()(c.req.raw);
+    return Response.json(await res.json(), res);
+  });
 
   // ============================================================================
   // StudioContext Injection Middleware

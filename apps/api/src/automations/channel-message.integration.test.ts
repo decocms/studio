@@ -59,7 +59,7 @@ import {
   SHARE_KEY_TOOLS,
   shareKeyMetadata,
 } from "../tools/channels/virtual";
-import { defaultKeyHasher } from "better-auth/plugins";
+import { defaultKeyHasher } from "@better-auth/api-key";
 import {
   deliverTurn,
   dropStep,

@@ -80,7 +80,7 @@ export async function pruneUndecryptableJwks(
   let removed = 0;
   for (const row of rows) {
     // Mirror Better Auth's own decrypt path (plugins/jwt/sign, verified against
-    // better-auth@1.4.22): the stored privateKey is a JSON-encoded encrypted
+    // better-auth@1.7.30): the stored privateKey is a JSON-encoded encrypted
     // payload keyed by the secret. Re-verify this contract on any upgrade.
     let decryptable = true;
     try {
