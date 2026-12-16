@@ -137,5 +137,10 @@
  * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
  * file changes too, but only to export the model resolution its prepare step
  * already ran: the same steps, recording the same output.
+ *
+ * Version 21 adds a `runToolCall` branch to `fireAutomationWorkflow` for an
+ * automation with a `tool_call`. A v20 fire in flight recorded only the agent
+ * steps, which replay unchanged; the bump keeps the source guard honest about
+ * the new step sequence.
  */
-export const DBOS_WORKFLOW_VERSION = "20";
+export const DBOS_WORKFLOW_VERSION = "21";

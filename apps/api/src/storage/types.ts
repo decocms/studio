@@ -1975,6 +1975,13 @@ export interface AutomationTable {
   // Parent agent-loop step cap (AI SDK stopWhen). null = PARENT_STEP_LIMIT.
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  /** JSON `{connection_id, tool, arguments}`: a fire calls this tool itself
+   *  instead of running the agent. null on an agent automation. */
+  tool_call: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   /** Set on a built-in automation Studio seeds in every org (see
    *  `automations/builtin.ts`); null on the ones people create. */
   system_key: ColumnType<string | null, string | null | undefined, never>;
@@ -1997,6 +2004,7 @@ export interface Automation {
   temperature: number;
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  tool_call: string | null;
   system_key: string | null;
   created_at: string;
   updated_at: string;

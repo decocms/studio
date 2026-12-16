@@ -7,7 +7,11 @@
 import { withBuiltinActive } from "../../automations/builtin";
 import { triggerFrom } from "../../automations/board-column-transition";
 import { RuleFromSchema, ruleFromColumns } from "../../jira/rule-from";
-import { AutomationTriggerTypeSchema } from "./trigger-schema";
+import {
+  AutomationTriggerTypeSchema,
+  ToolCallSchema,
+  parseToolCall,
+} from "./trigger-schema";
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
@@ -37,6 +41,8 @@ export const AUTOMATION_GET = defineTool({
         virtual_mcp_id: z.string(),
         /** Set on a built-in, which can only be turned on or off. */
         system_key: z.string().nullable(),
+        /** Set when a fire calls this tool instead of running the agent. */
+        tool_call: ToolCallSchema.nullable(),
         messages: z.unknown(),
         models: z.unknown(),
         tools: z.array(z.string()).nullable(),
@@ -88,6 +94,7 @@ export const AUTOMATION_GET = defineTool({
         updated_at: automation.updated_at,
         virtual_mcp_id: automation.virtual_mcp_id,
         system_key: automation.system_key,
+        tool_call: parseToolCall(automation.tool_call),
         messages: JSON.parse(automation.messages),
         models: JSON.parse(automation.models),
         tools: automation.tools ? JSON.parse(automation.tools) : null,

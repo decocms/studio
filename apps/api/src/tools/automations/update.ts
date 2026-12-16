@@ -13,7 +13,8 @@ import { requireAuth, requireOrganization } from "../../core/studio-context";
 import { ChatTierSchema } from "@decocms/shared/organization/schema";
 import { configureTriggerOnMcp } from "./configure-trigger";
 import { normalizeMessages } from "./normalize-messages";
-import { ToolsAllowlistSchema } from "./trigger-schema";
+import { serializeToolCall } from "./tool-call";
+import { ToolCallSchema, ToolsAllowlistSchema } from "./trigger-schema";
 
 export const AUTOMATION_UPDATE = defineTool({
   name: "AUTOMATION_UPDATE",
@@ -58,6 +59,9 @@ export const AUTOMATION_UPDATE = defineTool({
     // (PARENT_STEP_LIMIT); a number sets it; omitting leaves it untouched.
     maxAgentSteps: z.number().int().min(1).max(100).nullable().optional(),
     temperature: z.number().optional(),
+    // Replaces the tool a fire calls. Only for an automation created with
+    // `tool_call`; switching between agent and tool call means a new one.
+    tool_call: ToolCallSchema.optional(),
   }),
   outputSchema: z.object({
     id: z.string(),
@@ -86,6 +90,15 @@ export const AUTOMATION_UPDATE = defineTool({
       throw new Error("Built-in automations can only be turned on or off.");
     }
 
+    if (
+      (input.tool_call !== undefined && !existing.tool_call) ||
+      (input.messages !== undefined && existing.tool_call)
+    ) {
+      throw new Error(
+        "An automation either calls a tool (tool_call) or runs an agent (messages); create a new one to switch.",
+      );
+    }
+
     // The Reviewer's switch is still the org's review flag.
     if (
       input.active !== undefined &&
@@ -107,6 +120,12 @@ export const AUTOMATION_UPDATE = defineTool({
       const normalizedMessages = normalizeMessages(input.messages);
       updateData.messages = JSON.stringify(normalizedMessages);
     }
+    if (input.tool_call !== undefined)
+      updateData.tool_call = await serializeToolCall(
+        ctx,
+        organization.id,
+        input.tool_call,
+      );
     if (input.models !== undefined)
       updateData.models = JSON.stringify(input.models);
     if (input.tools !== undefined)
