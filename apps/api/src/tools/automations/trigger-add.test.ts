@@ -323,3 +323,43 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
     expect(added).toHaveLength(1);
   });
 });
+
+describe("AUTOMATION_TRIGGER_ADD one-off cron (run_at)", () => {
+  const base = { automation_id: "auto_1", type: "cron" as const };
+
+  it("refuses run_at together with cron_expression", async () => {
+    const { ctx, added } = contextWith({});
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        {
+          ...base,
+          cron_expression: "0 12 * * *",
+          run_at: "2099-01-01T00:00:00Z",
+        },
+        ctx,
+      ),
+    ).rejects.toThrow("not both");
+    expect(added).toHaveLength(0);
+  });
+
+  it("refuses a run_at in the past or on a non-cron trigger", async () => {
+    const { ctx, added } = contextWith({});
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        { ...base, run_at: "2020-01-01T00:00:00Z" },
+        ctx,
+      ),
+    ).rejects.toThrow("future");
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        {
+          automation_id: "auto_1",
+          type: "webhook",
+          run_at: "2099-01-01T00:00:00Z",
+        },
+        ctx,
+      ),
+    ).rejects.toThrow("run_at is for cron triggers");
+    expect(added).toHaveLength(0);
+  });
+});

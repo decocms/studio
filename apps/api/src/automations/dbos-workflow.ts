@@ -75,6 +75,8 @@ import {
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { DEX_ALERTS_SYSTEM_KEY } from "./builtin";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
+import { isOneOffTrigger } from "./one-off";
+import { scheduleNameForTrigger } from "./dbos-sync";
 import { agentSandboxEnabled } from "@/settings";
 
 /**
@@ -442,7 +444,17 @@ async function updateTriggerTimingStep(triggerId: string): Promise<void> {
     const nowIso = new Date().toISOString();
     await rt.storage.updateTriggerLastRunAt(triggerId, nowIso);
     const trigger = await rt.storage.findTriggerById(triggerId);
-    if (trigger?.cron_expression) {
+    if (trigger?.cron_expression && isOneOffTrigger(trigger.params)) {
+      // A one-off ran: drop it and its schedule, or it fires again next year.
+      await rt.storage.removeTrigger(trigger.id, trigger.automation_id);
+      await DBOS.deleteSchedule(scheduleNameForTrigger(trigger.id)).catch(
+        (err: unknown) =>
+          console.warn(
+            `[fireAutomationWorkflow] one-off ${triggerId} schedule delete failed:`,
+            err instanceof Error ? err.message : err,
+          ),
+      );
+    } else if (trigger?.cron_expression) {
       const next = computeNextRunAt(trigger.cron_expression, new Date());
       await rt.storage.updateNextRunAt(
         triggerId,
