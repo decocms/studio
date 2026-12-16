@@ -42,11 +42,11 @@ export function TopbarSelect<T extends string>({
             label,
             value: current?.label ?? value,
           })}
-          className="gap-1 font-normal"
+          className="max-w-36 gap-1 font-normal sm:max-w-none"
         >
-          {period && <Calendar size={14} />}
-          {current?.label ?? value}
-          <ChevronDown size={14} className="text-muted-foreground" />
+          {period && <Calendar size={14} className="shrink-0" />}
+          <span className="truncate">{current?.label ?? value}</span>
+          <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

@@ -338,12 +338,11 @@ export function MonitorPage({
       <MonitorFrame tabs={tabs}>
         <AlertsView
           orgSlug={orgSlug}
-          stores={new Set(board.stores.map((s) => s.store.connectionId))}
+          board={board}
           scoped={scopeId !== null}
-          onOpenStore={(store) =>
-            onSelect({ project: selection.project, store })
+          onOpen={(target) =>
+            onSelect({ project: selection.project, ...target })
           }
-          onOpenDay={(date) => onSelect({ project: selection.project, date })}
         />
       </MonitorFrame>
     );
