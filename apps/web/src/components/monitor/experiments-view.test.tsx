@@ -17,6 +17,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import * as realLive from "@/components/experiments/experiments-live";
+import { useOpenTestSearch } from "@/components/experiments/use-open-test-search";
 import * as realV8 from "@/hooks/use-blocks-v8-project";
 import * as realExperiments from "@/hooks/use-experiments";
 import * as realSettings from "@/hooks/use-organization-settings";
@@ -38,6 +39,7 @@ const state = {
   studioRead: "ok" as "ok" | "loading" | "failed",
   /** Projects whose site runs outside deco (registered for Deco Analytics only). */
   external: new Set<string>(),
+  deleted: [] as string[],
 };
 
 const withMetadata = (p: { id: string; site: string }) => ({
@@ -75,9 +77,15 @@ afterAll(() => {
 
 mock.module("@/components/experiments/experiments-live", () => ({
   ...restore.live,
-  ProjectExperimentsLive: ({ virtualMcpId }: { virtualMcpId: string }) => (
-    <div data-testid="live-view">{virtualMcpId}</div>
-  ),
+  ProjectExperimentsLive: ({ virtualMcpId }: { virtualMcpId: string }) => {
+    const { name } = useOpenTestSearch();
+    return (
+      <div data-testid="live-view">
+        {virtualMcpId}
+        {name && <div data-slot="experiment-live-detail">{name}</div>}
+      </div>
+    );
+  },
 }));
 mock.module("@/layouts/main-panel-tabs/experiments-tab", () => ({
   ...restore.tab,
@@ -100,13 +108,22 @@ mock.module("@/layouts/main-panel-tabs/experiments-tab", () => ({
   ExperimentRow: ({
     experiment,
     onOpen,
+    actions,
   }: {
     experiment: { name: string };
     onOpen: () => void;
+    actions?: { onDelete: () => void };
   }) => (
-    <button type="button" data-testid="v7-row" onClick={onOpen}>
-      {experiment.name}
-    </button>
+    <>
+      <button type="button" data-testid="v7-row" onClick={onOpen}>
+        {experiment.name}
+      </button>
+      {actions && (
+        <button type="button" onClick={actions.onDelete}>
+          row delete
+        </button>
+      )}
+    </>
   ),
 }));
 mock.module("@/hooks/use-blocks-v8-project", () => ({
@@ -122,6 +139,9 @@ mock.module("@/hooks/use-organization-settings", () => ({
 }));
 mock.module("@/hooks/use-experiments", () => ({
   ...restore.experiments,
+  useDeleteExperiment: () => ({
+    mutate: (key: string) => state.deleted.push(key),
+  }),
   experimentsQuery: (locator: string, _studio: unknown, site: string) => ({
     queryKey: KEYS.experiments(locator, site),
     queryFn: async () => {
@@ -176,6 +196,7 @@ beforeEach(() => {
   state.studioStartedAt = "2026-10-01T00:00:00Z";
   state.studioRead = "ok";
   state.external = new Set();
+  state.deleted = [];
 });
 
 const body = () => within(document.body);
@@ -263,12 +284,44 @@ describe("Monitor › Experiments of one project", () => {
   test("a failed read of Studio's tests says so below what is live", async () => {
     keepStudioTest("running", "2026-10-01T00:00:00Z");
     state.studioRead = "failed";
-    await renderView(<ExperimentsView scopeId="vm-8" />);
-    expect(
-      await body().findByText("Couldn't load this site's earlier tests."),
-    ).toBeTruthy();
+    const router = await renderView(<ExperimentsView scopeId="vm-8" />);
+    const message = await body().findByText(
+      "Couldn't load this site's earlier tests.",
+    );
     expect(body().getByTestId("live-view")).toBeTruthy();
+
+    // An open live test takes the whole view. No stylesheet here, so check
+    // what hides the message: the marker, and the class that answers to it.
+    await act(() =>
+      router.navigate({ to: ".", search: { test: "Live" } as never }),
+    );
+    const group = message.closest(".group\\/experiments");
+    expect(
+      group?.querySelector('[data-slot="experiment-live-detail"]'),
+    ).toBeTruthy();
+    expect(message.classList).toContain(
+      "group-has-data-[slot=experiment-live-detail]/experiments:hidden",
+    );
   });
+
+  test.each([
+    ["Cancel", []],
+    ["Delete", ["blocks-key"]],
+  ] as const)(
+    "deleting an earlier test asks first: %s",
+    async (answer, deleted) => {
+      keepStudioTest("ended", "2026-10-01T00:00:00Z");
+      await renderView(<ExperimentsView scopeId="vm-8" />);
+      fireEvent.click(await body().findByText("row delete"));
+      const dialog = within(await body().findByRole("alertdialog"));
+      expect(dialog.getByText("Delete this experiment?")).toBeTruthy();
+      expect(dialog.getByText(/"blocks-key"/)).toBeTruthy();
+      expect(state.deleted).toEqual([]);
+      fireEvent.click(dialog.getByRole("button", { name: answer }));
+      await waitFor(() => expect(body().queryByRole("alertdialog")).toBeNull());
+      expect(state.deleted).toEqual([...deleted]);
+    },
+  );
 
   test("a Studio test opens over both lists and closes back to them", async () => {
     keepStudioTest("ended", "2026-10-01T00:00:00Z");
