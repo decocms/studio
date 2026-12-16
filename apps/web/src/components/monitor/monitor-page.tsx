@@ -53,7 +53,7 @@ import { MonitorFrame } from "./monitor-frame";
 import { monitorScope, ProjectFilter } from "./project-filter";
 import { connectLink, localDay } from "./parts";
 import { ConnectMore, Locked } from "./locked";
-import { AllClear, SignalsPanel } from "./signals-panel";
+import { AllClear, SignalsPanel, UnreadStores } from "./signals-panel";
 import { StoreDay } from "./store-day";
 import { NumberCards, OverviewNumbers } from "./overview-numbers";
 import { MonitorOrgPicker } from "./monitor-org";
@@ -201,7 +201,12 @@ function Board({
           onOpenStore={(store) => onSelect({ ...selection, store })}
         />
       ) : (
-        today && board.stores.length > 0 && <AllClear />
+        today &&
+        board.stores.length > 0 &&
+        board.unreadStores.length === 0 && <AllClear />
+      )}
+      {board.unreadStores.length > 0 && (
+        <UnreadStores stores={board.unreadStores} />
       )}
       <OverviewSales
         board={board}
@@ -338,13 +343,12 @@ export function MonitorPage({
       <MonitorFrame tabs={tabs}>
         <AlertsView
           orgSlug={orgSlug}
-          stores={new Set(board.stores.map((s) => s.store.connectionId))}
+          board={board}
           nothingMonitored={board.sources.every((s) => s.state === "off")}
           scoped={scopeId !== null}
-          onOpenStore={(store) =>
-            onSelect({ project: selection.project, store })
+          onOpen={(target) =>
+            onSelect({ project: selection.project, ...target })
           }
-          onOpenDay={(date) => onSelect({ project: selection.project, date })}
         />
       </MonitorFrame>
     );
