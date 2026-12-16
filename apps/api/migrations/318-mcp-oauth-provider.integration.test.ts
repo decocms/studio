@@ -1,5 +1,5 @@
 /**
- * Migration 317 copies the removed mcp() plugin's clients, live tokens and
+ * Migration 318 copies the removed mcp() plugin's clients, live tokens and
  * consents into the OAuth provider's tables, hashed the way the provider
  * looks them up.
  */
@@ -13,12 +13,12 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../src/database/test-db-pg";
-import { up as up317 } from "./317-mcp-oauth-provider";
+import { up as up318 } from "./318-mcp-oauth-provider";
 
 const USER = "user_1";
 const HOUR = 60 * 60 * 1000;
 
-describe("migration 317 — MCP OAuth provider", () => {
+describe("migration 318 — MCP OAuth provider", () => {
   let database: StudioDatabase;
 
   const app = async (
@@ -75,7 +75,7 @@ describe("migration 317 — MCP OAuth provider", () => {
       "public",
     );
 
-    await up317(database.db);
+    await up318(database.db);
 
     const { rows } = await sql<{
       clientId: string;
@@ -127,7 +127,7 @@ describe("migration 317 — MCP OAuth provider", () => {
     await token("refresh_only", "cli", -HOUR, 24 * HOUR);
     await token("dead", "cli", -2 * HOUR, -HOUR);
 
-    await up317(database.db);
+    await up318(database.db);
 
     const refresh = await sql<{ token: string; scopes: string[] }>`
       SELECT token, scopes FROM "oauthRefreshToken" ORDER BY id
@@ -164,7 +164,7 @@ describe("migration 317 — MCP OAuth provider", () => {
       `.execute(database.db);
     }
 
-    await up317(database.db);
+    await up318(database.db);
 
     const { rows } = await sql<{ id: string; scopes: string[] }>`
       SELECT id, scopes FROM "oauth2Consent"
@@ -176,8 +176,8 @@ describe("migration 317 — MCP OAuth provider", () => {
   it("runs twice without copying anything twice", async () => {
     await app("cli", "http://127.0.0.1:53682/", "public");
     await token("live", "cli", HOUR, HOUR);
-    await up317(database.db);
-    await up317(database.db);
+    await up318(database.db);
+    await up318(database.db);
     const { rows } = await sql<{ n: number }>`
       SELECT count(*)::int AS n FROM "oauthRefreshToken"
     `.execute(database.db);

@@ -27,7 +27,7 @@ const MCP_ADVERTISED_SCOPES = ["openid", "profile", "email", "offline_access"];
  * `oauthConsent` are also the names of the tables the removed `mcp()` plugin
  * wrote, with other columns: the new rows go to new tables so the old ones
  * stay readable by the previous release during a deploy (and after a rollback).
- * Migration 317 copied the old rows over.
+ * Migration 318 copied the old rows over.
  */
 export const MCP_OAUTH_TABLES = {
   client: "oauthClient",
