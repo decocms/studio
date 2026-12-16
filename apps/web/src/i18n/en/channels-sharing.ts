@@ -22,8 +22,8 @@ export const channelsSharing = {
     "Kept by the channel's source. Remove it there: removed here, it comes back.",
   "channelsSharing.needShare":
     'You need the "Share channels" permission to change this.',
-  "channelsSharing.readBy": "Your keys that read it",
-  "channelsSharing.readByNone": "None of your keys reads this conversation.",
+  "channelsSharing.readBy": "Share keys that read it",
+  "channelsSharing.readByNone": "No share key reads this conversation.",
   "channelsSharing.panel": "Sharing",
   "channelsSharing.closePanel": "Close",
   "channelsSharing.saved": "Saved",
@@ -71,7 +71,7 @@ export const channelsSharing = {
   "channelsSharing.deleteConsequence":
     "Every conversation loses it, and share keys stop reading through it. This can't be undone: a label created again with the same name is a new label, and keys made for the old one won't read through it. If the channel's source still sends it, it comes back that way.",
   "channelsSharing.deleteAffectsKeys":
-    "Your keys that read through it: {names}.",
+    "Share keys that read through it: {names}.",
   "channelsSharing.delete": "Delete",
   "channelsSharing.cancel": "Cancel",
   "channelsSharing.labelDeleted": "Label deleted",
@@ -79,19 +79,21 @@ export const channelsSharing = {
   "channelsSharing.keysDescription":
     "A share key lets another organization read the external conversations that carry one of its labels, and nothing else. With sending on, it also posts to those conversations.",
   "channelsSharing.keysOwnOnly":
-    "Only the keys you created are listed. Keys created by other members are not shown here.",
-  "channelsSharing.keysEmpty": "You have not created a share key.",
+    "Every share key of this organization is listed, whoever created it. Anyone with permission to share channels can revoke them.",
+  "channelsSharing.keysEmpty": "This organization has no share keys yet.",
   "channelsSharing.keysNeedShare":
     'You need the "Share channels" permission to see and create share keys.',
   "channelsSharing.newShareKey": "New share key",
   "channelsSharing.readOnly": "Read only",
   "channelsSharing.readAndSend": "Read and send",
+  "channelsSharing.events": "Starts automations",
   "channelsSharing.readsNothing": "Reads nothing: its labels were deleted",
   "channelsSharing.deletedLabel": "Deleted label",
   "channelsSharing.neverExpires": "Never expires",
   "channelsSharing.expires": "Expires {time}",
   "channelsSharing.expired": "Expired {time}",
-  "channelsSharing.created": "Created {time}",
+  "channelsSharing.createdBy": "Created by {name}",
+  "channelsSharing.unknownMember": "an unknown member",
   "channelsSharing.revoke": "Revoke",
   "channelsSharing.revokeTitle": "Revoke the key {name}?",
   "channelsSharing.revokeDescription":
@@ -111,6 +113,9 @@ export const channelsSharing = {
   "channelsSharing.form.readOnlyHint": "Reads conversations and messages.",
   "channelsSharing.form.readAndSendHint":
     "Also posts messages to those conversations. They go out as the channel's bot, recorded under your name.",
+  "channelsSharing.form.events": "Start their automations",
+  "channelsSharing.form.eventsHint":
+    "New messages in those conversations also start the channel message automations of the organization that adds the key.",
   "channelsSharing.form.expiry": "Expires",
   "channelsSharing.form.days": "In {count} days",
   "channelsSharing.form.year": "In 1 year",

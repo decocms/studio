@@ -1,0 +1,594 @@
+import { createHash } from "node:crypto";
+import { type Kysely, sql } from "kysely";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { getDecopilotId } from "@decocms/shared/sdk";
+import {
+  type ChannelMessageTriggerConfig,
+  ChannelMessageTriggerConfigSchema,
+} from "@decocms/shared/automations/channel-message";
+import { dexUserId } from "@/auth/bot-role";
+import { createAutomationsStorage } from "@/storage/automations";
+import type { ChannelAccountRef } from "@/storage/channel-accounts";
+import { ChannelsStorage } from "@/storage/channels";
+import type { StudioContext } from "@/core/studio-context";
+import { OrganizationSettingsStorage } from "@/storage/organization-settings";
+import type { Database } from "@/storage/types";
+import {
+  SHARE_KEY_FEED_TOOL,
+  SHARE_KEY_SEND_TOOL,
+  SHARE_KEY_TOOLS,
+  shareKeyMetadata,
+  virtualOriginExternalId,
+} from "@/tools/channels/virtual";
+
+/**
+ * The Studio channel connection whose direct chats a provisioned account's
+ * organization gets as a channel. Deployment configuration only: whoever
+ * calls provision can't name a connection to share.
+ */
+export const DM_SOURCE_CONNECTION_ENV = "CHANNELS_PROVISION_DM_CONNECTION_ID";
+
+/** The label key, in the source connection's organization, of these chats. */
+const DM_LABEL_KEY = "channel-account";
+
+/** Mints a share key server-side, as Better Auth's `createApiKey` does. */
+export interface ShareKeyIssuer {
+  createApiKey(input: {
+    body: {
+      name: string;
+      userId: string;
+      permissions: Record<string, string[]>;
+      metadata: Record<string, unknown>;
+    };
+  }): Promise<{ id: string; key: string }>;
+}
+
+export interface DmChannelDeps {
+  db: Kysely<Database>;
+  vault: { encrypt(plain: string): Promise<string> };
+  issuer: ShareKeyIssuer;
+}
+
+type DmChannelResult =
+  | { status: "off" }
+  | { status: "present"; connectionId?: string }
+  | { status: "added"; connectionId: string }
+  | { status: "skipped"; reason: string };
+
+/**
+ * The conversation id the source gives an account's direct chat with the
+ * connection's number. Only WhatsApp: a phone's chat is `<digits>@s.whatsapp.net`.
+ */
+export function dmConversationId(account: ChannelAccountRef): string | null {
+  if (account.channel !== "whatsapp") return null;
+  return /^\d+$/.test(account.accountId)
+    ? `${account.accountId}@s.whatsapp.net`
+    : null;
+}
+
+/**
+ * Gives an account's organization its direct chat with the deployment's
+ * number as a channel, the way a group is shared with a customer's org: in
+ * the organization that holds the number's connection
+ * (`CHANNELS_PROVISION_DM_CONNECTION_ID`), the chat gets a label value of
+ * its own and external visibility; a share key that reads and sends there,
+ * and starts the org's `channel_message` automations on its messages, is
+ * minted; and the account's org stores it as a virtual connection. The
+ * chat is stored empty first when the source hasn't sent it yet, so the
+ * channel works before the hub forwarder copies the first message.
+ *
+ * The key is issued by `issuerUserId` (Dex): a send through the channel goes
+ * out as the number, recorded under that user's name.
+ *
+ * A virtual connection to the source already in the org means done: nothing
+ * is labeled, minted or changed again, so a person's later choice (a key
+ * revoked, the chat made internal) stands. The caller serializes calls for
+ * one account. Unset, or a source that can't be shared (missing, another
+ * channel, not linked, channels off there, the issuer not a member there),
+ * skips with a reason instead of failing: the account still gets its org.
+ */
+export async function shareDmChannel(
+  deps: DmChannelDeps,
+  input: {
+    account: ChannelAccountRef;
+    organizationId: string;
+    issuerUserId: string;
+  },
+): Promise<DmChannelResult> {
+  const sourceId = process.env[DM_SOURCE_CONNECTION_ENV]?.trim();
+  if (!sourceId) return { status: "off" };
+  const { db } = deps;
+  const channels = new ChannelsStorage(db);
+  const settings = new OrganizationSettingsStorage(db);
+
+  const conversationId = dmConversationId(input.account);
+  if (!conversationId) {
+    return { status: "skipped", reason: "no_direct_chat_id" };
+  }
+  const source = await channels.connectionById(sourceId);
+  if (!source) return { status: "skipped", reason: "source_missing" };
+  if (source.virtual || !source.linked) {
+    return { status: "skipped", reason: "source_not_linked" };
+  }
+  if (source.source !== input.account.channel) {
+    return { status: "skipped", reason: "source_other_channel" };
+  }
+  if (source.organizationId === input.organizationId) {
+    return { status: "skipped", reason: "source_same_org" };
+  }
+
+  const present = (
+    await channels.listVirtualConnections(input.organizationId)
+  ).find((c) => c.originId === source.id);
+  if (present) return { status: "present", connectionId: present.id };
+
+  const sourceOrg = await db
+    .selectFrom("organization")
+    .select(["id", "slug", "name"])
+    .where("id", "=", source.organizationId)
+    .executeTakeFirst();
+  if (!sourceOrg) return { status: "skipped", reason: "source_missing" };
+  if (
+    !orgFlagEnabled(
+      (await settings.get(source.organizationId))?.flags,
+      "channels_enabled",
+    )
+  ) {
+    return { status: "skipped", reason: "source_channels_off" };
+  }
+  const issuerIsMember = await db
+    .selectFrom("member")
+    .select("id")
+    .where("organizationId", "=", source.organizationId)
+    .where("userId", "=", input.issuerUserId)
+    .executeTakeFirst();
+  if (!issuerIsMember) {
+    return { status: "skipped", reason: "issuer_not_member" };
+  }
+
+  const account = `${input.account.channel}:${input.account.accountId}`;
+  const label = await channels.createLabel(source.organizationId, {
+    key: DM_LABEL_KEY,
+    value: account,
+  });
+  if (!label.value) throw new Error("The label value was not created.");
+  const labelValueId = label.value.id;
+  await channels.ensureConversation(source.organizationId, source.id, {
+    id: conversationId,
+    kind: "direct",
+  });
+  const labeled = await channels.labelConversation(source.organizationId, {
+    connectionId: source.id,
+    conversationId,
+    add: [labelValueId],
+    remove: [],
+    visibility: "external",
+  });
+  // Moved to another connection of that org between the two calls.
+  if (!labeled) return { status: "skipped", reason: "conversation_moved" };
+
+  const key = await deps.issuer.createApiKey({
+    body: {
+      name: `DM ${account}`.slice(0, 64),
+      userId: input.issuerUserId,
+      permissions: {
+        self: [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL, SHARE_KEY_FEED_TOOL],
+      },
+      metadata: shareKeyMetadata(sourceOrg, [labelValueId], {
+        canSend: true,
+        events: true,
+      }),
+    },
+  });
+  const revoke = () => sql`DELETE FROM apikey WHERE id = ${key.id}`.execute(db);
+  try {
+    const created = await channels.createVirtualConnection({
+      organizationId: input.organizationId,
+      source: source.source,
+      // One per origin, whatever key it holds: a second can't be stored.
+      externalId: virtualOriginExternalId(source.id),
+      createdBy: input.issuerUserId,
+      encryptedKey: await deps.vault.encrypt(key.key),
+      originId: source.id,
+    });
+    if (!created) {
+      await revoke();
+      return { status: "present" };
+    }
+    // Channels are off by default; one turned off on purpose stays off.
+    const flags = (await settings.get(input.organizationId))?.flags;
+    if (flags?.channels_enabled === undefined) {
+      await settings.upsert(input.organizationId, {
+        flags: { channels_enabled: true },
+      });
+    }
+    return { status: "added", connectionId: created.id };
+  } catch (err) {
+    // Nothing holds the key: it must not stay valid.
+    await revoke();
+    throw err;
+  }
+}
+
+/**
+ * The Studio thread the channels worker opens for an account's direct chat
+ * with the number, in the account's org: its `messageUuid` of
+ * `<number's account>/<phone>|<chat>/<org>/wa:<phone>` (apps/whatsapp ask.ts
+ * in the channels repo), a UUID cut from the seed's SHA-256. The number's
+ * account is the source connection's external id.
+ */
+export function dmThreadId(input: {
+  bot: string;
+  phone: string;
+  chat: string;
+  organizationId: string;
+}): string {
+  const { bot, phone, chat, organizationId } = input;
+  const h = createHash("sha256")
+    .update(`${bot}/${phone}|${chat}/${organizationId}/wa:${phone}`)
+    .digest();
+  h[6] = ((h[6] ?? 0) & 0x0f) | 0x50;
+  h[8] = ((h[8] ?? 0) & 0x3f) | 0x80;
+  const x = h.subarray(0, 16).toString("hex");
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+/**
+ * When Studio starts answering the direct chats (`ensureDmAutomation`) and
+ * the channels worker, at the same instant, stops (its `DM_CUTOVER_AT`,
+ * apps/whatsapp/src/ask.ts): a trigger takes no message sent before it
+ * starts (`triggerStartsAt`), which is never earlier than this, so no
+ * message is answered twice, nor by neither.
+ *
+ * ponytail: a placeholder far ahead, so the automations are on but take
+ * nothing yet. At the cutover both repos set the same instant; the triggers
+ * already made follow it (`DM_CUTOVER_PENDING`), no migration needed.
+ */
+export const DM_CUTOVER_AT = "2099-01-01T00:00:00.000Z";
+
+/**
+ * The `created_at` of a direct chat's trigger made before the cutover
+ * (migration 309, `ensureDmAutomation`, a pod of an earlier release): read
+ * as `DM_CUTOVER_AT`, whatever that is now.
+ */
+export const DM_CUTOVER_PENDING = "2099-01-01T00:00:00.000Z";
+
+let cutoverAt = Date.parse(DM_CUTOVER_AT);
+
+/** The cutover, in ms: `DM_CUTOVER_AT`, unless a test moved it. */
+export const dmCutoverAt = () => cutoverAt;
+
+/** Tests only: move the cutover to `at` (ms), so their messages can be
+ *  dated near now and past it; null puts `DM_CUTOVER_AT` back. */
+export function setDmCutoverForTest(at: number | null): void {
+  cutoverAt = at ?? Date.parse(DM_CUTOVER_AT);
+}
+
+/** When a `channel_message` trigger starts taking messages, in ms. */
+export function triggerStartsAt(createdAt: string): number {
+  const at = Date.parse(createdAt);
+  return at === Date.parse(DM_CUTOVER_PENDING) ? dmCutoverAt() : at;
+}
+
+/** Whether a message sent at `ts` (ms) is from the cutover on: only then
+ *  does a founder's DM go by the hand-over (`handed_over`, `channel-message.ts`). */
+export const afterDmCutover = (ts: number) => ts >= dmCutoverAt();
+
+/** The deployment's number's connection (`DM_SOURCE_CONNECTION_ENV`): the
+ *  only one whose ingest hands a founder's DM over. Null when unset. */
+export const dmSourceConnectionId = () =>
+  process.env[DM_SOURCE_CONNECTION_ENV]?.trim() || null;
+
+/** A `channel_message` trigger's stored params, parsed; null when they
+ *  don't parse. */
+function dmTriggerConfig(
+  params: string | null,
+): ChannelMessageTriggerConfig | null {
+  try {
+    const parsed = ChannelMessageTriggerConfigSchema.safeParse(
+      JSON.parse(params ?? "{}"),
+    );
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Dex's DM automation's trigger, as `ensureDmAutomation` makes it: Dex's,
+ * on one conversation of one connection, continuing a thread. Only it takes
+ * a founder's DM handed over (`handed`), follows the worker's thread
+ * (`agent_thread_id`) and tells the founder of a turn it lost.
+ */
+export function isDexDmTrigger(
+  createdBy: string,
+  config: Pick<
+    ChannelMessageTriggerConfig,
+    "thread_id" | "connection_ids" | "conversation_ids"
+  > | null,
+  dexId: string | null,
+): boolean {
+  return (
+    !!dexId &&
+    createdBy === dexId &&
+    !!config?.thread_id &&
+    config.connection_ids?.length === 1 &&
+    config.conversation_ids?.length === 1
+  );
+}
+
+/** Dex's instructions for founders, which deco's team edits in Studio's
+ *  Library: the file the channels worker reads for this number. */
+const DM_PROMPT_URL =
+  "https://studio.decocms.com/api/decocms/fs/home/read?path=dex-startups%2Fprompt.md";
+
+/**
+ * What the channels worker tells each run on the chat (its `contextMessage`)
+ * and doesn't change between turns, sent with every turn. Dex's
+ * instructions are named, not copied, so the team's edits still apply.
+ */
+function dmSystemMessage(connectionId: string, chat: string) {
+  const send = (tool: string, args: string) =>
+    `CHANNELS_ACTION_SEND {"connection_id": "${connectionId}", "tool": "${tool}", "arguments": ${args}}`;
+  const text = [
+    "This is a founder's private WhatsApp conversation with Dex's number. You act as the number's bot: your own user in this organization, with only the role you were given here, not as the founder.",
+    `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
+    'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
+    "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
+    `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${send("send_message", `{"group_jid": "${chat}", "text": …}`)}. For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "daily_mute" {"chat", "muted"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}.`,
+  ].join("\n\n");
+  return { role: "system", parts: [{ type: "text", text }] };
+}
+
+/**
+ * Takes out the automation an earlier release made on the chat's channel in
+ * this org (provisioning, migration 308), only while it is still exactly as
+ * made: by the account's user, off, never edited (`updated_at`), its
+ * messages, model and agent as made, and one trigger, that release's, never
+ * fired. It never ran, so nothing refers to it; one a person turned on or
+ * changed in any way stands. Only when `ensureDmAutomation` can then add
+ * Dex's (run both in one transaction). Returns how many went.
+ */
+export async function dropEarlierDmAutomation(
+  db: Kysely<Database>,
+  input: {
+    organizationId: string;
+    dexId: string;
+    connectionId: string;
+    chat: string;
+  },
+): Promise<number> {
+  const { numAffectedRows } = await sql`
+    DELETE FROM automations a
+    WHERE a.organization_id = ${input.organizationId}
+      AND a.created_by <> ${input.dexId}
+      AND a.name = 'Dex on WhatsApp' AND NOT a.active AND a.system_key IS NULL
+      AND a.updated_at = a.created_at
+      AND a.messages = '[]' AND a.models::jsonb = '{"tier":"smart"}'::jsonb
+      AND a.tools IS NULL
+      AND a.virtual_mcp_id = ${getDecopilotId(input.organizationId)}
+      AND (SELECT count(*) FROM automation_triggers o
+        WHERE o.automation_id = a.id) = 1
+      -- Dex's then takes its place (ensureDmAutomation): the channel is
+      -- still a virtual one there, and no other automation names it.
+      AND EXISTS (SELECT 1 FROM channels.connections v
+        WHERE v.id = ${input.connectionId}
+          AND v.organization_id = a.organization_id
+          AND v.virtual_origin_id IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM automation_triggers x
+        JOIN automations xa ON xa.id = x.automation_id
+        WHERE xa.organization_id = a.organization_id AND xa.id <> a.id
+          AND x.type = 'channel_message'
+          AND x.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb)
+      AND EXISTS (
+        SELECT 1 FROM automation_triggers t
+        WHERE t.automation_id = a.id AND t.type = 'channel_message'
+          AND t.last_run_at IS NULL
+          AND t.params::jsonb ? 'thread_id'
+          AND t.params::jsonb - 'thread_id' = ${JSON.stringify({
+            connection_ids: [input.connectionId],
+            conversation_ids: [input.chat],
+            segmentation: { idle_gap_s: null },
+          })}::jsonb
+      )
+  `.execute(db);
+  return Number(numAffectedRows ?? 0);
+}
+
+/**
+ * The automation that answers the direct chat in the account's org: the
+ * org's Decopilot on the `channel_message` trigger of the chat's virtual
+ * connection, acting as Dex, whose turns continue the thread the worker
+ * already keeps for the chat as Dex (`thread_id`, `dmThreadId`) and never
+ * split it (`idle_gap_s: null`).
+ *
+ * Active, but its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`):
+ * until then the worker answers the chat itself.
+ *
+ * Done when any `channel_message` trigger of the org already names the
+ * connection, so a repeat call adds nothing. Checked under a lock on the org
+ * and connection, so concurrent calls add one: two would each take every
+ * hand-over.
+ */
+export async function ensureDmAutomation(
+  db: Kysely<Database>,
+  input: {
+    organizationId: string;
+    dexId: string;
+    connectionId: string;
+    account: ChannelAccountRef;
+  },
+): Promise<"added" | "present" | "skipped"> {
+  const chat = dmConversationId(input.account);
+  if (!chat) return "skipped";
+  const origin = await db
+    .selectFrom("channels.connections as v")
+    .innerJoin("channels.connections as o", "o.id", "v.virtual_origin_id")
+    .select("o.external_id")
+    .where("v.id", "=", input.connectionId)
+    .where("v.organization_id", "=", input.organizationId)
+    .executeTakeFirst();
+  if (!origin) return "skipped";
+
+  const add = async (trx: Kysely<Database>) => {
+    await sql`select pg_advisory_xact_lock(hashtext(${`dm-automation:${input.organizationId}:${input.connectionId}`})::bigint)`.execute(
+      trx,
+    );
+    const present = await trx
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select("t.id")
+      .where("a.organization_id", "=", input.organizationId)
+      .where("t.type", "=", "channel_message")
+      .where(
+        sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
+      )
+      .executeTakeFirst();
+    if (present) return "present" as const;
+    const automations = createAutomationsStorage(trx);
+    const automation = await automations.create({
+      organization_id: input.organizationId,
+      name: "Dex on WhatsApp",
+      active: true,
+      created_by: input.dexId,
+      messages: JSON.stringify([dmSystemMessage(input.connectionId, chat)]),
+      models: JSON.stringify({ tier: "smart" }),
+      virtual_mcp_id: getDecopilotId(input.organizationId),
+    });
+    const trigger = await automations.addTrigger({
+      automation_id: automation.id,
+      type: "channel_message",
+      params: JSON.stringify({
+        connection_ids: [input.connectionId],
+        conversation_ids: [chat],
+        thread_id: dmThreadId({
+          bot: origin.external_id,
+          phone: input.account.accountId,
+          chat,
+          organizationId: input.organizationId,
+        }),
+        segmentation: { idle_gap_s: null },
+        // A founder taps through buttons fast; past it, messages are dropped.
+        per_conversation_per_minute: 30,
+      }),
+    });
+    if (Date.parse(trigger.created_at) < dmCutoverAt()) {
+      await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
+        WHERE id = ${trigger.id}`.execute(trx);
+    }
+    return "added" as const;
+  };
+  // A migration already runs in one, and Kysely nests none.
+  return db.isTransaction ? add(db) : db.transaction().execute(add);
+}
+
+/** What a founder reads when Dex's run on their chat fails: the worker's
+ *  own words for one (`failureText`, apps/whatsapp/src/ask.ts). */
+export const DM_RUN_FAILED_TEXT =
+  "Não consegui terminar isso no Studio. Já registrei o erro para o time olhar. Pode tentar de novo daqui a pouco?";
+
+export interface DmNoticeDeps {
+  db: Kysely<Database>;
+  contextOf: (
+    organizationId: string,
+    userId: string,
+  ) => Promise<StudioContext | null>;
+  send: (
+    ctx: StudioContext,
+    input: {
+      connection_id: string;
+      tool: string;
+      arguments: Record<string, unknown>;
+    },
+  ) => Promise<unknown>;
+}
+
+/** Where a turn of Dex's DM automation is told it won't be answered, taken
+ *  when the automation took the message (`dispatchChannelMessages`): its
+ *  trigger, or the automation and its segment, may be gone by then. */
+export interface DmTurnTarget {
+  organizationId: string;
+  connectionId: string;
+  conversationId: string;
+  /** The automation's user then: told only while it is still Dex. */
+  userId: string;
+}
+
+/**
+ * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
+ * (its run failed, or the pump dropped it) tells the founder, as the worker
+ * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
+ * first. A turn that is not a channel turn (one the worker posted on the same
+ * thread: an event, a replay) stays the worker's to tell. Sent through the
+ * chat's channel as the automation's user (Dex). When its trigger or
+ * automation is gone, it is told where `taken` says, with nothing to claim
+ * it by: once per pump step that drops it. Whether it was sent.
+ */
+export async function noticeDmTurn(
+  deps: DmNoticeDeps,
+  at: { segmentId: string } | { threadId: string },
+  turnId: string,
+  taken?: DmTurnTarget,
+): Promise<boolean> {
+  if (!turnId.startsWith("chmsg-")) return false;
+  const dexId = await dexUserId(deps.db);
+  if (!dexId) return false;
+  const { rows } = await sql<{
+    trigger_id: string;
+    organization_id: string;
+    created_by: string;
+    connection_id: string;
+    conversation_id: string;
+    params: string | null;
+  }>`
+    SELECT s.trigger_id, a.organization_id, a.created_by, s.connection_id,
+      s.conversation_id, t.params
+    FROM channel_segments s
+    JOIN automations a ON a.id = s.automation_id
+    JOIN automation_triggers t ON t.id = s.trigger_id
+    WHERE ${"segmentId" in at ? sql`s.id = ${at.segmentId}` : sql`s.thread_id = ${at.threadId}`}
+      AND a.created_by = ${dexId}
+  `.execute(deps.db);
+  const turn = rows.find((r) =>
+    isDexDmTrigger(r.created_by, dmTriggerConfig(r.params), dexId),
+  );
+  let to: DmTurnTarget;
+  if (turn) {
+    if (
+      !(await createAutomationsStorage(deps.db).claimTriggerFire(
+        turn.trigger_id,
+        `dm-notice:${turnId}`,
+      ))
+    ) {
+      return false;
+    }
+    to = {
+      organizationId: turn.organization_id,
+      connectionId: turn.connection_id,
+      conversationId: turn.conversation_id,
+      userId: turn.created_by,
+    };
+  } else if (taken?.userId === dexId) {
+    to = taken;
+  } else {
+    return false;
+  }
+  const ctx = await deps.contextOf(to.organizationId, to.userId);
+  if (!ctx) return false;
+  await deps.send(ctx, {
+    connection_id: to.connectionId,
+    tool: "send_message",
+    arguments: { group_jid: to.conversationId, text: DM_RUN_FAILED_TEXT },
+  });
+  return true;
+}
+
+/** A failed run on a thread: `noticeDmTurn` for the run's own turn. */
+export function noticeDmRunFailed(
+  deps: DmNoticeDeps,
+  run: { runId: string; turnId?: string },
+): Promise<boolean> {
+  return run.turnId
+    ? noticeDmTurn(deps, { threadId: run.runId }, run.turnId)
+    : Promise.resolve(false);
+}

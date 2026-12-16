@@ -124,6 +124,37 @@ describe("board lanes (real Postgres)", () => {
     return created;
   };
 
+  it("links only the caller's own thread to a card", async () => {
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES ('user_teammate', 'teammate@board.test', false, 'teammate', ${now}, ${now})
+      ON CONFLICT DO NOTHING
+    `.execute(database.db);
+    const theirs = await new SqlThreadStorage(database.db).create({
+      organization_id: ORG,
+      title: "a teammate's chat",
+      status: "in_progress",
+      message_storage_version: 2,
+      created_by: "user_teammate",
+    });
+    const mine = await thread(false);
+    const target = await card("todo", "linked");
+
+    await expect(
+      TASK_BOARD_ITEM_UPDATE.handler(
+        { id: target.id, linkThreadId: theirs.id },
+        ctx,
+      ),
+    ).rejects.toThrow(`Thread not found: ${theirs.id}`);
+    await TASK_BOARD_ITEM_UPDATE.handler(
+      { id: target.id, linkThreadId: mine.id },
+      ctx,
+    );
+    const linked = await taskBoard.getById(target.id, ORG);
+    expect(linked?.threads.map((t) => t.threadId)).toEqual([mine.id]);
+  });
+
   it("lets a chat move a card through review and the people's checks", async () => {
     const asChat = moveFrom((await thread(false)).id);
     const { id } = await underReview();

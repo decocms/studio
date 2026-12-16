@@ -1536,6 +1536,129 @@ describe("buildArrayDrillDownBreadcrumb", () => {
       { label: "Detroit", itemIndex: 0 },
     ]);
   });
+
+  describe("same-label items are told apart by index, not label", () => {
+    // Two items labelled by their `label` key with the same text: the crumb
+    // must address each by its index, so a crumb for one never stands in for
+    // the other.
+    const itemSchema = {
+      type: "object",
+      properties: { label: { type: "string" } },
+    } as SchemaProperty;
+    const items = [{ label: "Item A" }, { label: "Item A" }];
+    const opts = { arrayKey: "items", hasSiblingDrillDownFields: false };
+
+    test("both same-label items can be opened", () => {
+      for (const index of [0, 1]) {
+        const trail = buildArrayDrillDownBreadcrumb(
+          [],
+          "Items",
+          "Item A",
+          index,
+          opts,
+        );
+        expect(trail).toEqual([
+          { label: "Item A", itemIndex: index, fieldKey: "items" },
+        ]);
+        expect(
+          resolveArrayItemSelection(
+            "Items",
+            trail,
+            items,
+            itemSchema,
+            null,
+            "items",
+          )?.index,
+        ).toBe(index);
+      }
+    });
+
+    test("a crumb for one item does not block opening its same-label sibling", () => {
+      // Before: any crumb with the same label returned the trail unchanged.
+      expect(
+        buildArrayDrillDownBreadcrumb(
+          [{ label: "Item A", itemIndex: 0, fieldKey: "items" }],
+          "Items",
+          "Item A",
+          1,
+          opts,
+        ),
+      ).toEqual([{ label: "Item A", itemIndex: 1, fieldKey: "items" }]);
+    });
+
+    test("a stale crumb with the item's label does not block opening it", () => {
+      // The crumb's index no longer resolves (the item it pointed at is gone),
+      // so the array shows its list; clicking the item labelled like the
+      // stale crumb must replace it, not leave the trail unchanged.
+      const stale: Crumb = { label: "Item A", itemIndex: 5, fieldKey: "items" };
+      expect(
+        resolveArrayItemSelection(
+          "Items",
+          [stale],
+          items,
+          itemSchema,
+          null,
+          "items",
+        ),
+      ).toBeNull();
+      const trail = buildArrayDrillDownBreadcrumb(
+        [stale],
+        "Items",
+        "Item A",
+        1,
+        opts,
+      );
+      expect(trail).toEqual([
+        { label: "Item A", itemIndex: 1, fieldKey: "items" },
+      ]);
+      expect(
+        resolveArrayItemSelection(
+          "Items",
+          trail,
+          items,
+          itemSchema,
+          null,
+          "items",
+        )?.index,
+      ).toBe(1);
+    });
+
+    test("a plain crumb with the item's label does not block opening it", () => {
+      // A plain string crumb never addresses an item, so it can't mean the
+      // item is already open.
+      const trail = buildArrayDrillDownBreadcrumb(
+        ["Item A"],
+        "Items",
+        "Item A",
+        0,
+        opts,
+      );
+      expect(trail).toEqual([
+        "Item A",
+        { label: "Item A", itemIndex: 0, fieldKey: "items" },
+      ]);
+      expect(
+        resolveArrayItemSelection(
+          "Items",
+          trail,
+          items,
+          itemSchema,
+          null,
+          "items",
+        )?.index,
+      ).toBe(0);
+    });
+
+    test("re-opening the already-open item keeps the trail as is", () => {
+      const trail: Crumb[] = [
+        { label: "Item A", itemIndex: 1, fieldKey: "items" },
+        "Nested",
+      ];
+      expect(
+        buildArrayDrillDownBreadcrumb(trail, "Items", "Item A", 1, opts),
+      ).toBe(trail);
+    });
+  });
 });
 
 describe("sibling array disambiguation (regression)", () => {
@@ -1727,6 +1850,94 @@ describe("structural fieldKey resolution", () => {
     expect(
       resolveArrayItemSelection("Other", [crumb], items, schema, null, "other"),
     ).toBeNull();
+  });
+});
+
+describe("array nested in an object group vs a sibling array with same-label items", () => {
+  // A top-level array (`contents`) and an object group (`media`) holding its
+  // own array (`items`), with some item labels present in both. Opening a
+  // `media.items` item writes a crumb keyed `items`, which no array at the root
+  // has, so the root must recurse into the group instead of handing the crumb
+  // to `contents` because one of its items happens to carry the same label.
+  const itemSchema = {
+    type: "object",
+    properties: { label: { type: "string" }, href: { type: "string" } },
+  } as SchemaProperty;
+  const properties = {
+    contents: { title: "Contents", type: "array", items: itemSchema },
+    media: {
+      title: "Media",
+      type: "object",
+      properties: {
+        items: { title: "Media items", type: "array", items: itemSchema },
+      },
+    },
+  } as Record<string, SchemaProperty>;
+  const mediaItems = [
+    { label: "Item A" },
+    { label: "Item B" },
+    { label: "Item C" },
+  ];
+  const objValue = {
+    // "Item B" and "Item C" also label `contents` items; "Item A" doesn't.
+    contents: [{ label: "Item X" }, { label: "Item B" }, { label: "Item C" }],
+    media: { items: mediaItems },
+  };
+  const keys = Object.keys(properties);
+  const openMediaItem = (index: number) =>
+    buildArrayDrillDownBreadcrumb(
+      [],
+      "Media items",
+      getArrayItemLabel(mediaItems[index], index, itemSchema),
+      index,
+      { arrayKey: "items", hasSiblingDrillDownFields: false },
+    );
+
+  test("every nested item resolves to the group, whatever its label", () => {
+    for (const index of [0, 1, 2]) {
+      const trail = openMediaItem(index);
+      expect(resolveActiveFieldKey(keys, properties, objValue, trail)).toBe(
+        "media",
+      );
+      // The group's form then narrows to its array and opens the same item.
+      expect(
+        resolveActiveFieldKey(
+          ["items"],
+          properties.media!.properties!,
+          objValue.media,
+          trail,
+        ),
+      ).toBe("items");
+      expect(
+        resolveArrayItemSelection(
+          "Media items",
+          trail,
+          mediaItems,
+          itemSchema,
+          null,
+          "items",
+        )?.index,
+      ).toBe(index);
+    }
+  });
+
+  test("an item of the top-level array still resolves to that array", () => {
+    const trail = buildArrayDrillDownBreadcrumb([], "Contents", "Item B", 1, {
+      arrayKey: "contents",
+      hasSiblingDrillDownFields: false,
+    });
+    expect(resolveActiveFieldKey(keys, properties, objValue, trail)).toBe(
+      "contents",
+    );
+  });
+
+  test("a crumb without fieldKey still falls back to matching item labels", () => {
+    // Legacy crumbs carry no array key, so the label is all there is to go on.
+    expect(
+      resolveActiveFieldKey(keys, properties, objValue, [
+        { label: "Item X", itemIndex: 0 },
+      ]),
+    ).toBe("contents");
   });
 });
 

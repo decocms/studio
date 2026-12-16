@@ -412,6 +412,8 @@ import type { DemoBoardStorage } from "@/storage/demo-board";
 import type { NotificationStorage } from "@/storage/notifications";
 import type { AlertStorage } from "@/storage/alerts";
 import type { ChannelAccountStorage } from "@/storage/channel-accounts";
+import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
+import type { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { PermissionRequestStorage } from "@/storage/permission-requests";
 import type { OrganizationRoleStorage } from "@/storage/organization-roles";
@@ -482,6 +484,10 @@ export interface StudioStorage {
   alerts: AlertStorage;
   channelAccounts: ChannelAccountStorage;
   channels: ChannelsStorage;
+  /** A native connection's own credential, never shown by a tool. */
+  channelCredentials: ChannelCredentialStorage;
+  /** The native webhook route's connections and delivery ids. */
+  channelWebhooks: ChannelWebhookStorage;
   permissionRequests: PermissionRequestStorage;
   organizationRoles: OrganizationRoleStorage;
   orgFsEntries: OrgFsEntryStorage;
@@ -564,7 +570,7 @@ export interface StudioContext {
     conn: Parameters<typeof createMCPProxy>[0],
   ) => ReturnType<typeof createMCPProxy>;
 
-  // Client pool for STDIO connection reuse (LRU cache); createTransport runs only on a cache miss
+  // Per-request pool of outbound HTTP/SSE clients, closed once idle; createTransport runs only on a cache miss
   getOrCreateClient: <T extends Transport>(
     createTransport: () => T | Promise<T>,
     key: string,

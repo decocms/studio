@@ -82,7 +82,9 @@ export const thread = {
   "thread.cmsActions.gettingLatest": "Obtendo atualizações…",
   "thread.cmsActions.retry": "Tentar novamente",
   "thread.cmsActions.resolveOnProvider": "Resolver no provedor",
-  "thread.cmsActions.reviewAndPublish": "Revisar e publicar",
+  "thread.cmsActions.reviewChanges": "Revisar alterações",
+  "thread.cmsActions.reviewChangesCount": "Revisar {count} alterações",
+  "thread.cmsActions.reviewChangesOne": "Revisar 1 alteração",
   "thread.cmsActions.viewOnProvider": "Ver no provedor",
   "thread.cmsActions.waitingForReview": "Aguardando revisão",
   "thread.headerActions.addressFeedback": "Tratar feedback",
@@ -121,7 +123,7 @@ export const thread = {
   "thread.headerActions.pushFailing":
     "As alterações desde {since} ainda não foram salvas no GitHub. Última tentativa: {error}",
   "thread.headerActions.reconnectGithub": "Reconectar GitHub",
-  "thread.headerActions.review": "Revisar",
+  "thread.headerActions.review": "Pedir revisão ao agente",
   "thread.headerActions.saving": "Salvando…",
   "thread.deletedBlocks.title": "Blocos apagados em {base}",
   "thread.deletedBlocks.description":

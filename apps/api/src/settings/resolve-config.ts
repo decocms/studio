@@ -490,6 +490,8 @@ export function resolveConfig(
       envVars.COMMERCE_DISCOVERY_INTERNAL_API_KEY,
     ),
     planDiagnosisMcpUrl: envVars.PLAN_DIAGNOSIS_MCP_URL || undefined,
+    wordpressSelfhostedMcpToken:
+      envVars.WORDPRESS_SELFHOSTED_MCP_TOKEN || undefined,
     channelsSourceDatabaseUrl:
       envVars.CHANNELS_SOURCE_DATABASE_URL || undefined,
     channelsWorkers: parseChannelWorkers(envVars),

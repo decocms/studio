@@ -35,6 +35,7 @@ import type {
   ThreadMessage,
 } from "./types";
 import type {
+  IngestionConsent,
   PlanObjective,
   UserModelPreferences,
 } from "@decocms/shared/organization/schema";
@@ -386,6 +387,10 @@ export interface OrganizationSettingsStoragePort {
   setPlanObjective(
     organizationId: string,
     objective: PlanObjective | null,
+  ): Promise<OrganizationSettings>;
+  setIngestionConsent(
+    organizationId: string,
+    consent: IngestionConsent,
   ): Promise<OrganizationSettings>;
 }
 

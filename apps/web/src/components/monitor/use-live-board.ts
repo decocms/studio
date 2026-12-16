@@ -62,6 +62,7 @@ export function useLiveBoard(
   const monitoring = useFeature("monitoring");
   const storesEnabled = config.orderMonitorEnabled === true && monitoring;
   const shopifyMonitor = useOrgFlag("order_monitor_shopify");
+  const wakeMonitor = useOrgFlag("order_monitor_wake");
   const storesQuery = useOrderMonitorStores(orgSlug, storesEnabled);
   const allStores = monitoring ? (storesQuery.data ?? []) : [];
   // Another org's board: its stores and sites only; your alerts, projects,
@@ -163,6 +164,7 @@ export function useLiveBoard(
       connections,
       storesConfirmed,
       shopifyMonitor,
+      wakeMonitor,
       lastEvaluated,
     }),
     {

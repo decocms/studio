@@ -1,12 +1,12 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { getSettings, type Settings, setGlobalSettings } from "@/settings";
+import { ChannelRefusal, redacted } from "./refusal";
 import {
   callWorkerTool,
   forwardedArguments,
+  notifyConnected,
   payloadOf,
-  redacted,
   rpcMessageOf,
-  WorkerRefusal,
   workerOf,
 } from "./worker";
 
@@ -131,12 +131,29 @@ describe("forwardedArguments", () => {
       _member: {},
       _owner: "x",
       _access: "admin",
+      _on_behalf_of: "anyone@example.com",
     };
-    expect(forwardedArguments(args, "me@example.com")).toEqual({
+    expect(forwardedArguments(args, { viewer: "me@example.com" })).toEqual({
       chat: "c1",
       _viewer: "me@example.com",
     });
     expect(args._viewer).toBe("someone-else@example.com");
+  });
+
+  test("stamps who asked when the worker acts as someone else", () => {
+    expect(
+      forwardedArguments(
+        { chat: "c1", _on_behalf_of: "anyone@example.com" },
+        {
+          viewer: "key-creator@example.com",
+          onBehalfOf: "member@example.com (org org_example)",
+        },
+      ),
+    ).toEqual({
+      chat: "c1",
+      _viewer: "key-creator@example.com",
+      _on_behalf_of: "member@example.com (org org_example)",
+    });
   });
 });
 
@@ -169,11 +186,89 @@ describe("redacted", () => {
       });
       throw new Error("not refused");
     } catch (error) {
-      expect(error).toBeInstanceOf(WorkerRefusal);
-      expect((error as WorkerRefusal).message).toBe("Owner is [email]");
-      expect((error as WorkerRefusal).detail).toBe(
+      expect(error).toBeInstanceOf(ChannelRefusal);
+      expect((error as ChannelRefusal).message).toBe("Owner is [email]");
+      expect((error as ChannelRefusal).detail).toBe(
         "Owner is owner@example.com",
       );
     }
+  });
+});
+
+describe("notifyConnected", () => {
+  const original = getSettings();
+  let received: { path: string; auth: string | null; body: unknown }[] = [];
+  let status = 202;
+  const worker = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      received.push({
+        path: new URL(req.url).pathname,
+        auth: req.headers.get("authorization"),
+        body: await req.json(),
+      });
+      return new Response(null, { status });
+    },
+  });
+  const configure = (workers: Settings["channelsWorkers"]) =>
+    setGlobalSettings({ ...original, channelsWorkers: workers });
+  afterEach(() => {
+    setGlobalSettings(original);
+    received = [];
+    status = 202;
+  });
+  afterAll(() => worker.stop(true));
+
+  test("tells the WhatsApp worker which org's connection was authorized, with its token", async () => {
+    configure({
+      whatsapp: { url: worker.url.origin, token: "wa-token" },
+      discord: { url: "http://discord.invalid", token: "discord-token" },
+    });
+    const before = Date.now();
+    await notifyConnected("org_1", "conn_1");
+    expect(received).toEqual([
+      {
+        path: "/api/studio/connected",
+        auth: "Bearer wa-token",
+        body: expect.any(Object),
+      },
+    ]);
+    const body = received[0]?.body as Record<string, unknown>;
+    expect(body).toEqual({
+      org_id: "org_1",
+      connection_id: "conn_1",
+      token_at: expect.any(String),
+    });
+    expect(Date.parse(String(body.token_at))).toBeGreaterThanOrEqual(
+      before - 1000,
+    );
+  });
+
+  test("names the app that authorized the connection only when given", async () => {
+    configure({ whatsapp: { url: worker.url.origin, token: "wa-token" } });
+    await notifyConnected("org_1", "conn_1", "wordpress-selfhosted");
+    await notifyConnected("org_1", "conn_2");
+    const [withApp, withoutApp] = received.map(
+      (r) => r.body as Record<string, unknown>,
+    );
+    expect(withApp?.app).toBe("wordpress-selfhosted");
+    expect(withoutApp).toBeDefined();
+    expect("app" in (withoutApp ?? {})).toBe(false);
+  });
+
+  test("sends nothing when this Studio has no WhatsApp worker", async () => {
+    configure({ discord: { url: worker.url.origin, token: "discord-token" } });
+    await notifyConnected("org_1", "conn_1");
+    configure({});
+    await notifyConnected("org_1", "conn_1");
+    expect(received).toEqual([]);
+  });
+
+  test("a worker that refuses or can't be reached never throws", async () => {
+    configure({ whatsapp: { url: worker.url.origin, token: "wa-token" } });
+    status = 500;
+    await expect(notifyConnected("org_1", "conn_1")).resolves.toBeUndefined();
+    configure({ whatsapp: { url: "http://127.0.0.1:9", token: "wa-token" } });
+    await expect(notifyConnected("org_1", "conn_1")).resolves.toBeUndefined();
   });
 });

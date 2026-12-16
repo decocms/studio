@@ -218,7 +218,9 @@ export const common = {
   "common.permissionRequestScreen.deny": "Recusar",
   "common.permissionRequestScreen.deciding": "Salvando…",
   "common.permissionRequestScreen.cannotDecide":
-    "Você não pode aprovar: precisa ter estas permissões (e ser owner ou admin para mudar uma função), e não pode decidir o próprio pedido.",
+    "Você não pode aprovar: precisa ter estas permissões e, para mudar uma função, ser owner ou admin.",
+  "common.permissionRequestScreen.cannotDecideOwn":
+    "Este pedido é seu. Mande este link para um owner ou admin aprovar: você só aprova o próprio pedido de acesso temporário a permissões que já tem, e se puder criar API keys.",
   "common.permissionRequestScreen.denied": "Recusado por {name}.",
   "common.permissionRequestScreen.expired":
     "Este pedido venceu. Peça um link novo.",
@@ -242,6 +244,108 @@ export const common = {
   "common.permissionRequestScreen.day": "1 dia",
   "common.permissionRequestScreen.hours": "{count} horas",
   "common.permissionRequestScreen.days": "{count} dias",
+  "common.connectScreen.for": "Para {who}",
+  "common.connectLink.title": "Conectar {name}",
+  "common.connectLink.connect": "Conectar {name}",
+  "common.connectLink.connected": "{name} conectado",
+  "common.connectLink.connectedNote":
+    "Você pode fechar esta página e voltar para a conversa.",
+  "common.connectLink.connectedGranted":
+    "{bot} já pode usar {name}. Você pode fechar esta página e voltar para a conversa.",
+  "common.connectLink.continueWithAccount": "Continuar com esta conta",
+  "common.connectLink.connectAnother": "Conectar outra conta",
+  "common.connectLink.opening": "Abrindo {name}…",
+  "common.connectLink.finishing": "Finalizando…",
+  "common.connectLink.tryAgain": "Tentar de novo",
+  "common.connectLink.failed": "Não funcionou: {error}",
+  "common.connectLink.noToken": "Nenhum token foi recebido.",
+  "common.connectLink.notOAuthTitle": "{name} não pode ser conectado aqui",
+  "common.connectLink.notOAuth":
+    "Esta conexão não usa login OAuth. Configure-a no Studio.",
+  "common.connectLink.openInStudio": "Abrir no Studio",
+  "common.connectLink.claimNote":
+    "Ao conectar, {account} no {channel} também fica vinculado à sua conta.",
+  "common.connectLink.signInTitle": "Continuar como {account}",
+  "common.connectLink.signInNote":
+    "Você vai usar o Studio como {account}, o seu número no {channel}.",
+  "common.connectLink.signInReplaces": "Isso encerra a sessão de {email}.",
+  "common.connectLink.linkToMe": "Vincular à minha conta ({email})",
+  "common.connectLink.signedInAs": "Você está conectado como {account}.",
+  "common.connectLink.unavailableTitle": "Link indisponível",
+  "common.connectLink.unavailable":
+    "Este link não aponta para nada que você possa conectar. Peça um novo na conversa.",
+  "common.connectLink.expired":
+    "Este link expirou ou já foi usado. Peça um novo na conversa.",
+  "common.connectLink.expiredSignedOut":
+    "Este link expirou ou já foi usado. Peça um novo na conversa, ou entre no Studio se você é membro desta organização.",
+  "common.connectLink.signInInstead": "Entrar no Studio",
+  "common.connectLink.notMember":
+    "Você não é membro da organização deste link.",
+  "common.connectLink.chooseRepository": "Escolha um repositório do {name}",
+  "common.connectLink.chooseAccount": "Contas",
+  "common.connectLink.anotherAccount": "Usar outra conta do {name}",
+  "common.connectLink.gitUnavailable":
+    "O login com {name} não está configurado neste Studio.",
+  "common.connectLink.gitFailed":
+    "O {name} não terminou de conectar. Tente de novo.",
+  "common.connectWp.title": "Conectar seu site WordPress",
+  "common.connectWp.description":
+    "Digite o endereço do seu site. O WordPress vai pedir que você aprove o Dex, e então o Dex consegue editar as páginas e os posts do seu site.",
+  "common.connectWp.siteLabel": "Endereço do site",
+  "common.connectWp.sitePlaceholder": "https://seusite.com.br",
+  "common.connectWp.connect": "Continuar no WordPress",
+  "common.connectWp.opening": "Abrindo o WordPress…",
+  "common.connectWp.continueAnyway": "Abrir o WordPress mesmo assim",
+  "common.connectWp.connected": "Pronto, o Dex já consegue editar seu site",
+  "common.connectWp.dexNeedsAccess":
+    "O Dex ainda precisa de acesso a ele: um dono ou admin desta organização pode liberar quando o Dex pedir.",
+  "common.connectWp.backToWhatsapp": "Voltar ao WhatsApp",
+  "common.connectWp.problemTitle": "O WordPress não foi conectado",
+  "common.connectWp.tryAgain": "Tentar de novo",
+  "common.connectWp.unavailableTitle":
+    "O WordPress não pode ser conectado aqui",
+  "common.connectWp.unavailable":
+    "Este Studio ainda não está configurado para conectar sites WordPress.",
+  "common.connectWp.error.invalid_url":
+    "Isso não parece o endereço público do seu site. Use um como https://seusite.com.br.",
+  "common.connectWp.error.not_https":
+    "Seu site precisa usar https (o endereço começa com https://). O WordPress só deixa apps se conectarem por uma conexão segura.",
+  "common.connectWp.error.unreachable":
+    "Não conseguimos acessar seu site. Confira o endereço e tente de novo.",
+  "common.connectWp.error.not_wordpress":
+    "Não encontramos um site WordPress (5.6 ou mais novo) neste endereço. Confira o endereço e tente de novo.",
+  "common.connectWp.error.rest_blocked":
+    "Seu site está bloqueando a API REST do WordPress, geralmente por um plugin de segurança ou um firewall. Sem ela, o botão de aprovar no WordPress não funciona. Libere a API REST, pelo menos para usuários logados, ou abra o WordPress mesmo assim se ela já estiver liberada para você.",
+  "common.connectWp.error.no_app_passwords":
+    "Seu WordPress não está oferecendo senhas de aplicativo. Isso acontece quando o WordPress não vê o site como https: atrás do Cloudflare ou de outro proxy, o proxy precisa repassar o cabeçalho X-Forwarded-Proto. Um plugin de segurança também pode desligar as senhas de aplicativo.",
+  "common.connectWp.error.rejected":
+    "Você recusou a conexão no WordPress. Pode tentar de novo quando quiser.",
+  "common.connectWp.error.expired":
+    "Esta tentativa expirou ou já foi usada. Comece de novo.",
+  "common.connectWp.error.site_mismatch":
+    "O WordPress respondeu por um endereço diferente do que você digitou. Tente de novo com o endereço exato do seu site.",
+  "common.connectWp.error.forbidden":
+    "Seu papel nesta organização não permite adicionar conexões. Peça a um dono ou admin.",
+  "common.connectWp.error.unavailable":
+    "Este Studio ainda não está configurado para conectar sites WordPress.",
+  "common.connectWp.error.failed":
+    "Algo deu errado ao salvar a conexão. Tente de novo.",
+  "common.channelTakeover.title": "Vincular {account} à sua conta",
+  "common.channelTakeover.actsAsYou":
+    "Quando {account} escrever para o bot no {channel}, ele age como você ({email}) em todas as suas organizações.",
+  "common.channelTakeover.becomeOwner":
+    "Você passa a ser dono de {org}, a organização que o Studio criou para este número.",
+  "common.channelTakeover.warning":
+    "Só continue se este número for seu. Se alguém te mandou este link, feche esta página.",
+  "common.channelTakeover.sendCode": "Enviar um código para {account}",
+  "common.channelTakeover.codeSent":
+    "Digite o código que enviamos para {account} no {channel}.",
+  "common.channelTakeover.codeLabel": "Código",
+  "common.channelTakeover.confirm": "Confirmar",
+  "common.channelTakeover.resend": "Enviar outro código",
+  "common.channelTakeover.notMine": "Este número não é meu",
+  "common.channelTakeover.noDelivery":
+    "O Studio não consegue enviar um código para este número, então este link não pode passar a organização para você. Peça ajuda na conversa.",
   "common.connectChannelScreen.title": "Conectar {channel} ao Studio",
   "common.connectChannelScreen.description":
     "Os bots do {channel} vão falar com o Studio como você ({email}), com as suas permissões, quando esta conta escrever para eles.",
@@ -256,7 +360,7 @@ export const common = {
   "common.connectChannelScreen.signInButton": "Entrar para continuar",
   "common.connectChannelScreen.invalidTitle": "Link indisponível",
   "common.connectChannelScreen.invalidDescription":
-    "Este link já foi usado ou expirou. Escreva para o bot de novo para receber outro.",
+    "Este link já foi usado ou expirou. Mande uma mensagem de novo para receber outro.",
   "common.connectChannelScreen.notMemberDescription":
     "Você não é membro da organização deste link.",
   "common.connectChannelScreen.goHome": "Ir para o início",

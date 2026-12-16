@@ -79,6 +79,24 @@ export class AccessControl {
   }
 
   /**
+   * The same principal with nothing granted yet. A grant is sticky, so code
+   * that runs several tools in one context needs one of these per call, or the
+   * first tool's grant lets every later `check()` through.
+   */
+  fork(): AccessControl {
+    return new AccessControl(
+      this.userId,
+      undefined,
+      this.boundAuth,
+      this.role,
+      this.connectionId,
+      undefined,
+      this.organizationId,
+      this.trustPublicPrefix,
+    );
+  }
+
+  /**
    * Set the organization id used for permission checks.
    * Called by `resolveOrgFromPath` middleware after looking up the org from
    * the URL slug, so subsequent `check()` calls forward the path-resolved org

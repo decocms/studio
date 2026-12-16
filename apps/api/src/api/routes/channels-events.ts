@@ -10,6 +10,13 @@
  *   POST /api/channels/ingest/events
  *   { "events": ChannelEvent[] }  (1..500)
  *   → 200 { "accepted": n }
+ *
+ * The body is checked here (400 when it isn't a batch, or names a file
+ * path that isn't Studio's own), then recorded as a durable
+ * `channelEvent` workflow, on the worker pods' queue, before the 200
+ * (`automations/channel-event-workflow.ts`), which stores and offers it; a
+ * resend is another run, which applies only what the first didn't. A
+ * hand-over waits for its answer (`handed`, below).
  *   POST /api/channels/ingest/uploads
  *
  * all three with `Authorization: Bearer chit_<64 hex>`. The older addresses
@@ -29,10 +36,18 @@
  *   2. PUT <upload_url> with the bytes (the org filesystem's grant upload).
  *   3. The event names the path: `attachments[position].path` on
  *      `message.upsert` (same `name` and `type` as in step 1), `avatar_path`
- *      on `person.upsert`. → 200 { "accepted": n, "media": { "copied",
- *      "pending" } }: a file not there yet leaves its attachment `pending`.
+ *      on `person.upsert`. A file not there yet leaves its attachment
+ *      `pending`.
  *
  * Studio builds every path and accepts no other (`channel-uploads.ts`).
+ *
+ * A `message.upsert` may say who it speaks to, as the worker sees it:
+ * `addressed: true` for a DM to the connection's own account (the bot), a
+ * mention of it, or a reply to one of its messages; `mentions` lists the
+ * source ids it mentions (at most 100; trimmed, blanks and repeats dropped).
+ * Both optional: omitted keeps what is stored, so the hub's later copy of the
+ * message never clears them. Each connection speaks for its own account: its
+ * `false` clears only its own `true`, never another connection's.
  * No route here is rate limited: a batch is bounded by its size, an upload by
  * the volume's quota. Under either address a blocked organization's writes
  * answer 403 `org_blocked`; an archived organization's token is refused.
@@ -41,24 +56,32 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { z } from "zod";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import {
+  type ChannelEventStarter,
+  channelEventStarter,
+  type HandedAnswer,
+  handedAnswer,
+} from "@/automations/channel-event-workflow";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
 import { mintOrgFsUploadToken } from "@/file-storage/upload-grant";
 import {
   CHANNEL_TOKEN_PREFIX,
-  ChannelEventSchema,
+  type ChannelEvent,
   type TokenConnection,
 } from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
-  removeMediaDirs,
   resolveEventFiles,
 } from "@/tools/channels/channel-uploads";
-import { AVATAR_RECHECK_MS } from "@/tools/channels/hub-avatars";
+import {
+  ChannelEventsBodySchema,
+  handsOver,
+  ingestChannelEvents,
+} from "@/tools/channels/ingest-events";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 import { bindOrganization } from "../middleware/resolve-org-from-path";
 import { bearerToken } from "./credential-vault";
@@ -67,9 +90,12 @@ const MAX_BODY_SIZE = 1_048_576; // 1MB
 const MAX_UPLOAD_REQUEST_SIZE = 16_384;
 const TOKEN = new RegExp(`^${CHANNEL_TOKEN_PREFIX}[0-9a-f]{64}$`);
 
-const ChannelEventsBodySchema = z.object({
-  events: z.array(ChannelEventSchema).min(1).max(500),
-});
+/**
+ * How long a hand-over waits for its answer. The worker gives up on the
+ * request after 20s and asks again; a hand-over used to answer within a
+ * second or two (the offer ran in the request).
+ */
+const HANDOVER_WAIT_MS = 10_000;
 
 type Env = {
   Variables: {
@@ -133,46 +159,101 @@ const uploadsBodyLimit = bodyLimit({
   onError: (c) => c.json({ error: "Payload too large" }, 413),
 });
 
+function parseJson(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Record the batch as a `channelEvent` workflow and answer. A failure to
+ * record it answers 500 and the worker sends it again. A hand-over (the
+ * number's own connection) then waits for the workflow's answer, which
+ * says who answers the founder: on a timeout or an unsettled answer, 503,
+ * so the worker sends it again. The resend's run offers the hand-over again, and its claim
+ * answers as the first run's did: one of them takes it, never both.
+ */
+async function recordEvents(
+  c: Ctx,
+  owner: TokenConnection,
+  body: string,
+  events: ChannelEvent[],
+  start: ChannelEventStarter,
+) {
+  // Only the paths: whether each file is there yet is the workflow's.
+  const files = await resolveEventFiles(
+    owner.source,
+    events,
+    async () => new Set(),
+  );
+  if (!files.ok) {
+    return c.json({ error: "Invalid body", details: files.issues }, 400);
+  }
+  const workflowID = await start({
+    connectionId: owner.id,
+    body,
+    receivedAt: Date.now(),
+  });
+  const posted = (JSON.parse(body) as { events: unknown[] }).events;
+  if (!handsOver(owner.id, posted)) {
+    return c.json({ accepted: events.length });
+  }
+  const answer = await handedAnswer(workflowID, HANDOVER_WAIT_MS);
+  return answerHandOver(c, events.length, answer);
+}
+
+function answerHandOver(c: Ctx, accepted: number, answer: HandedAnswer | null) {
+  // Not decided in time, or not settled (what decides it failed): the
+  // worker sends it again rather than answer beside a later take.
+  if (!answer || ("handed" in answer && answer.handed === null)) {
+    c.header("Retry-After", "5");
+    return c.json({ error: "The hand-over is still being decided" }, 503);
+  }
+  if ("refused" in answer) {
+    if (answer.refused === "invalid") {
+      return c.json({ error: "Invalid body", details: answer.issues }, 400);
+    }
+    return answer.refused === "blocked"
+      ? c.json(ORG_BLOCKED_BODY, 403)
+      : unauthorized(c);
+  }
+  return c.json({ accepted, handed: answer.handed });
+}
+
 async function ingestEvents(c: Ctx) {
   const ctx = c.get("studioContext");
   const owner = c.get("channelConnection");
+  const body = await c.req.text();
 
-  const parsed = ChannelEventsBodySchema.safeParse(
-    await c.req.json().catch(() => null),
-  );
+  const parsed = ChannelEventsBodySchema.safeParse(parseJson(body));
   if (!parsed.success) {
     return c.json({ error: "Invalid body", details: parsed.error.issues }, 400);
   }
-  const { orgFs } = ctx;
-  const resolved = await resolveEventFiles(
-    owner.source,
-    parsed.data.events,
-    async (volume, paths) =>
-      orgFs ? orgFs.filesExist(volume, paths) : new Set<string>(),
-  );
-  if (!resolved.ok) {
-    return c.json({ error: "Invalid body", details: resolved.issues }, 400);
-  }
-  const { files } = resolved;
+  const start = channelEventStarter();
+  if (start) return recordEvents(c, owner, body, parsed.data.events, start);
 
-  await ctx.storage.channels.ingest(
-    owner.organizationId,
-    owner.id,
-    files.events,
+  // Before DBOS is up (scripts, tests): in the request.
+  // A failure after the messages answers 500, and the worker's retry of
+  // the batch does what is left.
+  const result = await ingestChannelEvents(
+    { db: ctx.db, channels: ctx.storage.channels, orgFs: ctx.orgFs },
+    owner,
+    parsed.data.events,
   );
-  await ctx.storage.channels.recordAvatarPaths(
-    owner.id,
-    files.avatars,
-    new Date(Date.now() + AVATAR_RECHECK_MS),
-  );
-  // After the messages: a failure here answers 500 and the worker's
-  // retry of the batch removes what is left.
-  if (orgFs) await removeMediaDirs(orgFs, files.removed);
-  const named = files.copied + files.pending;
+  if (!result.ok) {
+    return result.blocked
+      ? c.json(ORG_BLOCKED_BODY, 403)
+      : c.json({ error: "Invalid body", details: result.issues }, 400);
+  }
+  const named = result.copied + result.pending;
   return c.json({
     accepted: parsed.data.events.length,
+    // The source's agent answers what it handed over and nothing took.
+    ...(result.handed !== undefined ? { handed: result.handed } : {}),
     ...(named > 0
-      ? { media: { copied: files.copied, pending: files.pending } }
+      ? { media: { copied: result.copied, pending: result.pending } }
       : {}),
   });
 }

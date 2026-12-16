@@ -175,15 +175,11 @@ describe("pull request drafts", () => {
   };
   const project = {
     ...FP_PROJECT,
-    pullRequestDrafts: true,
     releases: [prDraft],
   };
 
-  test("the switch counts only with Fast Preview on a v7 site", () => {
+  test("on with Fast Preview on a v7 site", () => {
     expect(pullRequestDraftsCapability(project)).toBe(true);
-    expect(
-      pullRequestDraftsCapability({ ...project, pullRequestDrafts: false }),
-    ).toBe(false);
     expect(
       pullRequestDraftsCapability({ ...project, fastPreview: false }),
     ).toBe(false);
@@ -207,7 +203,7 @@ describe("pull request drafts", () => {
     ).toBe(false);
     expect(
       isPullRequestDraftBranch(
-        { ...project, pullRequestDrafts: false },
+        { ...project, fastPreview: false },
         "fix/header",
       ),
     ).toBe(false);
