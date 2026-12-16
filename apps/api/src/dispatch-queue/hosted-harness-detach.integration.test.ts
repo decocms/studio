@@ -76,6 +76,7 @@ function fakeDaemon(opts: {
   const gate = Promise.withResolvers<void>();
   let harnessStarts = 0;
   let dispatches = 0;
+  let detached = false;
   let sink: ReadableStreamDefaultController<Uint8Array> | null = null;
   const pending: string[] = [];
   let finished = false;
@@ -125,6 +126,7 @@ function fakeDaemon(opts: {
       }
       if (opts.detachRoute && pathname.endsWith("/detach")) {
         end("detached");
+        detached = true;
         return new Response(null, { status: 204 });
       }
       return new Response("Not found", { status: 404 });
@@ -135,6 +137,7 @@ function fakeDaemon(opts: {
     open: () => gate.resolve(),
     harnessStarts: () => harnessStarts,
     dispatches: () => dispatches,
+    detached: () => detached,
     provider: {
       renewTtl: async () => {},
       proxyDaemonRequest: (_handle: string, path: string, init: RequestInit) =>
@@ -219,12 +222,11 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     return daemon.server.stop(true);
   });
 
-  /** Start the child; `log` is what the run's subject would hold. */
-  async function startRun(
-    name: string,
-    streaming = true,
-    cut = CUTS["mid-text"],
-  ) {
+  /**
+   * Start the child; `log` is what the run's subject would hold. Publishing the
+   * chunk numbered `slowSeq` takes a while.
+   */
+  async function startRun(name: string, streaming = true, slowSeq?: number) {
     const log: Log = [];
     const done: number[] = [];
     const attempts: { error?: unknown }[] = [];
@@ -235,6 +237,7 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
         chunk: UIMessageChunk,
         dedup: { seq: number },
       ) => {
+        if (dedup.seq === slowSeq) await sleep(300);
         // JetStream acks a seq it already has, and drops the chunk.
         if (!log.some((entry) => entry.seq === dedup.seq)) {
           log.push({ seq: dedup.seq, chunk });
@@ -302,7 +305,7 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
       dispatchRunFn: dispatchRun,
     });
     await startHostedHarness(input);
-    if (streaming) await until(() => log.length === cut);
+    if (streaming) await until(() => log.length === CUTS["mid-text"]);
     const workflowID = hostedChildWorkflowId(input.runId, input.fenceToken);
     return {
       log,
@@ -324,45 +327,43 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     expect(await storedParts(log)).toEqual(await storedParts(whole));
   };
 
-  it.each(Object.entries(CUTS))(
-    "the next attempt continues the same run, %s, with no gap or repeat",
-    async (_name, cut) => {
-      daemon = fakeDaemon({ detachRoute: true, cut });
-      const child = await startRun(`requeued-${cut}`, true, cut);
+  it("the next attempt continues the same run, mid-text, with no gap or repeat", async () => {
+    daemon = fakeDaemon({ detachRoute: true });
+    const child = await startRun("new-daemon");
 
-      expect(await leaveSandboxRuns()).toContain(child.workflowID);
-      // Nothing is recorded: not a terminal on the stream, not a failed step.
-      expect(child.done).toEqual([]);
-      expect(await child.status()).toBe("PENDING");
-      expect(await DBOS.listWorkflowSteps(child.workflowID)).toEqual([]);
+    expect(await leaveSandboxRuns()).toEqual([child.workflowID]);
+    // Nothing is recorded: not a terminal on the stream, not a failed step.
+    expect(child.done).toEqual([]);
+    expect(await child.status()).toBe("PENDING");
+    expect(await DBOS.listWorkflowSteps(child.workflowID)).toEqual([]);
 
-      daemon.open(); // the harness works on with nobody attached
-      __resetLeavingForTesting();
-      await requeueLeftRuns([child.workflowID]);
-      await until(async () => (await child.status()) === "SUCCESS");
+    daemon.open(); // the harness works on with nobody attached
+    __resetLeavingForTesting();
+    await requeueLeftRuns([child.workflowID]);
+    await until(async () => (await child.status()) === "SUCCESS");
 
-      await expectWholeTurnOnce(child.log);
-      expect(child.done).toEqual([TURN.length]);
-      expect(child.attempts).toHaveLength(2);
-      expect(child.attempts[1]?.error).toBeUndefined();
-    },
-    30_000,
-  );
+    await expectWholeTurnOnce(child.log);
+    expect(child.done).toEqual([TURN.length]);
+    expect(child.attempts).toHaveLength(2);
+    expect(child.attempts[1]?.error).toBeUndefined();
+  }, 30_000);
 
   it.each(Object.entries(CUTS))(
     "an attempt that was already waiting when the run left continues it, %s",
     async (_name, cut) => {
       const boot = Promise.withResolvers<void>();
       daemon = fakeDaemon({ detachRoute: true, boot: boot.promise, cut });
-      const child = await startRun(`waiting-${cut}`, false);
+      const child = await startRun(`waiting-${cut}`, false, cut);
       await until(() => daemon.harnessStarts() === 1);
       // Another worker recovers the run while this one still streams it.
       const recovered = child.dispatchRun();
       await until(() => daemon.dispatches() === 2);
       await leaveSandboxRuns();
       boot.resolve();
-      await until(() => child.attempts[0]?.error !== undefined);
+      await until(daemon.detached);
 
+      // The new attempt gets its first chunk while the one that left is still
+      // publishing its last.
       __resetLeavingForTesting();
       daemon.open();
       await recovered;
