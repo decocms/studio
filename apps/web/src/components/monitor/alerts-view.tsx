@@ -742,8 +742,8 @@ function OpenAlertCard({
         </span>
       </header>
 
-      <div className="flex flex-wrap items-start gap-6">
-        <div className="flex min-w-0 flex-1 items-start">
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-4">
+        <div className="flex min-w-0 flex-1 basis-60 items-start">
           <div className="flex min-w-0 flex-col gap-1">
             <span className="text-meta">{r.place}</span>
             <h3 className="text-base font-medium text-foreground">{r.what}</h3>
