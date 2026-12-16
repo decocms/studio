@@ -43,12 +43,22 @@ function containsIndexStub(value: unknown): boolean {
   );
 }
 
+/**
+ * Whether each body {@link isBlockBody} checked holds a stub. The bodies it
+ * is asked about are the cache's, never changed in place, and a view asks
+ * about the same ones on each of its renders: each is walked whole once.
+ */
+const holdsStub = new WeakMap<object, boolean>();
+
 /** Only a body may seed an editor; metadata is for listings. */
 export function isBlockBody(value: unknown): value is Record<string, unknown> {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    !containsIndexStub(value)
-  );
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  let stubbed = holdsStub.get(value);
+  if (stubbed === undefined) {
+    stubbed = containsIndexStub(value);
+    holdsStub.set(value, stubbed);
+  }
+  return !stubbed;
 }

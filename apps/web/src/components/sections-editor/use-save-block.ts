@@ -1,13 +1,24 @@
 import { cachedProductionVersion } from "./draft-version";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  MutationObserver,
+  type MutationObserverResult,
   notifyManager,
-  useMutation,
+  type QueryClient,
+  replaceEqualDeep,
+  type UseMutationOptions,
+  type UseMutationResult,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
-import { useDecofileCacheKey } from "./use-decofile";
+import { decofileCacheKeyFor } from "./use-decofile";
 import { useContentBackend } from "@/cms/use-content-backend";
 import {
   applyProtocolPatch,
@@ -96,6 +107,12 @@ interface UseSaveBlockOptions {
    * (`useCopyEpochs`). Other backends: ignored.
    */
   holdsCopy?: boolean;
+  /**
+   * Render again when the save's status moves (the default). False for an
+   * editor that shows the status only while it renders for another reason:
+   * it reads the current status then.
+   */
+  statusRenders?: boolean;
 }
 
 /**
@@ -271,6 +288,94 @@ async function blockExpectation(
   }
 }
 
+/**
+ * `useMutation`, rendering again only when what a component can show of
+ * the save moves: not on the step that only adds `onMutate`'s context,
+ * which would render the whole sections editor once more for each save.
+ * With `statusRenders` false, never on its own (see UseSaveBlockOptions).
+ */
+function useSaveMutation<TData, TVariables, TContext>(
+  statusRenders: boolean,
+  options: UseMutationOptions<TData, Error, TVariables, TContext>,
+): UseMutationResult<TData, Error, TVariables, TContext> {
+  // Not compiled: it would keep the observer's first result for good (the
+  // observer is the same object; the result it answers isn't).
+  "use no memo";
+  const queryClient = useQueryClient();
+  const [observer] = useState(() => new MutationObserver(queryClient, options));
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- as useMutation: the observer takes this render's options
+  useEffect(() => {
+    observer.setOptions(options);
+  }, [observer, options]);
+  const [store] = useState(() => {
+    let shown: MutationObserverResult<TData, Error, TVariables, TContext>;
+    return {
+      subscribe: (onChange: () => void) =>
+        observer.subscribe(notifyManager.batchCalls(onChange)),
+      read: () => {
+        const now = observer.getCurrentResult();
+        if (!shown || !sameShownState(shown, now)) shown = now;
+        return shown;
+      },
+    };
+  });
+  // Still subscribed when not rendering: a `mutate` call's own callbacks
+  // run only for an observer with listeners.
+  const read = statusRenders ? store.read : readNothing;
+  useSyncExternalStore(store.subscribe, read, read);
+  const result = observer.getCurrentResult();
+  return {
+    ...result,
+    mutate: (variables, mutateOptions) => {
+      observer.mutate(variables, mutateOptions).catch(() => {});
+    },
+    mutateAsync: result.mutate,
+  };
+}
+
+/** The parts of a mutation's state a component may show. */
+interface ShownMutationState {
+  status: string;
+  isPaused: boolean;
+  variables: unknown;
+  data: unknown;
+  error: unknown;
+  failureCount: number;
+  failureReason: unknown;
+}
+
+const readNothing = () => null;
+
+function sameShownState(a: ShownMutationState, b: ShownMutationState): boolean {
+  return (
+    a.status === b.status &&
+    a.isPaused === b.isPaused &&
+    a.variables === b.variables &&
+    a.data === b.data &&
+    a.error === b.error &&
+    a.failureCount === b.failureCount &&
+    a.failureReason === b.failureReason
+  );
+}
+
+/**
+ * Whether the blocks cache holds `value` as `blockKey` already: the same
+ * data as the structural sharing of a write of it would keep.
+ */
+function holdsValue(
+  queryClient: QueryClient,
+  cacheKey: string,
+  blockKey: string,
+  value: unknown,
+): boolean {
+  const current = queryClient.getQueryData<Record<string, unknown>>(
+    KEYS.decofile(cacheKey),
+  );
+  if (!current || !Object.hasOwn(current, blockKey)) return false;
+  const held = current[blockKey];
+  return replaceEqualDeep(held, value) === held;
+}
+
 export function useSaveBlock(
   { orgSlug, virtualMcpId, branch }: UseSaveBlockParams,
   options?: UseSaveBlockOptions,
@@ -292,7 +397,11 @@ export function useSaveBlock(
   // Next-major Blocks sites: one `blocks.apply` per save.
   const backend = useContentBackend(virtualMcpId, branch);
   const protocol = backend.kind === "protocol" ? backend : null;
-  const cacheKey = useDecofileCacheKey({ orgSlug, virtualMcpId, branch });
+  const cacheKey = decofileCacheKeyFor(
+    { orgSlug, virtualMcpId, branch },
+    backend,
+    localPreviewUrl,
+  );
   const t = useT();
   const hosted = protocol?.source === "github";
   // The copies the editor shows (holdsCopy), taken when it mounted, or on
@@ -644,7 +753,7 @@ export function useSaveBlock(
     return { ...result, written: data };
   };
 
-  const mutation = useMutation({
+  const mutation = useSaveMutation(options?.statusRenders ?? true, {
     mutationKey: decofileWriteMutationKey(orgSlug, virtualMcpId, branch),
     // Serialize a branch's writes so overlapping autosaves can't land an older payload last, dropping a newer edit.
     scope: decofileWriteScope(orgSlug, virtualMcpId, branch),
@@ -860,13 +969,18 @@ export function useSaveBlock(
         result && typeof result === "object" && "written" in result
           ? result.written
           : data;
-      queryClient.setQueryData(
-        KEYS.decofile(cacheKey),
-        (current: Record<string, unknown> | undefined) => ({
-          ...(current ?? {}),
-          [blockKey]: stored,
-        }),
-      );
+      // Usually the cache already holds what was stored (`onMutate` put it
+      // there): writing it again would keep the same data and still render
+      // every reader of the blocks once more.
+      if (!holdsValue(queryClient, cacheKey, blockKey, stored)) {
+        queryClient.setQueryData(
+          KEYS.decofile(cacheKey),
+          (current: Record<string, unknown> | undefined) => ({
+            ...(current ?? {}),
+            [blockKey]: stored,
+          }),
+        );
+      }
       if (canonicalBlockJson(stored) !== canonicalBlockJson(data)) showDraft();
     },
   });

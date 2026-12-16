@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { extractMatchers, substringFilter } from "./matcher-picker";
+import {
+  extractMatcherGlobals,
+  extractMatchers,
+  substringFilter,
+} from "./matcher-picker";
 import type { LiveMeta } from "./resolve-schema";
 
 /**
@@ -200,5 +204,47 @@ describe("substringFilter", () => {
 
   it("shows everything when the query is empty", () => {
     expect(substringFilter(hostValue, "")).toBeGreaterThan(0);
+  });
+});
+
+describe("extractMatcherGlobals", () => {
+  const meta = metaWithBlocks({
+    "website/matchers": {
+      "website/matchers/device.ts": { title: "Device" },
+    },
+  });
+  const rule = (name: string) => ({
+    __resolveType: "website/matchers/device.ts",
+    mobile: true,
+    name,
+  });
+
+  it("reads a decofile once, and a decofile that changed again", () => {
+    const decofile = { Promo: rule("Promo") };
+    const first = extractMatcherGlobals(meta, decofile);
+    expect(first.map((g) => g.title)).toEqual(["Promo"]);
+    expect(extractMatcherGlobals(meta, decofile)).toBe(first);
+    const renamed = { Promo: rule("Sale") };
+    expect(extractMatcherGlobals(meta, renamed).map((g) => g.title)).toEqual([
+      "Sale",
+    ]);
+    const added = { ...decofile, Other: rule("Other") };
+    expect(extractMatcherGlobals(meta, added).map((g) => g.blockKey)).toEqual([
+      "Other",
+      "Promo",
+    ]);
+  });
+
+  it("reads the same decofile again for another meta", () => {
+    const decofile = { Promo: rule("Promo") };
+    const first = extractMatcherGlobals(meta, decofile);
+    const other = metaWithBlocks({
+      "website/matchers": {
+        "website/matchers/device.ts": { title: "Device" },
+      },
+    });
+    const again = extractMatcherGlobals(other, decofile);
+    expect(again).not.toBe(first);
+    expect(again).toEqual(first);
   });
 });

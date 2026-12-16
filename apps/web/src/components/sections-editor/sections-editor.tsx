@@ -139,7 +139,7 @@ import { AddSectionModal } from "./add-section-modal";
 import { useSectionPreviewBase } from "./use-section-preview-base";
 import { useContentBackend } from "@/cms/use-content-backend";
 import { isProtocolProject } from "./content-backend";
-import { useContentDiscardListener, useContentSyncState } from "./content-sync";
+import { useContentDiscardListener, useContentSyncEpoch } from "./content-sync";
 import type { SectionCatalogEntry } from "./section-catalog";
 import { SectionVariantList } from "./section-variant-list";
 import type { Crumb } from "./schema-form-breadcrumb";
@@ -671,7 +671,12 @@ export function SectionsEditor({
     setSeoFormResetKey((key) => key + 1);
   }
 
-  const saveBlock = useSaveBlock({ orgSlug, virtualMcpId, branch });
+  // Its status shows only in the "make reusable" dialog: a save's steps
+  // render the whole editor otherwise (the form's saves go through it).
+  const saveBlock = useSaveBlock(
+    { orgSlug, virtualMcpId, branch },
+    { statusRenders: makeReusableIndex !== null },
+  );
   const referencedBlockSave = useReferencedBlockSaver(
     { orgSlug, virtualMcpId, branch },
     decofile ?? {},
@@ -802,7 +807,7 @@ export function SectionsEditor({
   const [mountedAt] = useState(() => Date.now());
   const clockNow = Math.max(useClockTick(), mountedAt);
   // Bumped by a content change this form didn't make (content-sync.ts).
-  const contentEpoch = useContentSyncState(orgSlug, virtualMcpId).epoch;
+  const contentEpoch = useContentSyncEpoch(orgSlug, virtualMcpId);
   const [seenContentEpoch, setSeenContentEpoch] = useState(contentEpoch);
 
   // Hosted v8: the site's SEO block is loaded while the page's SEO is open.

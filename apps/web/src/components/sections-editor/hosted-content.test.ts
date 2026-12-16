@@ -22,6 +22,7 @@ import {
   resetContentSync,
 } from "./content-sync";
 import {
+  adoptSaveIntoIndex,
   type ContentIndex,
   ensureHostedBlocks,
   type HostedCall,
@@ -914,5 +915,84 @@ describe("a retry refused by the first try's own late write", () => {
       ),
     ).rejects.toThrow("a precondition failed");
     expect(applied).toHaveLength(2);
+  });
+});
+
+describe("a listing keeps what an index update didn't change", () => {
+  /** Three pages, none loaded but `home`; `KEYS.contentIndex` holds the index. */
+  function listed() {
+    const queryClient = new QueryClient();
+    const index: ContentIndex = {
+      revision: "r1",
+      resolvedRef: null,
+      sequence: 1,
+      entries: {
+        home: { version: "v1", meta: { type: "page", path: "/" } },
+        about: { version: "v1", meta: { type: "page", path: "/about" } },
+        contact: { version: "v1", meta: { type: "page", path: "/contact" } },
+      },
+      draft: {},
+    };
+    queryClient.setQueryData(KEYS.contentIndex(CACHE_KEY), index);
+    const loaded = { home: { __resolveType: "page", path: "/" } };
+    const indexNow = () =>
+      queryClient.getQueryData<ContentIndex>(KEYS.contentIndex(CACHE_KEY));
+    return { queryClient, loaded, indexNow };
+  }
+
+  it("a save of a block not loaded replaces its stub and keeps the others", () => {
+    const { queryClient, loaded, indexNow } = listed();
+    const before = listingOf(indexNow(), loaded);
+    adoptSaveIntoIndex(
+      queryClient,
+      CACHE_KEY,
+      { about: "v2" },
+      { about: { __resolveType: "page", path: "/about-us" } },
+    );
+    const after = listingOf(indexNow(), loaded);
+    expect(after).not.toBe(before);
+    expect(after.about).not.toBe(before.about);
+    expect(after.about).toMatchObject({ path: "/about-us" });
+    expect(after.contact).toBe(before.contact);
+    expect(after.home).toBe(before.home);
+  });
+
+  it("an index that moved only a loaded block's version lists the same object", () => {
+    const { queryClient, loaded, indexNow } = listed();
+    const before = listingOf(indexNow(), loaded);
+    adoptSaveIntoIndex(queryClient, CACHE_KEY, { home: "v2" }, loaded);
+    expect(indexNow()!.entries.home!.version).toBe("v2");
+    expect(listingOf(indexNow(), loaded)).toBe(before);
+  });
+
+  it("a poll answering the same entries lists the same object", () => {
+    const { queryClient, loaded, indexNow } = listed();
+    const before = listingOf(indexNow(), loaded);
+    queryClient.setQueryData(KEYS.contentIndex(CACHE_KEY), {
+      ...structuredClone(indexNow()!),
+      revision: "r2",
+    });
+    expect(indexNow()!.revision).toBe("r2");
+    expect(listingOf(indexNow(), loaded)).toBe(before);
+  });
+
+  it("a new name, or another set of loaded bodies, is a new listing", () => {
+    const { queryClient, loaded, indexNow } = listed();
+    const before = listingOf(indexNow(), loaded);
+    adoptSaveIntoIndex(
+      queryClient,
+      CACHE_KEY,
+      { blog: "v1" },
+      { blog: { __resolveType: "page", path: "/blog" } },
+    );
+    const added = listingOf(indexNow(), loaded);
+    expect(added).not.toBe(before);
+    expect(Object.keys(added)).toEqual(["home", "about", "contact", "blog"]);
+    expect(added.about).toBe(before.about);
+    const edited = { home: { __resolveType: "page", path: "/home" } };
+    const reloaded = listingOf(indexNow(), edited);
+    expect(reloaded).not.toBe(added);
+    expect(reloaded.home).toBe(edited.home);
+    expect(reloaded.about).toBe(before.about);
   });
 });
