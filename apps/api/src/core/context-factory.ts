@@ -363,8 +363,11 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
     sessionlessApiKeys || authMethod === "session" || authMethod === "apiKey";
 
   // Get hasPermission from Better Auth's organization plugin (for browser sessions)
-  const hasPermissionApi = (auth.api as { hasPermission?: HasPermissionAPI })
-    .hasPermission;
+  // Narrowed to the call shape used here; Better Auth's own type carries the
+  // organization's role generics.
+  const hasPermissionApi = (
+    auth.api as unknown as { hasPermission?: HasPermissionAPI }
+  ).hasPermission;
 
   return {
     isApiKeyPrincipal,
