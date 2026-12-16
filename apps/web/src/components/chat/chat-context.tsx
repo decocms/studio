@@ -1524,7 +1524,10 @@ function useActiveTaskStream(taskId: string): ChatStreamContextValue {
 
     // Synchronous per-thread latch — drop a re-entrant send (double-Enter)
     // before it double-queues the draft.
-    if (sendInFlight.has(taskId)) return;
+    if (sendInFlight.has(taskId)) {
+      toast.info(t("chat.chatContext.stillSendingPreviousMessage"));
+      return;
+    }
     sendInFlight.add(taskId);
 
     // Drop any error banner from a prior turn — explicitly sending a new
