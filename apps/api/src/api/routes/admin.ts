@@ -29,10 +29,10 @@ import {
   grantDeploymentAdmin,
 } from "@/auth";
 import { isAlreadyMemberError } from "@/auth/is-already-member-error";
-import { BOT_ROLE } from "@decocms/shared/auth/roles";
-import { assignableAdminRole, ensureBotRole } from "@/auth/bot-role";
+import { BOT_MEMBER_ROLE, BOT_ROLE } from "@decocms/shared/auth/roles";
+import { assignableAdminRole, ensureBotExtrasRole } from "@/auth/bot-role";
 import { getDb } from "@/database";
-import { installShopifyOrderIngests } from "@/monitoring/dbos-order-ingest-backfill";
+import { installOrderIngestsForFlagsTurnedOn } from "@/monitoring/dbos-order-ingest-backfill";
 import { getObjectStorageS3Service } from "@/object-storage/factory";
 import { createBoundObjectStorage } from "@/object-storage/bound-object-storage";
 import { ChannelsStorage } from "@/storage/channels";
@@ -53,7 +53,6 @@ import { projectSite } from "@/hosted/scope";
 import { isBlocksV8Project } from "@decocms/shared/blocks-major";
 import { OrgNoticeInputSchema } from "@decocms/shared/organization/notice";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
-import { orgFlagTurnedOn } from "@decocms/shared/organization/schema";
 import { invalidateOrgNoticeCache } from "@/core/org-notice-gate";
 import { isValidSiteSlug } from "@decocms/shared/site-slug";
 import {
@@ -527,6 +526,8 @@ export function createAdminRoutes(): Hono<Env> {
       );
     }
 
+    // The bot always joins with its org's `bot-extras` role beside `bot`.
+    const memberRole = role === BOT_ROLE ? BOT_MEMBER_ROLE : role;
     if (role === BOT_ROLE) {
       const org = await db
         .selectFrom("organization")
@@ -534,7 +535,7 @@ export function createAdminRoutes(): Hono<Env> {
         .where("id", "=", orgId)
         .executeTakeFirst();
       if (!org) return c.json({ error: "Organization not found" }, 404);
-      await ensureBotRole(db, orgId);
+      await ensureBotExtrasRole(db, orgId);
     }
 
     try {
@@ -542,7 +543,11 @@ export function createAdminRoutes(): Hono<Env> {
       // ensure-user-organization.ts. A bad orgId
       // throws an APIError that handleApiError maps to its real status.
       await authOrganizationApi.addMember({
-        body: { userId: user.id, organizationId: orgId, role },
+        body: {
+          userId: user.id,
+          organizationId: orgId,
+          role: memberRole,
+        },
       });
     } catch (error) {
       if (isAlreadyMemberError(error)) {
@@ -562,7 +567,7 @@ export function createAdminRoutes(): Hono<Env> {
       ...(impersonatedBy ? { impersonated_user_id: effectiveActorId } : {}),
       organization_id: orgId,
       added_user_id: user.id,
-      role,
+      role: memberRole,
     });
     posthog.capture({
       distinctId: actorId ?? user.id,
@@ -572,7 +577,7 @@ export function createAdminRoutes(): Hono<Env> {
         actor_user_id: actorId,
         organization_id: orgId,
         added_user_id: user.id,
-        role,
+        role: memberRole,
       },
     });
 
@@ -640,11 +645,11 @@ export function createAdminRoutes(): Hono<Env> {
     }
     const settings = await new OrganizationSettingsStorage(db).get(orgId);
     // As ORGANIZATION_SETTINGS_UPDATE does: this editor is the other way the flag turns on.
-    if (
-      orgFlagTurnedOn(before?.flags, settings?.flags, "order_monitor_shopify")
-    ) {
-      await installShopifyOrderIngests(orgId);
-    }
+    await installOrderIngestsForFlagsTurnedOn(
+      orgId,
+      before?.flags,
+      settings?.flags,
+    );
 
     // Same real-actor attribution as member_add (reachable while impersonating).
     const { actorId: effectiveActorId, impersonatedBy } =
@@ -707,6 +712,15 @@ export function createAdminRoutes(): Hono<Env> {
       );
       if (updated === "not_found") {
         return c.json({ error: "Channel connection not found" }, 404);
+      }
+      if (updated === "native") {
+        return c.json(
+          {
+            error:
+              "Studio links this connection itself: it reads the source with the organization's own credential, not through the hub.",
+          },
+          409,
+        );
       }
       if (updated === "taken") {
         return c.json(

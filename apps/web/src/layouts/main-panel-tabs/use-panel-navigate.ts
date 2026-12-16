@@ -17,7 +17,7 @@ import {
 import { resolvePanelNavigationSearch } from "./panel-navigation-search";
 
 /** The semantic view owned by the deepest matched route. */
-function useMatchedMainView(): {
+export function useMatchedMainView(): {
   mainView: string | undefined;
   siteEditorView: "preview" | "content" | "code" | undefined;
 } {

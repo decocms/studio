@@ -26,6 +26,10 @@ export const orderMonitor = {
   "orderMonitor.observedVsExpected":
     "{observed} vs {expected} expected, {from}–{to}",
   "orderMonitor.observedOfExpected": "{observed} of {expected} expected",
+  "orderMonitor.cardsThrough":
+    "{observed} of {tried} card customers through, {from}–{to}",
+  "orderMonitor.cardsThroughShort":
+    "{observed} of {tried} card customers through",
   "orderMonitor.since": "since {ago}",
   "orderMonitor.pushAt": "Push to {repo} at {time}",
   "orderMonitor.series.today": "Today",
@@ -41,6 +45,7 @@ export const orderMonitor = {
   "orderMonitor.rule.deniedSpike": "Payment denials",
   "orderMonitor.rule.cancelSpike": "Cancellations",
   "orderMonitor.rule.checkoutFailures": "Failed checkouts",
+  "orderMonitor.rule.cardFailures": "Card payments",
   "orderMonitor.status.ok": "OK",
   "orderMonitor.status.warning": "Warning",
   "orderMonitor.status.alert": "Alert",
@@ -52,5 +57,5 @@ export const orderMonitor = {
   "orderMonitor.noStoresBody":
     "Install the order ingest app on a VTEX connection to watch its order flow here.",
   "orderMonitor.noStoresBodyAnyPlatform":
-    "Connect a VTEX or Shopify store with its credentials to watch its order flow here.",
+    "Connect a store ({platforms}) with its credentials to watch its order flow here.",
 } as const;

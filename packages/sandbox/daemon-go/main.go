@@ -407,7 +407,7 @@ func (d *daemon) onProbeChange(s probe.State) {
 		// pending timer never got to. It is deliberately NOT cleared here: a
 		// dead dev server says nothing about which paths are the user's work,
 		// and dropping the baseline reported a pristine branch as dirty — which
-		// the header reads as "Review & Publish".
+		// the header reads as "Review changes".
 	}
 }
 
@@ -765,11 +765,26 @@ func (d *daemon) registerSandboxRoutes(mux *http.ServeMux, pre string, h sandbox
 	mux.HandleFunc(pre+"/", notFound)
 }
 
+// countsAsUse: whether a request resets the idle clock the providers pause and
+// reap by. The daemon's own API counts only with the bearer (Studio, the
+// harness); a preview counts only as a page load. The preview URL is public,
+// and an open tab's HMR socket and background fetches would otherwise keep the
+// sandbox awake for as long as the tab stays open. A live run bumps the clock
+// itself, per frame and keepalive.
+func countsAsUse(r *http.Request, token string) bool {
+	if isSandboxPath(r.URL.Path) {
+		return r.URL.Path != sandboxPrefix+"/idle" && auth.TokenOK(r, token)
+	}
+	return r.Header.Get("Sec-Fetch-Mode") == "navigate"
+}
+
 func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 
 	if p != "/health" && p != sandboxPrefix+"/idle" {
-		activity.Bump()
+		if countsAsUse(r, d.getToken()) {
+			activity.Bump()
+		}
 		d.mu.Lock()
 		if !d.firstWorkLogged {
 			d.firstWorkLogged = true
@@ -780,8 +795,7 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if proxy.IsWebSocketUpgrade(r) && !isSandboxPath(p) {
 		proxy.ServeWs(w, r, proxy.WsDeps{
-			GetDevPort:   func() int { return d.devPortFor(r) },
-			OnClientData: func() { activity.Bump() },
+			GetDevPort: func() int { return d.devPortFor(r) },
 		})
 		return
 	}
@@ -796,10 +810,32 @@ func (d *daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.mux.ServeHTTP(w, r)
 		return
 	}
+	// Before the extra-app check: a page load there restarts a stopped app,
+	// which would bring it back up on the wrong branch.
+	if d.serveCheckoutFailed(w, r) {
+		return
+	}
 	if d.serveStoppedExtraApp(w, r) {
 		return
 	}
 	d.proxyHandler.ServeHTTP(w, r)
+}
+
+// serveCheckoutFailed answers the preview while the requested branch could not
+// be checked out. Whatever still listens on the dev port belongs to another
+// branch (the orchestrator stops the dev server on that failure, but the port
+// can outlive it), and proxying to it showed that branch's page under this
+// branch's preview URL with nothing to say so.
+func (d *daemon) serveCheckoutFailed(w http.ResponseWriter, r *http.Request) bool {
+	if d.lifecycle == nil {
+		return false
+	}
+	state := d.lifecycle.Current()
+	if state.Phase != events.PhaseCloneFailed {
+		return false
+	}
+	proxy.ServeCheckoutFailed(w, r, state.Error)
+	return true
 }
 
 func (d *daemon) shutdown() {
@@ -821,12 +857,38 @@ func (d *daemon) shutdown() {
 	// Before the publish, and unconditionally: a running harness holds CLIs that
 	// would otherwise keep writing into the tree the publish is about to commit.
 	d.dispatchReg.CancelAll()
-
 	cfg := d.store.Read()
+	// A checkout does not take the tree lock, so stop it before the publish: a
+	// probe waking from its retry wait must not fetch or switch branches under
+	// it. An abandoned checkout leaves HEAD on the old branch, which Publish
+	// pushes to, so the tree is consistent once it has stopped. Shutdown kills
+	// network steps at once (they never write the tree) and waits only on a
+	// checkout or stash already writing it; 15s plus the publish's push stays
+	// well inside the pod's 90s grace.
+	treeBusy := false
+	if d.orchestrator != nil {
+		res := d.orchestrator.Shutdown(15 * time.Second)
+		if res.TreeStep != "" {
+			// The pushed branch is the only durable copy of the user's work, so
+			// this is lossy: say exactly what was skipped.
+			treeBusy = true
+			branch := ""
+			if cfg != nil {
+				branch = cfg.Branch()
+			}
+			slog.Warn("shutdown: a checkout was still writing the tree after 15s; skipping the publish",
+				"branch", branch, "checkoutTo", res.Branch, "step", res.TreeStep)
+			telemetry.RecordPublish(context.Background(), "skipped", 0)
+		} else if !res.Drained {
+			slog.Warn("shutdown: a git network step outlived the 15s wait; publishing anyway, it does not write the tree")
+		}
+	}
+
 	// A clone in flight or failed leaves a partial tree that is not the user's
-	// work; committing it would push a broken snapshot onto their branch.
+	// work; committing it would push a broken snapshot onto their branch. So
+	// does a checkout still writing the tree.
 	phase := d.lifecycle.Current().Phase
-	treeIsOurs := phase != events.PhaseCloning && phase != events.PhaseCloneFailed
+	treeIsOurs := phase != events.PhaseCloning && phase != events.PhaseCloneFailed && !treeBusy
 	if cfg != nil && cfg.Branch() != "" && treeIsOurs {
 		publishStartedAt := time.Now()
 		release := d.treeLock.Acquire()
@@ -1093,9 +1155,10 @@ func main() {
 		OnChange: func() {
 			d.broadcaster.Emit("tasks", map[string]any{"active": d.getActiveTasks()})
 		},
-		BroadcastChunk: func(source, data string, tee bool) {
-			d.broadcaster.BroadcastChunk(source, data, events.ChunkOpts{Tee: tee})
+		BroadcastChunk: func(source, stream, data string, tee bool) {
+			d.broadcaster.BroadcastChunk(source, data, events.ChunkOpts{Tee: tee, Stream: stream})
 		},
+		FlushChunks: d.broadcaster.FlushSource,
 	})
 	d.tasks.OnTaskExit(func(s proc.TaskSummary) {
 		label := s.LogName

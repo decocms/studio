@@ -950,6 +950,19 @@ export const sandbox = {
   "sandbox.postBoard.importEmpty":
     "Nada para importar — o conteúdo estava vazio.",
   "sandbox.postBoard.imported": "Importado — revise e publique.",
+  "sandbox.postBoard.importAdjusted":
+    "Importado — parte do conteúdo não tinha bloco correspondente neste site.",
+  "sandbox.postBoard.importConverted": "{kind} ({count}) entrou como {as}.",
+  "sandbox.postBoard.importDropped": "{kind} ({count}) ficou de fora.",
+  "sandbox.postBoard.importAs.List": "lista",
+  "sandbox.postBoard.importAs.Paragraph": "parágrafos",
+  "sandbox.postBoard.importKind.heading": "Título",
+  "sandbox.postBoard.importKind.paragraph": "Parágrafo",
+  "sandbox.postBoard.importKind.list": "Lista",
+  "sandbox.postBoard.importKind.quote": "Citação",
+  "sandbox.postBoard.importKind.image": "Imagem",
+  "sandbox.postBoard.importKind.table": "Tabela",
+  "sandbox.postBoard.importKind.callout": "Destaque",
   "sandbox.postBoard.readyToSchedule": "Pronto para agendar",
   "sandbox.postBoard.selectPrompt": "Selecione um post para vê-lo aqui.",
   "sandbox.postBoard.untitled": "Post sem título",
@@ -1129,6 +1142,8 @@ export const sandbox = {
   "sandbox.preview.noPagesFound": "Nenhuma página encontrada neste site.",
   "sandbox.preview.noSearchResults":
     "Nenhum resultado corresponde à sua pesquisa.",
+  "sandbox.preview.moreResultsHint":
+    "Mais {count}. Digite para filtrar a lista.",
   "sandbox.preview.siteRoutes": "Rotas do site",
   "sandbox.preview.noServerRunning": "Nenhum servidor em execução",
   "sandbox.preview.openInNewTab": "Abrir em nova aba",
@@ -1288,9 +1303,6 @@ export const sandbox = {
     "Mostrar o salvamento antes do commit",
   "sandbox.cmsSettings.backgroundCommit.description":
     "O preview mostra cada edição assim que o Studio a recebe, e ela chega à branch alguns segundos depois. Vale para todos os projetos desta organização.",
-  "sandbox.cmsSettings.pullRequestDrafts.label": "Drafts de pull request",
-  "sandbox.cmsSettings.pullRequestDrafts.description":
-    "Abrir um pull request pelo seletor de versões edita o conteúdo dele no preview do próprio pull request, sem iniciar um sandbox.",
   "sandbox.cmsSettings.fastPreviewInPlace.description":
     "Atualiza as edições no lugar, sem esperar o salvamento — bem mais rápido, mas só funciona em sites que têm a rota /live/previews.",
   "sandbox.cmsSettings.mobileApp.label": "App mobile (Eitri)",

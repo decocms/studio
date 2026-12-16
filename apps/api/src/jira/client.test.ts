@@ -1,12 +1,18 @@
-import { describe, expect, it, mock } from "bun:test";
+import { afterEach, describe, expect, it, mock } from "bun:test";
 import {
+  adfToMarkdown,
   collectMentionAccountIds,
   jiraBodyToText,
+  jiraRateLimitReason,
+  jiraRefusalOf,
+  jiraRetryDelayMs,
   assertBoardId,
   normalizeSiteUrl,
   textToAdf,
   JiraClient,
   JiraUserDirectory,
+  listAllBoardsCached,
+  MAX_LISTED_BOARDS,
   mediaUuidFromLocation,
   narrowJql,
 } from "./client";
@@ -844,52 +850,164 @@ describe("JiraClient", () => {
       globalThis.fetch = originalFetch;
     }
   });
+});
 
-  // A site with more boards than the first pages hold reaches the rest by name.
-  it("lists boards page by page, filtered by name when searching", async () => {
+describe("JiraClient.listAllBoards", () => {
+  const originalFetch = globalThis.fetch;
+
+  /** A site holding `total` boards, paged the way Jira pages them. Board
+   *  names are generated ("EX1 board") and only the project names differ. */
+  function fakeSite(total: number, opts: { ignoreMaxResults?: boolean } = {}) {
     const urls: URL[] = [];
-    const originalFetch = globalThis.fetch;
     globalThis.fetch = mock(async (url: string) => {
       const parsed = new URL(url);
       urls.push(parsed);
       const startAt = Number(parsed.searchParams.get("startAt"));
+      const max = opts.ignoreMaxResults
+        ? 50
+        : Number(parsed.searchParams.get("maxResults"));
+      const values = [];
+      for (let id = startAt + 1; id <= Math.min(total, startAt + max); id++) {
+        values.push({
+          id,
+          name: `EX${id} board`,
+          type: "kanban",
+          location: { projectKey: `EX${id}`, projectName: `Team ${id}` },
+        });
+      }
       return new Response(
-        JSON.stringify({
-          values: [
-            {
-              id: startAt + 1,
-              name: `Board ${startAt + 1}`,
-              type: "kanban",
-              location: { projectKey: "EX", projectName: "Example" },
-            },
-          ],
-          isLast: startAt > 0,
-        }),
+        JSON.stringify({ values, isLast: startAt + values.length >= total }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }) as unknown as typeof fetch;
+    return { urls };
+  }
 
-    try {
-      const client = new JiraClient(
-        "https://acme.atlassian.net",
-        "user@example.com",
-        "token",
-      );
-      const all = await client.listBoards();
-      expect(all.map((board) => board.id)).toEqual([1, 2]);
-      expect(urls.map((url) => url.searchParams.has("name"))).toEqual([
-        false,
-        false,
-      ]);
+  const client = () =>
+    new JiraClient("https://example.atlassian.net", "e@example.com", "tok");
 
-      urls.length = 0;
-      await client.listBoards("Team & Ops");
-      expect(urls[0]?.pathname).toBe("/rest/agile/1.0/board");
-      expect(urls[0]?.searchParams.get("name")).toBe("Team & Ops");
-      expect(urls[0]?.searchParams.get("startAt")).toBe("0");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("reads every page until Jira says it was the last", async () => {
+    const { urls } = fakeSite(120);
+
+    const { boards, truncated } = await client().listAllBoards();
+
+    expect(boards).toHaveLength(120);
+    expect(truncated).toBe(false);
+    expect(boards[119]).toEqual({
+      id: 120,
+      name: "EX120 board",
+      type: "kanban",
+      projectKey: "EX120",
+      projectName: "Team 120",
+    });
+    expect(urls.map((url) => url.searchParams.get("startAt"))).toEqual([
+      "0",
+      "50",
+      "100",
+    ]);
+    // The search happens locally: Jira's `name` filter never sees it.
+    expect(urls.every((url) => !url.searchParams.has("name"))).toBe(true);
+    expect(urls[0]?.pathname).toBe("/rest/agile/1.0/board");
+  });
+
+  it("stops at the cap and says the list is truncated", async () => {
+    const { urls } = fakeSite(2000);
+
+    const { boards, truncated } = await client().listAllBoards();
+
+    expect(boards).toHaveLength(MAX_LISTED_BOARDS);
+    expect(truncated).toBe(true);
+    expect(urls).toHaveLength(MAX_LISTED_BOARDS / 50);
+  });
+
+  it("asks only for what fits under a smaller cap", async () => {
+    const { urls } = fakeSite(200);
+
+    const { boards, truncated } = await client().listAllBoards(70);
+
+    expect(boards.map((board) => board.id)).toEqual(
+      Array.from({ length: 70 }, (_, i) => i + 1),
+    );
+    expect(truncated).toBe(true);
+    expect(urls.map((url) => url.searchParams.get("maxResults"))).toEqual([
+      "50",
+      "20",
+    ]);
+  });
+
+  it("is not truncated when the site holds exactly the cap", async () => {
+    fakeSite(100);
+
+    expect((await client().listAllBoards(100)).truncated).toBe(false);
+  });
+
+  it("counts boards Jira sent past `maxResults` as truncated", async () => {
+    fakeSite(60, { ignoreMaxResults: true });
+
+    const { boards, truncated } = await client().listAllBoards(30);
+
+    expect(boards).toHaveLength(30);
+    expect(truncated).toBe(true);
+  });
+});
+
+describe("listAllBoardsCached", () => {
+  const list = (id: number) => ({
+    boards: [{ id, name: `B${id}`, type: "scrum" }],
+    truncated: false,
+  });
+
+  it("answers repeat and concurrent calls from one read", async () => {
+    const listAllBoards = mock(async () => list(1));
+    const key = `cache-${crypto.randomUUID()}`;
+
+    const [a, b] = await Promise.all([
+      listAllBoardsCached(key, { listAllBoards }),
+      listAllBoardsCached(key, { listAllBoards }),
+    ]);
+    const c = await listAllBoardsCached(key, { listAllBoards });
+
+    expect(a).toEqual(list(1));
+    expect(b).toEqual(list(1));
+    expect(c).toEqual(list(1));
+    expect(listAllBoards).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again on refresh, and per key", async () => {
+    let id = 0;
+    const listAllBoards = mock(async () => list(++id));
+    const key = `cache-${crypto.randomUUID()}`;
+
+    await listAllBoardsCached(key, { listAllBoards });
+    const fresh = await listAllBoardsCached(
+      key,
+      { listAllBoards },
+      { refresh: true },
+    );
+    await listAllBoardsCached(`${key}-other`, { listAllBoards });
+
+    expect(fresh).toEqual(list(2));
+    expect(listAllBoards).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not keep a failed read", async () => {
+    let fail = true;
+    const listAllBoards = mock(async () => {
+      if (fail) throw new Error("Jira is down");
+      return list(1);
+    });
+    const key = `cache-${crypto.randomUUID()}`;
+
+    await expect(listAllBoardsCached(key, { listAllBoards })).rejects.toThrow(
+      "Jira is down",
+    );
+    fail = false;
+
+    expect(await listAllBoardsCached(key, { listAllBoards })).toEqual(list(1));
   });
 });
 
@@ -1185,6 +1303,323 @@ describe("JiraClient.isOnBoard", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("adfToMarkdown", () => {
+  const doc = (...content: unknown[]) => ({ type: "doc", version: 1, content });
+  const p = (...content: unknown[]) => ({ type: "paragraph", content });
+  const text = (value: string, ...marks: unknown[]) => ({
+    type: "text",
+    text: value,
+    ...(marks.length ? { marks } : {}),
+  });
+
+  it("keeps marks, with edge spaces outside the markers", () => {
+    const body = doc(
+      p(
+        text("Plain "),
+        text("bold ", { type: "strong" }),
+        text("italic", { type: "em" }),
+        text(" and "),
+        text("gone", { type: "strike" }),
+        text(", "),
+        text("x = 1", { type: "code" }),
+        text(", "),
+        text("a link", {
+          type: "link",
+          attrs: { href: "https://example.com/a b" },
+        }),
+      ),
+    );
+    expect(adfToMarkdown(body)).toBe(
+      "Plain **bold** *italic* and ~~gone~~, `x = 1`, [a link](https://example.com/a%20b)",
+    );
+  });
+
+  it("joins adjacent runs with the same marks, nests marks, and drops unsafe links", () => {
+    const strong = { type: "strong" };
+    const body = doc(
+      p(
+        text("one ", strong),
+        text("two", strong),
+        text(" "),
+        text("both", strong, { type: "em" }),
+        text(" "),
+        text("click", { type: "link", attrs: { href: "javascript:alert(1)" } }),
+        text(" "),
+        text("a`b", { type: "code" }),
+      ),
+    );
+    expect(adfToMarkdown(body)).toBe("**one two** ***both*** click `` a`b ``");
+  });
+
+  it("renders headings, lists, quotes and code blocks", () => {
+    const item = (value: string) => ({
+      type: "listItem",
+      content: [p(text(value))],
+    });
+    const body = doc(
+      { type: "heading", attrs: { level: 2 }, content: [text("Steps")] },
+      { type: "bulletList", content: [item("first"), item("second")] },
+      { type: "orderedList", attrs: { order: 3 }, content: [item("third")] },
+      { type: "blockquote", content: [p(text("quoted", { type: "em" }))] },
+      {
+        type: "codeBlock",
+        attrs: { language: "md" },
+        content: [text("```\nnested")],
+      },
+    );
+    expect(adfToMarkdown(body)).toBe(
+      [
+        "## Steps",
+        "- first\n- second",
+        "3. third",
+        "> *quoted*",
+        "````md\n```\nnested\n````",
+      ].join("\n\n"),
+    );
+  });
+
+  it("renders mentions as @Name, from the node or the directory", () => {
+    const body = doc(
+      p(
+        { type: "mention", attrs: { id: "acc-1", text: "@Ana Souza" } },
+        text(" and "),
+        { type: "mention", attrs: { id: "acc-2" } },
+        text(" and "),
+        { type: "mention", attrs: { id: "acc-3" } },
+      ),
+    );
+    expect(
+      adfToMarkdown(body, { names: new Map([["acc-2", "Bea_Lima"]]) }),
+    ).toBe("@Ana Souza and @Bea\\_Lima and @unknown");
+  });
+
+  it("names the attachment a media node shows, when it can tell which", () => {
+    const media = (alt?: string) => ({
+      type: "mediaSingle",
+      content: [{ type: "media", attrs: { id: "uuid", type: "file", alt } }],
+    });
+    const body = doc(media("screen [1].png"), media("other.png"), media());
+    expect(
+      adfToMarkdown(body, { attachments: [{ filename: "screen [1].png" }] }),
+    ).toBe("[attachment: screen \\[1\\].png]\n\n[attachment]\n\n[attachment]");
+  });
+
+  it("converts a wiki-markup body, mentions as @Name", () => {
+    expect(
+      adfToMarkdown("*Done* by [~accountid:acc-1]", {
+        names: new Map([["acc-1", "Ana"]]),
+      }),
+    ).toBe("**Done** by @Ana");
+  });
+
+  it("leaves jiraBodyToText as it was: no marks, no media", () => {
+    const body = doc(p(text("bold", { type: "strong" })), {
+      type: "mediaSingle",
+      content: [{ type: "media", attrs: {} }],
+    });
+    expect(jiraBodyToText(body)).toBe("bold");
+  });
+});
+
+describe("JiraClient channel reads", () => {
+  const client = () =>
+    new JiraClient("https://example.atlassian.net", "e@example.com", "tok");
+
+  async function withFetch<T>(
+    handler: (url: URL) => Response,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = mock(async (input: unknown) =>
+      handler(new URL(String(input))),
+    ) as unknown as typeof fetch;
+    try {
+      return await run();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  it("fails a board whose filter it can't read, instead of reading its project", async () => {
+    await withFetch(
+      (url) =>
+        url.pathname.endsWith("/configuration")
+          ? Response.json({ filter: { id: "77" } })
+          : url.pathname.endsWith("/filter/77")
+            ? new Response("no", { status: 403 })
+            : Response.json({ location: { projectKey: "EX" } }),
+      async () => {
+        await expect(client().getChannelBoard("42")).rejects.toThrow(
+          "cannot read",
+        );
+      },
+    );
+  });
+
+  it("says how long a 429 asked to wait, after its own retries", async () => {
+    await withFetch(
+      () =>
+        new Response("slow down", {
+          status: 429,
+          headers: { "Retry-After": "30" },
+        }),
+      async () => {
+        const err = await client()
+          .getChannelIssue("10001")
+          .catch((e: unknown) => e);
+        expect(jiraRetryDelayMs(err)).toBe(30_000);
+      },
+    );
+    expect(jiraRetryDelayMs(new Error("network"))).toBeNull();
+  });
+
+  it("takes a 4xx as Jira's refusal, in its words", async () => {
+    for (const status of [400, 403]) {
+      await withFetch(
+        () => new Response("You can't see this issue", { status }),
+        async () => {
+          const err = await client()
+            .getChannelIssue("10001")
+            .catch((e: unknown) => e);
+          expect(jiraRefusalOf(err)).toContain("You can't see this issue");
+          expect(jiraRetryDelayMs(err)).toBeNull();
+        },
+      );
+    }
+    expect(jiraRefusalOf(new Error("network"))).toBeNull();
+  });
+
+  it("doesn't retry in place a 429 that asks for a longer wait, and names its limit", async () => {
+    let requests = 0;
+    await withFetch(
+      () => {
+        requests++;
+        return new Response("slow down", {
+          status: 429,
+          headers: {
+            "Retry-After": "30",
+            "RateLimit-Reason": "jira-quota-global-based",
+          },
+        });
+      },
+      async () => {
+        const err = await client()
+          .getChannelIssue("10001")
+          .catch((e: unknown) => e);
+        expect(jiraRetryDelayMs(err)).toBe(30_000);
+        expect(jiraRateLimitReason(err)).toBe("jira-quota-global-based");
+      },
+    );
+    expect(requests).toBe(1);
+  });
+
+  it("retries in place a 429 whose wait fits its own backoff", async () => {
+    let requests = 0;
+    await withFetch(
+      () =>
+        ++requests === 1
+          ? new Response("slow down", {
+              status: 429,
+              headers: { "Retry-After": "0" },
+            })
+          : new Response("Issue does not exist", { status: 404 }),
+      async () => {
+        expect(await client().getChannelIssue("10001")).toBeNull();
+      },
+    );
+    expect(requests).toBe(2);
+  });
+
+  it("reads the site's cloud id, and null when the site doesn't say", async () => {
+    await withFetch(
+      (url) =>
+        url.pathname === "/_edge/tenant_info"
+          ? Response.json({ cloudId: "0B1C2D3E-0000-4000-8000-000000000042" })
+          : new Response("no", { status: 404 }),
+      async () => {
+        expect(await client().tenantCloudId()).toBe(
+          "0b1c2d3e-0000-4000-8000-000000000042",
+        );
+      },
+    );
+    await withFetch(
+      () => new Response("not here", { status: 404 }),
+      async () => {
+        expect(await client().tenantCloudId()).toBeNull();
+      },
+    );
+    await withFetch(
+      () => Response.json({ cloudId: "../../etc" }),
+      async () => {
+        expect(await client().tenantCloudId()).toBeNull();
+      },
+    );
+  });
+
+  it("reads several issues' changelogs in bulk, shaped as the issue endpoint's", async () => {
+    const bodies: unknown[] = [];
+    const originalFetch = globalThis.fetch;
+    let page = 0;
+    globalThis.fetch = mock(async (_input: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      page++;
+      return Response.json(
+        page === 1
+          ? {
+              issueChangeLogs: [
+                {
+                  issueId: "10001",
+                  changeHistories: [
+                    { id: 30001, created: 1762084800000, items: [] },
+                  ],
+                },
+              ],
+              nextPageToken: "next",
+            }
+          : {
+              issueChangeLogs: [
+                {
+                  issueId: 10002,
+                  changeHistories: [
+                    { id: "30002", created: "2026-11-02T09:30:00.000-0300" },
+                  ],
+                },
+              ],
+            },
+      );
+    }) as unknown as typeof fetch;
+    try {
+      const logs = await client().bulkChangelogs(["10001", "10002"]);
+      expect([...logs.keys()]).toEqual(["10001", "10002"]);
+      expect(logs.get("10001")).toEqual([
+        { id: "30001", created: "2025-11-02T12:00:00.000Z", items: [] },
+      ]);
+      expect(logs.get("10002")).toEqual([
+        { id: "30002", created: "2026-11-02T09:30:00.000-0300" },
+      ]);
+      expect(bodies).toEqual([
+        { issueIdsOrKeys: ["10001", "10002"], maxResults: 1000 },
+        {
+          issueIdsOrKeys: ["10001", "10002"],
+          maxResults: 1000,
+          nextPageToken: "next",
+        },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("reads a missing issue as null", async () => {
+    await withFetch(
+      () => new Response("Issue does not exist", { status: 404 }),
+      async () => {
+        expect(await client().getChannelIssue("10001")).toBeNull();
+      },
+    );
   });
 });
 

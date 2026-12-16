@@ -76,7 +76,11 @@ export function useApiKeysList(options?: {
 export function useCreateApiKey(): UseMutationResult<
   CreatedApiKey,
   Error,
-  { name: string; permissions: Record<string, string[]>; expiresIn?: number }
+  {
+    name: string;
+    permissions: Record<string, string[]>;
+    expiresIn?: number | null;
+  }
 > {
   const { org } = useProjectContext();
   const client = useMCPClient({

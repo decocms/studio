@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -91,6 +92,22 @@ type Orchestrator struct {
 	apps       map[string]*extraApp
 	sniffersMu sync.Mutex
 	sniffers   map[string]*proc.PortSniffer
+
+	// ctx is cancelled by Shutdown; every clone and checkout derives from it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// The checkout in flight, if any: the branch it targets and how to drop
+	// it once the configured branch moves on. Guarded by mu.
+	checkoutBranchName string
+	checkoutCancel     context.CancelFunc
+	// Clones and checkouts in flight, so Shutdown can wait them out;
+	// gitOpsIdle, when set, is closed once the count drops to zero. Guarded
+	// by mu.
+	gitOps     int
+	gitOpsIdle chan struct{}
+	// treeStep names the checkout step writing the working tree, if one is.
+	// Guarded by mu.
+	treeStep string
 }
 
 func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
@@ -99,6 +116,7 @@ func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
 		apps:     map[string]*extraApp{},
 		sniffers: map[string]*proc.PortSniffer{},
 	}
+	o.ctx, o.cancel = context.WithCancel(context.Background())
 	deps.TaskManager.OnTaskExit(func(s proc.TaskSummary) {
 		if s.LogName == "" || !proc.IsWellKnownStarter(s.LogName) {
 			return
@@ -249,7 +267,11 @@ func (o *Orchestrator) Handle(t config.Transition) {
 	//
 	// Idempotent (clear-then-write), so paying it on every transition costs two
 	// file writes and buys independence from Classify's ordering.
-	o.installGitCredentials(o.deps.Store.Read())
+	cfg := o.deps.Store.Read()
+	o.installGitCredentials(cfg)
+	if cfg != nil {
+		o.dropStaleCheckout(cfg.Branch())
+	}
 	if t.Kind == config.KindGitCredentialRefresh {
 		if t.CloneUrl != "" {
 			o.syncGitRemoteCredentials(t.CloneUrl)
@@ -278,6 +300,120 @@ func (o *Orchestrator) Handle(t config.Transition) {
 		return
 	}
 	o.enqueue(step)
+}
+
+// dropStaleCheckout cancels a checkout in flight whose branch is no longer the
+// configured one. Its network retries can wait about a minute, and the step
+// queue holds the checkout of the new branch behind it.
+func (o *Orchestrator) dropStaleCheckout(branch string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.checkoutCancel == nil || o.checkoutBranchName == branch {
+		return
+	}
+	o.checkoutCancel()
+	o.checkoutCancel = nil
+}
+
+// baseCtx is o.ctx, or Background for an Orchestrator built without
+// NewOrchestrator (tests).
+func (o *Orchestrator) baseCtx() context.Context {
+	if o.ctx == nil {
+		return context.Background()
+	}
+	return o.ctx
+}
+
+// beginGitOp counts a clone or checkout for Shutdown to wait on. Call the
+// returned func when it ends.
+func (o *Orchestrator) beginGitOp() func() {
+	o.mu.Lock()
+	o.gitOps++
+	o.mu.Unlock()
+	return func() {
+		o.mu.Lock()
+		o.gitOps--
+		if o.gitOps == 0 && o.gitOpsIdle != nil {
+			close(o.gitOpsIdle)
+			o.gitOpsIdle = nil
+		}
+		o.mu.Unlock()
+	}
+}
+
+// shuttingDown reports whether Shutdown has run.
+func (o *Orchestrator) shuttingDown() bool {
+	return o.baseCtx().Err() != nil
+}
+
+// ShutdownResult says what Shutdown left running.
+type ShutdownResult struct {
+	// Drained is true when every clone and checkout stopped within the wait.
+	Drained bool
+	// TreeStep names a checkout step still writing the working tree when the
+	// wait ran out, and Branch the branch it was switching to. Empty when
+	// none was: then nothing writes the tree any more, since no tree write
+	// starts after Shutdown.
+	TreeStep string
+	Branch   string
+}
+
+// Shutdown stops every clone and checkout and waits up to `wait` for them to
+// end, so the shutdown sync does not publish a tree a checkout is writing.
+//
+// Network steps (ls-remote, fetch, clone) are killed and retry waits end at
+// once: they never write the user's tree, and a slow fetch must not hold up
+// the publish that saves the user's work. A checkout step already writing the
+// tree (WriteTree: the checkout and the stash around it) runs to its end,
+// since one cut off halfway leaves a tree worse than either branch; one not
+// yet started never starts.
+func (o *Orchestrator) Shutdown(wait time.Duration) ShutdownResult {
+	o.mu.Lock()
+	// Under mu, which writeTree holds while it checks the context: once this
+	// returns, no tree write can start.
+	if o.cancel != nil {
+		o.cancel()
+	}
+	var idle chan struct{}
+	if o.gitOps > 0 {
+		if o.gitOpsIdle == nil {
+			o.gitOpsIdle = make(chan struct{})
+		}
+		idle = o.gitOpsIdle
+	}
+	o.mu.Unlock()
+	if idle == nil {
+		return ShutdownResult{Drained: true}
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return ShutdownResult{Drained: true}
+	case <-timer.C:
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return ShutdownResult{TreeStep: o.treeStep, Branch: o.checkoutBranchName}
+}
+
+// writeTree is CheckoutBranchParams.WriteTree: it records the step for
+// Shutdown, and refuses to start once ctx is done (Shutdown cancels it under
+// the same lock).
+func (o *Orchestrator) writeTree(ctx context.Context, step string, write func() int) (int, error) {
+	o.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return -1, err
+	}
+	o.treeStep = step
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		o.treeStep = ""
+		o.mu.Unlock()
+	}()
+	return write(), nil
 }
 
 // CloneSecondariesNow checks out any secondary repository the current config
@@ -552,6 +688,7 @@ func (o *Orchestrator) stepCloneInner() bool {
 
 	if cloneUrl != "" && !paths.HasGitRepo(o.deps.RepoDir) {
 		o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloning})
+		endGitOp := o.beginGitOp()
 		cloneLogPath := paths.AppLogPath(o.deps.LogsDir, "clone")
 		os.Remove(cloneLogPath)
 		cloneTee := proc.NewLogTee(cloneLogPath, installLogMaxBytes)
@@ -567,8 +704,16 @@ func (o *Orchestrator) stepCloneInner() bool {
 				o.rawChunk(data)
 				cloneTee.Write(data)
 			},
+			Ctx: o.baseCtx(),
 		})
 		cloneTee.Close()
+		endGitOp()
+		if result.Code != 0 && o.shuttingDown() {
+			// Killed by Shutdown, not failed: the phase stays cloning, which
+			// also keeps the shutdown sync off this partial tree.
+			o.chunk("\r\n[orchestrator] clone stopped: the daemon is shutting down\r\n")
+			return false
+		}
 		if result.Code != 0 {
 			errMsg := fmt.Sprintf("exit %d", result.Code)
 			o.chunk(fmt.Sprintf("\r\n[orchestrator] clone failed (%s)\r\n", errMsg))
@@ -588,8 +733,13 @@ func (o *Orchestrator) stepCloneInner() bool {
 			o.noteInterruptedRunning()
 			o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCheckingOut, To: branch})
 			if err := o.checkoutBranch(branch); err != nil {
-				o.chunk(fmt.Sprintf("\r\n[orchestrator] checkout failed: %s\r\n", err.Error()))
-				o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloneFailed, Error: err.Error()})
+				if errors.Is(err, context.Canceled) {
+					// Superseded by a newer branch (its step is queued) or the
+					// daemon is stopping: neither is a failed checkout.
+					o.chunk(fmt.Sprintf("\r\n[orchestrator] %s\r\n", err.Error()))
+					return false
+				}
+				o.failCheckout(branch, err)
 				return false
 			}
 		} else {
@@ -695,6 +845,7 @@ func (o *Orchestrator) cloneSecondaryRepos(cfg *config.Enriched) {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
+			defer o.beginGitOp()()
 			// Its own tmp dir, so two clones cannot write each other's
 			// submodule PATs into one fixed-name credentials file.
 			result := SpawnClone(CloneDeps{
@@ -706,7 +857,12 @@ func (o *Orchestrator) cloneSecondaryRepos(cfg *config.Enriched) {
 				// Output is dropped rather than streamed: N clones interleaving
 				// line-by-line is unreadable, and the primary owns the stream.
 				OnChunk: func(string) {},
+				Ctx:     o.baseCtx(),
 			})
+			if result.Code != 0 && o.shuttingDown() {
+				o.chunk(fmt.Sprintf("\r\n[orchestrator] secondary repo %s: clone stopped, the daemon is shutting down\r\n", j.name))
+				return
+			}
 			if result.Code != 0 {
 				o.chunk(fmt.Sprintf("\r\n[orchestrator] secondary repo %s failed to clone (exit %d) — continuing without it\r\n", j.name, result.Code))
 				return
@@ -1111,6 +1267,26 @@ func (o *Orchestrator) resumeAfterCheckout(cfg *config.Enriched) events.Lifecycl
 	return prev
 }
 
+// failCheckout ends a checkout that could not reach the requested branch. The
+// dev server still running from the previous branch is stopped: left up, it
+// keeps answering on the preview URL with the wrong branch's code, and nothing
+// on the page says so. clone-failed is not a restartable phase, so the watchdog
+// leaves it down, and the daemon serves a failure page on the preview until a
+// later checkout succeeds.
+func (o *Orchestrator) failCheckout(branch string, err error) {
+	o.chunk(fmt.Sprintf("\r\n[orchestrator] checkout failed: %s\r\n", err.Error()))
+	// The serving state noted before the checkout no longer exists; a later
+	// "dev already running" path must not report it back.
+	o.mu.Lock()
+	o.interruptedRunning = events.LifecycleState{}
+	o.mu.Unlock()
+	if o.deps.TaskManager != nil {
+		o.chunk(fmt.Sprintf("[orchestrator] stopping the dev server: it was serving a branch other than '%s'\r\n", branch))
+		o.stopDevTask()
+	}
+	o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloneFailed, Error: err.Error()})
+}
+
 func (o *Orchestrator) stopDevTask() {
 	for _, starter := range proc.WellKnownStarters {
 		o.deps.TaskManager.KillByLogName(starter, true, 15) // SIGTERM
@@ -1180,17 +1356,62 @@ func (o *Orchestrator) installGitCredentials(cfg *config.Enriched) {
 	}
 }
 
+// checkoutBranch checks out branch, abandoning it (an error wrapping
+// context.Canceled) when Shutdown runs or the configured branch changes.
 func (o *Orchestrator) checkoutBranch(branch string) error {
-	repoDir := o.deps.RepoDir
+	defer o.beginGitOp()()
+	ctx, cancel := context.WithCancel(o.baseCtx())
+	o.mu.Lock()
+	o.checkoutBranchName, o.checkoutCancel = branch, cancel
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		if o.checkoutBranchName == branch {
+			o.checkoutBranchName, o.checkoutCancel = "", nil
+		}
+		o.mu.Unlock()
+		cancel()
+	}()
+	// The branch may have moved on between the store read and here.
+	if o.deps.Store != nil {
+		if cfg := o.deps.Store.Read(); cfg != nil && cfg.Branch() != branch {
+			cancel()
+		}
+	}
 	return gitx.CheckoutBranch(gitx.CheckoutBranchParams{
-		RepoDir: repoDir,
+		RepoDir: o.deps.RepoDir,
 		Branch:  branch,
+		// With RunNetwork set, RunStep runs only the local steps that write
+		// the tree (checkout, stash), always inside writeTree. Not cancellable:
+		// see Shutdown.
 		RunStep: func(argv []string) int {
-			o.rawChunk("$ " + formatArgv(argv) + "\r\n")
-			return SpawnStepArgv(argv, func(data string) { o.rawChunk(data) }, gitStepEnv)
+			return runRedactedStep(context.Background(), argv, o.rawChunk, nil)
 		},
 		Log: func(message string) { o.chunk(message) },
+		RunNetwork: func(argv []string) (int, string) {
+			return o.runCheckoutNetworkStep(ctx, argv)
+		},
+		WriteTree: o.writeTree,
+		Ctx:       ctx,
 	})
+}
+
+// runCheckoutNetworkStep streams one checkout step to the setup log like
+// RunStep, and also returns the output so CheckoutBranch can tell a network
+// failure (retried) from an auth or not-found error (terminal). ctx kills the
+// step: it only talks to the remote.
+func (o *Orchestrator) runCheckoutNetworkStep(ctx context.Context, argv []string) (int, string) {
+	var mu sync.Mutex
+	var out strings.Builder
+	code := runStep(argv, CloneDeps{Ctx: ctx, OnChunk: func(data string) {
+		mu.Lock()
+		out.WriteString(data)
+		mu.Unlock()
+		o.rawChunk(data)
+	}})
+	mu.Lock()
+	defer mu.Unlock()
+	return code, out.String()
 }
 
 func (o *Orchestrator) fillApplicationDefaults() {

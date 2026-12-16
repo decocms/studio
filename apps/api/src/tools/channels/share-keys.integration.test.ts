@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { organization } from "@decocms/better-auth/plugins";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey } from "better-auth/plugins";
+import { apiKey, organization } from "better-auth/plugins";
 import { sql } from "kysely";
 import {
   apiKeyForSessionCall,
@@ -14,12 +13,9 @@ import {
 } from "../../auth/builtin-role-permission";
 import { AccessControl } from "../../core/access-control";
 import { createBoundAuthClient } from "../../core/context-factory";
-import { pageApiKeys } from "../../core/sessionless-api-keys";
 import type {
   BetterAuthInstance,
   BoundAuthClient,
-  ListApiKeysOptions,
-  ListApiKeysResult,
   StudioContext,
 } from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
@@ -71,42 +67,17 @@ describe("channels share keys", () => {
   let acmeValueId: string;
   const created: Record<string, unknown>[] = [];
   const updated: Record<string, unknown>[] = [];
-  const deleted: string[] = [];
 
-  /** The caller's own API keys, as the bound auth client returns them. */
-  const ownKeys = [
-    {
-      id: "key_share",
-      name: "share",
-      userId: USER_ID,
-      metadata: {
-        organization: { id: ORG_ID },
-        channelsScope: {
-          labelValueIds: ["chlv_x"],
-          visibility: "external",
-        },
-      },
+  /** The caller's own share key, as the bound auth client returns it. */
+  const ownShareKey = {
+    id: "key_share",
+    name: "share",
+    userId: USER_ID,
+    metadata: {
+      organization: { id: ORG_ID },
+      channelsScope: { labelValueIds: ["chlv_x"], visibility: "external" },
     },
-    {
-      id: "key_plain",
-      name: "not a share key",
-      userId: USER_ID,
-      metadata: { organization: { id: ORG_ID } },
-    },
-    {
-      id: "key_elsewhere",
-      name: "another org's share key",
-      userId: USER_ID,
-      metadata: {
-        organization: { id: "org_other" },
-        channelsScope: {
-          labelValueIds: ["chlv_y"],
-          visibility: "external",
-          canSend: true,
-        },
-      },
-    },
-  ];
+  };
 
   function makeCtx(toolName: string, principal: Principal): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
@@ -121,13 +92,8 @@ describe("channels share keys", () => {
               getCachedBuiltinRoleStatements(),
             ) === "grant",
       apiKey: {
-        list: async (options?: ListApiKeysOptions) =>
-          pageApiKeys(ownKeys as unknown as ListApiKeysResult, options),
         get: async (keyId: string) =>
-          ownKeys.find((key) => key.id === keyId) ?? null,
-        delete: async (keyId: string) => {
-          deleted.push(keyId);
-        },
+          keyId === ownShareKey.id ? ownShareKey : null,
         update: async (data: Record<string, unknown>) => {
           updated.push(data);
           return {
@@ -451,12 +417,41 @@ describe("channels share keys", () => {
         "CHANNELS_MESSAGE_LIST",
         "CHANNELS_MESSAGE_SEARCH",
         "CHANNELS_LABEL_LIST",
+        "CHANNELS_MESSAGE_FEED",
       ],
     });
     expect(data?.metadata).toMatchObject({
       channelsScope: { labelValueIds: [acmeValueId], visibility: "external" },
     });
     expect(data?.metadata).not.toHaveProperty("channelsScope.canSend");
+    expect(data?.metadata).not.toHaveProperty("channelsScope.events");
+  });
+
+  it("creates a key that starts automations only when asked to", async () => {
+    await CHANNELS_SHARE_KEY_CREATE.handler(
+      { name: "acme events", label_value_ids: [acmeValueId], events: true },
+      makeCtx("CHANNELS_SHARE_KEY_CREATE", owner),
+    );
+    const data = created.at(-1);
+    expect(data?.metadata).toMatchObject({
+      channelsScope: {
+        labelValueIds: [acmeValueId],
+        visibility: "external",
+        events: true,
+      },
+    });
+    expect(data?.metadata).not.toHaveProperty("channelsScope.canSend");
+    expect(data?.permissions).toEqual({
+      self: [
+        "CHANNELS_CONNECTION_LIST",
+        "CHANNELS_CONNECTION_GET",
+        "CHANNELS_CONVERSATION_LIST",
+        "CHANNELS_MESSAGE_LIST",
+        "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_LABEL_LIST",
+        "CHANNELS_MESSAGE_FEED",
+      ],
+    });
   });
 
   it("creates a key that also sends only when asked to", async () => {
@@ -474,6 +469,7 @@ describe("channels share keys", () => {
         "CHANNELS_MESSAGE_SEARCH",
         "CHANNELS_LABEL_LIST",
         "CHANNELS_ACTION_SEND",
+        "CHANNELS_MESSAGE_FEED",
       ],
     });
     expect(data?.metadata).toMatchObject({
@@ -513,6 +509,17 @@ describe("channels share keys", () => {
       makeCtx("CHANNELS_SHARE_KEY_CREATE", reader),
     );
     expect(created).toHaveLength(before + 1);
+    // Its allowlist has no feed: neither does the key it creates.
+    expect(created.at(-1)?.permissions).toEqual({
+      self: [
+        "CHANNELS_CONNECTION_LIST",
+        "CHANNELS_CONNECTION_GET",
+        "CHANNELS_CONVERSATION_LIST",
+        "CHANNELS_MESSAGE_LIST",
+        "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_LABEL_LIST",
+      ],
+    });
   });
 
   it("refuses label values that aren't the org's", async () => {
@@ -589,6 +596,94 @@ describe("channels share keys", () => {
     });
   });
 
+  it("an untitled DM shows as the other person, with their picture for the org only", async () => {
+    const dms = await channels.createConnection({
+      organizationId: ORG_ID,
+      source: "gchat",
+      externalId: "100",
+      name: "Me Example",
+    });
+    if (!dms) throw new Error("connection not created");
+    const id = dms.connection.id;
+    const path = "channels/avatars/gchat/users~2F200";
+    const say = (conversation: string, msg: string, author: string) => ({
+      type: "message.upsert" as const,
+      message: {
+        id: msg,
+        conversation_id: conversation,
+        author_id: author,
+        ts: new Date(`2026-11-0${msg.slice(-1)}T10:00:00Z`),
+        text: "olá",
+      },
+    });
+    await channels.ingest(ORG_ID, id, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "spaces/dm-1",
+          kind: "direct_message",
+          visibility: "external",
+          labels: [{ key: "account", value: "acme" }],
+        },
+      },
+      {
+        type: "conversation.upsert",
+        conversation: { id: "spaces/group-1", kind: "group_chat" },
+      },
+      {
+        type: "conversation.upsert",
+        conversation: { id: "spaces/space-1", kind: "space", title: "Design" },
+      },
+      {
+        type: "person.upsert",
+        person: { id: "users/100", name: "Me Example" },
+      },
+      {
+        type: "person.upsert",
+        person: { id: "users/200", name: "Ana Example" },
+      },
+      {
+        type: "person.upsert",
+        person: { id: "users/300", name: "Bruno Example" },
+      },
+      say("spaces/dm-1", "m-1", "users/100"),
+      say("spaces/dm-1", "m-2", "users/200"),
+      say("spaces/group-1", "m-3", "users/200"),
+      say("spaces/group-1", "m-4", "users/300"),
+      say("spaces/group-1", "m-5", "users/100"),
+      say("spaces/space-1", "m-6", "users/300"),
+    ]);
+    await channels.recordAvatar(id, "users/200", {
+      path,
+      next_check_at: "2026-12-01T10:00:00.000Z",
+    });
+    const list = async (principal: Principal) => {
+      const ctx = {
+        ...makeCtx("CHANNELS_CONVERSATION_LIST", principal),
+        orgFs: { filesExist: async () => new Set([path]) },
+      } as unknown as StudioContext;
+      const { conversations } = await CHANNELS_CONVERSATION_LIST.handler(
+        { connection_id: id, limit: 50 },
+        ctx,
+      );
+      return conversations.map((c) => [
+        c.id,
+        c.title,
+        c.display_title,
+        c.display_avatar_path,
+      ]);
+    };
+    expect(await list(owner)).toEqual([
+      ["spaces/space-1", "Design", "Design", null],
+      ["spaces/group-1", null, "Ana Example, Bruno Example", null],
+      ["spaces/dm-1", null, "Ana Example", path],
+    ]);
+    // A share key reads the name (it reads the messages) but no org file.
+    expect(await list(shareKey([acmeValueId]))).toEqual([
+      ["spaces/dm-1", null, "Ana Example", null],
+    ]);
+  });
+
   it("lists a conversation's labels with who keeps them, and filters by visibility and id", async () => {
     const external = await CHANNELS_CONVERSATION_LIST.handler(
       { connection_id: connectionId, visibility: "external", limit: 50 },
@@ -619,42 +714,6 @@ describe("channels share keys", () => {
       makeCtx("CHANNELS_CONVERSATION_LIST", shareKey([acmeValueId])),
     );
     expect(hidden.conversations).toEqual([]);
-  });
-
-  it("lists only the caller's share keys of this organization", async () => {
-    const { keys } = await CHANNELS_SHARE_KEY_LIST.handler(
-      {},
-      makeCtx("CHANNELS_SHARE_KEY_LIST", owner),
-    );
-    expect(keys).toEqual([
-      {
-        id: "key_share",
-        name: "share",
-        label_value_ids: ["chlv_x"],
-        can_send: false,
-        expires_at: null,
-        created_at: null,
-      },
-    ]);
-  });
-
-  it("revokes a share key of this organization and no other API key", async () => {
-    for (const id of ["key_plain", "key_elsewhere", "key_unknown"]) {
-      expect(
-        await CHANNELS_SHARE_KEY_REVOKE.handler(
-          { id },
-          makeCtx("CHANNELS_SHARE_KEY_REVOKE", owner),
-        ),
-      ).toEqual({ revoked: false });
-    }
-    expect(deleted).toEqual([]);
-    expect(
-      await CHANNELS_SHARE_KEY_REVOKE.handler(
-        { id: "key_share" },
-        makeCtx("CHANNELS_SHARE_KEY_REVOKE", owner),
-      ),
-    ).toEqual({ revoked: true });
-    expect(deleted).toEqual(["key_share"]);
   });
 
   it("a share key can't list or revoke share keys, and a member without channels:share can't either", async () => {
@@ -723,16 +782,21 @@ describe("channels share keys", () => {
 
     type Caller =
       | { method: "mcpOAuth" }
+      | { method: "studioJwt" }
       | { method: "apiKey"; id: string; key: string; allowlist: Permission };
 
-    function realCtx(toolName: string, caller: Caller): StudioContext {
+    function realCtx(
+      toolName: string,
+      caller: Caller,
+      role = "owner",
+    ): StudioContext {
       const boundAuth = createBoundAuthClient({
         auth: realAuth,
         authMethod: caller.method,
         headers: new Headers({
           Authorization: `Bearer ${caller.method === "apiKey" ? caller.key : "cli-access-token"}`,
         }),
-        role: "owner",
+        role,
         userId: me,
         permissions: caller.method === "apiKey" ? caller.allowlist : undefined,
         apiKeyId: caller.method === "apiKey" ? caller.id : undefined,
@@ -740,7 +804,7 @@ describe("channels share keys", () => {
       });
       return {
         auth: {
-          user: { id: me, role: "owner" },
+          user: { id: me, role },
           method: caller.method,
           ...(caller.method === "apiKey"
             ? {
@@ -758,12 +822,13 @@ describe("channels share keys", () => {
           me,
           toolName,
           boundAuth,
-          "owner",
+          role,
           "self",
           undefined,
           ORG_ID,
         ),
         boundAuth,
+        authInstance: realAuth,
         storage: { channels, organizationSettings },
       } as unknown as StudioContext;
     }
@@ -788,10 +853,10 @@ describe("channels share keys", () => {
       labelValueIds: ["chlv_x"],
       visibility: "external",
     };
-    const listPage = (caller: Caller, cursor?: string | null) =>
+    const listPage = (caller: Caller, cursor?: string | null, role?: string) =>
       CHANNELS_SHARE_KEY_LIST.handler(
         { cursor },
-        realCtx("CHANNELS_SHARE_KEY_LIST", caller),
+        realCtx("CHANNELS_SHARE_KEY_LIST", caller, role),
       );
     /** Every page's ids, following the cursors. */
     const listIds = async (caller: Caller) => {
@@ -807,10 +872,16 @@ describe("channels share keys", () => {
       } while (cursor);
       return ids;
     };
-    const revoke = (id: string, caller: Caller) =>
+    const revoke = (id: string, caller: Caller, role?: string) =>
       CHANNELS_SHARE_KEY_REVOKE.handler(
         { id },
-        realCtx("CHANNELS_SHARE_KEY_REVOKE", caller),
+        realCtx("CHANNELS_SHARE_KEY_REVOKE", caller, role),
+      );
+    const mintShareKey = (userId: string, organizationId = ORG_ID) =>
+      mintKey(
+        userId,
+        { self: ["X"] },
+        { organization: { id: organizationId }, channelsScope: shareScope },
       );
     const createShareKey = async (caller: Caller) =>
       (
@@ -820,44 +891,97 @@ describe("channels share keys", () => {
         )
       ).id;
 
+    const signUp = async (email: string, name = email) =>
+      (
+        await betterAuthInstance.api.signUpEmail({
+          body: { email, password: "password-123", name },
+        })
+      ).user.id;
+
     beforeAll(async () => {
-      const signUp = async (email: string) =>
-        (
-          await betterAuthInstance.api.signUpEmail({
-            body: { email, password: "password-123", name: email },
-          })
-        ).user.id;
       me = await signUp("owner@example.com");
-      colleague = await signUp("colleague@example.com");
+      colleague = await signUp("colleague@example.com", "Colleague Example");
     });
 
-    it("the CLI lists and revokes its own share key, and no one else's", async () => {
+    it("the CLI lists and revokes every share key of this organization, and no other key", async () => {
       const mine = await createShareKey(cli);
-      const colleagues = await mintKey(
-        colleague,
-        { self: ["X"] },
-        {
-          organization: { id: ORG_ID },
-          channelsScope: shareScope,
-        },
-      );
-      const elsewhere = await mintKey(
+      const colleagues = await mintShareKey(colleague);
+      const elsewhere = await mintShareKey(me, "org_other");
+      const plain = await mintKey(
         me,
         { self: ["X"] },
-        {
-          organization: { id: "org_other" },
-          channelsScope: shareScope,
-        },
+        { organization: { id: ORG_ID } },
       );
 
-      expect(await listIds(cli)).toEqual([mine]);
-      for (const id of [colleagues.id, elsewhere.id]) {
+      expect((await listIds(cli)).sort()).toEqual([mine, colleagues.id].sort());
+      for (const id of [elsewhere.id, plain.id, "key_unknown"]) {
         expect(await revoke(id, cli)).toEqual({ revoked: false });
-        expect(await exists(id)).toBe(true);
       }
-      expect(await revoke(mine, cli)).toEqual({ revoked: true });
-      expect(await exists(mine)).toBe(false);
+      expect(await exists(elsewhere.id)).toBe(true);
+      expect(await exists(plain.id)).toBe(true);
+      for (const id of [mine, colleagues.id]) {
+        expect(await revoke(id, cli)).toEqual({ revoked: true });
+        expect(await exists(id)).toBe(false);
+      }
       expect(await listIds(cli)).toEqual([]);
+    });
+
+    it("lists another member's share key with its creator, and revokes it", async () => {
+      const theirs = await mintShareKey(colleague);
+      const { keys } = await listPage(cli);
+      expect(keys.find((key) => key.id === theirs.id)?.created_by).toEqual({
+        id: colleague,
+        name: "Colleague Example",
+        email: "colleague@example.com",
+      });
+      expect(await revoke(theirs.id, cli)).toEqual({ revoked: true });
+      expect(await exists(theirs.id)).toBe(false);
+    });
+
+    it("a key whose creator was deleted still lists, without a name or email", async () => {
+      const gone = await signUp("gone@example.com");
+      const orphan = await mintShareKey(gone);
+      await (await realAuth.$context).adapter.delete({
+        model: "user",
+        where: [{ field: "id", value: gone }],
+      });
+      const { keys } = await listPage(cli);
+      expect(keys.find((key) => key.id === orphan.id)?.created_by).toEqual({
+        id: gone,
+        name: null,
+        email: null,
+      });
+      expect(await revoke(orphan.id, cli)).toEqual({ revoked: true });
+    });
+
+    it("a member without channels:share can't list or revoke share keys", async () => {
+      const theirs = await mintShareKey(colleague);
+      await expect(listPage(cli, null, "user")).rejects.toThrow();
+      await expect(revoke(theirs.id, cli, "user")).rejects.toThrow();
+      expect(await exists(theirs.id)).toBe(true);
+      expect(await revoke(theirs.id, cli)).toEqual({ revoked: true });
+    });
+
+    it("another organization's share keys are neither listed nor revocable", async () => {
+      const others = [
+        await mintShareKey(me, "org_other"),
+        await mintShareKey(colleague, "org_other"),
+      ];
+      const listed = await listIds(cli);
+      for (const other of others) {
+        expect(listed).not.toContain(other.id);
+        expect(await revoke(other.id, cli)).toEqual({ revoked: false });
+        expect(await exists(other.id)).toBe(true);
+      }
+    });
+
+    it("a Studio JWT can't list or revoke share keys", async () => {
+      const studioJwt: Caller = { method: "studioJwt" };
+      const theirs = await mintShareKey(colleague);
+      await expect(listPage(studioJwt)).rejects.toThrow("Studio JWT");
+      await expect(revoke(theirs.id, studioJwt)).rejects.toThrow("Studio JWT");
+      expect(await exists(theirs.id)).toBe(true);
+      expect(await revoke(theirs.id, cli)).toEqual({ revoked: true });
     });
 
     it("an API key with the tools in its allowlist lists and revokes its owner's share key", async () => {
@@ -897,15 +1021,12 @@ describe("channels share keys", () => {
     });
 
     // Better Auth's adapter stops at 100 rows here unless asked for more.
-    it("the CLI pages and revokes every share key past the adapter's default limit", async () => {
+    it("the CLI pages and revokes every member's share key past the adapter's default limit", async () => {
       const before = new Set(await listIds(cli));
       const minted: string[] = [];
       for (let i = 0; i < 150; i++) {
-        const key = await mintKey(
-          me,
-          { self: ["X"] },
-          { organization: { id: ORG_ID }, channelsScope: shareScope },
-        );
+        // Every third one is a colleague's, to page across creators.
+        const key = await mintShareKey(i % 3 === 0 ? colleague : me);
         minted.push(key.id);
         // Plain keys of this organization, mixed in.
         if (i % 5 === 0) {

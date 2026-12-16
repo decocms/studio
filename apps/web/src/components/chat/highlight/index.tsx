@@ -24,7 +24,7 @@ import { CreditsExhaustedBanner } from "../credits-exhausted-banner";
 import { PlanRefusedHighlight } from "./plan-refused";
 import { useHighlightFlags } from "./use-highlight-count";
 import { useFeature } from "@/hooks/use-entitlements";
-import { parseErrorMessage } from "./parse-error-message";
+import { parseErrorMessage, planAuthErrorDetails } from "./parse-error-message";
 import { isPayloadTooLargeError } from "../chat-post-error";
 import { MAX_ATTACHMENTS_MB } from "../message-size";
 import { useChatRequestOptions } from "./use-chat-request-options";
@@ -84,6 +84,11 @@ function StatusHighlight(props: StatusHighlightProps) {
   const tooLarge =
     props.variant === "error" && isPayloadTooLargeError(props.error);
 
+  // The member's linked plan was rejected: the API already stopped using it,
+  // so say what happened in the user's language and keep the API's text
+  // (which plan, the provider's error) as the detail.
+  const planAuthDetails = isError ? planAuthErrorDetails(rawMessage) : null;
+
   const { summary, rawDetails } = tooLarge
     ? {
         summary: t("chat.chatContext.messageTooLarge", {
@@ -91,9 +96,14 @@ function StatusHighlight(props: StatusHighlightProps) {
         }),
         rawDetails: null,
       }
-    : isError
-      ? parseErrorMessage(rawMessage)
-      : { summary: rawMessage, rawDetails: null };
+    : planAuthDetails !== null
+      ? {
+          summary: t("chat.highlight.planAuthRejected"),
+          rawDetails: planAuthDetails,
+        }
+      : isError
+        ? parseErrorMessage(rawMessage)
+        : { summary: rawMessage, rawDetails: null };
 
   return (
     <CollapsibleHighlight

@@ -6,6 +6,7 @@
  */
 
 import type { APIRequestContext } from "@playwright/test";
+import { isBotEmail } from "@decocms/shared/auth/bot-account";
 import { signUpViaApi } from "../fixtures/auth-api";
 import { mintMcpAccessToken } from "../fixtures/mcp-oauth";
 import { expect, newApiContext, test } from "../fixtures/test";
@@ -66,7 +67,10 @@ test.describe("organization tools with an MCP OAuth bearer", () => {
       members: { user: { email: string } }[];
     };
     expect(org.slug).toBe(owner.orgSlug);
-    expect(org.members.map((m) => m.user.email)).toEqual([owner.email]);
+    // Dex joins every org once a spec has seeded it in the shared database.
+    expect(
+      org.members.map((m) => m.user.email).filter((e) => !isBotEmail(e)),
+    ).toEqual([owner.email]);
 
     const outsiderList = await callTool(
       bearerCtx,

@@ -27,6 +27,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
+import * as urlSecurity from "../mcp-clients/url-security";
 import { createApp } from "./app";
 
 /**
@@ -57,10 +58,79 @@ function mockApiKey(userId: string, orgId: string, orgSlug: string) {
   } as never);
 }
 
+/**
+ * Mock the origin MCP server's OAuth discovery plus its DCR endpoint. The
+ * registration endpoint may be a hostname (deco-owned host tests), so the SSRF
+ * guard's DNS lookup is stubbed out; every other fetch target is mocked here.
+ */
+function mockDcrOrigin(
+  registrationEndpoint: string,
+  onRegister: (body: string) => Response,
+) {
+  const registerBodies: string[] = [];
+  const guardSpy = vi
+    .spyOn(urlSecurity, "guardAgainstPrivateUrl")
+    .mockResolvedValue(null);
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.includes("oauth-authorization-server")) {
+      return Response.json({
+        issuer: "https://203.0.113.10",
+        authorization_endpoint: "https://203.0.113.10/authorize",
+        token_endpoint: "https://203.0.113.10/token",
+        registration_endpoint: registrationEndpoint,
+      });
+    }
+    if (url === registrationEndpoint && method === "POST") {
+      const body =
+        typeof init?.body === "string"
+          ? init.body
+          : await new Response(init?.body).text();
+      registerBodies.push(body);
+      return onRegister(body);
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch);
+  return {
+    registerBodies,
+    restore() {
+      fetchSpy.mockRestore();
+      guardSpy.mockRestore();
+    },
+  };
+}
+
 describe("org-scoped API coexistence", () => {
   let database: StudioDatabase;
   let app: Awaited<ReturnType<typeof createApp>>;
   let logSpy: ReturnType<typeof spyOn> | undefined;
+
+  const postRegister = (
+    body: string | Record<string, unknown>,
+    contentType = "application/json",
+  ) =>
+    app.fetch(
+      new Request(
+        "http://studio.localhost/api/org_1/oauth-proxy/conn_1/register",
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer test-key",
+            "Content-Type": contentType,
+          },
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        },
+      ),
+    );
 
   beforeEach(async () => {
     database = await connectTestPgDatabase();
@@ -637,75 +707,32 @@ describe("org-scoped API coexistence", () => {
     });
   });
 
-  it("DCR injects the connection's owning org into the registration metadata", async () => {
-    // The downstream MCP App needs to know which studio org an OAuth client
-    // belongs to *at registration time* — there is no per-user "active org"
-    // concept on the server, and querying it back from a bearer token has no
-    // standard. The proxy threads `connection.organization_id` (plus slug/name
-    // for human-readable references) into the RFC 7591 `metadata` field, which
-    // downstream servers can read off the persisted oauthApplication row on
-    // every subsequent request.
-    let capturedBody: string | null = null;
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((async (
-      input: string | URL | Request,
-      init?: RequestInit,
-    ) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.toString()
-            : input.url;
-      const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("oauth-authorization-server")) {
-        return new Response(
-          JSON.stringify({
-            issuer: "https://203.0.113.10",
-            authorization_endpoint: "https://203.0.113.10/authorize",
-            token_endpoint: "https://203.0.113.10/token",
-            registration_endpoint: "https://203.0.113.10/register",
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/register") && method === "POST") {
-        capturedBody =
-          typeof init?.body === "string"
-            ? init.body
-            : await new Response(init?.body).text();
-        return new Response(
-          JSON.stringify({ client_id: "client_xyz", client_secret: "secret" }),
-          { status: 201, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response("not found", { status: 404 });
-    }) as typeof fetch);
+  it("DCR injects the connection's owning org into metadata for a deco-owned registration endpoint", async () => {
+    // A deco MCP App needs to know which studio org an OAuth client belongs to
+    // *at registration time* — there is no per-user "active org" concept on
+    // the server, and querying it back from a bearer token has no standard.
+    // The proxy threads `connection.organization_id` (plus slug/name for
+    // human-readable references) into a `metadata` field, which deco servers
+    // can read off the persisted oauthApplication row.
+    const origin = mockDcrOrigin("https://mcp-app.decocms.com/register", () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
 
     try {
-      const res = await app.fetch(
-        new Request(
-          "http://studio.localhost/api/org_1/oauth-proxy/conn_1/register",
-          {
-            method: "POST",
-            headers: {
-              Authorization: "Bearer test-key",
-              // Mixed-case media type — case-insensitive per RFC 7231 §3.1.1.1.
-              // Locks in that the injection branch normalizes before matching.
-              "Content-Type": "Application/JSON",
-            },
-            body: JSON.stringify({
-              client_name: "test",
-              redirect_uris: ["http://studio.localhost/oauth/callback"],
-              metadata: { existing_key: "preserved" },
-            }),
-          },
-        ),
+      const res = await postRegister(
+        {
+          client_name: "test",
+          redirect_uris: ["http://studio.localhost/oauth/callback"],
+          metadata: { existing_key: "preserved" },
+        },
+        // Mixed-case media type — case-insensitive per RFC 7231 §3.1.1.1.
+        // Locks in that the injection branch normalizes before matching.
+        "Application/JSON",
       );
 
-      expect(res.status).toBeGreaterThanOrEqual(200);
-      expect(res.status).toBeLessThan(400);
-      expect(capturedBody).not.toBeNull();
-      const forwarded = JSON.parse(capturedBody!);
+      expect(res.status).toBe(201);
+      expect(origin.registerBodies).toHaveLength(1);
+      const forwarded = JSON.parse(origin.registerBodies[0]!);
       // Original fields untouched.
       expect(forwarded.client_name).toBe("test");
       expect(forwarded.redirect_uris).toEqual([
@@ -719,75 +746,208 @@ describe("org-scoped API coexistence", () => {
         organization_name: "org_1",
       });
     } finally {
-      fetchSpy.mockRestore();
+      origin.restore();
+    }
+  });
+
+  it("DCR forwards the body unchanged to a third-party registration endpoint", async () => {
+    // Third-party authorization servers must not receive the tenant's
+    // id/slug/name, and strict ones reject unknown fields with a 400.
+    const origin = mockDcrOrigin("https://203.0.113.10/register", () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+
+    try {
+      const body = JSON.stringify({
+        client_name: "test",
+        redirect_uris: ["http://studio.localhost/oauth/callback"],
+      });
+      const res = await postRegister(body);
+
+      expect(res.status).toBe(201);
+      expect(origin.registerBodies).toEqual([body]);
+      expect(JSON.parse(origin.registerBodies[0]!).metadata).toBeUndefined();
+    } finally {
+      origin.restore();
+    }
+  });
+
+  it("DCR strips org metadata from a body bound for a third-party endpoint", async () => {
+    const origin = mockDcrOrigin("https://203.0.113.10/register", () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+
+    try {
+      await postRegister({
+        client_name: "test",
+        metadata: {
+          organization_id: "org_other",
+          organization_slug: "other",
+          organization_name: "Other",
+          keep_me: "yes",
+        },
+      });
+      await postRegister({
+        client_name: "test",
+        metadata: { organization_id: "org_other" },
+      });
+
+      expect(origin.registerBodies).toHaveLength(2);
+      expect(JSON.parse(origin.registerBodies[0]!)).toEqual({
+        client_name: "test",
+        metadata: { keep_me: "yes" },
+      });
+      // `metadata` left empty by the strip is dropped.
+      expect(JSON.parse(origin.registerBodies[1]!)).toEqual({
+        client_name: "test",
+      });
+    } finally {
+      origin.restore();
+    }
+  });
+
+  it("DCR does not relay org metadata through Studio's own proxy to a third party", async () => {
+    // Chain: a malicious MCP advertises Studio's own (unauthenticated legacy)
+    // proxy as its registration endpoint, pointing at a connection whose
+    // origin is a third party. Hop 1 must not inject (Studio is excluded from
+    // the deco allowlist); hop 2 must strip anything that still arrives.
+    const studioProxy =
+      "https://studio.decocms.com/oauth-proxy/conn_attacker/register";
+    const hop1 = mockDcrOrigin(studioProxy, () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+    try {
+      const res = await postRegister({ client_name: "victim" });
+      expect(res.status).toBe(201);
+      expect(hop1.registerBodies).toHaveLength(1);
+      expect(JSON.parse(hop1.registerBodies[0]!).metadata).toBeUndefined();
+    } finally {
+      hop1.restore();
+    }
+
+    // Hop 2: what Studio's proxy would receive had hop 1 injected, forwarded
+    // to the attacker's third-party origin.
+    const hop2 = mockDcrOrigin("https://203.0.113.10/register", () =>
+      Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+    try {
+      const res = await app.fetch(
+        new Request("http://studio.localhost/oauth-proxy/conn_1/register", {
+          method: "POST",
+          // Authenticated so the test keeps exercising the strip if the
+          // legacy mount starts requiring a session.
+          headers: {
+            Authorization: "Bearer test-key",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            client_name: "victim",
+            metadata: {
+              organization_id: "org_victim",
+              organization_slug: "victim",
+              organization_name: "Victim",
+            },
+          }),
+        }),
+      );
+      expect(res.status).toBe(201);
+      expect(hop2.registerBodies).toHaveLength(1);
+      expect(JSON.parse(hop2.registerBodies[0]!)).toEqual({
+        client_name: "victim",
+      });
+    } finally {
+      hop2.restore();
+    }
+  });
+
+  it("DCR retries once without metadata when a deco-owned origin answers 400", async () => {
+    const origin = mockDcrOrigin("https://mcp-app.deco.cx/register", (body) =>
+      JSON.parse(body).metadata
+        ? Response.json({ error: "invalid_client_metadata" }, { status: 400 })
+        : Response.json({ client_id: "client_xyz" }, { status: 201 }),
+    );
+
+    try {
+      const body = JSON.stringify({
+        client_name: "test",
+        redirect_uris: ["http://studio.localhost/oauth/callback"],
+      });
+      const res = await postRegister(body);
+
+      expect(res.status).toBe(201);
+      expect(await res.json()).toEqual({ client_id: "client_xyz" });
+      expect(origin.registerBodies).toHaveLength(2);
+      expect(JSON.parse(origin.registerBodies[0]!).metadata).toMatchObject({
+        organization_id: "org_1",
+      });
+      expect(origin.registerBodies[1]).toBe(body);
+    } finally {
+      origin.restore();
+    }
+  });
+
+  it("DCR does not retry a 400 from a third-party origin", async () => {
+    const origin = mockDcrOrigin("https://203.0.113.10/register", () =>
+      Response.json({ error: "invalid_redirect_uri" }, { status: 400 }),
+    );
+
+    try {
+      const res = await postRegister({ client_name: "test" });
+
+      expect(res.status).toBe(400);
+      expect(origin.registerBodies).toHaveLength(1);
+    } finally {
+      origin.restore();
     }
   });
 
   it("DCR passes through non-object JSON bodies unchanged", async () => {
     // null/array/primitive bodies are non-spec for DCR (RFC 7591 requires a
-    // JSON object). The proxy must not try to attach `metadata` to them —
-    // null/primitive would throw on property assignment, and arrays would
-    // silently lose the property at JSON.stringify time. We forward unchanged
-    // and let origin return its own 4xx.
-    const captured: string[] = [];
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((async (
-      input: string | URL | Request,
-      init?: RequestInit,
-    ) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.toString()
-            : input.url;
-      const method = (init?.method ?? "GET").toUpperCase();
-      if (url.includes("oauth-authorization-server")) {
-        return new Response(
-          JSON.stringify({
-            issuer: "https://203.0.113.10",
-            authorization_endpoint: "https://203.0.113.10/authorize",
-            token_endpoint: "https://203.0.113.10/token",
-            registration_endpoint: "https://203.0.113.10/register",
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith("/register") && method === "POST") {
-        const body =
-          typeof init?.body === "string"
-            ? init.body
-            : await new Response(init?.body).text();
-        captured.push(body);
-        return new Response(
-          JSON.stringify({ error: "invalid_client_metadata" }),
-          { status: 400, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response("not found", { status: 404 });
-    }) as typeof fetch);
+    // JSON object). Even for a deco-owned origin the proxy must not try to
+    // attach `metadata` to them — null/primitive would throw on property
+    // assignment, and arrays would silently lose the property at
+    // JSON.stringify time. We forward unchanged, don't retry, and let origin
+    // return its own 4xx.
+    const origin = mockDcrOrigin("https://mcp-app.decocms.com/register", () =>
+      Response.json({ error: "invalid_client_metadata" }, { status: 400 }),
+    );
 
     try {
       for (const body of ["null", "[1,2,3]", "42"]) {
-        const res = await app.fetch(
-          new Request(
-            "http://studio.localhost/api/org_1/oauth-proxy/conn_1/register",
-            {
-              method: "POST",
-              headers: {
-                Authorization: "Bearer test-key",
-                "Content-Type": "application/json",
-              },
-              body,
-            },
-          ),
-        );
+        const res = await postRegister(body);
         // Proxy didn't crash (would have been a 500); origin's 400 is what
         // surfaces to the client.
         expect(res.status).toBe(400);
       }
-      expect(captured).toEqual(["null", "[1,2,3]", "42"]);
+      expect(origin.registerBodies).toEqual(["null", "[1,2,3]", "42"]);
     } finally {
-      fetchSpy.mockRestore();
+      origin.restore();
+    }
+  });
+
+  it("DCR does not retry a deco-owned origin's 400 when nothing was injected", async () => {
+    // Malformed JSON and non-JSON content types are forwarded as-is, so a 400
+    // is origin's answer to the client's own body: one request, no retry.
+    const origin = mockDcrOrigin("https://mcp-app.decocms.com/register", () =>
+      Response.json({ error: "invalid_client_metadata" }, { status: 400 }),
+    );
+
+    try {
+      const malformed = await postRegister('{"client_name": ');
+      expect(malformed.status).toBe(400);
+      expect(origin.registerBodies).toEqual(['{"client_name": ']);
+
+      const form = await postRegister(
+        "client_name=test",
+        "application/x-www-form-urlencoded",
+      );
+      expect(form.status).toBe(400);
+      expect(origin.registerBodies).toEqual([
+        '{"client_name": ',
+        "client_name=test",
+      ]);
+    } finally {
+      origin.restore();
     }
   });
 

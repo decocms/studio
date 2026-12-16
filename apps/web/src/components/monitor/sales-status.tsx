@@ -161,6 +161,21 @@ function addProjection(
   };
 }
 
+/**
+ * What a day that is over had been forecast to sell before its first order,
+ * across its stores: null while the live projection still stands, or when any
+ * store has no forecast.
+ */
+export function closedDayForecast(
+  projections: readonly (OrderMonitorForecast | null)[],
+  upTo: number,
+): OrderMonitorForecast["initial"] | null {
+  if (upTo < 95) return null;
+  const held = projections.filter((p) => p !== null);
+  if (held.length !== projections.length) return null;
+  return addProjection(held)?.initial ?? null;
+}
+
 /** Stores past this many share "Others" in the stacked bars. */
 const STACKED_STORES = 5;
 const STACK_COLORS = [
@@ -210,6 +225,7 @@ export function SalesStatus({
   const projections = days.map((d) => d.forecast.projection);
   const held = projections.every((p) => p !== null) ? projections : null;
   const projection = upTo < 95 && held ? addProjection(held) : null;
+  const opening = closedDayForecast(projections, upTo);
 
   // Stores in different currencies don't add up: orders stand in for revenue.
   const currencies = new Set(days.map((d) => d.forecast.currency));
@@ -535,6 +551,28 @@ export function SalesStatus({
                 />
               </li>
             </ul>
+          </div>
+        )}
+        {opening && (
+          <div className="border-t border-border/50 p-4 sm:border-t-0 sm:border-l">
+            <div className="flex flex-col gap-1 rounded-xl border border-dashed border-border px-3 py-2.5">
+              <span className="text-meta">
+                {t("monitor.sales.projectedAtOpen")}
+              </span>
+              <span className="tnum text-xl text-muted-foreground">
+                ≈ {show(pick(opening))}
+              </span>
+              <span className="text-meta">
+                {t("monitor.sales.projectionHint")}
+              </span>
+              <span className="text-meta tnum pt-1">
+                <Trend
+                  change={relativeChange(pick(today), pick(opening))}
+                  better="up"
+                  reference={t("monitor.sales.vsProjection")}
+                />
+              </span>
+            </div>
           </div>
         )}
       </div>

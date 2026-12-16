@@ -253,6 +253,11 @@ export function ConversationSharing({
                       ? t("channelsSharing.readAndSend")
                       : t("channelsSharing.readOnly")}
                   </Badge>
+                  {k.events && (
+                    <Badge variant="info" size="sm">
+                      {t("channelsSharing.events")}
+                    </Badge>
+                  )}
                 </li>
               ))}
             </ul>

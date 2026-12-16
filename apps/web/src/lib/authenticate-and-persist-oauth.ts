@@ -1,4 +1,8 @@
-import { authenticateMcp, isConnectionAuthenticated } from "@/lib/mcp-oauth";
+import {
+  authenticateMcp,
+  isConnectionAuthenticated,
+  type OAuthTokenInfo,
+} from "@/lib/mcp-oauth";
 
 export interface AuthenticateAndPersistParams {
   connectionId: string;
@@ -44,6 +48,28 @@ export async function authenticateAndPersistOAuth({
     return { ran: true, ok: false, error: error ?? "no token received" };
   }
 
+  await persistOAuthToken({
+    connectionId,
+    orgSlug,
+    token,
+    tokenInfo,
+    persistFallback,
+  });
+  return { ran: true, ok: true, error: null };
+}
+
+/** Store an OAuth result on the connection; `persistFallback` keeps the raw
+ * token when the full grant cannot be stored. */
+export async function persistOAuthToken({
+  connectionId,
+  orgSlug,
+  token,
+  tokenInfo,
+  persistFallback,
+}: Pick<
+  AuthenticateAndPersistParams,
+  "connectionId" | "orgSlug" | "persistFallback"
+> & { token: string; tokenInfo: OAuthTokenInfo | null }): Promise<void> {
   if (tokenInfo) {
     try {
       const response = await fetch(
@@ -70,5 +96,4 @@ export async function authenticateAndPersistOAuth({
   } else {
     await persistFallback(token);
   }
-  return { ran: true, ok: true, error: null };
 }

@@ -23,6 +23,7 @@ import type { StudioDatabase } from "../database";
 import type { StudioContext } from "../core/studio-context";
 import { COLLECTION_VIRTUAL_MCP_CREATE } from "../tools/virtual/create";
 import { COLLECTION_VIRTUAL_MCP_UPDATE } from "../tools/virtual/update";
+import { SiteSlugTakenError } from "../tools/virtual/site-slug-guard";
 import { COLLECTION_CONNECTIONS_UPDATE } from "../tools/connection/update";
 import { assertOwnsSite } from "../tools/experiments/ownership";
 import {
@@ -379,11 +380,61 @@ describe("site slug lifecycle", () => {
       ).rejects.toBeInstanceOf(SiteSlugImmutableError);
     });
 
-    it("refuses setting a slug on a project that has none", async () => {
+    it("sets and links a free slug on a project that has none, once", async () => {
+      const id = await newProject("Plain agent");
+      const { item } = await update(id, { metadata: { siteSlug: "grab" } });
+      expect(item.metadata?.siteSlug).toBe("grab");
+      const row = await sites.getBySlug("grab");
+      expect(row?.organizationId).toBe(ORG);
+      expect(row?.projectId).toBe(id);
+      await expect(
+        update(id, { metadata: { siteSlug: "grab-2" } }),
+      ).rejects.toBeInstanceOf(SiteSlugImmutableError);
+    });
+
+    it("refuses a slug another org has, writing nothing", async () => {
+      await claim("taken", OTHER_ORG);
       const id = await newProject("Plain agent");
       await expect(
-        update(id, { metadata: { siteSlug: "grab" } }),
+        update(id, { metadata: { siteSlug: "taken" } }),
+      ).rejects.toBeInstanceOf(SiteSlugTakenError);
+      expect((await projects.findById(id))?.metadata?.siteSlug).toBeFalsy();
+      expect((await sites.getBySlug("taken"))?.organizationId).toBe(OTHER_ORG);
+    });
+
+    it("refuses a slug another project of the org has", async () => {
+      const first = await newProject("First", { siteSlug: "shop" });
+      await claim("shop");
+      await link("shop", first);
+      const id = await newProject("Second agent");
+      await expect(
+        update(id, { metadata: { siteSlug: "shop" } }),
+      ).rejects.toBeInstanceOf(SiteSlugTakenError);
+      expect((await sites.getBySlug("shop"))?.projectId).toBe(first);
+    });
+
+    it("refuses another org's project naming the slug", async () => {
+      await newProject("Theirs", { siteSlug: "named" }, OTHER_ORG);
+      const id = await newProject("Plain agent");
+      await expect(
+        update(id, { metadata: { siteSlug: "named" } }),
+      ).rejects.toBeInstanceOf(SiteSlugTakenError);
+    });
+
+    it("a new slug wins over the rename pin", async () => {
+      const id = await newProject("legacy");
+      await expect(
+        update(id, { title: "New", metadata: { siteSlug: "other" } }),
       ).rejects.toBeInstanceOf(SiteSlugImmutableError);
+      const plain = await newProject("Plain agent");
+      await update(plain, { title: "Shop", metadata: { siteSlug: "shop" } });
+      expect((await projects.findById(plain))?.metadata?.siteSlug).toBe("shop");
+    });
+
+    it("links a legacy project's title slug", async () => {
+      const id = await newProject("legacy-shop");
+      await update(id, { metadata: { siteSlug: "legacy-shop" } });
+      expect((await sites.getBySlug("legacy-shop"))?.projectId).toBe(id);
     });
 
     it("accepts the same slug, other keys, metadata: null and renames", async () => {

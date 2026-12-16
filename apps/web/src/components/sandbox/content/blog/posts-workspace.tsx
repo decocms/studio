@@ -81,6 +81,7 @@ import {
   looksLikeHtml,
   parseImportedContent,
   sectionsToBlocks,
+  type SkippedSection,
 } from "./import-content";
 import { importAsLegacyContent } from "./legacy-content/legacy-content";
 import { MonacoCodeEditor } from "@/components/monaco-editor";
@@ -417,23 +418,48 @@ export function PostsWorkspace({
   const importedPost = (text: string) => {
     if (legacyFormat) {
       const { title, content } = importAsLegacyContent(text);
-      return content || title.trim() ? { title, body: { content } } : null;
+      return content || title.trim()
+        ? { title, body: { content }, skipped: [] }
+        : null;
     }
     const parsed = parseImportedContent(text);
     const resolveTypes = sectionResolveTypes(meta, {
       hideDefaults,
       customPaths: customBlogSectionPaths(decofile),
     });
-    const sections = sectionsToBlocks(
+    const { blocks, skipped } = sectionsToBlocks(
       parsed.sections,
       resolveTypes,
       resolveTypes.Callout
         ? blockPropChoices(resolveTypes.Callout, "variant", meta)
         : [],
     );
-    return sections.length > 0 || parsed.title.trim()
-      ? { title: parsed.title, body: { sections } }
+    return blocks.length > 0 || parsed.title.trim()
+      ? { title: parsed.title, body: { sections: blocks }, skipped }
       : null;
+  };
+
+  /** One sentence per kind that did not land as its own block: what it came in as, or that it was left out. */
+  const skippedSummary = (skipped: SkippedSection[]) => {
+    const groups = new Map<string, { item: SkippedSection; count: number }>();
+    for (const item of skipped) {
+      const key = `${item.kind}:${item.as ?? ""}`;
+      const group = groups.get(key);
+      if (group) group.count += 1;
+      else groups.set(key, { item, count: 1 });
+    }
+    return [...groups.values()]
+      .map(({ item, count }) => {
+        const kind = t(`sandbox.postBoard.importKind.${item.kind}`);
+        return item.as
+          ? t("sandbox.postBoard.importConverted", {
+              kind,
+              count,
+              as: t(`sandbox.postBoard.importAs.${item.as}`),
+            })
+          : t("sandbox.postBoard.importDropped", { kind, count });
+      })
+      .join(" ");
   };
 
   /**
@@ -447,16 +473,23 @@ export function PostsWorkspace({
       toast.error(t("sandbox.postBoard.importEmpty"));
       return;
     }
+    const { skipped, ...post } = imported;
     const key = planningPostKey(newPostId());
     const payload = buildImportedPostPayload({
-      ...imported,
+      ...post,
       takenSlugs: posts.map((p) => p.slug).filter(Boolean),
       now: new Date(),
     });
     save.mutate({ blockKey: key, data: buildPlanningPostBlock(key, payload) });
     setImportOpen(false);
     setImportText("");
-    toast.success(t("sandbox.postBoard.imported"));
+    if (skipped.length > 0) {
+      toast.warning(t("sandbox.postBoard.importAdjusted"), {
+        description: skippedSummary(skipped),
+      });
+    } else {
+      toast.success(t("sandbox.postBoard.imported"));
+    }
     onOpen(key);
   };
 

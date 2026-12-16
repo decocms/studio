@@ -11,17 +11,21 @@
  * backlog included.
  */
 
-import { retry } from "@decocms/shared/std";
+import { RetryError, retry } from "@decocms/shared/std";
 import { getSettings } from "@/settings";
 import { type AdfMedia, markdownToAdf } from "./markdown-adf";
 import {
   collectWikiMentionAccountIds,
   mentionMarkdown,
+  plainMentionMarkdown,
   UNKNOWN_MENTION,
   wikiToMarkdown,
 } from "./wiki-markdown";
 
 const REQUEST_TIMEOUT_MS = 15_000;
+
+/** The longest wait between a read's in-place retries. */
+const MAX_RETRY_TIMEOUT_MS = 5_000;
 
 /** Attachment bytes can be large; the download gets its own budget. */
 const UPLOAD_TIMEOUT_MS = 60_000;
@@ -46,6 +50,61 @@ export interface JiraBoard {
   projectKey?: string;
   /** The project's name — what Jira's own board header shows. */
   projectName?: string;
+}
+
+export interface JiraBoardList {
+  boards: JiraBoard[];
+  /** The site holds more boards than were read. */
+  truncated: boolean;
+}
+
+/** Boards one listing reads at most: 20 pages of Jira's 50. */
+export const MAX_LISTED_BOARDS = 1000;
+
+/** Jira's own ceiling for a page of `/rest/agile/1.0/board`. */
+const BOARD_PAGE_SIZE = 50;
+
+/** How long `listAllBoardsCached` answers from what it read. */
+const BOARDS_TTL_MS = 5 * 60 * 1000;
+const BOARDS_CACHE_SIZE = 100;
+
+const boardsCache = new Map<
+  string,
+  { at: number; list: Promise<JiraBoardList> }
+>();
+
+/**
+ * `listAllBoards` behind a short cache. Reading 1000 boards is 20 sequential
+ * requests, and a picker asks again every time it opens. `key` names the
+ * credential (an integration or connection id); `refresh` skips the cache.
+ * Concurrent callers share one read, and a failed read is not kept.
+ */
+export function listAllBoardsCached(
+  key: string,
+  client: Pick<JiraClient, "listAllBoards">,
+  options: { refresh?: boolean } = {},
+): Promise<JiraBoardList> {
+  const hit = boardsCache.get(key);
+  if (!options.refresh && hit && Date.now() - hit.at < BOARDS_TTL_MS) {
+    return hit.list;
+  }
+  const list = client.listAllBoards();
+  const entry = { at: Date.now(), list };
+  boardsCache.delete(key);
+  boardsCache.set(key, entry);
+  list.catch(() => {
+    if (boardsCache.get(key) === entry) boardsCache.delete(key);
+  });
+  for (const oldest of boardsCache.keys()) {
+    if (boardsCache.size <= BOARDS_CACHE_SIZE) break;
+    boardsCache.delete(oldest);
+  }
+  return list;
+}
+
+/** Forget what `listAllBoardsCached` read for `key` (a disconnected site). */
+export function dropCachedBoards(key: string): void {
+  boardsCache.delete(key);
 }
 
 export interface JiraBoardColumn {
@@ -129,11 +188,45 @@ const ISSUE_FIELDS =
 /** Issues per search page. Jira's own ceiling for a fields-bearing search. */
 const SEARCH_PAGE_SIZE = 100;
 
+/** Ids per page of an ids-only search; Jira's ceiling when only ids are asked. */
+const ID_SEARCH_PAGE_SIZE = 5000;
+
+/** What a channel thread is made of, read by search (`searchChannelIssues`). */
+const CHANNEL_SEARCH_FIELDS =
+  "summary,description,status,assignee,reporter,priority,issuetype,labels,created,updated,attachment,parent,comment,project";
+
 /** Status changes per bulk-changelog page; Jira caps the page lower if it must. */
 const CHANGELOG_PAGE_SIZE = 1000;
 
 /** An issue with more moves than this is not one a rule reasons about. */
 const MAX_CHANGELOG_PAGES = 5;
+
+/** A channel thread mirrors at most this much of an issue's history. */
+const MAX_CHANNEL_CHANGELOG_PAGES = 20;
+const MAX_CHANNEL_COMMENTS = 2_000;
+
+/** A board as its channel conversation keeps it. */
+export interface JiraChannelBoard {
+  id: string;
+  name: string;
+  type: string;
+  projectKey: string | null;
+  filterId: string | null;
+  scopeJql: string;
+  projectKeys: string[];
+  columns: Array<{ name: string; statusIds: string[] }>;
+}
+
+/**
+ * An issue read for its channel thread, as Jira sent it (the mapper
+ * validates). `commentsComplete` is false when a cap cut them short.
+ */
+export interface JiraChannelIssueRead {
+  issue: unknown;
+  comments: unknown[];
+  commentsComplete: boolean;
+  changelog: unknown[];
+}
 
 function asString(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
@@ -191,10 +284,51 @@ class JiraRequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** What `Retry-After` asked for, when Jira sent one. */
+    readonly retryAfterMs: number | null = null,
+    /** Which limit a 429 hit (`RateLimit-Reason`), when Jira said. */
+    readonly rateLimitReason: string | null = null,
   ) {
     super(message);
     this.name = "JiraRequestError";
   }
+}
+
+/** `Retry-After` in seconds or as an HTTP date. */
+function parseRetryAfter(header: string | null): number | null {
+  if (!header) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const at = Date.parse(header);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+
+/**
+ * For a 429 or a 5xx from Jira, how long it asked to wait (0 when it named
+ * no time); null for any other failure, which waiting won't fix.
+ */
+export function jiraRetryDelayMs(error: unknown): number | null {
+  // Reads give up through `retry`, whose RetryError carries the last failure.
+  const failure = error instanceof RetryError ? error.cause : error;
+  if (!(failure instanceof JiraRequestError)) return null;
+  if (failure.status !== 429 && failure.status < 500) return null;
+  return failure.retryAfterMs ?? 0;
+}
+
+/** Jira's refusal of a request (a 4xx other than 429), in its words; else null. */
+export function jiraRefusalOf(error: unknown): string | null {
+  const failure = error instanceof RetryError ? error.cause : error;
+  if (!(failure instanceof JiraRequestError)) return null;
+  if (failure.status < 400 || failure.status >= 500 || failure.status === 429) {
+    return null;
+  }
+  return failure.message;
+}
+
+/** The limit a 429 names (`RateLimit-Reason`), for the log; null otherwise. */
+export function jiraRateLimitReason(error: unknown): string | null {
+  const failure = error instanceof RetryError ? error.cause : error;
+  return failure instanceof JiraRequestError ? failure.rateLimitReason : null;
 }
 
 /**
@@ -204,7 +338,12 @@ class JiraRequestError extends Error {
 function isRetriableError(error: unknown): boolean {
   // Retry 5xx and 429 (rate limit); do NOT retry 4xx (auth, not found, etc.).
   if (error instanceof JiraRequestError) {
-    return error.status >= 500 || error.status === 429;
+    // A wait longer than the in-place backoff is the caller's to sit out
+    // (a durable sleep): retrying sooner only spends more of the quota.
+    if (error.status === 429) {
+      return (error.retryAfterMs ?? 0) <= MAX_RETRY_TIMEOUT_MS;
+    }
+    return error.status >= 500;
   }
   const message = error instanceof Error ? error.message : String(error);
   // Malformed JSON is deterministic, not transient — don't retry it.
@@ -359,6 +498,8 @@ export class JiraClient {
         throw new JiraRequestError(
           `Jira ${path} failed (${response.status}): ${body.slice(0, 300)}`,
           response.status,
+          parseRetryAfter(response.headers.get("retry-after")),
+          response.headers.get("ratelimit-reason"),
         );
       }
       // Transition POSTs answer 204 with an empty body.
@@ -376,7 +517,7 @@ export class JiraClient {
     return retry(attempt, {
       maxAttempts: 3,
       minTimeout: 100,
-      maxTimeout: 5000,
+      maxTimeout: MAX_RETRY_TIMEOUT_MS,
       multiplier: 2,
       jitter: 1,
       isRetriable: isRetriableError,
@@ -425,30 +566,35 @@ export class JiraClient {
   }
 
   /**
-   * Boards visible to the credentials — the board picker. Capped at 200: a
-   * large site holds thousands, so past the first pages the picker finds a
-   * board by `name`, which Jira matches as a case-insensitive substring.
+   * Boards visible to the credentials, page by page, up to `limit` — the board
+   * picker and anything else that lists a site's boards. Jira returns them in
+   * no useful order, so a caller that wants a particular board has to read
+   * them all and search locally: Jira's own `name` filter matches only the
+   * board's name, which for team-managed projects is a generated
+   * "<KEY> board" that people never see. `truncated` is true when the site
+   * holds more boards than `limit`.
    */
-  async listBoards(name?: string): Promise<JiraBoard[]> {
+  async listAllBoards(limit = MAX_LISTED_BOARDS): Promise<JiraBoardList> {
     const boards: JiraBoard[] = [];
     let startAt = 0;
-    while (boards.length < 200) {
+    for (;;) {
+      const room = limit - boards.length;
       const query = new URLSearchParams({
         startAt: String(startAt),
-        maxResults: "50",
+        maxResults: String(Math.min(BOARD_PAGE_SIZE, room)),
       });
-      if (name) query.set("name", name);
       const page = await this.request<{
-        values: Array<{
+        values?: Array<{
           id: number;
           name: string;
           type: string;
           location?: { projectKey?: string; projectName?: string };
         }>;
-        isLast: boolean;
+        isLast?: boolean;
       }>(`/rest/agile/1.0/board?${query}`);
+      const values = page.values ?? [];
       boards.push(
-        ...page.values.map((board) => ({
+        ...values.slice(0, room).map((board) => ({
           id: board.id,
           name: board.name,
           type: board.type,
@@ -456,10 +602,15 @@ export class JiraClient {
           projectName: board.location?.projectName,
         })),
       );
-      if (page.isLast || page.values.length === 0) break;
-      startAt += page.values.length;
+      // Jira may send more than `maxResults`; what did not fit is still more.
+      if (values.length > room) return { boards, truncated: true };
+      // A missing `isLast` reads as "more", so an empty page ends the loop.
+      if (page.isLast === true || values.length === 0) {
+        return { boards, truncated: false };
+      }
+      if (boards.length >= limit) return { boards, truncated: true };
+      startAt += values.length;
     }
-    return boards;
   }
 
   /** The board's columns with their status NAMES, in board order — what the
@@ -522,7 +673,13 @@ export class JiraClient {
     const config = await this.request<{ filter?: { id?: string } | null }>(
       `/rest/agile/1.0/board/${id}/configuration`,
     );
-    const filterId = config.filter?.id;
+    return this.scopeOf(id, config.filter?.id);
+  }
+
+  private async scopeOf(
+    id: string,
+    filterId: string | undefined,
+  ): Promise<string> {
     if (filterId && /^\d+$/.test(String(filterId))) {
       let jql: string;
       try {
@@ -548,6 +705,281 @@ export class JiraClient {
       );
     }
     return `project = ${JSON.stringify(projectKey)}`;
+  }
+
+  /**
+   * What a board's channel conversation keeps of it: its name and type, its
+   * scope (by the same rule as {@link getBoardScopeJql}, so an unreadable
+   * filter fails), the projects it spans and its columns' status ids.
+   */
+  async getChannelBoard(boardId: string): Promise<JiraChannelBoard> {
+    const id = assertBoardId(boardId);
+    const config = await this.request<{
+      filter?: { id?: string } | null;
+      columnConfig?: {
+        columns?: Array<{ name?: string; statuses?: Array<{ id?: string }> }>;
+      };
+    }>(`/rest/agile/1.0/board/${id}/configuration`);
+    const filterId = config.filter?.id ? String(config.filter.id) : null;
+    const scopeJql = await this.scopeOf(id, filterId ?? undefined);
+    const board = await this.request<{
+      name?: string;
+      type?: string;
+      location?: { projectKey?: string } | null;
+    }>(`/rest/agile/1.0/board/${id}`);
+    const projectKeys = new Set<string>();
+    for (let startAt = 0; projectKeys.size < 1000; ) {
+      const page = await this.request<{
+        values?: Array<{ key?: string }>;
+        isLast?: boolean;
+      }>(
+        `/rest/agile/1.0/board/${id}/project?startAt=${startAt}&maxResults=50`,
+      );
+      const values = page.values ?? [];
+      for (const project of values) {
+        if (project.key) projectKeys.add(project.key);
+      }
+      if (page.isLast !== false || values.length === 0) break;
+      startAt += values.length;
+    }
+    const projectKey = board.location?.projectKey ?? null;
+    if (projectKey) projectKeys.add(projectKey);
+    return {
+      id,
+      name: board.name ?? `Board ${id}`,
+      type: board.type ?? "unknown",
+      projectKey,
+      filterId,
+      scopeJql,
+      projectKeys: [...projectKeys].sort(),
+      columns: (config.columnConfig?.columns ?? []).map((column) => ({
+        name: column.name ?? "",
+        statusIds: (column.statuses ?? []).flatMap((status) =>
+          status.id ? [String(status.id)] : [],
+        ),
+      })),
+    };
+  }
+
+  /**
+   * Whether an issue matches a board's scope (`getBoardScopeJql`'s answer).
+   * Unlike {@link isOnBoard}, a 400 throws: the issue was just read, so a
+   * refused query says the scope is broken, not that the issue is off it.
+   */
+  async matchesScope(scopeJql: string, issueId: string): Promise<boolean> {
+    if (!/^\d+$/.test(issueId)) {
+      throw new Error(`Invalid Jira issue id: ${issueId}`);
+    }
+    const query = new URLSearchParams({
+      jql: narrowJql(scopeJql, `id = ${issueId}`),
+      maxResults: "1",
+      fields: "id",
+    });
+    const page = await this.request<{ issues?: unknown[] }>(
+      `/rest/api/3/search/jql?${query}`,
+    );
+    return (page.issues?.length ?? 0) > 0;
+  }
+
+  /**
+   * One issue as its channel thread mirrors it: every field, the schema of
+   * each (to find the sprint field, whose id differs per site), its whole
+   * changelog and its comments. Null when Jira says it doesn't exist, which
+   * is also what it says to a credential that may no longer see it.
+   */
+  async getChannelIssue(issueId: string): Promise<JiraChannelIssueRead | null> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}`;
+    let issue: {
+      fields?: { comment?: { comments?: unknown[]; total?: number } | null };
+      changelog?: { histories?: unknown[]; total?: number } | null;
+    };
+    try {
+      issue = await this.request(`${path}?fields=*all&expand=changelog,schema`);
+    } catch (err) {
+      if (err instanceof JiraRequestError && err.status === 404) return null;
+      throw err;
+    }
+    let changelog = issue.changelog?.histories ?? [];
+    if ((issue.changelog?.total ?? 0) > changelog.length) {
+      changelog = [];
+      for (let page = 0; page < MAX_CHANNEL_CHANGELOG_PAGES; page++) {
+        const result = await this.request<{
+          values?: unknown[];
+          isLast?: boolean;
+        }>(`${path}/changelog?startAt=${changelog.length}&maxResults=100`);
+        const values = result.values ?? [];
+        changelog.push(...values);
+        if (result.isLast !== false || values.length === 0) break;
+      }
+    }
+    const embedded = issue.fields?.comment;
+    const inline = embedded?.comments ?? [];
+    const { comments, complete } =
+      inline.length >= (embedded?.total ?? 0)
+        ? { comments: inline, complete: true }
+        : await this.listChannelComments(issueId);
+    return { issue, comments, commentsComplete: complete, changelog };
+  }
+
+  /**
+   * Every comment of an issue as Jira sent it, oldest first, up to the
+   * channel's cap; `complete` is false when the cap cut them short.
+   */
+  async listChannelComments(
+    issueId: string,
+  ): Promise<{ comments: unknown[]; complete: boolean }> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}/comment`;
+    const comments: unknown[] = [];
+    for (;;) {
+      const page = await this.request<{
+        comments?: unknown[];
+        total?: number;
+      }>(`${path}?startAt=${comments.length}&maxResults=100&orderBy=created`);
+      const values = page.comments ?? [];
+      comments.push(...values);
+      const complete = comments.length >= (page.total ?? 0);
+      if (complete || values.length === 0) return { comments, complete };
+      if (comments.length >= MAX_CHANNEL_COMMENTS) {
+        return { comments, complete: false };
+      }
+    }
+  }
+
+  /**
+   * The site's cloud id, from its public `/_edge/tenant_info`: what names
+   * the site for good (its host can be renamed). Null when it can't be read.
+   */
+  async tenantCloudId(): Promise<string | null> {
+    try {
+      const info = await this.request<{ cloudId?: unknown }>(
+        "/_edge/tenant_info",
+      );
+      const id = asString(info?.cloudId);
+      return id && /^[0-9a-f-]{8,64}$/i.test(id) ? id.toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The id of the site's sprint field (a custom field, its id differs per
+   * site); null when the site has none.
+   */
+  async sprintFieldId(): Promise<string | null> {
+    const fields =
+      await this.request<
+        Array<{ id?: unknown; schema?: { custom?: unknown } | null }>
+      >("/rest/api/3/field");
+    const sprint = (Array.isArray(fields) ? fields : []).find(
+      (field) => field.schema?.custom === SPRINT_CUSTOM_TYPE,
+    );
+    return asString(sprint?.id);
+  }
+
+  /**
+   * One page of a JQL search with what a channel thread is made of, the
+   * issues as Jira sent them (the mapper validates). With `sprintFieldId`,
+   * each issue carries the schema entry that names that field, as the issue
+   * endpoint's `expand=schema` would.
+   */
+  async searchChannelIssues(params: {
+    jql: string;
+    nextPageToken?: string;
+    sprintFieldId?: string | null;
+  }): Promise<{ issues: unknown[]; nextPageToken: string | null }> {
+    const sprint = params.sprintFieldId;
+    const query = new URLSearchParams({
+      jql: params.jql,
+      maxResults: String(SEARCH_PAGE_SIZE),
+      fields: sprint
+        ? `${CHANNEL_SEARCH_FIELDS},${sprint}`
+        : CHANNEL_SEARCH_FIELDS,
+    });
+    if (params.nextPageToken) query.set("nextPageToken", params.nextPageToken);
+    const page = await this.request<{
+      issues?: unknown[];
+      nextPageToken?: string | null;
+    }>(`/rest/api/3/search/jql?${query}`);
+    const issues = (page.issues ?? []).map((issue) =>
+      sprint && issue && typeof issue === "object"
+        ? { ...issue, schema: { [sprint]: { custom: SPRINT_CUSTOM_TYPE } } }
+        : issue,
+    );
+    return { issues, nextPageToken: page.nextPageToken ?? null };
+  }
+
+  /** One page of the ids of the issues a JQL matches: the cheapest search. */
+  async searchIssueIds(params: {
+    jql: string;
+    nextPageToken?: string;
+  }): Promise<{ ids: string[]; nextPageToken: string | null }> {
+    const query = new URLSearchParams({
+      jql: params.jql,
+      maxResults: String(ID_SEARCH_PAGE_SIZE),
+      fields: "id",
+    });
+    if (params.nextPageToken) query.set("nextPageToken", params.nextPageToken);
+    const page = await this.request<{
+      issues?: Array<{ id?: unknown }>;
+      nextPageToken?: string | null;
+    }>(`/rest/api/3/search/jql?${query}`);
+    const ids = (page.issues ?? []).flatMap((issue) => {
+      const id =
+        typeof issue.id === "number" ? String(issue.id) : asString(issue.id);
+      return id ? [id] : [];
+    });
+    return { ids, nextPageToken: page.nextPageToken ?? null };
+  }
+
+  /**
+   * The whole changelog of several issues in one go (the bulk endpoint),
+   * oldest first per issue, each entry shaped as the issue endpoint's
+   * (`id` and `created` as strings). Capped: an issue cut short keeps what
+   * was read.
+   */
+  async bulkChangelogs(issueIds: string[]): Promise<Map<string, unknown[]>> {
+    const out = new Map<string, unknown[]>();
+    if (issueIds.length === 0) return out;
+    let nextPageToken: string | undefined;
+    for (let page = 0; page < MAX_CHANNEL_CHANGELOG_PAGES; page++) {
+      const result = await this.request<{
+        issueChangeLogs?: Array<{
+          issueId?: unknown;
+          changeHistories?: Array<Record<string, unknown>>;
+        }>;
+        nextPageToken?: string | null;
+      }>("/rest/api/3/changelog/bulkfetch", {
+        method: "POST",
+        body: JSON.stringify({
+          issueIdsOrKeys: issueIds,
+          maxResults: CHANGELOG_PAGE_SIZE,
+          ...(nextPageToken ? { nextPageToken } : {}),
+        }),
+      });
+      for (const log of result.issueChangeLogs ?? []) {
+        const issueId =
+          typeof log.issueId === "number"
+            ? String(log.issueId)
+            : asString(log.issueId);
+        if (!issueId) continue;
+        const histories = out.get(issueId) ?? [];
+        for (const history of log.changeHistories ?? []) {
+          histories.push({
+            ...history,
+            id:
+              typeof history.id === "number" ? String(history.id) : history.id,
+            created:
+              typeof history.created === "number"
+                ? new Date(history.created).toISOString()
+                : history.created,
+          });
+        }
+        out.set(issueId, histories);
+      }
+      nextPageToken = result.nextPageToken ?? undefined;
+      if (!nextPageToken) break;
+    }
+    return out;
   }
 
   /**
@@ -777,8 +1209,13 @@ export class JiraClient {
     markdown: string,
     {
       header,
+      footer,
       media,
-    }: { header?: string; media?: ReadonlyMap<string, AdfMedia> } = {},
+    }: {
+      header?: string;
+      footer?: string;
+      media?: ReadonlyMap<string, AdfMedia>;
+    } = {},
   ): Promise<{ id: string }> {
     const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}/comment`;
     const post = (body: unknown) =>
@@ -788,11 +1225,13 @@ export class JiraClient {
         { idempotent: false },
       );
     try {
-      return await post(markdownToAdf(markdown, { header, media }));
+      return await post(markdownToAdf(markdown, { header, footer, media }));
     } catch (err) {
       if (!(err instanceof JiraRequestError) || err.status !== 400) throw err;
       console.warn(`[jira] comment rejected as ADF, posting flat: ${err}`);
-      return post(textToAdf(header ? `${header}\n${markdown}` : markdown));
+      return post(
+        textToAdf([header, markdown, footer].filter((part) => part).join("\n")),
+      );
     }
   }
 
@@ -980,6 +1419,8 @@ export class JiraClient {
     issueTypeId: string;
     summary: string;
     description?: string;
+    /** A last line under the description (`markdownToAdf`'s `footer`). */
+    footer?: string;
     fields?: Record<string, unknown>;
   }): Promise<{ id: string; key: string }> {
     const post = (description: unknown) =>
@@ -999,14 +1440,80 @@ export class JiraClient {
         },
         { idempotent: false },
       );
-    if (!params.description) return post(undefined);
+    const { description = "", footer } = params;
+    if (!description && !footer) return post(undefined);
     try {
-      return await post(markdownToAdf(params.description));
+      return await post(markdownToAdf(description, { footer }));
     } catch (err) {
       if (!(err instanceof JiraRequestError) || err.status !== 400) throw err;
       console.warn(`[jira] description rejected as ADF, posting flat: ${err}`);
-      return post(textToAdf(params.description));
+      return post(
+        textToAdf([description, footer].filter((part) => part).join("\n")),
+      );
     }
+  }
+
+  /** Assign the issue to an account, or unassign it (`null`). */
+  async assignIssue(
+    issueIdOrKey: string,
+    accountId: string | null,
+  ): Promise<void> {
+    await this.request<void>(
+      `/rest/api/3/issue/${encodeURIComponent(issueIdOrKey)}/assignee`,
+      { method: "PUT", body: JSON.stringify({ accountId }) },
+    );
+  }
+
+  /** Add and remove labels; adding one it has, or removing one it lacks, is a no-op. */
+  async editLabels(
+    issueIdOrKey: string,
+    change: { add: readonly string[]; remove: readonly string[] },
+  ): Promise<void> {
+    await this.request<void>(
+      `/rest/api/3/issue/${encodeURIComponent(issueIdOrKey)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          update: {
+            labels: [
+              ...change.add.map((label) => ({ add: label })),
+              ...change.remove.map((label) => ({ remove: label })),
+            ],
+          },
+        }),
+      },
+    );
+  }
+
+  /**
+   * The account id of the person with this email, among the site's users
+   * the credential sees. Jira hides most addresses, so a search that finds
+   * exactly one person counts too; none, or several without the address,
+   * is null.
+   */
+  async findUserByEmail(email: string): Promise<string | null> {
+    const query = new URLSearchParams({ query: email, maxResults: "10" });
+    const found = await this.request<
+      Array<{
+        accountId?: unknown;
+        accountType?: unknown;
+        emailAddress?: unknown;
+      }>
+    >(`/rest/api/3/user/search?${query}`);
+    const people = (Array.isArray(found) ? found : []).filter(
+      (user) =>
+        typeof user.accountId === "string" &&
+        user.accountId !== "" &&
+        user.accountType !== "app",
+    );
+    const wanted = email.trim().toLowerCase();
+    const exact = people.find(
+      (user) =>
+        typeof user.emailAddress === "string" &&
+        user.emailAddress.toLowerCase() === wanted,
+    );
+    const person = exact ?? (people.length === 1 ? people[0] : undefined);
+    return person ? String(person.accountId) : null;
   }
 
   /** The keys of the issues linked to this one, by link type name. */
@@ -1137,6 +1644,18 @@ interface AdfNode {
   text?: string;
   attrs?: Record<string, unknown> & MentionAttrs;
   content?: unknown[];
+  marks?: unknown[];
+}
+
+/**
+ * How a body is rendered: a card's summary drops marks and media
+ * (`jiraBodyToText`), a channel message keeps them (`adfToMarkdown`).
+ */
+interface AdfRender {
+  marks: boolean;
+  mention(attrs: MentionAttrs | undefined): string;
+  /** A `media`/`mediaInline` node; "" drops it. */
+  media(attrs: Record<string, unknown> | undefined): string;
 }
 
 function adfNode(value: unknown): AdfNode | null {
@@ -1156,24 +1675,25 @@ function attrText(node: AdfNode, key: string): string {
  * The inline run of a node: text, breaks, mentions, and the small widgets ADF
  * uses for links, emoji and dates.
  *
- * Marks (bold, links, code) are dropped: the card is a summary that links back
- * to the issue, and re-deriving `[text](href)` from mark ranges is a different
- * job from keeping the body readable. Anything unrecognized recurses, so a node
- * type Atlassian adds later still contributes its text instead of vanishing.
+ * Without `r.marks`, marks (bold, links, code) are dropped: the card is a
+ * summary that links back to the issue. Anything unrecognized recurses, so a
+ * node type Atlassian adds later still contributes its text instead of
+ * vanishing.
  */
-function inlineText(
-  value: unknown,
-  names: ReadonlyMap<string, string>,
-): string {
+function inlineText(value: unknown, r: AdfRender): string {
   const node = adfNode(value);
   if (!node) return "";
   switch (node.type) {
     case "text":
-      return node.text ?? "";
+      return r.marks
+        ? markedText(node.text ?? "", marksOf(node))
+        : (node.text ?? "");
     case "hardBreak":
       return "\n";
     case "mention":
-      return mentionText(node.attrs, names);
+      return r.mention(node.attrs);
+    case "mediaInline":
+      return r.media(node.attrs);
     case "emoji":
       return attrText(node, "text") || attrText(node, "shortName");
     case "inlineCard":
@@ -1184,10 +1704,83 @@ function inlineText(
     case "status":
       return attrText(node, "text");
     default:
-      return adfChildren(node)
-        .map((child) => inlineText(child, names))
-        .join("");
+      return inlineChildren(node, r);
   }
+}
+
+interface AdfMark {
+  type: string;
+  href: string | null;
+}
+
+function marksOf(node: AdfNode): AdfMark[] {
+  return (Array.isArray(node.marks) ? node.marks : []).flatMap((value) => {
+    const mark = adfNode(value);
+    if (!mark?.type) return [];
+    const href = mark.attrs?.href;
+    return [{ type: mark.type, href: typeof href === "string" ? href : null }];
+  });
+}
+
+/** Adjacent text with the same marks renders as one run: `**a****b**` would
+ *  not read as bold. */
+function inlineChildren(node: AdfNode, r: AdfRender): string {
+  const children = adfChildren(node);
+  if (!r.marks) return children.map((child) => inlineText(child, r)).join("");
+  const runs: Array<string | { text: string; marks: AdfMark[]; key: string }> =
+    [];
+  for (const child of children) {
+    const text = adfNode(child);
+    if (text?.type !== "text") {
+      runs.push(inlineText(child, r));
+      continue;
+    }
+    const marks = marksOf(text);
+    const key = JSON.stringify(marks);
+    const last = runs.at(-1);
+    if (typeof last === "object" && last.key === key) {
+      last.text += text.text ?? "";
+    } else {
+      runs.push({ text: text.text ?? "", marks, key });
+    }
+  }
+  return runs
+    .map((run) =>
+      typeof run === "string" ? run : markedText(run.text, run.marks),
+    )
+    .join("");
+}
+
+/** Only addresses a reader can follow safely; anything else stays text. */
+function safeHref(href: string | null): string | null {
+  if (!href || !/^(https?:|mailto:)/i.test(href.trim())) return null;
+  return href.trim().replace(/[\s()<>]/g, (c) => encodeURIComponent(c));
+}
+
+function codeSpan(text: string): string {
+  const longest = Math.max(
+    0,
+    ...[...text.matchAll(/`+/g)].map((match) => match[0].length),
+  );
+  const fence = "`".repeat(longest + 1);
+  return longest ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
+}
+
+/** Markers hug the text: `** bold **` is not bold, so edge spaces go outside. */
+function markedText(text: string, marks: AdfMark[]): string {
+  const [, lead = "", core = "", trail = ""] =
+    /^(\s*)([\s\S]*?)(\s*)$/.exec(text) ?? [];
+  if (core === "" || marks.length === 0) return text;
+  const has = (type: string) => marks.some((mark) => mark.type === type);
+  let out = has("code") ? codeSpan(core) : core;
+  if (has("em")) out = `*${out}*`;
+  if (has("strong")) out = `**${out}**`;
+  if (has("strike")) out = `~~${out}~~`;
+  const href = safeHref(
+    marks.find((mark) => mark.type === "link")?.href ?? null,
+  );
+  if (href) out = `[${out}](${href})`;
+  return lead + out + trail;
 }
 
 /** Indent every line but the first, so a list item's second paragraph stays
@@ -1213,7 +1806,7 @@ function prefixLines(text: string, prefix: string): string {
  *  marker. `marker` decides bullet vs number vs checkbox. */
 function listText(
   node: AdfNode,
-  names: ReadonlyMap<string, string>,
+  r: AdfRender,
   marker: (item: AdfNode, index: number) => string,
 ): string {
   const items = adfChildren(node)
@@ -1222,7 +1815,7 @@ function listText(
   return items
     .map((item, index) => {
       const bullet = marker(item, index);
-      const body = blockTexts(adfChildren(item), names).join("\n\n");
+      const body = blockTexts(adfChildren(item), r).join("\n\n");
       return bullet + hangingIndent(body, bullet.length);
     })
     .join("\n");
@@ -1237,10 +1830,10 @@ function listText(
  * pair as one literal backslash and the pipe as a live column separator — the
  * exact break the escape exists to prevent.
  */
-function cellText(value: unknown, names: ReadonlyMap<string, string>): string {
+function cellText(value: unknown, r: AdfRender): string {
   const node = adfNode(value);
   if (!node) return "";
-  return blockTexts(adfChildren(node), names)
+  return blockTexts(adfChildren(node), r)
     .join(" ")
     .replace(/\s*\n\s*/g, " ")
     .replace(/\\/g, "\\\\")
@@ -1255,11 +1848,11 @@ function cellText(value: unknown, names: ReadonlyMap<string, string>): string {
  * header cells: markdown has no way to render a table without one, and a body
  * row promoted to a header reads far better than a table that does not render.
  */
-function tableText(node: AdfNode, names: ReadonlyMap<string, string>): string {
+function tableText(node: AdfNode, r: AdfRender): string {
   const rows = adfChildren(node)
     .map(adfNode)
     .filter((row): row is AdfNode => row?.type === "tableRow")
-    .map((row) => adfChildren(row).map((cell) => cellText(cell, names)));
+    .map((row) => adfChildren(row).map((cell) => cellText(cell, r)));
   if (rows.length === 0) return "";
   const width = Math.max(...rows.map((row) => row.length));
   const line = (cells: string[]) =>
@@ -1274,12 +1867,9 @@ function tableText(node: AdfNode, names: ReadonlyMap<string, string>): string {
 
 /** The block-level nodes of one container, each rendered whole, with the empty
  *  ones dropped so a stray media node does not leave a blank paragraph. */
-function blockTexts(
-  values: unknown[],
-  names: ReadonlyMap<string, string>,
-): string[] {
+function blockTexts(values: unknown[], r: AdfRender): string[] {
   return values
-    .map((value) => blockText(value, names))
+    .map((value) => blockText(value, r))
     .filter((text) => text.trim() !== "");
 }
 
@@ -1293,55 +1883,56 @@ function blockTexts(
  * else, so a table came out as its cells run together and a list as its items
  * run together — the text was all present and none of it was readable.
  */
-function blockText(value: unknown, names: ReadonlyMap<string, string>): string {
+function blockText(value: unknown, r: AdfRender): string {
   const node = adfNode(value);
   if (!node) return "";
   switch (node.type) {
     case "doc":
-      return blockTexts(adfChildren(node), names).join("\n\n");
+      return blockTexts(adfChildren(node), r).join("\n\n");
     case "heading": {
       const level = Number(node.attrs?.level);
       const depth = Number.isInteger(level)
         ? Math.min(Math.max(level, 1), 6)
         : 1;
-      return `${"#".repeat(depth)} ${inlineText(node, names)}`;
+      return `${"#".repeat(depth)} ${inlineText(node, r)}`;
     }
     case "bulletList":
-      return listText(node, names, () => "- ");
+      return listText(node, r, () => "- ");
     case "orderedList": {
       const start = Number(node.attrs?.order);
       const first = Number.isInteger(start) && start > 0 ? start : 1;
-      return listText(node, names, (_item, index) => `${first + index}. `);
+      return listText(node, r, (_item, index) => `${first + index}. `);
     }
     case "taskList":
-      return listText(node, names, (item) =>
+      return listText(node, r, (item) =>
         attrText(item, "state") === "DONE" ? "- [x] " : "- [ ] ",
       );
-    case "codeBlock":
-      return `\`\`\`${attrText(node, "language")}\n${inlineText(node, names)}\n\`\`\``;
+    case "codeBlock": {
+      const code = inlineText(node, { ...r, marks: false });
+      // A fence the code itself contains would end the block early.
+      const fence = r.marks && code.includes("```") ? "````" : "```";
+      return `${fence}${attrText(node, "language")}\n${code}\n${fence}`;
+    }
     case "blockquote":
     case "panel":
-      return prefixLines(
-        blockTexts(adfChildren(node), names).join("\n\n"),
-        "> ",
-      );
+      return prefixLines(blockTexts(adfChildren(node), r).join("\n\n"), "> ");
     case "rule":
       return "---";
     case "table":
-      return tableText(node, names);
+      return tableText(node, r);
     case "expand":
     case "nestedExpand": {
       const title = attrText(node, "title").trim();
-      const body = blockTexts(adfChildren(node), names).join("\n\n");
+      const body = blockTexts(adfChildren(node), r).join("\n\n");
       return title ? `**${title}**\n\n${body}` : body;
     }
     case "media":
-      return "";
+      return r.media(node.attrs);
     case "mediaSingle":
     case "mediaGroup":
-      return blockTexts(adfChildren(node), names).join("\n\n");
+      return blockTexts(adfChildren(node), r).join("\n\n");
     default:
-      return inlineText(node, names);
+      return inlineText(node, r);
   }
 }
 
@@ -1357,7 +1948,48 @@ export function jiraBodyToText(
 ): string {
   if (typeof adf === "string") return wikiToMarkdown(adf, names);
   if (!adf || typeof adf !== "object") return "";
-  return blockText(adf, names);
+  return blockText(adf, {
+    marks: false,
+    mention: (attrs) => mentionText(attrs, names),
+    media: () => "",
+  });
+}
+
+/**
+ * Jira rich body → the markdown a channel message keeps: what
+ * {@link jiraBodyToText} renders, plus marks (bold, italics, code, strike,
+ * links), mentions as `@Name`, and media as a placeholder naming the
+ * attachment it shows when one of `attachments` has its file name.
+ */
+export function adfToMarkdown(
+  body: unknown,
+  opts: {
+    names?: ReadonlyMap<string, string>;
+    attachments?: ReadonlyArray<{ filename: string }>;
+  } = {},
+): string {
+  const names = opts.names ?? new Map<string, string>();
+  const mention = (id: string | undefined, label: string | undefined) =>
+    plainMentionMarkdown(label ?? (id ? names.get(id) : undefined));
+  if (typeof body === "string") return wikiToMarkdown(body, names, mention);
+  if (!body || typeof body !== "object") return "";
+  const files = new Set((opts.attachments ?? []).map((a) => a.filename));
+  return blockText(body, {
+    marks: true,
+    mention: (attrs) =>
+      mention(
+        typeof attrs?.id === "string" && attrs.id !== "" ? attrs.id : undefined,
+        mentionLabel(attrs) ?? undefined,
+      ),
+    media: (attrs) => {
+      // The node addresses a media-services id, not the attachment's; the
+      // file name in `alt` is what ties it to one.
+      const alt = typeof attrs?.alt === "string" ? attrs.alt : "";
+      return files.has(alt)
+        ? `[attachment: ${alt.replace(/([\\[\]])/g, "\\$1")}]`
+        : "[attachment]";
+    },
+  });
 }
 
 /**
