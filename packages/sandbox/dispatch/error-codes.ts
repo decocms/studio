@@ -23,6 +23,14 @@ export const SANDBOX_GONE_TERMINAL_CODE = "sandbox_gone";
 export const SUPERSEDED_TERMINAL_CODE = "superseded";
 
 /**
+ * Ends a dispatch body whose client asked to leave the run
+ * (`POST /_sandbox/runs/:runId/detach`). The run is still going in the sandbox,
+ * and the next dispatch of the same runId continues its stream from the next
+ * frame. `sandbox-dispatch-client` maps it to `RunDetachedError`.
+ */
+export const DETACHED_TERMINAL_CODE = "detached";
+
+/**
  * Stable marker on every `SandboxUnreachableError` message — same convention as
  * `[CREDITS]`: a prefix that survives the trip
  * through an error part's text, so a reader downstream can recognize the class

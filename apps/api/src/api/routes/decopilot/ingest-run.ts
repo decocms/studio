@@ -121,6 +121,42 @@ const NOOP_PERSISTENCE: HarnessStreamPersistence = {
   emitError: async () => {},
 };
 
+/**
+ * Whether the kernel can fold `chunk`. A resumed run's stream can start inside
+ * a text block or a tool call that the previous attempt opened; the AI SDK
+ * throws on such a chunk, which would fail a run that is fine. Only the live
+ * hooks miss it: it is already published, and the projector folds the whole log.
+ */
+function foldsWithoutPrefix(): (chunk: UIMessageChunk) => boolean {
+  const opened = new Set<string>();
+  return (chunk) => {
+    switch (chunk.type) {
+      case "text-start":
+      case "reasoning-start":
+        opened.add(chunk.id);
+        return true;
+      case "tool-input-start":
+      case "tool-input-available":
+      case "tool-input-error":
+        opened.add(chunk.toolCallId);
+        return true;
+      case "text-delta":
+      case "text-end":
+      case "reasoning-delta":
+      case "reasoning-end":
+        return opened.has(chunk.id);
+      case "tool-input-delta":
+      case "tool-approval-request":
+      case "tool-output-available":
+      case "tool-output-error":
+      case "tool-output-denied":
+        return opened.has(chunk.toolCallId);
+      default:
+        return true;
+    }
+  };
+}
+
 async function drain(stream: ReadableStream): Promise<void> {
   const reader = stream.getReader();
   try {
@@ -151,6 +187,7 @@ export async function ingestRun(
   // as a rejection on its own — we re-raise it after `whenComplete` to (a) keep
   // the run from being marked {done} and (b) propagate failure to the caller.
   let sourceError: unknown;
+  const folds = ackSeq > 0 ? foldsWithoutPrefix() : () => true;
 
   // The deduped chunk stream: publish-then-yield, in lockstep with the kernel's
   // pull. Each NEW chunk is published (awaited) with its seq-keyed msgId before
@@ -184,7 +221,7 @@ export async function ingestRun(
         if (ackSeq > prevAckSeq) {
           await input.onPublished?.(ackSeq);
         }
-        yield chunk;
+        if (folds(chunk)) yield chunk;
       }
     } catch (err) {
       sourceError = err;

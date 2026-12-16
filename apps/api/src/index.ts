@@ -407,9 +407,14 @@ let shuttingDown = false;
  * it after shutdown would filter on the wrong id. Filtering on the wrong id
  * silently matches zero gates and the handoff no-ops (the original bug).
  */
-/** The queues whose in-flight runs are handed off: thread gates, and
- *  channel events a shutdown stopped mid-retry (`stopChannelEventRetries`). */
-const HANDED_OFF_QUEUES = [THREAD_GATE_QUEUE, CHANNEL_EVENTS_QUEUE];
+/** The queues whose in-flight runs are handed off: thread gates, channel
+ *  events a shutdown stopped mid-retry (`stopChannelEventRetries`), and sandbox
+ *  runs that left after `handOffSandboxRuns` had looked. */
+const HANDED_OFF_QUEUES = [
+  THREAD_GATE_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
+  HOSTED_HARNESS_SANDBOXED_QUEUE,
+];
 
 async function handOffInFlightWorkflows(executorId: string) {
   let client: Awaited<ReturnType<typeof DBOSClient.create>> | undefined;
@@ -448,6 +453,26 @@ async function handOffInFlightWorkflows(executorId: string) {
     console.error("[shutdown] handoff failed:", err);
   } finally {
     await client?.destroy().catch(() => {});
+  }
+}
+
+/**
+ * Leave sandbox runs going and queue them for a live pod, which reattaches to
+ * them (see `leaveSandboxRuns`). Best-effort: a run left but not queued is
+ * still recovered by the Conductor, within the daemon's detach grace.
+ */
+async function handOffSandboxRuns() {
+  try {
+    // The queue poller stops first, so this pod can't take them back.
+    await DBOS.deactivateEventReceivers();
+    const { leaveSandboxRuns, requeueLeftRuns } = await import(
+      "./dispatch-queue/hosted-harness-workflow"
+    );
+    const left = await leaveSandboxRuns();
+    await requeueLeftRuns(left);
+    console.log(`[shutdown] left ${left.length} sandbox run(s) going:`, left);
+  } catch (err) {
+    console.error("[shutdown] handing off sandbox runs failed:", err);
   }
 }
 
@@ -493,6 +518,8 @@ async function gracefulShutdown(signal: string) {
     // 3. Force-close connections (SSE streams are long-lived and would block
     //    graceful drain indefinitely).
     await server.stop(true);
+
+    await handOffSandboxRuns();
 
     // Capture the REAL executor id before DBOS.shutdown() resets it to 'local'.
     // With a Conductor configured this is a random UUID (NOT settings.podName),
