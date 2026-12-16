@@ -300,8 +300,12 @@ function SourceRows({
             <ConnectButton
               label={step.label ?? t("monitor.connect.short")}
               link={step.link ?? link}
-              source={step.link ? undefined : step.source}
-              platform={step.platform}
+              // Wake's ingest installs when its connection is saved with the
+              // admin token; the Monitor has no Wake form, so its line links there.
+              source={
+                step.link || platforms?.[0] === "wake" ? undefined : step.source
+              }
+              platform={platforms?.length === 1 ? platforms[0] : undefined}
               quiet={step !== lead}
             />
           ) : (

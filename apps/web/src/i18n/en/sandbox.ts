@@ -932,6 +932,19 @@ export const sandbox = {
   "sandbox.postBoard.importRun": "Import",
   "sandbox.postBoard.importEmpty": "Nothing to import — the content was empty.",
   "sandbox.postBoard.imported": "Imported — review and publish.",
+  "sandbox.postBoard.importAdjusted":
+    "Imported — some content had no matching block on this site.",
+  "sandbox.postBoard.importConverted": "{kind} ({count}) came in as {as}.",
+  "sandbox.postBoard.importDropped": "{kind} ({count}) was left out.",
+  "sandbox.postBoard.importAs.List": "a list",
+  "sandbox.postBoard.importAs.Paragraph": "paragraphs",
+  "sandbox.postBoard.importKind.heading": "Heading",
+  "sandbox.postBoard.importKind.paragraph": "Paragraph",
+  "sandbox.postBoard.importKind.list": "List",
+  "sandbox.postBoard.importKind.quote": "Quote",
+  "sandbox.postBoard.importKind.image": "Image",
+  "sandbox.postBoard.importKind.table": "Table",
+  "sandbox.postBoard.importKind.callout": "Callout",
   "sandbox.postBoard.readyToSchedule": "Ready to schedule",
   "sandbox.postBoard.selectPrompt": "Select a post to view it here.",
   "sandbox.postBoard.untitled": "Untitled post",
@@ -1102,6 +1115,7 @@ export const sandbox = {
   "sandbox.preview.loaderNoLongerExists": "This loader no longer exists.",
   "sandbox.preview.noPagesFound": "No pages found in this site.",
   "sandbox.preview.noSearchResults": "No results match your search.",
+  "sandbox.preview.moreResultsHint": "{count} more. Type to narrow the list.",
   "sandbox.preview.siteRoutes": "Site routes",
   "sandbox.preview.noServerRunning": "No server running",
   "sandbox.preview.openInNewTab": "Open in new tab",
@@ -1258,9 +1272,6 @@ export const sandbox = {
     "Show saves before they are committed",
   "sandbox.cmsSettings.backgroundCommit.description":
     "The preview shows each edit as soon as Studio has it, and it reaches the branch a few seconds later. Applies to every project in this organization.",
-  "sandbox.cmsSettings.pullRequestDrafts.label": "Pull request drafts",
-  "sandbox.cmsSettings.pullRequestDrafts.description":
-    "Opening a pull request from the version switcher edits its content on the pull request's own preview, without starting a sandbox.",
   "sandbox.cmsSettings.fastPreviewInPlace.description":
     "Refresh edits in place, without waiting for a save — much faster, but only works on websites that have /live/previews route.",
   "sandbox.cmsSettings.mobileApp.label": "Mobile app (Eitri)",
@@ -1354,6 +1365,14 @@ export const sandbox = {
   "sandbox.runtimeFields.packagePath": "Package path",
   "sandbox.runtimeFields.packagePathDescription":
     "Path (relative to repo root) to the directory containing package.json. Leave blank for the repo root.",
+  "sandbox.runtimeCommands.advanced": "Advanced",
+  "sandbox.runtimeCommands.packageManagerDefault": "Package manager default",
+  "sandbox.runtimeCommands.installCommand": "Install command",
+  "sandbox.runtimeCommands.installCommandDescription":
+    "Replaces the package manager's install, e.g. to install only the workspace this preview needs. Runs in the package path. Leave blank for the default.",
+  "sandbox.runtimeCommands.devCommand": "Dev command",
+  "sandbox.runtimeCommands.devCommandDescription":
+    "Replaces the dev or start script. Runs in the package path and must listen on $PORT. Leave blank for the default.",
   "sandbox.runtimeApps.title": "Other apps",
   "sandbox.runtimeApps.description":
     "Other apps of this repository to preview beside the main one, up to {max}. Each runs its own dev server.",

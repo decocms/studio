@@ -1,5 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import {
+  normalizeRuntimeCommand,
   PACKAGE_MANAGER_CONFIG,
   type PackageManager,
 } from "./runtime-defaults";
@@ -43,5 +44,21 @@ describe("PACKAGE_MANAGER_CONFIG", () => {
     expect(PACKAGE_MANAGER_CONFIG.deno.runtime).toBe("deno");
     expect(PACKAGE_MANAGER_CONFIG.deno.install).toBe("deno install");
     expect(PACKAGE_MANAGER_CONFIG.deno.run("start")).toBe("deno task start");
+  });
+});
+
+describe("normalizeRuntimeCommand", () => {
+  it("trims a command", () => {
+    expect(normalizeRuntimeCommand("  bun install --filter web  ")).toBe(
+      "bun install --filter web",
+    );
+  });
+
+  it("treats blank, null and non-strings as unset", () => {
+    expect(normalizeRuntimeCommand("   ")).toBeNull();
+    expect(normalizeRuntimeCommand("")).toBeNull();
+    expect(normalizeRuntimeCommand(null)).toBeNull();
+    expect(normalizeRuntimeCommand(undefined)).toBeNull();
+    expect(normalizeRuntimeCommand(42)).toBeNull();
   });
 });

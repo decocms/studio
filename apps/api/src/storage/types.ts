@@ -25,6 +25,7 @@ import type {
 import type {
   OrgFlags,
   PlanObjective,
+  IngestionConsent,
   SubmoduleCredential,
   UserModelPreferences,
 } from "@decocms/shared/organization/schema";
@@ -214,6 +215,8 @@ export interface OrganizationSettingsTable {
   submodule_credentials: JsonArray<SubmoduleCredential[]> | null;
   // The store goal on the Plan page. See migration 267.
   plan_objective: JsonObject<PlanObjective> | null;
+  // See migration 314.
+  ingestion_consent: JsonObject<IngestionConsent> | null;
   createdAt: ColumnType<Date, Date | string, never>;
   updatedAt: ColumnType<Date, Date | string, Date | string>;
 }
@@ -229,6 +232,7 @@ export interface OrganizationSettings {
   flags: OrgFlags | null;
   submodule_credentials: SubmoduleCredential[] | null;
   plan_objective: PlanObjective | null;
+  ingestion_consent: IngestionConsent | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 }
@@ -400,6 +404,7 @@ export interface ChannelAccountTable {
 
 /** A one-time link for a person to connect a channel account (migration 271). */
 export interface ChannelAccountClaimTable {
+  /** SHA-256 of the link's token, in hex (migration 297). */
   id: string;
   organization_id: string;
   channel: string;
@@ -419,6 +424,47 @@ export interface ChannelAccountClaimTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   expires_at: ColumnType<Date, Date | string, Date | string>;
   used_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
+/** A user `provisionChannelAccount` made for a channel account (migration 294). */
+export interface ChannelAccountProvisionalUserTable {
+  user_id: string;
+  channel: string;
+  account_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  /** When the account first followed a link sent to it (migration 297). */
+  verified_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
+/**
+ * The hash of a code sent to a channel account before a claim hands its org
+ * over (migration 294).
+ */
+export interface ChannelAccountTakeoverCodeTable {
+  id: string;
+  claim_id: string;
+  channel: string;
+  account_id: string;
+  user_id: string;
+  organization_id: string;
+  code_hash: string;
+  attempts: ColumnType<number, number | undefined, number>;
+  sends: ColumnType<number, number | undefined, number>;
+  sent_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  consumed_at: ColumnType<Date | null, never, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** Where to signal the end of a thread's current run (migration 295). */
+export interface ThreadRunNotifyTable {
+  thread_id: string;
+  organization_id: string;
+  message_id: string;
+  fence_token: string;
+  url: string;
+  encrypted_secret: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 // Channels (migration 276, schema `channels`).
@@ -458,6 +504,10 @@ export interface ChannelsConnectionTable {
   virtual_key: ChannelsOptional<string>;
   /** Migration 284: the connection it reads, in the organization that issued the key. */
   virtual_origin_id: ChannelsOptional<string>;
+  /** Migration 288: the account's kind at its worker, as the hub has it. */
+  source_kind: ChannelsOptional<string>;
+  /** Migration 288: who connected the account at its worker, as the hub has it. */
+  source_owner_email: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {
@@ -481,6 +531,10 @@ export interface ChannelsConversationTable {
   /** Migration 285: the last move (or put-off move) and where it came from. */
   moved_at: ChannelsOptionalStamp;
   moved_from: ChannelsOptional<string>;
+  /** Migration 292: the dispatcher's switch and its position. */
+  dispatcher_enabled: ColumnType<boolean, boolean | undefined, boolean>;
+  dispatched_through_ts: ChannelsOptionalStamp;
+  dispatched_through_id: ChannelsOptional<string>;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -507,6 +561,22 @@ export interface ChannelsConversationLabelTable {
   organization_id: string;
   source: "ingest" | "manual";
   created_at: ChannelsStamp;
+}
+
+/** Migration 312: a native connection's credential, vault-encrypted. */
+export interface ChannelsConnectionCredentialTable {
+  connection_id: string;
+  organization_id: string;
+  encrypted_value: string;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 312: a webhook delivery a native connection already took in. */
+export interface ChannelsWebhookDeliveryTable {
+  connection_id: string;
+  delivery_id: string;
+  received_at: ChannelsStamp;
 }
 
 export interface ChannelsPersonTable {
@@ -540,6 +610,15 @@ export interface ChannelsMessageTable {
   deleted_at: ChannelsOptionalStamp;
   raw: ChannelsJsonb;
   updated_at: ChannelsStamp;
+  /** Migration 292: addressed to the bot, as the worker said; null if it didn't. */
+  addressed: ChannelsOptional<boolean>;
+  /** Migration 292: the connection whose account it was addressed to. */
+  addressed_connection_id: ChannelsOptional<string>;
+  /** Migration 292: the source ids it mentions (a JSON array). */
+  mentions: ChannelsJsonb;
+  /** Migration 315: when it was offered to the `channel_message` triggers;
+   *  null while it never was. */
+  offered_at: ChannelsOptionalStamp;
 }
 
 /** One of an org's Plan goals (migration 268). */
@@ -1959,6 +2038,75 @@ export interface AutomationTriggerTable {
  *  where the card came from. */
 export type BoardTransitionFromKind = "any" | "earlier" | "later" | "statuses";
 
+/**
+ * A `channel_message` automation's segment of a channel conversation, and the
+ * Studio thread its turns go to (migration 305). One per (automation, segment
+ * key): each automation has its own threads.
+ */
+export interface ChannelSegmentTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  /** The trigger whose config (debounce, delivery) the segment last matched. */
+  trigger_id: string | null;
+  /** `chseg:<connection>:<conversation>:<anchor message>`. */
+  segment_key: string;
+  connection_id: string;
+  conversation_id: string;
+  anchor_message_id: string;
+  scope_author_id: string | null;
+  native_thread: boolean;
+  thread_id: string | null;
+  opened_at: ColumnType<Date, Date | string | undefined, never>;
+  last_message_at: ColumnType<Date, Date | string, Date | string>;
+  /**
+   * The last delivered message, by when it arrived (its
+   * `channel_segment_messages.created_at`) and its id: the pump delivers in
+   * arrival order, so a late copy with an older source timestamp still goes.
+   */
+  delivered_through_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  delivered_through_id: string | null;
+  closed_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  closed_why: string | null;
+}
+
+/** A channel message's segment, for the reply chain and the pump's read. */
+export interface ChannelSegmentMessageTable {
+  segment_id: string;
+  connection_id: string;
+  conversation_id: string;
+  message_id: string;
+  ts: ColumnType<Date, Date | string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A founder DM hand-over Dex's DM automation took (migration 311). */
+export interface ChannelHandoverTable {
+  event_key: string;
+  organization_id: string;
+  trigger_id: string;
+  pump: ColumnType<unknown, string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A turn a segment's pump delivered, for the hourly caps (migration 313). */
+export interface ChannelSegmentTurnTable {
+  /** The turn's message id (`turnMessageId`): a retried delivery counts once. */
+  id: string;
+  segment_id: string;
+  automation_id: string;
+  organization_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
 /** One fire claimed per (trigger, event) — see migration 241. */
 export interface AutomationTriggerFireTable {
   trigger_id: string;
@@ -1997,7 +2145,9 @@ export type AutomationTriggerType =
   | "chat_pr_opened"
   | "card_mention"
   | "jira_transition"
-  | "github_pull_request";
+  | "github_pull_request"
+  | "alert_opened"
+  | "channel_message";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks
@@ -2015,6 +2165,19 @@ export interface KVTable {
   key: string;
   value: JsonObject<Record<string, unknown>>;
   updated_at: ColumnType<Date, Date | string, Date | string>;
+}
+
+/** Each organization repository's last built Freestyle repo snapshot. */
+export interface SandboxRepoSnapshotTable {
+  organization_id: string;
+  repo_url: string;
+  /** '' for the default install. */
+  install_command: ColumnType<string, string | undefined, string>;
+  base_snapshot: string;
+  snapshot_slug: string;
+  head_commit: string;
+  lockfile_hash: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 export interface SandboxProviderStateTable {
@@ -2191,7 +2354,7 @@ export interface OrgSiteWithProject {
 // ============================================================================
 
 /** How a draft or revision was made, set by the server from the auth method. */
-export type CmsVia = "studio" | "cli" | "token" | "studio-agent";
+export type CmsVia = "studio" | "cli" | "token" | "studio-agent" | "editor";
 
 export interface CmsDraftTable {
   /** The `org_sites` slug. */
@@ -2448,6 +2611,10 @@ export interface TaskBoardItemTable {
     string | null | undefined,
     string | null
   >;
+  /** The channel message the card was opened for, where its result is posted
+   *  back (`ChannelOrigin`, read through `ChannelOriginSchema`). Written only
+   *  by `setChannelOrigin`; no tool, update or import path touches it. */
+  channel_origin: ColumnType<unknown, string | null | undefined, string | null>;
   /** Set when a reports-pushed finding's card is dismissed (its "delete") —
    *  the card leaves the board and the import skips its `external_key`, so the
    *  finding doesn't return on the next scan. Null for a live card. Cleared by
@@ -2842,6 +3009,24 @@ export interface OrgJiraIntegrationTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  /** Migration 301: the site's native channel connection. */
+  connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  /** Migration 302: vault-encrypted secret Jira signs deliveries with. */
+  webhook_signing_secret: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  /** Migration 302: the first validly signed delivery. */
+  webhook_signed_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
 }
 
 export interface OrgJiraIntegration {
@@ -2858,6 +3043,8 @@ export interface OrgJiraIntegration {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** The site's channel connection; null until the next save recreates it. */
+  connectionId: string | null;
 }
 
 /** Board card ↔ Jira issue link: the issue a card stands for. */
@@ -3112,6 +3299,7 @@ export interface Database {
   threads: ThreadTable;
   thread_messages: ThreadMessageTable;
   thread_message_parts: ThreadMessagePartTable;
+  thread_run_notify: ThreadRunNotifyTable;
   async_research_jobs: AsyncResearchJobTable;
 
   // Member tags tables
@@ -3154,6 +3342,8 @@ export interface Database {
   alerts: AlertTable;
   channel_accounts: ChannelAccountTable;
   channel_account_claims: ChannelAccountClaimTable;
+  channel_account_provisional_users: ChannelAccountProvisionalUserTable;
+  channel_account_takeover_codes: ChannelAccountTakeoverCodeTable;
   "channels.connections": ChannelsConnectionTable;
   "channels.conversations": ChannelsConversationTable;
   "channels.people": ChannelsPersonTable;
@@ -3161,6 +3351,8 @@ export interface Database {
   "channels.label_keys": ChannelsLabelKeyTable;
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
+  "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
   alert_rule_settings: AlertRuleSettingsTable;
   alert_email_subscriptions: AlertEmailSubscriptionsTable;
   plan_goals: PlanGoalTable;
@@ -3179,6 +3371,10 @@ export interface Database {
   automations: AutomationTable;
   automation_triggers: AutomationTriggerTable;
   automation_trigger_fires: AutomationTriggerFireTable;
+  channel_segments: ChannelSegmentTable;
+  channel_segment_messages: ChannelSegmentMessageTable;
+  channel_handovers: ChannelHandoverTable;
+  channel_segment_turns: ChannelSegmentTurnTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;
@@ -3210,6 +3406,15 @@ export interface Database {
   git_provider_accounts: GitProviderAccountTable;
   git_provider_account_credentials: GitProviderAccountCredentialTable;
   git_provider_oauth_states: GitProviderOAuthStateTable;
+  wordpress_connect_states: {
+    id: string;
+    organization_id: string;
+    user_id: string;
+    site_url: string;
+    home_url: string;
+    expires_at: ColumnType<Date, Date, never>;
+    created_at: ColumnType<Date, Date | string | undefined, never>;
+  };
   github_connect_flows: {
     id: string;
     organization_id: string;
@@ -3240,4 +3445,5 @@ export interface Database {
   notifications: NotificationTable;
 
   sandbox_runner_state: SandboxProviderStateTable;
+  sandbox_repo_snapshots: SandboxRepoSnapshotTable;
 }

@@ -343,6 +343,7 @@ export function MonitorPage({
           onOpenStore={(store) =>
             onSelect({ project: selection.project, store })
           }
+          onOpenDay={(date) => onSelect({ project: selection.project, date })}
         />
       </MonitorFrame>
     );

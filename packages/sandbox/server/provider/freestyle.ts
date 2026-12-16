@@ -12,7 +12,13 @@
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { dirname } from "node:path";
-import type { Meter } from "@opentelemetry/api";
+import {
+  type Attributes,
+  type Meter,
+  type Span,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
 import {
   type CreateVmOptions,
   Freestyle,
@@ -21,6 +27,7 @@ import {
 } from "freestyle";
 import { appHostLabel } from "@decocms/shared/app-preview-host";
 import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
+import type { VmSize } from "@decocms/shared/runtime-defaults";
 import { retry, sleep } from "@decocms/shared/std";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -31,12 +38,20 @@ import {
 import type { SandboxProvider } from "./agent-sandbox";
 import type { ClaimPhase } from "./agent-sandbox/lifecycle-types";
 import { normalizeRepoUrl } from "./agent-sandbox/tenant-pools";
+import { repoIdentityOf } from "./pushed-credentials";
+import type {
+  RepoSnapshotPointer,
+  RepoSnapshotRef,
+  RepoSnapshotStore,
+} from "./repo-snapshot-store";
+import type { RepoIdentity } from "./sandbox-api";
 import {
   buildConfigPayload,
   computeHandle,
   extraAppsPatch,
   gitCredentialRefreshPatch,
   Inflight,
+  workloadPackageManager,
 } from "./shared";
 import {
   type DaemonAddress,
@@ -46,6 +61,7 @@ import { proxyPreview } from "./shared/preview-proxy";
 import { daemonProxyTimer, RUNNER_KIND } from "./shared/proxy-metrics";
 import type {
   EnsureOptions,
+  EnsureRepo,
   PodTermination,
   ProxyRequestInit,
   Sandbox,
@@ -53,6 +69,7 @@ import type {
 } from "./types";
 
 const LOG_LABEL = "FreestyleSandboxProvider";
+const tracer = trace.getTracer("@decocms/sandbox");
 
 const DAEMON_PORT = 9000;
 const WORKDIR = "/app";
@@ -86,6 +103,44 @@ const ORG_KEY = "studio-org-id";
 /** The base snapshot a VM's daemon took its sentinel from, when it forked a repo snapshot. */
 const BASE_KEY = "studio-base-snapshot";
 const USER_KEY = "studio-user-id";
+/** The repo whose clone credential the retire sweep re-mints; see `repoMetadata`. */
+const REPOSITORY_KEY = "studio-repository-id";
+const CONNECTION_KEY = "studio-connection-id";
+const REPO_OWNER_KEY = "studio-repo-owner";
+const REPO_NAME_KEY = "studio-repo-name";
+/**
+ * The Freestyle base a size's base snapshot boots from, and the disk (MiB) it
+ * is grown to first. A fork keeps its snapshot's size and a resize only grows,
+ * so each size has its own base snapshot and, through it, its own repo
+ * snapshots. `medium` boots the platform default, `freestyle/ubuntu`. `small`
+ * keeps ubuntu-sm's 2 vCPU and 4 GiB but not its 16 GB disk: the sandbox
+ * images take 8 GB of it, and a monorepo install fills the rest.
+ */
+const FREESTYLE_BASES: Partial<
+  Record<VmSize, { snapshotId: string; storageMib: number }>
+> = {
+  small: { snapshotId: "freestyle/ubuntu-sm", storageMib: 32_768 },
+};
+/**
+ * Grows the root filesystem, and its partition when it has one, to its
+ * resized disk, then exits non-zero unless `df` shows at least `minMib`.
+ * The resize can take a moment to reach the guest, hence the retries.
+ */
+const growRootFs = (minMib: number) =>
+  [
+    'n=$(basename "$(readlink -f /sys/dev/block/$(mountpoint -d /))")',
+    "dev=/dev/$n",
+    `[ -b "$dev" ] || mknod "$dev" b $(mountpoint -d / | tr : ' ')`,
+    "for i in $(seq 1 30); do",
+    '  if [ -e /sys/class/block/$n/partition ]; then growpart /dev/$(basename "$(readlink -f /sys/class/block/$n/..)") $(cat /sys/class/block/$n/partition) >/dev/null 2>&1 || true; fi',
+    '  case $(findmnt -no FSTYPE /) in ext*) resize2fs "$dev" >/dev/null 2>&1 ;; xfs) xfs_growfs / >/dev/null 2>&1 ;; btrfs) btrfs filesystem resize max / >/dev/null 2>&1 ;; esac',
+    "  s=$(df -m --output=size / | tail -1 | tr -d ' ')",
+    `  [ "$s" -ge ${minMib} ] && exit 0`,
+    "  sleep 2",
+    "done",
+    `echo "root filesystem is $s MiB, wanted ${minMib}" >&2`,
+    "exit 1",
+  ].join("\n");
 
 /** The daemon answers within seconds of boot; this bounds a VM that never serves. */
 const DAEMON_BOOT_TIMEOUT_MS = 120_000;
@@ -94,6 +149,8 @@ const HEALTH_POLL_MS = 500;
 const CLAIM_RETRY_MS = 100;
 /** Each probe crosses the public edge, not a cluster hop. */
 const HEALTH_PROBE_TIMEOUT_MS = 5_000;
+/** Per attempt: a daemon that just answered /health answers this fast. */
+const MARK_IN_USE_TIMEOUT_MS = 2_000;
 /** Pulling the image into a fresh VM took ~50s in testing. */
 const IMAGE_PULL_TIMEOUT_MS = 300_000;
 const LOOKUP_TTL_MS = 5 * 60_000;
@@ -105,25 +162,40 @@ const WATCH_TIMEOUT_MS = 5 * 60_000;
 const LOOKUP_TIMEOUT_MS = 3_000;
 const IDLE_SWEEP_MS = 60_000;
 const IDLE_SWEEP_PAGE = 100;
+/**
+ * Pause a sandbox VM once one run has lasted this long, however busy: a
+ * backstop for whatever the daemon's idle clock misses. A turn still going at
+ * the cap is cut off; `wake` or `ensure` starts the VM again with a fresh
+ * budget.
+ *
+ * ponytail: a constant, not an option; VMs created before it need a one-off
+ * `vm.update({ maxRunSeconds })`.
+ */
+const MAX_RUN_SECONDS = 3 * 60 * 60;
 const RETIRE_SWEEP_MS = 30 * 60_000;
 /** How long before Freestyle's auto-delete the retire sweep looks at a VM. */
 const RETIRE_MARGIN_MS = 2 * 60 * 60_000;
 /** A VM older than this is no longer kept for its unsaved work. */
-const KEEP_UNSAVED_MAX_MS = 30 * 24 * 60 * 60_000;
+const KEEP_UNSAVED_MAX_MS = 3 * 24 * 60 * 60_000;
+/** Life a re-minted clone token needs for the retire check and the shutdown push. */
+const RETIRE_CREDENTIAL_BUFFER_MS = 5 * 60_000;
 /**
  * Exits 0 when the sandbox's repo has nothing git's remote lacks: no changed
- * or untracked file, no commit outside a remote-tracking ref. A sandbox with
- * no repository still has the directory, without `.git`, and has nothing to
- * lose. Local only, so
- * an expired push token can't make a clean VM look unsaved. Any git failure
- * exits non-zero, which keeps the VM.
+ * or untracked file, no commit outside a remote-tracking ref or a branch head
+ * `ls-remote` lists. A `--depth 1` clone tracks only the branch it cloned, so
+ * a branch pushed later has no remote-tracking ref; `ls-remote` covers it.
+ * When `ls-remote` fails (an expired push token), the local refs still decide,
+ * so a token can't make a clean VM look unsaved. A sandbox with no repository
+ * still has the directory, without `.git`, and has nothing to lose. Any other
+ * git failure exits non-zero, which keeps the VM.
  */
 const NOTHING_UNSAVED = `docker exec ${CONTAINER} sh -c ${shellQuote(
   [
     `cd ${WORKDIR}/repo 2>/dev/null || exit 0`,
     `[ -e .git ] || exit 0`,
     `s=$(git -c safe.directory='*' status --porcelain) || exit 1`,
-    `c=$(git -c safe.directory='*' log --branches --not --remotes -1 --format=%H) || exit 1`,
+    `r=$({ git -c safe.directory='*' for-each-ref --format='%(objectname)' refs/remotes; GIT_TERMINAL_PROMPT=0 git -c safe.directory='*' -c credential.helper= -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 ls-remote --heads origin 2>/dev/null | cut -f1; } | git -c safe.directory='*' cat-file --batch-check='%(objectname) %(objecttype)' | sed -n 's/^\\([0-9a-f]*\\) commit$/^\\1/p')`,
+    `c=$(printf '%s\\n' "$r" | git -c safe.directory='*' rev-list --branches --stdin -1) || exit 1`,
     `[ -z "$s" ] && [ -z "$c" ]`,
   ].join("; "),
 )}`;
@@ -144,6 +216,24 @@ const REPO_SNAPSHOT_RETRY_MS = 60 * 60_000;
 const EXEC_MAX_MS = 290_000;
 const REPO_DIR = `${WORKDIR}/repo`;
 const CLONE_LOG = `${WORKDIR}/tmp/app/clone`;
+/** A fetch of one commit on top of the snapshot's checkout. */
+const REFRESH_TIMEOUT_MS = 120_000;
+/** The store sits on the create path only while a head's snapshot builds. */
+const STORE_TIMEOUT_MS = 2_000;
+/**
+ * Prints 16 hex of a hash over every tracked lockfile in the checkout, run
+ * from inside it. Telemetry compares it across snapshots.
+ */
+const LOCKFILE_HASH = `git -c "safe.directory=*" ls-files -z -- ${[
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "deno.lock",
+]
+  .map((name) => `":(glob)**/${name}"`)
+  .join(" ")} | xargs -0 -r cat | sha256sum | cut -c1-16`;
 
 export interface FreestyleSandboxProviderOptions {
   /** Allow nested user namespaces inside the VM's sandbox container. Default off. */
@@ -186,8 +276,23 @@ export interface FreestyleSandboxProviderOptions {
   retireSweep?: boolean;
   /** Where daemon ports are published. Default `style.dev`, free on every account. */
   domainSuffix?: string;
+  /**
+   * A fresh credentialed clone URL for a VM's repo, or null. The retire sweep
+   * hands it to the daemon before checking for unsaved work and stopping the
+   * VM, since the token the VM was created with has expired by then. Unset,
+   * the sweep uses that token, and a check or push that needs one fails.
+   */
+  mintCloneUrl?: (
+    repo: EnsureRepo,
+    opts?: { bufferMs?: number; tenant?: EnsureOptions["tenant"] },
+  ) => Promise<string | null>;
   /** Records daemon request latency; see `daemonProxyTimer`. */
   meter?: Meter;
+  /**
+   * Where each repo's last built snapshot is kept for every replica. Without
+   * it, a replica only knows the snapshots it built or found itself.
+   */
+  repoSnapshotStore?: RepoSnapshotStore;
   /** Replaces the API client, for tests. */
   client?: Freestyle;
   /** How long a started VM's daemon gets to answer /health, for tests. */
@@ -197,6 +302,39 @@ export interface FreestyleSandboxProviderOptions {
 interface Found {
   vm: Vm;
   daemon: DaemonAddress;
+}
+
+/**
+ * What a new sandbox starts from: the snapshot of the default branch's head
+ * (`exact`), the repo's last built snapshot (`previous`), or the base, which
+ * clones and installs from nothing (`cold`).
+ */
+export type SnapshotSource = "exact" | "previous" | "cold";
+
+interface KnownSnapshot {
+  slug: string;
+  head: string;
+  lockfileHash: string | null;
+}
+
+interface RepoSnapshotChoice {
+  source: SnapshotSource;
+  slug: string | null;
+  /** Bring the fork's default branch to the remote's head before the claim. */
+  refresh: boolean;
+  /** The default branch's head, when the remote answered. */
+  head: string | null;
+  /** The snapshot forked when it was built for another head. */
+  previous: KnownSnapshot | null;
+  ref: RepoSnapshotRef;
+}
+
+/** The repo and default-branch head a snapshot build is for. */
+interface RepoSnapshotTarget {
+  /** This replica's in-memory key: base, org, repo and install override. */
+  key: string;
+  ref: RepoSnapshotRef;
+  head: string;
 }
 
 export class FreestyleSandboxProvider implements SandboxProvider {
@@ -214,6 +352,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
 
   private readonly domainSuffix: string;
   private readonly timeDaemonRequest: ReturnType<typeof daemonProxyTimer>;
+  private readonly repoSnapshotStore: RepoSnapshotStore | undefined;
   private readonly inflight = new Inflight<string, Sandbox>();
   private readonly waking = new Inflight<string, void>();
   private readonly snapshotInflight = new Inflight<string, string>();
@@ -231,11 +370,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   private sweeping = false;
   private readonly retireSweep: ReturnType<typeof setInterval> | null = null;
   private retiring = false;
+  private readonly mintCloneUrl: FreestyleSandboxProviderOptions["mintCloneUrl"];
+  /**
+   * Handle → the VM's tenant and repo, for VMs the retire sweep checks next,
+   * listed so a host's credential push covers them before then.
+   */
+  private readonly retireCandidates = new Map<string, RetireListing>();
   /** Org + repo → the newest repo snapshot known to exist, and the head it was built for. */
-  private readonly repoSnapshots = new Map<
-    string,
-    { slug: string; head: string }
-  >();
+  private readonly repoSnapshots = new Map<string, KnownSnapshot>();
   /** Handle → the app domains its VM was last given, so a resume skips the API. */
   private readonly appIngress = new Map<string, string>();
   /** Org + repo with a build running, so a push mid-build waits for it. */
@@ -276,6 +418,8 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       opts.daemonBootTimeoutMs ?? DAEMON_BOOT_TIMEOUT_MS;
     this.domainSuffix = opts.domainSuffix ?? "style.dev";
     this.timeDaemonRequest = daemonProxyTimer(opts.meter);
+    this.repoSnapshotStore = opts.repoSnapshotStore;
+    this.mintCloneUrl = opts.mintCloneUrl;
     if (this.idlePauseMs > 0) {
       this.idleSweep = setInterval(() => void this.pauseIdle(), IDLE_SWEEP_MS);
       this.idleSweep.unref?.();
@@ -356,14 +500,17 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
   }
 
-  private baseSnapshot(): Promise<string> {
+  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
     const { image, sidecarImage } = this;
     const namespaceMode = this.allowUserNamespaces ? "\nuser-namespaces" : "";
     // In the slug so that setting or rotating the key builds a new snapshot.
     const signing = this.commitSigning
       ? `\nsigning\n${this.commitSigning.email}\n${this.commitSigning.privateKey}`
       : "";
-    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}`).digest("hex").slice(0, 16)}`;
+    // Only `small` is in the slug, so `medium` keeps the slug the base had before sizes.
+    const from = FREESTYLE_BASES[size];
+    const sized = from ? `\nsize:${size}\nstorage:${from.storageMib}` : "";
+    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
     if (this.knownSnapshots.has(slug)) return Promise.resolve(slug);
     return this.snapshotInflight.run(slug, async () => {
       if (await this.snapshotExists(slug)) {
@@ -372,6 +519,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       }
       console.log(`[${LOG_LABEL}] building base snapshot ${slug} for ${image}`);
       const { vm } = await this.freestyle.vms.create({
+        ...(from ? { snapshotId: from.snapshotId } : {}),
         ttlSeconds: 1800,
         firewall: {
           rules: [
@@ -380,6 +528,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         },
       });
       try {
+        if (from) {
+          await vm.resize({ storage: from.storageMib });
+          await this.run(
+            vm,
+            `sudo sh -c ${shellQuote(growRootFs(Math.floor(from.storageMib * 0.9)))}`,
+            { timeoutMs: 120_000 },
+          );
+        }
         await this.run(
           vm,
           `docker pull -q ${shellQuote(image)} && docker pull -q ${shellQuote(sidecarImage)}`,
@@ -460,10 +616,21 @@ export class FreestyleSandboxProvider implements SandboxProvider {
 
   // ---- Repo snapshots -------------------------------------------------------
 
-  private forgetRepoSnapshot(slug: string): void {
+  /** Freestyle deleted it; neither this replica nor the store may offer it again. */
+  private async forgetRepoSnapshot(
+    slug: string,
+    ref: RepoSnapshotRef,
+  ): Promise<void> {
     for (const [key, known] of this.repoSnapshots) {
       if (known.slug === slug) this.repoSnapshots.delete(key);
     }
+    await this.repoSnapshotStore
+      ?.forget(ref, slug)
+      .catch((err: unknown) =>
+        console.warn(
+          `[${LOG_LABEL}] forgetting repo snapshot ${slug} failed: ${errMsg(err)}`,
+        ),
+      );
   }
 
   /**
@@ -471,64 +638,169 @@ export class FreestyleSandboxProvider implements SandboxProvider {
    * Asked for per ensure (`repoSnapshot`, which Studio sends for every org),
    * keyed by org, repo and the head of the repo's default branch. When that
    * head has no snapshot yet, builds one in the background from this ensure's
-   * own credential. Meanwhile a sandbox on a branch other than the default
-   * one forks the previous head's: the daemon's checkout fetches that branch
-   * (or, when it's new, the default branch it starts from), and reinstalls
-   * when the head moved, so a stale snapshot costs an incremental install,
-   * not stale code. Any other sandbox would keep the old head and forks the
-   * base instead: a synthetic branch (`thread:…`, `ephemeral`) or none checks
-   * nothing out, and the default branch is already checked out, so the
-   * daemon skips its fetch.
+   * own credential, and meanwhile picks the repo's previous snapshot when
+   * `pickRepoSnapshot` says the fork will still end up on the right code.
+   * With `repoSnapshotFallback`, the previous snapshot comes from the store,
+   * so a replica that never built one knows it too.
    */
   private async repoSnapshotFor(
     opts: EnsureOptions,
     base: string,
     /** The head lookup, when the caller started it early. */
     prefetched?: Promise<RemoteHead | null>,
-  ): Promise<string | null> {
+  ): Promise<RepoSnapshotChoice | null> {
     const repo = opts.repo;
     if (!opts.repoSnapshot || !repo || !opts.tenant) return null;
     if ((opts.sandboxImage ?? "default") !== "default") return null;
     const repoUrl = normalizeRepoUrl(repo.cloneUrl)?.toLowerCase();
     if (!repoUrl) return null;
-    const key = `${base}\n${opts.tenant.orgId}\n${repoUrl}`;
-    const known = this.repoSnapshots.get(key);
+    const { orgId } = opts.tenant;
+    // An install override builds a different tree from the same commit (one
+    // workspace instead of all), so it gets its own snapshot: sharing one with
+    // a project on the default install would reinstall on every fork, whichever
+    // of the two built it. Appended only when set, so every existing key holds.
+    // The stored pointer is per override too.
+    const installCommand = opts.workload?.installCommand || null;
+    const key = `${base}\n${orgId}\n${repoUrl}${installCommand ? `\ninstall:${installCommand}` : ""}`;
+    const known = this.repoSnapshots.get(key) ?? null;
+    const ref: RepoSnapshotRef = { orgId, repoUrl, installCommand };
     const remote = await (prefetched ?? lookUpHead(repo.cloneUrl));
     const head = remote?.head ?? null;
-    if (head && known?.head === head) return known.slug;
-    // A snapshot that may be behind is only safe for a fork that fetches.
-    const stale = fetchesOnClaim(repo.branch, remote?.defaultBranch ?? null)
-      ? (known?.slug ?? null)
-      : null;
-    if (!head) return stale;
-    const slug = `studio-repo-${createHash("sha256").update(`${key}\n${head}`).digest("hex").slice(0, 16)}`;
-    // Another replica, or this one before a restart, may have built it.
-    if (await this.snapshotExists(slug).catch(() => false)) {
-      this.repoSnapshots.set(key, { slug, head });
-      return slug;
+    let exact = head && known?.head === head ? known.slug : null;
+    if (head && !exact) {
+      const slug = `studio-repo-${createHash("sha256").update(`${key}\n${head}`).digest("hex").slice(0, 16)}`;
+      // Another replica, or this one before a restart, may have built it.
+      if (await this.snapshotExists(slug).catch(() => false)) {
+        this.repoSnapshots.set(key, { slug, head, lockfileHash: null });
+        exact = slug;
+      } else {
+        this.startRepoSnapshotBuild(opts, repo, base, slug, {
+          key,
+          ref,
+          head,
+        });
+      }
     }
+    const fallback = opts.repoSnapshotFallback === true;
+    const previous =
+      !exact && fallback
+        ? ((await this.storedRepoSnapshot(ref, base)) ?? known)
+        : known;
+    const pick = pickRepoSnapshot({
+      head,
+      defaultBranch: remote?.defaultBranch ?? null,
+      branch: repo.branch,
+      exact,
+      previous,
+      fallback,
+    });
+    return {
+      ...pick,
+      head,
+      previous: pick.source === "previous" ? previous : null,
+      ref,
+    };
+  }
+
+  private startRepoSnapshotBuild(
+    opts: EnsureOptions,
+    repo: NonNullable<EnsureOptions["repo"]>,
+    base: string,
+    slug: string,
+    target: RepoSnapshotTarget,
+  ): void {
+    const { key, head } = target;
+    const { repoUrl } = target.ref;
     const failedAt = this.repoSnapshotFailures.get(key) ?? 0;
     // A harness run has no dev server to snapshot; it only forks one.
     if (
-      !opts.cloneOnly &&
-      !this.repoSnapshotBuilds.has(key) &&
-      Date.now() - failedAt > REPO_SNAPSHOT_RETRY_MS
+      opts.cloneOnly ||
+      this.repoSnapshotBuilds.has(key) ||
+      Date.now() - failedAt <= REPO_SNAPSHOT_RETRY_MS
     ) {
-      this.repoSnapshotBuilds.add(key);
-      console.log(`[${LOG_LABEL}] ${repoUrl} is at ${head}; building ${slug}`);
-      void this.buildRepoSnapshot(opts, repo, base, slug)
-        .then(
-          () => this.repoSnapshots.set(key, { slug, head }),
-          (err: unknown) => {
-            this.repoSnapshotFailures.set(key, Date.now());
-            console.warn(
-              `[${LOG_LABEL}] repo snapshot ${slug} for ${repoUrl} failed: ${errMsg(err)}`,
-            );
-          },
-        )
-        .finally(() => this.repoSnapshotBuilds.delete(key));
+      return;
     }
-    return stale;
+    this.repoSnapshotBuilds.add(key);
+    console.log(`[${LOG_LABEL}] ${repoUrl} is at ${head}; building ${slug}`);
+    void this.buildRepoSnapshot(opts, repo, base, slug, target)
+      .catch((err: unknown) => {
+        this.repoSnapshotFailures.set(key, Date.now());
+        console.warn(
+          `[${LOG_LABEL}] repo snapshot ${slug} for ${repoUrl} failed: ${errMsg(err)}`,
+        );
+      })
+      .finally(() => this.repoSnapshotBuilds.delete(key));
+  }
+
+  /** The store's pointer, when it was built on this base; null on any failure. */
+  private async storedRepoSnapshot(
+    ref: RepoSnapshotRef,
+    base: string,
+  ): Promise<KnownSnapshot | null> {
+    if (!this.repoSnapshotStore) return null;
+    try {
+      const pointer = await Promise.race([
+        this.repoSnapshotStore.get(ref),
+        sleep(STORE_TIMEOUT_MS).then(() => {
+          throw new Error(`no answer in ${STORE_TIMEOUT_MS}ms`);
+        }),
+      ]);
+      if (!pointer || pointer.baseSnapshot !== base) return null;
+      return {
+        slug: pointer.slug,
+        head: pointer.head,
+        lockfileHash: pointer.lockfileHash,
+      };
+    } catch (err) {
+      console.warn(
+        `[${LOG_LABEL}] reading the last repo snapshot failed: ${errMsg(err)}`,
+      );
+      return null;
+    }
+  }
+
+  /** Remembers a snapshot this replica just built, here and in the store. */
+  private async recordRepoSnapshot(
+    target: RepoSnapshotTarget,
+    pointer: RepoSnapshotPointer,
+  ): Promise<void> {
+    this.repoSnapshots.set(target.key, {
+      slug: pointer.slug,
+      head: pointer.head,
+      lockfileHash: pointer.lockfileHash,
+    });
+    await this.repoSnapshotStore
+      ?.put(target.ref, pointer)
+      .catch((err: unknown) =>
+        console.warn(
+          `[${LOG_LABEL}] recording repo snapshot ${pointer.slug} failed: ${errMsg(err)}`,
+        ),
+      );
+  }
+
+  /**
+   * Moves a fork of an older snapshot to the remote's head of the branch the
+   * snapshot has checked out, its default one, before the claim. The claim then
+   * re-reads HEAD, finds it moved and reinstalls on top of the snapshot's
+   * node_modules. The credential travels in the exec's env; the daemon writes
+   * it to `origin` at the claim anyway. Returns the new lockfile hash.
+   */
+  private async refreshFork(vm: Vm, cloneUrl: string): Promise<string | null> {
+    const script = [
+      "set -e",
+      `cd ${REPO_DIR}`,
+      `b=$(git -c "safe.directory=*" symbolic-ref --short HEAD)`,
+      `git -c "safe.directory=*" -c credential.helper= -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch -q --depth 1 "$GIT_URL" "+refs/heads/$b:refs/remotes/origin/$b"`,
+      `git -c "safe.directory=*" reset -q --hard "refs/remotes/origin/$b"`,
+      "rm -f .git/FETCH_HEAD",
+      LOCKFILE_HASH,
+    ].join("\n");
+    const out = await this.run(
+      vm,
+      `docker exec -e GIT_URL -e GIT_TERMINAL_PROMPT=0 ${CONTAINER} sh -c ${shellQuote(script)}`,
+      { env: { GIT_URL: cloneUrl }, timeoutMs: REFRESH_TIMEOUT_MS },
+    );
+    return lockfileHashOf(out);
   }
 
   /**
@@ -548,6 +820,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     repo: NonNullable<EnsureOptions["repo"]>,
     base: string,
     slug: string,
+    target: RepoSnapshotTarget,
   ): Promise<string> {
     return this.snapshotInflight.run(slug, async () => {
       if (await this.snapshotExists(slug)) return slug;
@@ -585,6 +858,13 @@ export class FreestyleSandboxProvider implements SandboxProvider {
           vm,
           `docker exec ${CONTAINER} git -c safe.directory='*' -C ${REPO_DIR} reset -q --hard HEAD`,
         );
+        // The daemon cloned whatever the default branch held by then, which
+        // may be past `target.head`.
+        const built = await this.run(
+          vm,
+          `docker exec ${CONTAINER} sh -c ${shellQuote(`cd ${REPO_DIR} && git -c "safe.directory=*" rev-parse HEAD && ${LOCKFILE_HASH}`)}`,
+        ).catch(() => "");
+        const builtHead = /^[0-9a-f]{40}$/m.exec(built)?.[0] ?? target.head;
         const bare = withoutCredentials(cloneUrl);
         // An empty list clears them; an absent one would keep them.
         await this.postConfigInVm(vm, sentinel, payload(bare, []));
@@ -619,6 +899,12 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         await vm.snapshot({
           slug,
           autoDeleteSeconds: REPO_SNAPSHOT_UNUSED_SECONDS,
+        });
+        await this.recordRepoSnapshot(target, {
+          baseSnapshot: base,
+          slug,
+          head: builtHead,
+          lockfileHash: lockfileHashOf(built),
         });
       } catch (err) {
         if (!(await this.snapshotExists(slug))) throw err;
@@ -730,6 +1016,10 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         .catch(() => {});
       await this.waitForDaemon(found.daemon.url);
     });
+    // Running isn't proof of a fresh clock: domain traffic resumes a paused VM
+    // without counting as use. Only a VM this call started waits for it.
+    if (state !== "running") await markInUse(found.daemon);
+    else void markInUse(found.daemon);
     // A repo snapshot's daemon still holds its base's sentinel.
     const sentinelSlug = metadata[BASE_KEY] ?? sourceSnapshotSlugAtCreate;
     if (sentinelSlug) {
@@ -860,6 +1150,23 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         `${LOG_LABEL}: per-sandbox container env is not supported`,
       );
     }
+    return tracer.startActiveSpan("sandbox.freestyle.create", async (span) => {
+      try {
+        return await this.createInSpan(handle, opts, span);
+      } catch (err) {
+        span.setStatus({ code: SpanStatusCode.ERROR, message: errMsg(err) });
+        throw err;
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  private async createInSpan(
+    handle: string,
+    opts: EnsureOptions,
+    span: Span,
+  ): Promise<boolean> {
     const ms: Record<string, number> = {};
     let last = Date.now();
     const step = (name: string) => {
@@ -871,8 +1178,8 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       opts.repoSnapshot && opts.repo
         ? lookUpHead(opts.repo.cloneUrl)
         : undefined;
-    const base = await this.baseSnapshot();
-    let repoSnapshot = await this.repoSnapshotFor(opts, base, head);
+    const base = await this.baseSnapshot(opts.vmSize);
+    let choice = await this.repoSnapshotFor(opts, base, head);
     step("snapshot");
     const token = randomBytes(24).toString("hex");
     const fork = (from: string | null) =>
@@ -880,12 +1187,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         snapshotId: from ?? base,
         slug: handle,
         idleTimeoutSeconds: this.idleTimeoutSeconds,
+        maxRunSeconds: MAX_RUN_SECONDS,
         metadata: {
           [TOKEN_KEY]: token,
           ...(from ? { [BASE_KEY]: base } : {}),
           ...(opts.tenant
             ? { [ORG_KEY]: opts.tenant.orgId, [USER_KEY]: opts.tenant.userId }
             : {}),
+          ...(this.mintCloneUrl ? repoMetadata(opts.repo) : {}),
         },
         firewall: {
           rules: [
@@ -904,19 +1213,47 @@ export class FreestyleSandboxProvider implements SandboxProvider {
           })),
         },
       });
+    let downgradedBy: string | null = null;
     let vm: Vm;
     try {
-      ({ vm } = await fork(repoSnapshot));
+      ({ vm } = await fork(choice?.slug ?? null));
     } catch (err) {
       // Freestyle deleted it (past its autoDelete). Forget it: the lookup now
-      // checks the head's snapshot exists and rebuilds it, and this one forks the base.
-      if (!repoSnapshot || !isMissingSnapshot(err, repoSnapshot)) throw err;
-      console.warn(`[${LOG_LABEL}] repo snapshot ${repoSnapshot} is gone`);
-      this.forgetRepoSnapshot(repoSnapshot);
-      repoSnapshot = await this.repoSnapshotFor(opts, base);
-      ({ vm } = await fork(repoSnapshot));
+      // checks the head's snapshot exists and rebuilds it, and this one forks
+      // whatever else the lookup offers, or the base.
+      const gone = choice?.slug;
+      if (!choice || !gone || !isMissingSnapshot(err, gone)) throw err;
+      console.warn(`[${LOG_LABEL}] repo snapshot ${gone} is gone`);
+      await this.forgetRepoSnapshot(gone, choice.ref);
+      choice = await this.repoSnapshotFor(opts, base);
+      downgradedBy = "snapshot-gone";
+      ({ vm } = await fork(choice?.slug ?? null));
     }
     step("vm-fork");
+    let lockfileHash: string | null = null;
+    if (choice?.refresh && opts.repo) {
+      const { cloneUrl } = opts.repo;
+      try {
+        lockfileHash = await this.refreshFork(vm, cloneUrl);
+      } catch (err) {
+        // Stale code under a fresh-looking sandbox is worse than a cold start.
+        console.warn(
+          `[${LOG_LABEL}] ${handle}: moving ${choice.slug} to the head failed (${redact(errMsg(err), cloneUrl)}); cloning fresh`,
+        );
+        await vm.delete().catch(() => {});
+        choice = { ...choice, source: "cold", slug: null, refresh: false };
+        downgradedBy = "refresh-failed";
+        ({ vm } = await fork(null));
+      }
+      step("refresh");
+    }
+    span.setAttributes(
+      snapshotSpanAttributes(choice, {
+        fallbackEnabled: opts.repoSnapshotFallback === true,
+        lockfileHash,
+        downgradedBy,
+      }),
+    );
     const daemon = { url: this.daemonUrl(handle), token };
     try {
       await this.claimDaemon(
@@ -931,15 +1268,19 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       }
       step("orgfs-config");
       console.log(
-        `[${LOG_LABEL}] create ${handle} from=${repoSnapshot ?? base} ms=${JSON.stringify(ms)}`,
+        `[${LOG_LABEL}] create ${handle} from=${choice?.slug ?? base} source=${choice?.source ?? "none"} ms=${JSON.stringify(ms)}`,
       );
     } catch (err) {
       await vm.delete().catch(() => {});
       this.lookups.delete(handle);
       throw err;
+    } finally {
+      for (const [name, value] of Object.entries(ms)) {
+        span.setAttribute(`sandbox.create.${name}_ms`, value);
+      }
     }
     this.remember(handle, { vm, daemon });
-    return repoSnapshot !== null;
+    return choice?.slug != null;
   }
 
   /**
@@ -1016,14 +1357,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   private configPayload(opts: EnsureOptions) {
     return buildConfigPayload({
       runtime: opts.workload?.runtime ?? "node",
-      packageManager: opts.workload?.packageManager
-        ? {
-            name: opts.workload.packageManager,
-            ...(opts.workload.packageManagerPath
-              ? { path: opts.workload.packageManagerPath }
-              : {}),
-          }
-        : null,
+      packageManager: workloadPackageManager(opts.workload),
       repo: opts.repo ?? null,
       extraRepos: opts.extraRepos ?? [],
       port: opts.workload?.devPort ?? DEFAULT_DEV_PORT,
@@ -1202,6 +1536,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       if (state === "running") return;
       await found.vm.start();
       await this.waitForDaemon(found.daemon.url);
+      await markInUse(found.daemon);
       console.log(`[${LOG_LABEL}] woke ${handle} (was ${state})`);
     });
   }
@@ -1339,9 +1674,12 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   /**
    * Look at every paused VM of ours that Freestyle is about to delete. One with
    * nothing unsaved is deleted now. One whose repo holds work git's remote
-   * lacks is started and paused again, which resets Freestyle's clock, so it
-   * stays until a returning user's next run pushes the work (or for
-   * `KEEP_UNSAVED_MAX_MS`). Returns the handles deleted; never throws.
+   * lacks is stopped, which pushes the work, and deleted once that push is
+   * confirmed. When it isn't, the VM is paused again, which resets Freestyle's
+   * clock, so it stays until a returning user's next run pushes the work; past
+   * `KEEP_UNSAVED_MAX_MS` it is deleted anyway. Both the check and the push
+   * use a clone credential minted for the sweep, when `mintCloneUrl` gives one.
+   * Returns the handles deleted; never throws.
    *
    * ponytail: a kept VM costs one start a day; a per-VM "kept" mark would
    * save that if many pile up.
@@ -1351,6 +1689,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     this.retiring = true;
     try {
       const deleted: string[] = [];
+      const seen = new Set<string>();
       for (let offset = 0; ; ) {
         const { vms } = await this.freestyle.vms.list({
           state: "paused",
@@ -1360,6 +1699,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         let gone = 0;
         // One at a time: each check starts a VM.
         for (const data of vms) {
+          if (data.slug) seen.add(data.slug);
           const handle = await this.retireIfDue(data);
           if (handle) {
             deleted.push(handle);
@@ -1368,6 +1708,10 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         }
         if (vms.length < IDLE_SWEEP_PAGE) break;
         offset += vms.length - gone;
+      }
+      // A VM resumed since it was listed is no longer paused, nor due.
+      for (const handle of this.retireCandidates.keys()) {
+        if (!seen.has(handle)) this.retireCandidates.delete(handle);
       }
       return deleted;
     } catch (err) {
@@ -1390,27 +1734,65 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       Date.parse(data.lastNetworkActivity ?? data.updatedAt),
     );
     const deletesAt = lastUp + data.autoDeleteSeconds * 1000;
-    if (Date.now() < deletesAt - RETIRE_MARGIN_MS) return null;
-    if (Date.now() - Date.parse(data.createdAt) > KEEP_UNSAVED_MAX_MS) {
+    const dueAt = deletesAt - RETIRE_MARGIN_MS;
+    if (Date.now() < dueAt - RETIRE_SWEEP_MS) return null;
+    const listing = this.mintCloneUrl ? retireListingOf(handle, data) : null;
+    if (Date.now() < dueAt) {
+      // Due at the next sweep: listed now, so the host's push covers it by then.
+      if (listing) this.retireCandidates.set(handle, listing);
       return null;
     }
+    const cloneUrl = listing ? await this.mintRetireCloneUrl(listing) : null;
+    if (
+      listing &&
+      !cloneUrl &&
+      !this.retireCandidates.has(handle) &&
+      Date.now() < deletesAt - 2 * RETIRE_SWEEP_MS
+    ) {
+      // First seen already due (this host just started): give the push a sweep.
+      this.retireCandidates.set(handle, listing);
+      return null;
+    }
+    this.retireCandidates.delete(handle);
+    const keepable =
+      Date.now() - Date.parse(data.createdAt) <= KEEP_UNSAVED_MAX_MS;
     const vm = this.freestyle.vms.ref(data.id);
+    const retire = async (why: string) => {
+      await vm.delete();
+      this.lookups.delete(handle);
+      this.appIngress.delete(handle);
+      console.log(`[${LOG_LABEL}] retired ${handle}: ${why}`);
+      return handle;
+    };
     try {
       await vm.start();
+      // The refresh is a daemon request, so it restarts the daemon's idle clock.
+      const refreshedAt =
+        cloneUrl && listing
+          ? await this.refreshRetireCredential(handle, data, cloneUrl)
+          : null;
       const { statusCode } = await vm.exec({
         command: NOTHING_UNSAVED,
         timeoutMs: 60_000,
       });
-      if (statusCode === 0) {
-        await vm.delete();
-        this.lookups.delete(handle);
-        this.appIngress.delete(handle);
-        console.log(`[${LOG_LABEL}] retired ${handle}: nothing unsaved`);
-        return handle;
-      }
+      if (statusCode === 0) return await retire("nothing unsaved");
       // A user who came back while this ran keeps their VM running.
       const idleMs = await daemonIdleMs(this.daemonUrl(handle));
-      if (idleMs === null || idleMs >= RETIRE_MARGIN_MS) await pauseVm(vm);
+      const quietFor =
+        refreshedAt === null ? RETIRE_MARGIN_MS : Date.now() - refreshedAt;
+      if (idleMs !== null && idleMs < quietFor) return null;
+      // The daemon's shutdown sync pushes the work, to a rescue branch when
+      // the remote branch moved on.
+      if (await this.syncedOnShutdown(vm)) {
+        return await retire("pushed its unsaved work on shutdown");
+      }
+      if (!keepable) {
+        return await retire("unsaved work could not be pushed, past keeping");
+      }
+      await vm
+        .exec({ command: `docker start ${SIDECAR} ${CONTAINER}` })
+        .catch(() => {});
+      await pauseVm(vm);
       console.warn(
         `[${LOG_LABEL}] kept ${handle} (VM ${data.id}): its repo has work that is not on the remote`,
       );
@@ -1419,6 +1801,66 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       await vm.pause().catch(() => {});
     }
     return null;
+  }
+
+  /** Never throws: a failed mint leaves the VM's own credential in place. */
+  private async mintRetireCloneUrl(
+    listing: RetireListing,
+  ): Promise<string | null> {
+    const [identity] = listing.repos;
+    if (!this.mintCloneUrl || !identity || !listing.tenant) return null;
+    try {
+      return await this.mintCloneUrl(ensureRepoOf(identity), {
+        tenant: listing.tenant,
+        bufferMs: RETIRE_CREDENTIAL_BUFFER_MS,
+      });
+    } catch (err) {
+      console.warn(
+        `[${LOG_LABEL}] clone credential mint for ${listing.handle} failed: ${errMsg(err)}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Hands the started VM's daemon a fresh clone URL, which it sets on
+   * `origin` before answering. Returns when the daemon last heard from this
+   * sweep, or null when it did not; never throws.
+   */
+  private async refreshRetireCredential(
+    handle: string,
+    data: { metadata: Record<string, string> },
+    cloneUrl: string,
+  ): Promise<number | null> {
+    const token = data.metadata[TOKEN_KEY];
+    const patch = gitCredentialRefreshPatch({
+      repo: { cloneUrl, userName: "", userEmail: "" },
+    });
+    if (!token || !patch) return null;
+    try {
+      await retry(() => postConfig(this.daemonUrl(handle), token, patch), {
+        maxAttempts: 8,
+        minTimeout: 250,
+        maxTimeout: 4_000,
+        isRetriable: (err) =>
+          err instanceof ConfigRequestError && err.status === 502,
+      });
+    } catch (err) {
+      console.warn(
+        `[${LOG_LABEL}] retire ${handle}: credential refresh failed: ${redact(errMsg(err), cloneUrl)}`,
+      );
+    }
+    // After the last attempt either way: one that reached the daemon moved its clock.
+    return Date.now();
+  }
+
+  /**
+   * The paused VMs the retire sweep checks next, with the tenant and repo
+   * whose clone credential it will mint, so a host's credential push covers
+   * them. Empty without `mintCloneUrl`.
+   */
+  listSandboxes(): RetireListing[] {
+    return [...this.retireCandidates.values()];
   }
 
   private cancelRelease(handle: string): void {
@@ -1434,6 +1876,83 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     this.releaseTimers.clear();
     this.lookups.clear();
   }
+}
+
+/** A VM the retire sweep checks next, as `SandboxListing` names it. */
+interface RetireListing {
+  handle: string;
+  tenant: { orgId: string; userId: string } | null;
+  repos: RepoIdentity[];
+  orgFs: false;
+}
+
+/**
+ * Freestyle caps metadata at 63 characters and matches it like Kubernetes
+ * labels, so only values a label would take are written.
+ */
+const LABEL_VALUE = /^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
+
+/**
+ * VM metadata naming the repo as its credential is minted: by repository
+ * record, or by connection and GitHub owner and name. Empty when the repo has
+ * no such identity or a value would not fit.
+ */
+export function repoMetadata(
+  repo: EnsureOptions["repo"],
+): Record<string, string> {
+  const identity = repo ? repoIdentityOf(repo) : null;
+  if (!identity) return {};
+  let entries: Record<string, string>;
+  if ("repositoryId" in identity) {
+    entries = { [REPOSITORY_KEY]: identity.repositoryId };
+  } else {
+    const [owner = "", name = ""] = identity.repo.split("/");
+    entries = {
+      [CONNECTION_KEY]: identity.connectionId,
+      [REPO_OWNER_KEY]: owner,
+      [REPO_NAME_KEY]: name,
+    };
+  }
+  return Object.values(entries).every((v) => LABEL_VALUE.test(v))
+    ? entries
+    : {};
+}
+
+function retireListingOf(
+  handle: string,
+  data: { metadata: Record<string, string> },
+): RetireListing | null {
+  const m = data.metadata;
+  const orgId = m[ORG_KEY];
+  const userId = m[USER_KEY];
+  if (!orgId || !userId) return null;
+  const repositoryId = m[REPOSITORY_KEY];
+  const connectionId = m[CONNECTION_KEY];
+  const owner = m[REPO_OWNER_KEY];
+  const name = m[REPO_NAME_KEY];
+  let repo: RepoIdentity;
+  if (repositoryId) repo = { repositoryId };
+  else if (connectionId && owner && name) {
+    repo = { connectionId, repo: `${owner}/${name}` };
+  } else return null;
+  return { handle, tenant: { orgId, userId }, repos: [repo], orgFs: false };
+}
+
+/** What a mint hook reads of a repo: its identity, and a connection's GitHub clone URL. */
+function ensureRepoOf(identity: RepoIdentity): EnsureRepo {
+  return "repositoryId" in identity
+    ? {
+        cloneUrl: "",
+        repositoryId: identity.repositoryId,
+        userName: "",
+        userEmail: "",
+      }
+    : {
+        cloneUrl: `https://github.com/${identity.repo}.git`,
+        connectionId: identity.connectionId,
+        userName: "",
+        userEmail: "",
+      };
 }
 
 async function daemonAnswers(url: string): Promise<boolean> {
@@ -1483,6 +2002,111 @@ export function fetchesOnClaim(
 ): boolean {
   if (!branch || isSyntheticBranch(branch)) return false;
   return defaultBranch !== null && branch !== defaultBranch;
+}
+
+/**
+ * Which snapshot a new sandbox forks while its repo's default branch is at
+ * `head` (null when the remote did not say):
+ *
+ * - `exact`: the snapshot built for `head`.
+ * - `previous`, as is: a snapshot built for another head, when the claim's
+ *   checkout fetches its branch (see `fetchesOnClaim`).
+ * - `previous` with `refresh`, only with `fallback`: the provider moves the
+ *   fork's default branch to the remote head before the claim. Needs a
+ *   branch, synthetic or not: the snapshot's daemon was configured without
+ *   one, so the claim is a branch change, whose checkout step re-reads HEAD
+ *   and reinstalls when it moved.
+ * - `cold`: the base, which clones and installs from nothing.
+ */
+export function pickRepoSnapshot(input: {
+  head: string | null;
+  defaultBranch: string | null;
+  branch: string | undefined;
+  exact: string | null;
+  previous: { slug: string; head: string } | null;
+  fallback: boolean;
+}): { source: SnapshotSource; slug: string | null; refresh: boolean } {
+  const { head, previous } = input;
+  if (input.exact)
+    return { source: "exact", slug: input.exact, refresh: false };
+  if (previous && head && previous.head === head) {
+    return { source: "exact", slug: previous.slug, refresh: false };
+  }
+  if (previous && fetchesOnClaim(input.branch, input.defaultBranch)) {
+    return { source: "previous", slug: previous.slug, refresh: false };
+  }
+  if (previous && input.fallback && input.branch) {
+    return { source: "previous", slug: previous.slug, refresh: true };
+  }
+  return { source: "cold", slug: null, refresh: false };
+}
+
+/** The 16-hex line `LOCKFILE_HASH` printed, if any. */
+function lockfileHashOf(output: string): string | null {
+  return /^[0-9a-f]{16}$/m.exec(output)?.[0] ?? null;
+}
+
+/** Span attributes of a create, for comparing how sandboxes start. */
+function snapshotSpanAttributes(
+  choice: Pick<
+    RepoSnapshotChoice,
+    "source" | "refresh" | "head" | "previous"
+  > | null,
+  extra: {
+    fallbackEnabled: boolean;
+    lockfileHash: string | null;
+    downgradedBy: string | null;
+  },
+): Attributes {
+  const attrs: Attributes = {
+    "sandbox.snapshot.source": choice?.source ?? "none",
+    "sandbox.snapshot.refresh": choice?.refresh ?? false,
+    "sandbox.snapshot.fallback_enabled": extra.fallbackEnabled,
+  };
+  if (choice?.head) attrs["sandbox.snapshot.head"] = choice.head;
+  const previous = choice?.previous;
+  if (previous) {
+    attrs["sandbox.snapshot.previous_head"] = previous.head;
+    if (previous.lockfileHash && extra.lockfileHash) {
+      attrs["sandbox.snapshot.lockfile_changed"] =
+        previous.lockfileHash !== extra.lockfileHash;
+    }
+  }
+  if (extra.downgradedBy) {
+    attrs["sandbox.snapshot.downgraded_by"] = extra.downgradedBy;
+  }
+  return attrs;
+}
+
+/**
+ * Restarts a resumed daemon's idle clock. It still holds the last use before
+ * the pause, so until the caller's first request lands, any replica's idle
+ * sweep reads hours of idle and pauses the VM again. Any bearer call counts as
+ * use; never throws.
+ */
+async function markInUse({ url, token }: DaemonAddress): Promise<void> {
+  // A 502 is the edge not routing the just-started VM yet, as in the org-fs relay.
+  await retry(
+    async () => {
+      const res = await fetch(`${url}/_sandbox/tasks`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(MARK_IN_USE_TIMEOUT_MS),
+      });
+      await res.body?.cancel();
+      if (!res.ok) {
+        throw new ConfigRequestError(res.status, "", "/_sandbox/tasks");
+      }
+    },
+    {
+      maxAttempts: 8,
+      minTimeout: 250,
+      maxTimeout: 4_000,
+      isRetriable: (err) =>
+        err instanceof ConfigRequestError && err.status === 502,
+    },
+  ).catch((err) =>
+    console.warn(`[${LOG_LABEL}] ${url}: idle clock reset failed`, err),
+  );
 }
 
 /** The daemon's `/idle` doesn't count as use; null when it won't say. */
@@ -1571,6 +2195,12 @@ async function remoteHead(cloneUrl: string): Promise<RemoteHead | null> {
 function credentialOf(url: string): string {
   const { username, password } = new URL(url);
   return decodeURIComponent(password || username);
+}
+
+/** `message` with the clone URL's credential masked. */
+function redact(message: string, cloneUrl: string): string {
+  const secret = credentialOf(cloneUrl);
+  return secret ? message.replaceAll(secret, "***") : message;
 }
 
 /** Freestyle answers a fork of a deleted snapshot with 400 "snapshot <slug> does not exist". */

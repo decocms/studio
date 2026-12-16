@@ -1,10 +1,12 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
   expect,
   it,
+  mock,
 } from "bun:test";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
@@ -22,23 +24,29 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
+import { CredentialVault } from "../../encryption/credential-vault";
 import { OrgFs } from "../../file-storage/org-fs";
+import fixture from "../../jira/fixtures/channel-issue.json";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
+import { JiraIntegrationStorage } from "../../storage/jira-integrations";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
 import {
+  NOT_ITS_MESSAGE as NOT_ITS_MESSAGE_TEXT,
   CHANNELS_ACTION_CALL,
   CHANNELS_ACTION_LIST,
   CHANNELS_ACTION_SEND,
   CHANNELS_CONNECTION_CREATE,
   CHANNELS_CONNECTION_DELETE,
+  CHANNELS_CONNECTION_LIST,
   CHANNELS_CONNECTION_ROTATE_TOKEN,
   CHANNELS_LABEL_CREATE,
 } from "./index";
+import { jiraProvider } from "./native/jira";
 import { callWorkerTool } from "./worker";
 
 /**
@@ -54,6 +62,9 @@ const OTHER_ORG_ID = "org_456";
 const USER_ID = "user_1";
 const WORKER_TOKEN = "worker-token-test";
 const ACCOUNT = "account-1";
+/** What Studio adds to whatsapp send_message's description. */
+const SEND_IMAGE_NOTE =
+  "Through Studio, send a JPEG, PNG or WebP image by its path in the organization's home folder as 'image_path'; 'image' in base64 isn't taken.";
 const OTHER_ORG_ACCOUNT = "account-2";
 
 /** The worker's whole queue: one message of each account. */
@@ -63,7 +74,13 @@ const OUTBOX = [
 ];
 
 type Principal =
-  | { kind: "member"; role: string; email?: string }
+  | {
+      kind: "member";
+      role: string;
+      email?: string;
+      /** Another member than the default one. */
+      userId?: string;
+    }
   | {
       kind: "apiKey";
       allowlist: Permission;
@@ -88,11 +105,140 @@ function boundAuthFor(principal: Principal): BoundAuthClient {
 
 type Call = { auth: string | null; name: string; arguments: unknown };
 
+/** A Jira write or read the fake site saw. */
+type JiraCall = { method: string; path: string; body: unknown };
+
+/**
+ * A stand-in Jira site at its HTTP boundary: issue 10001 (`EX-1`) on board
+ * 42, which takes comments, transitions, labels, an assignee, links and new
+ * issues, and reads the issue back with what was written.
+ */
+function fakeJira() {
+  const calls: JiraCall[] = [];
+  const comments: unknown[] = structuredClone(fixture.comments);
+  const handle = (method: string, url: URL, body: unknown): unknown => {
+    const path = url.pathname;
+    if (method === "POST" && path === "/rest/api/3/issue/EX-1/comment") {
+      const id = String(50001 + comments.length);
+      comments.push({
+        id,
+        author: { accountId: "acc-bot", displayName: "Studio Bot" },
+        body: (body as { body: unknown }).body,
+        created: "2026-11-05T10:00:00.000-0300",
+        updated: "2026-11-05T10:00:00.000-0300",
+      });
+      return { id };
+    }
+    if (method === "GET" && path === "/rest/api/3/issue/10001") {
+      return {
+        ...fixture.issue,
+        fields: {
+          ...fixture.issue.fields,
+          comment: { comments, total: comments.length },
+        },
+        changelog: {
+          histories: fixture.changelog,
+          total: fixture.changelog.length,
+        },
+      };
+    }
+    if (path === "/rest/api/3/search/jql") {
+      const jql = url.searchParams.get("jql") ?? "";
+      if (jql.endsWith("AND (id = 10001)"))
+        return { issues: [{ id: "10001" }] };
+      const issue = {
+        id: "10001",
+        key: "EX-1",
+        fields: {
+          summary: "Checkout fails",
+          status: { name: "To Do" },
+          issuetype: { name: "Bug" },
+          updated: "2026-11-05T10:00:00.000-0300",
+        },
+      };
+      // The same issue twice: a search answers it once.
+      return { issues: [issue, issue], nextPageToken: null };
+    }
+    if (path === "/rest/api/3/issue/EX-1/transitions") {
+      return method === "GET"
+        ? {
+            transitions: [
+              { id: "31", name: "Start", to: { name: "In Progress" } },
+            ],
+          }
+        : undefined;
+    }
+    if (method === "GET" && path === "/rest/api/3/user/search") {
+      return [
+        {
+          accountId: "acc-ana",
+          accountType: "atlassian",
+          emailAddress: "ana@example.com",
+        },
+      ];
+    }
+    if (
+      method === "PUT" &&
+      (path === "/rest/api/3/issue/EX-1/assignee" ||
+        path === "/rest/api/3/issue/EX-1")
+    ) {
+      return undefined;
+    }
+    if (method === "POST" && path === "/rest/api/3/issue/EX-1/remotelink") {
+      return { id: 9 };
+    }
+    if (path === "/rest/agile/1.0/board/42") {
+      return { location: { projectKey: "EX" } };
+    }
+    if (path === "/rest/api/3/issue/createmeta/EX/issuetypes") {
+      return { issueTypes: [{ id: "1", name: "Task" }] };
+    }
+    if (path === "/rest/api/3/issue/createmeta/EX/issuetypes/1") {
+      return { fields: [] };
+    }
+    if (method === "POST" && path === "/rest/api/3/issue") {
+      return { id: "10002", key: "EX-2" };
+    }
+    return new Response(`not stubbed: ${method} ${path}`, { status: 404 });
+  };
+  const original = globalThis.fetch;
+  const fetchMock = mock(async (input: unknown, init?: RequestInit) => {
+    const url = new URL(String(input));
+    // Only the Jira site is faked; the fake worker is still reached.
+    if (url.host !== "example.atlassian.net") {
+      return original(input as Request, init);
+    }
+    const method = init?.method ?? "GET";
+    const body =
+      typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    calls.push({ method, path: url.pathname, body });
+    const out = handle(method, url, body);
+    if (out instanceof Response) return out;
+    return new Response(out === undefined ? "" : JSON.stringify(out), {
+      status: out === undefined ? 204 : 200,
+    });
+  });
+  return { calls, fetchMock };
+}
+
+/** What a Jira call sent; throws when there was no such call. */
+function sentBy<T>(call: JiraCall | undefined): T {
+  if (!call) throw new Error("Jira wasn't called");
+  return call.body as T;
+}
+
+/** The text of every paragraph of an ADF document, in order. */
+const adfParagraphs = (doc: unknown): string[] =>
+  (
+    (doc as { content?: { content?: { text?: string }[] }[] }).content ?? []
+  ).map((p) => (p.content ?? []).map((c) => c.text ?? "").join(""));
+
 describe("CHANNELS_ACTION tools", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
   let users: UserStorage;
   let organizationSettings: OrganizationSettingsStorage;
+  let jiraIntegrations: JiraIntegrationStorage;
   let worker: ReturnType<typeof Bun.serve>;
   let connectionId: string;
   let foreignConnectionId: string;
@@ -126,13 +272,14 @@ describe("CHANNELS_ACTION tools", () => {
     principal: Principal = { kind: "member", role: "owner" },
   ): StudioContext {
     const role = principal.kind === "member" ? principal.role : undefined;
+    const userId = (principal.kind === "member" && principal.userId) || USER_ID;
     return {
       auth: {
         // An API key's user carries no email; the tool looks it up.
         user:
           principal.kind === "member"
             ? {
-                id: USER_ID,
+                id: userId,
                 email: principal.email ?? "member@example.com",
                 role,
               }
@@ -150,7 +297,7 @@ describe("CHANNELS_ACTION tools", () => {
       },
       organization: { id: ORG_ID, slug: ORG_ID, name: ORG_ID },
       access: new AccessControl(
-        USER_ID,
+        userId,
         toolName,
         boundAuthFor(principal),
         role,
@@ -158,7 +305,8 @@ describe("CHANNELS_ACTION tools", () => {
         undefined,
         ORG_ID,
       ),
-      storage: { channels, users, organizationSettings },
+      storage: { channels, users, organizationSettings, jiraIntegrations },
+      db: database.db,
       orgFs: orgFsOf(ORG_ID),
     } as unknown as StudioContext;
   }
@@ -239,6 +387,8 @@ describe("CHANNELS_ACTION tools", () => {
                   },
                 },
                 { name: "send_message", description: "Send a message" },
+                { name: "list_number_groups" },
+                { name: "save_selection" },
                 { name: "start_pairing", description: "Pair a new number" },
                 { name: "list_numbers", description: "Every number" },
                 { name: "brand_new_tool", description: "Added yesterday" },
@@ -317,6 +467,10 @@ describe("CHANNELS_ACTION tools", () => {
     channels = new ChannelsStorage(database.db);
     users = new UserStorage(database.db);
     organizationSettings = new OrganizationSettingsStorage(database.db);
+    jiraIntegrations = new JiraIntegrationStorage(
+      database.db,
+      new CredentialVault("0".repeat(64)),
+    );
     await organizationSettings.upsert(ORG_ID, {
       flags: { channels_enabled: true },
     });
@@ -352,6 +506,19 @@ describe("CHANNELS_ACTION tools", () => {
     await channels.setSourceLink(ORG_ID, connectionId, "admin");
     await channels.setSourceLink(ORG_ID, secondConnectionId, "admin");
     await channels.setSourceLink(OTHER_ORG_ID, foreignConnectionId, "admin");
+    // The hub forwarder's copy: a person's own number, connected by USER_ID
+    // (whose email is verified), and a bot's.
+    await sql`UPDATE "user" SET "emailVerified" = true WHERE id = ${USER_ID}`.execute(
+      database.db,
+    );
+    await channels.recordSourceAccount(connectionId, {
+      kind: "indexer",
+      ownerEmail: `${USER_ID}@test.com`,
+    });
+    await channels.recordSourceAccount(secondConnectionId, {
+      kind: "bot",
+      ownerEmail: `${USER_ID}@test.com`,
+    });
     const acme = [{ key: "account", value: "acme" }];
     await channels.ingest(ORG_ID, connectionId, [
       {
@@ -432,15 +599,36 @@ describe("CHANNELS_ACTION tools", () => {
           name: "restart_number",
           description: null,
           scope: "channels:manage",
+          owner_only: false,
           input_schema: { type: "object", properties: {}, required: [] },
         },
         {
           name: "send_message",
-          description: "Send a message",
+          description: `Send a message ${SEND_IMAGE_NOTE}`,
           scope: "channels:send",
+          owner_only: false,
+          input_schema: null,
+        },
+        {
+          name: "list_number_groups",
+          description: null,
+          scope: "channels:manage",
+          owner_only: false,
+          input_schema: null,
+        },
+        {
+          name: "save_selection",
+          description: null,
+          scope: "channels:manage",
+          owner_only: true,
           input_schema: null,
         },
       ],
+      owner: {
+        email: `${USER_ID}@test.com`,
+        name: `Test ${USER_ID}`,
+        you: true,
+      },
     });
   });
 
@@ -642,6 +830,164 @@ describe("CHANNELS_ACTION tools", () => {
       call("save_selection", { groups: [{ selected: true }] }),
     ).rejects.toThrow("must list items with a 'jid'");
     expect(calls.map((c) => c.name)).not.toContain("save_selection");
+  });
+
+  describe("on a person's own account, what it ingests is its owner's to choose", () => {
+    const ADMIN_ID = "user_owner_gate_admin";
+    const admin: Principal = {
+      kind: "member",
+      role: "admin",
+      userId: ADMIN_ID,
+    };
+
+    beforeAll(async () => {
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES (${ADMIN_ID}, 'gate-admin@example.com', true, 'Gate Admin', ${now}, ${now}),
+          ('user_owner_gate_unverified', 'unverified-owner@example.com', false, 'Not Verified', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem-gate-admin', ${ADMIN_ID}, ${ORG_ID}, 'admin', ${now}),
+          ('mem-gate-unverified', 'user_owner_gate_unverified', ${ORG_ID}, 'admin', ${now})
+      `.execute(database.db);
+    });
+
+    /** A fresh linked whatsapp connection, as the forwarder left it. */
+    const linked = async (account: {
+      kind: string | null;
+      ownerEmail: string | null;
+    }) => {
+      const created = await channels.createConnection({
+        organizationId: ORG_ID,
+        source: "whatsapp",
+        externalId: `gate-${crypto.randomUUID()}`,
+      });
+      if (!created) throw new Error("connection not created");
+      await channels.setSourceLink(ORG_ID, created.connection.id, "admin");
+      await channels.recordSourceAccount(created.connection.id, account);
+      return created.connection.id;
+    };
+
+    it("the owner saves the selection", async () => {
+      expect(
+        await call(
+          "save_selection",
+          { finish: true },
+          {
+            kind: "member",
+            role: "owner",
+          },
+        ),
+      ).toEqual({ result: { ok: true, tool: "save_selection" } });
+      expect(calls.map((c) => c.name)).toEqual(["save_selection"]);
+    });
+
+    it("an admin lists what it holds but is refused the save, before the worker hears of it", async () => {
+      expect(await call("list_number_groups", {}, admin)).toEqual({
+        result: { groups: [{ jid: "client@g.us", selected: true }] },
+      });
+      calls.length = 0;
+      await expect(
+        call("save_selection", { finish: true }, admin),
+      ).rejects.toThrow(
+        `Only Test ${USER_ID}, who connected this account, can choose what it ingests.`,
+      );
+      await expect(
+        call("save_selection_draft", { groups: [] }, admin),
+      ).rejects.toThrow("who connected this account");
+      expect(calls).toEqual([]);
+    });
+
+    it("the list says who the owner is and what is theirs only", async () => {
+      const { actions, owner } = await list(admin);
+      expect(owner).toEqual({
+        email: `${USER_ID}@test.com`,
+        name: `Test ${USER_ID}`,
+        you: false,
+      });
+      expect(actions.filter((a) => a.owner_only).map((a) => a.name)).toEqual([
+        "save_selection",
+      ]);
+    });
+
+    it("a bot's number keeps the channels:manage rule", async () => {
+      expect(
+        await call(
+          "save_selection",
+          { finish: true },
+          admin,
+          secondConnectionId,
+        ),
+      ).toEqual({ result: { ok: true, tool: "save_selection" } });
+      const { actions, owner } = await list(admin, secondConnectionId);
+      expect(owner).toBeNull();
+      expect(actions.some((a) => a.owner_only)).toBe(false);
+    });
+
+    it("a business (cloud) number keeps it too", async () => {
+      const id = await linked({ kind: "cloud", ownerEmail: null });
+      expect(await call("save_selection", { finish: true }, admin, id)).toEqual(
+        { result: { ok: true, tool: "save_selection" } },
+      );
+    });
+
+    it("refuses everyone while Studio doesn't know who connected it", async () => {
+      const id = await linked({ kind: null, ownerEmail: null });
+      await expect(
+        call("save_selection", { finish: true }, undefined, id),
+      ).rejects.toThrow("Studio doesn't know yet who that is");
+      const { actions, owner } = await list(admin, id);
+      expect(owner).toBeNull();
+      expect(actions.find((a) => a.name === "save_selection")?.owner_only).toBe(
+        true,
+      );
+      expect(calls.map((c) => c.name)).not.toContain("save_selection");
+    });
+
+    it("names an owner who isn't a member here, and refuses", async () => {
+      const id = await linked({
+        kind: "indexer",
+        ownerEmail: "Someone@Elsewhere.example",
+      });
+      await expect(
+        call("save_selection", { finish: true }, admin, id),
+      ).rejects.toThrow(
+        "Only Someone@Elsewhere.example, who connected this account, can choose what it ingests, and they aren't a member of this organization.",
+      );
+      expect((await list(admin, id)).owner).toEqual({
+        email: "Someone@Elsewhere.example",
+        name: null,
+        you: false,
+      });
+    });
+
+    it("matches the owner's email whatever its case, but only when verified", async () => {
+      const mixed = await linked({
+        kind: "indexer",
+        ownerEmail: "GATE-ADMIN@example.com",
+      });
+      expect(
+        await call("save_selection", { finish: true }, admin, mixed),
+      ).toEqual({ result: { ok: true, tool: "save_selection" } });
+      const unverified = await linked({
+        kind: "indexer",
+        ownerEmail: "unverified-owner@example.com",
+      });
+      await expect(
+        call(
+          "save_selection",
+          { finish: true },
+          {
+            kind: "member",
+            role: "admin",
+            userId: "user_owner_gate_unverified",
+          },
+          unverified,
+        ),
+      ).rejects.toThrow("aren't a member of this organization");
+    });
   });
 
   it("answers a message only of the conversation it sends to", async () => {
@@ -880,7 +1226,548 @@ describe("CHANNELS_ACTION tools", () => {
     expect(calls).toEqual([]);
   });
 
+  describe("on a native connection", () => {
+    const BOARD = "board:42";
+    const ISSUE = "issue:10001";
+    let jiraId: string;
+    let jira: ReturnType<typeof fakeJira>;
+    const originalFetch = globalThis.fetch;
+    const writes = () => jira.calls.filter((c) => c.method !== "GET");
+
+    beforeAll(async () => {
+      // Saving the credential creates the site's connection and the board.
+      const integration = await jiraIntegrations.upsert({
+        organizationId: ORG_ID,
+        siteUrl: "https://example.atlassian.net",
+        email: "bot@example.com",
+        apiToken: "token",
+        boardId: "42",
+        boardName: "Board 42",
+        enabled: true,
+        createdBy: USER_ID,
+      });
+      if (!integration.connectionId) throw new Error("no connection");
+      jiraId = integration.connectionId;
+      await channels.ingest(ORG_ID, jiraId, [
+        {
+          type: "conversation.upsert",
+          conversation: {
+            id: BOARD,
+            // Fresh, so ingestion doesn't read the board again.
+            raw: {
+              scopeJql: 'project = "EX"',
+              scopeJqlAt: new Date().toISOString(),
+              projectKeys: ["EX"],
+            },
+          },
+        },
+        {
+          type: "conversation.upsert",
+          conversation: {
+            id: "board:43",
+            raw: {
+              scopeJql: 'project = "OPS"',
+              scopeJqlAt: new Date().toISOString(),
+              projectKeys: ["OPS"],
+            },
+          },
+        },
+        {
+          type: "message.upsert",
+          message: {
+            id: ISSUE,
+            conversation_id: BOARD,
+            thread_id: ISSUE,
+            ts: new Date("2026-11-01T10:00:00Z"),
+            text: "**EX-1** Checkout fails",
+            raw: { key: "EX-1" },
+          },
+        },
+        {
+          type: "message.upsert",
+          message: {
+            id: "comment:40001",
+            conversation_id: BOARD,
+            thread_id: ISSUE,
+            ts: new Date("2026-11-02T10:00:00Z"),
+            text: "fixed",
+          },
+        },
+      ]);
+      // The board existed before its first ingest: Studio sets what keys read.
+      await channels.labelConversation(ORG_ID, {
+        connectionId: jiraId,
+        conversationId: BOARD,
+        add: [acmeValueId],
+        remove: [],
+        visibility: "external",
+      });
+    });
+
+    beforeEach(() => {
+      jira = fakeJira();
+      globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    /** The comment's text as the channel stores it. */
+    const storedText = async (messageId: string) =>
+      (
+        await database.db
+          .selectFrom("channels.messages")
+          .select("text")
+          .where("connection_id", "=", jiraId)
+          .where("external_id", "=", messageId)
+          .where("deleted_at", "is", null)
+          .executeTakeFirst()
+      )?.text ?? null;
+
+    it("lists its provider's actions with their scope, with no worker configured", async () => {
+      configure({});
+      const { actions, owner } = await list(undefined, jiraId);
+      expect(owner).toBeNull();
+      expect(actions.every((a) => !a.owner_only)).toBe(true);
+      expect(Object.fromEntries(actions.map((a) => [a.name, a.scope]))).toEqual(
+        {
+          list_boards: "channels:manage",
+          save_board_selection: "channels:manage",
+          backfill_board: "channels:manage",
+          disconnect: "channels:manage",
+          send_message: "channels:send",
+          transition_issue: "channels:send",
+          assign_issue: "channels:send",
+          edit_labels: "channels:send",
+          create_issue: "channels:send",
+          add_remote_link: "channels:send",
+          list_transitions: "channels:read",
+          search_issues: "channels:read",
+        },
+      );
+      const schema = actions.find((a) => a.name === "send_message")
+        ?.input_schema as { properties?: Record<string, unknown> } | undefined;
+      expect(Object.keys(schema?.properties ?? {})).toEqual([
+        "conversation_id",
+        "thread",
+        "text",
+      ]);
+    });
+
+    it("refuses an unknown action as the provider's, never asking for a worker", async () => {
+      configure({});
+      const unknown = "isn't an action Studio runs on jira";
+      await expect(call("get_issue", {}, undefined, jiraId)).rejects.toThrow(
+        unknown,
+      );
+      await expect(
+        send("delete_issue", { conversation_id: BOARD }, undefined, jiraId),
+      ).rejects.toThrow(unknown);
+      configure({ whatsapp: `http://127.0.0.1:${worker.port}` });
+      await expect(
+        call("restart_number", {}, undefined, jiraId),
+      ).rejects.toThrow(unknown);
+      expect(calls).toEqual([]);
+      expect(jira.calls).toEqual([]);
+    });
+
+    it("comments as the credential's account with a footer naming the member, and the comment is in the channel at once", async () => {
+      const member: Principal = {
+        kind: "member",
+        role: "owner",
+        email: `${USER_ID}@test.com`,
+      };
+      const { result } = await send(
+        "send_message",
+        {
+          conversation_id: BOARD,
+          thread: ISSUE,
+          text: "Fixed in **retry.ts**",
+        },
+        member,
+        jiraId,
+      );
+      expect(result).toEqual({
+        ok: true,
+        id: "comment:50003",
+        embedded_images: [],
+      });
+      const posted = writes();
+      expect(posted.map((c) => `${c.method} ${c.path}`)).toEqual([
+        "POST /rest/api/3/issue/EX-1/comment",
+      ]);
+      const body = sentBy<{ body: unknown }>(posted[0]).body;
+      expect(adfParagraphs(body)).toEqual([
+        "Fixed in retry.ts",
+        "via deco Studio, by Test user_1",
+      ]);
+      // No webhook ran: the action read the issue back itself.
+      expect(await storedText("comment:50003")).toContain(
+        "via deco Studio, by Test user_1",
+      );
+    });
+
+    it("names the key's creator on a share key's send, and tells the key only the outcome", async () => {
+      const { result } = await send(
+        "send_message",
+        { conversation_id: BOARD, thread: ISSUE, text: "From the client" },
+        shareKey(),
+        jiraId,
+      );
+      expect(result).toEqual({ ok: true, id: "comment:50003" });
+      const body = sentBy<{ body: unknown }>(writes()[0]).body;
+      expect(adfParagraphs(body).at(-1)).toBe(
+        "via deco Studio, by Test user_1",
+      );
+    });
+
+    it("names who asked on a send made on their behalf", async () => {
+      // A channel added with a key acts as the key's creator for the asker.
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem-asker', 'user_123', ${OTHER_ORG_ID}, 'member', ${new Date().toISOString()})
+        ON CONFLICT DO NOTHING
+      `.execute(database.db);
+      await sql`UPDATE "user" SET "emailVerified" = true WHERE id = 'user_123'`.execute(
+        database.db,
+      );
+      const asker = {
+        auth: { user: { id: "user_123" } },
+        organization: { id: OTHER_ORG_ID, slug: OTHER_ORG_ID },
+        storage: { channels, users, organizationSettings, jiraIntegrations },
+        db: database.db,
+        orgFs: null,
+      } as unknown as StudioContext;
+      await jiraProvider.callTool({
+        ctx: asker,
+        target: { organizationId: ORG_ID, connectionId: jiraId },
+        tool: "send_message",
+        args: { conversation_id: BOARD, thread: ISSUE, text: "Please check" },
+        actor: {
+          viewer: `${USER_ID}@test.com`,
+          onBehalfOf: `user_123@test.com (org ${OTHER_ORG_ID})`,
+        },
+        signal: new AbortController().signal,
+      });
+      const body = sentBy<{ body: unknown }>(writes()[0]).body;
+      expect(adfParagraphs(body).at(-1)).toBe(
+        "via deco Studio, by Test user_123",
+      );
+    });
+
+    it("acts on an issue by its stored key, and reads it back after a write", async () => {
+      expect(
+        await send(
+          "transition_issue",
+          { conversation_id: BOARD, message_id: ISSUE, to: "in progress" },
+          undefined,
+          jiraId,
+        ),
+      ).toEqual({ result: { ok: true, status: "In Progress" } });
+      expect(writes()).toEqual([
+        {
+          method: "POST",
+          path: "/rest/api/3/issue/EX-1/transitions",
+          body: { transition: { id: "31" } },
+        },
+      ]);
+      expect(
+        jira.calls.some(
+          (c) => c.method === "GET" && c.path === "/rest/api/3/issue/10001",
+        ),
+      ).toBe(true);
+    });
+
+    it("assigns by email, edits labels and links, each at its endpoint", async () => {
+      const on = { conversation_id: BOARD, message_id: ISSUE };
+      await send(
+        "assign_issue",
+        { ...on, email: "ana@example.com" },
+        undefined,
+        jiraId,
+      );
+      await send(
+        "assign_issue",
+        { ...on, account_id: null },
+        undefined,
+        jiraId,
+      );
+      await send(
+        "edit_labels",
+        { ...on, add: ["ops"], remove: ["old"] },
+        undefined,
+        jiraId,
+      );
+      await send(
+        "add_remote_link",
+        { ...on, url: "https://example.com/pr/1", title: "PR" },
+        undefined,
+        jiraId,
+      );
+      expect(writes()).toEqual([
+        {
+          method: "PUT",
+          path: "/rest/api/3/issue/EX-1/assignee",
+          body: { accountId: "acc-ana" },
+        },
+        {
+          method: "PUT",
+          path: "/rest/api/3/issue/EX-1/assignee",
+          body: { accountId: null },
+        },
+        {
+          method: "PUT",
+          path: "/rest/api/3/issue/EX-1",
+          body: { update: { labels: [{ add: "ops" }, { remove: "old" }] } },
+        },
+        {
+          method: "POST",
+          path: "/rest/api/3/issue/EX-1/remotelink",
+          body: { object: { url: "https://example.com/pr/1", title: "PR" } },
+        },
+      ]);
+      await expect(
+        send(
+          "assign_issue",
+          { ...on, account_id: "acc-ana", email: "ana@example.com" },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow("either account_id");
+    });
+
+    it("creates an issue in the board's project with the footer and its parent's key", async () => {
+      const { result } = await send(
+        "create_issue",
+        {
+          conversation_id: BOARD,
+          summary: "Follow-up",
+          description: "Found while fixing EX-1",
+          labels: ["ops"],
+          parent: ISSUE,
+        },
+        { kind: "member", role: "owner", email: `${USER_ID}@test.com` },
+        jiraId,
+      );
+      expect(result).toEqual({
+        ok: true,
+        id: "issue:10002",
+        key: "EX-2",
+        url: "https://example.atlassian.net/browse/EX-2",
+      });
+      const create = writes().find((c) => c.path === "/rest/api/3/issue");
+      const { fields } = sentBy<{ fields: Record<string, unknown> }>(create);
+      expect(fields).toMatchObject({
+        project: { key: "EX" },
+        issuetype: { id: "1" },
+        summary: "Follow-up",
+        labels: ["ops"],
+        parent: { key: "EX-1" },
+      });
+      expect(adfParagraphs(fields.description)).toEqual([
+        "Found while fixing EX-1",
+        "via deco Studio, by Test user_1",
+      ]);
+    });
+
+    it("runs a channels:read action for a caller with channels:send, never through CHANNELS_ACTION_CALL", async () => {
+      const on = { conversation_id: BOARD, message_id: ISSUE };
+      expect(await send("list_transitions", on, undefined, jiraId)).toEqual({
+        result: {
+          transitions: [{ id: "31", name: "Start", to: "In Progress" }],
+        },
+      });
+      const { result } = await send(
+        "search_issues",
+        { conversation_id: BOARD, jql: 'status = "To Do"' },
+        undefined,
+        jiraId,
+      );
+      expect(result).toEqual({
+        issues: [
+          {
+            message_id: ISSUE,
+            key: "EX-1",
+            url: "https://example.atlassian.net/browse/EX-1",
+            summary: "Checkout fails",
+            status: "To Do",
+            type: "Bug",
+            updated: "2026-11-05T10:00:00.000-0300",
+          },
+        ],
+        truncated: false,
+      });
+      const search = jira.calls.find(
+        (c) => c.path === "/rest/api/3/search/jql",
+      );
+      expect(search).toBeDefined();
+      await expect(
+        call("list_transitions", on, undefined, jiraId),
+      ).rejects.toThrow("run it with CHANNELS_ACTION_SEND");
+      await expect(
+        send("list_transitions", on, { kind: "member", role: "user" }, jiraId),
+      ).rejects.toThrow("Access denied");
+      expect(writes()).toEqual([]);
+    });
+
+    it("refuses a message that isn't an issue of that board, before Jira hears of it", async () => {
+      await expect(
+        send(
+          "transition_issue",
+          { conversation_id: BOARD, message_id: "comment:40001", to: "Done" },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow("must name a thread's root message");
+      await expect(
+        send(
+          "transition_issue",
+          { conversation_id: "board:43", message_id: ISSUE, to: "Done" },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow(NOT_ITS_MESSAGE_TEXT);
+      await expect(
+        send(
+          "create_issue",
+          {
+            conversation_id: "board:43",
+            summary: "x",
+            description: "y",
+            parent: ISSUE,
+          },
+          undefined,
+          jiraId,
+        ),
+      ).rejects.toThrow("isn't on that board");
+      expect(jira.calls).toEqual([]);
+    });
+
+    it("a share key runs no read action", async () => {
+      await expect(
+        send(
+          "list_transitions",
+          { conversation_id: BOARD, message_id: ISSUE },
+          shareKey(),
+          jiraId,
+        ),
+      ).rejects.toThrow("not run 'list_transitions'");
+      expect(jira.calls).toEqual([]);
+    });
+
+    it("can't be created with an ingestion token, nor have one rotated", async () => {
+      await expect(
+        CHANNELS_CONNECTION_CREATE.handler(
+          { source: "jira", external_id: "other.atlassian.net" },
+          makeCtx("CHANNELS_CONNECTION_CREATE"),
+        ),
+      ).rejects.toThrow("connected with `credentials`");
+      await expect(
+        CHANNELS_CONNECTION_CREATE.handler(
+          {
+            source: "slack",
+            credentials: {
+              site_url: "example.atlassian.net",
+              email: "bot@example.com",
+              api_token: "token",
+            },
+          },
+          makeCtx("CHANNELS_CONNECTION_CREATE"),
+        ),
+      ).rejects.toThrow("not `credentials`");
+      await expect(
+        CHANNELS_CONNECTION_ROTATE_TOKEN.handler(
+          { id: jiraId },
+          makeCtx("CHANNELS_CONNECTION_ROTATE_TOKEN"),
+        ),
+      ).rejects.toThrow("no ingestion token");
+      expect(
+        (await channels.listConnections(ORG_ID)).filter(
+          (c) => c.source === "jira",
+        ),
+      ).toHaveLength(1);
+    });
+
+    it("says it authenticates with the organization's integration, not a token", async () => {
+      const { connections } = await CHANNELS_CONNECTION_LIST.handler(
+        {},
+        makeCtx("CHANNELS_CONNECTION_LIST"),
+      );
+      expect(
+        connections.map((c) => [c.source === "jira", c.credential]),
+      ).toContainEqual([true, "org-integration"]);
+      for (const c of connections.filter((c) => c.source !== "jira")) {
+        expect(c.credential, c.id).toBe("connection-token");
+      }
+    });
+
+    it("acts only while the site's credential is saved", async () => {
+      const bare = await channels.createNativeConnection(ORG_ID, {
+        source: "jira",
+        externalId: "gone.atlassian.net",
+        name: "gone.atlassian.net",
+        kind: "api_token",
+        createdBy: USER_ID,
+      });
+      try {
+        await expect(list(undefined, bare.id)).rejects.toThrow(
+          "connect the site again",
+        );
+      } finally {
+        await channels.deleteConnection(ORG_ID, bare.id);
+      }
+    });
+  });
+
   describe("through a share key", () => {
+    describe("in a Cloud API number's customer DM", () => {
+      const DM = "5500000000001@s.whatsapp.net";
+
+      beforeAll(async () => {
+        await channels.recordSourceAccount(connectionId, {
+          kind: "cloud",
+          ownerEmail: `${USER_ID}@test.com`,
+        });
+        await channels.ingest(ORG_ID, connectionId, [
+          {
+            type: "conversation.upsert",
+            conversation: {
+              id: DM,
+              visibility: "external",
+              labels: [{ key: "account", value: "acme" }],
+            },
+          },
+        ]);
+      });
+
+      afterAll(async () => {
+        await channels.recordSourceAccount(connectionId, {
+          kind: "indexer",
+          ownerEmail: `${USER_ID}@test.com`,
+        });
+      });
+
+      it("used directly, runs no founder's tool and says no organization", async () => {
+        await expect(
+          send("invite", { chat: DM, phone: "+55 21 9999" }, shareKey()),
+        ).rejects.toThrow(
+          "A shared channels key can only run 'invite' from a channel added in an organization.",
+        );
+        expect(calls).toEqual([]);
+        await send("send_message", { group_jid: DM, text: "oi" }, shareKey());
+        expect(calls.map((c) => c.arguments)).toEqual([
+          {
+            group_jid: DM,
+            text: "oi",
+            bot: ACCOUNT,
+            source: "share:key_share",
+            _viewer: `${USER_ID}@test.com`,
+          },
+        ]);
+      });
+    });
+
     it("a key created to send sends to a conversation it reads, as its creator", async () => {
       const result = await send(
         "send_message",
@@ -1090,6 +1977,178 @@ describe("CHANNELS_ACTION tools", () => {
     });
   });
 
+  describe("naming only the conversation", () => {
+    const sendTo = (
+      tool: string,
+      args: Record<string, unknown>,
+      principal?: Principal,
+    ) =>
+      CHANNELS_ACTION_SEND.handler(
+        { tool, arguments: args },
+        makeCtx("CHANNELS_ACTION_SEND", principal),
+      );
+    const none = "No channel connection you can send through";
+
+    beforeAll(async () => {
+      // The same group with both of the org's linked numbers in it.
+      for (const id of [connectionId, secondConnectionId]) {
+        await channels.ingest(ORG_ID, id, [
+          { type: "conversation.upsert", conversation: { id: "both@g.us" } },
+        ]);
+      }
+      await channels.ingest(ORG_ID, unlinkedConnectionId, [
+        { type: "conversation.upsert", conversation: { id: "unlinked@g.us" } },
+      ]);
+      await channels.ingest(OTHER_ORG_ID, foreignConnectionId, [
+        {
+          type: "conversation.upsert",
+          conversation: {
+            id: "foreign@g.us",
+            visibility: "external",
+            labels: [{ key: "account", value: "acme" }],
+          },
+        },
+      ]);
+    });
+
+    it("sends through the one connection of the org that holds the group", async () => {
+      await sendTo("send_message", { group_jid: "client@g.us", text: "a" });
+      await sendTo("bot_say", { chat: "second-client@g.us", text: "b" });
+      await sendTo("react_message", {
+        chat: "client@g.us",
+        message_id: "m-client",
+        emoji: "👍",
+      });
+      expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+        [
+          "send_message",
+          {
+            group_jid: "client@g.us",
+            text: "a",
+            bot: ACCOUNT,
+            _viewer: "member@example.com",
+          },
+        ],
+        [
+          "bot_say",
+          {
+            chat: "second-client@g.us",
+            text: "b",
+            bot: "account-3",
+            _viewer: "member@example.com",
+          },
+        ],
+        [
+          "react_message",
+          {
+            chat: "client@g.us",
+            message_id: "m-client",
+            emoji: "👍",
+            bot: ACCOUNT,
+            _viewer: "member@example.com",
+          },
+        ],
+      ]);
+    });
+
+    it("asks for connection_id when several connections hold it, naming them", async () => {
+      const refusal = await sendTo("send_message", {
+        group_jid: "both@g.us",
+        text: "hello",
+      }).catch((e: Error) => e.message);
+      expect(refusal).toContain("pass connection_id");
+      expect(refusal).toContain(connectionId);
+      expect(refusal).toContain(secondConnectionId);
+      expect(calls).toEqual([]);
+      // Named, it goes.
+      await send("send_message", { group_jid: "both@g.us", text: "hello" });
+      expect(calls.map((c) => c.name)).toEqual(["send_message"]);
+    });
+
+    it("finds nothing the org can't send to: unknown, unlinked, another org's", async () => {
+      for (const group_jid of [
+        "unknown@g.us",
+        "unlinked@g.us",
+        "foreign@g.us",
+      ]) {
+        await expect(
+          sendTo("send_message", { group_jid, text: "hello" }),
+        ).rejects.toThrow(none);
+      }
+      expect(calls).toEqual([]);
+    });
+
+    it("needs the conversation in the tool's own argument", async () => {
+      await expect(sendTo("send_message", { text: "hello" })).rejects.toThrow(
+        "name the conversation in 'arguments' (group_jid on whatsapp",
+      );
+      await expect(sendTo("list_outbox", {})).rejects.toThrow(
+        "'list_outbox' names no conversation: pass connection_id.",
+      );
+      // Another source's argument for the tool doesn't reach a WhatsApp group.
+      await expect(
+        sendTo("send_message", { channel_id: "client@g.us", text: "hello" }),
+      ).rejects.toThrow(none);
+      expect(calls).toEqual([]);
+    });
+
+    it("keeps the checks the send runs with connection_id given", async () => {
+      await expect(
+        sendTo("send_message", {
+          group_jid: "client@g.us",
+          text: "hello",
+          reply_to: "m-internal",
+        }),
+      ).rejects.toThrow("isn't in that conversation");
+      await expect(
+        sendTo(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello" },
+          { kind: "member", role: "user" },
+        ),
+      ).rejects.toThrow("Access denied");
+      expect(calls).toEqual([]);
+    });
+
+    it("a share key sends to a conversation it reads, and finds no other", async () => {
+      expect(
+        await sendTo(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello" },
+          shareKey(),
+        ),
+      ).toEqual({ result: { ok: true } });
+      expect(calls.map((c) => c.arguments)).toEqual([
+        {
+          group_jid: "client@g.us",
+          text: "hello",
+          bot: ACCOUNT,
+          source: "share:key_share",
+          _viewer: `${USER_ID}@test.com`,
+        },
+      ]);
+      calls.length = 0;
+      for (const group_jid of [
+        "internal@g.us",
+        "other-client@g.us",
+        "both@g.us",
+        "foreign@g.us",
+      ]) {
+        await expect(
+          sendTo("send_message", { group_jid, text: "hello" }, shareKey()),
+        ).rejects.toThrow(none);
+      }
+      await expect(
+        sendTo(
+          "send_message",
+          { group_jid: "client@g.us", text: "hello" },
+          shareKey({ canSend: false }),
+        ),
+      ).rejects.toThrow("can only read");
+      expect(calls).toEqual([]);
+    });
+  });
+
   describe("an image named by its path", () => {
     const MB = 1024 * 1024;
     const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -1146,23 +2205,15 @@ describe("CHANNELS_ACTION tools", () => {
           { ...base, image_path: "/app/org/home/shots/pic.png" },
           shareKey(),
         ),
-      ).rejects.toThrow("sends a file only in base64");
+      ).rejects.toThrow("A shared channels key can't send a file");
+      await expect(
+        send(
+          "send_message",
+          { ...base, image: Buffer.from(picture).toString("base64") },
+          shareKey(),
+        ),
+      ).rejects.toThrow("Studio doesn't take 'image' in base64");
       expect(calls).toEqual([]);
-      await send(
-        "send_message",
-        { ...base, image: Buffer.from(picture).toString("base64") },
-        shareKey(),
-      );
-      expect(calls.map((c) => c.arguments)).toEqual([
-        {
-          ...base,
-          image: Buffer.from(picture).toString("base64"),
-          mimetype: "image/png",
-          bot: ACCOUNT,
-          source: "share:key_share",
-          _viewer: `${USER_ID}@test.com`,
-        },
-      ]);
     });
 
     it("refuses a path out of the home folder", async () => {
@@ -1188,7 +2239,8 @@ describe("CHANNELS_ACTION tools", () => {
         ).rejects.toThrow("File not found");
       }
       expect(calls).toEqual([]);
-    });
+      // Each missing file is waited for, in case the sandbox is still writing it.
+    }, 20_000);
 
     it("refuses a file that isn't a JPEG, PNG or WebP, or is past 5 MB", async () => {
       await expect(
@@ -1200,14 +2252,21 @@ describe("CHANNELS_ACTION tools", () => {
       expect(calls).toEqual([]);
     });
 
-    it("refuses the path together with the bytes", async () => {
-      await expect(
-        send("send_message", {
-          ...base,
+    it("refuses the bytes, with the path or without it", async () => {
+      for (const extra of [
+        { image: Buffer.from(picture).toString("base64") },
+        {
           image_path: "shots/pic.png",
           image: Buffer.from(picture).toString("base64"),
-        }),
-      ).rejects.toThrow("not both");
+        },
+        { mimetype: "image/png" },
+      ]) {
+        await expect(
+          send("send_message", { ...base, ...extra }),
+        ).rejects.toThrow(
+          "Studio doesn't take 'image' in base64: save the file in the organization's home folder and pass its path as 'image_path'.",
+        );
+      }
       expect(calls).toEqual([]);
     });
 
@@ -1236,16 +2295,6 @@ describe("CHANNELS_ACTION tools", () => {
         },
       );
       expect(calls).toHaveLength(1);
-    });
-
-    it("checks base64 a member sends as it checks a file", async () => {
-      await expect(
-        send("send_message", { ...base, image: "aGVsbG8=" }),
-      ).rejects.toThrow("'image' is not a JPEG, PNG or WebP image.");
-      await expect(
-        send("send_message", { ...base, image: "data:image/png;base64,AAAA" }),
-      ).rejects.toThrow("'image' must be base64.");
-      expect(calls).toEqual([]);
     });
   });
 

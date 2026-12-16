@@ -13,9 +13,10 @@
 export function wikiToMarkdown(
   wiki: string,
   names: ReadonlyMap<string, string> = new Map(),
+  mention: MentionRenderer = mentionMarkdown,
 ): string {
   const resolved: string[] = [];
-  const stash = (text: string) => stashMentions(text, names, resolved);
+  const stash = (text: string) => stashMentions(text, names, resolved, mention);
   const converted = splitBlocks(wiki)
     .map((block) => {
       if (block.type === "code") {
@@ -270,6 +271,11 @@ function emphasis(
 /** What a mention renders as when it carries neither a name nor an account id. */
 export const UNKNOWN_MENTION = "@unknown";
 
+type MentionRenderer = (
+  accountId: string | undefined,
+  name: string | undefined,
+) => string;
+
 /**
  * A mention as a run reads it: `@[Ana Souza](accountid:557058:1a2b…)`. The id
  * is there so the run can mention that person back — `markdownToAdf` turns
@@ -283,6 +289,12 @@ export function mentionMarkdown(
 ): string {
   const label = name ? escapeMentionName(name) : "unknown";
   return accountId ? `@[${label}](accountid:${accountId})` : `@${label}`;
+}
+
+/** A mention as a channel message shows it: `@Ana Souza`, the person's id
+ *  kept apart in the message's `mentions`. */
+export function plainMentionMarkdown(name: string | undefined): string {
+  return name ? `@${escapeMentionName(name)}` : UNKNOWN_MENTION;
 }
 
 /** A Cloud mention: `[~accountid:557058:1a2b…]`. The `accountid:` prefix is
@@ -324,6 +336,7 @@ function stashMentions(
   wiki: string,
   names: ReadonlyMap<string, string>,
   resolved: string[],
+  mention: MentionRenderer,
 ): string {
   // Dropped first so the sentinel namespace is ours alone and source text
   // can't forge a reference. Postgres rejects NUL, so this text is unstorable.
@@ -331,7 +344,7 @@ function stashMentions(
     .replaceAll(SENTINEL, "")
     .replace(WIKI_MENTION, (_whole, id: string) => {
       const index = resolved.length;
-      resolved.push(mentionMarkdown(id, names.get(id)));
+      resolved.push(mention(id, names.get(id)));
       return `${SENTINEL}${index}${SENTINEL}`;
     });
 }

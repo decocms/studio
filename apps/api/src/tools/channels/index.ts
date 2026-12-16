@@ -9,12 +9,31 @@ import {
   type StudioContext,
 } from "@/core/studio-context";
 import {
+  type ChannelConversation,
   type ChannelReadScope,
+  type ChannelThreadContext,
   type ChannelVirtualConnection,
   conversationCursorAfter,
+  isNativeSource,
   LabelKeySchema,
   LabelValueSchema,
 } from "@/storage/channels";
+import {
+  countWithinBytes,
+  cut,
+  decodeFeedCursor,
+  encodeFeedCursor,
+  FEED_TEXT_LIMIT,
+  feedBefore,
+  feedPositionOf,
+} from "@/storage/channels-feed";
+import { API_KEY_MAX_EXPIRES_IN_DAYS } from "../../auth/api-key-expiry";
+import {
+  apiKeyCreators,
+  deleteApiKeyForOrganization,
+  getApiKeyForOrganization,
+  listApiKeysForOrganization,
+} from "../../core/sessionless-api-keys";
 import { ApiKeyListInputSchema } from "../apiKeys/schema";
 import { MEDIA_VOLUME } from "./hub-media";
 import {
@@ -23,8 +42,11 @@ import {
   type BoundAction,
   bindAction,
   boundResult,
+  conversationArgs,
+  conversationsNamed,
   listedActions,
   outboxLookup,
+  ownerOnly,
   picksLookup,
   shareSendResult,
 } from "./action-binding";
@@ -34,21 +56,31 @@ import {
   mergeConversations,
   mergeMessages,
   openShareKey,
+  originFiles,
   resolveVirtual,
+  SHARE_KEY_FEED_TOOL,
+  SHARE_KEY_SEND_TOOL,
+  SHARE_KEY_TOOLS,
   type ShareScope,
+  shareKeyMetadata,
   type VirtualOrigin,
   VIRTUAL_FAN_OUT,
   virtualConversation,
   virtualExternalId,
+  virtualFileUrl,
   virtualMessages,
 } from "./virtual";
-import { withSentFile } from "./send-file";
+import { displaysOf } from "./conversation-display";
+import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
-  callWorkerTool,
-  listWorkerTools,
-  WorkerRefusal,
-  workerOf,
-} from "./worker";
+  type ChannelProvider,
+  type ChannelTarget,
+  providerOf,
+  runProviderCall,
+} from "./provider";
+import { ChannelRefusal } from "./refusal";
+import { withSentFile } from "./send-file";
+import type { WorkerActor } from "./worker";
 
 const SOURCES = [
   "whatsapp",
@@ -57,6 +89,7 @@ const SOURCES = [
   "grain",
   "gchat",
   "teams",
+  "jira",
 ] as const;
 
 const ConnectionSchema = z.object({
@@ -75,6 +108,19 @@ const ConnectionSchema = z.object({
    * labels. Its `last_event_at` is its newest message.
    */
   virtual: z.boolean(),
+  /**
+   * How the connection authenticates, from its source's provider: a worker
+   * posts with the connection's own token (`connection-token`, which can be
+   * rotated); a native source is read with a credential the organization
+   * saved (`org-integration`), and has no token.
+   */
+  credential: z.enum(["connection-token", "org-integration"]),
+});
+
+/** A connection as the tools show it: with how it authenticates. */
+const shown = <T extends { source: string }>(connection: T) => ({
+  ...connection,
+  credential: providerOf(connection.source).credential,
 });
 
 const LabelSchema = z.object({
@@ -106,6 +152,27 @@ const ConversationSchema = z.object({
   /** internal: only this org; external: also share keys for one of its labels. */
   visibility: VisibilitySchema,
   labels: z.array(ConversationLabelSchema),
+  /** Whether its dispatcher is on (CHANNELS_CONVERSATION_DISPATCHER_SET). */
+  dispatcher_enabled: z.boolean(),
+  /**
+   * What to call it. Its `title` when the source gave one; without one, a 1:1
+   * conversation (a DM) is named after the other person in it and any other
+   * after the people who wrote there ("Ana, Bruno, Carla +2"); its `id` when
+   * nobody is known. `title` stays what the source sent.
+   */
+  display_title: z.string(),
+  /**
+   * The other person's picture in a 1:1 conversation, as a path in the org's
+   * `home` volume (`/app/org/home/<path>` in a sandbox); null without one,
+   * and always null for a share key, which can't read the org's files.
+   */
+  display_avatar_path: z.string().nullable(),
+  /**
+   * That picture in a connection added with a key: a Studio address (it
+   * starts with `/api/`) read with the caller's own Studio credentials. Null
+   * everywhere else.
+   */
+  display_avatar_url: z.string().nullable(),
 });
 
 const MessageSchema = z.object({
@@ -148,31 +215,36 @@ const MessageSchema = z.object({
    * caller's own Studio credentials. Null everywhere else.
    */
   author_avatar_url: z.string().nullable(),
+  /**
+   * An issue's card, on the issue's own message (`kind: "issue"`, Jira): its
+   * key, link, status (`status_category`: `new`, `indeterminate`, `done`),
+   * assignee, type and priority. Null on every other message.
+   */
+  issue: z
+    .object({
+      key: z.string(),
+      url: z.string().nullable(),
+      status: z.string().nullable(),
+      status_category: z.string().nullable(),
+      assignee: z
+        .object({ id: z.string(), name: z.string().nullable() })
+        .nullable(),
+      issue_type: z.string().nullable(),
+      priority: z.string().nullable(),
+    })
+    .nullable(),
 });
 
 const limit = (max: number) => z.number().int().min(1).max(max).default(50);
 
 const LabelValueIds = z.array(z.string().min(1).max(100)).min(1).max(50);
 
-/** The read-only tools every share key gets. */
-const SHARE_KEY_TOOLS = [
-  "CHANNELS_CONNECTION_LIST",
-  "CHANNELS_CONNECTION_GET",
-  "CHANNELS_CONVERSATION_LIST",
-  "CHANNELS_MESSAGE_LIST",
-  "CHANNELS_MESSAGE_SEARCH",
-  "CHANNELS_LABEL_LIST",
-];
-
-/** The one tool a share key created with `can_send` gets besides those. */
-const SHARE_KEY_SEND_TOOL = "CHANNELS_ACTION_SEND";
-
 /**
  * The narrowing a share key carries (`metadata.channelsScope`), or null for a
  * caller without one. Malformed narrowing reads nothing and sends nothing,
  * never everything.
  */
-function readScopeOf(ctx: StudioContext): ShareScope | null {
+export function readScopeOf(ctx: StudioContext): ShareScope | null {
   const raw = ctx.auth.apiKey?.metadata?.channelsScope;
   if (raw === undefined) return null;
   const parsed = ChannelsScopeSchema.safeParse(raw);
@@ -301,6 +373,87 @@ async function withFiles<
   }));
 }
 
+type Displayed<T> = T & {
+  display_title: string;
+  display_avatar_path: string | null;
+  display_avatar_url: string | null;
+};
+
+/**
+ * The org's own conversations with what each is shown as
+ * (`conversation-display.ts`). A picture stays only while its file is there,
+ * and never for a share key, as with a message author's.
+ */
+async function displayed(
+  ctx: StudioContext,
+  orgId: string,
+  scope: ChannelReadScope | null,
+  conversations: ChannelConversation[],
+): Promise<Displayed<ChannelConversation>[]> {
+  const shown = await displaysOf(
+    ctx.storage.channels,
+    orgId,
+    conversations.map((c) => ({ ...c, connectionId: c.connection_id })),
+  );
+  const paths = [
+    ...new Set(shown.flatMap((d) => (d.avatar ? [d.avatar.path] : []))),
+  ];
+  const live =
+    paths.length === 0 || scope || !ctx.orgFs
+      ? new Set<string>()
+      : await ctx.orgFs.filesExist(MEDIA_VOLUME, paths);
+  return conversations.map((c, i) => {
+    const avatar = shown[i]?.avatar;
+    return {
+      ...c,
+      display_title: shown[i]?.title ?? c.id,
+      display_avatar_path: avatar && live.has(avatar.path) ? avatar.path : null,
+      display_avatar_url: null,
+    };
+  });
+}
+
+/**
+ * A virtual connection's conversations with what each is shown as, read in
+ * the organization that issued the key. A picture is an address of this
+ * organization's, through the message of that person's it was found by.
+ */
+async function virtualDisplayed(
+  ctx: StudioContext,
+  organizationSlug: string | undefined,
+  origin: VirtualOrigin,
+  conversations: ChannelConversation[],
+): Promise<Displayed<ChannelConversation>[]> {
+  const shown = await displaysOf(
+    ctx.storage.channels,
+    origin.organizationId,
+    conversations.map((c) => ({ ...c, connectionId: origin.connectionId })),
+  );
+  const paths = [
+    ...new Set(shown.flatMap((d) => (d.avatar ? [d.avatar.path] : []))),
+  ];
+  const live =
+    paths.length > 0 && organizationSlug
+      ? await originFiles(ctx, origin).filesExist(MEDIA_VOLUME, paths)
+      : new Set<string>();
+  return conversations.map((c, i) => {
+    const avatar = shown[i]?.avatar;
+    return {
+      ...c,
+      display_title: shown[i]?.title ?? c.id,
+      display_avatar_path: null,
+      display_avatar_url:
+        avatar && live.has(avatar.path)
+          ? virtualFileUrl(organizationSlug ?? "", c.connection_id, {
+              conversationId: c.id,
+              messageId: avatar.messageId,
+              path: avatar.path,
+            })
+          : null,
+    };
+  });
+}
+
 /**
  * A connection as a share key sees it: which channel it is, not the owning
  * org's account id, name or who created it.
@@ -339,7 +492,7 @@ const NOT_FOUND = "Channel connection not found";
 export const CHANNELS_CONNECTION_CREATE = defineTool({
   name: "CHANNELS_CONNECTION_CREATE",
   description:
-    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once.",
+    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential.",
   annotations: {
     title: "Create Channel Connection",
     readOnlyHint: false,
@@ -349,13 +502,47 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
   },
   inputSchema: z.object({
     source: z.enum(SOURCES),
-    external_id: z.string().trim().min(1).max(512),
+    external_id: z.string().trim().min(1).max(512).optional(),
+    /** Jira only: the site and the account Studio reads it as. */
+    credentials: JiraCredentialsSchema.optional(),
     name: z.string().trim().min(1).max(200).optional(),
     kind: z.string().trim().min(1).max(64).optional(),
   }),
-  outputSchema: z.object({ connection: ConnectionSchema, token: z.string() }),
+  outputSchema: z.object({
+    connection: ConnectionSchema,
+    token: z.string().optional(),
+  }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    if (isNativeSource(input.source)) {
+      if (!input.credentials || input.external_id !== undefined) {
+        throw new Error(
+          `A ${input.source} channel is connected with \`credentials\` ({ site_url, email, api_token }), not with an \`external_id\` and an ingestion token.`,
+        );
+      }
+      const userId = getUserId(ctx);
+      if (!userId) throw new Error("User ID required");
+      const connectionId = await connectJiraChannel(
+        ctx,
+        org.id,
+        userId,
+        input.credentials,
+      );
+      const detail = await ctx.storage.channels.getConnection(
+        org.id,
+        connectionId,
+      );
+      if (!detail) throw new Error(NOT_FOUND);
+      return { connection: shown(detail.connection) };
+    }
+    if (input.credentials) {
+      throw new Error(
+        `A ${input.source} connection takes an \`external_id\`, not \`credentials\`.`,
+      );
+    }
+    if (!input.external_id) {
+      throw new Error(`A ${input.source} connection needs an \`external_id\`.`);
+    }
     const created = await ctx.storage.channels.createConnection({
       organizationId: org.id,
       source: input.source,
@@ -369,7 +556,7 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
         "This account is already connected in this organization.",
       );
     }
-    return created;
+    return { ...created, connection: shown(created.connection) };
   },
 });
 
@@ -422,7 +609,7 @@ export const CHANNELS_CONNECTION_ADD = defineTool({
       });
       if (!created) continue;
       connections.push({
-        ...created,
+        ...shown(created),
         last_event_at: await ctx.storage.channels.lastActivity(
           key.organizationId,
           origin.id,
@@ -454,12 +641,12 @@ export const CHANNELS_CONNECTION_ROTATE_TOKEN = defineTool({
   outputSchema: z.object({ token: z.string() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    await refuseVirtual(
-      ctx,
-      org.id,
-      input.id,
-      "This channel has no ingestion token.",
-    );
+    const noToken = "This channel has no ingestion token.";
+    await refuseVirtual(ctx, org.id, input.id, noToken);
+    const target = await ctx.storage.channels.actionTarget(org.id, input.id);
+    if (target && providerOf(target.source).credential !== "connection-token") {
+      throw new Error(noToken);
+    }
     const token = await ctx.storage.channels.rotateToken(org.id, input.id);
     if (!token) throw new Error(NOT_FOUND);
     return { token };
@@ -499,7 +686,9 @@ export const CHANNELS_CONNECTION_LIST = defineTool({
       scope,
     );
     if (scope || !connections.some((c) => c.virtual)) {
-      return { connections: connections.map((c) => forScope(c, scope)) };
+      return {
+        connections: connections.map((c) => shown(forScope(c, scope))),
+      };
     }
     const { origins } = await virtualConnections(
       ctx,
@@ -512,10 +701,10 @@ export const CHANNELS_CONNECTION_LIST = defineTool({
         connections.map(async (c) =>
           c.virtual
             ? {
-                ...c,
+                ...shown(c),
                 last_event_at: await virtualActivity(ctx, origins.get(c.id)),
               }
-            : c,
+            : shown(c),
         ),
       ),
     };
@@ -557,7 +746,10 @@ export const CHANNELS_CONNECTION_GET = defineTool({
     );
     if (!detail) throw new Error(NOT_FOUND);
     if (!detail.connection.virtual) {
-      return { ...detail, connection: forScope(detail.connection, scope) };
+      return {
+        ...detail,
+        connection: shown(forScope(detail.connection, scope)),
+      };
     }
     const { origins } = await virtualConnections(
       ctx,
@@ -576,7 +768,7 @@ export const CHANNELS_CONNECTION_GET = defineTool({
       : null;
     const lastEventAt = await virtualActivity(ctx, origin);
     return {
-      connection: { ...detail.connection, last_event_at: lastEventAt },
+      connection: { ...shown(detail.connection), last_event_at: lastEventAt },
       counts: seen?.counts ?? { conversations: 0, messages: 0, people: 0 },
       last_event_at: lastEventAt,
       sync: detail.sync,
@@ -608,7 +800,7 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LIST = defineTool({
   name: "CHANNELS_CONVERSATION_LIST",
   description:
-    "List channel conversations, newest activity first, with their visibility and labels. Filter by connection, by a piece of the title, by visibility, or by label values (any of them, ids from CHANNELS_LABEL_LIST); `conversation_id` with `connection_id` returns that one conversation. Page with the returned cursor.",
+    "List channel conversations, newest activity first, with their visibility and labels. `display_title` is what to call one: a DM without a title is named after the other person in it, a group without one after its people. Filter by connection, by a piece of the title, by visibility, or by label values (any of them, ids from CHANNELS_LABEL_LIST); `conversation_id` with `connection_id` returns that one conversation. Page with the returned cursor.",
   annotations: {
     title: "List Channel Conversations",
     readOnlyHint: true,
@@ -667,7 +859,12 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
         origin.scope,
       );
       return {
-        conversations: page.conversations.map(virtualConversation),
+        conversations: await virtualDisplayed(
+          ctx,
+          org.slug,
+          origin,
+          page.conversations.map(virtualConversation),
+        ),
         nextCursor: page.nextCursor,
       };
     };
@@ -679,7 +876,7 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
         next_cursor: page.nextCursor,
       };
     }
-    const own = await ctx.storage.channels.listConversations(
+    const stored = await ctx.storage.channels.listConversations(
       org.id,
       {
         connectionId: input.connection_id,
@@ -695,6 +892,10 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
       },
       scope,
     );
+    const own = {
+      conversations: await displayed(ctx, org.id, scope, stored.conversations),
+      nextCursor: stored.nextCursor,
+    };
     if (rows.length === 0) {
       return { conversations: own.conversations, next_cursor: own.nextCursor };
     }
@@ -720,7 +921,7 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
 export const CHANNELS_MESSAGE_LIST = defineTool({
   name: "CHANNELS_MESSAGE_LIST",
   description:
-    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones.",
+    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones. With `thread_id` (a message's `thread_id`), only that thread: its first message and its replies.",
   annotations: {
     title: "List Channel Messages",
     readOnlyHint: true,
@@ -733,6 +934,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
     conversation_id: z.string().min(1).max(512),
     limit: limit(500),
     before: z.string().max(2000).optional(),
+    thread_id: z.string().min(1).max(512).optional(),
   }),
   outputSchema: z.object({
     messages: z.array(MessageSchema),
@@ -758,6 +960,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
           conversationId: input.conversation_id,
           limit: input.limit,
           before: input.before,
+          threadId: input.thread_id,
         },
         origin.scope,
       );
@@ -779,6 +982,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
         conversationId: input.conversation_id,
         limit: input.limit,
         before: input.before,
+        threadId: input.thread_id,
       },
       scope,
     );
@@ -862,20 +1066,477 @@ export const CHANNELS_MESSAGE_SEARCH = defineTool({
   },
 });
 
+const FeedAttachmentSchema = z.object({
+  name: z.string().nullable(),
+  type: z.string().nullable(),
+  size: z.number().nullable(),
+  /** In the org's `home` volume, as CHANNELS_MESSAGE_LIST gives it. */
+  path: z.string().optional(),
+  url: z.string().optional(),
+  /** `copied`, `pending` or `at_source`, as CHANNELS_MESSAGE_LIST gives it. */
+  status: z.string().optional(),
+});
+
+const FeedConversationSchema = z.object({
+  connection_id: z.string(),
+  id: z.string(),
+  title: z.string().nullable(),
+  source: z.string(),
+});
+
+const FeedMessageSchema = z.object({
+  id: z.string(),
+  ts: z.string(),
+  conversation: FeedConversationSchema,
+  author_id: z.string().nullable(),
+  author_name: z.string().nullable(),
+  text: z.string().nullable(),
+  /** A transcription or OCR of the message's media. */
+  derived_text: z.string().nullable(),
+  /** `text` or `derived_text` was cut; CHANNELS_MESSAGE_LIST has all of it. */
+  truncated: z.boolean(),
+  kind: z.string().nullable(),
+  reply_to: z.string().nullable(),
+  thread_id: z.string().nullable(),
+  edited_at: z.string().nullable(),
+  /** Sensitive at the source: no content was kept, say so instead. */
+  withheld: z.boolean(),
+  attachments: z.array(FeedAttachmentSchema),
+  /**
+   * With `include_thread_context`, for a reply: its thread's first message
+   * (`thread`) or the message it replies to (`reply`). Null for a message
+   * that is neither, or whose parent isn't stored.
+   */
+  thread_context: z
+    .object({
+      relation: z.enum(["thread", "reply"]),
+      id: z.string(),
+      ts: z.string(),
+      author_name: z.string().nullable(),
+      text: z.string().nullable(),
+      truncated: z.boolean(),
+      withheld: z.boolean(),
+    })
+    .nullable()
+    .optional(),
+});
+
+/** An attachment as the feed lists it: what it is and where to read it. */
+function attachmentSummary(attachment: unknown) {
+  const a: Record<string, unknown> =
+    typeof attachment === "object" && attachment !== null
+      ? { ...attachment }
+      : {};
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const media = a.media;
+  const status =
+    typeof media === "object" && media !== null
+      ? str((media as Record<string, unknown>).status)
+      : undefined;
+  return {
+    name: str(a.name) ?? null,
+    type: str(a.type) ?? null,
+    size: typeof a.size === "number" ? a.size : null,
+    ...(str(a.path) ? { path: str(a.path) } : {}),
+    ...(str(a.url) ? { url: str(a.url) } : {}),
+    ...(status ? { status } : {}),
+  };
+}
+
+/** Where a conversation opens in Studio, for a caller of this org. */
+function conversationUrl(
+  ctx: StudioContext,
+  orgSlug: string | undefined,
+  connectionId: string,
+  conversationId: string,
+): string | null {
+  if (!ctx.baseUrl || !orgSlug) return null;
+  const search = new URLSearchParams({
+    section: "channels",
+    connection: connectionId,
+    conversation: conversationId,
+  });
+  return `${ctx.baseUrl.replace(/\/+$/, "")}/${encodeURIComponent(orgSlug)}/library?${search}`;
+}
+
+const FEED_DESCRIPTION = `Read channel messages across conversations in one call, in time order: the way to ask "what was said, where, since when". Filters combine (AND): a time window (since inclusive, until exclusive, ISO 8601), label values (any of them, ids from CHANNELS_LABEL_LIST), connections, conversation ids, source, author (a piece of their name or id, any case), query (full-text over text and transcriptions, web-search syntax: quotes, OR, -word), message kinds, and replies_only. Oldest first by default (order: "asc"), so pages run forward from since; order "desc" reads back from now. Each message carries its conversation (id, title, source, connection_id); \`conversations\` counts this page's messages per conversation with a link to open it in Studio. Long texts are cut (truncated: true; read the whole message with CHANNELS_MESSAGE_LIST). Deleted messages are left out; withheld ones come with withheld: true and no content. When next_cursor is not null, call again with the same filters and cursor set to it. max_bytes bounds a page by size: messages stop before the one that would pass it (the first always comes), and max_bytes_reached: true says the page was cut there. It reads exactly what CHANNELS_MESSAGE_LIST reads for you.
+
+Examples:
+- New messages in the last hour for a label: {"since": "2026-12-07T14:00:00Z", "label_value_ids": ["chlv_..."]}
+- What a person said in a channel this week: {"since": "2026-12-01T00:00:00Z", "conversation_ids": ["120363...@g.us"], "author": "maria"}
+- Threads with new replies since T, with what each replies to: {"since": "2026-12-07T09:00:00Z", "replies_only": true, "include_thread_context": true}`;
+
+const FEED_MAX_BYTES = 1_000_000;
+
+export const CHANNELS_MESSAGE_FEED = defineTool({
+  name: "CHANNELS_MESSAGE_FEED",
+  description: FEED_DESCRIPTION,
+  annotations: {
+    title: "Channel Message Feed",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    since: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("Messages at or after this time (ISO 8601)."),
+    until: z.iso
+      .datetime({ offset: true })
+      .optional()
+      .describe("Messages before this time (ISO 8601)."),
+    label_value_ids: LabelValueIds.optional().describe(
+      "Conversations carrying any of these label values (CHANNELS_LABEL_LIST).",
+    ),
+    connection_ids: z
+      .array(z.string().min(1).max(100))
+      .min(1)
+      .max(50)
+      .optional()
+      .describe("Channel connections (CHANNELS_CONNECTION_LIST)."),
+    conversation_ids: z
+      .array(z.string().min(1).max(512))
+      .min(1)
+      .max(100)
+      .optional()
+      .describe("Conversation ids, as CHANNELS_CONVERSATION_LIST gives them."),
+    source: z.enum(SOURCES).optional(),
+    author: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("A piece of the author's name or id, any case."),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe(
+        "Full-text search over text and transcriptions (web-search syntax).",
+      ),
+    kinds: z
+      .array(z.string().min(1).max(64))
+      .min(1)
+      .max(20)
+      .optional()
+      .describe("Message kinds as the source names them (text, image…)."),
+    replies_only: z
+      .boolean()
+      .optional()
+      .describe(
+        "Only replies: to a message, or in a thread after its first message.",
+      ),
+    include_thread_context: z
+      .boolean()
+      .optional()
+      .describe(
+        "For each reply, a snippet of its thread's first message or of the message it replies to.",
+      ),
+    order: z.enum(["asc", "desc"]).default("asc"),
+    limit: z.number().int().min(1).max(500).default(100),
+    cursor: z.string().max(2000).optional(),
+    max_bytes: z
+      .number()
+      .int()
+      .min(1)
+      .max(FEED_MAX_BYTES)
+      .optional()
+      .describe(
+        "Most bytes of message JSON on this page; the first message comes even when larger.",
+      ),
+  }),
+  outputSchema: z.object({
+    messages: z.array(FeedMessageSchema),
+    /** Present with `max_bytes`: whether it left messages for the next page. */
+    max_bytes_reached: z.boolean().optional(),
+    conversations: z.array(
+      FeedConversationSchema.extend({
+        /** This page's messages in it. */
+        messages: z.number(),
+        first_ts: z.string(),
+        last_ts: z.string(),
+        url: z.string().nullable(),
+      }),
+    ),
+    next_cursor: z.string().nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    const after = input.cursor ? decodeFeedCursor(input.cursor) : null;
+    if (input.cursor && !after) {
+      throw new Error("That cursor isn't one this feed returned.");
+    }
+    if (after && after.o !== input.order) {
+      throw new Error(
+        `That cursor pages order "${after.o}": pass the same order as the call that returned it.`,
+      );
+    }
+    const filter = {
+      since: input.since,
+      until: input.until,
+      conversationIds: input.conversation_ids,
+      author: input.author,
+      query: input.query,
+      kinds: input.kinds,
+      repliesOnly: input.replies_only,
+      order: input.order,
+      after,
+      limit: input.limit,
+    };
+
+    // Channels this org added with a key: read as their key reads, under
+    // their own ids. Never for a share key, and never with a label filter
+    // (these carry no labels of this org).
+    const allVirtual =
+      scope || input.label_value_ids?.length
+        ? []
+        : await ctx.storage.channels.listVirtualConnections(org.id);
+    const virtualIds = new Set(allVirtual.map((row) => row.id));
+    const named = input.connection_ids;
+    const virtualRows = (
+      named
+        ? allVirtual.filter((row) => named.includes(row.id))
+        : allVirtual.slice(0, VIRTUAL_FAN_OUT)
+    ).filter((row) => !input.source || row.source === input.source);
+    // The feed reads what listing a conversation's messages reads, so a
+    // stored key opens it when it lets its holder list conversations and
+    // their messages.
+    const origins =
+      virtualRows.length > 0
+        ? await resolveVirtual(
+            ctx,
+            org.id,
+            virtualRows,
+            "CHANNELS_MESSAGE_LIST",
+          )
+        : new Map<string, VirtualOrigin>();
+    const ownIds = named?.filter((id) => !virtualIds.has(id));
+
+    type Read = {
+      /** null: the org's own rows. */
+      origin: VirtualOrigin | null;
+      messages: Awaited<
+        ReturnType<typeof ctx.storage.channels.feedMessages>
+      >["messages"];
+      more: boolean;
+    };
+    const reads: Promise<Read>[] = [];
+    if (!named || (ownIds && ownIds.length > 0)) {
+      reads.push(
+        ctx.storage.channels
+          .feedMessages(
+            org.id,
+            {
+              ...filter,
+              labelValueIds: input.label_value_ids,
+              connectionIds: ownIds,
+              sources: input.source ? [input.source] : undefined,
+            },
+            scope,
+          )
+          .then(async (page) => ({
+            origin: null,
+            messages: await withFiles(
+              ctx,
+              scope,
+              // The feed carries no pictures: none to look up.
+              page.messages.map((m) => ({ ...m, author_avatar_path: null })),
+            ),
+            more: page.more,
+          })),
+      );
+    }
+    for (const row of virtualRows) {
+      const origin = origins.get(row.id);
+      if (!origin?.permits("CHANNELS_CONVERSATION_LIST")) continue;
+      reads.push(
+        ctx.storage.channels
+          .feedMessages(
+            origin.organizationId,
+            { ...filter, connectionIds: [origin.connectionId], as: row.id },
+            origin.scope,
+          )
+          .then(async (page) => ({
+            origin,
+            messages: await virtualMessages(
+              ctx,
+              org.slug,
+              row.id,
+              origin,
+              page.messages.map((m) => ({ ...m, author_avatar_path: null })),
+            ),
+            more: page.more,
+          })),
+      );
+    }
+    const pages = await Promise.all(reads);
+
+    // One order across every place read; each read its page from the same
+    // position, so the merged page continues from its last message.
+    const at = pages.map(() => 0);
+    const merged: { read: Read; message: Read["messages"][number] }[] = [];
+    while (merged.length < input.limit) {
+      let pick = -1;
+      for (let i = 0; i < pages.length; i++) {
+        const head = pages[i]?.messages[at[i] ?? 0];
+        if (!head) continue;
+        const best =
+          pick === -1 ? undefined : pages[pick]?.messages[at[pick] ?? 0];
+        if (
+          !best ||
+          feedBefore(feedPositionOf(head), feedPositionOf(best), input.order)
+        ) {
+          pick = i;
+        }
+      }
+      const read = pages[pick];
+      const message = read?.messages[at[pick] ?? 0];
+      if (!read || !message) break;
+      merged.push({ read, message });
+      at[pick] = (at[pick] ?? 0) + 1;
+    }
+    const moreRead =
+      pages.some((p) => p.more) ||
+      pages.reduce((n, p) => n + p.messages.length, 0) > merged.length;
+
+    // Thread context for this page only, read where each message is stored.
+    const contexts = new Map<string, ChannelThreadContext>();
+    const key = (m: {
+      connection_id: string;
+      conversation_id: string;
+      id: string;
+    }) => `${m.connection_id}\u0000${m.conversation_id}\u0000${m.id}`;
+    if (input.include_thread_context) {
+      for (const read of pages) {
+        const mine = merged
+          .filter((x) => x.read === read)
+          .map((x) => x.message);
+        if (mine.length === 0) continue;
+        const stored = (m: (typeof mine)[number]) =>
+          read.origin ? read.origin.connectionId : m.connection_id;
+        const found = await ctx.storage.channels.threadContext(
+          read.origin?.organizationId ?? org.id,
+          mine.map((m) => ({ ...m, connection_id: stored(m) })),
+        );
+        for (const m of mine) {
+          const context = found.get(key({ ...m, connection_id: stored(m) }));
+          if (context) contexts.set(key(m), context);
+        }
+      }
+    }
+
+    const built = merged.map(({ message: m }) => {
+      // Withheld at the source: no content, even what a first copy stored.
+      const text = cut(m.withheld ? null : m.text, FEED_TEXT_LIMIT);
+      const derived = cut(m.withheld ? null : m.derived_text, FEED_TEXT_LIMIT);
+      return {
+        id: m.id,
+        ts: m.ts,
+        conversation: {
+          connection_id: m.connection_id,
+          id: m.conversation_id,
+          title: m.conversation_title,
+          source: m.source,
+        },
+        author_id: m.author_id,
+        author_name: m.author_name,
+        text: text.text,
+        derived_text: derived.text,
+        truncated: text.cut || derived.cut,
+        kind: m.kind,
+        reply_to: m.reply_to,
+        thread_id: m.thread_id,
+        edited_at: m.edited_at,
+        withheld: m.withheld,
+        attachments:
+          !m.withheld && Array.isArray(m.attachments)
+            ? m.attachments.map(attachmentSummary)
+            : [],
+        ...(input.include_thread_context
+          ? { thread_context: contexts.get(key(m)) ?? null }
+          : {}),
+      };
+    });
+    const kept =
+      input.max_bytes === undefined
+        ? built.length
+        : countWithinBytes(built, input.max_bytes);
+    const messages = built.slice(0, kept);
+    const cutByBytes = kept < built.length;
+    const more = moreRead || cutByBytes;
+    const last = merged[kept - 1]?.message;
+
+    const summary = new Map<
+      string,
+      z.infer<typeof FeedConversationSchema> & {
+        messages: number;
+        first_ts: string;
+        last_ts: string;
+      }
+    >();
+    for (const m of messages) {
+      const k = `${m.conversation.connection_id}\u0000${m.conversation.id}`;
+      const seen = summary.get(k);
+      if (seen) {
+        seen.messages++;
+        if (m.ts < seen.first_ts) seen.first_ts = m.ts;
+        if (m.ts > seen.last_ts) seen.last_ts = m.ts;
+      } else {
+        summary.set(k, {
+          ...m.conversation,
+          messages: 1,
+          first_ts: m.ts,
+          last_ts: m.ts,
+        });
+      }
+    }
+
+    return {
+      messages,
+      ...(input.max_bytes === undefined
+        ? {}
+        : { max_bytes_reached: cutByBytes }),
+      conversations: [...summary.values()].map((c) => ({
+        ...c,
+        // A share key's caller is another org: it has no Studio page here.
+        url: scope
+          ? null
+          : conversationUrl(ctx, org.slug, c.connection_id, c.id),
+      })),
+      next_cursor:
+        more && last
+          ? encodeFeedCursor(input.order, feedPositionOf(last))
+          : null,
+    };
+  },
+});
+
 const UNVERIFIED =
   "This connection's account isn't verified as this organization's, so nothing runs on it: a deployment admin has to link the connection to the channels hub first.";
 
-interface ActionTarget {
+interface ActionTarget extends ChannelTarget {
   source: string;
+  /** What runs the action: the source's worker, or Studio itself. */
+  provider: ChannelProvider;
   /** The account at the worker: the only one an action reaches. */
   account: string;
+  /** The account's kind at the hub; null until the forwarder copies it. */
+  kind: string | null;
+  /** Who connected the account at its worker, as the hub has it. */
+  ownerEmail: string | null;
 }
 
 /**
- * The worker and the account behind an org's connection. Anyone who manages
- * connections can create one naming any account id, so a connection only
- * acts once a deployment admin linked it to that account in the hub. A
- * Studio without that worker configured says so here, before any argument
+ * The provider and the account behind an org's connection. Anyone who
+ * manages connections can create one naming any account id, so a connection
+ * only acts once a deployment admin linked it to that account in the hub; a
+ * native connection is created linked. A provider that can't act now (a
+ * Studio without that worker configured) says so here, before any argument
  * is checked.
  */
 async function actionTarget(
@@ -888,16 +1549,86 @@ async function actionTarget(
   const target = await ctx.storage.channels.actionTarget(orgId, connectionId);
   if (!target) throw new Error(notFound);
   if (!target.linked) throw new Error(unverified);
-  workerOf(target.source);
-  return { source: target.source, account: target.externalId };
+  const provider = providerOf(target.source);
+  await provider.ready(ctx, { organizationId: orgId, connectionId });
+  return {
+    organizationId: orgId,
+    connectionId,
+    source: target.source,
+    provider,
+    account: target.externalId,
+    kind: target.kind,
+    ownerEmail: target.ownerEmail,
+  };
 }
 
-/** The worker acts as the calling person; an API key acts as its creator. */
-async function viewerEmail(ctx: StudioContext): Promise<string> {
+/**
+ * Who connected a person's own account, as Studio knows them: the org's
+ * member with that verified email (`member` null when there is none), and
+ * whether that is the caller. Null when the hub names nobody (yet).
+ */
+async function accountOwner(
+  ctx: StudioContext,
+  orgId: string,
+  target: ActionTarget,
+): Promise<{
+  email: string;
+  member: { id: string; name: string | null } | null;
+  you: boolean;
+} | null> {
+  if (!target.ownerEmail) return null;
+  const member = await ctx.storage.channels.memberByEmail(
+    orgId,
+    target.ownerEmail,
+  );
+  const userId = getUserId(ctx);
+  return {
+    email: member?.email ?? target.ownerEmail,
+    member: member ? { id: member.id, name: member.name } : null,
+    you: member !== null && userId !== undefined && member.id === userId,
+  };
+}
+
+/**
+ * Refuses `spec` on a person's own account to anyone but the person who
+ * connected it: what of their account the organization reads is theirs to
+ * choose. Admins still list it; a bot's or business number's setup stays
+ * with whoever has `channels:manage`.
+ */
+async function requireAccountOwner(
+  ctx: StudioContext,
+  orgId: string,
+  target: ActionTarget,
+  spec: ActionSpec,
+): Promise<void> {
+  if (!ownerOnly(spec, target.kind)) return;
+  const owner = await accountOwner(ctx, orgId, target);
+  if (owner?.you) return;
+  if (!owner) {
+    throw new Error(
+      "Only the person who connected this account can choose what it ingests, and Studio doesn't know yet who that is: try again in a minute.",
+    );
+  }
+  const who = owner.member?.name ?? owner.email;
+  throw new Error(
+    owner.member
+      ? `Only ${who}, who connected this account, can choose what it ingests.`
+      : `Only ${who}, who connected this account, can choose what it ingests, and they aren't a member of this organization.`,
+  );
+}
+
+/** The calling person's email; an API key's is its creator's. */
+async function callerEmail(ctx: StudioContext): Promise<string | undefined> {
   const userId = getUserId(ctx);
   const email =
     ctx.auth.user?.email ??
     (userId && (await ctx.storage.users.findById(userId, userId))?.email);
+  return email || undefined;
+}
+
+/** The worker acts as the calling person; an API key acts as its creator. */
+async function viewerEmail(ctx: StudioContext): Promise<string> {
+  const email = await callerEmail(ctx);
   if (!email) {
     throw new Error(
       "Channel actions run as a person, and this caller has none.",
@@ -912,16 +1643,24 @@ const ActionInput = z.object({
   arguments: z.record(z.string(), z.unknown()).default({}),
 });
 
+const SendInput = ActionInput.extend({
+  connection_id: ActionInput.shape.connection_id
+    .optional()
+    .describe(
+      "The channel connection to send through. Leave it out to send through the one connection that holds the conversation the arguments name.",
+    ),
+});
+
 const ActionOutput = z.object({ result: z.unknown() });
 
-const NOT_ITS_CONVERSATION =
+export const NOT_ITS_CONVERSATION =
   "That conversation isn't one of this connection's.";
 
 /**
  * A message an action names must be in Studio's copy of the conversation,
  * which the hub forwarder fills about a minute behind the channel.
  */
-const NOT_ITS_MESSAGE =
+export const NOT_ITS_MESSAGE =
   "That message isn't in that conversation, or hasn't reached Studio yet: try again in a minute.";
 
 /**
@@ -935,28 +1674,19 @@ async function runBound(
   tool: string,
   bound: BoundAction,
   /** Who the worker is told acts; the caller, unless said otherwise. */
-  actor: () => Promise<string> = () => viewerEmail(ctx),
+  actor: () => Promise<WorkerActor> = async () => ({
+    viewer: await viewerEmail(ctx),
+  }),
 ) {
-  const viewer = await actor();
-  const call = async (name: string, args: Record<string, unknown>) => {
-    try {
-      return await callWorkerTool(target.source, name, args, viewer);
-    } catch (error) {
-      // The worker's own words, unredacted, stay in the server log; never
-      // the arguments, which carry message content.
-      if (error instanceof WorkerRefusal) {
-        console.warn(
-          JSON.stringify({
-            event: "channels_action_refused",
-            source: target.source,
-            tool: name,
-            detail: error.detail.slice(0, 500),
-          }),
-        );
-      }
-      throw error;
-    }
-  };
+  const who = await actor();
+  const call = (name: string, args: Record<string, unknown>) =>
+    runProviderCall(target.provider, {
+      ctx,
+      target,
+      tool: name,
+      args,
+      actor: who,
+    });
   if (bound.outboxId !== null) {
     const lookup = outboxLookup(target.source, target.account, bound.outboxId);
     if (!lookup.holds(await call("list_outbox", lookup.arguments))) {
@@ -994,12 +1724,15 @@ async function runAction(
   runs: (spec: ActionSpec) => void,
 ) {
   const target = await actionTarget(ctx, orgId, input.connection_id);
-  runs(actionOf(target.source, input.tool));
+  const spec = actionOf(target.source, input.tool);
+  runs(spec);
+  await requireAccountOwner(ctx, orgId, target, spec);
   const bound = bindAction(
     target.source,
     input.tool,
     input.arguments,
     target.account,
+    { kind: target.kind },
   );
   if (bound.conversationId !== null) {
     const conversation = {
@@ -1041,8 +1774,11 @@ interface ShareSendTarget {
   connectionId: string;
   scope: ChannelReadScope;
   keyId: string;
-  /** The person the worker acts as: whoever created the key. */
-  actor: () => Promise<string>;
+  /**
+   * The person the worker acts as (whoever created the key) and, from a
+   * virtual connection, who asked for the send.
+   */
+  actor: () => Promise<WorkerActor>;
   /** Who is refused, how a conversation out of reach and an unlinked connection read. */
   who: string;
   outOfScope: string;
@@ -1063,8 +1799,9 @@ interface ShareSendTarget {
  * message of that conversation, when the action names one). The worker gets
  * arguments Studio wrote, sends as the connection's account, acts as the
  * person who created the key (it takes no other viewer) and, for a queued
- * message, records the key as its `source`. The caller has already checked
- * the key may send.
+ * message, records the key as its `source` and, from a virtual connection,
+ * who asked as `_on_behalf_of`. The caller has already checked the key may
+ * send.
  */
 async function sendThroughShareKey(
   input: z.infer<typeof ActionInput>,
@@ -1084,8 +1821,14 @@ async function sendThroughShareKey(
     input.tool,
     input.arguments,
     target.account,
-    { share: true, who: key.who },
+    { share: true, who: key.who, kind: target.kind },
   );
+  // A key used directly has no organization's files: not a virtual connection.
+  if (bound.spec.virtualOnly && !key.files) {
+    throw new Error(
+      `${key.who} can only run '${input.tool}' from a channel added in an organization.`,
+    );
+  }
   const conversation = {
     connectionId: key.connectionId,
     conversationId: bound.conversationId ?? "",
@@ -1131,9 +1874,14 @@ async function sendThroughShareKey(
     );
   } catch (error) {
     // Another organization holds the key: it learns that the send failed,
-    // not how the owner's channel is set up.
-    if (error instanceof WorkerRefusal) {
-      throw new Error("The channel didn't take this message.");
+    // not how the owner's channel is set up. A founder's tool's refusal is
+    // about that organization's own DM: what to tell the founder, ids out.
+    if (error instanceof ChannelRefusal) {
+      throw new Error(
+        bound.spec.virtualOnly
+          ? error.message
+          : "The channel didn't take this message.",
+      );
     }
     throw error;
   }
@@ -1142,15 +1890,35 @@ async function sendThroughShareKey(
 
 const VIRTUAL_READ_ONLY = "This channel can't send messages.";
 
-/** Who created the key behind a virtual connection: the worker acts as them. */
-const keyCreator = (ctx: StudioContext, origin: VirtualOrigin) => async () => {
-  const creator = await ctx.storage.users.findById(
-    origin.keyUserId,
-    origin.keyUserId,
-  );
-  if (!creator?.email) throw new Error(VIRTUAL_READ_ONLY);
-  return creator.email;
-};
+/**
+ * Who asked for a virtual send, as the worker records it next to the
+ * message: the caller's email (or user id) and the org they called from.
+ * Only a record: a caller without either still sends.
+ */
+async function askedBy(ctx: StudioContext): Promise<string | undefined> {
+  const userId = getUserId(ctx);
+  const who =
+    (await callerEmail(ctx).catch(() => undefined)) ??
+    (userId ? `user ${userId}` : undefined);
+  if (!who) return undefined;
+  const org = ctx.organization?.slug ?? ctx.organization?.id;
+  return org ? `${who} (org ${org})` : who;
+}
+
+/**
+ * Who created the key behind a virtual connection: the worker acts as them,
+ * and records the caller who asked.
+ */
+const keyCreator =
+  (ctx: StudioContext, origin: VirtualOrigin) =>
+  async (): Promise<WorkerActor> => {
+    const creator = await ctx.storage.users.findById(
+      origin.keyUserId,
+      origin.keyUserId,
+    );
+    if (!creator?.email) throw new Error(VIRTUAL_READ_ONLY);
+    return { viewer: creator.email, onBehalfOf: await askedBy(ctx) };
+  };
 
 /**
  * A send from a virtual connection: the same check as a request made with
@@ -1163,8 +1931,8 @@ async function sendThroughVirtual(
   origin: VirtualOrigin | undefined,
 ) {
   if (!origin?.scope.canSend) throw new Error(VIRTUAL_READ_ONLY);
-  // The worker records the key, which names neither who used it nor from
-  // where; this line is the record of which member of which org sent.
+  // The worker records the key as the message's source and the caller's
+  // email and org slug as `on_behalf_of`; this line keeps their ids.
   console.info(
     JSON.stringify({
       event: "channels_virtual_send",
@@ -1187,10 +1955,100 @@ async function sendThroughVirtual(
   });
 }
 
+/**
+ * The org's channels added with a key that may send into one of these
+ * conversations: the key permits sending and reads the conversation in the
+ * issuing organization.
+ */
+async function virtualHolding(
+  ctx: StudioContext,
+  orgId: string,
+  named: { source: string; conversationId: string }[],
+): Promise<string[]> {
+  const rows = (
+    await ctx.storage.channels.listVirtualConnections(orgId)
+  ).filter((row) => named.some((n) => n.source === row.source));
+  if (rows.length === 0) return [];
+  const origins = await resolveVirtual(ctx, orgId, rows, SHARE_KEY_SEND_TOOL);
+  const held = await Promise.all(
+    rows.map(async (row) => {
+      const origin = origins.get(row.id);
+      if (!origin?.scope.canSend) return false;
+      for (const { source, conversationId } of named) {
+        if (
+          source === row.source &&
+          (await ctx.storage.channels.holdsConversation(
+            origin.organizationId,
+            { connectionId: origin.connectionId, conversationId },
+            origin.scope,
+          ))
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }),
+  );
+  return rows.filter((_, i) => held[i]).map((row) => row.id);
+}
+
+/**
+ * The connection a send goes through when the caller names only the
+ * conversation, in the tool's own argument (`group_jid`, `chat`,
+ * `channel_id`, `conversation_id`): the one this caller can send through
+ * that holds it. For a member, a linked connection of the org or a channel
+ * added with a key that sends there; for a share key, a linked connection
+ * of the issuing org where the key reads the conversation. None or several
+ * is refused. The send then runs every check it runs with `connection_id`
+ * given, so leaving it out reaches nothing more.
+ */
+async function connectionOfConversation(
+  ctx: StudioContext,
+  orgId: string,
+  scope: ShareScope | null,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const named = conversationsNamed(tool, args);
+  if (named.length === 0) {
+    const argsOf = conversationArgs(tool);
+    throw new Error(
+      argsOf.length > 0
+        ? `Pass connection_id, or name the conversation in 'arguments' (${argsOf.map((a) => `${a.arg} on ${a.source}`).join(", ")}).`
+        : `'${tool}' names no conversation: pass connection_id.`,
+    );
+  }
+  const found = [
+    ...(await ctx.storage.channels.connectionsHolding(orgId, named, scope)),
+    // A share key gets no channel this org added with a key.
+    ...(scope ? [] : await virtualHolding(ctx, orgId, named)),
+  ];
+  const [only] = found;
+  if (only !== undefined && found.length === 1) return only;
+  if (found.length === 0) {
+    throw new Error(
+      "No channel connection you can send through holds that conversation: check its id (CHANNELS_CONVERSATION_LIST) or pass connection_id.",
+    );
+  }
+  const names = new Map(
+    (await ctx.storage.channels.listConnections(orgId, scope)).map((c) => [
+      c.id,
+      forScope(c, scope).name,
+    ]),
+  );
+  const candidates = found.map((id) => {
+    const name = names.get(id);
+    return name ? `${id} (${name})` : id;
+  });
+  throw new Error(
+    `That conversation is in ${found.length} channel connections you can send through: pass connection_id, one of ${candidates.join(", ")}.`,
+  );
+}
+
 export const CHANNELS_ACTION_LIST = defineTool({
   name: "CHANNELS_ACTION_LIST",
   description:
-    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions with CHANNELS_ACTION_SEND and the others with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions.",
+    "List what can be run on a channel connection's account at its worker (send a message, pick what it indexes, its settings…), with each action's input schema and the capability it needs. The account is always the connection's: the schemas leave it out. Run `channels:send` actions and `channels:read` ones (a live read at the source, such as a Jira issue's transitions) with CHANNELS_ACTION_SEND (which also takes just the conversation, without `connection_id`), and `channels:manage` ones with CHANNELS_ACTION_CALL. Only a connection a deployment admin linked to the channels hub has actions. On a person's own account (a Google Chat, Teams or paired WhatsApp login), the actions that choose what it ingests are `owner_only`: only `owner`, who connected it, runs them.",
   annotations: {
     title: "List Channel Actions",
     readOnlyHint: true,
@@ -1204,10 +2062,27 @@ export const CHANNELS_ACTION_LIST = defineTool({
       z.object({
         name: z.string(),
         description: z.string().nullable(),
-        scope: z.enum(["channels:send", "channels:manage"]),
+        scope: z.enum(["channels:send", "channels:read", "channels:manage"]),
+        /**
+         * Only the person who connected the account runs it (`owner`): it
+         * chooses what a person's own account ingests.
+         */
+        owner_only: z.boolean(),
         input_schema: z.unknown(),
       }),
     ),
+    /**
+     * Who connected the account, when it is one person's own login: their
+     * name in this organization (null when they aren't a member) and whether
+     * it is you. Null on a bot's account, or while Studio doesn't know yet.
+     */
+    owner: z
+      .object({
+        email: z.string(),
+        name: z.string().nullable(),
+        you: z.boolean(),
+      })
+      .nullable(),
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
@@ -1223,29 +2098,45 @@ export const CHANNELS_ACTION_LIST = defineTool({
       // All a virtual connection can do is send into a conversation, when
       // its key allows it and the connection it sends through is linked.
       const origin = origins.get(virtual.id);
-      if (!origin?.scope.canSend) return { actions: [] };
+      if (!origin?.scope.canSend) return { actions: [], owner: null };
       const target = await ctx.storage.channels.actionTarget(
         origin.organizationId,
         origin.connectionId,
       );
-      if (!target?.linked) return { actions: [] };
+      if (!target?.linked) return { actions: [], owner: null };
       return {
         actions: listedActions(
           target.source,
-          await listWorkerTools(target.source),
-          { share: true },
+          await providerOf(target.source).listTools(),
+          { share: true, virtual: true },
         ),
+        owner: null,
       };
     }
-    const { source } = await actionTarget(ctx, org.id, input.connection_id);
-    return { actions: listedActions(source, await listWorkerTools(source)) };
+    const target = await actionTarget(ctx, org.id, input.connection_id);
+    const actions = listedActions(
+      target.source,
+      await target.provider.listTools(),
+      { kind: target.kind },
+    );
+    const owner = actions.some((a) => a.owner_only)
+      ? await accountOwner(ctx, org.id, target)
+      : null;
+    return {
+      actions,
+      owner: owner && {
+        email: owner.email,
+        name: owner.member?.name ?? null,
+        you: owner.you,
+      },
+    };
   },
 });
 
 export const CHANNELS_ACTION_CALL = defineTool({
   name: "CHANNELS_ACTION_CALL",
   description:
-    "Run one of the setup actions CHANNELS_ACTION_LIST shows for a channel connection (what it indexes, its settings, reconnecting…), as you, on the connection's own account: `arguments` can't name another. Sending goes through CHANNELS_ACTION_SEND.",
+    "Run one of the setup actions CHANNELS_ACTION_LIST shows for a channel connection (what it indexes, its settings, reconnecting…), as you, on the connection's own account: `arguments` can't name another. An `owner_only` action runs only for the person who connected the account. Sending and live reads (`channels:send` and `channels:read` actions) go through CHANNELS_ACTION_SEND.",
   annotations: {
     title: "Run Channel Action",
     readOnlyHint: false,
@@ -1264,9 +2155,9 @@ export const CHANNELS_ACTION_CALL = defineTool({
       "This channel has no setup actions.",
     );
     return runAction(input, ctx, org.id, (spec) => {
-      if (spec.scope === "channels:send") {
+      if (spec.scope !== "channels:manage") {
         throw new Error(
-          `'${input.tool}' sends or changes what was sent: run it with CHANNELS_ACTION_SEND.`,
+          `'${input.tool}' sends, changes what was sent or reads the channel live: run it with CHANNELS_ACTION_SEND.`,
         );
       }
     });
@@ -1276,7 +2167,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection of this organization, as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key; `tool` is one of what CHANNELS_ACTION_LIST shows for it, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us): send_message {group_jid, text, reply_to?, and an image as image_path or image}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. `image` in base64 also works, checked the same way with its type read from the bytes, and is the only way for a share key (a channel added with a key reads your own organization's files). A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads; on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file.",
+    "Send, edit or cancel a message through a channel connection of this organization, or run a live read on it (a `channels:read` action), as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack or jira `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us; on a Cloud API number also its customer chats, <digits>@s.whatsapp.net, for send_message): send_message {group_jid, text, reply_to?, image_path?}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. Studio takes no image in base64 (`image`). A channel added with a key sends `image_path` from your own organization's files; a share key used directly sends no image. A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads (and, from a connection added with a key, on a WhatsApp Cloud API number's DM: invite {chat, phone}, daily_ready {chat, image_url, preview_url, summary}, daily_mute {chat, muted}, preview_link {chat, preview_url}); on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file. On jira (a conversation is a board, `board:<id>`; an issue is its thread, root message `issue:<id>`): send_message {conversation_id, thread, text} comments on the issue, and transition_issue, assign_issue, edit_labels, add_remote_link, create_issue, plus the reads list_transitions and search_issues, as CHANNELS_ACTION_LIST shows them; a key sends only send_message.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -1284,20 +2175,32 @@ export const CHANNELS_ACTION_SEND = defineTool({
     idempotentHint: false,
     openWorldHint: true,
   },
-  inputSchema: ActionInput,
+  inputSchema: SendInput,
   outputSchema: ActionOutput,
-  handler: async (input, ctx) => {
+  handler: async (sent, ctx) => {
     const { org, scope } = await channelsRead(ctx);
+    if (scope && !scope.canSend) {
+      throw new Error("A shared channels key can only read.");
+    }
+    const input = {
+      ...sent,
+      connection_id:
+        sent.connection_id ??
+        (await connectionOfConversation(
+          ctx,
+          org.id,
+          scope,
+          sent.tool,
+          sent.arguments,
+        )),
+    };
     if (scope) {
-      if (!scope.canSend) {
-        throw new Error("A shared channels key can only read.");
-      }
       return sendThroughShareKey(input, ctx, {
         organizationId: org.id,
         connectionId: input.connection_id,
         scope,
         keyId: ctx.auth.apiKey?.id ?? "",
-        actor: () => viewerEmail(ctx),
+        actor: async () => ({ viewer: await viewerEmail(ctx) }),
         who: "A shared channels key",
         outOfScope: OUT_OF_SCOPE,
         unverified: UNVERIFIED,
@@ -1315,10 +2218,11 @@ export const CHANNELS_ACTION_SEND = defineTool({
     if (virtual) {
       return sendThroughVirtual(input, ctx, origins.get(virtual.id));
     }
+    // `channels:read` actions run for whoever runs sends: no new access.
     return runAction(input, ctx, org.id, (spec) => {
-      if (spec.scope !== "channels:send") {
+      if (spec.scope === "channels:manage") {
         throw new Error(
-          `'${input.tool}' isn't a send action: run it with CHANNELS_ACTION_CALL.`,
+          `'${input.tool}' is a setup action: run it with CHANNELS_ACTION_CALL.`,
         );
       }
     });
@@ -1456,10 +2360,45 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
   },
 });
 
+export const CHANNELS_CONVERSATION_DISPATCHER_SET = defineTool({
+  name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
+  description:
+    "Turn a channel conversation's dispatcher on or off. With it on, and the organization's channel dispatcher enabled, messages addressed to the channel's bot in it (a DM, a mention, a reply to it) are handed to an agent. Turned on, it starts after the conversation's newest message: what was said before is not answered. Nothing dispatches yet; the switch is stored.",
+  annotations: {
+    title: "Set Channel Conversation Dispatcher",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    connection_id: z.string().min(1).max(100),
+    conversation_id: z.string().min(1).max(512),
+    enabled: z.boolean(),
+  }),
+  outputSchema: z.object({ dispatcher_enabled: z.boolean() }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(
+      ctx,
+      org.id,
+      input.connection_id,
+      "This channel's conversations are dispatched by the organization that shared them.",
+    );
+    const set = await ctx.storage.channels.setConversationDispatcher(org.id, {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+      enabled: input.enabled,
+    });
+    if (!set) throw new Error("Conversation not found");
+    return { dispatcher_enabled: input.enabled };
+  },
+});
+
 export const CHANNELS_SHARE_KEY_CREATE = defineTool({
   name: "CHANNELS_SHARE_KEY_CREATE",
   description:
-    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. With `can_send` the key also posts messages to those same conversations through CHANNELS_ACTION_SEND; they go out as the channel's bot, recorded under your name. Revoke it like any API key. The key is shown only this once.",
+    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. With `can_send` the key also posts messages to those same conversations through CHANNELS_ACTION_SEND; they go out as the channel's bot, recorded under your name. With `events`, new messages there also start the channel_message automations of the organization that adds the key. Revoke it like any API key. The key is shown only this once.",
   annotations: {
     title: "Create Channel Share Key",
     readOnlyHint: false,
@@ -1476,7 +2415,21 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       .describe(
         "Also let the key send messages to the conversations it reads. Off: read only.",
       ),
-    expires_in_days: z.number().int().min(1).max(3650).optional(),
+    events: z
+      .boolean()
+      .optional()
+      .describe(
+        "Also let new messages in the conversations it reads start the channel_message automations of the organization that adds the key. Off: that organization only reads.",
+      ),
+    expires_in_days: z
+      .number()
+      .int()
+      .min(1)
+      .max(API_KEY_MAX_EXPIRES_IN_DAYS)
+      .optional()
+      .describe(
+        `Days until the key expires, at most ${API_KEY_MAX_EXPIRES_IN_DAYS}. Omitted: it never expires.`,
+      ),
   }),
   outputSchema: z.object({
     id: z.string(),
@@ -1494,11 +2447,13 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
     if (known.length !== labelValueIds.length) {
       throw new Error("A label value isn't this organization's.");
     }
-    const permissions = {
-      self: input.can_send
-        ? [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL]
-        : SHARE_KEY_TOOLS,
-    };
+    const base = input.can_send
+      ? [...SHARE_KEY_TOOLS, SHARE_KEY_SEND_TOOL]
+      : SHARE_KEY_TOOLS;
+    const withFeed = { self: [...base, SHARE_KEY_FEED_TOOL] };
+    const permissions = (await ctx.access.canGrant(withFeed))
+      ? withFeed
+      : { self: base };
     if (!(await ctx.access.canGrant(permissions))) {
       throw new Error(
         "Insufficient privileges: a share key cannot read or send what you can't.",
@@ -1510,14 +2465,10 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       expiresIn: input.expires_in_days
         ? input.expires_in_days * 24 * 60 * 60
         : undefined,
-      metadata: {
-        channelsScope: {
-          labelValueIds,
-          visibility: "external",
-          ...(input.can_send ? { canSend: true } : {}),
-        },
-        organization: ctx.organization,
-      },
+      metadata: shareKeyMetadata(ctx.organization, labelValueIds, {
+        canSend: input.can_send === true,
+        events: input.events === true,
+      }),
     });
     const expiresAt = created.expiresAt
       ? new Date(created.expiresAt).toISOString()
@@ -1537,8 +2488,17 @@ const ShareKeySchema = z.object({
   /** The label value ids in its scope, including ones deleted since. */
   label_value_ids: z.array(z.string()),
   can_send: z.boolean(),
+  events: z.boolean(),
   expires_at: z.string().nullable(),
   created_at: z.string().nullable(),
+  /** The member who created it; null only when the row names no user. */
+  created_by: z
+    .object({
+      id: z.string(),
+      name: z.string().nullable(),
+      email: z.string().nullable(),
+    })
+    .nullable(),
 });
 
 const isoOf = (value: unknown): string | null => {
@@ -1563,29 +2523,57 @@ function asShareKey(key: ApiKeyRecord, orgId: string) {
     // A malformed scope reads nothing, and is listed as reading nothing.
     label_value_ids: scope.success ? scope.data.labelValueIds : [],
     can_send: scope.success && scope.data.canSend === true,
+    events: scope.success && scope.data.events === true,
     expires_at: isoOf(key.expiresAt),
     created_at: isoOf(key.createdAt),
   };
 }
 
 /**
- * One page of the caller's API keys that are share keys of this organization.
- * Better Auth lists a person's own keys, so another member's are not here.
+ * The organization for a share key list or revoke. These read the key table
+ * directly, so they refuse Studio JWTs here: those are minted for downstream
+ * MCP servers, which must not read or revoke keys (the bound auth client
+ * refuses them the same way).
  */
-async function ownShareKeys(
+async function shareKeyAdmin(ctx: StudioContext) {
+  const org = await channelsWrite(ctx);
+  if (ctx.auth.method === "studioJwt") {
+    throw new Error("Share keys can't be listed or revoked with a Studio JWT.");
+  }
+  return org;
+}
+
+/**
+ * One page of this organization's share keys, whoever created them. Anyone
+ * who may share manages every share key, so a member who left doesn't strand
+ * the conversations their keys expose.
+ */
+async function orgShareKeys(
   ctx: StudioContext,
   orgId: string,
   page: { limit?: number; cursor?: string | null },
 ) {
-  const { keys, nextCursor } = await ctx.boundAuth.apiKey.list({
-    organizationId: orgId,
-    match: (key) => asShareKey(key, orgId) !== null,
-    ...page,
-  });
+  const { keys, nextCursor } = await listApiKeysForOrganization(
+    ctx.authInstance,
+    orgId,
+    { match: (key) => asShareKey(key, orgId) !== null, ...page },
+  );
+  const creators = await apiKeyCreators(
+    ctx.authInstance,
+    keys.flatMap((key) => (key.userId ? [key.userId] : [])),
+  );
   return {
     keys: keys.flatMap((key) => {
       const shareKey = asShareKey(key, orgId);
-      return shareKey ? [shareKey] : [];
+      if (!shareKey) return [];
+      const created_by = key.userId
+        ? (creators.get(key.userId) ?? {
+            id: key.userId,
+            name: null,
+            email: null,
+          })
+        : null;
+      return [{ ...shareKey, created_by }];
     }),
     next_cursor: nextCursor,
   };
@@ -1594,7 +2582,7 @@ async function ownShareKeys(
 export const CHANNELS_SHARE_KEY_LIST = defineTool({
   name: "CHANNELS_SHARE_KEY_LIST",
   description:
-    "List the channel share keys you created in this organization, one page at a time (limit: default 50, max 200): the label values each reads through, whether it also sends, and when it expires. When next_cursor is not null, call again with cursor set to it for the next page. Key values are never shown again; other members' keys are not listed.",
+    "List every channel share key of this organization, one page at a time (limit: default 50, max 200): who created each, the label values it reads through, whether it also sends, and when it expires. When next_cursor is not null, call again with cursor set to it for the next page. Key values are never shown again.",
   annotations: {
     title: "List Channel Share Keys",
     readOnlyHint: true,
@@ -1613,15 +2601,15 @@ export const CHANNELS_SHARE_KEY_LIST = defineTool({
       ),
   }),
   handler: async (input, ctx) => {
-    const org = await channelsWrite(ctx);
-    return ownShareKeys(ctx, org.id, input);
+    const org = await shareKeyAdmin(ctx);
+    return orgShareKeys(ctx, org.id, input);
   },
 });
 
 export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
   name: "CHANNELS_SHARE_KEY_REVOKE",
   description:
-    "Revoke one of the channel share keys you created in this organization. It stops reading and sending at once and cannot be restored.",
+    "Revoke any channel share key of this organization, whoever created it. It stops reading and sending at once and cannot be restored.",
   annotations: {
     title: "Revoke Channel Share Key",
     readOnlyHint: false,
@@ -1632,12 +2620,16 @@ export const CHANNELS_SHARE_KEY_REVOKE = defineTool({
   inputSchema: z.object({ id: z.string().min(1).max(100) }),
   outputSchema: z.object({ revoked: z.boolean() }),
   handler: async (input, ctx) => {
-    const org = await channelsWrite(ctx);
-    // The caller's own key by id. Only a share key of this organization:
-    // other API keys have their own tool.
-    const key = await ctx.boundAuth.apiKey.get(input.id);
+    const org = await shareKeyAdmin(ctx);
+    // Only a share key of this organization: other API keys stay with their
+    // owner and have their own tool.
+    const key = await getApiKeyForOrganization(
+      ctx.authInstance,
+      org.id,
+      input.id,
+    );
     if (!key || !asShareKey(key, org.id)) return { revoked: false };
-    await ctx.boundAuth.apiKey.delete(input.id);
+    await deleteApiKeyForOrganization(ctx.authInstance, org.id, input.id);
     return { revoked: true };
   },
 });

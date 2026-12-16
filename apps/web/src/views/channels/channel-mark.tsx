@@ -8,6 +8,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import { MessageChatSquare, VideoRecorder } from "@untitledui/icons";
 import type { ReactNode } from "react";
 import { DiscordIcon } from "@/components/icons/discord-icon";
+import { JiraIcon } from "@/components/icons/jira-icon";
 import { channelName } from "@/lib/channel-accounts";
 
 /** simple-icons paths (CC0), as the hub's channel-logo uses them. */
@@ -50,6 +51,10 @@ const MARKS: Record<string, { color: string; glyph: ReactNode }> = {
   teams: {
     color: "#5059c9",
     glyph: <MessageChatSquare className="size-[62%]" />,
+  },
+  jira: {
+    color: "#0052cc",
+    glyph: <JiraIcon className="size-[58%] fill-white" />,
   },
 };
 

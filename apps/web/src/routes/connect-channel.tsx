@@ -20,6 +20,10 @@ import { authClient } from "@/lib/auth-client";
 import { channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
+import {
+  ChannelTakeoverScreen,
+  useChannelTakeover,
+} from "./connect/channel-takeover";
 
 /** Back to the channels service: the server only accepts its own origin; never a script URL here. */
 function goBack(url: string) {
@@ -74,11 +78,13 @@ export default function ConnectChannelRoute() {
   const session = authClient.useSession();
   const user = session.data?.user ?? null;
 
+  // A link for an org Studio made for the account hands it over instead.
+  const takeover = useChannelTakeover(org, claimId);
   const claim = useQuery({
     queryKey: KEYS.channelAccountClaim(org, claimId, user?.id ?? null),
     queryFn: () =>
       callStudioTool(org, "CHANNEL_ACCOUNT_CLAIM_GET", { id: claimId }),
-    enabled: !!user,
+    enabled: !!user && !takeover.isPending && !takeover.data?.takeover,
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -121,6 +127,17 @@ export default function ConnectChannelRoute() {
     );
   }
 
+  if (takeover.isPending) return <CenteredSpinner />;
+  if (takeover.data?.takeover) {
+    return (
+      <ChannelTakeoverScreen
+        org={org}
+        claimId={claimId}
+        takeover={takeover.data}
+        onDone={async ({ returnUrl }) => goBack(returnUrl)}
+      />
+    );
+  }
   if (claim.isPending || connect.isSuccess) return <CenteredSpinner />;
 
   if (claim.isError) {

@@ -62,6 +62,13 @@ export interface GitConfig {
 export interface PackageManagerConfig {
   readonly name: PackageManager;
   readonly path?: string;
+  /**
+   * Replaces the package manager's install command; runs in `path`. "" clears
+   * an override (absent keeps the current one, like every other field).
+   */
+  readonly installCommand?: string;
+  /** Replaces the main app's dev-script lookup; runs in `path`. "" clears it. */
+  readonly devCommand?: string;
 }
 
 export interface Application {

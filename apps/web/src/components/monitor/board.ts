@@ -205,23 +205,27 @@ export function ordersSourceState(
   return storesConfirmed ? "partial" : "live";
 }
 
+/** The platforms the Monitor can connect a store through, each with its own line. */
 const PLATFORMS: readonly OrderMonitorPlatform[] = ["vtex", "shopify"];
 
 /**
  * The platforms behind the orders source: the monitored stores', else, while
- * there is none, the store connections'. A Shopify connection counts only with
- * the org's Shopify monitor on. With nothing to go by, the source is whatever
- * can be connected: VTEX, and Shopify too with the monitor on.
+ * there is none, the store connections'. A Shopify or Wake connection counts
+ * only with the org's monitor of that platform on. With nothing to go by, the
+ * source is whatever can be connected here: VTEX, and Shopify too with its
+ * monitor on. Wake has no connect line yet, so it never stands in for nothing.
  */
 export function ordersPlatforms(
   stores: readonly OrderMonitorPlatform[],
   connections: Record<OrderMonitorPlatform, number>,
   shopifyMonitor: boolean,
+  wakeMonitor = false,
 ): OrderMonitorPlatform[] {
-  const platforms = PLATFORMS.filter((platform) =>
+  const monitored = { vtex: true, shopify: shopifyMonitor, wake: wakeMonitor };
+  const platforms = (["vtex", "shopify", "wake"] as const).filter((platform) =>
     stores.length > 0
-      ? stores.includes(platform)
-      : connections[platform] > 0 && (platform === "vtex" || shopifyMonitor),
+      ? stores.some((s) => (s ?? "vtex") === platform)
+      : connections[platform] > 0 && monitored[platform],
   );
   if (platforms.length > 0) return platforms;
   return shopifyMonitor ? [...PLATFORMS] : ["vtex"];
@@ -250,8 +254,7 @@ export function ordersByPlatform(
   return PLATFORMS.map((platform) => ({
     platform,
     state: ordersSourceState(
-      stores.filter((s) => (s === "shopify") === (platform === "shopify"))
-        .length,
+      stores.filter((s) => (s ?? "vtex") === platform).length,
       connections[platform],
       storesConfirmed,
     ),
@@ -312,6 +315,7 @@ export function ordersSource({
   connections,
   storesConfirmed,
   shopifyMonitor,
+  wakeMonitor = false,
   lastEvaluated,
 }: {
   /** The platform of each store in the monitor. */
@@ -319,6 +323,7 @@ export function ordersSource({
   connections: readonly StoreConnection[];
   storesConfirmed: boolean;
   shopifyMonitor: boolean;
+  wakeMonitor?: boolean;
   /** When the sweep last judged any of the stores. */
   lastEvaluated?: string;
 }): SourceRow {
@@ -326,12 +331,23 @@ export function ordersSource({
     (c) =>
       isOf(c, "vtex") ||
       (isOf(c, "shopify") &&
-        countsAsShopifyStore(c.configuration_state, shopifyMonitor)),
+        countsAsShopifyStore(c.configuration_state, shopifyMonitor)) ||
+      (wakeMonitor && isOf(c, "wake")),
   );
   const shopify = commerce.filter((c) => isOf(c, "shopify"));
-  const vtex = commerce.filter((c) => !isOf(c, "shopify"));
-  const counts = { vtex: vtex.length, shopify: shopify.length };
-  const platforms = ordersPlatforms(stores, counts, shopifyMonitor);
+  const wake = commerce.filter((c) => isOf(c, "wake"));
+  const vtex = commerce.filter((c) => !isOf(c, "shopify") && !isOf(c, "wake"));
+  const counts = {
+    vtex: vtex.length,
+    shopify: shopify.length,
+    wake: wake.length,
+  };
+  const platforms = ordersPlatforms(
+    stores,
+    counts,
+    shopifyMonitor,
+    wakeMonitor,
+  );
   const provider = orderMonitorPlatformNames(platforms);
   const live = stores.length > 0;
   return {
@@ -359,8 +375,11 @@ export function ordersSource({
         : null,
     lastEventAt: live ? (lastEvaluated ?? null) : null,
     lakeRows: null,
-    // A Shopify source shows Shopify's icon, not the first store connection's.
-    icon: (platforms.includes("vtex") ? commerce[0] : shopify[0])?.icon ?? null,
+    // A source shows its first platform's icon, not the first store connection's.
+    icon:
+      { vtex: commerce[0], shopify: shopify[0], wake: wake[0] }[
+        platforms[0] ?? "vtex"
+      ]?.icon ?? null,
   };
 }
 

@@ -55,6 +55,8 @@ export const settings = {
   "settings.jira.boardSearchPlaceholder": "Search boards…",
   "settings.jira.noBoardsMatch": "No board matches that search",
   "settings.jira.loadingBoards": "Loading boards…",
+  "settings.jira.boardsTruncated":
+    "This site has more than 1,000 boards. Only the first 1,000 are listed.",
   "settings.jira.enabledLabel": "Integration enabled",
   "settings.jira.enabledDescription":
     "While off, cards moving on the board are ignored.",
@@ -161,6 +163,8 @@ export const settings = {
   "settings.repositories.githubFilterRepos": "Search repositories",
   "settings.repositories.githubNoRepos":
     "No repositories available to authorize.",
+  "settings.repositories.githubNoAdminRepos":
+    "You can see repositories in {account}, but you are not an admin of any of them, and GitHub only lets repository admins share access. Ask an owner of {account} or an admin of the repository to connect it, or to make you an admin of the repository.",
   "settings.repositories.githubSearchNoMatches":
     "No repositories match your search.",
   "settings.repositories.githubAccessChanged":
@@ -637,7 +641,7 @@ export const settings = {
   "settings.agentTools.chatHarnessCodexTitle":
     "Use Codex for new sandbox chats",
   "settings.agentTools.chatHarnessCodexDescription":
-    "New chats run with Codex for members who link their ChatGPT subscription in AI Providers, or for everyone when a Responses API provider is connected. Other chats use Claude Code. Existing chats keep their runtime.",
+    "New chats run with Codex for members who link their ChatGPT subscription in AI Providers, or for everyone when a Responses API provider is connected. With this off, members who link ChatGPT and no Claude or Copilot plan still get Codex. Other chats use Claude Code. Existing chats keep their runtime.",
   "settings.codexSubscription.connect": "Link",
   "settings.codexSubscription.connected": "ChatGPT subscription linked",
   "settings.codexSubscription.disconnect": "Disconnect",
@@ -929,6 +933,10 @@ export const settings = {
   "settings.orgRoleDetail.cancel": "Cancel",
   "settings.orgRoleDetail.createRole": "Create role",
   "settings.orgRoleDetail.enabledCount": "{enabledCount}/{total} enabled",
+  "settings.orgRoleDetail.excluded": "Excluded",
+  "settings.orgRoleDetail.excludedTools": "Excluded tools",
+  "settings.orgRoleDetail.excludedToolsDescription":
+    "Denied to this role even where a grant covers them: {tools}",
   "settings.orgRoleDetail.failedToSaveRole": "Failed to save role",
   "settings.orgRoleDetail.general": "General",
   "settings.orgRoleDetail.grantFullAccessToAllFeaturesBelow":
@@ -958,6 +966,8 @@ export const settings = {
   "settings.orgRoleDetail.roleCreatedSuccessfully":
     "Role created successfully!",
   "settings.orgRoleDetail.roleName": "Role name",
+  "settings.orgRoleDetail.removedUnknownTools":
+    "Removed tools Studio no longer has: {tools}",
   "settings.orgRoleDetail.roleNameIsRequired": "Role name is required",
   "settings.orgRoleDetail.roleUpdatedSuccessfully":
     "Role updated successfully!",
@@ -1254,8 +1264,6 @@ export const settings = {
   "settings.infraBilling.pickASite": "Select at least one site.",
   "settings.infraBilling.tooManySites":
     "Showing the first {count} sites. Select specific sites to see the rest.",
-  "settings.infraBilling.multipleTeams":
-    "These sites are billed by {count} legacy teams. Each team's plan and invoices are listed under Invoices.",
   "settings.infraBilling.noTeam":
     "These sites aren't linked to a legacy billing team.",
   "settings.infraBilling.partialTeam":
@@ -1266,15 +1274,21 @@ export const settings = {
   "settings.infraBilling.warehouseUnavailable":
     "Usage data couldn't be read, so the figures below are incomplete.",
   "settings.infraBilling.summaryTitle": "Summary",
+  "settings.infraBilling.billingTitle": "Billing",
+  "settings.infraBilling.openBalance": "Open balance",
+  "settings.infraBilling.nextDue": "Next due date",
+  "settings.infraBilling.nothingOpen": "Nothing due",
+  "settings.infraBilling.overdueCount": "{count} overdue",
+  "settings.infraBilling.showAllInvoices": "Show all {count} invoices",
+  "settings.infraBilling.showFewerInvoices": "Show fewer",
+  "settings.infraBilling.requestsDescriptionWithRatio":
+    "CDN and shared infrastructure requests. {ratio} per pageview.",
   "settings.infraBilling.metricsTitle": "Metrics",
-  "settings.infraBilling.invoicesTitle": "Invoices",
-  "settings.infraBilling.detailsTitle": "Billing details",
   "settings.infraBilling.currentPlan": "Current plan",
   "settings.infraBilling.nextBilling": "Next billing",
   "settings.infraBilling.manageButton": "Manage",
   "settings.infraBilling.portalError":
     "Couldn't open billing portal: {message}",
-  "settings.infraBilling.requestsPerPageview": "Requests per pageview",
   "settings.infraBilling.plan.free": "Free",
   "settings.infraBilling.plan.pro": "Pro",
   "settings.infraBilling.plan.enterprise": "Enterprise",

@@ -24,4 +24,17 @@ describe("DBOS worker queue selection", () => {
     }
     expect(runQueues).not.toContain("PROJECTOR_QUEUE");
   });
+
+  test("worker pods run channel events, and a shutdown hands off those it left", async () => {
+    const source = await Bun.file(
+      new URL("./index.ts", import.meta.url),
+    ).text();
+    const runQueues = source.match(/const RUN_QUEUES = \[([\s\S]*?)\]/)?.[1];
+    expect(runQueues).toContain("CHANNEL_EVENTS_QUEUE");
+    const handedOff = source.match(
+      /const HANDED_OFF_QUEUES = \[([\s\S]*?)\]/,
+    )?.[1];
+    expect(handedOff).toContain("THREAD_GATE_QUEUE");
+    expect(handedOff).toContain("CHANNEL_EVENTS_QUEUE");
+  });
 });

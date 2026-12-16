@@ -176,6 +176,8 @@ type Metadata = {
     port: string;
     path?: string | null;
     apps?: { path: string }[];
+    installCommand?: string | null;
+    devCommand?: string | null;
   };
   sandboxMap?: SandboxMap;
 };
@@ -584,7 +586,58 @@ describe("SANDBOX_START", () => {
       port: "4321",
       path: "apps/web",
       apps: null,
+      installCommand: null,
+      devCommand: null,
     });
+  });
+
+  it("sends install/dev overrides in the workload and snapshots them", async () => {
+    mockEnsure.mockImplementation(async () => ({
+      handle: "vm_xyz",
+      workdir: "/app",
+      previewUrl: "https://stub.preview/",
+      warmPoolAdopted: false,
+      provider: "kubernetes",
+    }));
+    const metadata: Metadata = {
+      ...BASE_METADATA,
+      runtime: {
+        selected: "yarn",
+        port: "3000",
+        path: "apps/web",
+        installCommand: "  bun install --filter web --linker hoisted ",
+        devCommand: "bun run dev",
+      },
+    };
+    const updateSpy = mock(async () => {});
+    const ctx = makeCtx({
+      virtualMcp: makeVirtualMcp(ORG_ID, metadata),
+      updateSpy,
+    });
+
+    await SANDBOX_START.handler({ virtualMcpId: VMCP_ID, branch: BRANCH }, ctx);
+
+    const [, opts] = mockEnsure.mock.calls[0]! as [SandboxId, EnsureOptions];
+    expect(opts.workload).toEqual({
+      runtime: "node",
+      packageManager: "yarn",
+      devPort: 3000,
+      packageManagerPath: "apps/web",
+      installCommand: "bun install --filter web --linker hoisted",
+      devCommand: "bun run dev",
+    });
+    const updated = (
+      (updateSpy.mock.calls as unknown[][])[0]![2] as {
+        metadata: { sandboxMap: SandboxMap };
+      }
+    ).metadata;
+    const stored = (
+      updated.sandboxMap[USER_ID]?.[BRANCH] as Record<string, unknown>
+    )?.["agent-sandbox"] as SandboxRecord | undefined;
+    expect(stored?.startedWith?.installCommand).toBe(
+      "bun install --filter web --linker hoisted",
+    );
+    expect(stored?.startedWith?.devCommand).toBe("bun run dev");
   });
 
   it("sends and snapshots extra apps only when multi_app_preview is on", async () => {
@@ -677,6 +730,8 @@ describe("SANDBOX_START", () => {
       port: null,
       path: null,
       apps: null,
+      installCommand: null,
+      devCommand: null,
     });
   });
 

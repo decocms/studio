@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { UrlSlugSchema } from "../../url-slug";
 import { THREAD_RUNTIMES } from "../../thread/session-runtime";
+import { RUNTIME_COMMAND_MAX, VM_SIZES } from "../../runtime-defaults";
 
 /**
  * Virtual MCP connection schema - defines which connection and tools/resources/prompts are included
@@ -474,6 +475,29 @@ const RuntimeMetadataSchema = z.object({
     .describe(
       "Additional monorepo apps previewed beside the one at `path`, each run by its own dev server on the main app's install. Started only when the organization's `multi_app_preview` flag is on.",
     ),
+  installCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that replaces the package manager's install (e.g. installing one workspace of a monorepo). Runs in `path` (repo root when unset). Null/absent/blank means the package manager's default install.",
+    ),
+  devCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that starts the main app's dev server instead of the package manager's `dev`/`start` script. Runs in `path` (repo root when unset) and must bind to $PORT. Null/absent/blank means the script lookup.",
+    ),
+  vmSize: z
+    .enum(VM_SIZES)
+    .nullable()
+    .optional()
+    .describe(
+      "Size of the Freestyle VM a new sandbox runs on: `medium` (4 vCPU, 8 GiB, 32 GB disk) or `small` (2 vCPU, 4 GiB, 32 GB disk). Null/absent means `medium`. A sandbox keeps the size it was created with; Kubernetes sandboxes ignore it.",
+    ),
   env: z
     .array(RuntimeEnvEntrySchema)
     .max(RUNTIME_ENV_MAX)
@@ -579,10 +603,22 @@ const SandboxRecordShape = {
         .describe(
           "Extra app paths the sandbox was given at SANDBOX_START; null when none were sent.",
         ),
+      installCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "metadata.runtime.installCommand at the time of SANDBOX_START",
+        ),
+      devCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("metadata.runtime.devCommand at the time of SANDBOX_START"),
     })
     .optional()
     .describe(
-      "Snapshot of metadata.runtime fields (selected/port/path/apps) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
+      "Snapshot of metadata.runtime fields (selected/port/path/apps/installCommand/devCommand) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
     ),
 } satisfies z.ZodRawShape;
 
@@ -785,21 +821,6 @@ const fastPreviewInPlaceMetadataField = z
   );
 
 /**
- * Reusable `metadata.pullRequestDrafts` field — per-project opt-in layered on
- * Fast Preview. When on, picking an open pull request in the version switcher
- * opens it as a CMS draft on its branch, rendered on the pull request's deploy
- * preview (its code, the branch's content through `?__draft=`), instead of
- * starting a coding sandbox. Requires `fastPreview`; inert on its own.
- */
-const pullRequestDraftsMetadataField = z
-  .boolean()
-  .nullable()
-  .optional()
-  .describe(
-    "With Fast Preview on, open a pull request from the version switcher as a CMS draft rendered on its deploy preview, instead of a coding sandbox. Requires fastPreview.",
-  );
-
-/**
  * Reusable `metadata.previewServerUrl` field — the deployment the CMS preview
  * renders against. Usually the live production site, but any deco-runtime
  * deployment works (a local `https://localhost:3100` during development, a
@@ -948,7 +969,6 @@ const VirtualMcpMetadataFields = {
   fastPreview: fastPreviewMetadataField,
   releases: releasesMetadataField,
   fastPreviewInPlace: fastPreviewInPlaceMetadataField,
-  pullRequestDrafts: pullRequestDraftsMetadataField,
 } as const satisfies z.ZodRawShape;
 
 /**

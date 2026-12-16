@@ -12,7 +12,15 @@ import {
   IMPLEMENTER_SYSTEM_KEY,
   LINKED_CHATS_SYSTEM_KEY,
 } from "../automations/builtin";
+import {
+  type ChannelOrigin,
+  ChannelOriginSchema,
+} from "../channel-dispatch/conversation-card";
 import { isBoardRunThread } from "../tools/task-board/task-run-context";
+import {
+  assertValidAssignee,
+  isOrgMember,
+} from "../tools/task-board/validate-assignee";
 import { createAutomationsStorage } from "./automations";
 import type {
   Database,
@@ -348,8 +356,16 @@ export class TaskBoardStorage {
       : this.db.transaction().execute(fn);
   }
 
-  async list(organizationId: string): Promise<TaskBoardItem[]> {
-    const rows = await this.db
+  async list(
+    organizationId: string,
+    filter: {
+      /** Only the cards filed directly under this one. */
+      parentId?: string;
+      /** Only cards in one of these lanes. */
+      statuses?: readonly TaskBoardItemStatus[];
+    } = {},
+  ): Promise<TaskBoardItem[]> {
+    let query = this.db
       .selectFrom("task_board_items")
       .selectAll()
       .where("organization_id", "=", organizationId)
@@ -357,9 +373,15 @@ export class TaskBoardStorage {
       .where("dismissed_at", "is", null)
       // So is a Jira run's anchor: the issue lives in Jira, the item only
       // carries the run.
-      .where("source", "is", null)
-      .orderBy("sort_order", "asc")
-      .execute();
+      .where("source", "is", null);
+    if (filter.parentId !== undefined) {
+      query = query.where("parent_id", "=", filter.parentId);
+    }
+    if (filter.statuses !== undefined) {
+      if (filter.statuses.length === 0) return [];
+      query = query.where("status", "in", filter.statuses);
+    }
+    const rows = await query.orderBy("sort_order", "asc").execute();
 
     const items = rows.map((row) => this.itemFromDbRow(row));
     await this.attachRefs(items, organizationId);
@@ -802,6 +824,128 @@ export class TaskBoardStorage {
       .where("organization_id", "=", organizationId)
       .where("external_key", "is", null)
       .execute();
+  }
+
+  /**
+   * The newest card on the board holding `externalKey`, in any lane. The key
+   * is not unique (a done finding keeps it while a regression opens a new
+   * card), so the newest wins. Dismissed cards and Jira run anchors are off
+   * the board and never match. Conversation epics (`channel:` keys) share
+   * these semantics: a dismissed or deleted one is not found again.
+   */
+  async findByExternalKey(
+    organizationId: string,
+    externalKey: string,
+  ): Promise<TaskBoardItem | null> {
+    const row = await this.db
+      .selectFrom("task_board_items")
+      .selectAll()
+      .where("organization_id", "=", organizationId)
+      .where("external_key", "=", externalKey)
+      .where("dismissed_at", "is", null)
+      .where("source", "is", null)
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .executeTakeFirst();
+    if (!row) return null;
+    const item = this.itemFromDbRow(row);
+    await this.attachRefs([item], organizationId);
+    return item;
+  }
+
+  /**
+   * The open epic holding `externalKey` and owned by a member, created in the
+   * triage lane when the newest card with that key is not one. A board run
+   * claims an unowned card and runs a Super Agent one, so neither is reused
+   * and the owner may not be the Super Agent; nor is an epic that is done,
+   * archived, or owned by someone who has left the org. Concurrent calls for
+   * one key wait on an advisory lock, so they all return the same card.
+   */
+  async ensureEpicByExternalKey(
+    organizationId: string,
+    params: {
+      externalKey: string;
+      title: string;
+      createdBy: string;
+      assigneeId: string;
+    },
+  ): Promise<TaskBoardItem> {
+    if (!params.assigneeId || params.assigneeId === SUPER_AGENT_ASSIGNEE_ID) {
+      throw new Error("a keyed epic must be owned by a member");
+    }
+    await assertValidAssignee(
+      { db: this.db },
+      organizationId,
+      params.assigneeId,
+    );
+    return this.inTransaction(async (trx) => {
+      const lockKey = `task-board-external-key:${organizationId}:${params.externalKey}`;
+      await sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`.execute(
+        trx,
+      );
+      const storage = new TaskBoardStorage(trx);
+      const existing = await storage.findByExternalKey(
+        organizationId,
+        params.externalKey,
+      );
+      if (
+        existing?.isEpic &&
+        existing.status !== LANES.done &&
+        existing.status !== LANES.archive &&
+        existing.assigneeId &&
+        existing.assigneeId !== SUPER_AGENT_ASSIGNEE_ID &&
+        (await isOrgMember(trx, organizationId, existing.assigneeId))
+      ) {
+        return existing;
+      }
+      return storage.create({
+        organizationId,
+        title: params.title,
+        isEpic: true,
+        externalKey: params.externalKey,
+        assigneeId: params.assigneeId,
+        assignedBy: params.createdBy,
+        by: params.createdBy,
+      });
+    });
+  }
+
+  /**
+   * Record the channel message `cardId` was opened for, once: a card that
+   * already holds an origin keeps it. Returns the origin the card holds after
+   * the call, or null when the card is not in this org. Dispatcher code only;
+   * no tool exposes it.
+   */
+  async setChannelOrigin(
+    organizationId: string,
+    cardId: string,
+    origin: ChannelOrigin,
+  ): Promise<ChannelOrigin | null> {
+    const value = JSON.stringify(ChannelOriginSchema.parse(origin));
+    await this.db
+      .updateTable("task_board_items")
+      .set({ channel_origin: value })
+      .where("id", "=", cardId)
+      .where("organization_id", "=", organizationId)
+      .where("channel_origin", "is", null)
+      .execute();
+    return this.getChannelOrigin(organizationId, cardId);
+  }
+
+  /** Where `cardId`'s result goes back to, or null for a card no channel
+   *  opened. Never read from the description: that is editable. */
+  async getChannelOrigin(
+    organizationId: string,
+    cardId: string,
+  ): Promise<ChannelOrigin | null> {
+    const row = await this.db
+      .selectFrom("task_board_items")
+      .select("channel_origin")
+      .where("id", "=", cardId)
+      .where("organization_id", "=", organizationId)
+      .executeTakeFirst();
+    const parsed = ChannelOriginSchema.safeParse(row?.channel_origin);
+    return parsed.success ? parsed.data : null;
   }
 
   async listDismissedFindings(

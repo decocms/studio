@@ -167,6 +167,12 @@ func validateApplication(app *Application) string {
 				return reason
 			}
 		}
+		if reason := validateCommand("packageManager.installCommand", app.PackageManager.InstallCommand); reason != "" {
+			return reason
+		}
+		if reason := validateCommand("packageManager.devCommand", app.PackageManager.DevCommand); reason != "" {
+			return reason
+		}
 	}
 	if app.Port != nil {
 		p := *app.Port
@@ -176,6 +182,26 @@ func validateApplication(app *Application) string {
 	}
 	if app.Apps != nil {
 		return validateExtraApps(*app.Apps)
+	}
+	return ""
+}
+
+// MaxCommandLength caps an install/dev override. Studio enforces the same cap.
+const MaxCommandLength = 1000
+
+// validateCommand bounds an install/dev override. The command runs as the
+// sandbox user in a shell the tenant already controls (their package.json
+// scripts run there too), so this is about keeping the config sane, not about
+// containing the command.
+func validateCommand(field string, cmd *string) string {
+	if cmd == nil {
+		return ""
+	}
+	if len(*cmd) > MaxCommandLength {
+		return fmt.Sprintf("%s: at most %d characters", field, MaxCommandLength)
+	}
+	if strings.ContainsRune(*cmd, 0) {
+		return field + " must not contain NUL"
 	}
 	return ""
 }

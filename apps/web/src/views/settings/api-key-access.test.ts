@@ -69,8 +69,8 @@ describe("expiresInSeconds", () => {
     expect(expiresInSeconds("30")).toBe(30 * 86_400);
   });
 
-  it("omits the expiry for keys that never expire", () => {
-    expect(expiresInSeconds("never")).toBeUndefined();
+  it("sends null for keys that never expire, since an omitted expiry gets the default", () => {
+    expect(expiresInSeconds("never")).toBeNull();
   });
 });
 

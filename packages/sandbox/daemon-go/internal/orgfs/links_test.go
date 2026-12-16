@@ -222,6 +222,39 @@ func TestRepointForRunDoesNotBlockOtherCallsWhileWaitingForMounts(t *testing.T) 
 	}
 }
 
+// A wedged mount blocks even a mkdir for minutes. That call runs under `l.mu`,
+// so unbounded it held the repoint, every other org-fs caller and
+// WaitHomeReady's 90s budget for as long as the backend hung (21 minutes seen).
+func TestRepointGivesUpOnAWedgedMkdir(t *testing.T) {
+	appRoot := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), "config"))
+	homeMount := filepath.Join(appRoot, "org", "home")
+	statusPath := filepath.Join(t.TempDir(), "status.json")
+	raw, _ := json.Marshal(sidecarStatus{Mounts: []Mount{{Volume: "home", MountPath: homeMount}}})
+	if err := os.WriteFile(statusPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hang, entered := make(chan struct{}), make(chan struct{}, 1)
+	t.Cleanup(func() { close(hang) })
+	prevMkdir, prevBudget := mkdirAll, mountOpBudget
+	mkdirAll = func(string, os.FileMode) error { entered <- struct{}{}; <-hang; return nil }
+	mountOpBudget = 100 * time.Millisecond
+	t.Cleanup(func() { mkdirAll, mountOpBudget = prevMkdir, prevBudget })
+
+	l := &Links{AppRoot: appRoot, StatusPath: statusPath, ConfigPath: "unused"}
+	done := make(chan struct{})
+	go func() { l.RepointForRun("t1"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RepointForRun never returned: an unbounded mount call under l.mu")
+	}
+	if l.skillsReady() {
+		t.Fatal("skills counted as linked on a mount that never answered")
+	}
+	<-entered // the parked call read mkdirAll before the cleanup restores it
+}
+
 func TestExpectedRequiresSidecarEnv(t *testing.T) {
 	if (&Links{}).Expected() {
 		t.Error("org-fs expected with no sidecar env — every call would pay the mount wait")

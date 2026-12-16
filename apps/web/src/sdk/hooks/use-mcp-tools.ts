@@ -93,19 +93,48 @@ export function useMCPToolCall<TData = CallToolResult>({
   toolArguments,
   ...queryOptions
 }: UseMcpToolCallOptions<TData>): UseSuspenseQueryResult<TData, Error> {
-  const argsKey = JSON.stringify(toolArguments ?? {});
-
   return useSuspenseQuery<CallToolResult, Error, TData>({
     ...queryOptions,
-    queryKey: KEYS.mcpToolCall(client, toolName, argsKey),
-    queryFn: async () => {
-      const result = await client.callTool({
+    ...toolCallQuery(client, toolName, toolArguments),
+    staleTime: queryOptions.staleTime ?? 30000,
+  });
+}
+
+/**
+ * Non-suspense `useMCPToolCall` (same cache entry): `data` is undefined until
+ * the call answers, so the caller can render meanwhile — an MCP app view boots
+ * its iframe and gets the result when it lands.
+ */
+export function useMCPToolCallQuery({
+  client,
+  toolName,
+  toolArguments,
+}: Pick<
+  UseMcpToolCallOptions,
+  "client" | "toolName" | "toolArguments"
+>): UseQueryResult<CallToolResult, Error> {
+  return useQuery<CallToolResult, Error>({
+    ...toolCallQuery(client, toolName, toolArguments),
+    staleTime: 30000,
+  });
+}
+
+function toolCallQuery(
+  client: Client,
+  toolName: string,
+  toolArguments: Record<string, unknown> | undefined,
+) {
+  return {
+    queryKey: KEYS.mcpToolCall(
+      client,
+      toolName,
+      JSON.stringify(toolArguments ?? {}),
+    ),
+    queryFn: async () =>
+      (await client.callTool({
         name: toolName,
         arguments: toolArguments,
-      });
-      return result as CallToolResult;
-    },
-    staleTime: queryOptions.staleTime ?? 30000,
+      })) as CallToolResult,
     retry: false,
-  });
+  };
 }

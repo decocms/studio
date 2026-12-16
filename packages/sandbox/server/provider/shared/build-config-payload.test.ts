@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { buildConfigPayload, extraAppsPatch } from "./build-config-payload";
+import {
+  buildConfigPayload,
+  extraAppsPatch,
+  workloadPackageManager,
+} from "./build-config-payload";
 
 describe("buildConfigPayload", () => {
   it("maps tenant identity to operator", () => {
@@ -175,5 +179,49 @@ describe("extra apps", () => {
       application: { apps: [{ path: "apps/a" }] },
     });
     expect(extraAppsPatch([])).toEqual({ application: { apps: [] } });
+  });
+});
+
+describe("workloadPackageManager", () => {
+  it("is null without a package manager", () => {
+    expect(workloadPackageManager(undefined)).toBeNull();
+    expect(workloadPackageManager(null)).toBeNull();
+  });
+
+  it("forwards the overrides with the path", () => {
+    expect(
+      workloadPackageManager({
+        runtime: "node",
+        packageManager: "yarn",
+        packageManagerPath: "apps/web",
+        installCommand: "bun install --filter web",
+        devCommand: "bun run dev",
+      }),
+    ).toEqual({
+      name: "yarn",
+      path: "apps/web",
+      installCommand: "bun install --filter web",
+      devCommand: "bun run dev",
+    });
+  });
+
+  // An absent field keeps the daemon's current value, so dropping an override
+  // has to arrive as "" or a resumed sandbox keeps running the old command.
+  it("sends empty overrides so the daemon clears a removed one", () => {
+    const pm = workloadPackageManager({
+      runtime: "bun",
+      packageManager: "bun",
+    });
+    expect(pm).toEqual({ name: "bun", installCommand: "", devCommand: "" });
+    const payload = buildConfigPayload({
+      runtime: "bun",
+      packageManager: pm,
+      repo: null,
+    });
+    expect(payload?.application?.packageManager).toEqual({
+      name: "bun",
+      installCommand: "",
+      devCommand: "",
+    });
   });
 });
