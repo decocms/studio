@@ -147,6 +147,10 @@ const DAEMON_BOOT_TIMEOUT_MS = 120_000;
 const HEALTH_POLL_MS = 500;
 /** A fork's daemon is already up; this only waits for its new domain to route. */
 const CLAIM_RETRY_MS = 100;
+/** Freestyle's API waits for the guest on these, and a frozen one may never answer. */
+const PAUSE_TIMEOUT_MS = 60_000;
+const REBOOT_TIMEOUT_MS = 15_000;
+const SHUTDOWN_SYNC_TIMEOUT_MS = 75_000;
 /** Each probe crosses the public edge, not a cluster hop. */
 const HEALTH_PROBE_TIMEOUT_MS = 5_000;
 /** Per attempt: a daemon that just answered /health answers this fast. */
@@ -982,12 +986,20 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     }
     return this.inflight.run(handle, async () => {
       this.cancelRelease(handle);
-      const existing = await this.find(handle, { refresh: true });
+      let existing = await this.find(handle, { refresh: true });
       let warmPoolAdopted = false;
-      if (existing) {
-        await this.resume(handle, existing, opts);
-      } else {
+      let recovered: Sandbox["recovered"] = opts.recover && "replaced";
+      if (existing && opts.recover) {
+        recovered = await this.recover(handle, existing, opts, opts.recover);
+        if (recovered === "replaced") {
+          existing = await this.find(handle, { refresh: true });
+        }
+      }
+      if (!existing) {
         warmPoolAdopted = await this.create(handle, opts);
+      } else if (recovered !== "restarted") {
+        // `recover` already resumed the VM it restarted.
+        await this.resume(handle, existing, opts);
       }
       return {
         handle,
@@ -995,8 +1007,38 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         previewUrl: this.daemonUrl(handle),
         warmPoolAdopted,
         provider: "freestyle",
+        ...(recovered && { recovered }),
       };
     });
+  }
+
+  /** "replaced" leaves the handle to a newer VM, or to none when `ensure` has to create it. */
+  private async recover(
+    handle: string,
+    found: Found,
+    opts: EnsureOptions,
+    { step, silentSince }: NonNullable<EnsureOptions["recover"]>,
+  ): Promise<NonNullable<Sandbox["recovered"]>> {
+    // Another run on the same sandbox already replaced the VM that went silent.
+    const { createdAt } = await found.vm.data();
+    if (Date.parse(createdAt) > silentSince) return "replaced";
+    console.warn(`[${LOG_LABEL}] ${handle} went silent: ${step}`);
+    if (step === "restart") {
+      try {
+        // `resume` starts it again. Not paused, it may still answer.
+        await tryPause(handle, found.vm);
+        await this.resume(handle, found, opts);
+        return "restarted";
+      } catch (err) {
+        // The daemon's own refusal means it is not frozen.
+        if (err instanceof ConfigRequestError) throw err;
+        console.warn(
+          `[${LOG_LABEL}] ${handle} did not come back, replacing it: ${errMsg(err)}`,
+        );
+      }
+    }
+    await this.delete(handle);
+    return "replaced";
   }
 
   private async resume(
@@ -1011,9 +1053,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       // A guest can resume wedged. Rebooted, its daemon comes back on the
       // snapshot's sentinel, which `reclaim` below claims again.
       console.warn(`[${LOG_LABEL}] ${handle}: ${errMsg(err)}; rebooting`);
-      await found.vm
-        .exec({ command: "reboot -f", timeoutMs: 10_000 })
-        .catch(() => {});
+      await reboot(found.vm);
       await this.waitForDaemon(found.daemon.url);
     });
     // Running isn't proof of a fresh clock: domain traffic resumes a paused VM
@@ -1136,9 +1176,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     console.warn(
       `[${LOG_LABEL}] ${url} answers /health but not writes; rebooting`,
     );
-    await found.vm
-      .exec({ command: "reboot -f", timeoutMs: 10_000 })
-      .catch(() => {});
+    await reboot(found.vm);
     await this.claimDaemon(url, sentinel, token, payload);
   }
 
@@ -1382,7 +1420,9 @@ export class FreestyleSandboxProvider implements SandboxProvider {
    * Deletes the VM only once its shutdown sync is confirmed. Otherwise the
    * user's unpushed work may still be on its disk, so it is detached instead:
    * the handle is free for a new sandbox, and the VM stays recoverable by id
-   * until Freestyle's auto-delete.
+   * until Freestyle's auto-delete. Detached, it is cut off the network and
+   * paused: if it wakes up, its agent or a late sync must not push to the
+   * branch the new sandbox works on.
    */
   async delete(handle: string): Promise<void> {
     this.cancelRelease(handle);
@@ -1397,7 +1437,12 @@ export class FreestyleSandboxProvider implements SandboxProvider {
       vmId: found.vm.id,
     });
     for (const rule of rules) await this.freestyle.tls.rules.delete(rule.id);
+    const firewall = await found.vm.firewallRules();
+    for (const rule of firewall.rules) {
+      await this.freestyle.firewall.rules.delete(rule.id);
+    }
     await found.vm.update({ slug: "" });
+    await tryPause(handle, found.vm);
     this.appIngress.delete(handle);
     console.warn(
       `[${LOG_LABEL}] ${handle}: shutdown sync not confirmed; detached VM ${found.vm.id} instead of deleting it`,
@@ -1413,7 +1458,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     try {
       const { state } = await vm.data();
       if (state !== "running") await vm.start();
-      const res = await vm.exec({
+      const sync = vm.exec({
         command: [
           "since=$(date +%s)",
           `docker stop -t 30 ${CONTAINER} >/dev/null`,
@@ -1423,7 +1468,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         ].join("; "),
         timeoutMs: 60_000,
       });
-      return res.statusCode === 0;
+      return (await within(SHUTDOWN_SYNC_TIMEOUT_MS, sync)).statusCode === 0;
     } catch {
       return false;
     }
@@ -1953,6 +1998,30 @@ function ensureRepoOf(identity: RepoIdentity): EnsureRepo {
         userName: "",
         userEmail: "",
       };
+}
+
+/** Stops waiting for `call` after `ms`; the call itself may still finish. */
+async function within<T>(ms: number, call: Promise<T>): Promise<T> {
+  const timer = new AbortController();
+  const timeout = sleep(ms, { signal: timer.signal }).then(() => {
+    throw new Error(`no answer within ${ms / 1000}s`);
+  });
+  try {
+    return await Promise.race([call, timeout]);
+  } finally {
+    timer.abort();
+  }
+}
+
+async function tryPause(handle: string, vm: Vm): Promise<void> {
+  await within(PAUSE_TIMEOUT_MS, pauseVm(vm)).catch((err) =>
+    console.warn(`[${LOG_LABEL}] pause ${handle} failed: ${errMsg(err)}`),
+  );
+}
+
+async function reboot(vm: Vm): Promise<void> {
+  const call = vm.exec({ command: "reboot -f", timeoutMs: 10_000 });
+  await within(REBOOT_TIMEOUT_MS, call).catch(() => {});
 }
 
 async function daemonAnswers(url: string): Promise<boolean> {

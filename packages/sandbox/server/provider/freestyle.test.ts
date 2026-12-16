@@ -721,6 +721,8 @@ describe("delete", () => {
       exec: async () => ({ statusCode, stdout: "" }),
       delete: async () => void log.push("delete"),
       update: async (o: { slug: string }) => void log.push(`slug=${o.slug}`),
+      firewallRules: async () => ({ rules: [{ id: "f1" }] }),
+      pause: async () => void log.push("pause"),
     };
     const client = {
       vms: {
@@ -736,6 +738,9 @@ describe("delete", () => {
           delete: async (id: string) => void log.push(`rule ${id}`),
         },
       },
+      firewall: {
+        rules: { delete: async (id: string) => void log.push(`cut ${id}`) },
+      },
     } as unknown as Freestyle;
     return { client, log };
   }
@@ -748,11 +753,102 @@ describe("delete", () => {
     provider.close();
   });
 
-  test("detaches a VM whose shutdown sync is not confirmed", async () => {
+  test("detaches a VM whose shutdown sync is not confirmed, off the network and paused", async () => {
     const { client, log } = vmWithShutdown(1);
     const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
     await provider.delete("h");
-    expect(log).toEqual(["rule r1", "slug="]);
+    expect(log).toEqual(["rule r1", "cut f1", "slug=", "pause"]);
+    provider.close();
+  });
+});
+
+describe("ensure with recover", () => {
+  const silentSince = Date.now() - 90_000;
+  /** One VM under the handle, whose daemon answers /health only if `healthy`. */
+  function silentVm(opts: { createdAt: number; healthy?: boolean }) {
+    const log: string[] = [];
+    let held = true;
+    let state = "running";
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response("{}", { status: opts.healthy || !held ? 200 : 502 }),
+      { preconnect: realFetch.preconnect },
+    );
+    const vm = {
+      data: async () => ({
+        state,
+        metadata: {},
+        createdAt: new Date(opts.createdAt).toISOString(),
+      }),
+      pause: async () => {
+        log.push("pause");
+        state = "paused";
+      },
+      start: async () => {
+        log.push("start");
+        state = "running";
+      },
+      exec: async ({ command }: { command: string }) => {
+        log.push(command === "reboot -f" ? "reboot" : "sync");
+        return { statusCode: 0, stdout: "" };
+      },
+      delete: async () => {
+        log.push("delete");
+        held = false;
+      },
+    };
+    const client = {
+      vms: {
+        snapshots: { get: async () => ({}) },
+        get: async () => {
+          if (held) {
+            return { id: "vm-1", metadata: { "studio-daemon-token": "t" } };
+          }
+          throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+        },
+        ref: () => vm,
+        create: async () => {
+          log.push("create");
+          return { vm };
+        },
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client,
+      daemonBootTimeoutMs: 50,
+    });
+    return { provider, log };
+  }
+
+  test("a VM that does not come back from its restart is replaced at once", async () => {
+    const { provider, log } = silentVm({ createdAt: silentSince - 1 });
+    const sandbox = await provider.ensure(ID, {
+      recover: { step: "restart", silentSince },
+    });
+    expect(sandbox.recovered).toBe("replaced");
+    expect(log).toEqual([
+      "pause",
+      "start",
+      "reboot",
+      // Its shutdown pushed the unsaved work, so nothing is lost.
+      "sync",
+      "delete",
+      "create",
+    ]);
+    provider.close();
+  });
+
+  test("a VM another run already put there is left alone", async () => {
+    const { provider, log } = silentVm({
+      createdAt: silentSince + 1,
+      healthy: true,
+    });
+    const sandbox = await provider.ensure(ID, {
+      recover: { step: "replace", silentSince },
+    });
+    expect(sandbox.recovered).toBe("replaced");
+    expect(log).toEqual([]);
     provider.close();
   });
 });
