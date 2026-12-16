@@ -1734,6 +1734,7 @@ export async function* ndjsonLines(
   const reader = body.getReader();
   try {
     for (;;) {
+      const lastRead = Date.now();
       const idle = new AbortController();
       const next = reader.read().then((r) => {
         idle.abort();
@@ -1762,7 +1763,7 @@ export async function* ndjsonLines(
           `no output from the sandbox for ${DAEMON_SILENCE_TIMEOUT_MS / 1000}s ` +
             `(its keepalive is every 15s, so the pod is gone)`,
           undefined,
-          Date.now() - DAEMON_SILENCE_TIMEOUT_MS,
+          lastRead,
         );
       }
       // The read resolved first and aborted the timer; loop for the next one.

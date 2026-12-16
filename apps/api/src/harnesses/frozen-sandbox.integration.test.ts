@@ -73,6 +73,7 @@ function turnBody(opts: {
 /** Freestyle and the daemons in its VMs. The first VM is lost mid-turn. */
 function fakeFreestyle(opts: {
   pause: "thaws" | "stays frozen" | "fails" | "hangs";
+  startHangs?: boolean;
   lost?: "silent" | "broken";
   /** Whether the lost turn streamed anything first. Default no. */
   progress?: boolean;
@@ -87,6 +88,7 @@ function fakeFreestyle(opts: {
       data: async () => ({ ...vm, sourceSnapshotSlugAtCreate: "base" }),
       start: async () => {
         log.push(`start ${id}`);
+        if (opts.startHangs) await new Promise(() => {});
         vm.state = "running";
       },
       pause: async () => {
@@ -182,10 +184,10 @@ describe("a sandbox that goes silent mid-turn", () => {
     ctx.storage.organizationSettings = { get: async () => null } as never;
     ctx.boundAuth.apiKey.create = (async () => ({ key: "k" })) as never;
     setGlobalSettings({ ...realSettings, agentSandboxEnabled: true });
-    // The 90s of silence, and the 60s a pause may take, at once.
+    // The 90s of silence, and what a pause (60s) or start (120s) may take, at once.
     globalThis.setTimeout = Object.assign(
       (fn: () => void, ms?: number) =>
-        realSetTimeout(fn, ms === 90_000 || ms === 60_000 ? 20 : ms),
+        realSetTimeout(fn, [60_000, 90_000, 120_000].includes(ms!) ? 20 : ms),
       realSetTimeout,
     ) as typeof setTimeout;
   });
@@ -313,6 +315,14 @@ describe("a sandbox that goes silent mid-turn", () => {
       expect(fake.log).toContain("cut fw-vm-1");
     },
   );
+
+  test("a start that hangs gets the VM replaced, not the run stuck", async () => {
+    const fake = fakeFreestyle({ pause: "stays frozen", startHangs: true });
+    const { error } = await runTurn(freestyleOnly(fake), fake.daemon);
+
+    expect(error).toBeNull();
+    expect(fake.vms[1]?.turns).toHaveLength(1);
+  });
 
   test("a broken stream is not silence: same VM, no extra attempt", async () => {
     const fake = fakeFreestyle({ pause: "thaws", lost: "broken" });

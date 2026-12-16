@@ -757,7 +757,7 @@ describe("delete", () => {
     const { client, log } = vmWithShutdown(1);
     const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
     await provider.delete("h");
-    expect(log).toEqual(["rule r1", "cut f1", "slug=", "pause"]);
+    expect(log).toEqual(["cut f1", "rule r1", "slug=", "pause"]);
     provider.close();
   });
 });
@@ -769,16 +769,19 @@ describe("ensure with recover", () => {
     const log: string[] = [];
     let held = true;
     let state = "running";
+    let createdAt = opts.createdAt;
     globalThis.fetch = Object.assign(
       async () =>
-        new Response("{}", { status: opts.healthy || !held ? 200 : 502 }),
+        new Response("{}", {
+          status: opts.healthy || createdAt !== opts.createdAt ? 200 : 502,
+        }),
       { preconnect: realFetch.preconnect },
     );
     const vm = {
       data: async () => ({
         state,
         metadata: {},
-        createdAt: new Date(opts.createdAt).toISOString(),
+        createdAt: new Date(createdAt).toISOString(),
       }),
       pause: async () => {
         log.push("pause");
@@ -792,12 +795,16 @@ describe("ensure with recover", () => {
         log.push(command === "reboot -f" ? "reboot" : "sync");
         return { statusCode: 0, stdout: "" };
       },
-      delete: async () => {
-        log.push("delete");
+      delete: async () => void log.push("delete"),
+      firewallRules: async () => ({ rules: [{ id: "f1" }] }),
+      update: async () => {
+        log.push("detach");
         held = false;
       },
     };
     const client = {
+      tls: { rules: { list: async () => ({ rules: [] }) } },
+      firewall: { rules: { delete: async () => void log.push("cut") } },
       vms: {
         snapshots: { get: async () => ({}) },
         get: async () => {
@@ -809,6 +816,8 @@ describe("ensure with recover", () => {
         ref: () => vm,
         create: async () => {
           log.push("create");
+          held = true;
+          createdAt = Date.now();
           return { vm };
         },
       },
@@ -831,11 +840,47 @@ describe("ensure with recover", () => {
       "pause",
       "start",
       "reboot",
-      // Its shutdown pushed the unsaved work, so nothing is lost.
+      // Exit 0 does not prove the unsaved work was pushed, so it is kept.
       "sync",
-      "delete",
+      "cut",
+      "detach",
+      "pause",
       "create",
     ]);
+    provider.close();
+  });
+
+  test.each(["restart", "replace"] as const)(
+    "a VM another run restarted since is not cut off again: %s",
+    async (step) => {
+      const { provider, log } = silentVm({
+        createdAt: silentSince - 1,
+        healthy: true,
+      });
+      await provider.ensure(ID, { recover: { step: "restart", silentSince } });
+      const sandbox = await provider.ensure(ID, {
+        recover: { step, silentSince: silentSince + 1 },
+      });
+      expect(sandbox.recovered).toBe("restarted");
+      expect(log).toEqual(["pause", "start"]);
+      provider.close();
+    },
+  );
+
+  test("only a silence soon after the restart replaces the VM", async () => {
+    const { provider, log } = silentVm({
+      createdAt: silentSince - 1,
+      healthy: true,
+    });
+    const recover = async (step: "restart" | "replace", since: number) =>
+      (await provider.ensure(ID, { recover: { step, silentSince: since } }))
+        .recovered;
+    await recover("restart", silentSince);
+    // The stream lived on for two minutes, so that restart had worked.
+    expect(await recover("replace", Date.now() + 120_000)).toBe("restarted");
+    expect(log).toEqual(["pause", "start", "pause", "start"]);
+    expect(await recover("replace", Date.now() + 1_000)).toBe("replaced");
+    expect(log.slice(4)).toEqual(["sync", "cut", "detach", "pause", "create"]);
     provider.close();
   });
 

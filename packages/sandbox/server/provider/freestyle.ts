@@ -149,8 +149,11 @@ const HEALTH_POLL_MS = 500;
 const CLAIM_RETRY_MS = 100;
 /** Freestyle's API waits for the guest on these, and a frozen one may never answer. */
 const PAUSE_TIMEOUT_MS = 60_000;
+const START_TIMEOUT_MS = 120_000;
 const REBOOT_TIMEOUT_MS = 15_000;
 const SHUTDOWN_SYNC_TIMEOUT_MS = 75_000;
+/** A stream that outlives a restart by this much (4 keepalives) shows it worked. */
+const RESTART_WORKED_MS = 60_000;
 /** Each probe crosses the public edge, not a cluster hop. */
 const HEALTH_PROBE_TIMEOUT_MS = 5_000;
 /** Per attempt: a daemon that just answered /health answers this fast. */
@@ -366,6 +369,12 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     string,
     { found: Found | null; at: number }
   >();
+  /**
+   * When `recover` last restarted each handle's VM.
+   * ponytail: per process. Replicas can each restart a VM once; VM metadata
+   * would share it.
+   */
+  private readonly restartedAt = new Map<string, number>();
   private readonly releaseTimers = new Map<
     string,
     ReturnType<typeof setTimeout>
@@ -1023,11 +1032,19 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     const { createdAt } = await found.vm.data();
     if (Date.parse(createdAt) > silentSince) return "replaced";
     console.warn(`[${LOG_LABEL}] ${handle} went silent: ${step}`);
-    if (step === "restart") {
+    const restartedAt = this.restartedAt.get(handle) ?? silentSince;
+    // Another run restarted it since: pausing it again would cut that run off.
+    const restarted = restartedAt > silentSince;
+    const worked = silentSince - restartedAt > RESTART_WORKED_MS;
+    if (step === "restart" || restarted || worked) {
       try {
         // `resume` starts it again. Not paused, it may still answer.
-        await tryPause(handle, found.vm);
+        if (!restarted) await tryPause(handle, found.vm);
         await this.resume(handle, found, opts);
+        if (!restarted) {
+          if (this.restartedAt.size >= LOOKUP_MAX) this.restartedAt.clear();
+          this.restartedAt.set(handle, Date.now());
+        }
         return "restarted";
       } catch (err) {
         // The daemon's own refusal means it is not frozen.
@@ -1037,7 +1054,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         );
       }
     }
-    await this.delete(handle);
+    await this.delete(handle, { keep: true });
     return "replaced";
   }
 
@@ -1048,7 +1065,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   ): Promise<void> {
     const { state, sourceSnapshotSlugAtCreate, metadata } =
       await found.vm.data();
-    if (state !== "running") await found.vm.start();
+    if (state !== "running") await within(START_TIMEOUT_MS, found.vm.start());
     await this.waitForDaemon(found.daemon.url).catch(async (err) => {
       // A guest can resume wedged. Rebooted, its daemon comes back on the
       // snapshot's sentinel, which `reclaim` below claims again.
@@ -1423,29 +1440,34 @@ export class FreestyleSandboxProvider implements SandboxProvider {
    * until Freestyle's auto-delete. Detached, it is cut off the network and
    * paused: if it wakes up, its agent or a late sync must not push to the
    * branch the new sandbox works on.
+   *
+   * `keep` always detaches: the daemon also exits 0 when it skips the publish,
+   * as it does rebooted and not configured yet.
    */
-  async delete(handle: string): Promise<void> {
+  async delete(handle: string, { keep = false } = {}): Promise<void> {
     this.cancelRelease(handle);
     const found = await this.find(handle, { refresh: true });
     this.lookups.delete(handle);
     if (!found) return;
-    if (await this.syncedOnShutdown(found.vm)) {
+    const synced = await this.syncedOnShutdown(found.vm);
+    if (synced && !keep) {
       await found.vm.delete();
       return;
+    }
+    // Outgoing traffic first: if this fails, the handle's VM is still reachable.
+    const firewall = await found.vm.firewallRules();
+    for (const rule of firewall.rules) {
+      await this.freestyle.firewall.rules.delete(rule.id);
     }
     const { rules } = await this.freestyle.tls.rules.list({
       vmId: found.vm.id,
     });
     for (const rule of rules) await this.freestyle.tls.rules.delete(rule.id);
-    const firewall = await found.vm.firewallRules();
-    for (const rule of firewall.rules) {
-      await this.freestyle.firewall.rules.delete(rule.id);
-    }
     await found.vm.update({ slug: "" });
     await tryPause(handle, found.vm);
     this.appIngress.delete(handle);
     console.warn(
-      `[${LOG_LABEL}] ${handle}: shutdown sync not confirmed; detached VM ${found.vm.id} instead of deleting it`,
+      `[${LOG_LABEL}] ${handle}: shutdown sync ${synced ? "ran" : "not confirmed"}; detached VM ${found.vm.id} instead of deleting it`,
     );
   }
 
@@ -1457,7 +1479,7 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   private async syncedOnShutdown(vm: Vm): Promise<boolean> {
     try {
       const { state } = await vm.data();
-      if (state !== "running") await vm.start();
+      if (state !== "running") await within(START_TIMEOUT_MS, vm.start());
       const sync = vm.exec({
         command: [
           "since=$(date +%s)",
