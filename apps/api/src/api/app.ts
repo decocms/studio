@@ -167,6 +167,7 @@ import {
   createOrganizationNoticeSiteResolutionRoutes,
 } from "./routes/organization-notices-service";
 import publicConfigRoutes from "./routes/public-config";
+import { createOAuthClientMetadataRoutes } from "./routes/oauth-client-metadata";
 import { createReportPagesRoutes } from "./routes/report-pages";
 import { createFileLinkRoutes } from "./routes/file-links";
 import { createShortLinkResolveRoutes } from "./routes/short-links";
@@ -1646,6 +1647,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Public Configuration (no auth required)
   // ============================================================================
   app.route("/api/config", publicConfigRoutes);
+  // OAuth client ID metadata document that MCP authorization servers fetch.
+  app.route("/", createOAuthClientMetadataRoutes());
 
   // Report shell stays public so authentication can happen inline, while all
   // report data and scan operations behind this proxy require a user session.

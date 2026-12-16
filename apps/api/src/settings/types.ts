@@ -196,6 +196,10 @@ export interface Settings {
 
   // Feature Flags
   enableDecoImport: boolean;
+  /** Offer the OAuth client ID metadata document to MCP authorization
+   *  servers (OAUTH_CLIENT_ID_METADATA_DOCUMENT, default on). Turn it off when
+   *  those servers cannot reach BASE_URL. */
+  oauthClientIdMetadataDocument: boolean;
   /** MCP read/list caching. On by default in production, off in development;
    *  MCP_CACHE_ENABLED explicitly overrides either default. */
   mcpCacheEnabled: boolean;
