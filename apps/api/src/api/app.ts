@@ -574,6 +574,18 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   // answer DCR from the connection's hand-registered client so the authorize
   // and token legs below need no special case.
   if (endpoint === "register" && connection.oauth_config?.clientId) {
+    // Both oauth-proxy mounts accept anonymous callers (the legacy one only
+    // checks membership above when a session exists), so the hand-registered
+    // client, secret included, goes only to a signed-in member of the
+    // connection's org.
+    const callerId = ctx.auth?.user?.id;
+    if (!callerId) return c.json({ error: "Unauthorized" }, 401);
+    if (
+      (await memberRole(c, ctx.db, callerId, connection.organization_id)) ===
+      undefined
+    ) {
+      return c.json({ error: "forbidden: not a member of organization" }, 403);
+    }
     // The client metadata is echoed back because RFC 7591 §3.2.1 says the
     // response is the request plus the credentials, and clients validate it.
     const requested = await c.req.json().catch(() => ({}));

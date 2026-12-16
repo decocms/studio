@@ -686,6 +686,26 @@ describe("org-scoped API coexistence", () => {
     expect(body).not.toContain("client-abc");
   });
 
+  it("oauth-proxy /register refuses an anonymous caller on both mounts", async () => {
+    await seedOAuthConnection();
+    for (const url of [
+      "http://studio.localhost/oauth-proxy/conn_oauth/register",
+      "http://studio.localhost/api/org_1/oauth-proxy/conn_oauth/register",
+    ]) {
+      const res = await app.fetch(
+        new Request(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client_name: "test" }),
+        }),
+      );
+      expect(res.status).toBe(401);
+      const body = await res.text();
+      expect(body).not.toContain("secret-xyz");
+      expect(body).not.toContain("client-abc");
+    }
+  });
+
   it("legacy oauth-proxy mount serves a member of the connection's org", async () => {
     await seedOAuthConnection();
     // Default principal user_1 is a member of org_1 (conn_oauth's org).
