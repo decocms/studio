@@ -1,4 +1,3 @@
-import { EDITOR_V8_METADATA_KEY } from "@decocms/shared/editor-v8";
 /**
  * Connection Storage Implementation
  *
@@ -275,7 +274,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
   /**
    * The well-known deco Editor connection for `id` (`editor_<orgId>`): built
    * in memory, only when one of that org's projects has "Editor v8" on
-   * (`metadata.editorV8`) and the allowlist names
+   * (it is a Blocks v8 site, `metadata.blocksV8`) and the allowlist names
    * an editor origin. Null otherwise — the same answer as any unknown id.
    */
   private async findEditorConnection(
@@ -296,7 +295,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
       .where("organization_id", "=", idOrgId)
       .where("connection_type", "=", "VIRTUAL")
       .where(
-        sql<SqlBool>`(metadata::jsonb ->> ${EDITOR_V8_METADATA_KEY}) = 'true'`,
+        // Editor v8 follows the "Blocks v8 site" switch (isEditorV8Project).
+        sql<SqlBool>`(metadata::jsonb ->> 'blocksV8') = 'true'`,
       )
       .limit(1)
       .executeTakeFirst();

@@ -1,23 +1,23 @@
 /**
- * The project's "Editor v8" setting (`metadata.editorV8`): with it on, agent
- * runs in the project show a connection tool called through the `decocms`
- * CLI as that tool (so its MCP App, e.g. the site editor, renders in chat),
- * and the project's app views pass its `org`/`site` to UI tools that declare
- * them. Off by default; only a member who may manage the organization flips
- * it, with `editorV8` on `COLLECTION_VIRTUAL_MCP_UPDATE` (project settings,
- * Site). Anything with no project in hand reads it as off.
+ * The project's "Editor v8": with it on, agent runs in the project show a
+ * connection tool called through the `decocms` CLI as that tool (so its MCP
+ * App, e.g. the site editor, renders in chat), and the project's app views
+ * pass its `org`/`site` to UI tools that declare them.
+ *
+ * It follows the "Blocks v8 site" switch (`metadata.blocksV8`,
+ * `isBlocksV8Project`): one toggle for v8. The old `metadata.editorV8` key is
+ * no longer read; it stays only until a cleanup migration removes it.
+ * Anything with no project in hand reads it as off.
  */
 
-/** The project metadata key that holds the setting. */
+import { isBlocksV8Project } from "./blocks-major";
+
+/** The legacy project metadata key of the old "Editor v8" switch. */
 export const EDITOR_V8_METADATA_KEY = "editorV8";
 
-/** Whether the project has "Editor v8" on. Only a strict `true` counts. */
+/** Whether the project has Editor v8: it is a Blocks v8 site. */
 export function isEditorV8Project(
   metadata: object | null | undefined,
 ): boolean {
-  return (
-    (metadata as Record<string, unknown> | null | undefined)?.[
-      EDITOR_V8_METADATA_KEY
-    ] === true
-  );
+  return isBlocksV8Project(metadata);
 }
