@@ -384,6 +384,8 @@ export interface AlertEmailSubscriptionsTable {
   organization_id: string;
   user_id: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
+  /** Only critical alerts (migration 303). */
+  only_critical: ColumnType<boolean, boolean | undefined, boolean>;
 }
 
 /** An outside channel's account and the Studio user it is (migration 271). */
@@ -616,6 +618,9 @@ export interface ChannelsMessageTable {
   addressed_connection_id: ChannelsOptional<string>;
   /** Migration 292: the source ids it mentions (a JSON array). */
   mentions: ChannelsJsonb;
+  /** Migration 315: when it was offered to the `channel_message` triggers;
+   *  null while it never was. */
+  offered_at: ChannelsOptionalStamp;
 }
 
 /** One of an org's Plan goals (migration 268). */

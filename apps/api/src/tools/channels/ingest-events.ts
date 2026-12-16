@@ -1,23 +1,30 @@
 /**
  * Events into one connection, the same way for every source: a worker posts
- * them (`POST …/events`, `channels-events.ts`) and a native source writes
- * them itself (Jira, `jira/channel-ingest.ts`). A blocked organization's
- * writes are refused; every file path an event names is checked against the
- * one Studio builds (`resolveEventFiles`); people's pictures are noted and
- * the folders of messages that keep no file removed, after the messages.
- * The messages a batch stores for the first time start the org's
- * `channel_message` automations (`automations/channel-message.ts`), and so
- * does one handed over: only the number's own connection hands a founder's
- * DM over (`handed_over`, `agent_thread_id`; dropped from any other), and
- * then hears how many Dex's DM automation took (`handed`).
+ * them (`POST …/events`, `channels-events.ts`, through the `channelEvent`
+ * workflow) and a native source writes them itself (Jira,
+ * `jira/channel-ingest.ts`). A blocked organization's writes are refused;
+ * every file path an event names is checked against the one Studio builds
+ * (`resolveEventFiles`); people's pictures are noted and the folders of
+ * messages that keep no file removed, after the messages. The messages a
+ * batch stores for the first time start the org's `channel_message`
+ * automations (`automations/channel-message.ts`), and so does one handed
+ * over: only the number's own connection hands a founder's DM over
+ * (`handed_over`, `agent_thread_id`; dropped from any other), and then hears
+ * how many Dex's DM automation took (`handed`).
  */
 
 import type { Kysely } from "kysely";
+import { z } from "zod";
 import { dispatchIngestedMessages } from "@/automations/channel-message";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
 import type { OrgFs } from "@/file-storage/org-fs";
-import type { ChannelEvent, ChannelsStorage } from "@/storage/channels";
+import {
+  type ChannelEvent,
+  ChannelEventSchema,
+  type ChannelsStorage,
+  type IngestResult,
+} from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import {
   type FileIssue,
@@ -25,6 +32,22 @@ import {
   resolveEventFiles,
 } from "./channel-uploads";
 import { AVATAR_RECHECK_MS } from "./hub-avatars";
+
+/** `restore` is for Studio's own sources only: a worker's copies of a
+ *  message can arrive after its delete. */
+function withoutRestore(event: ChannelEvent): ChannelEvent {
+  if (event.type !== "message.upsert" || event.message.restore === undefined) {
+    return event;
+  }
+  const message = { ...event.message };
+  delete message.restore;
+  return { ...event, message };
+}
+
+/** A worker's batch (`POST …/events`). */
+export const ChannelEventsBodySchema = z.object({
+  events: z.array(ChannelEventSchema.transform(withoutRestore)).min(1).max(500),
+});
 
 export interface ChannelIngestDeps {
   db: Kysely<Database>;
@@ -44,11 +67,51 @@ export type ChannelIngestResult =
   | { ok: false; blocked: true }
   | { ok: false; blocked: false; issues: FileIssue[] };
 
-export async function ingestChannelEvents(
-  deps: ChannelIngestDeps,
+/** What to tidy after a batch's messages are stored. */
+export interface BatchFiles {
+  /** People's pictures to note: [person id, path]. */
+  avatars: [string, string][];
+  /** Folders of messages deleted or withheld at the source. */
+  removed: string[];
+}
+
+export type StoredBatch =
+  | {
+      ok: true;
+      stored: IngestResult;
+      files: BatchFiles;
+      copied: number;
+      pending: number;
+      /** The number's own connection hands a message over. */
+      handsOver: boolean;
+    }
+  | { ok: false; blocked: true }
+  | { ok: false; blocked: false; issues: FileIssue[] };
+
+/** Whether a batch hands a founder's DM over: only the number's own
+ *  connection does. */
+export function handsOver(
+  connectionId: string,
+  events: readonly unknown[],
+): boolean {
+  return (
+    connectionId === dmSourceConnectionId() &&
+    events.some((e) => HandedOverEvent.safeParse(e).success)
+  );
+}
+
+const HandedOverEvent = z.object({
+  type: z.literal("message.upsert"),
+  message: z.object({ handed_over: z.literal(true) }),
+});
+
+/** Store a batch: the org's block and the files it names are checked first,
+ *  and nothing else runs after the insert. */
+export async function storeChannelEvents(
+  deps: Pick<ChannelIngestDeps, "db" | "channels" | "orgFs">,
   connection: { organizationId: string; id: string; source: string },
   received: ChannelEvent[],
-): Promise<ChannelIngestResult> {
+): Promise<StoredBatch> {
   if (await isOrgBlocked(deps.db, connection.organizationId)) {
     return { ok: false, blocked: true };
   }
@@ -60,9 +123,6 @@ export async function ingestChannelEvents(
         const { handed_over: _h, agent_thread_id: _t, ...message } = e.message;
         return { ...e, message };
       });
-  const handsOver =
-    dmSource &&
-    received.some((e) => e.type === "message.upsert" && e.message.handed_over);
   const { orgFs } = deps;
   const resolved = await resolveEventFiles(
     connection.source,
@@ -79,35 +139,65 @@ export async function ingestChannelEvents(
     connection.id,
     files.events,
   );
+  return {
+    ok: true,
+    stored,
+    files: { avatars: [...files.avatars], removed: files.removed },
+    copied: files.copied,
+    pending: files.pending,
+    handsOver: handsOver(connection.id, received),
+  };
+}
+
+/** Note people's pictures and remove the folders of messages that keep no
+ *  file: after the messages, so a failure leaves them stored. */
+export async function tidyChannelFiles(
+  deps: Pick<ChannelIngestDeps, "channels" | "orgFs">,
+  connectionId: string,
+  files: BatchFiles,
+): Promise<void> {
+  await deps.channels.recordAvatarPaths(
+    connectionId,
+    new Map(files.avatars),
+    new Date(Date.now() + AVATAR_RECHECK_MS),
+  );
+  if (deps.orgFs) await removeMediaDirs(deps.orgFs, files.removed);
+}
+
+/** Store a batch, offer what it stored first and tidy its files, all in
+ *  place: Jira, the native webhooks, and the worker's route before DBOS is
+ *  up. */
+export async function ingestChannelEvents(
+  deps: ChannelIngestDeps,
+  connection: { organizationId: string; id: string; source: string },
+  received: ChannelEvent[],
+): Promise<ChannelIngestResult> {
+  const batch = await storeChannelEvents(deps, connection, received);
+  if (!batch.ok) return batch;
   const handed = await dispatchIngestedMessages(
     connection.organizationId,
     connection.source,
-    stored,
+    batch.stored,
   );
   // After the messages: a failure here throws, and a retry of the batch
   // removes what is left. Not for a hand-over: its answer (`handed`) says
   // who answers the message, so it must reach the source; what is left
   // waits for the next batch.
   try {
-    await deps.channels.recordAvatarPaths(
-      connection.id,
-      files.avatars,
-      new Date(Date.now() + AVATAR_RECHECK_MS),
-    );
-    if (orgFs) await removeMediaDirs(orgFs, files.removed);
+    await tidyChannelFiles(deps, connection.id, batch.files);
   } catch (err) {
-    if (!handsOver) throw err;
+    if (!batch.handsOver) throw err;
     console.error("[channels] after a hand-over, files not tidied", err);
   }
   // Not settled (its pump didn't start): an error, so the source asks
   // again, and the retry starts it.
-  if (handsOver && handed === null) {
+  if (batch.handsOver && handed === null) {
     throw new Error("A hand-over's outcome is not settled; send it again.");
   }
   return {
     ok: true,
-    copied: files.copied,
-    pending: files.pending,
-    ...(handsOver ? { handed: handed ?? 0 } : {}),
+    copied: batch.copied,
+    pending: batch.pending,
+    ...(batch.handsOver ? { handed: handed ?? 0 } : {}),
   };
 }

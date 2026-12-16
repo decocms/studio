@@ -2,7 +2,16 @@
  * Pure: an org's new alerts -> the email its subscribers get.
  */
 
+import { alertSeverity } from "@decocms/shared/alerts";
 import { emailTemplate } from "@/auth/email-template";
+
+/** Whether a subscriber's filters let an alert through. */
+export function subscriberWantsAlert(
+  subscriber: { onlyCritical: boolean },
+  alert: { rule: string },
+): boolean {
+  return !subscriber.onlyCritical || alertSeverity(alert.rule) === "critical";
+}
 
 export interface MailedAlert {
   title: string;
