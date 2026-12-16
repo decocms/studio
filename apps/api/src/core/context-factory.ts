@@ -282,7 +282,7 @@ function getOrgSlugFromRequestPath(req: Request): string | undefined {
   return undefined;
 }
 
-// Type for the hasPermission API (from @decocms/better-auth organization plugin)
+// Type for the hasPermission API (from the Better Auth organization plugin)
 type HasPermissionAPI = (params: {
   headers: Headers;
   body: { permission: Permission; organizationId?: string };
@@ -728,7 +728,10 @@ import {
   OrgScopedAsyncResearchJobStorage,
   SqlAsyncResearchJobStorage,
 } from "@/storage/async-research-jobs";
-import { createClientPool } from "@/mcp-clients/outbound/client-pool";
+import {
+  createClientPool,
+  OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+} from "@/mcp-clients/outbound/client-pool";
 import { AIProviderKeyStorage } from "@/storage/ai-provider-keys";
 import { SecretStorage } from "@/storage/secrets";
 import { OrgFileConfigStorage } from "@/storage/org-file-configs";
@@ -750,6 +753,8 @@ import { DemoBoardStorage } from "@/storage/demo-board";
 import { NotificationStorage } from "@/storage/notifications";
 import { AlertStorage } from "@/storage/alerts";
 import { ChannelAccountStorage } from "@/storage/channel-accounts";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
+import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import { PermissionRequestStorage } from "@/storage/permission-requests";
 import { OrganizationRoleStorage } from "@/storage/organization-roles";
@@ -1819,6 +1824,8 @@ export async function createStudioContextFactory(
     alerts: new AlertStorage(config.db),
     channelAccounts: new ChannelAccountStorage(config.db),
     channels: new ChannelsStorage(config.db),
+    channelCredentials: new ChannelCredentialStorage(config.db, vault),
+    channelWebhooks: new ChannelWebhookStorage(config.db),
     permissionRequests: new PermissionRequestStorage(config.db),
     organizationRoles: new OrganizationRoleStorage(config.db),
     orgFsEntries: new OrgFsEntryStorage(config.db),
@@ -1857,7 +1864,11 @@ export async function createStudioContextFactory(
     // request cycle (e.g., virtual MCP calling multiple tools on the same connection).
     // Must NOT be a singleton — per-request Studio token headers get baked into
     // the transport at creation time and would go stale across requests.
-    const clientPool = createClientPool();
+    // Nothing disposes it when the request ends (streamed responses outlive the
+    // handler), so idle clients close themselves instead of staying connected.
+    const clientPool = createClientPool({
+      idleTimeoutMs: OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+    });
     // Authenticate request (OAuth session or API key)
     const authResult = req
       ? await config.observability.tracer.startActiveSpan(

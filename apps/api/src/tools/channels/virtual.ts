@@ -12,12 +12,14 @@
  */
 import { createHash } from "node:crypto";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { defaultKeyHasher } from "better-auth/plugins";
 import { z } from "zod";
 import { checkApiKeyPermission } from "@/auth/api-key-permissions";
 import type { StudioContext } from "@/core/studio-context";
 import type {
   ChannelConversation,
   ChannelReadScope,
+  ChannelsStorage,
   ChannelVirtualConnection,
 } from "@/storage/channels";
 import { channelOrgFs } from "./channel-org-fs";
@@ -29,6 +31,11 @@ export const ChannelsScopeSchema = z.object({
   visibility: z.literal("external"),
   /** Also post to the conversations it reads; keys without it only read. */
   canSend: z.boolean().optional(),
+  /**
+   * Also start the `channel_message` automations of the organization that
+   * added it, on new messages of the conversations it reads.
+   */
+  events: z.boolean().optional(),
 });
 
 /** The read-only tools every share key gets. */
@@ -54,12 +61,13 @@ export const SHARE_KEY_SEND_TOOL = "CHANNELS_ACTION_SEND";
 export function shareKeyMetadata(
   organization: unknown,
   labelValueIds: string[],
-  canSend: boolean,
+  { canSend, events }: { canSend: boolean; events: boolean },
 ) {
   const channelsScope: z.infer<typeof ChannelsScopeSchema> = {
     labelValueIds,
     visibility: "external",
     ...(canSend ? { canSend: true } : {}),
+    ...(events ? { events: true } : {}),
   };
   return { channelsScope, organization };
 }
@@ -74,6 +82,8 @@ export interface OpenedShareKey {
   keyId: string;
   /** Who created the key: a send goes out under their name. */
   keyUserId: string;
+  /** New messages it reads start the holder's `channel_message` triggers. */
+  events: boolean;
   /** Whether the key's own permission list lets it run this tool. */
   permits(tool: string): boolean;
 }
@@ -113,6 +123,7 @@ export async function openShareKey(
     },
     keyId: verified.id,
     keyUserId: verified.userId,
+    events: scope.data.events === true,
     permits: (tool) =>
       checkApiKeyPermission(verified.permissions, { self: [tool] }),
   };
@@ -185,6 +196,259 @@ export async function resolveVirtual(
     origins.set(connection.id, { ...key, connectionId: connection.originId });
   }
   return origins;
+}
+
+/** A virtual connection whose key grants `events`, and the batch's
+ *  conversations it reads now. */
+export interface EventShare {
+  /** The organization that added it. */
+  organizationId: string;
+  connectionId: string;
+  originId: string;
+  /** The account the origin connection ingests as: its own messages are
+   *  not offered, so a reply sent through the share never comes back. */
+  originAccountId: string | null;
+  conversationIds: Set<string>;
+  /** Of those, the accounts' direct chats with the number, each with
+   *  whether the account is mapped to this organization now: from the
+   *  cutover, only those are offered, and only a message handed over
+   *  (`handed_over`, `dispatchChannelMessages`). Null when that couldn't
+   *  be read. */
+  dmChats: Map<string, boolean> | null;
+}
+
+/** Key metadata as Better Auth stores it: JSON text, at times twice over. */
+function keyScope(raw: unknown): { labelValueIds: string[] } | null {
+  let value = raw;
+  for (let i = 0; i < 2 && typeof value === "string"; i++) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = z
+    .object({ channelsScope: ChannelsScopeSchema })
+    .safeParse(value);
+  return parsed.success ? parsed.data.channelsScope : null;
+}
+
+/**
+ * Where messages `organizationId` just stored are also offered: virtual
+ * connections in other organizations over the connections holding them,
+ * whose key `organizationId` issued, still opens, reads messages and grants
+ * `events`, with only the conversations that key reads now.
+ *
+ * Every provisioned account's direct chat shares one source, so a key is
+ * opened (decrypted, verified, which Better Auth records as a use) only
+ * after two cheap checks pass: its organization has a `channel_message`
+ * trigger that may take the virtual connection (`listening`), and one of
+ * the key's labels is on one of the batch's external conversations, read
+ * from the stored key row by its hash. The checks that decide stay on the
+ * opened key. An account's direct chat with the number says whether the
+ * account is mapped to the share's org now (`channelAccountChats`).
+ */
+export async function eventShares(
+  deps: {
+    channels: Pick<
+      ChannelsStorage,
+      | "virtualConnectionsOver"
+      | "externalConversationLabels"
+      | "apiKeyMetadataByHash"
+      | "connectionAccounts"
+      | "channelAccountChats"
+    >;
+    /** Of these virtual connections, the ids a `channel_message` trigger of
+     *  their organization may take messages from. */
+    listening: (
+      virtuals: { organizationId: string; id: string }[],
+    ) => Promise<Set<string>>;
+    context: () => Promise<StudioContext | null>;
+  },
+  organizationId: string,
+  conversations: { connectionId: string; conversationId: string }[],
+): Promise<EventShare[]> {
+  const all = await deps.channels.virtualConnectionsOver([
+    ...new Set(conversations.map((c) => c.connectionId)),
+  ]);
+  if (all.length === 0) return [];
+  const heard = await deps.listening(all);
+  const virtuals = all.filter((v) => heard.has(v.id));
+  if (virtuals.length === 0) return [];
+  const origins = new Set(virtuals.map((v) => v.originId));
+  const labels = await deps.channels.externalConversationLabels(
+    organizationId,
+    conversations.filter((c) => origins.has(c.connectionId)),
+  );
+  if (labels.size === 0) return [];
+
+  const ctx = await deps.context();
+  if (!ctx) return [];
+  const hashOf = new Map<string, string>();
+  for (const virtual of virtuals) {
+    const plain = await ctx.vault
+      .decrypt(virtual.encryptedKey)
+      .catch(() => null);
+    if (plain) hashOf.set(virtual.id, await defaultKeyHasher(plain));
+  }
+  const stored = await deps.channels.apiKeyMetadataByHash([
+    ...new Set(hashOf.values()),
+  ]);
+  const accounts = await deps.channels.connectionAccounts(organizationId, [
+    ...origins,
+  ]);
+  // An account's direct chat is answered only in the org it is mapped to
+  // now: one it left (a claim elsewhere, a disconnect) keeps its channel.
+  // Not read, the shares still stand (`dmChats` null).
+  const mappedTo = await deps.channels
+    .channelAccountChats(
+      organizationId,
+      conversations.filter((c) => origins.has(c.connectionId)),
+    )
+    .catch((err) => {
+      console.error("[channels] direct chats' accounts not read", err);
+      return null;
+    });
+
+  const shares: EventShare[] = [];
+  for (const virtual of virtuals) {
+    const hash = hashOf.get(virtual.id);
+    const keyLabels = new Set(
+      keyScope(hash ? stored.get(hash) : null)?.labelValueIds ?? [],
+    );
+    const candidates = conversations.filter(
+      (c) =>
+        c.connectionId === virtual.originId &&
+        [...(labels.get(conversationKey(c)) ?? [])].some((l) =>
+          keyLabels.has(l),
+        ),
+    );
+    if (candidates.length === 0) continue;
+    const origin = (
+      await resolveVirtual(
+        ctx,
+        virtual.organizationId,
+        [virtual],
+        "CHANNELS_MESSAGE_LIST",
+      )
+    ).get(virtual.id);
+    if (!origin?.events || origin.organizationId !== organizationId) continue;
+    const conversationIds = new Set<string>();
+    const dmChats = mappedTo && new Map<string, boolean>();
+    for (const c of candidates) {
+      if (
+        await ctx.storage.channels.holdsConversation(
+          organizationId,
+          { connectionId: virtual.originId, conversationId: c.conversationId },
+          origin.scope,
+        )
+      ) {
+        conversationIds.add(c.conversationId);
+        if (dmChats && mappedTo?.has(conversationKey(c))) {
+          dmChats.set(
+            c.conversationId,
+            mappedTo?.get(conversationKey(c)) === virtual.organizationId,
+          );
+        }
+      }
+    }
+    if (conversationIds.size > 0) {
+      shares.push({
+        organizationId: virtual.organizationId,
+        connectionId: virtual.id,
+        originId: virtual.originId,
+        originAccountId: accounts.get(virtual.originId)?.externalId ?? null,
+        conversationIds,
+        dmChats,
+      });
+    }
+  }
+  return shares;
+}
+
+const conversationKey = (c: { connectionId: string; conversationId: string }) =>
+  `${c.connectionId}\u0000${c.conversationId}`;
+
+/** A WhatsApp phone number, from an account id (`+5511…`) or a phone JID
+ *  (`5511…@s.whatsapp.net`, with or without a device: `5511…:12@…`). */
+function whatsappPhone(id: string): string | null {
+  const match = /^\+?(\d{8,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/.exec(
+    id.trim(),
+  );
+  return match?.[1] ?? null;
+}
+
+/**
+ * Whether a message was written by the connection's own account: its id is
+ * the account's (or ends with it), or, on WhatsApp, both are the same phone
+ * number. A WhatsApp `@lid` id names no phone and can't be mapped to the
+ * account here, so the account's messages under one are not recognized.
+ */
+export function isOwnAuthor(
+  source: string,
+  accountId: string | null,
+  authorId: string | null,
+): boolean {
+  const account = accountId?.trim();
+  if (!account || !authorId) return false;
+  if (
+    authorId === account ||
+    authorId.endsWith(`/${account}`) ||
+    authorId.endsWith(`:${account}`)
+  ) {
+    return true;
+  }
+  if (source !== "whatsapp") return false;
+  const own = whatsappPhone(account);
+  return own !== null && own === whatsappPhone(authorId);
+}
+
+/**
+ * Where `organizationId` reads a conversation's messages for its
+ * `channel_message` triggers: its own connection's rows, or, for a virtual
+ * connection, the issuing organization's, while the key still opens, grants
+ * `events` and reads that conversation. Null when it reads nothing there.
+ */
+export async function eventReadSource(
+  ctx: StudioContext,
+  organizationId: string,
+  target: { connectionId: string; conversationId: string },
+): Promise<{ organizationId: string; connectionId: string } | null> {
+  const [virtual] = await ctx.storage.channels.listVirtualConnections(
+    organizationId,
+    target.connectionId,
+  );
+  if (!virtual) {
+    return (await ctx.storage.channels.holdsConversation(
+      organizationId,
+      target,
+      null,
+    ))
+      ? { organizationId, connectionId: target.connectionId }
+      : null;
+  }
+  const origin = (
+    await resolveVirtual(
+      ctx,
+      organizationId,
+      [virtual],
+      "CHANNELS_MESSAGE_LIST",
+    )
+  ).get(virtual.id);
+  if (!origin?.events) return null;
+  return (await ctx.storage.channels.holdsConversation(
+    origin.organizationId,
+    {
+      connectionId: origin.connectionId,
+      conversationId: target.conversationId,
+    },
+    origin.scope,
+  ))
+    ? {
+        organizationId: origin.organizationId,
+        connectionId: origin.connectionId,
+      }
+    : null;
 }
 
 /**

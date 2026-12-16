@@ -6,6 +6,7 @@
  * the account argument from the connection, so none of these name it.
  */
 import { z } from "zod";
+import type { TranslationKey } from "@/i18n/use-t.ts";
 
 /** How a row is labelled; `dm` and `group` are people's private chats. */
 export type RowKind =
@@ -56,6 +57,15 @@ export interface Picker {
   /** The rows of a `list` answer; null when the answer isn't understood. */
   rows: (result: unknown) => PickerRow[] | null;
   saveArguments: (ids: readonly string[]) => Record<string, unknown>;
+  /** How many backfills a `save` answer says it started, where it starts any. */
+  backfills?: (result: unknown) => number;
+  /** The panel's words where "conversations" isn't what the source lists. */
+  copy?: {
+    title: TranslationKey;
+    description: TranslationKey;
+    search: TranslationKey;
+    empty: TranslationKey;
+  };
 }
 
 /** The kinds that are people's own chats: once ticked, the org reads them. */
@@ -249,7 +259,59 @@ const DISCORD: Picker = {
   saveArguments: (ids) => ({ channels: [...new Set(ids)] }),
 };
 
-const PICKERS: readonly Picker[] = [GCHAT, TEAMS, SLACK, DISCORD];
+const JiraBoards = z.object({
+  boards: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      type: z.string().nullable().optional(),
+      project_key: z.string().nullable().optional(),
+      selected: z.boolean(),
+    }),
+  ),
+});
+
+const JiraSaved = z.object({ backfills: z.array(z.unknown()) });
+
+/** Native (Studio runs it on the site's credential): boards, not chats. */
+const JIRA: Picker = {
+  source: "jira",
+  list: "list_boards",
+  refreshable: true,
+  save: "save_board_selection",
+  external: false,
+  autoTick: null,
+  rows: (result) =>
+    JiraBoards.safeParse(result).data?.boards.map((b) => ({
+      id: b.id,
+      name: b.name,
+      kind: null,
+      place:
+        [
+          b.project_key,
+          b.type ? b.type.charAt(0).toUpperCase() + b.type.slice(1) : null,
+        ]
+          .filter(Boolean)
+          .join(" · ") || null,
+      ticked: b.selected,
+      indexedElsewhere: false,
+      externalMembers: null,
+      members: null,
+      lastActiveAt: null,
+      readable: true,
+    })) ?? null,
+  saveArguments: (ids) => ({ board_ids: [...new Set(ids)] }),
+  backfills: (result) =>
+    JiraSaved.safeParse(result).data?.backfills.length ?? 0,
+  copy: {
+    title: "channelsIngest.jira.title",
+    description: "channelsIngest.jira.description",
+    search: "channelsIngest.jira.search",
+    empty: "channelsIngest.jira.empty",
+  },
+};
+
+const PICKERS: readonly Picker[] = [GCHAT, TEAMS, SLACK, DISCORD, JIRA];
 
 /** Sources the panel can offer a picker for (WhatsApp has its own flow). */
 export const PICKER_SOURCES: ReadonlySet<string> = new Set(

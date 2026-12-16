@@ -23,12 +23,20 @@ import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { UserStorage } from "../../storage/user";
-import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
+import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
+import {
+  DM_CUTOVER_AT,
+  DM_SOURCE_CONNECTION_ENV,
+  dmThreadId,
+} from "../../tools/channel-accounts/dm-channel";
 import {
   CHANNELS_ACTION_SEND,
   CHANNELS_CONVERSATION_LIST,
 } from "../../tools/channels";
-import { forgetOpenedShareKeys } from "../../tools/channels/virtual";
+import {
+  eventReadSource,
+  forgetOpenedShareKeys,
+} from "../../tools/channels/virtual";
 import { createApp } from "../app";
 
 const DEX_ID = "user_dex";
@@ -424,6 +432,23 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         SELECT count(*)::int AS n FROM apikey WHERE "userId" = ${DEX_ID}
       `.execute(database.db)
     ).rows[0]?.n;
+  /** The org's automations on channel messages, with their triggers. */
+  const automations = (orgId: string) =>
+    database.db
+      .selectFrom("automations as a")
+      .innerJoin("automation_triggers as t", "t.automation_id", "a.id")
+      .select([
+        "a.active",
+        "a.created_by",
+        "a.virtual_mcp_id",
+        "a.messages",
+        "t.type",
+        "t.params",
+        "t.created_at",
+      ])
+      .where("a.organization_id", "=", orgId)
+      .where("t.type", "=", "channel_message")
+      .execute();
   const labelValues = async () =>
     Number(
       (
@@ -557,6 +582,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     delete process.env[DM_SOURCE_CONNECTION_ENV];
     const founder = await provision();
     expect(await virtualConnections(founder.org_id)).toEqual([]);
+    expect(await automations(founder.org_id)).toEqual([]);
     expect(await dexKeys()).toBe(0);
     expect(
       await database.db
@@ -597,6 +623,14 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(listed.conversations.map((c) => [c.connection_id, c.id])).toEqual([
       [channel?.id ?? "", DM],
     ]);
+    // Its key starts the org's channel_message automations on the chat.
+    forgetOpenedShareKeys();
+    expect(
+      await eventReadSource(ctx, founder.org_id, {
+        connectionId: channel?.id ?? "",
+        conversationId: DM,
+      }),
+    ).toEqual({ organizationId: SOURCE_ORG, connectionId: source });
 
     await ctx.orgFs?.write("home", "shots/plan.png", PNG, {
       actor: "system:test",
@@ -637,6 +671,89 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await labelValues()).toBe(1);
   });
 
+  it("adds Dex's automation, on from the cutover, that answers the chat in the worker's thread", async () => {
+    const founder = await provision();
+    await provision();
+    const [channel] = await virtualConnections(founder.org_id);
+    const [automation, ...others] = await automations(founder.org_id);
+    expect(others).toEqual([]);
+    expect(automation).toMatchObject({
+      active: true,
+      created_by: DEX_ID,
+      virtual_mcp_id: `decopilot_${founder.org_id}`,
+      type: "channel_message",
+      created_at: DM_CUTOVER_AT,
+    });
+    expect(JSON.parse(automation?.params ?? "null")).toEqual({
+      connection_ids: [channel?.id],
+      conversation_ids: [DM],
+      thread_id: dmThreadId({
+        bot: NUMBER,
+        phone: PHONE,
+        chat: DM,
+        organizationId: founder.org_id,
+      }),
+      segmentation: { idle_gap_s: null },
+      per_conversation_per_minute: 30,
+    });
+    // Sent with every turn: how the channel shows an answer, and where it goes.
+    const [system, ...rest] = JSON.parse(automation?.messages ?? "[]");
+    expect(rest).toEqual([]);
+    expect(system).toMatchObject({ role: "system" });
+    expect(system.parts[0].text).toContain(
+      `CHANNELS_ACTION_SEND {"connection_id": "${channel?.id}", "tool": "send_message", "arguments": {"group_jid": "${DM}"`,
+    );
+    expect(system.parts[0].text).toContain("[opção]");
+    // The pump reads the chat as Dex: its role holds the read.
+    expect(BOT_ROLE_TOOLS.has("CHANNELS_MESSAGE_LIST")).toBe(true);
+
+    // Removed, it stays removed.
+    await database.db
+      .deleteFrom("automations")
+      .where("organization_id", "=", founder.org_id)
+      .execute();
+    await provision();
+    expect(await automations(founder.org_id)).toEqual([]);
+  });
+
+  it("makes Dex's, on its next call, the automation an earlier release left on the channel", async () => {
+    const founder = await provision();
+    const [channel] = await virtualConnections(founder.org_id);
+    // As a pod of the release before Dex's made it: the account's user's,
+    // off, no messages, its trigger with no rate of its own.
+    const asEarlier = async () => {
+      await sql`
+        UPDATE automations SET created_by = ${founder.user_id},
+          active = false, messages = '[]', updated_at = created_at
+        WHERE organization_id = ${founder.org_id}
+      `.execute(database.db);
+      await sql`
+        UPDATE automation_triggers t
+        SET params = (t.params::jsonb - 'per_conversation_per_minute')::text
+        FROM automations a
+        WHERE a.id = t.automation_id AND a.organization_id = ${founder.org_id}
+      `.execute(database.db);
+    };
+    await asEarlier();
+    // Changed since in any way (an edit stamps `updated_at`): it stands.
+    await sql`
+      UPDATE automations SET updated_at = now()
+      WHERE organization_id = ${founder.org_id}
+    `.execute(database.db);
+    await provision();
+    expect(await automations(founder.org_id)).toMatchObject([
+      { active: false, created_by: founder.user_id },
+    ]);
+    await asEarlier();
+    await provision();
+    const [automation, ...others] = await automations(founder.org_id);
+    expect(others).toEqual([]);
+    expect(automation).toMatchObject({ active: true, created_by: DEX_ID });
+    expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
+      connection_ids: [channel?.id],
+    });
+  });
+
   it("gives an org provisioned before it was configured the channel on its next call", async () => {
     delete process.env[DM_SOURCE_CONNECTION_ENV];
     const first = await provision();
@@ -647,6 +764,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(again).toEqual({ ...first, created: false });
     const [channel] = await virtualConnections(first.org_id);
     expect(channel?.virtual_origin_id).toBe(source);
+    expect(await automations(first.org_id)).toHaveLength(1);
   });
 
   it("still provisions when the configured connection can't be shared", async () => {

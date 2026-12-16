@@ -11,6 +11,7 @@
 import "./chat.css";
 import { Discord } from "./discord.tsx";
 import { GChat } from "./gchat.tsx";
+import { Jira } from "./jira.tsx";
 import { Slack } from "./slack.tsx";
 import { Transcript } from "./transcript.tsx";
 import type { Skin, SkinProps } from "./types.ts";
@@ -24,6 +25,7 @@ const SKINS: Record<Skin, React.ComponentType<SkinProps>> = {
   slack: Slack,
   gchat: GChat,
   transcript: Transcript,
+  jira: Jira,
 };
 
 /**

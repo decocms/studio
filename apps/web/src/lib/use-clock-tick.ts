@@ -46,6 +46,8 @@ function subscribe(intervalMs: number, listener: () => void): () => void {
   const store = getStore(intervalMs);
   store.subscribers.add(listener);
   if (store.intervalId === null) {
+    // Nothing advanced the clock while no one listened.
+    store.now = Date.now();
     store.intervalId = setInterval(() => {
       store.now = Date.now();
       for (const s of store.subscribers) s();

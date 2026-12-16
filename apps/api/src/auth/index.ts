@@ -15,7 +15,7 @@ import { getSettings } from "../settings";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
 import { passkey } from "@better-auth/passkey";
 import { sso } from "@better-auth/sso";
-import { organization } from "@decocms/better-auth/plugins";
+import { organization } from "better-auth/plugins";
 import { betterAuth, BetterAuthOptions } from "better-auth";
 import {
   admin as adminPlugin,
@@ -33,13 +33,14 @@ import {
   adminAc as systemAdminAc,
   defaultRoles as systemDefaultRoles,
 } from "better-auth/plugins/admin/access";
-import { defaultStatements } from "@decocms/better-auth/plugins/organization/access";
+import { defaultStatements } from "better-auth/plugins/organization/access";
 
 import { getConfig } from "@/core/config";
 import { posthog } from "@/posthog";
 import { getBaseUrl } from "@/core/server-constants";
-import { createAccessControl, Role } from "@decocms/better-auth/plugins/access";
+import { createAccessControl, Role } from "better-auth/plugins/access";
 import { getDb, getDatabaseUrl, getDbDialect } from "../database";
+import { MAX_ROLES_PER_ORGANIZATION } from "../storage/organization-roles";
 import { findOrgByPreviousSlug } from "../core/org-previous-slug";
 import { createEmailOtpConfig } from "./email-otp";
 import { createEmailSender, findEmailProvider } from "./email-providers";
@@ -51,10 +52,10 @@ import {
   channelClaimSignIn,
 } from "./channel-claim-sign-in";
 import { seedOrgDb } from "./org";
+import { assertRoleList, roleEntryGuard } from "./role-entries";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
 import {
-  ADMIN_ROLES,
   BOT_ROLE,
   type BuiltinRole,
   hasBotRole,
@@ -96,10 +97,11 @@ const builtinRoleStatements = getBuiltinRoleStatements(allTools);
 // tool, not just `["*"]`. Better Auth's access-control `authorize()` matches
 // actions literally — `["*"]` authorizes only a request for the literal action
 // "*", NOT specific tools. Runtime checks bypass this for owner/admin, but
-// `create-role` gates the *creator* on whether they hold each permission they
-// grant; with `self: ["*"]` an owner is reported as "missing self:SOME_TOOL"
-// and can't create a capability-scoped custom role at all. Enumerating the full
-// tool list fixes that.
+// Better Auth's own `create-role`/`update-role` endpoints gate the *creator* on
+// whether they hold each permission they grant; with `self: ["*"]` an owner is
+// reported as "missing self:SOME_TOOL". Settings → Roles saves through
+// ORGANIZATION_ROLE_CREATE/UPDATE instead, since those endpoints also reject
+// any resource outside `ac` (a connection id, `models`, `projects`).
 //
 // `user`'s `self` is exactly USER_ROLE_TOOLS — the gated tools granted to every
 // member beyond basic-usage (empty by default; see registry-metadata). It is
@@ -109,7 +111,7 @@ const builtinRoleStatements = getBuiltinRoleStatements(allTools);
 // here would satisfy it and hand every member full access (the bypass we removed).
 // Specific tool names match only via the exact check. A member otherwise gets
 // only basic-usage (granted out-of-band in AccessControl) plus connection-scoped
-// grants, and can't create roles (allowedRolesToCreateResources = ADMIN_ROLES).
+// grants, and can't create roles (the role tools are owner/admin-only).
 // `user` spreads `memberAc` (the org plugin's member role), NOT `adminAc`. These
 // org statements (organization/member/invitation/team/ac) gate Better Auth's
 // native org-plugin endpoints — not MCP tools, which our AccessControl checks on
@@ -305,11 +307,13 @@ const plugins = [
     organizationHooks: {
       // However it's added (a tool, an invitation, a join request).
       beforeAddMember: async ({ member, user }) => {
+        assertRoleList(member.role);
         await refuseSecondOrg(user, member.organizationId);
       },
       // Setting a role replaces all of a member's roles; a bot's are Studio's
       // to set, and losing `bot` would quietly strip its grants.
       beforeUpdateMemberRole: async ({ member, newRole }) => {
+        assertRoleList(newRole);
         if (hasBotRole(member.role) && !hasBotRole(newRole)) {
           throw new APIError("BAD_REQUEST", {
             message: "A bot member keeps its bot role; Studio manages it.",
@@ -323,6 +327,9 @@ const plugins = [
             message: "Bot members can't be removed; Studio manages them.",
           });
         }
+      },
+      beforeCreateInvitation: async ({ invitation }) => {
+        assertRoleList(invitation.role);
       },
       beforeAcceptInvitation: async ({ invitation, user }) => {
         await refuseSecondOrg(user, invitation.organizationId);
@@ -378,15 +385,7 @@ const plugins = [
     allowUserToCreateOrganization: true, // Users can create organizations by default
     dynamicAccessControl: {
       enabled: true,
-      maximumRolesPerOrganization: 500,
-      enableCustomResources: true,
-      allowedRolesToCreateResources: ADMIN_ROLES,
-      resourceNameValidation: (name: string) => {
-        // allow only alphanumeric characters, hyphens and underscores
-        return {
-          valid: /^[a-zA-Z0-9-_]+$/.test(name),
-        };
-      },
+      maximumRolesPerOrganization: MAX_ROLES_PER_ORGANIZATION,
     },
     roles: {
       user,
@@ -492,6 +491,9 @@ const plugins = [
 
   // A provisional user's one way in: a connect link sent to its account.
   channelClaimSignIn(),
+
+  // Role entries on Better Auth's own role routes name one role each.
+  roleEntryGuard(),
 ];
 
 const databaseUrl = getDatabaseUrl();

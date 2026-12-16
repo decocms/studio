@@ -275,6 +275,29 @@ describe("ChannelsStorage", () => {
     expect(older.nextBefore).toBeNull();
   });
 
+  test("reads back one message's raw, only in its own conversation and not once deleted", async () => {
+    const { connection } = await connect();
+    await channels.ingest(orgId, connection.id, [
+      message("board:42", "issue:1", "2026-01-01T10:00:00.000Z", {
+        raw: { key: "EX-1" },
+      }),
+      message("board:42", "issue:2", "2026-01-01T10:00:00.000Z"),
+    ]);
+    const raw = (conversation: string, id: string, org = orgId) =>
+      channels.messageRaw(org, connection.id, conversation, id);
+    expect(await raw("board:42", "issue:1")).toEqual({ key: "EX-1" });
+    expect(await raw("board:42", "issue:2")).toBeNull();
+    expect(await raw("board:43", "issue:1")).toBeNull();
+    expect(await raw("board:42", "issue:1", otherOrg)).toBeNull();
+    await channels.ingest(orgId, connection.id, [
+      {
+        type: "message.delete",
+        message: { id: "issue:1", conversation_id: "board:42" },
+      },
+    ]);
+    expect(await raw("board:42", "issue:1")).toBeNull();
+  });
+
   test("an upsert that omits a field keeps what was stored", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [
@@ -334,14 +357,14 @@ describe("ChannelsStorage", () => {
             mentions: ["bot"],
           }),
         ]),
-      ).toEqual(addressed(true));
+      ).toMatchObject(addressed(true));
 
       // The hub's copy, a minute later: neither field.
       expect(
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", ts, { text: "@bot hi (edited)" }),
         ]),
-      ).toEqual(addressed(false));
+      ).toMatchObject(addressed(false));
       expect(await stored(connection.id)).toEqual([
         {
           external_id: "m-1",
@@ -357,7 +380,7 @@ describe("ChannelsStorage", () => {
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", ts, { addressed: false, mentions: [] }),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       expect(await stored(connection.id)).toEqual([
         expect.objectContaining({
           addressed: false,
@@ -431,7 +454,7 @@ describe("ChannelsStorage", () => {
             mentions: ["someone"],
           }),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       expect(
         await channels.ingest(orgId, connection.id, [
           {
@@ -439,7 +462,7 @@ describe("ChannelsStorage", () => {
             conversation: { id: "chat-1", title: "No messages here" },
           },
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
     });
 
     test("a deleted or withheld message is not reported, and a withheld one keeps no mentions", async () => {
@@ -455,13 +478,13 @@ describe("ChannelsStorage", () => {
             message: { id: "m-1", conversation_id: "chat-1" },
           },
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       // Deleted before, upserted again.
       expect(
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-1", at, said),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       // Withheld from the start, and withheld later.
       expect(
         await channels.ingest(orgId, connection.id, [
@@ -473,7 +496,7 @@ describe("ChannelsStorage", () => {
         await channels.ingest(orgId, connection.id, [
           message("chat-1", "m-3", at, { raw: { withheld: true } }),
         ]),
-      ).toEqual({ addressed: [] });
+      ).toMatchObject({ addressed: [] });
       expect(
         (await stored(connection.id)).map((m) => [m.external_id, m.mentions]),
       ).toEqual([
@@ -630,6 +653,76 @@ describe("ChannelsStorage", () => {
     expect(messages.map((m) => [m.id, m.text, m.withheld])).toEqual([
       ["m-2", null, true],
       ["m-1", "plain", false],
+    ]);
+  });
+
+  test("an issue's root lists its card from what the source kept; other messages none", async () => {
+    const { connection } = await connect();
+    const issueRaw = {
+      key: "EX-1",
+      url: "https://example.atlassian.net/browse/EX-1",
+      status: "In Progress",
+      statusCategory: "indeterminate",
+      assignee: { accountId: "acct-bob", displayName: "Bob" },
+      issuetype: "Bug",
+      priority: "High",
+      labels: [],
+      sprint: null,
+      parentKey: null,
+    };
+    await channels.ingest(orgId, connection.id, [
+      message("board:1", "issue:1", "2026-01-01T10:00:00.000Z", {
+        kind: "issue",
+        text: "**EX-1** Checkout",
+        raw: issueRaw,
+      }),
+      message("board:1", "issue:2", "2026-01-01T10:01:00.000Z", {
+        kind: "issue",
+        text: "**EX-2** Login",
+        raw: {
+          ...issueRaw,
+          key: "EX-2",
+          url: "javascript:alert(1)",
+          assignee: null,
+        },
+      }),
+      message("board:1", "comment:1", "2026-01-01T10:02:00.000Z", {
+        kind: "comment",
+        text: "On it",
+        raw: issueRaw,
+      }),
+    ]);
+    const { messages } = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "board:1",
+      limit: 10,
+    });
+    expect(messages.map((m) => [m.id, m.issue])).toEqual([
+      ["comment:1", null],
+      [
+        "issue:2",
+        {
+          key: "EX-2",
+          url: null,
+          status: "In Progress",
+          status_category: "indeterminate",
+          assignee: null,
+          issue_type: "Bug",
+          priority: "High",
+        },
+      ],
+      [
+        "issue:1",
+        {
+          key: "EX-1",
+          url: "https://example.atlassian.net/browse/EX-1",
+          status: "In Progress",
+          status_category: "indeterminate",
+          assignee: { id: "acct-bob", name: "Bob" },
+          issue_type: "Bug",
+          priority: "High",
+        },
+      ],
     ]);
   });
 

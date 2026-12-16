@@ -4,7 +4,7 @@ import type { Permission } from "../storage/types";
  * Better Auth's access-control `authorize()` matches requested actions
  * LITERALLY against a role's stored statement
  * (`allowedActions.includes(requestedAction)` — see
- * `@decocms/better-auth` `dist/access-*.mjs`, `function role()`). It performs
+ * `better-auth/plugins/access`, `function role()`). It performs
  * NO wildcard expansion: a request for `{ self: ["SOME_TOOL"] }` matches only a
  * role whose `self` statement literally contains `"SOME_TOOL"`, and a request
  * for `{ self: ["*"] }` matches only a role whose `self` literally contains

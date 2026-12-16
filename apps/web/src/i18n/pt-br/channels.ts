@@ -45,6 +45,46 @@ export const channels = {
   "channels.form.name": "Nome (opcional)",
   "channels.form.submit": "Conectar",
   "channels.form.submitting": "Conectando…",
+  "channels.jira.formDescription":
+    "O Studio lê o site do Jira por conta própria, com o API token de uma conta Atlassian. Nenhum worker ou token para configurar.",
+  "channels.jira.siteUrl": "Site do Jira",
+  "channels.jira.email": "E-mail da conta Atlassian",
+  "channels.jira.apiToken": "API token",
+  "channels.jira.apiTokenHint":
+    "O Studio lê os boards e as issues que essa conta enxerga.",
+  "channels.jira.createToken": "Criar um API token",
+  "channels.jira.boardsTitle": "{name} está conectado",
+  "channels.jira.boardsDescription":
+    "Escolha os boards a trazer. Cada board vira uma conversa, e cada issue uma thread com seus comentários, anexos e mudanças.",
+  "channels.jira.backfillTitle": "Backfill",
+  "channels.jira.backfillDescription":
+    "Leia de novo as issues de um board, até onde você escolher. Um board recém-escolhido já recebe seus últimos 90 dias.",
+  "channels.jira.noBoards": "Nenhum board escolhido ainda.",
+  "channels.jira.backfillDays": "Até quando",
+  "channels.jira.lastDays": "Últimos {days} dias",
+  "channels.jira.backfill": "Backfill",
+  "channels.jira.backfillStarted":
+    "Backfill de {name} iniciado: os últimos {days} dias",
+  "channels.jira.webhook.title": "Atualizações instantâneas (webhook)",
+  "channels.jira.webhook.description":
+    "Opcional. Sem ele, o Studio pega as mudanças na próxima varredura; com ele, elas chegam em segundos.",
+  "channels.jira.webhook.url": "URL do webhook",
+  "channels.jira.webhook.secret": "Secret",
+  "channels.jira.webhook.noIntegration":
+    "Este site do Jira não tem mais credencial: conecte-o de novo.",
+  "channels.jira.webhook.secretAdmins":
+    "Só um owner ou admin desta organização vê o secret.",
+  "channels.jira.webhook.step1":
+    "No Jira, abra Settings (ícone de engrenagem) → System → WebHooks. Requer um admin do Jira.",
+  "channels.jira.webhook.step2":
+    "Clique em “Create a WebHook” e cole a URL acima.",
+  "channels.jira.webhook.step3": "Cole o secret acima no campo “Secret”.",
+  "channels.jira.webhook.step4": "Em Events, marque:",
+  "channels.jira.webhook.eventsIssue": "Issue: created, updated, deleted",
+  "channels.jira.webhook.eventsComment": "Comment: created, updated, deleted",
+  "channels.jira.webhook.eventsAttachment": "Attachment: created, deleted",
+  "channels.jira.webhook.step5":
+    "Salve. Depois da primeira entrega assinada, o Studio recusa as que vierem sem assinatura.",
   "channels.token.title": "{name} está conectado",
   "channels.token.rotatedTitle": "Novo token para {name}",
   "channels.token.description":

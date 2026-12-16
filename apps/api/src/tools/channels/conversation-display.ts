@@ -44,7 +44,8 @@ export interface ConversationDisplay {
   avatar: { path: string; messageId: string } | null;
 }
 
-const isDirect = (kind: string) => DIRECT_KINDS.has(kind);
+export const isDirect = (kind: string | null) =>
+  kind !== null && DIRECT_KINDS.has(kind);
 
 /** A title the source really gave: not empty, and not just the id again. */
 function storedTitle(conversation: {
@@ -76,7 +77,7 @@ export function phoneOf(conversationId: string): string | null {
 /** Whether this author is the connection's own account, by what it names. */
 export function isOwnAccount(
   account: ConnectionAccount,
-  person: Participant,
+  person: Pick<Participant, "id" | "name" | "email">,
 ): boolean {
   const ext = account.externalId.trim();
   if (ext) {

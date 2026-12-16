@@ -86,6 +86,7 @@ export const channelsSharing = {
   "channelsSharing.newShareKey": "New share key",
   "channelsSharing.readOnly": "Read only",
   "channelsSharing.readAndSend": "Read and send",
+  "channelsSharing.events": "Starts automations",
   "channelsSharing.readsNothing": "Reads nothing: its labels were deleted",
   "channelsSharing.deletedLabel": "Deleted label",
   "channelsSharing.neverExpires": "Never expires",
@@ -112,6 +113,9 @@ export const channelsSharing = {
   "channelsSharing.form.readOnlyHint": "Reads conversations and messages.",
   "channelsSharing.form.readAndSendHint":
     "Also posts messages to those conversations. They go out as the channel's bot, recorded under your name.",
+  "channelsSharing.form.events": "Start their automations",
+  "channelsSharing.form.eventsHint":
+    "New messages in those conversations also start the channel message automations of the organization that adds the key.",
   "channelsSharing.form.expiry": "Expires",
   "channelsSharing.form.days": "In {count} days",
   "channelsSharing.form.year": "In 1 year",

@@ -180,6 +180,20 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        * send (Jira) sets it.
        */
       restore: z.boolean().optional(),
+      /**
+       * The Studio thread the source's own agent has for this conversation
+       * (a worker's founder DM). Not stored: a `channel_message` trigger
+       * that continues a thread (`thread_id`) continues this one instead,
+       * under the same check (`ChannelSegmentsStorage.place`).
+       */
+      agent_thread_id: id.optional(),
+      /**
+       * The source's agent stopped answering here and hands this message
+       * over: an account's direct chat with the number is answered from
+       * this copy only, even when the message is already stored (a copy
+       * without it, the hub's, starts nothing there).
+       */
+      handed_over: z.literal(true).optional(),
     }),
   }),
   z.object({
@@ -243,8 +257,41 @@ export interface AddressedMessage {
   inserted: boolean;
 }
 
+/**
+ * A message this batch stored for the first time, neither deleted nor
+ * withheld: what starts a `channel_message` automation. An upsert of a
+ * stored message (an edit, a retried batch, the hub's later copy) is not one.
+ */
+export interface InsertedMessage {
+  /** The connection holding its conversation, where its rows are stored. */
+  connectionId: string;
+  conversationId: string;
+  externalId: string;
+  ts: Date;
+  threadId: string | null;
+  authorId: string | null;
+  authorName: string | null;
+  kind: string | null;
+  /** Its text, or the text derived from it (a transcription) without one. */
+  text: string | null;
+  /** The message it replies to or quotes. */
+  replyTo: string | null;
+  /** The source ids it mentions. */
+  mentions: string[];
+  /** The connection whose account it is addressed to; null when it isn't. */
+  addressedConnectionId: string | null;
+  /** The thread the source's agent kept for the conversation (`agent_thread_id`). */
+  agentThreadId?: string | null;
+  /** Handed over by the source's agent (`handed_over`). */
+  handedOver?: boolean;
+  /** Deleted or withheld: offered to none. Reported only for a hand-over,
+   *  so one taken before still answers taken. */
+  gone?: boolean;
+}
+
 export interface IngestResult {
   addressed: AddressedMessage[];
+  inserted: InsertedMessage[];
 }
 
 /** What a connection's token resolves to: the connection and its organization. */
@@ -359,6 +406,51 @@ export interface ChannelMessage {
    * The file may be gone since, and not every reader may have it.
    */
   author_avatar_path: string | null;
+  /** An issue's card (`kind: "issue"`, a native Jira source); null otherwise. */
+  issue: ChannelIssue | null;
+}
+
+/** What an issue's root message shows on its card, read from its `raw`. */
+export interface ChannelIssue {
+  key: string;
+  url: string | null;
+  status: string | null;
+  /** Jira's status category key: `new`, `indeterminate` or `done`. */
+  status_category: string | null;
+  assignee: { id: string; name: string | null } | null;
+  issue_type: string | null;
+  priority: string | null;
+}
+
+const IssueRaw = z.object({
+  key: z.string(),
+  url: z.string().nullish(),
+  status: z.string().nullish(),
+  statusCategory: z.string().nullish(),
+  assignee: z
+    .object({ accountId: z.string(), displayName: z.string().nullish() })
+    .nullish(),
+  issuetype: z.string().nullish(),
+  priority: z.string().nullish(),
+});
+
+function issueOf(kind: string | null, raw: unknown): ChannelIssue | null {
+  if (kind !== "issue") return null;
+  const parsed = IssueRaw.safeParse(raw);
+  if (!parsed.success) return null;
+  const r = parsed.data;
+  return {
+    key: r.key,
+    // The card links it: only a web address, never another scheme.
+    url: r.url && /^https?:\/\//i.test(r.url) ? r.url : null,
+    status: r.status ?? null,
+    status_category: r.statusCategory ?? null,
+    assignee: r.assignee
+      ? { id: r.assignee.accountId, name: r.assignee.displayName ?? null }
+      : null,
+    issue_type: r.issuetype ?? null,
+    priority: r.priority ?? null,
+  };
 }
 
 /** A message in the feed, with the conversation and source it was said in. */
@@ -998,6 +1090,28 @@ export class ChannelsStorage {
     return Number(res.numUpdatedRows) > 0;
   }
 
+  /**
+   * What a native source kept on one message not deleted (`raw`): what an
+   * action reads back of an item, such as a Jira issue's key.
+   */
+  async messageRaw(
+    organizationId: string,
+    connectionId: string,
+    conversationId: string,
+    messageId: string,
+  ): Promise<Record<string, unknown> | null> {
+    const row = await this.db
+      .selectFrom("channels.messages")
+      .select("raw")
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", conversationId)
+      .where("external_id", "=", messageId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    return (row?.raw as Record<string, unknown> | null | undefined) ?? null;
+  }
+
   /** An org's virtual connections (one, when `connectionId` is given). */
   async listVirtualConnections(
     organizationId: string,
@@ -1022,6 +1136,132 @@ export class ChannelsStorage {
           ]
         : [],
     );
+  }
+
+  /** The virtual connections, in any organization, over these connections. */
+  async virtualConnectionsOver(
+    originIds: string[],
+  ): Promise<(ChannelVirtualConnection & { organizationId: string })[]> {
+    if (originIds.length === 0) return [];
+    const rows = await this.db
+      .selectFrom("channels.connections")
+      .select([
+        "id",
+        "organization_id",
+        "source",
+        "virtual_key",
+        "virtual_origin_id",
+      ])
+      .where("virtual_origin_id", "in", originIds)
+      .orderBy("id")
+      .execute();
+    return rows.flatMap((r) =>
+      r.virtual_key && r.virtual_origin_id
+        ? [
+            {
+              id: r.id,
+              organizationId: r.organization_id,
+              source: r.source,
+              encryptedKey: r.virtual_key,
+              originId: r.virtual_origin_id,
+            },
+          ]
+        : [],
+    );
+  }
+
+  /**
+   * The label values on these conversations of the org, keyed by
+   * `<connection>\0<conversation>`, for those a share key could read
+   * (external, not deleted, labeled).
+   */
+  async externalConversationLabels(
+    organizationId: string,
+    conversations: { connectionId: string; conversationId: string }[],
+  ): Promise<Map<string, Set<string>>> {
+    const found = new Map<string, Set<string>>();
+    if (conversations.length === 0) return found;
+    const pairs = sql.join(
+      conversations.map(
+        (c) => sql`(${c.connectionId}::text, ${c.conversationId}::text)`,
+      ),
+    );
+    const { rows } = await sql<{
+      connection_id: string;
+      conversation_id: string;
+      label_value_id: string;
+    }>`
+      SELECT l.connection_id, l.conversation_id, l.label_value_id
+      FROM channels.conversation_labels l
+      JOIN channels.conversations c
+        ON c.connection_id = l.connection_id
+        AND c.external_id = l.conversation_id
+      WHERE c.organization_id = ${organizationId}
+        AND c.visibility = 'external'
+        AND c.deleted_at IS NULL
+        AND (l.connection_id, l.conversation_id) IN (${pairs})
+    `.execute(this.db);
+    for (const row of rows) {
+      const key = `${row.connection_id}\u0000${row.conversation_id}`;
+      const labels = found.get(key) ?? new Set<string>();
+      labels.add(row.label_value_id);
+      found.set(key, labels);
+    }
+    return found;
+  }
+
+  /**
+   * Of these conversations, those that are an account's direct chat with
+   * the number (labeled `channel-account`, `shareDmChannel`), each with the
+   * organization the account is mapped to now (null: none).
+   */
+  async channelAccountChats(
+    organizationId: string,
+    conversations: { connectionId: string; conversationId: string }[],
+  ): Promise<Map<string, string | null>> {
+    const found = new Map<string, string | null>();
+    if (conversations.length === 0) return found;
+    const pairs = sql.join(
+      conversations.map(
+        (c) => sql`(${c.connectionId}::text, ${c.conversationId}::text)`,
+      ),
+    );
+    const { rows } = await sql<{
+      connection_id: string;
+      conversation_id: string;
+      mapped_to: string | null;
+    }>`
+      SELECT l.connection_id, l.conversation_id,
+        ca.organization_id AS mapped_to
+      FROM channels.conversation_labels l
+      JOIN channels.label_values lv ON lv.id = l.label_value_id
+      JOIN channels.label_keys k ON k.id = lv.key_id
+        AND k.key = 'channel-account'
+      LEFT JOIN channel_accounts ca
+        ON ca.channel || ':' || ca.account_id = lv.value
+      WHERE l.organization_id = ${organizationId}
+        AND (l.connection_id, l.conversation_id) IN (${pairs})
+    `.execute(this.db);
+    for (const row of rows) {
+      found.set(
+        `${row.connection_id}\u0000${row.conversation_id}`,
+        row.mapped_to,
+      );
+    }
+    return found;
+  }
+
+  /**
+   * The stored metadata of the API keys with these hashes, as Better Auth
+   * keeps it. Read without verifying, so no use is recorded: only to rule
+   * keys out before opening them.
+   */
+  async apiKeyMetadataByHash(hashes: string[]): Promise<Map<string, unknown>> {
+    if (hashes.length === 0) return new Map();
+    const { rows } = await sql<{ key: string; metadata: unknown }>`
+      SELECT key, metadata FROM apikey WHERE key IN (${sql.join(hashes)})
+    `.execute(this.db);
+    return new Map(rows.map((r) => [r.key, r.metadata]));
   }
 
   /**
@@ -1693,6 +1933,34 @@ export class ChannelsStorage {
       : null;
   }
 
+  /** Record the messages as offered to the triggers: a later batch with
+   *  them doesn't offer them again (`ingest`). */
+  async markOffered(
+    messages: {
+      connectionId: string;
+      conversationId: string;
+      externalId: string;
+    }[],
+  ): Promise<void> {
+    if (messages.length === 0) return;
+    await this.db
+      .updateTable("channels.messages")
+      .set({ offered_at: sql<Date>`now()` })
+      .where("offered_at", "is", null)
+      .where((eb) =>
+        eb.or(
+          messages.map((m) =>
+            eb.and([
+              eb("connection_id", "=", m.connectionId),
+              eb("conversation_id", "=", m.conversationId),
+              eb("external_id", "=", m.externalId),
+            ]),
+          ),
+        ),
+      )
+      .execute();
+  }
+
   /**
    * Apply a batch of events in one transaction, one statement per kind of
    * row. Upserts are idempotent: an omitted (or null) field keeps what was
@@ -1704,7 +1972,10 @@ export class ChannelsStorage {
    *
    * Returns the batch's messages addressed to a connection's bot as stored
    * after it, upserts of ones already stored as addressed included
-   * (`inserted: false`); never a deleted or withheld one.
+   * (`inserted: false`); never a deleted or withheld one. `inserted` holds
+   * the ones never offered to the triggers (`offered_at`, set by
+   * `markOffered`): stored now, or stored by a batch whose offer didn't
+   * finish; and every hand-over, whose offer answers it again.
    */
   async ingest(
     organizationId: string,
@@ -1882,6 +2153,7 @@ export class ChannelsStorage {
       }
 
       let addressed: AddressedMessage[] = [];
+      let inserted: InsertedMessage[] = [];
       if (messages.length) {
         const stored = await trx
           .insertInto("channels.messages")
@@ -1951,6 +2223,7 @@ export class ChannelsStorage {
               "withheld",
             ),
             sql<boolean>`xmax = 0`.as("inserted"),
+            "offered_at",
           ])
           .execute();
         // Deleted, withheld, or deleted further down this batch: nothing to
@@ -1976,6 +2249,42 @@ export class ChannelsStorage {
               ]
             : [],
         );
+        const sent = new Map(
+          messages.map((m) => [`${m.conversation_id}\u0000${m.id}`, m]),
+        );
+        inserted = stored.flatMap((m) => {
+          const key = `${m.conversation_id}\u0000${m.external_id}`;
+          const event = sent.get(key);
+          const gone = !!m.deleted_at || m.withheld || deleted.has(key);
+          if (
+            !event ||
+            (m.offered_at !== null && !event.handed_over) ||
+            (gone && !event.handed_over)
+          ) {
+            return [];
+          }
+          return [
+            {
+              connectionId: m.connection_id,
+              conversationId: m.conversation_id,
+              externalId: m.external_id,
+              ts: m.ts,
+              threadId: event.thread_id ?? null,
+              authorId: event.author_id ?? null,
+              authorName: event.author_name ?? null,
+              kind: event.kind ?? null,
+              text: event.text ?? event.derived_text ?? null,
+              replyTo: event.reply_to ?? null,
+              mentions: event.mentions ?? [],
+              addressedConnectionId: m.addressed
+                ? m.addressed_connection_id
+                : null,
+              agentThreadId: event.agent_thread_id ?? null,
+              handedOver: event.handed_over === true,
+              ...(gone ? { gone } : {}),
+            },
+          ];
+        });
 
         // A stub for a conversation not seen yet, and activity that only
         // ever moves forward.
@@ -2046,7 +2355,7 @@ export class ChannelsStorage {
         .where("id", "=", connectionId)
         .where("organization_id", "=", organizationId)
         .execute();
-      return { addressed };
+      return { addressed, inserted };
     });
   }
 
@@ -3159,5 +3468,6 @@ function messageOf(row: {
       row.raw !== null &&
       (row.raw as { withheld?: unknown }).withheld === true,
     author_avatar_path: row.person_avatar_path,
+    issue: issueOf(row.kind, row.raw),
   };
 }

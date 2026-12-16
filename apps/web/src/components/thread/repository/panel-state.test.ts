@@ -256,36 +256,36 @@ describe("selectHeaderButton", () => {
     expect(r.menu).toEqual([]);
   });
 
-  test("lifecycle.starting + committed work → Review & Publish (git works while the dev server boots)", () => {
+  test("lifecycle.starting + committed work → Review changes (git works while the dev server boots)", () => {
     const r = selectHeaderButton(
       happyInput({
         lifecycle: { phase: "starting" },
         branch: ready({ aheadOfBase: 2 }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
-  test("lifecycle.starting + dirty-only tree (no commits) → Review & Publish (daemon reports dirty only for user-written paths, not boot dirt)", () => {
+  test("lifecycle.starting + dirty-only tree (no commits) → Review changes (daemon reports dirty only for user-written paths, not boot dirt)", () => {
     const r = selectHeaderButton(
       happyInput({
         lifecycle: { phase: "starting" },
         branch: ready({ workingTreeDirty: true }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
-  test("lifecycle.starting + unpushed commits → Review & Publish (git works while the dev server boots)", () => {
+  test("lifecycle.starting + unpushed commits → Review changes (git works while the dev server boots)", () => {
     const r = selectHeaderButton(
       happyInput({
         lifecycle: { phase: "starting" },
         branch: ready({ aheadOfBase: 1, unpushed: 1 }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
@@ -310,34 +310,34 @@ describe("selectHeaderButton", () => {
     expect(r.action).toBeUndefined();
   });
 
-  test("lifecycle.install-failed + dirty branch → Review & Publish (commit fixes)", () => {
+  test("lifecycle.install-failed + dirty branch → Review changes (commit fixes)", () => {
     const r = selectHeaderButton(
       happyInput({
         lifecycle: { phase: "install-failed", error: "ENOENT package.json" },
         branch: ready({ workingTreeDirty: true }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
   });
 
-  test("lifecycle.start-failed + ahead-of-base → Review & Publish", () => {
+  test("lifecycle.start-failed + ahead-of-base → Review changes", () => {
     const r = selectHeaderButton(
       happyInput({
         lifecycle: { phase: "start-failed", error: "exit 1" },
         branch: ready({ aheadOfBase: 3 }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
   });
 
-  test("lifecycle.crashed + dirty branch → Review & Publish (push hotfix)", () => {
+  test("lifecycle.crashed + dirty branch → Review changes (push hotfix)", () => {
     const r = selectHeaderButton(
       happyInput({
         lifecycle: { phase: "crashed" },
         branch: ready({ workingTreeDirty: true }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
   });
 
   test("running with branch still unknown → Loading branch… (defensive)", () => {
@@ -372,11 +372,11 @@ describe("selectHeaderButton", () => {
     expect(menuKeys(r)).toEqual([]);
   });
 
-  test("dirty working tree → Review & Publish with Submit for review in the menu", () => {
+  test("dirty working tree → Review changes with Submit for review in the menu", () => {
     const r = selectHeaderButton(
       happyInput({ branch: ready({ workingTreeDirty: true }) }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(r.variant).toBe("brand");
     expect(r.disabled).toBeFalsy();
@@ -407,7 +407,7 @@ describe("selectHeaderButton", () => {
         noReviewableDiff: true,
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
@@ -418,7 +418,7 @@ describe("selectHeaderButton", () => {
         noReviewableDiff: false,
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
   });
 
   test("dirty + open PR + behind base → menu also offers GitHub link and Get latest", () => {
@@ -428,7 +428,7 @@ describe("selectHeaderButton", () => {
         pr: pr(),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(menuKeys(r)).toEqual([
       "submit-for-review",
       "view-change-request",
@@ -436,31 +436,31 @@ describe("selectHeaderButton", () => {
     ]);
   });
 
-  test("unpushed commits ahead of base with no PR → Review & Publish", () => {
+  test("unpushed commits ahead of base with no PR → Review changes", () => {
     const r = selectHeaderButton(
       happyInput({ branch: ready({ unpushed: 2, aheadOfBase: 2 }) }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(menuKeys(r)).toEqual(["submit-for-review"]);
   });
 
-  test("unpushed commits without base divergence and no PR → Review & Publish", () => {
+  test("unpushed commits without base divergence and no PR → Review changes", () => {
     const r = selectHeaderButton(
       happyInput({ branch: ready({ unpushed: 2, aheadOfBase: 0 }) }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
-  test("unpushed commits with open PR (different head) → Review & Publish", () => {
+  test("unpushed commits with open PR (different head) → Review changes", () => {
     const r = selectHeaderButton(
       happyInput({
         branch: ready({ unpushed: 2, aheadOfBase: 2, headSha: "local999" }),
         pr: pr({ headSha: "remote888" }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(r.meta?.publishPolicyOverride).toBeUndefined();
   });
@@ -473,7 +473,7 @@ describe("selectHeaderButton", () => {
         reviews: reviews(),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(r.variant).toBe("brand");
     // PR cleared every header gate — the dialog must not re-gate by content.
@@ -549,11 +549,11 @@ describe("selectHeaderButton", () => {
     expect(menuKeys(r)).toEqual(["view-change-request"]);
   });
 
-  test("ahead of base + no PR → Review & Publish", () => {
+  test("ahead of base + no PR → Review changes", () => {
     const r = selectHeaderButton(
       happyInput({ branch: ready({ aheadOfBase: 3 }) }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(menuKeys(r)).toEqual(["submit-for-review"]);
   });
 
@@ -588,7 +588,7 @@ describe("selectHeaderButton", () => {
     expect(menuItem(r, "publish-anyway")?.label).toBe("Publish anyway");
   });
 
-  test("PR open + check in-progress → Review & Publish stays clickable with progress tooltip", () => {
+  test("PR open + check in-progress → Review changes stays clickable with progress tooltip", () => {
     const r = selectHeaderButton(
       happyInput({
         branch: ready({ aheadOfBase: 3 }),
@@ -597,7 +597,7 @@ describe("selectHeaderButton", () => {
         reviews: reviews(),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(r.disabled).toBeFalsy();
     expect(r.loading).toBeFalsy();
@@ -642,7 +642,7 @@ describe("selectHeaderButton", () => {
     expect(r.variant).toBe("outline");
   });
 
-  test("PR open + all clear → Review & Publish with Review and GitHub link", () => {
+  test("PR open + all clear → Review changes with Review and GitHub link", () => {
     const r = selectHeaderButton(
       happyInput({
         branch: ready({ aheadOfBase: 3 }),
@@ -651,7 +651,7 @@ describe("selectHeaderButton", () => {
         reviews: reviews(),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(r.variant).toBe("brand");
     expect(r.meta?.publishPolicyOverride).toBe("open");
@@ -659,7 +659,7 @@ describe("selectHeaderButton", () => {
     expect(menuItem(r, "review")?.action).toBe("review");
   });
 
-  test("PR open + reviews still loading → Review & Publish", () => {
+  test("PR open + reviews still loading → Review changes", () => {
     const r = selectHeaderButton(
       happyInput({
         branch: ready({ aheadOfBase: 3 }),
@@ -668,7 +668,7 @@ describe("selectHeaderButton", () => {
         reviews: null,
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
@@ -682,7 +682,7 @@ describe("selectHeaderButton", () => {
       }),
     );
     // Local-work state: menu has Submit for review, and no policy bypass.
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.meta?.publishPolicyOverride).toBeUndefined();
     expect(menuKeys(r)).toContain("submit-for-review");
   });
@@ -712,7 +712,7 @@ describe("selectHeaderButton", () => {
       }),
     );
     // Fast Preview rule: while anything runs, red isn't final — no Fix checks yet.
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.tooltip).toBe("Running checks 1 of 2 done");
   });
 });
