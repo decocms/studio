@@ -195,6 +195,10 @@ export const monitor = {
     "The day's sales closed {pct} below the same day the week before",
   "monitor.sales.summary.past.same":
     "The day's sales closed level with the same day the week before",
+  "monitor.sales.summary.missing.one":
+    "This leaves out 1 store that didn't load.",
+  "monitor.sales.summary.missing.many":
+    "This leaves out {count} stores that didn't load.",
   "monitor.sales.summary.orders": "{count} orders",
   "monitor.sales.summary.closes": "and should close at {amount}.",
   "monitor.sales.summary.onlyCloses": "Today's sales should close at {amount}.",

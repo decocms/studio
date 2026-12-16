@@ -473,6 +473,7 @@ export function MonitorPage({
                 : board.stores.every((s) => s.day)
                   ? salesHeadline(
                       board.stores.map((s) => s.day!),
+                      board.unreadStores.length,
                       t,
                     )
                   : "loading"

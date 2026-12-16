@@ -1137,10 +1137,13 @@ export interface Said {
 /**
  * The Overview's answer in one sentence, for Dex to say: how the day compares
  * with last week at this hour, and where it should close. Reads every store,
- * like the sales card's default. Null when the day's numbers aren't in.
+ * like the sales card's default, and says how many it had to leave out. Null
+ * when the day's numbers aren't in.
  */
 export function salesHeadline(
   days: readonly OrderMonitorDay[],
+  /** Stores whose read failed, so `days` doesn't have them. */
+  unread: number,
   t: TFunction,
 ): Said[] | null {
   if (days.length === 0 || days.some((d) => !d.forecast?.orders)) return null;
@@ -1190,7 +1193,13 @@ export function salesHeadline(
           ? t("monitor.sales.summary.onlyCloses", { amount: MARK_AMOUNT })
           : null;
   if (!text) return null;
-  return text
+  const missing =
+    unread === 0
+      ? ""
+      : unread === 1
+        ? ` ${t("monitor.sales.summary.missing.one")}`
+        : ` ${t("monitor.sales.summary.missing.many", { count: String(unread) })}`;
+  return `${text}${missing}`
     .split(/(§pct§|§amount§)/)
     .filter(Boolean)
     .map(

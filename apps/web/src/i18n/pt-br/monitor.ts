@@ -200,6 +200,9 @@ export const monitor = {
     "As vendas do dia fecharam {pct} abaixo do mesmo dia da semana anterior",
   "monitor.sales.summary.past.same":
     "As vendas do dia fecharam iguais às do mesmo dia da semana anterior",
+  "monitor.sales.summary.missing.one": "Falta somar 1 loja que não carregou.",
+  "monitor.sales.summary.missing.many":
+    "Falta somar {count} lojas que não carregaram.",
   "monitor.sales.summary.orders": "{count} pedidos",
   "monitor.sales.summary.closes": "e devem fechar em {amount}.",
   "monitor.sales.summary.onlyCloses":

@@ -46,8 +46,8 @@ describe("salesHeadline", () => {
       },
     } as unknown as OrderMonitorDay;
   };
-  const said = (days: OrderMonitorDay[]) =>
-    salesHeadline(days, t)
+  const said = (days: OrderMonitorDay[], unread = 0) =>
+    salesHeadline(days, unread, t)
       ?.map((part) => part.text)
       .join("");
 
@@ -71,6 +71,7 @@ describe("salesHeadline", () => {
   it("marks the change with its direction and the amount as a figure", () => {
     const parts = salesHeadline(
       [day({ sold: 120, lastWeek: 100, close: 900 })],
+      0,
       t,
     )!;
     expect(parts.filter((p) => p.tone)).toEqual([
@@ -102,8 +103,18 @@ describe("salesHeadline", () => {
     );
   });
 
+  it("says the sum is partial when a store didn't load", () => {
+    const loaded = [day({ sold: 80, lastWeek: 100, close: 900 })];
+    expect(said(loaded, 1)).toBe(
+      "Today's sales are 20% below the same day and time last week and should close at $900. This leaves out 1 store that didn't load.",
+    );
+    expect(said(loaded, 2)).toEndWith(
+      "This leaves out 2 stores that didn't load.",
+    );
+  });
+
   it("says nothing without stores or numbers to read", () => {
-    expect(salesHeadline([], t)).toBeNull();
-    expect(salesHeadline([day({ sold: 0, lastWeek: null })], t)).toBeNull();
+    expect(salesHeadline([], 0, t)).toBeNull();
+    expect(salesHeadline([day({ sold: 0, lastWeek: null })], 0, t)).toBeNull();
   });
 });
