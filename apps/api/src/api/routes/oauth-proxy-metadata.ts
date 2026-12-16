@@ -202,11 +202,20 @@ export function scopesFromOrigin(data: Record<string, unknown>): unknown[] {
  * Rewrite an origin auth server's endpoint URLs (authorize/token/register) to
  * route through our proxy, preserving every other field. Endpoints absent on
  * the origin stay absent (`undefined`).
+ *
+ * When Studio does not publish its client ID metadata document
+ * (`clientMetadataDocument` false), the origin's
+ * `client_id_metadata_document_supported` flag is turned off, so clients
+ * register instead of offering a URL the origin cannot fetch.
  */
 export function rewriteAuthServerMetadata(
   originData: Record<string, unknown>,
   proxyBase: string,
+  { clientMetadataDocument = true }: { clientMetadataDocument?: boolean } = {},
 ): Record<string, unknown> {
+  const hideUrlClientId =
+    !clientMetadataDocument &&
+    "client_id_metadata_document_supported" in originData;
   return {
     ...originData,
     authorization_endpoint: originData.authorization_endpoint
@@ -218,6 +227,7 @@ export function rewriteAuthServerMetadata(
     registration_endpoint: originData.registration_endpoint
       ? `${proxyBase}/register`
       : undefined,
+    ...(hideUrlClientId && { client_id_metadata_document_supported: false }),
   };
 }
 
