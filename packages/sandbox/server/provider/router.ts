@@ -195,6 +195,26 @@ export class SandboxProviderRouter implements SandboxProvider {
     return this.get(await this.providerOf(handle));
   }
 
+  /**
+   * `owns` with a few quick retries: most failures are blips, not outages.
+   * `null` means Freestyle could not answer at all.
+   */
+  private async ownsFreestyle(
+    freestyle: OwningSandboxProvider,
+    handle: string,
+  ): Promise<boolean | null> {
+    try {
+      return await retry(() => freestyle.owns(handle), {
+        maxAttempts: 3,
+        minTimeout: 200,
+        maxTimeout: 800,
+        jitter: 0,
+      });
+    } catch {
+      return null;
+    }
+  }
+
   /** Where `ensure` puts this sandbox, and why. */
   async place(handle: string, opts: EnsureOptions): Promise<Placement> {
     const { kubernetes, freestyle } = this.providers;
@@ -221,9 +241,16 @@ export class SandboxProviderRouter implements SandboxProvider {
     const owned =
       stray === "freestyle"
         ? false
-        : await freestyle.owns(handle).catch(() => null);
+        : await this.ownsFreestyle(freestyle, handle);
     if (owned) return { kind: "freestyle", reason: "existing" };
     if (owned === null) {
+      // This router already placed the handle on Freestyle, so an owns()
+      // error is an outage blip, not proof the sandbox is gone. Stay put:
+      // ensure on Freestyle fails retryable and the caller tries again,
+      // instead of cloning fresh on Kubernetes and orphaning the VM.
+      if (this.picked.get(handle) === "freestyle") {
+        return { kind: "freestyle", reason: "existing" };
+      }
       return { kind: "kubernetes", reason: "freestyle-unavailable" };
     }
     if (opts.provider) return { kind: opts.provider, reason: "requested" };
