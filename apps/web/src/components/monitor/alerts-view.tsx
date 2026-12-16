@@ -462,11 +462,15 @@ export function AlertsView({
   const openStore = (a: Alert) =>
     stores.has(a.subjectId) ? () => onOpenStore(a.subjectId) : null;
 
+  const problem = openQuery.error ? readProblem(openQuery.error) : null;
+  // A failed refresh keeps the rows already read; losing access doesn't.
+  const outdated = problem === "failed" && openQuery.loaded;
+
   // An unread list would read as "no alerts": say it couldn't be read instead.
-  if (openQuery.error) {
+  if (openQuery.error && !outdated) {
     return (
       <AlertsFrame>
-        {readProblem(openQuery.error) === "failed" ? (
+        {problem === "failed" ? (
           <SkeletonNotice
             shape="page"
             illustration={<FeedbackIllustration kind="alertsUnread" />}
@@ -512,6 +516,24 @@ export function AlertsView({
     <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-8 px-4 pt-6 pb-10 md:px-10">
       <EmailToggle orgSlug={orgSlug} />
       <Section title={t("monitor.alerts.open")} count={open.length}>
+        {outdated && (
+          <div
+            role="status"
+            className="surface flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4"
+          >
+            <span className="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
+              <span className="text-sm font-medium text-foreground">
+                {t("monitor.alerts.outdated.title")}
+              </span>
+              <span className="text-meta">
+                {t("monitor.alerts.outdated.description")}
+              </span>
+            </span>
+            <Button variant="outline" size="sm" onClick={openQuery.retry}>
+              {t("monitor.read.retry")}
+            </Button>
+          </div>
+        )}
         {openQuery.loading ? (
           <Skeleton className="h-24" />
         ) : open.length === 0 ? (

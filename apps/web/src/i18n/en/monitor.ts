@@ -70,6 +70,9 @@ export const monitor = {
   "monitor.alerts.unread.title": "We couldn't read the alerts right now",
   "monitor.alerts.unread.description":
     "This doesn't mean everything is fine, or that something is wrong. Try again in a few minutes.",
+  "monitor.alerts.outdated.title": "We couldn't refresh the alerts right now",
+  "monitor.alerts.outdated.description":
+    "This is the last list that loaded. A new alert may be missing.",
   "monitor.alerts.nothing.title": "Nothing is being monitored yet",
   "monitor.alerts.nothing.description":
     "Alerts show up once a store or a site is connected to Monitor. Connect one on the Overview to get started.",
