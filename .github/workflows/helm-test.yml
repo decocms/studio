@@ -574,6 +574,24 @@ jobs:
             || fail "host mismatch: preview-build advertises ${BUILD_HOST}, the ApplicationSet serves ${RENDER_HOST}"
           echo "both halves agree on ${BUILD_HOST}"
 
+          # Gateway placement generates its own parametersRef ConfigMap. A
+          # caller-supplied parametersRef must pass through untouched when
+          # placement is unset, and must fail loudly (not be replaced) with it.
+          GW=(--set domain=x.example.com "${PREVIEWS_VALUES[@]}" --api-versions gateway.networking.k8s.io/v1)
+          REF=(--set gateway.infrastructure.parametersRef.kind=ConfigMap --set gateway.infrastructure.parametersRef.name=own-params)
+          PLACE=(--set 'gateway.nodeSelector.decocms\.com/nodepool=studio')
+          helm template p "$CHART" "${GW[@]}" "${REF[@]}" > /tmp/ref.yaml
+          grep -q 'name: own-params' /tmp/ref.yaml \
+            || fail "a caller-supplied gateway.infrastructure.parametersRef must render as given"
+          helm template p "$CHART" "${GW[@]}" "${PLACE[@]}" > /tmp/placed.yaml
+          grep -q 'name: studio-preview-params' /tmp/placed.yaml \
+            || fail "gateway placement must render the params ConfigMap and point parametersRef at it"
+          if helm template p "$CHART" "${GW[@]}" "${REF[@]}" "${PLACE[@]}" > /tmp/both.out 2>&1; then
+            fail "gateway placement plus a caller-supplied parametersRef must fail, not replace the reference"
+          fi
+          grep -q 'silently replace the parametersRef' /tmp/both.out \
+            || { cat /tmp/both.out; fail "wrong failure message for placement + parametersRef"; }
+
       # The previews chart must refuse to render without the values that name a
       # deployment — it is published publicly and must carry no defaults.
       - name: Render (studio-previews requires explicit configuration)

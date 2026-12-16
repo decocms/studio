@@ -115,3 +115,10 @@ gateway:
   # Gateway's generated Service.
   infrastructure:
     annotations: {}
+  # Placement of the Envoy Deployment the Gateway controller generates. Set
+  # either and the chart renders a `<name>-params` ConfigMap (a strategic-merge
+  # patch for that Deployment) and adds `infrastructure.parametersRef` to it.
+  # Rendering fails if `infrastructure.parametersRef` is also set: put the
+  # placement into that ConfigMap instead. Empty = nothing rendered.
+  nodeSelector: {}
+  tolerations: []

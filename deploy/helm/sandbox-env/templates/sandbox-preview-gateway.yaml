@@ -12,6 +12,8 @@
 {{- $hostname := printf "*.%s" $domain }}
 {{- $previewName := include "sandbox-env.previewName" . }}
 {{- $infra := .Values.previewGateway.infrastructure | default dict }}
+{{- $placed := or .Values.previewGateway.nodeSelector .Values.previewGateway.tolerations }}
+{{- $paramsName := printf "%s-params" $previewName }}
 # Wildcard preview-URL ingress. The Gateway fronts `*.<domain>`; per-claim
 # HTTPRoutes are minted by the Studio runner against this Gateway and route
 # directly to each sandbox's headless Service at port 9000 (daemon owns the
@@ -68,12 +70,18 @@ metadata:
   {{- end }}
 spec:
   gatewayClassName: {{ .Values.previewGateway.gatewayClassName | quote }}
-  {{- if or $infra.annotations $infra.labels }}
+  {{- if or $infra.annotations $infra.labels $placed }}
   # Applied by the Gateway controller to the resources it generates for this
   # Gateway. For Istio this reaches the generated Deployment AND the
   # LoadBalancer Service — the place to pin a stable external-dns hostname
   # and/or (with tlsTermination=loadBalancer) attach the LB's TLS cert.
   infrastructure:
+    {{- if $placed }}
+    parametersRef:
+      group: ""
+      kind: ConfigMap
+      name: {{ $paramsName }}
+    {{- end }}
     {{- with $infra.labels }}
     labels:
       {{- toYaml . | nindent 6 }}
@@ -121,4 +129,31 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: agent-sandbox-system
     {{- end }}
+{{- if $placed }}
+---
+# Strategic-merge patch Istio applies to the Deployment it generates for the
+# Gateway above (spec.infrastructure.parametersRef). Must live in the
+# Gateway's namespace.
+# https://istio.io/latest/docs/tasks/traffic-management/ingress/gateway-api/#customizing-the-generated-resources
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $paramsName }}
+  namespace: {{ $gwNamespace }}
+  labels:
+    {{- include "sandbox-env.sandboxPreviewLabels" . | nindent 4 }}
+data:
+  deployment: |
+    spec:
+      template:
+        spec:
+          {{- with .Values.previewGateway.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.previewGateway.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}
 {{- end }}

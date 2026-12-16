@@ -1,5 +1,13 @@
 {{- $g := .Values.gateway -}}
 {{- if $g.create }}
+{{- $placed := or $g.nodeSelector $g.tolerations }}
+{{- $infra := deepCopy ($g.infrastructure | default dict) }}
+{{- if and $placed $infra.parametersRef }}
+{{- fail "gateway.nodeSelector/gateway.tolerations render their own <gateway.name>-params ConfigMap and point gateway.infrastructure.parametersRef at it, which would silently replace the parametersRef you supplied. Remove gateway.infrastructure.parametersRef, or drop gateway.nodeSelector/gateway.tolerations and put the placement into your own ConfigMap." }}
+{{- end }}
+{{- if $placed }}
+{{- $_ := set $infra "parametersRef" (dict "group" "" "kind" "ConfigMap" "name" (printf "%s-params" $g.name)) }}
+{{- end }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -11,7 +19,7 @@ metadata:
     argocd.argoproj.io/sync-options: Delete=false
 spec:
   gatewayClassName: {{ $g.gatewayClassName }}
-  {{- with $g.infrastructure }}
+  {{- with $infra }}
   infrastructure:
     {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -30,4 +38,33 @@ spec:
           selector:
             matchLabels:
               {{ $g.namespaceSelectorLabel }}: "true"
+{{- if $placed }}
+---
+# Strategic-merge patch Istio applies to the Deployment it generates for the
+# Gateway above (spec.infrastructure.parametersRef). Must live in the
+# Gateway's namespace.
+# https://istio.io/latest/docs/tasks/traffic-management/ingress/gateway-api/#customizing-the-generated-resources
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $g.name }}-params
+  namespace: {{ $g.namespace }}
+  annotations:
+    # Same lifetime as the Gateway that references it: pruning this would
+    # leave the shared Gateway's parametersRef dangling.
+    argocd.argoproj.io/sync-options: Delete=false
+data:
+  deployment: |
+    spec:
+      template:
+        spec:
+          {{- with $g.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $g.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}
 {{- end }}
