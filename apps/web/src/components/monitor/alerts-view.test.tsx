@@ -9,9 +9,12 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
+import type { MonitorBoard } from "./board";
 import type { Alert } from "@/hooks/use-alerts";
 import * as realSsePool from "@/hooks/watch-sse-pool";
 import { en } from "@/i18n/en/index.ts";
+import * as realAskInChat from "@/hooks/use-ask-in-chat";
+import * as realMembers from "@/hooks/use-members";
 import * as realStudioTools from "@/lib/studio-tools";
 import { KEYS } from "@/lib/query-keys";
 
@@ -26,10 +29,14 @@ const state = {
 const restore = {
   ssePool: { ...realSsePool },
   studioTools: { ...realStudioTools },
+  askInChat: { ...realAskInChat },
+  members: { ...realMembers },
 };
 afterAll(() => {
   mock.module("@/hooks/watch-sse-pool", () => restore.ssePool);
   mock.module("@/lib/studio-tools", () => restore.studioTools);
+  mock.module("@/hooks/use-ask-in-chat", () => restore.askInChat);
+  mock.module("@/hooks/use-members", () => restore.members);
 });
 mock.module("@/hooks/watch-sse-pool", () => ({
   ...restore.ssePool,
@@ -46,6 +53,15 @@ const studio = {
 mock.module("@/lib/studio-tools", () => ({
   ...restore.studioTools,
   useStudioTools: () => studio,
+}));
+
+mock.module("@/hooks/use-ask-in-chat", () => ({
+  ...restore.askInChat,
+  useAskInChat: () => () => {},
+}));
+mock.module("@/hooks/use-members", () => ({
+  ...restore.members,
+  useMembersQuery: () => ({ data: undefined }),
 }));
 
 const { AlertsView } = await import("./alerts-view");
@@ -67,6 +83,22 @@ const alert: Alert = {
   taskKeySeq: null,
 };
 
+const board: MonitorBoard = {
+  checkedAt: null,
+  dayStart: "2026-11-01T03:00:00Z",
+  kpis: [],
+  channels: null,
+  devices: null,
+  stores: [],
+  unreadStores: [],
+  deploys: null,
+  deployHistory: null,
+  signals: [],
+  projects: [],
+  experiments: null,
+  sources: [],
+};
+
 const FULL = en["monitor.alerts.unread.title"];
 const OUTDATED = en["monitor.alerts.outdated.title"];
 const ACK = en["monitor.signal.ack"];
@@ -79,11 +111,10 @@ function renderView() {
     component: () => (
       <AlertsView
         orgSlug={ORG}
-        stores={new Set(["store-1"])}
+        board={board}
         nothingMonitored={false}
         scoped={false}
-        onOpenStore={() => {}}
-        onOpenDay={() => {}}
+        onOpen={() => {}}
       />
     ),
   });

@@ -1,7 +1,8 @@
 /**
  * DBOS scheduled sweep that emails new alerts: every minute, claim the alerts
  * not yet mailed (any source: the order monitor, the traffic monitor) and mail
- * each org's to the members who subscribed to its alerts.
+ * each org's to the members who subscribed to its alerts, each getting the
+ * ones their settings let through (all, or only critical).
  *
  * The claim is the first step, so a replayed tick mails what that step
  * returned and never claims twice; each email is its own step with retries.
@@ -17,7 +18,7 @@ import { getBaseUrl } from "@/core/server-constants";
 import { isValidEmail } from "@/notifications/dbos-digest";
 import { AlertStorage } from "@/storage/alerts";
 import type { Database } from "@/storage/types";
-import { buildAlertEmail } from "./alert-email";
+import { buildAlertEmail, subscriberWantsAlert } from "./alert-email";
 
 const ALERT_EMAIL_CRONTAB = "* * * * *";
 
@@ -72,18 +73,21 @@ async function build(db: Kysely<Database>, now: Date): Promise<AlertEmail[]> {
   );
   const subscribers = await alerts.listEmailSubscribers(orgIds);
   return orgIds.flatMap((orgId) => {
-    const to = subscribers
-      .filter((s) => s.organizationId === orgId && isValidEmail(s.email))
-      .map((s) => s.email);
     const slug = slugs.get(orgId);
-    if (to.length === 0 || !slug) return [];
+    if (!slug) return [];
     const own = fresh.filter((a) => a.organizationId === orgId);
-    const email = buildAlertEmail(own, {
-      orgName: own[0]!.orgName || slug,
-      orgSlug: slug,
-      baseUrl: getBaseUrl(),
-    });
-    return to.map((address) => ({ to: address, ...email }));
+    return subscribers
+      .filter((s) => s.organizationId === orgId && isValidEmail(s.email))
+      .flatMap((s) => {
+        const wanted = own.filter((a) => subscriberWantsAlert(s, a));
+        if (wanted.length === 0) return [];
+        const email = buildAlertEmail(wanted, {
+          orgName: own[0]!.orgName || slug,
+          orgSlug: slug,
+          baseUrl: getBaseUrl(),
+        });
+        return [{ to: s.email, ...email }];
+      });
   });
 }
 

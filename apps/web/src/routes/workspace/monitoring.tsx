@@ -3,6 +3,7 @@
  * monitor, the projects' sites and repositories, the org's connections).
  */
 
+import { useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ChatLayout } from "@/components/chat-layout";
 import {
@@ -18,6 +19,7 @@ import {
 import { OWN_ORG } from "@/components/monitor/monitor-org";
 import { MonitorOrgContext } from "@/components/monitor/monitor-org-context";
 import { useLiveBoard } from "@/components/monitor/use-live-board";
+import { beginMonitorVisit } from "@/components/monitor/ask-data";
 import {
   DESTINATION_ROUTE,
   PROJECT_ROUTE,
@@ -132,6 +134,8 @@ function LiveMonitoring({
 }
 
 function MonitoringContent() {
+  // A new visit for Dex's greeting; tabs only change the search, not this.
+  useState(beginMonitorVisit);
   const { org } = useProjectContext();
   const routeId = useScopeId();
   // The Super Agent's route is org-wide: it owns no store or site.
