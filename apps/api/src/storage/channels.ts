@@ -559,6 +559,12 @@ const addressedBy = (connectionId: string) => {
   const keepStored = sql`excluded.addressed IS NULL OR (messages.addressed_connection_id IS NOT NULL
     AND messages.addressed_connection_id <> ${connectionId})`;
   return {
+    // A copy that doesn't say (the hub's) can be stored, and offered, before
+    // the worker's copy that says it is addressed: that claim is offered then.
+    // Every trigger takes addressed messages only ("any" is refused), so the
+    // earlier offer started nothing.
+    offered_at: sql<never>`CASE WHEN NOT (${keepStored}) AND excluded.addressed IS TRUE
+      AND messages.addressed IS NOT TRUE THEN NULL ELSE messages.offered_at END`,
     addressed: sql<never>`CASE WHEN ${keepStored} THEN messages.addressed ELSE excluded.addressed END`,
     addressed_connection_id: sql<never>`CASE WHEN ${keepStored}
       THEN messages.addressed_connection_id ELSE excluded.addressed_connection_id END`,

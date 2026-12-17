@@ -353,6 +353,42 @@ describe("channel_message triggers (real Postgres)", () => {
     });
   });
 
+  it("a message stored first without saying it is addressed is offered when a later copy says it is, once", async () => {
+    const connection = await connect();
+    await trigger();
+    const message = (addressed: boolean | undefined) =>
+      ({
+        type: "message.upsert",
+        message: {
+          id: "m-1",
+          conversation_id: "group-1",
+          ts: new Date(),
+          text: "@dex oi",
+          author_id: "u-1",
+          ...(addressed === undefined ? {} : { addressed }),
+        },
+      }) as ChannelEvent;
+    const ingest = (events: ChannelEvent[]) =>
+      ingestChannelEvents(
+        { db: database.db, channels, orgFs: null },
+        { organizationId: ORG, id: connection.id, source: "whatsapp" },
+        events,
+      );
+    // The hub's copy first: nothing says it's addressed, nothing starts.
+    await ingest([message(undefined)]);
+    expect(pumps).toHaveLength(0);
+    // The worker's, saying it is: offered now.
+    await ingest([message(true)]);
+    expect(distinctPumps().size).toBe(1);
+    // Copies after that, saying it or not, offer nothing again.
+    await ingest([message(true)]);
+    await ingest([message(undefined)]);
+    expect(pumps).toHaveLength(1);
+    // Nor does one that says it isn't.
+    await ingest([message(false)]);
+    expect(pumps).toHaveLength(1);
+  });
+
   it("a new segment takes the trigger's thread only when the automation's runs may write it", async () => {
     const connection = await connect();
     const now = new Date().toISOString();
