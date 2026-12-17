@@ -32,6 +32,7 @@ import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { toast } from "@decocms/ui/components/sonner.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
+import type { OrgMemberRow } from "@/components/sections-editor/conflict-author";
 import { useMembersQuery } from "@/hooks/use-members.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
@@ -384,7 +385,8 @@ function ReaderSetup({
   // The last sign-in link, shown in case the new tab didn't open.
   const [link, setLink] = useState<string | null>(null);
   const by = setup.reader_connected_by ?? null;
-  const members = useMembersQuery({ enabled: !!by }).data?.data?.members ?? [];
+  const members: readonly OrgMemberRow[] =
+    useMembersQuery({ enabled: !!by }).data?.data?.members ?? [];
   const byName = by
     ? (members.find((m) => m.userId === by)?.user?.name ?? null)
     : null;
