@@ -6,6 +6,7 @@
 
 import { type FormEvent, useState } from "react";
 import {
+  ArrowRight,
   Activity,
   ArrowUp,
   BarChart01,
@@ -77,11 +78,15 @@ export function AnalysisLink({
       type="button"
       onClick={onClick}
       className={cn(
-        "focus-ring cursor-pointer rounded-sm underline decoration-current/40 underline-offset-4 transition-colors hover:decoration-current",
+        "group focus-ring inline-flex cursor-pointer items-center gap-1 rounded-sm font-medium text-special underline decoration-current/40 underline-offset-4 transition-colors hover:decoration-current dark:text-brand-purple",
         className,
       )}
     >
       {t("monitor.analysis.open")}
+      <ArrowRight
+        size={16}
+        className="shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transition-none"
+      />
     </button>
   );
 }

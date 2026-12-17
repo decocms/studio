@@ -50,7 +50,7 @@ import { FullAnalysis } from "./full-analysis";
 import { ExperimentsView } from "./experiments-view";
 import { LogsView } from "./logs-view";
 import { MonitoredRepos } from "./monitored-repos";
-import { MonitorFrame } from "./monitor-frame";
+import { MONITOR_FRAME, MonitorFrame } from "./monitor-frame";
 import { monitorScope, ProjectFilter } from "./project-filter";
 import { connectLink, localDay } from "./parts";
 import { ConnectMore, Locked } from "./locked";
@@ -482,10 +482,7 @@ export function MonitorPage({
           />
         </Locked>
         {onAnalysis && (
-          <AnalysisLink
-            onClick={onAnalysis}
-            className="self-center text-sm text-muted-foreground"
-          />
+          <AnalysisLink onClick={onAnalysis} className="self-center text-sm" />
         )}
       </div>
     );
@@ -561,7 +558,7 @@ export function MonitorPage({
 
   // The board analytics' frame: same width, gutters and rhythm.
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-auto">
+    <div className={MONITOR_FRAME}>
       {tabs}
       <Actions
         controls={controls}
