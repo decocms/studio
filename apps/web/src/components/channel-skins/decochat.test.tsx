@@ -128,23 +128,29 @@ describe("deco.chat skin", () => {
   });
 });
 
+/** ChatText reads the viewer's language, which needs a query client. */
+const text = (element: React.ReactElement) =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      {element}
+    </QueryClientProvider>,
+  );
+
 describe("ChatText handles", () => {
   test("a plain @handle is a mention only where asked, and an email never is", () => {
-    const on = render(
+    const on = text(
       <ChatText text="@claude-3 look at a@example.com" handles />,
     );
     const mention = on.container.querySelector(".sk-mention");
     expect(mention?.textContent).toBe("@claude-3");
     expect(on.container.querySelectorAll(".sk-mention")).toHaveLength(1);
     // A package scope is no mention.
-    const scope = render(<ChatText text="npm i @types/node" handles />);
+    const scope = text(<ChatText text="npm i @types/node" handles />);
     expect(scope.container.querySelector(".sk-mention")).toBeNull();
     // A link after an @ stays a link.
-    const link = render(
-      <ChatText text="ping @https://example.com/a" handles />,
-    );
+    const link = text(<ChatText text="ping @https://example.com/a" handles />);
     expect(link.container.querySelector("a")).not.toBeNull();
-    const off = render(<ChatText text="@claude-3 look" />);
+    const off = text(<ChatText text="@claude-3 look" />);
     expect(off.container.querySelector(".sk-mention")).toBeNull();
     expect(off.container.textContent).toBe("@claude-3 look");
   });

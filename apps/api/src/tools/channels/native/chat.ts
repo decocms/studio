@@ -389,7 +389,7 @@ const BOT_KINDS = new Set(["webhook", "channel"]);
  * Who posted a line, as a message's `kind`: `bot` for a bot, `agent` for a
  * person's coding agent, null for a person. The room draws each its own way.
  */
-export function authorKindOf(
+function authorKindOf(
   m: Pick<DecoChatMessage, "kind" | "agent_kind">,
 ): "agent" | "bot" | null {
   if (m.agent_kind && BOT_KINDS.has(m.agent_kind)) return "bot";
