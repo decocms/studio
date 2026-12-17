@@ -198,7 +198,7 @@ export function ForYou({
   const items = forYouItems(queueRows(waiting, tasks), mentions);
 
   return (
-    <section className="flex flex-col gap-2 surface p-3">
+    <section className="@container flex flex-col gap-2 surface p-3">
       <h2 className="flex items-center gap-2 px-2 pt-1 pb-1 text-sm font-medium text-foreground">
         {t("home.overview.forYou")}
         {items.length > 0 && (
@@ -272,7 +272,7 @@ export function ForYou({
                   <span className="truncate">{reason}</span>
                 </span>
                 {project && (
-                  <span className="hidden max-w-48 shrink-0 items-center gap-1.5 text-xs text-muted-foreground md:flex">
+                  <span className="hidden max-w-48 shrink-0 items-center gap-1.5 text-xs text-muted-foreground @xl:flex">
                     <ProjectIcon icon={project.icon} name={project.title} />
                     <span className="truncate">{project.title}</span>
                   </span>
@@ -452,46 +452,48 @@ export function Metrics({ tasks }: { tasks: readonly TaskBoardItem[] }) {
   const averageLabel = (value: string) => t("home.overview.average", { value });
 
   return (
-    <div className="grid gap-4 md:grid-cols-3">
-      <MetricCard
-        label={t("home.overview.delivered")}
-        value={String(sum(shipped))}
-        chart={
-          <BarChart
-            label={t("home.overview.delivered")}
-            series={shipped}
-            start={windowStart}
-            format={count}
-            averageLabel={averageLabel}
-          />
-        }
-      />
-      <MetricCard
-        label={t("home.overview.agentRuns")}
-        value={String(sum(runs))}
-        chart={
-          <BarChart
-            label={t("home.overview.agentRuns")}
-            series={runs}
-            start={windowStart}
-            format={count}
-            averageLabel={averageLabel}
-          />
-        }
-      />
-      <MetricCard
-        label={t("home.overview.agentCost")}
-        value={formatUsd(sum(cost))}
-        chart={
-          <BarChart
-            label={t("home.overview.agentCost")}
-            series={cost}
-            start={monthStart}
-            format={formatUsd}
-            averageLabel={averageLabel}
-          />
-        }
-      />
+    <div className="@container">
+      <div className="grid gap-4 @2xl:grid-cols-3">
+        <MetricCard
+          label={t("home.overview.delivered")}
+          value={String(sum(shipped))}
+          chart={
+            <BarChart
+              label={t("home.overview.delivered")}
+              series={shipped}
+              start={windowStart}
+              format={count}
+              averageLabel={averageLabel}
+            />
+          }
+        />
+        <MetricCard
+          label={t("home.overview.agentRuns")}
+          value={String(sum(runs))}
+          chart={
+            <BarChart
+              label={t("home.overview.agentRuns")}
+              series={runs}
+              start={windowStart}
+              format={count}
+              averageLabel={averageLabel}
+            />
+          }
+        />
+        <MetricCard
+          label={t("home.overview.agentCost")}
+          value={formatUsd(sum(cost))}
+          chart={
+            <BarChart
+              label={t("home.overview.agentCost")}
+              series={cost}
+              start={monthStart}
+              format={formatUsd}
+              averageLabel={averageLabel}
+            />
+          }
+        />
+      </div>
     </div>
   );
 }

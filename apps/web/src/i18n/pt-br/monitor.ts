@@ -13,7 +13,7 @@ export const monitor = {
   "monitor.brief.personal": "Para você",
   "monitor.brief.org": "Organização",
   "monitor.analysis.open": "Ver análise completa",
-  "monitor.brief.fullscreen": "Tela cheia",
+  "monitor.brief.unreadable": "Não deu para abrir este resumo agora.",
   "monitor.analysis.title": "Análise completa",
   "monitor.analysis.back": "Voltar ao Monitorar",
   "monitor.analysis.agents": "Métricas dos agentes",

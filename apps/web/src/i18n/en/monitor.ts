@@ -11,7 +11,7 @@ export const monitor = {
   "monitor.brief.personal": "For you",
   "monitor.brief.org": "Organization",
   "monitor.analysis.open": "See full analysis",
-  "monitor.brief.fullscreen": "Full screen",
+  "monitor.brief.unreadable": "We couldn't open this brief right now.",
   "monitor.analysis.title": "Full analysis",
   "monitor.analysis.back": "Back to Monitor",
   "monitor.analysis.agents": "Agent metrics",

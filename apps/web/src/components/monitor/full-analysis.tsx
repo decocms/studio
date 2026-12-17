@@ -1,94 +1,124 @@
 /** The org's full analysis, one step in from the Overview: the day's brief,
  *  what asks for you and how the agents are doing. */
 
-import { Suspense, useState } from "react";
+import { Suspense, useState, useSyncExternalStore } from "react";
+import interUrl from "@decocms/ui/assets/fonts/InterVariable.woff2?url";
 import { Button } from "@decocms/ui/components/button.tsx";
+import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import {
   ToggleGroup,
   ToggleGroupItem,
 } from "@decocms/ui/components/toggle-group.tsx";
-import { ArrowLeft, Maximize01 } from "@untitledui/icons";
+import { cn } from "@decocms/ui/lib/utils.ts";
+import { ArrowLeft } from "@untitledui/icons";
 import { DAILY_BRIEF_VOLUME } from "@decocms/shared/daily-brief";
-import { IconButton } from "@decocms/ui/components/icon-button.tsx";
-import { FilePreview } from "@/components/file-preview";
 import { tasksNeedingMe } from "@/components/org-home/daily-pulse";
 import { ForYou, Metrics } from "@/components/org-home/home-overview";
 import { useOrgTasksSuspense } from "@/components/org-home/use-org-tasks";
 import { useInboxFeed } from "@/hooks/use-inbox-feed";
-import { useOrgFsDownloadUrl } from "@/hooks/use-org-fs";
+import { useFileText, useOrgFsDownloadUrl } from "@/hooks/use-org-fs";
 import { scopableProjects } from "@/hooks/use-project-scope";
 import { useT } from "@/i18n/use-t.ts";
-import { LibraryPreviewDialog } from "@/layouts/library/preview-dialog";
 import { authClient } from "@/lib/auth-client";
 import { buildProjectIndex } from "@/lib/project-index";
 import { useProjectContext, useVirtualMCPs } from "@/sdk";
-import type { BriefScope } from "./daily-brief";
+import { briefDocument, fitBrief } from "./brief-document";
+import type { BriefScope, ShownBrief } from "./daily-brief";
 import { useBriefDate, useDailyBriefs } from "./use-daily-briefs";
 
-function DailyBrief() {
+function watchTheme(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributeFilter: ["class"] });
+  return () => observer.disconnect();
+}
+const isDark = () => document.documentElement.classList.contains("dark");
+
+/** Fits the brief on every load; a theme change loads it again. */
+function attachBrief(frame: HTMLIFrameElement | null) {
+  if (!frame) return;
+  let stop = () => {};
+  const onLoad = () => {
+    stop();
+    stop = fitBrief(frame);
+  };
+  frame.addEventListener("load", onLoad);
+  return () => {
+    frame.removeEventListener("load", onLoad);
+    stop();
+  };
+}
+
+/** The brief as part of the page: no box, no scroll of its own. */
+function BriefText({ url, title }: { url: string; title: string }) {
   const t = useT();
-  const briefs = useDailyBriefs();
+  const { data: html, isPending } = useFileText(url);
+  const dark = useSyncExternalStore(watchTheme, isDark);
+  if (isPending) return <Skeleton className="h-96" />;
+  if (!html) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        {t("monitor.brief.unreadable")}
+      </p>
+    );
+  }
+  return (
+    <iframe
+      title={title}
+      srcDoc={briefDocument(html, {
+        dark,
+        fontUrl: new URL(interUrl, window.location.href).href,
+      })}
+      // An agent wrote this page. No `allow-scripts`, so nothing in it runs;
+      // same-origin is only for the app to read its height and color it.
+      sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+      ref={attachBrief}
+      className="block h-96 w-full"
+    />
+  );
+}
+
+function DailyBrief({ briefs }: { briefs: readonly ShownBrief[] }) {
+  const t = useT();
   const briefDate = useBriefDate();
   const readUrl = useOrgFsDownloadUrl(DAILY_BRIEF_VOLUME);
   const [scope, setScope] = useState<BriefScope | null>(null);
-  const [fullscreen, setFullscreen] = useState(false);
   const brief = briefs.find((b) => b.scope === scope) ?? briefs[0];
   if (!brief) return null;
 
   return (
-    <section className="surface flex flex-col overflow-hidden">
-      <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-2">
-        <h2 className="flex min-w-0 flex-col text-sm font-medium text-foreground sm:flex-row sm:items-baseline sm:gap-2">
+    <section className="flex min-w-0 flex-col gap-4">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <h2 className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium text-foreground">
           {t("monitor.brief.title")}
           <span className="text-xs font-normal text-muted-foreground">
             {briefDate(brief)}
           </span>
         </h2>
-        <div className="flex shrink-0 items-center gap-2">
-          {briefs.length > 1 && (
-            <ToggleGroup
-              type="single"
-              variant="segmented"
-              size="sm"
-              value={brief.scope}
-              onValueChange={(next) => {
-                if (next === "personal" || next === "org") setScope(next);
-              }}
-            >
-              <ToggleGroupItem value="personal" className="px-2.5 text-xs">
-                {t("monitor.brief.personal")}
-              </ToggleGroupItem>
-              <ToggleGroupItem value="org" className="px-2.5 text-xs">
-                {t("monitor.brief.org")}
-              </ToggleGroupItem>
-            </ToggleGroup>
-          )}
-          <IconButton
-            label={t("monitor.brief.fullscreen")}
-            onClick={() => setFullscreen(true)}
+        {briefs.length > 1 && (
+          <ToggleGroup
+            type="single"
+            variant="segmented"
+            size="sm"
+            value={brief.scope}
+            onValueChange={(next) => {
+              if (next === "personal" || next === "org") setScope(next);
+            }}
           >
-            <Maximize01 size={14} />
-          </IconButton>
-        </div>
+            <ToggleGroupItem value="personal" className="px-2.5 text-xs">
+              {t("monitor.brief.personal")}
+            </ToggleGroupItem>
+            <ToggleGroupItem value="org" className="px-2.5 text-xs">
+              {t("monitor.brief.org")}
+            </ToggleGroupItem>
+          </ToggleGroup>
+        )}
       </div>
-      <div className="h-[32rem]">
-        <FilePreview
-          file={{
-            key: brief.path,
-            filename: brief.filename,
-            size: brief.size,
-            downloadUrl: readUrl(brief.path),
-          }}
-        />
-      </div>
-      {fullscreen && (
-        <LibraryPreviewDialog
-          previewPath={`${DAILY_BRIEF_VOLUME}/${brief.path}`}
-          onClose={() => setFullscreen(false)}
-          showSeeInLibrary
-        />
-      )}
+      <BriefText
+        key={brief.path}
+        url={readUrl(brief.path)}
+        title={t("monitor.brief.title")}
+      />
     </section>
   );
 }
@@ -103,6 +133,12 @@ function OrgWork() {
 
   return (
     <>
+      <section className="flex flex-col gap-2">
+        <h2 className="flex h-8 items-center text-sm font-medium text-foreground">
+          {t("monitor.analysis.agents")}
+        </h2>
+        <Metrics tasks={tasks} />
+      </section>
       <ForYou
         waiting={tasksNeedingMe(tasks, session?.user?.id)}
         tasks={tasks}
@@ -110,18 +146,18 @@ function OrgWork() {
         index={buildProjectIndex(scopableProjects(all))}
         orgSlug={org.slug}
       />
-      <section className="flex flex-col gap-2">
-        <h2 className="flex h-8 items-center text-sm font-medium text-foreground">
-          {t("monitor.analysis.agents")}
-        </h2>
-        <Metrics tasks={tasks} />
-      </section>
     </>
   );
 }
 
 export function FullAnalysis({ onBack }: { onBack: () => void }) {
   const t = useT();
+  const { briefs, settled } = useDailyBriefs();
+  const loading = (
+    <div className="flex h-72 items-center justify-center">
+      <Spinner className="size-5 text-muted-foreground" />
+    </div>
+  );
   return (
     <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-6 px-4 pt-6 pb-10 md:px-10">
       <div className="flex items-center gap-2">
@@ -137,16 +173,26 @@ export function FullAnalysis({ onBack }: { onBack: () => void }) {
           {t("monitor.analysis.title")}
         </h1>
       </div>
-      <DailyBrief />
-      <Suspense
-        fallback={
-          <div className="flex h-72 items-center justify-center">
-            <Spinner className="size-5 text-muted-foreground" />
+      {!settled ? (
+        loading
+      ) : (
+        // By its own width, not the window's: the chat can sit beside it.
+        <div className="@container">
+          <div
+            className={cn(
+              "grid items-start gap-x-8 gap-y-8",
+              briefs.length > 0 && "@4xl:grid-cols-[minmax(0,1fr)_22rem]",
+            )}
+          >
+            <DailyBrief briefs={briefs} />
+            <div className="flex min-w-0 flex-col gap-6">
+              <Suspense fallback={loading}>
+                <OrgWork />
+              </Suspense>
+            </div>
           </div>
-        }
-      >
-        <OrgWork />
-      </Suspense>
+        </div>
+      )}
     </div>
   );
 }

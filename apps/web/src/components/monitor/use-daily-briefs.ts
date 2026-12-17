@@ -11,8 +11,8 @@ import { authClient } from "@/lib/auth-client";
 import { briefsToShow, type ShownBrief } from "./daily-brief";
 
 /** The latest briefs, HTML files an automation writes to the org filesystem.
- *  Empty until one exists. */
-export function useDailyBriefs(): ShownBrief[] {
+ *  `settled` is false until it is known whether there is one. */
+export function useDailyBriefs(): { briefs: ShownBrief[]; settled: boolean } {
   const { data: session } = authClient.useSession();
   const userId = session?.user?.id;
   const org = useOrgFsList(DAILY_BRIEF_VOLUME, ORG_BRIEF_DIR);
@@ -21,12 +21,15 @@ export function useDailyBriefs(): ShownBrief[] {
     personalBriefDir(userId ?? ""),
     { enabled: !!userId },
   );
-  return briefsToShow({
-    userId,
-    personal: personal.data ?? [],
-    org: org.data ?? [],
-    today: briefDay(new Date()),
-  });
+  return {
+    briefs: briefsToShow({
+      userId,
+      personal: personal.data ?? [],
+      org: org.data ?? [],
+      today: briefDay(new Date()),
+    }),
+    settled: !org.isLoading && !personal.isLoading,
+  };
 }
 
 /** "Today · Thursday, December 17". */
