@@ -95,8 +95,9 @@ function useChatSetup(connectionId: string) {
       });
       return result as ChatSetup;
     },
-    // The reader signs in in another tab: back here, the status is read again.
-    refetchOnWindowFocus: true,
+    // The reader signs in in another tab: back here, the status is read
+    // again, however fresh it was.
+    refetchOnWindowFocus: "always",
   });
 }
 
@@ -306,7 +307,7 @@ function BotForm({
         <Input
           id={`chat-bot-id-${connectionId}`}
           required
-          maxLength={16}
+          maxLength={64}
           autoComplete="off"
           spellCheck={false}
           placeholder="0123456789abcdef"
@@ -324,7 +325,9 @@ function BotForm({
           type="password"
           required
           maxLength={1000}
-          autoComplete="off"
+          autoComplete="new-password"
+          data-1p-ignore
+          data-lpignore="true"
           value={fields.token}
           onChange={set("token")}
         />
@@ -338,7 +341,9 @@ function BotForm({
           type="password"
           required
           maxLength={1000}
-          autoComplete="off"
+          autoComplete="new-password"
+          data-1p-ignore
+          data-lpignore="true"
           value={fields.signingSecret}
           onChange={set("signingSecret")}
         />
@@ -382,8 +387,12 @@ function ReaderSetup({
   const queryClient = useQueryClient();
   const [{ language }] = usePreferences();
   const [confirming, setConfirming] = useState(false);
-  // The last sign-in link, shown in case the new tab didn't open.
-  const [link, setLink] = useState<string | null>(null);
+  // The last sign-in link, until it expires: shown when the new tab didn't
+  // open, or while no reader is connected yet.
+  const [link, setLink] = useState<{ url: string; blocked: boolean } | null>(
+    null,
+  );
+  const showLink = !!link && (link.blocked || !setup.reader_connected);
   const by = setup.reader_connected_by ?? null;
   const members: readonly OrgMemberRow[] =
     useMembersQuery({ enabled: !!by }).data?.data?.members ?? [];
@@ -403,10 +412,19 @@ function ReaderSetup({
         tool: "connect_reader",
         arguments: {},
       });
-      return { url: (result as { authorize_url: string }).authorize_url, tab };
+      const { authorize_url, expires_in_s } = result as {
+        authorize_url: string;
+        expires_in_s?: number;
+      };
+      return { url: authorize_url, ttlS: expires_in_s ?? 600, tab };
     },
-    onSuccess: ({ url, tab }) => {
-      setLink(url);
+    onSuccess: ({ url, ttlS, tab }) => {
+      setLink({ url, blocked: !tab });
+      // Past its lifetime the link is dead: drop it, unless a newer one came.
+      setTimeout(
+        () => setLink((was) => (was?.url === url ? null : was)),
+        ttlS * 1000,
+      );
       if (tab) {
         // Opened blank on the click (so no popup blocker stops it), then
         // pointed at deco.chat without a way back to this page.
@@ -455,7 +473,11 @@ function ReaderSetup({
                 })
               : byName
                 ? t("channels.chat.readerConnectedByName", { name: byName })
-                : t("channels.chat.readerOn")}
+                : at
+                  ? t("channels.chat.readerConnectedAt", {
+                      time: formatRelativeTime(new Date(at), language),
+                    })
+                  : t("channels.chat.readerOn")}
           </span>
         </p>
       ) : (
@@ -464,11 +486,11 @@ function ReaderSetup({
           {t("channels.chat.readerNone")}
         </p>
       )}
-      {link && !setup.reader_connected && (
+      {showLink && link && (
         <p className="text-xs text-muted-foreground">
           {t("channels.chat.readerLinkHint")}{" "}
           <a
-            href={link}
+            href={link.url}
             target="_blank"
             rel="noopener noreferrer"
             className="text-foreground underline underline-offset-2"

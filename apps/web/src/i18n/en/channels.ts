@@ -119,9 +119,10 @@ export const channels = {
     "Studio reads each room live, as the reader sees it in deco.chat. Without a reader, a room shows only the lines sent to the bot.",
   "channels.chat.readerConnectedBy": "Connected by {name} {time}",
   "channels.chat.readerConnectedByName": "Connected by {name}",
+  "channels.chat.readerConnectedAt": "Connected {time}",
   "channels.chat.readerNone": "No reader connected",
   "channels.chat.readerLinkHint":
-    "Sign in to deco.chat in the tab that opened, as the person whose rooms Studio reads. The link works for 10 minutes.",
+    "Sign in to deco.chat as the person whose rooms Studio reads. The link works for 10 minutes.",
   "channels.chat.readerOpenLink": "Open the sign-in link",
   "channels.chat.connectReader": "Connect reader",
   "channels.chat.reconnectReader": "Connect another reader",

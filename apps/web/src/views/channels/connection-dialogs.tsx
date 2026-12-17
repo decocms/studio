@@ -184,16 +184,18 @@ export function ConnectDialog({
           name: connectionLabel(connection),
           rotated: false,
         });
-      } else if (connection.source === "chat") {
-        // Its webhook URL and bot form are on its page.
-        close(false);
-        onDone?.(connection);
-      } else {
+      } else if (connection.source !== "chat") {
         setConnected(connection);
       }
       await queryClient.invalidateQueries({
         queryKey: KEYS.channelsConnections(org.id),
       });
+      if (connection.source === "chat") {
+        // Its webhook URL and bot form are on its page, once the list the
+        // page is found in has it.
+        close(false);
+        onDone?.(connection);
+      }
     },
   });
 
@@ -350,7 +352,6 @@ export function ConnectDialog({
               <Input
                 id="channel-name"
                 maxLength={200}
-                placeholder="deco.chat bot"
                 value={fields.name}
                 onChange={set("name")}
               />
