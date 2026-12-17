@@ -10,6 +10,7 @@
 import { createSandboxFsHooks } from "@decocms/sandbox/provider";
 import type { SandboxProvider } from "@decocms/sandbox/provider/agent-sandbox";
 import { WellKnownOrgMCPId } from "@decocms/shared/sdk";
+import { intersectPermission } from "@/auth/api-key-permissions";
 import { getUserId, type StudioContext } from "@/core/studio-context";
 import {
   agentSurfaceGrantsFor,
@@ -35,7 +36,8 @@ import type { SandboxFsHooks } from "@/harnesses/lib/decopilot/built-in-tools/vm
  *
  * The key carries what the user could call through the agent's surface
  * themselves, never more: an API key is authorized by its allowlist alone, so
- * a wider key would be the escalation.
+ * a wider key would be the escalation. A run started by an API key gets the
+ * part of that surface its key allows.
  */
 export async function syncToolsCatalog(
   ctx: StudioContext,
@@ -52,20 +54,28 @@ export async function syncToolsCatalog(
       memberAuthority(ctx.db, organization.id, userId),
     ]);
     if (agent?.organization_id !== organization.id) return;
-    const permissions = agentSurfaceGrantsFor({
+    const surface = agentSurfaceGrantsFor({
       ...authority,
       exposed: await virtualMcpExposedTools(agent, ctx),
       selfConnectionId: WellKnownOrgMCPId.SELF(organization.id),
     });
-    // A key mints nothing wider than itself, as API_KEY_CREATE requires.
-    if (
-      ctx.boundAuth.isApiKeyPrincipal &&
-      !(await ctx.access.canGrant(permissions))
-    ) {
-      console.warn(
-        "[agent-sandbox-fs] tools/sync skipped: the run's grants exceed the calling key",
+    let permissions = surface;
+    if (ctx.boundAuth.isApiKeyPrincipal) {
+      // A key mints nothing wider than itself, as API_KEY_CREATE requires: the
+      // surface is cut down to the calling key's allowlist (a map read for
+      // another org counts as empty). `canGrant` stays as the final word.
+      permissions = intersectPermission(
+        ctx.auth.permissionsOrganizationId === organization.id
+          ? (ctx.auth.permissions ?? {})
+          : {},
+        surface,
       );
-      return;
+      if (
+        Object.keys(permissions).length === 0 ||
+        !(await ctx.access.canGrant(permissions))
+      ) {
+        return;
+      }
     }
     const mcp = await mintMcpEndpoint(
       ctx,

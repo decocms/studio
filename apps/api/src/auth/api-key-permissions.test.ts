@@ -5,6 +5,7 @@ import type { Permission } from "../storage/types";
 import {
   checkApiKeyPermission,
   checkRolePermission,
+  intersectPermission,
 } from "./api-key-permissions";
 
 describe("checkApiKeyPermission", () => {
@@ -250,6 +251,65 @@ describe("checkApiKeyPermission as a subset check (a child allowlist)", () => {
         );
       if (checkApiKeyPermission(parent, child) !== expected) {
         mismatches.push({ parent, child, expected });
+      }
+    }
+    expect(mismatches.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe("intersectPermission", () => {
+  it("keeps what both maps allow, per resource", () => {
+    expect(
+      intersectPermission(
+        { conn_a: ["*", "!X"], "*": ["SHARED"], connections: ["!conn_c"] },
+        { conn_a: ["*", "!Y"], conn_b: ["SHARED", "OTHER"], conn_c: ["*"] },
+      ),
+    ).toEqual({ conn_a: ["*", "!Y", "!X"], conn_b: ["SHARED"] });
+  });
+
+  it("drops the reserved keys of the requested map", () => {
+    expect(
+      intersectPermission({ "*": ["*"] }, { "*": ["*"], connections: ["*"] }),
+    ).toEqual({});
+  });
+
+  // Oracle: the result allows a call exactly when both maps do, and is always
+  // grantable under `granted`.
+  it("allows exactly the calls both maps allow", () => {
+    let seed = 11;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed / 2 ** 31;
+    };
+    const subset = <T>(items: readonly T[]) =>
+      items.filter(() => random() < 0.35);
+    const toolEntries = ["*", "A", "B", "!*", "!A", "!B"];
+    const scopeEntries = ["*", "conn_a", "conn_b", "!conn_a", "!*"];
+    const map = (keys: string[]): Permission =>
+      Object.fromEntries(
+        subset(keys).map((key) => [
+          key,
+          subset(key === "connections" ? scopeEntries : toolEntries),
+        ]),
+      );
+    const resources = ["self", "conn_a", "conn_b", "conn_new"];
+    const calls = resources.flatMap((r) =>
+      ["A", "B", "UNNAMED"].map((t) => ({ [r]: [t] })),
+    );
+
+    const mismatches: unknown[] = [];
+    for (let i = 0; i < 20_000; i++) {
+      const granted = map(["self", "conn_a", "conn_b", "*", "connections"]);
+      const requested = map(["self", "conn_a", "conn_b"]);
+      const result = intersectPermission(granted, requested);
+      const exact = calls.every(
+        (call) =>
+          checkApiKeyPermission(result, call) ===
+          (checkApiKeyPermission(granted, call) &&
+            checkApiKeyPermission(requested, call)),
+      );
+      if (!exact || !checkApiKeyPermission(granted, result)) {
+        mismatches.push({ granted, requested, result });
       }
     }
     expect(mismatches.slice(0, 5)).toEqual([]);

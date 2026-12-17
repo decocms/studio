@@ -52,7 +52,11 @@ async function mintedFor(args: {
   const minted: Record<string, string[]>[] = [];
   const ctx = {
     organization: { id: ORG_ID, slug: "org-example" },
-    auth: { user: { id: "user_1" } },
+    auth: {
+      user: { id: "user_1" },
+      permissions: args.callerKey,
+      permissionsOrganizationId: args.callerKey ? ORG_ID : undefined,
+    },
     db: fakeDb({
       member: { role: args.role },
       organizationRole: args.rolePermission
@@ -106,7 +110,7 @@ describe("syncToolsCatalog's tool-scripting key", () => {
     expect(permissions).not.toHaveProperty("*");
   });
 
-  it("mints within a calling key, and nothing past it", async () => {
+  it("cuts the surface down to a calling key instead of skipping", async () => {
     expect(
       await mintedFor({
         role: "support",
@@ -114,6 +118,15 @@ describe("syncToolsCatalog's tool-scripting key", () => {
         callerKey: { conn_a: ["LIST", "OTHER"] },
       }),
     ).toEqual([{ conn_a: ["LIST"] }]);
+    // An admin's surface is wider than this key: the key gets the overlap.
+    const [permissions] = await mintedFor({
+      role: "admin",
+      callerKey: { conn_a: ["*", "!DROP"], conn_b: ["READ", "DELETE"] },
+    });
+    expect(permissions).toEqual({ conn_a: ["*", "!DROP"], conn_b: ["READ"] });
+  });
+
+  it("mints nothing when a calling key shares no tool with the surface", async () => {
     expect(
       await mintedFor({
         role: "support",

@@ -16,6 +16,7 @@
 import { CONNECTION_SCOPE_KEY } from "@decocms/shared/auth/connection-scope";
 import {
   deniedName,
+  denyEntry,
   listDenies,
   listGrants,
   listsAllow,
@@ -148,6 +149,41 @@ function grantCovers(granted: Permission, requested: Permission): boolean {
     }
   }
   return true;
+}
+
+/**
+ * The part of `requested` that `granted` allows too: per resource, a list
+ * allowing exactly the calls both maps allow, so the result always passes
+ * `checkApiKeyPermission(granted, result)`. A resource left with nothing is
+ * dropped. The reserved `*` and `connections` keys of `requested` are dropped
+ * as well (fail-closed): only per-resource lists are cut down.
+ */
+export function intersectPermission(
+  granted: Permission,
+  requested: Permission,
+): Permission {
+  const result: Permission = {};
+  for (const [resource, list] of Object.entries(requested)) {
+    if (resource === WILDCARD_RESOURCE || resource === CONNECTION_SCOPE_KEY) {
+      continue;
+    }
+    const own = { [resource]: list };
+    const both = (tool: string) =>
+      allowsCall(own, resource, tool) && allowsCall(granted, resource, tool);
+    const names = new Set([
+      ...namesIn(list),
+      ...namesIn(granted[resource]),
+      ...namesIn(granted[WILDCARD_RESOURCE]),
+    ]);
+    const tools = both(UNLISTED_TOOL)
+      ? [
+          PERMISSION_WILDCARD,
+          ...[...names].filter((name) => !both(name)).map(denyEntry),
+        ]
+      : [...names].filter(both);
+    if (tools.length > 0) result[resource] = tools;
+  }
+  return result;
 }
 
 /** The names a list grants or denies, wildcard aside. */
