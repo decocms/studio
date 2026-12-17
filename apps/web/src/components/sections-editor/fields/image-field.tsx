@@ -309,7 +309,6 @@ export function ImageField({
           lockedConfigId={lockedConfigId}
           virtualMcpId={sandbox?.virtualMcpId}
           fallbackConfigId={fallbackConfigId}
-          currentUrl={strValue}
         />
       )}
     </div>

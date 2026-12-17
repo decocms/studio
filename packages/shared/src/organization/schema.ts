@@ -393,7 +393,7 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "CMS image and video uploads of a project with exactly one VTEX connection go to that store's VTEX File Manager through the deco-media IO app, using the connection's key; any refusal or failure saves to Studio's storage instead. Off by default: turn it on only for orgs whose store has deco-media installed.",
+      "CMS image uploads of a project with exactly one VTEX connection go to that store's VTEX File Manager through the connection's VTEX_FILE_MANAGER_UPLOAD tool; videos stay in Studio's storage, and any refusal or failure saves there too. Off by default: turn it on only for orgs whose VTEX key has the \"Upload Image\" License Manager resource.",
     ),
   hide_default_blog_blocks: z
     .boolean()

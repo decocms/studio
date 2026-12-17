@@ -171,7 +171,8 @@ async function postUpload(
  * `fallbackConfigId` is the site's managed bucket when the upload targets a
  * client's own one: if that bucket fails, the same file goes there instead, so
  * an upload is never lost to a misconfigured bucket. `virtualMcpId` lets the
- * server send an image or a video to the project's VTEX store first.
+ * server send an image to the project's VTEX store first; a video stays in
+ * Studio's storage.
  *
  * A new file is optimized first (see `optimize-media.ts`). When it may reach
  * VTEX, its image format is one VTEX resizes; a replace keeps its bytes, since
@@ -266,36 +267,6 @@ export function useFilePickerDelete() {
       queryClient.invalidateQueries({
         queryKey: KEYS.filePickerObjectsByConfig(org.id, input.configId),
       });
-    },
-  });
-}
-
-/**
- * Delete a file Studio uploaded to the project's VTEX store. Only the picker's
- * explicit, confirmed action calls this: clearing or replacing a field never
- * does, because other pages may still show the same file.
- */
-export function useVtexMediaDelete() {
-  const { org } = useProjectContext();
-
-  return useMutation({
-    mutationFn: async (input: { virtualMcpId: string; url: string }) => {
-      const params = new URLSearchParams({
-        project: input.virtualMcpId,
-        url: input.url,
-      });
-      const response = await fetch(
-        `/api/${encodeURIComponent(org.slug)}/vtex-media/file?${params}`,
-        { method: "DELETE" },
-      );
-      const body = (await response.json().catch(() => null)) as {
-        result?: "deleted" | "not_found";
-        message?: string;
-      } | null;
-      if (!response.ok) {
-        throw new Error(body?.message ?? `${response.status}`);
-      }
-      return body?.result ?? "deleted";
     },
   });
 }

@@ -45,22 +45,11 @@ export const filePicker = {
   "filePicker.upload.savedToStudio": "Saved to Studio storage",
   "filePicker.upload.bucketRefused": "Your bucket refused the file.",
   "filePicker.upload.vtexMissingPermission": "The store refused the VTEX key.",
-  "filePicker.upload.vtexTooLarge":
-    "VTEX takes images up to 4 MB and videos up to 30 MB.",
+  "filePicker.upload.vtexTooLarge": "VTEX takes images up to 4 MB.",
   "filePicker.upload.vtexUnsupportedType":
     "VTEX doesn't take this file format.",
   "filePicker.upload.vtexFailed": "VTEX didn't take the file.",
   "filePicker.upload.optimizingVideo": "Compressing video… {percent}%",
   "filePicker.upload.tooLarge":
     "Over 100 MB even after compression. Shorten or compress it, then upload again.",
-  "filePicker.vtexDelete.current": "Stored in the store's VTEX",
-  "filePicker.vtexDelete.action": "Delete from VTEX",
-  "filePicker.vtexDelete.title": "Delete this file from VTEX?",
-  "filePicker.vtexDelete.warning":
-    "{name} will be deleted from the store's VTEX and cleared from this field. Every other page that uses it will show a broken file. This can't be undone.",
-  "filePicker.vtexDelete.cancel": "Cancel",
-  "filePicker.vtexDelete.confirm": "Delete",
-  "filePicker.vtexDelete.deleted": "Deleted from VTEX",
-  "filePicker.vtexDelete.alreadyGone": "The file was already gone from VTEX",
-  "filePicker.vtexDelete.failed": "Couldn't delete the file from VTEX",
 } as const;

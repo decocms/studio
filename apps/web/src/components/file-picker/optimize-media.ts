@@ -88,7 +88,7 @@ export function imageOutputType(
 const MIN_GAIN_RATIO = 0.1;
 const MIN_GAIN_BYTES = 16 * 1024;
 
-export function worthKeeping(originalSize: number, encodedSize: number) {
+function worthKeeping(originalSize: number, encodedSize: number) {
   const saved = originalSize - encodedSize;
   return saved >= originalSize * MIN_GAIN_RATIO && saved >= MIN_GAIN_BYTES;
 }

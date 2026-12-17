@@ -51,22 +51,11 @@ export const filePicker = {
   "filePicker.upload.savedToStudio": "Salvo no armazenamento do Studio",
   "filePicker.upload.bucketRefused": "Seu bucket recusou o arquivo.",
   "filePicker.upload.vtexMissingPermission": "A loja recusou a chave VTEX.",
-  "filePicker.upload.vtexTooLarge":
-    "A VTEX aceita imagens de até 4 MB e vídeos de até 30 MB.",
+  "filePicker.upload.vtexTooLarge": "A VTEX aceita imagens de até 4 MB.",
   "filePicker.upload.vtexUnsupportedType":
     "A VTEX não aceita esse formato de arquivo.",
   "filePicker.upload.vtexFailed": "A VTEX não aceitou o arquivo.",
   "filePicker.upload.optimizingVideo": "Comprimindo vídeo… {percent}%",
   "filePicker.upload.tooLarge":
     "Passa de 100 MB mesmo comprimido. Encurte ou comprima e envie de novo.",
-  "filePicker.vtexDelete.current": "Salvo na VTEX da loja",
-  "filePicker.vtexDelete.action": "Excluir da VTEX",
-  "filePicker.vtexDelete.title": "Excluir este arquivo da VTEX?",
-  "filePicker.vtexDelete.warning":
-    "{name} será excluído da VTEX da loja e removido deste campo. Toda outra página que usa o arquivo vai mostrá-lo quebrado. Não dá para desfazer.",
-  "filePicker.vtexDelete.cancel": "Cancelar",
-  "filePicker.vtexDelete.confirm": "Excluir",
-  "filePicker.vtexDelete.deleted": "Excluído da VTEX",
-  "filePicker.vtexDelete.alreadyGone": "O arquivo já não estava na VTEX",
-  "filePicker.vtexDelete.failed": "Não foi possível excluir o arquivo da VTEX",
 } satisfies Record<keyof typeof filePickerEn, string>;

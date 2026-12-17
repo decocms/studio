@@ -44,14 +44,7 @@ import {
   useFilePickerUpload,
 } from "@/hooks/use-file-picker";
 import { BucketListingError } from "./bucket-listing-error";
-import { VtexFileRow } from "./vtex-file-row";
-import {
-  basename,
-  extensionTag,
-  formatSize,
-  isDecoMediaUrl,
-  isImageKey,
-} from "./asset-utils";
+import { basename, extensionTag, formatSize, isImageKey } from "./asset-utils";
 
 export type FilePickerMode = "image" | "any";
 
@@ -66,8 +59,6 @@ interface FilePickerDialogProps {
   virtualMcpId?: string | null;
   /** The site's managed bucket, used when the chosen bucket fails. */
   fallbackConfigId?: string | null;
-  /** The field's value: a file Studio stored in the store's VTEX can be deleted here. */
-  currentUrl?: string | null;
 }
 
 type UploadTarget = Pick<
@@ -92,18 +83,6 @@ export function FilePickerDialog(props: FilePickerDialogProps) {
             {t("filePicker.filePickerDialog.description")}
           </DialogDescription>
         </DialogHeader>
-        {props.currentUrl &&
-          props.virtualMcpId &&
-          isDecoMediaUrl(props.currentUrl) && (
-            <VtexFileRow
-              url={props.currentUrl}
-              virtualMcpId={props.virtualMcpId}
-              onDeleted={() => {
-                props.onSelect("");
-                props.onOpenChange(false);
-              }}
-            />
-          )}
         <ErrorBoundary
           fallback={({ error }) => (
             <PickerError

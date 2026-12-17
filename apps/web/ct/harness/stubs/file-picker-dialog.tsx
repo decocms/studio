@@ -18,22 +18,16 @@ export function FilePickerDialog({
   mode,
   onSelect,
   lockedConfigId: _lockedConfigId,
-  currentUrl,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: "image" | "any" | string;
   onSelect: (url: string) => void;
   lockedConfigId?: string | null;
-  currentUrl?: string | null;
 }): ReactNode {
   if (!open) return null;
   return (
-    <div
-      data-testid="file-picker-stub"
-      data-mode={mode}
-      data-current-url={currentUrl ?? ""}
-    >
+    <div data-testid="file-picker-stub" data-mode={mode}>
       <button
         type="button"
         data-testid="file-picker-pick"
