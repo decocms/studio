@@ -965,8 +965,6 @@ async function liveMessages(
     threadId?: string;
   },
 ): Promise<LiveMessages | LiveUnavailable | null> {
-  // The provider never wrote a storage cursor: that page continues in storage.
-  if (opts.before !== undefined && isMessageCursor(opts.before)) return null;
   const target = await ctx.storage.channels.actionTarget(
     organizationId,
     opts.connectionId,
@@ -982,6 +980,8 @@ async function liveMessages(
   ) {
     return { messages: [], nextBefore: null };
   }
+  // The provider never wrote a storage cursor: that page continues in storage.
+  if (opts.before !== undefined && isMessageCursor(opts.before)) return null;
   return provider.readMessages({
     ctx,
     target: { organizationId, connectionId: opts.connectionId },
