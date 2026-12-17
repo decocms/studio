@@ -356,13 +356,14 @@ describe("channel_message triggers (real Postgres)", () => {
   it("a message stored first without saying it is addressed is offered when a later copy says it is, once", async () => {
     const connection = await connect();
     await trigger();
-    const message = (addressed: boolean | undefined) =>
+    const at = new Date();
+    const message = (addressed: boolean | undefined, id = "m-1", ts = at) =>
       ({
         type: "message.upsert",
         message: {
-          id: "m-1",
+          id,
           conversation_id: "group-1",
-          ts: new Date(),
+          ts,
           text: "@dex oi",
           author_id: "u-1",
           ...(addressed === undefined ? {} : { addressed }),
@@ -384,9 +385,27 @@ describe("channel_message triggers (real Postgres)", () => {
     await ingest([message(true)]);
     await ingest([message(undefined)]);
     expect(pumps).toHaveLength(1);
-    // Nor does one that says it isn't.
+    // Nor one that says it isn't, then is again: only a first claim offers.
     await ingest([message(false)]);
+    await ingest([message(true)]);
     expect(pumps).toHaveLength(1);
+    // A late copy dated later than the stored one makes nothing young again.
+    await ingest([message(undefined, "m-2")]);
+    await ingest([
+      message(true, "m-2", new Date(at.getTime() + 2 * 60 * 60_000)),
+    ]);
+    expect(pumps).toHaveLength(1);
+    // Both copies at once: one offer.
+    await Promise.all([
+      ingest([message(undefined, "m-3")]),
+      ingest([message(true, "m-3")]),
+    ]);
+    expect(
+      pumps.filter((p) => p.firstMessageId === "m-3").length,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-1", "m-3"]);
   });
 
   it("a new segment takes the trigger's thread only when the automation's runs may write it", async () => {
@@ -1355,6 +1374,29 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     );
     expect(pumps).toHaveLength(1);
     expect(pumps[0]?.organizationId).toBe(SHARED_ORG);
+    expect(
+      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-said"]);
+    // The worker's own copy then says it is addressed: offered again, and
+    // the trigger the hub's copy already started takes it once.
+    await ingestChannelEvents(
+      { db: database.db, channels, orgFs: null },
+      { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
+      [
+        {
+          type: "message.upsert",
+          message: {
+            id: "m-said",
+            conversation_id: "dm-1",
+            ts: new Date(Date.now() - 1000),
+            text: "hi",
+            author_id: "u-1",
+            addressed: true,
+          },
+        } as ChannelEvent,
+      ],
+    );
+    expect(new Set(pumps.map(pumpWorkflowId)).size).toBe(1);
     expect(
       (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
     ).toEqual(["m-said"]);
