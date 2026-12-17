@@ -8,6 +8,7 @@ import {
 } from "bun:test";
 import { sql } from "kysely";
 import {
+  createRunAnswerNotifier,
   createRunEndNotifier,
   createRunProgressNotifier,
   PROGRESS_EVERY_MS,
@@ -242,5 +243,53 @@ describe("run-end notify", () => {
       "in_progress",
       "completed",
     ]);
+  });
+
+  it("a turn's answer goes to the target as in_progress with its text, in order, and the run's end waits for them", async () => {
+    const id = await newThread();
+    await arm(id, "fence-1", "msg-1");
+    const order: string[] = [];
+    let release: () => void = () => {};
+    const slow = new Promise<void>((r) => {
+      release = r;
+    });
+    const send = async (
+      target: { url: string; secret: string },
+      payload: RunNotifyPayload,
+    ) => {
+      if (payload.text === "first") await slow;
+      order.push(payload.text ?? payload.status);
+      sent.push({ target, payload });
+    };
+    const answer = createRunAnswerNotifier({ db: database.db, vault, send });
+    const ended = createRunEndNotifier({ db: database.db, vault, send });
+    answer({ runId: id, fenceToken: "fence-1", text: "first" });
+    answer({ runId: id, fenceToken: "fence-1", text: "second" });
+    const end = ended({
+      runId: id,
+      fenceToken: "fence-1",
+      status: "completed",
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual([]);
+    release();
+    await end;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual(["first", "second", "completed"]);
+    expect(sent[0]).toEqual({
+      target: { url: URL_A, secret: SECRET },
+      payload: {
+        thread_id: id,
+        message_id: "msg-1",
+        status: "in_progress",
+        org: ORG,
+        text: "first",
+      },
+    });
+    // A run posted without notify sends nothing.
+    const other = await newThread();
+    answer({ runId: other, fenceToken: "fence-1", text: "nobody" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toHaveLength(3);
   });
 });

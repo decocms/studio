@@ -10,6 +10,7 @@ import { ProgressBumpThrottle, tapProgressStream } from "./progress-bump";
 import { resolveCleanRunStatus } from "./status";
 import { synthesizedErrorMessageId } from "./message-ids";
 import { foldedToUIMessage } from "./projector-seed";
+import { createTurnAnswerTap } from "./run-notify";
 
 /**
  * Reason string persisted to `failure_reason` when the run's subject went
@@ -117,6 +118,12 @@ export interface ProjectorWorkflowRuntime {
   /** The run streamed a chunk (throttled like bumpProgress): it is working.
    *  Never awaited, never fails the stream. */
   onRunProgress?(input: { runId: string; fenceToken: string }): void;
+  /** A turn the run goes on from ended with this answer. Never awaited. */
+  onRunAnswer?(input: {
+    runId: string;
+    fenceToken: string;
+    text: string;
+  }): void;
   onRunEnded?(input: {
     runId: string;
     fenceToken: string;
@@ -159,6 +166,31 @@ export function getProjectorWorkflowRuntime(): ProjectorWorkflowRuntime {
  */
 const progressThrottle = new ProgressBumpThrottle();
 
+/**
+ * Each answer of a turn the run goes on from, to `onAnswer`, the stream
+ * passed through as is. A throw in `onAnswer` never fails the projection.
+ */
+function tapTurnAnswers<T extends { type: string }>(
+  stream: ReadableStream<T>,
+  onAnswer: (text: string) => void,
+): ReadableStream<T> {
+  const tap = createTurnAnswerTap((text) => {
+    try {
+      onAnswer(text);
+    } catch {
+      // A turn answer not sent is missed; the run's end still says its own.
+    }
+  });
+  return stream.pipeThrough(
+    new TransformStream<T, T>({
+      transform(chunk, controller) {
+        tap(chunk as { type: string });
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
+
 export async function projectFromJetStreamStep(
   input: ProjectorWorkflowInput,
   orgId: string,
@@ -177,12 +209,20 @@ export async function projectFromJetStreamStep(
     // in-process terminal — so executor heartbeats (data-liveness chunks)
     // reset both automatically.
     chunkStream: tapProgressStream(
-      await createProjectorChunkStream({
-        js,
-        runId: input.runId,
-        fenceToken: input.fenceToken,
-        idleTimeoutMs: input.idleTimeoutMs,
-      }),
+      tapTurnAnswers(
+        await createProjectorChunkStream({
+          js,
+          runId: input.runId,
+          fenceToken: input.fenceToken,
+          idleTimeoutMs: input.idleTimeoutMs,
+        }),
+        (text) =>
+          rt.onRunAnswer?.({
+            runId: input.runId,
+            fenceToken: input.fenceToken,
+            text,
+          }),
+      ),
       input.runId,
       progressThrottle,
       () => {

@@ -9,6 +9,11 @@
  * chat shows "typing…" from it). A receiver that doesn't know it can ignore
  * it.
  *
+ * An `in_progress` with `text` is the answer of a turn the run goes on from
+ * (it waits on a background task, or took a message sent meanwhile): what the
+ * model wrote after its last tool call, to be said now rather than at the
+ * run's end. Retried like the end, sent in order, and the end waits for them.
+ *
  * Signature: `x-studio-signature: sha256=<hex HMAC-SHA256(secret,
  * "<x-studio-timestamp>.<raw body>")>`. The timestamp (unix seconds) is signed
  * so a receiver can refuse a replayed delivery.
@@ -62,6 +67,8 @@ export interface RunNotifyPayload {
   message_id: string;
   status: RunEndStatus | "in_progress";
   org: string;
+  /** With `in_progress`: a turn's answer. */
+  text?: string;
 }
 
 class PermanentNotifyError extends Error {}
@@ -143,6 +150,9 @@ export function createRunEndNotifier(deps: {
   const send = deps.send ?? sendRunNotify;
   return async ({ runId: threadId, fenceToken, status }) => {
     try {
+      // The run's turn answers go first: a receiver never hears the end
+      // before an answer written before it.
+      await answering.get(runKey(threadId, fenceToken));
       const target = await storage.claim(threadId, fenceToken);
       if (!target) return;
       const settled = target.threadStatus;
@@ -250,3 +260,92 @@ export function createRunProgressNotifier(deps: {
       });
   };
 }
+
+const runKey = (threadId: string, fenceToken: string) =>
+  `${threadId}\u0000${fenceToken}`;
+
+/** Per run, its turn answers still being sent: the end waits for them. */
+const answering = new Map<string, Promise<void>>();
+
+/** Longest turn answer sent; the receiver splits it for its channel. */
+const MAX_TURN_ANSWER_CHARS = 16_000;
+
+/**
+ * The projector's hook when a turn the run goes on from ends: sends its
+ * answer to the run's notify target as `in_progress` with `text`, after the
+ * run's answers before it, retried like the end. A run posted without notify
+ * sends nothing.
+ */
+export function createRunAnswerNotifier(deps: {
+  db: Kysely<Database>;
+  vault: { decrypt(ciphertext: string): Promise<string> };
+  send?: typeof sendRunNotify;
+}): (run: { runId: string; fenceToken: string; text: string }) => void {
+  const storage = new RunNotifyStorage(deps.db);
+  const send = deps.send ?? sendRunNotify;
+  return ({ runId: threadId, fenceToken, text }) => {
+    const key = runKey(threadId, fenceToken);
+    const next = (answering.get(key) ?? Promise.resolve())
+      .then(async () => {
+        const row = await storage.peek(threadId, fenceToken);
+        if (!row) return;
+        await send(
+          {
+            url: row.url,
+            secret: await deps.vault.decrypt(row.encryptedSecret),
+          },
+          {
+            thread_id: row.threadId,
+            message_id: row.messageId,
+            status: "in_progress",
+            org: row.organizationId,
+            text: text.slice(0, MAX_TURN_ANSWER_CHARS),
+          },
+        );
+      })
+      .catch((err: unknown) => {
+        const last = err instanceof Error && err.cause ? err.cause : err;
+        console.warn("[decopilot:run-notify] turn answer not sent", {
+          threadId,
+          error: last instanceof Error ? last.message : String(last),
+        });
+      })
+      .finally(() => {
+        if (answering.get(key) === next) answering.delete(key);
+      });
+    answering.set(key, next);
+  };
+}
+
+/**
+ * Reads a run's stream for the answer of each turn it goes on from
+ * (`data-turn-end`, from the harness runner): the text written after the
+ * turn's last tool call, joined as a channel reads a run's answer.
+ */
+export function createTurnAnswerTap(
+  onAnswer: (text: string) => void,
+): (chunk: { type: string; id?: string; delta?: string }) => void {
+  let texts: string[] = [];
+  const open = new Map<string, string>();
+  return (chunk) => {
+    if (chunk.type.startsWith("tool-")) {
+      texts = [];
+      open.clear();
+    } else if (chunk.type === "text-start" && chunk.id) {
+      open.set(chunk.id, "");
+    } else if (chunk.type === "text-delta" && chunk.id) {
+      open.set(chunk.id, (open.get(chunk.id) ?? "") + (chunk.delta ?? ""));
+    } else if (chunk.type === "text-end" && chunk.id) {
+      const text = open.get(chunk.id);
+      open.delete(chunk.id);
+      if (text?.trim()) texts.push(text);
+    } else if (chunk.type === TURN_END_CHUNK) {
+      const text = texts.join("\n").trim();
+      texts = [];
+      if (text) onAnswer(text);
+    }
+  };
+}
+
+/** The harness runner's mark of a turn the run goes on from (transient). */
+const TURN_END_CHUNK = "data-turn-end";
