@@ -18,6 +18,7 @@ import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
 import { useVtexMediaUpload } from "@/hooks/use-vtex-media-upload";
 import { useServeAssetSrc, useServeAssetUpload } from "@/cms/use-asset-upload";
+import { isVtexVideoUrl } from "@/components/file-picker/asset-utils";
 import { ClickToReplaceOverlay } from "./click-to-replace-overlay";
 import { extractUrl } from "./extract-url";
 import { FieldLabel } from "./field-label";
@@ -217,9 +218,12 @@ export function FileField({
       });
       onChange(result.publicUrl);
       offerPoster(list[0]);
+      // The store's VTEX serves the file as uploaded (already compressed
+      // here); the delivery CDN's limits only concern Studio storage.
       if (
         mediaFlow &&
         isVideo &&
+        result.vtex !== "uploaded" &&
         (await exceedsVideoOptimization(list[0]!, result.size))
       ) {
         toast.info(t("sectionsEditor.fileField.videoNotOptimized"), {
@@ -394,13 +398,15 @@ export function FileField({
             {t("sectionsEditor.fileField.browseButton")}
           </Button>
         )}
-        {isVideo && strValue && !(mediaFlow && embedSrc) && (
-          <MediaTransformControls
-            value={strValue}
-            onChange={onChange}
-            showMuted
-          />
-        )}
+        {isVideo &&
+          strValue &&
+          !(mediaFlow && (embedSrc || isVtexVideoUrl(strValue))) && (
+            <MediaTransformControls
+              value={strValue}
+              onChange={onChange}
+              showMuted
+            />
+          )}
         {strValue && (
           <Button
             type="button"

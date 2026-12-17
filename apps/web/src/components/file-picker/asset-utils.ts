@@ -79,6 +79,17 @@ export function aspectRatioDiffers(a: Dimensions, b: Dimensions): boolean {
   return Math.abs(ratioA - ratioB) / ratioB > 0.01;
 }
 
+const VTEX_VIDEO_URL =
+  /^https:\/\/[^/]+\/media\/[a-z0-9-]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}___[0-9a-f]{32}\.mp4(?:[?#]|$)/;
+
+/**
+ * An MP4 Studio stored in a store's VTEX: the VTEX tool serves it from its
+ * own `/media` route, so the delivery CDN's video options do not apply.
+ */
+export function isVtexVideoUrl(url: string): boolean {
+  return VTEX_VIDEO_URL.test(url);
+}
+
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;

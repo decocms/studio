@@ -1,15 +1,15 @@
 /**
- * CMS images of a VTEX project can go to the store's own File Manager instead
+ * CMS images and MP4 videos of a VTEX project can go to the store's own File Manager instead
  * of Studio's storage. Studio calls `VTEX_FILE_MANAGER_UPLOAD` on the
  * project's VTEX connection (decocms/mcps `vtex`), which trades the
  * connection's App Key for a VtexId token and calls file-manager-graphql's
  * `uploadFile`; the key never leaves the connection. The App Key's role needs
  * the License Manager resource "Upload Image" (`UploadImage`).
  *
- * Images only: `uploadFile` refuses video, and vtexassets would serve it as
- * application/octet-stream, which iOS Safari does not play. Videos stay in
- * Studio's storage, which serves `video/mp4` with Range support. Off by
- * default (`cms_vtex_media_upload`); every miss falls back to the managed
+ * `uploadFile` takes no video, so the tool stores an MP4 as text/plain and
+ * returns its own `/media/...mp4` route, which serves it as `video/mp4` with
+ * Range support (iOS Safari plays nothing else). Other video formats stay in
+ * Studio's storage. Off by default (`cms_vtex_media_upload`); every miss falls back to the managed
  * bucket, so an upload is never lost.
  */
 
@@ -19,10 +19,11 @@ import { storePlatform } from "@/monitoring/order-ingest-install";
 export const VTEX_UPLOAD_TOOL = "VTEX_FILE_MANAGER_UPLOAD";
 
 /** file-manager-graphql cuts every upload at 4 * 1e6 bytes. */
-export const VTEX_MAX_IMAGE_BYTES = 4_000_000;
+export const VTEX_MAX_BYTES = 4_000_000;
 
-/** Image types `uploadFile` stores (its `isValidFileFormat` list). */
-const VTEX_IMAGE_TYPES = new Set([
+/** What the tool stores: `uploadFile`'s image types, and MP4. */
+const VTEX_MEDIA_TYPES = new Set([
+  "video/mp4",
   "image/png",
   "image/jpeg",
   "image/gif",
@@ -30,7 +31,7 @@ const VTEX_IMAGE_TYPES = new Set([
   "image/svg+xml",
 ]);
 
-/** What the editor is told about an image a VTEX project uploaded. */
+/** What the editor is told about a file a VTEX project uploaded. */
 export type VtexUploadOutcome =
   | "uploaded"
   | "missing_permission"
@@ -44,7 +45,7 @@ type StoreConnection = Pick<
 >;
 
 /**
- * The connection a project's images may go to: its one active VTEX
+ * The connection a project's media may go to: its one active VTEX
  * connection. None when it has no such connection or several (an org can hold
  * many stores; a guess could publish one brand's file on another's account).
  */
@@ -60,13 +61,13 @@ export function pickProjectVtexConnection<C extends StoreConnection>(
 const baseType = (contentType: string) =>
   contentType.split(";")[0]!.trim().toLowerCase();
 
-/** Why an image cannot go to VTEX at all, before any call. */
+/** Why a file cannot go to VTEX at all, before any call. */
 export function vtexSkipReason(
   contentType: string,
   size: number,
 ): "unsupported_type" | "too_large" | null {
-  if (!VTEX_IMAGE_TYPES.has(baseType(contentType))) return "unsupported_type";
-  return size > VTEX_MAX_IMAGE_BYTES ? "too_large" : null;
+  if (!VTEX_MEDIA_TYPES.has(baseType(contentType))) return "unsupported_type";
+  return size > VTEX_MAX_BYTES ? "too_large" : null;
 }
 
 /** The parts of an MCP `callTool` result this reads. */
@@ -103,8 +104,9 @@ export function vtexUploadFailure(
 }
 
 /**
- * Stores one image in the account's File Manager through the connection's
- * tool and returns its vtexassets URL. Never throws; a connection without the
+ * Stores one file in the account's File Manager through the connection's
+ * tool and returns its public URL (vtexassets for an image, the tool's
+ * `/media` route for an MP4). Never throws; a connection without the
  * tool, or one that times out, is a plain failure.
  */
 export async function uploadToVtexFileManager(

@@ -7,7 +7,7 @@
  * the server-side decrypted credentials.
  * `?replace=<key>` overwrites that existing object in place (see `assertReplaceable`).
  * `?project=<id>` names the CMS project uploading into its site's managed
- * bucket: an image may then go to the project's VTEX store first
+ * bucket: an image or an MP4 may then go to the project's VTEX store first
  * (`vtex-file-manager.ts`), and the answer's `vtex` says what happened.
  * The object is stored with the type its bytes prove, under a key whose
  * extension matches it (see `sniff-content-type.ts`).
@@ -51,7 +51,7 @@ import {
 import {
   pickProjectVtexConnection,
   uploadToVtexFileManager,
-  VTEX_MAX_IMAGE_BYTES,
+  VTEX_MAX_BYTES,
   VTEX_UPLOAD_TOOL,
   type ToolResult,
   type VtexUploadOutcome,
@@ -277,10 +277,10 @@ export const createFileUploadRoutes = ({
     let s3Body: ReadableStream<Uint8Array> | Uint8Array = peeked.stream;
     let vtex: VtexUploadOutcome | undefined;
     const projectId = c.req.query("project");
-    // Only images are VTEX candidates: a video or a document goes to the
-    // bucket without a `vtex` note.
+    // Only media are VTEX candidates: a document goes to the bucket without a
+    // `vtex` note.
     const connection =
-      projectId && !replaceKey && /^image\//i.test(contentType)
+      projectId && !replaceKey && /^(image|video)\//i.test(contentType)
         ? await vtexConnectionFor(ctx, orgId, projectId, fileCfg)
         : null;
     if (connection) {
@@ -289,9 +289,9 @@ export const createFileUploadRoutes = ({
         // Holds at most the cap + 1 byte: a body the Content-Length
         // understated stops there and goes on to the bucket whole. The bytes
         // stay in memory so a refusal can still save them.
-        const whole = await peekStream(peeked.stream, VTEX_MAX_IMAGE_BYTES + 1);
+        const whole = await peekStream(peeked.stream, VTEX_MAX_BYTES + 1);
         s3Body = whole.stream;
-        if (whole.head.byteLength > VTEX_MAX_IMAGE_BYTES) {
+        if (whole.head.byteLength > VTEX_MAX_BYTES) {
           vtex = "too_large";
         } else {
           const bytes = new Uint8Array(whole.head);

@@ -3,7 +3,7 @@ import {
   pickProjectVtexConnection,
   type ToolResult,
   uploadToVtexFileManager,
-  VTEX_MAX_IMAGE_BYTES,
+  VTEX_MAX_BYTES,
   vtexSkipReason,
   vtexUploadFailure,
 } from "./vtex-file-manager";
@@ -53,8 +53,9 @@ describe("pickProjectVtexConnection", () => {
 });
 
 describe("vtexSkipReason", () => {
-  it("lets the File Manager's image types through up to its cap", () => {
+  it("lets the File Manager's image types and MP4 through up to its cap", () => {
     for (const type of [
+      "video/mp4",
       "image/png",
       "image/jpeg",
       "image/gif",
@@ -62,16 +63,15 @@ describe("vtexSkipReason", () => {
       "image/svg+xml",
       "IMAGE/PNG; charset=binary",
     ]) {
-      expect(vtexSkipReason(type, VTEX_MAX_IMAGE_BYTES)).toBeNull();
+      expect(vtexSkipReason(type, VTEX_MAX_BYTES)).toBeNull();
     }
-    expect(vtexSkipReason("image/png", VTEX_MAX_IMAGE_BYTES + 1)).toBe(
-      "too_large",
-    );
+    expect(vtexSkipReason("image/png", VTEX_MAX_BYTES + 1)).toBe("too_large");
   });
 
-  it("refuses video and image types uploadFile does not take", () => {
+  it("refuses other video and image types the tool does not take", () => {
     for (const type of [
-      "video/mp4",
+      "video/webm",
+      "video/quicktime",
       "image/avif",
       "image/heic",
       "application/pdf",

@@ -334,17 +334,36 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
     0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
   ]);
 
-  it("keeps a video in the bucket, where it plays on iOS", async () => {
+  it("stores an MP4 in the VTEX store, behind the tool's video route", async () => {
+    const videoUrl =
+      "https://vtex.example.workers.dev/media/storea/0b3c7a8e-1f2d-4c5b-9a6e-7d8f9e0a1b2c___0123456789abcdef0123456789abcdef.mp4";
     const { status, json } = await upload(
       "filename=clip.mp4&project=proj-1",
       mp4,
       "video/mp4",
+      ready(vtexAnswers({ structuredContent: { fileUrl: videoUrl } })),
+    );
+    expect(status).toBe(200);
+    expect(json.vtex).toBe("uploaded");
+    expect(json.publicUrl).toBe(videoUrl);
+    expect(calls[0]!.mimeType).toBe("video/mp4");
+    expect(objects.has(json.key)).toBe(false);
+  });
+
+  it("keeps a video VTEX cannot take in the bucket, and says why", async () => {
+    const webm = new Uint8Array([
+      0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81,
+    ]);
+    const { status, json } = await upload(
+      "filename=clip.webm&project=proj-1",
+      webm,
+      "video/webm",
       ready(vtexAnswers({ structuredContent: { fileUrl } })),
     );
     expect(status).toBe(200);
-    expect(json.vtex).toBeUndefined();
+    expect(json.vtex).toBe("unsupported_type");
     expect(calls).toHaveLength(0);
-    expect(objects.get(json.key)!.contentType).toBe("video/mp4");
+    expect(objects.get(json.key)!.body).toEqual(webm);
   });
 
   it("sends a document to the bucket without a VTEX note", async () => {

@@ -51,7 +51,8 @@ export const filePicker = {
   "filePicker.upload.savedToStudio": "Salvo no armazenamento do Studio",
   "filePicker.upload.bucketRefused": "Seu bucket recusou o arquivo.",
   "filePicker.upload.vtexMissingPermission": "A loja recusou a chave VTEX.",
-  "filePicker.upload.vtexTooLarge": "A VTEX aceita imagens de até 4 MB.",
+  "filePicker.upload.vtexTooLarge":
+    "A VTEX aceita imagens e vídeos MP4 de até 4 MB.",
   "filePicker.upload.vtexUnsupportedType":
     "A VTEX não aceita esse formato de arquivo.",
   "filePicker.upload.vtexFailed": "A VTEX não aceitou o arquivo.",
