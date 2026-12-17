@@ -280,8 +280,10 @@ describe("the deco.chat channel", () => {
   it("an install with a reader stores the room's title", async () => {
     __setDecoChatForTesting({
       origin: "https://chat.example.com",
-      fetch: async () =>
-        Response.json({ kind: "room", room: ROOM, title: "Launch room" }),
+      fetch: async (input) =>
+        new URL(input).pathname.endsWith("/bots")
+          ? Response.json({ bots: [{ id: BOT_ID }] })
+          : Response.json({ kind: "room", room: ROOM, title: "Launch room" }),
     });
     await withReader();
     const body = JSON.stringify({
@@ -304,9 +306,16 @@ describe("the deco.chat channel", () => {
     __setDecoChatForTesting({
       origin: "https://chat.example.com",
       fetch: async (input) => {
-        seen.push(new URL(input).pathname);
-        if (input.includes("/room")) {
-          return Response.json({ names: { "person@example.com": "Ana" } });
+        const path = new URL(input).pathname;
+        seen.push(path);
+        if (path.endsWith("/bots")) {
+          return Response.json({ bots: [{ id: BOT_ID }] });
+        }
+        if (path.endsWith("/room")) {
+          return Response.json({
+            names: { "person@example.com": "Ana" },
+            uids: { "person@example.com": "u123" },
+          });
         }
         return Response.json({
           thread: "main",
@@ -331,8 +340,14 @@ describe("the deco.chat channel", () => {
       "Ana",
       "Ana",
     ]);
+    expect(live.messages.map((m) => m.author_id)).toEqual([
+      "u123",
+      "u123",
+      "u123",
+    ]);
     expect(live.notice).toBeUndefined();
     expect(seen).toEqual([
+      `/api/books/${ROOM}/bots`,
       `/api/books/${ROOM}/messages`,
       `/api/books/${ROOM}/room`,
     ]);
@@ -343,7 +358,7 @@ describe("the deco.chat channel", () => {
       makeCtx("CHANNELS_MESSAGE_LIST"),
     );
     expect(other.messages).toEqual([]);
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(3);
   });
 
   it("a reader who isn't in the room: what it stored, the reason, and the reader kept", async () => {

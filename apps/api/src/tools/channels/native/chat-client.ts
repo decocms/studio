@@ -173,6 +173,8 @@ export interface DecoChatMessage {
   text: string;
   kind?: string | null;
   agent_name?: string;
+  /** The agent (an `a_` id) that posted it; absent on a person's line. */
+  agent_id?: string;
   reply_to?: number | null;
   for_who?: string | null;
   edited?: number | null;
@@ -240,10 +242,14 @@ export async function readMessages(
   };
 }
 
-/** A room's members by email: their names and @handles, when they have one. */
+/**
+ * A room's members by email: their names, @handles and public user ids
+ * (the id of their `/u/<uid>` link), when they have one.
+ */
 export interface DecoChatPeople {
   names: Record<string, string>;
   handles: Record<string, string>;
+  uids: Record<string, string>;
 }
 
 const textRecord = (value: unknown): Record<string, string> =>
@@ -273,8 +279,35 @@ export async function readPeople(
   const body = (await r.json().catch(() => null)) as {
     names?: unknown;
     handles?: unknown;
+    uids?: unknown;
   } | null;
-  return { names: textRecord(body?.names), handles: textRecord(body?.handles) };
+  return {
+    names: textRecord(body?.names),
+    handles: textRecord(body?.handles),
+    uids: textRecord(body?.uids),
+  };
+}
+
+/** The ids of the bots installed in the room (`GET /api/books/:room/bots`). */
+export async function readBotIds(
+  accessToken: string,
+  room: string,
+  timeoutMs?: number,
+): Promise<string[]> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/bots`, {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the room's bots",
+  );
+  const body = (await r.json().catch(() => null)) as {
+    bots?: { id?: unknown }[];
+  } | null;
+  return Array.isArray(body?.bots)
+    ? body.bots.flatMap((b) => (typeof b?.id === "string" ? [b.id] : []))
+    : [];
 }
 
 /**
@@ -373,11 +406,10 @@ export async function tokenCall(
         code_verifier: string;
       }
     | { grant_type: "refresh_token"; refresh_token: string },
-  { now = Date.now(), timeoutMs }: { now?: number; timeoutMs?: number } = {},
+  now = Date.now(),
 ): Promise<ReaderTokens> {
   const r = await call("/oauth/token", {
     method: "POST",
-    timeoutMs,
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ ...grant, client_id: clientId }).toString(),
   });

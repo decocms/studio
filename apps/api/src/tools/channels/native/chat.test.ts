@@ -6,6 +6,7 @@ import { bindAction, inventory } from "../action-binding";
 import { ChannelRefusal } from "../refusal";
 import {
   authorNameOf,
+  BOT_NOT_IN_ROOM,
   chatEvents,
   chatProvider,
   connectionOfState,
@@ -96,6 +97,38 @@ function fakeDecoChat(answer: (seen: Seen) => Response) {
   });
   return seen;
 }
+
+/**
+ * A fake deco.chat room: its bots (this channel's by default), title,
+ * members and pages, by path; `override` answers first when it returns.
+ */
+function fakeRoom(
+  opts: {
+    bots?: string[];
+    title?: string;
+    people?: Record<string, unknown>;
+    page?: unknown;
+    override?: (seen: Seen) => Response | undefined;
+  } = {},
+) {
+  return fakeDecoChat((seen) => {
+    const hit = opts.override?.(seen);
+    if (hit) return hit;
+    const path = new URL(seen.url).pathname;
+    if (path.endsWith("/bots")) {
+      return Response.json({
+        bots: (opts.bots ?? [BOT_ID]).map((id) => ({ id })),
+      });
+    }
+    if (path.endsWith("/link")) {
+      return Response.json({ kind: "room", title: opts.title ?? "" });
+    }
+    if (path.endsWith("/room")) return Response.json(opts.people ?? {});
+    return Response.json(opts.page ?? { messages: [], more: false });
+  });
+}
+
+const pathsOf = (seen: Seen[]) => seen.map((s) => new URL(s.url).pathname);
 
 const call = (
   ctx: StudioContext,
@@ -272,7 +305,7 @@ describe("a line read live", () => {
       connection_id: TARGET.connectionId,
       conversation_id: ROOM,
       id: "7",
-      author_id: "person@example.com",
+      author_id: null,
       author_name: UNNAMED_AUTHOR,
       ts: "2026-12-01T10:00:00.000Z",
       text: "hello",
@@ -287,6 +320,17 @@ describe("a line read live", () => {
     expect(
       messageOf(TARGET, ROOM, { ...line, deleted: line.ts + 1 }),
     ).toMatchObject({ text: null, attachments: null });
+    // An id, never the email: the agent's, else the member's public uid.
+    const people = {
+      names: {},
+      handles: {},
+      uids: { "person@example.com": "u123" },
+    };
+    expect(messageOf(TARGET, ROOM, line, people)?.author_id).toBe("u123");
+    expect(
+      messageOf(TARGET, ROOM, { ...line, agent_id: "a_example" }, people)
+        ?.author_id,
+    ).toBe("a_example");
   });
 });
 
@@ -294,6 +338,7 @@ describe("a line's author", () => {
   const people = {
     names: { "ana@example.com": "Ana", "raw@example.com": "raw@example.com" },
     handles: { "bia@example.com": "@bia", "raw@example.com": "raw" },
+    uids: {},
   };
   const by = (author: string, agent_name?: string) =>
     authorNameOf({ author, agent_name }, people);
@@ -315,50 +360,59 @@ describe("a line's author", () => {
 });
 
 describe("the room's title", () => {
-  const installed = { event_id: "e", type: "installed", room: ROOM };
-  const reader = (now: number) => ({
+  let n = 0;
+  /** Each test its own room: what deco.chat said about one is kept a while. */
+  const nextRoom = () => `room_title_${++n}`;
+  const installed = (room: string) => ({
+    event_id: "e",
+    type: "installed",
+    room,
+  });
+  const reader = () => ({
     bot_id: BOT_ID,
     reader_access_token: "access-1",
-    reader_expires_at: String(now + 60_000),
+    reader_expires_at: String(Date.now() + 60_000),
   });
-  const deliver = (ctx: StudioContext, payload: unknown) =>
+  const deliver = (
+    ctx: StudioContext,
+    payload: unknown,
+    credential: NativeCredential | null = { bot_id: BOT_ID },
+  ) =>
     chatProvider.handleWebhook?.(payload, {
       ctx,
       target: TARGET,
-      credential: null,
+      credential,
       headers: new Headers(),
     });
+  const bare = (room: string) => ({
+    type: "conversation.upsert" as const,
+    conversation: { id: room, kind: "room" },
+  });
 
   test("an install reads it with the reader's token and stores it on the room's row", async () => {
-    const seen = fakeDecoChat(() =>
-      Response.json({
-        kind: "room",
-        room: ROOM,
-        title: " Launch room ",
-        icon: null,
-      }),
-    );
-    const { ctx } = fakeContext(reader(Date.now()));
-    expect(await deliver(ctx, installed)).toEqual([
+    const room = nextRoom();
+    const seen = fakeRoom({ title: " Launch room " });
+    const { ctx } = fakeContext(reader());
+    expect(await deliver(ctx, installed(room))).toEqual([
       {
         type: "conversation.upsert",
-        conversation: { id: ROOM, kind: "room", title: "Launch room" },
+        conversation: { id: room, kind: "room", title: "Launch room" },
       },
     ]);
-    expect(seen.map((s) => new URL(s.url).pathname)).toEqual([
-      `/api/books/${ROOM}/link`,
+    expect(pathsOf(seen).sort()).toEqual([
+      `/api/books/${room}/bots`,
+      `/api/books/${room}/link`,
     ]);
-    expect(seen[0]?.auth).toBe("Bearer access-1");
+    expect(seen.every((s) => s.auth === "Bearer access-1")).toBe(true);
   });
 
   test("a room's first line reads it; a room Studio holds is not read again", async () => {
-    const seen = fakeDecoChat(() =>
-      Response.json({ kind: "room", room: ROOM, title: "Launch room" }),
-    );
+    const room = nextRoom();
+    const seen = fakeRoom({ title: "Launch room" });
     const message = {
       event_id: "e",
       type: "message",
-      room: ROOM,
+      room,
       thread: "main",
       message: {
         id: 1,
@@ -366,38 +420,45 @@ describe("the room's title", () => {
         from: { kind: "person", name: "Ana" },
       },
     };
-    const first = await deliver(fakeContext(reader(Date.now())).ctx, message);
+    const first = await deliver(fakeContext(reader()).ctx, message);
     expect(first?.[0]).toMatchObject({
-      conversation: { id: ROOM, title: "Launch room" },
+      conversation: { id: room, title: "Launch room" },
     });
-    const again = await deliver(
-      fakeContext(reader(Date.now()), [ROOM]).ctx,
-      message,
-    );
-    expect(again?.[0]).toMatchObject({ conversation: { id: ROOM } });
+    const again = await deliver(fakeContext(reader(), [room]).ctx, message);
+    expect(again?.[0]).toMatchObject({ conversation: { id: room } });
     expect(again?.[0]).not.toHaveProperty("conversation.title");
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
   });
 
-  test("no reader, a reader who isn't in the room, or a failure: the id stays and the delivery goes on", async () => {
-    const bare = {
-      type: "conversation.upsert" as const,
-      conversation: { id: ROOM, kind: "room" },
-    };
+  test("no reader, no bot in the room, a reader who isn't in it, or a failure: the id stays and the delivery goes on", async () => {
+    let room = nextRoom();
     expect(
-      await deliver(fakeContext({ bot_id: BOT_ID }).ctx, installed),
-    ).toEqual([bare]);
+      await deliver(fakeContext({ bot_id: BOT_ID }).ctx, installed(room)),
+    ).toEqual([bare(room)]);
 
-    fakeDecoChat(() => Response.json({ kind: "private" }));
-    const outside = fakeContext(reader(Date.now()));
-    expect(await deliver(outside.ctx, installed)).toEqual([bare]);
+    room = nextRoom();
+    fakeRoom({ title: "Someone else's room", bots: ["fedcba9876543210"] });
+    expect(await deliver(fakeContext(reader()).ctx, installed(room))).toEqual([
+      bare(room),
+    ]);
+
+    room = nextRoom();
+    fakeRoom({
+      override: ({ url }) =>
+        url.endsWith("/link")
+          ? Response.json({ kind: "private" })
+          : Response.json({ error: "forbidden" }, { status: 403 }),
+    });
+    const outside = fakeContext(reader());
+    expect(await deliver(outside.ctx, installed(room))).toEqual([bare(room)]);
     // Not an auth failure: the reader's tokens stay.
     expect(outside.store.credential?.reader_access_token).toBe("access-1");
 
+    room = nextRoom();
     fakeDecoChat(() => new Response("down", { status: 502 }));
-    expect(
-      await deliver(fakeContext(reader(Date.now())).ctx, installed),
-    ).toEqual([bare]);
+    expect(await deliver(fakeContext(reader()).ctx, installed(room))).toEqual([
+      bare(room),
+    ]);
   });
 });
 
@@ -660,170 +721,180 @@ describe("the reader", () => {
     );
   });
 
-  test("reads a page of the room, newest first, with a cursor to older lines", async () => {
-    const seen = fakeDecoChat(() => Response.json(page([5, 6, 7], true)));
-    const { ctx } = fakeContext({
-      reader_access_token: "access-1",
-      reader_expires_at: String(now + 60_000),
-    });
-    const read = await chatProvider.readMessages?.({
+  let n = 0;
+  /** Each test its own room: what deco.chat said about one is kept a while. */
+  const nextRoom = () => `room_read_${++n}`;
+  const reader = (extra: NativeCredential = {}) => ({
+    bot_id: BOT_ID,
+    reader_access_token: "access-1",
+    reader_expires_at: String(now + 60_000),
+    ...extra,
+  });
+  const read = (
+    ctx: StudioContext,
+    room: string,
+    opts: { limit?: number; before?: string; threadId?: string } = {},
+  ) =>
+    chatProvider.readMessages?.({
       ctx,
       target: TARGET,
-      conversationId: ROOM,
-      limit: 500,
-      before: "8",
+      conversationId: room,
+      limit: opts.limit ?? 20,
+      ...opts,
     });
-    if (!read || !("messages" in read)) throw new Error("no live page");
-    expect(read.messages.map((m) => m.id)).toEqual(["7", "6", "5"]);
-    expect(read.nextBefore).toBe("5");
-    expect(seen[0]?.url).toBe(
-      `https://chat.example.com/api/books/${ROOM}/messages?thread=main&limit=100&before=8`,
+
+  test("reads a page of the room, newest first, with a cursor to older lines", async () => {
+    const room = nextRoom();
+    const seen = fakeRoom({ page: page([5, 6, 7], true) });
+    const { ctx } = fakeContext(reader());
+    const got = await read(ctx, room, { limit: 500, before: "8" });
+    if (!got || !("messages" in got)) throw new Error("no live page");
+    expect(got.messages.map((m) => m.id)).toEqual(["7", "6", "5"]);
+    expect(got.nextBefore).toBe("5");
+    const messages = seen.find((s) => s.url.includes("/messages"));
+    expect(messages?.url).toBe(
+      `https://chat.example.com/api/books/${room}/messages?thread=main&limit=100&before=8`,
     );
-    expect(seen[0]?.auth).toBe("Bearer access-1");
+    expect(messages?.auth).toBe("Bearer access-1");
   });
 
   test("a thread is read by its id; a cursor that isn't one is refused", async () => {
-    const seen = fakeDecoChat(() => Response.json(page([1], false)));
-    const { ctx } = fakeContext({
-      reader_access_token: "access-1",
-      reader_expires_at: String(now + 60_000),
-    });
-    const read = await chatProvider.readMessages?.({
-      ctx,
-      target: TARGET,
-      conversationId: ROOM,
-      limit: 20,
-      threadId: "thread:a1b2c3d4",
-    });
-    expect(read).toMatchObject({ nextBefore: null });
-    expect(new URL(seen[0]?.url ?? "").searchParams.get("thread")).toBe(
+    const room = nextRoom();
+    const seen = fakeRoom({ page: page([1], false) });
+    const { ctx } = fakeContext(reader());
+    const got = await read(ctx, room, { threadId: "thread:a1b2c3d4" });
+    expect(got).toMatchObject({ nextBefore: null });
+    const messages = seen.find((s) => s.url.includes("/messages"));
+    expect(new URL(messages?.url ?? "").searchParams.get("thread")).toBe(
       "a1b2c3d4",
     );
     await expect(
-      chatProvider.readMessages?.({
-        ctx,
-        target: TARGET,
-        conversationId: ROOM,
-        limit: 20,
-        before: "eyJ0cyI6IjIwMjYifQ",
-      }),
+      read(ctx, room, { before: "eyJ0cyI6IjIwMjYifQ" }),
     ).rejects.toThrow("isn't a cursor");
   });
 
   test("an expired token is refreshed first", async () => {
-    const seen = fakeDecoChat(({ url }) =>
-      url.endsWith("/oauth/token")
-        ? Response.json({ access_token: "access-2", expires_in: 3600 })
-        : Response.json(page([1], false)),
+    const room = nextRoom();
+    const seen = fakeRoom({
+      page: page([1], false),
+      override: ({ url }) =>
+        url.endsWith("/oauth/token")
+          ? Response.json({ access_token: "access-2", expires_in: 3600 })
+          : undefined,
+    });
+    const { ctx, store } = fakeContext(
+      reader({
+        reader_client_id: "client-example",
+        reader_refresh_token: "refresh-1",
+        reader_expires_at: String(now - 1),
+      }),
     );
-    const { ctx, store } = fakeContext({
-      reader_client_id: "client-example",
-      reader_access_token: "access-1",
-      reader_refresh_token: "refresh-1",
-      reader_expires_at: String(now - 1),
-    });
-    await chatProvider.readMessages?.({
-      ctx,
-      target: TARGET,
-      conversationId: ROOM,
-      limit: 20,
-    });
-    expect(seen.slice(0, 2).map((s) => s.auth)).toEqual([
-      null,
-      "Bearer access-2",
-    ]);
+    await read(ctx, room);
+    expect(pathsOf(seen)[0]).toBe("/oauth/token");
+    expect(seen.slice(1).every((s) => s.auth === "Bearer access-2")).toBe(true);
     expect(store.credential).toMatchObject({
       reader_access_token: "access-2",
       reader_refresh_token: "refresh-1",
     });
   });
 
-  test("names each line's author from the room's members, read once a while", async () => {
-    const room = "room_people_example";
-    const seen = fakeDecoChat(({ url }) =>
-      new URL(url).pathname.endsWith("/room")
-        ? Response.json({
-            names: { "person@example.com": "Ana" },
-            handles: { "person@example.com": "@ana" },
-          })
-        : Response.json(page([1, 2], false)),
-    );
-    const { ctx } = fakeContext({
-      reader_access_token: "access-1",
-      reader_expires_at: String(now + 60_000),
+  test("names each author and ids them without their email, reading the members once a while", async () => {
+    const room = nextRoom();
+    const seen = fakeRoom({
+      page: page([1, 2], false),
+      people: {
+        names: { "person@example.com": "Ana" },
+        handles: { "person@example.com": "@ana" },
+        uids: { "person@example.com": "u123" },
+      },
     });
-    const read = () =>
-      chatProvider.readMessages?.({
-        ctx,
-        target: TARGET,
-        conversationId: room,
-        limit: 20,
-      });
-    const first = await read();
+    const { ctx } = fakeContext(reader());
+    const first = await read(ctx, room);
     if (!first || !("messages" in first)) throw new Error("no live page");
-    expect(first.messages.map((m) => m.author_name)).toEqual(["Ana", "Ana"]);
-    await read();
-    expect(seen.map((s) => new URL(s.url).pathname)).toEqual([
+    expect(first.messages.map((m) => [m.author_name, m.author_id])).toEqual([
+      ["Ana", "u123"],
+      ["Ana", "u123"],
+    ]);
+    await read(ctx, room);
+    expect(pathsOf(seen)).toEqual([
+      `/api/books/${room}/bots`,
       `/api/books/${room}/messages`,
       `/api/books/${room}/room`,
       `/api/books/${room}/messages`,
     ]);
   });
 
+  test("a room the channel's bot isn't in is not read live, whatever Studio holds", async () => {
+    const room = nextRoom();
+    const seen = fakeRoom({
+      bots: ["fedcba9876543210"],
+      page: page([1], false),
+    });
+    const { ctx } = fakeContext(reader());
+    expect(await read(ctx, room)).toEqual({ notice: BOT_NOT_IN_ROOM });
+    expect(pathsOf(seen)).toEqual([`/api/books/${room}/bots`]);
+    // No bot saved: nothing to check against, so nothing is read.
+    const none = fakeContext(reader({ bot_id: "" }));
+    expect(await read(none.ctx, nextRoom())).toBeNull();
+    expect(seen).toHaveLength(1);
+  });
+
   test("a reader who isn't in the room keeps their tokens, and the list says why", async () => {
     fakeDecoChat(() => Response.json({ error: "forbidden" }, { status: 403 }));
-    const credential = {
-      bot_id: BOT_ID,
+    const credential = reader({
       reader_client_id: "client-example",
-      reader_access_token: "access-1",
       reader_refresh_token: "refresh-1",
-      reader_expires_at: String(now + 60_000),
-    };
+    });
     const { ctx, store } = fakeContext(credential);
-    expect(
-      await chatProvider.readMessages?.({
-        ctx,
-        target: TARGET,
-        conversationId: ROOM,
-        limit: 20,
-      }),
-    ).toEqual({ notice: READER_NOT_IN_ROOM });
+    expect(await read(ctx, nextRoom())).toEqual({
+      notice: READER_NOT_IN_ROOM,
+    });
     expect(store.credential).toEqual(credential);
   });
 
   test("without a reader, or with one deco.chat refuses, Studio reads what it stored", async () => {
     const none = fakeContext({ bot_id: BOT_ID });
-    expect(
-      await chatProvider.readMessages?.({
-        ctx: none.ctx,
-        target: TARGET,
-        conversationId: ROOM,
-        limit: 20,
-      }),
-    ).toBeNull();
+    expect(await read(none.ctx, nextRoom())).toBeNull();
 
     fakeDecoChat(() =>
       Response.json({ error: "invalid_grant" }, { status: 401 }),
     );
-    const refused = fakeContext({
-      bot_id: BOT_ID,
-      reader_client_id: "client-example",
-      reader_access_token: "access-1",
-      reader_refresh_token: "refresh-1",
-      reader_expires_at: String(now + 60_000),
-    });
-    expect(
-      await chatProvider.readMessages?.({
-        ctx: refused.ctx,
-        target: TARGET,
-        conversationId: ROOM,
-        limit: 20,
+    const refused = fakeContext(
+      reader({
+        reader_client_id: "client-example",
+        reader_refresh_token: "refresh-1",
       }),
-    ).toBeNull();
+    );
+    expect(await read(refused.ctx, nextRoom())).toBeNull();
     // Its tokens are forgotten; the bot stays.
     expect(refused.store.credential).toEqual({
       bot_id: BOT_ID,
       reader_client_id: "client-example",
+    });
+  });
+
+  test("a refusal after another request refreshed the tokens keeps the new ones", async () => {
+    const { ctx, store } = fakeContext(
+      reader({
+        reader_client_id: "client-example",
+        reader_refresh_token: "refresh-1",
+        reader_expires_at: String(now - 1),
+      }),
+    );
+    // The refresh token was already rotated by a concurrent read, which
+    // saved its own tokens while this one waited.
+    fakeDecoChat(() => {
+      store.credential = {
+        ...store.credential,
+        reader_access_token: "access-concurrent",
+        reader_refresh_token: "refresh-concurrent",
+      };
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    });
+    expect(await read(ctx, nextRoom())).toBeNull();
+    expect(store.credential).toMatchObject({
+      reader_access_token: "access-concurrent",
+      reader_refresh_token: "refresh-concurrent",
     });
   });
 });
