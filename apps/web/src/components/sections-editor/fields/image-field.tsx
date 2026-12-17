@@ -4,6 +4,7 @@ import { Button } from "@decocms/ui/components/button.tsx";
 import { Input } from "@decocms/ui/components/input.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
+import { useVtexMediaUpload } from "@/hooks/use-vtex-media-upload";
 import { FilePickerDialog } from "@/components/file-picker/file-picker-dialog";
 import { ClickToReplaceOverlay } from "./click-to-replace-overlay";
 import { extractUrl } from "./extract-url";
@@ -47,7 +48,8 @@ export function ImageField({
       : servedSrc,
   );
   const unsafe = !!strValue && !src;
-  const fileName = strValue ? basename(strValue) : "";
+  const mediaFlow = useVtexMediaUpload();
+  const fileName = strValue ? basename(strValue, mediaFlow) : "";
   const ext = fileName ? extension(fileName) : "";
 
   /**

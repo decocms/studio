@@ -146,6 +146,8 @@ export async function uploadToVtexFileManager(
   try {
     const res = await fetchImpl(appUrl(store, "upload"), {
       method: "POST",
+      // Never forward the store key to wherever a redirect points.
+      redirect: "error",
       headers: keyHeaders(store),
       body: form,
       // deco-media allows the File Manager 55 s; the IO router gives up at 60.
@@ -224,6 +226,7 @@ export async function deleteFromVtexFileManager(
       appUrl(store, `file/${encodeURIComponent(name)}`),
       {
         method: "DELETE",
+        redirect: "error",
         headers: keyHeaders(store),
         signal: AbortSignal.timeout(20_000),
       },

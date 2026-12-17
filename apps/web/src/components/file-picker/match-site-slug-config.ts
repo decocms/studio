@@ -2,14 +2,17 @@ import type { FileConfigInfo } from "@/hooks/use-file-configs";
 
 /**
  * Prefer the project’s explicit storage. Otherwise match managed tenancy
- * siteSlug and legacy bucket naming conventions, a client's own bucket for
- * the site before Studio's managed one. A missing explicit config must not
+ * siteSlug and legacy bucket naming conventions. With `preferOwnBucket` (the
+ * `cms_vtex_media_upload` flow, which falls back to the managed bucket), a
+ * client's own bucket for the site goes before Studio's managed one; without
+ * it the first match wins, as before. A missing explicit config must not
  * silently redirect uploads to a different bucket.
  */
 export function matchSiteSlugConfig(
   configs: FileConfigInfo[],
   siteSlug: string | null | undefined,
   explicitConfigId?: string | null,
+  preferOwnBucket = false,
 ): FileConfigInfo | null {
   if (explicitConfigId) {
     return configs.find((config) => config.id === explicitConfigId) ?? null;
@@ -26,7 +29,9 @@ export function matchSiteSlugConfig(
     );
   });
   return (
-    site.find((config) => config.credentialType !== "managed") ??
+    (preferOwnBucket
+      ? site.find((config) => config.credentialType !== "managed")
+      : undefined) ??
     site[0] ??
     null
   );

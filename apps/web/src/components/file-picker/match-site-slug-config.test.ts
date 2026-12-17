@@ -91,14 +91,20 @@ test("a missing explicit storage does not fall back to a different bucket", () =
   expect(matchSiteSlugConfig([managed], "storefront", null)).toBe(managed);
 });
 
-test("a client's own bucket for the site goes before the managed one", () => {
+test("with preferOwnBucket, a client's own bucket for the site goes before the managed one", () => {
   const managed = config("managed", {
     credentialType: "managed",
     siteSlug: "storefront",
   });
   const own = config("own", { bucket: "storefront" });
-  expect(matchSiteSlugConfig([managed, own], "storefront")).toBe(own);
-  expect(matchSiteSlugConfig([managed], "storefront")).toBe(managed);
+  expect(matchSiteSlugConfig([managed, own], "storefront", null, true)).toBe(
+    own,
+  );
+  expect(matchSiteSlugConfig([managed], "storefront", null, true)).toBe(
+    managed,
+  );
+  // Without it (flag off) the first match still wins, as before the flag.
+  expect(matchSiteSlugConfig([managed, own], "storefront")).toBe(managed);
 });
 
 describe("managedSiteConfig", () => {

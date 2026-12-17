@@ -8,6 +8,7 @@ import {
 } from "@/components/file-picker/match-site-slug-config";
 import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
+import { useVtexMediaUpload } from "@/hooks/use-vtex-media-upload";
 import { useT } from "@/i18n/use-t.ts";
 import { resolveTargetConfigId } from "./resolve-target-config-id";
 
@@ -65,15 +66,19 @@ export function useImageUpload({
   const explicitConfigId = project?.metadata?.assetStorageConfigId;
   const configsQuery = useFileConfigsQuery({ enabled: !serveUpload });
   const upload = useFilePickerUpload();
+  const mediaFlow = useVtexMediaUpload();
   const [isDragging, setIsDragging] = useState(false);
   const lockedConfig = matchSiteSlugConfig(
     configsQuery.data?.configs ?? [],
     siteSlug,
     explicitConfigId,
+    mediaFlow,
   );
   const lockedConfigId = lockedConfig?.id ?? null;
-  const fallbackConfigId =
-    managedSiteConfig(configsQuery.data?.configs ?? [], siteSlug)?.id ?? null;
+  const fallbackConfigId = mediaFlow
+    ? (managedSiteConfig(configsQuery.data?.configs ?? [], siteSlug)?.id ??
+      null)
+    : null;
 
   async function handleFiles(files: FileList | File[] | null) {
     if (!files) return;

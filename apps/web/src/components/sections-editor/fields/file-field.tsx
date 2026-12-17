@@ -16,6 +16,7 @@ import {
 } from "@/components/file-picker/match-site-slug-config";
 import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
+import { useVtexMediaUpload } from "@/hooks/use-vtex-media-upload";
 import { isDecoMediaUrl } from "@/components/file-picker/asset-utils";
 import { useServeAssetSrc, useServeAssetUpload } from "@/cms/use-asset-upload";
 import { ClickToReplaceOverlay } from "./click-to-replace-overlay";
@@ -111,10 +112,12 @@ export function FileField({
   const explicitConfigId = project?.metadata?.assetStorageConfigId;
   const isVideo = schema.format === "video-uri";
   const strValue = extractUrl(value);
-  const embedSrc = isVideo ? videoEmbedUrl(strValue) : null;
+  // The new media flow (embeds, posters, VTEX files) needs the org's flag.
+  const mediaFlow = useVtexMediaUpload();
+  const embedSrc = mediaFlow && isVideo ? videoEmbedUrl(strValue) : null;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const fileName = strValue ? basename(strValue) : "";
+  const fileName = strValue ? basename(strValue, mediaFlow) : "";
   const ext = fileName ? extension(fileName) : "";
 
   // A connected `deco serve` writes uploads into the repository instead, so
@@ -131,11 +134,13 @@ export function FileField({
     configsQuery.data?.configs ?? [],
     sandbox?.siteSlug,
     explicitConfigId,
+    mediaFlow,
   );
   const lockedConfigId = lockedConfig?.id ?? null;
-  const fallbackConfigId =
-    managedSiteConfig(configsQuery.data?.configs ?? [], sandbox?.siteSlug)
-      ?.id ?? null;
+  const fallbackConfigId = mediaFlow
+    ? (managedSiteConfig(configsQuery.data?.configs ?? [], sandbox?.siteSlug)
+        ?.id ?? null)
+    : null;
 
   const targetConfigId = () =>
     resolveTargetConfigId(
@@ -148,7 +153,7 @@ export function FileField({
 
   /** Offers the uploaded video's first frame as the empty poster beside the field. */
   function offerPoster(video: File | undefined) {
-    if (!isVideo || !video || !onPosterChange) return;
+    if (!mediaFlow || !isVideo || !video || !onPosterChange) return;
     const setPoster = onPosterChange;
     toast(t("sectionsEditor.fileField.posterOffer"), {
       action: {
@@ -216,6 +221,7 @@ export function FileField({
       // The store's VTEX serves the file as uploaded (already compressed
       // here); the delivery CDN's limits only concern Studio storage.
       if (
+        mediaFlow &&
         isVideo &&
         result.vtex !== "uploaded" &&
         (await exceedsVideoOptimization(list[0]!, result.size))
@@ -374,7 +380,7 @@ export function FileField({
           value={strValue}
           onChange={(e) => onChange(e.target.value)}
           placeholder={
-            isVideo
+            mediaFlow && isVideo
               ? t("sectionsEditor.fileField.videoUrlPlaceholder")
               : "https://..."
           }
@@ -392,13 +398,15 @@ export function FileField({
             {t("sectionsEditor.fileField.browseButton")}
           </Button>
         )}
-        {isVideo && strValue && !embedSrc && !isDecoMediaUrl(strValue) && (
-          <MediaTransformControls
-            value={strValue}
-            onChange={onChange}
-            showMuted
-          />
-        )}
+        {isVideo &&
+          strValue &&
+          !(mediaFlow && (embedSrc || isDecoMediaUrl(strValue))) && (
+            <MediaTransformControls
+              value={strValue}
+              onChange={onChange}
+              showMuted
+            />
+          )}
         {strValue && (
           <Button
             type="button"

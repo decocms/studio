@@ -18,7 +18,7 @@ import { useT } from "@/i18n/use-t.ts";
 import { useStudioTools } from "@/lib/studio-tools";
 import { optimizeUpload } from "@/components/file-picker/optimize-media";
 import { KEYS } from "../lib/query-keys";
-import { useOrgFlag } from "./use-organization-settings";
+import { useVtexMediaUpload } from "./use-vtex-media-upload";
 import {
   dismissUploadToast,
   toastUploadOutcome,
@@ -176,18 +176,28 @@ async function postUpload(
  * A new file is optimized first (see `optimize-media.ts`). When it may reach
  * VTEX, its image format is one VTEX resizes; a replace keeps its bytes, since
  * the object it overwrites fixes the type.
+ *
+ * All of this needs the org's `cms_vtex_media_upload` flag. Without it the
+ * file goes as picked to the chosen bucket only, as before the flag existed.
  */
 export function useFilePickerUpload() {
   const { org } = useProjectContext();
   const t = useT();
-  const vtexOn = useOrgFlag("cms_vtex_media_upload");
+  const mediaFlow = useVtexMediaUpload();
 
   async function upload(input: UploadInput): Promise<UploadResult> {
+    if (!mediaFlow) {
+      return postUpload(org.slug, {
+        configId: input.configId,
+        file: input.file,
+        replaceKey: input.replaceKey,
+      });
+    }
     if (!input.replaceKey) {
       let shown = -1;
       const file = await optimizeUpload(
         input.file,
-        vtexOn && input.virtualMcpId ? "vtex" : "bucket",
+        input.virtualMcpId ? "vtex" : "bucket",
         (progress) => {
           const percent = Math.floor(progress * 100);
           if (percent !== shown) toastVideoProgress(t, (shown = percent));
