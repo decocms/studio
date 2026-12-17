@@ -348,4 +348,4 @@ export function createTurnAnswerTap(
 }
 
 /** The harness runner's mark of a turn the run goes on from (transient). */
-export const TURN_END_CHUNK = "data-turn-end";
+const TURN_END_CHUNK = "data-turn-end";
