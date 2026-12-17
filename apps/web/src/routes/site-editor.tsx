@@ -7,7 +7,7 @@
  * the same app takeover: the org rail (signed in
  * only, as there are no orgs to list otherwise), no sidebar, the app full
  * screen. What needs Studio's hosting is left out: chat, GitHub, drafts,
- * publishing and Code. There is no org, so no recent app is recorded; the
+ * publishing and Code. There is no org, but the
  * rail still marks the Site Editor as the open app (`staticData.local`).
  *
  * One rule (`LocalServeSwitch`): it looks for `deco serve` at the link's

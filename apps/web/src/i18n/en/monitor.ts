@@ -4,6 +4,13 @@ export const monitor = {
   "monitor.connect.more": "Connect more sources",
   "monitor.connect.ordersAlerts":
     "Alerts when orders drop or cancellations spike",
+  "monitor.brief.title": "Daily brief",
+  "monitor.brief.today": "Today",
+  "monitor.brief.yesterday": "Yesterday",
+  "monitor.brief.daysAgo": "{count} days ago",
+  "monitor.brief.personal": "For you",
+  "monitor.brief.org": "Organization",
+  "monitor.brief.open": "Open brief",
   "monitor.signal.ack": "Ack",
   "monitor.signals.title": "Needs attention",
   "monitor.signal.deploy": "{metric} {pct} after a deploy",

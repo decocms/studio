@@ -1,8 +1,7 @@
 /**
- * The org Overview, built only from what the page
- * already loads: the board, the inbox and the app history. Three bands —
- * where you were (recent apps), what wants you today (mentions and the
- * actionable queue), and how each project is moving (a few rhythms).
+ * The Overview's shared bands, built only from what the page already loads:
+ * what wants you today (mentions and the actionable queue), and how the work
+ * is moving (a few rhythms).
  */
 
 import type { ReactNode } from "react";
@@ -24,24 +23,14 @@ import {
 } from "@decocms/ui/components/chart.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { AgentAvatar } from "@/components/agent-icon";
 import { ProjectIcon } from "@/components/project-icon";
-import {
-  AppsCard,
-  PROJECT_APPS,
-  TILE_FACE,
-} from "@/components/projects/project-apps";
-import {
-  DESTINATION_ROUTE,
-  PROJECT_ROUTE,
-} from "@/hooks/use-destination-route";
+import { DESTINATION_ROUTE } from "@/hooks/use-destination-route";
 import type { InboxTaskUpdate } from "@/hooks/use-inbox-feed";
 import { useT } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
 import { agentRunState, type TaskBoardItem } from "@/layouts/task-board/config";
 import { taskRouteSegment } from "@/layouts/task-board/task-route";
 import { projectForTask, type ProjectIndex } from "@/lib/project-index";
-import type { RecentApp } from "@/lib/recent-apps";
 import {
   attentionReason,
   costSeriesMonthToDate,
@@ -50,81 +39,6 @@ import {
   runsSeries,
   shippedSeries,
 } from "./daily-pulse";
-
-/** The apps you last had open, as tiles. Hidden until you have opened one. */
-export function RecentApps({
-  recent,
-  orgSlug,
-}: {
-  recent: readonly RecentApp[];
-  orgSlug: string;
-}) {
-  const t = useT();
-  const tiles = recent.slice(0, 8).flatMap((entry) => {
-    const params = { org: orgSlug, agentId: entry.projectId };
-    if (entry.connection) {
-      const { label, icon, id, toolName } = entry.connection;
-      return [
-        {
-          key: `${id}:${toolName}:${entry.projectId}`,
-          label,
-          project: entry.projectTitle,
-          link: {
-            to: PROJECT_ROUTE.app,
-            params: { ...params, connectionId: id, toolName },
-          },
-          glyph: (
-            <AgentAvatar
-              icon={icon}
-              name={label}
-              size="md"
-              className={TILE_FACE}
-            />
-          ),
-        },
-      ];
-    }
-    const app = PROJECT_APPS[entry.app as keyof typeof PROJECT_APPS];
-    if (!app) return [];
-    return [
-      {
-        key: `${entry.app}:${entry.projectId}`,
-        label: t(app.labelKey),
-        project: entry.projectTitle,
-        link: { to: app.to, params },
-        glyph: (
-          <span className={cn(TILE_FACE, "flex items-center", app.tone)}>
-            <app.Icon size={24} />
-          </span>
-        ),
-      },
-    ];
-  });
-  if (tiles.length === 0) return null;
-
-  return (
-    <AppsCard title={t("home.overview.recentApps")}>
-      {tiles.map((tile) => (
-        <Link
-          key={tile.key}
-          to={tile.link.to}
-          params={tile.link.params}
-          className="group flex shrink-0 flex-col items-center gap-2.5 rounded-xl p-3 text-center transition-[background-color,transform] duration-150 ease-out hover:bg-accent active:scale-[0.97]"
-        >
-          {tile.glyph}
-          <span className="flex w-full min-w-0 flex-col">
-            <span className="line-clamp-2 text-xs font-medium break-words text-foreground">
-              {tile.label}
-            </span>
-            <span className="truncate text-xs text-muted-foreground">
-              {tile.project}
-            </span>
-          </span>
-        </Link>
-      ))}
-    </AppsCard>
-  );
-}
 
 function taskLink(
   orgSlug: string,

@@ -29,9 +29,6 @@ export const LOCALSTORAGE_KEYS = {
   /** The assignee filter the org's task board opens on for this user. */
   taskBoardAssignee: (orgId: string, userId: string) =>
     `studio:task-board-assignee:${orgId}:${userId}`,
-  /** One entry per org holding the apps last opened in it — see
-   *  `lib/recent-apps.ts`. */
-  recentApps: (orgSlug: string) => `studio:recent-apps:${orgSlug}`,
   /** The projects last opened in the org, newest first — the rail's recents. */
   recentProjects: (orgSlug: string) => `studio:recent-projects:${orgSlug}`,
   /** Not scoped to an org — this is the list of orgs themselves. */

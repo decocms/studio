@@ -229,7 +229,7 @@ function StartDiagnostic({
     }
     // The connections step triggers the run and opens the report.
     navigate({
-      to: DESTINATION_ROUTE.home,
+      to: DESTINATION_ROUTE.monitoring,
       params: { org: org.slug },
       search: {
         connect: "1",

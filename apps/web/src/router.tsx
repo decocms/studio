@@ -591,7 +591,7 @@ const unifiedChatRoute = createRoute({
  * second `/$org/$something`.
  *
  * Organization destinations are unconditional: the sidebar links straight to
- * them and `/$org` resolves into Home. Product gates affect agent feature
+ * them and `/$org` resolves into Monitor. Product gates affect agent feature
  * children, never the existence or meaning of organization paths.
  */
 
@@ -605,23 +605,31 @@ const ChatLayoutError = lazyRouteComponent(
   "ChatLayoutError",
 );
 
-/** Home is organization-owned. Project identity lives under `/projects/$agentId`. */
+/** Reports onboarding hand-off, read by `ThreadRoute`. */
+const onboardingSearchShape = {
+  connect: z.coerce.string().optional(),
+  siteUrl: z.string().optional(),
+};
+
+/** Redirect only: the org's home is its Monitor. Saved links, chat links and
+ *  the onboarding hand-off keep landing there with their search intact. */
 const orgHomeRoute = createRoute({
   pendingComponent: ChatLayoutPending,
   errorComponent: ChatLayoutError,
   getParentRoute: () => threadSessionRoute,
   path: "/home",
-  staticData: {
-    pageTitle: "sidebar.navDestinations.home",
-    defaultMain: "overview",
-    mainView: "overview",
+  validateSearch: z.object(onboardingSearchShape),
+  beforeLoad: ({ params, search }) => {
+    // `LegacyMainRedirect` owns the retired keys; it comes back here bare.
+    if (search.main !== undefined || search.virtualmcpid !== undefined) return;
+    throw redirect({
+      to: "/$org/monitoring",
+      params: { org: params.org },
+      search,
+      hash: true,
+      replace: true,
+    });
   },
-  validateSearch: z.object({
-    /** Reports onboarding hand-off, forwarded verbatim by the `/$org` resolver. */
-    connect: z.coerce.string().optional(),
-    siteUrl: z.string().optional(),
-  }),
-  component: lazyRouteComponent(() => import("./routes/workspace/home.tsx")),
 });
 
 /** Redirect only: retired `?project=` links land on that project, bare `/projects` on Home. */
@@ -1418,7 +1426,7 @@ const orgMonitoringRoute = createRoute({
     defaultMain: "monitoring",
     mainView: "monitoring",
   },
-  validateSearch: monitoringSearch,
+  validateSearch: monitoringSearch.extend(onboardingSearchShape),
   component: lazyRouteComponent(
     () => import("./routes/workspace/monitoring.tsx"),
   ),
@@ -1511,7 +1519,7 @@ const orgMembersRedirectRoute = createRoute({
   },
 });
 
-// Org index (`/$org`) resolves to the Super Agent's Home surface — there's no
+// Org index (`/$org`) resolves to the org's Monitor — there's no
 // bespoke landing page anymore (see org-home). The `main` search param is kept
 // so a deep link into a side panel (e.g. "files" = the Library) survives the
 // redirect, mirroring the thread's main-panel tabs.

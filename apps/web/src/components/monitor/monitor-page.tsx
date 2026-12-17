@@ -36,6 +36,7 @@ const CONNECT_SOURCES: readonly SourceId[] = [
   "deploys",
 ];
 import { AlertsView } from "./alerts-view";
+import { DailyBriefRow } from "./daily-brief-row";
 import { AskData } from "./ask-data";
 import {
   AudienceView,
@@ -173,6 +174,7 @@ function Board({
   selection,
   onSelect,
   ask,
+  brief,
   numbers,
   more,
 }: {
@@ -182,6 +184,8 @@ function Board({
   selection: MonitorSelection;
   onSelect: (selection: MonitorSelection) => void;
   ask: ReactNode;
+  /** The org's daily brief; null on a project or another org's numbers. */
+  brief: ReactNode;
   numbers: ReactNode;
   /** The sources still missing, last. */
   more: ReactNode;
@@ -190,6 +194,7 @@ function Board({
   return (
     <div className="flex flex-col gap-8">
       {ask}
+      {brief}
       {signals.length > 0 && (
         <SignalsPanel
           signals={signals}
@@ -401,6 +406,11 @@ export function MonitorPage({
   // source carries its own button.
   const unconnected = board.sources.every((s) => s.state === "off");
 
+  const brief =
+    scopeId || selection.project || selection.customer ? null : (
+      <DailyBriefRow />
+    );
+
   let body: ReactNode;
   if (selection.store) {
     body = (
@@ -444,22 +454,25 @@ export function MonitorPage({
     );
   } else if (unconnected) {
     body = (
-      <Locked
-        illustration="connectSources"
-        title={t("monitor.locked.metrics.title")}
-        steps={steps}
-        link={connectLink(orgSlug, scopeId)}
-      >
-        <NumberCards
-          numbers={PREVIEW_NUMBERS.map((n) => ({
-            key: n.key,
-            label: t(n.label),
-            help: t(n.label),
-            value: n.value,
-            chart: <Sparkline values={PREVIEW_SHAPE} className="h-14" />,
-          }))}
-        />
-      </Locked>
+      <div className="flex flex-col gap-8">
+        {brief}
+        <Locked
+          illustration="connectSources"
+          title={t("monitor.locked.metrics.title")}
+          steps={steps}
+          link={connectLink(orgSlug, scopeId)}
+        >
+          <NumberCards
+            numbers={PREVIEW_NUMBERS.map((n) => ({
+              key: n.key,
+              label: t(n.label),
+              help: t(n.label),
+              value: n.value,
+              chart: <Sparkline values={PREVIEW_SHAPE} className="h-14" />,
+            }))}
+          />
+        </Locked>
+      </div>
     );
   } else {
     body = (
@@ -487,6 +500,7 @@ export function MonitorPage({
             canAsk={!selection.customer}
           />
         }
+        brief={brief}
         numbers={
           <OverviewNumbers
             project={scopeProject}
