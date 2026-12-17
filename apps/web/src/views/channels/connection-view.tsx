@@ -582,7 +582,7 @@ function Fact({
 }
 
 /** The skins that draw threads: a thread's replies fold under its first message. */
-const THREADED = new Set(["gchat", "slack", "discord", "jira"]);
+const THREADED = new Set(["gchat", "slack", "discord", "jira", "chat"]);
 
 /**
  * The open conversation in its channel's skin, newest at the bottom. The
@@ -731,6 +731,7 @@ function Reader({
                           text={m.text ?? ""}
                           open={openLink}
                           markdown={skin === "jira" || undefined}
+                          handles={skin === "chat" || undefined}
                         />
                       )
                 }

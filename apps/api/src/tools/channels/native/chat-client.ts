@@ -175,6 +175,8 @@ export interface DecoChatMessage {
   agent_name?: string;
   /** The agent (an `a_` id) that posted it; absent on a person's line. */
   agent_id?: string;
+  /** What kind of agent posted it (claude, codex…; `webhook` or `channel` for a bot). */
+  agent_kind?: string | null;
   reply_to?: number | null;
   for_who?: string | null;
   edited?: number | null;

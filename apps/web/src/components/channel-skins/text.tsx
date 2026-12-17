@@ -22,13 +22,15 @@ export interface ChatTextProps {
    * bold). Default: told from the text itself (`isMarkdown`).
    */
   markdown?: boolean;
+  /** Plain `@handle` mentions, as deco.chat writes them, drawn as mentions. */
+  handles?: boolean;
 }
 
 /** Markdown's own marks, which mrkdwn never writes. */
 const isMarkdown = (text: string) =>
   /\*\*\S|^#{1,6}\s|^\s*\|.+\|\s*$|\]\(https?:\/\//m.test(text);
 
-export function ChatText({ text, open, markdown }: ChatTextProps) {
+export function ChatText({ text, open, markdown, handles }: ChatTextProps) {
   const t = useT();
   const md = markdown ?? isMarkdown(text);
   const words = {
@@ -36,12 +38,18 @@ export function ChatText({ text, open, markdown }: ChatTextProps) {
     channel: t("channelSkins.channel"),
     group: t("channelSkins.group"),
   };
-  return <div className="sk-text">{blocks(text, { open, md, words })}</div>;
+  return (
+    <div className="sk-text">
+      {blocks(text, { open, md, words, handles: !!handles })}
+    </div>
+  );
 }
 
 interface Ctx {
   open?: (url: string) => void;
   md: boolean;
+  /** Plain `@handle` is a mention (deco.chat). */
+  handles?: boolean;
   /** What a mention without its name reads as. */
   words: { someone: string; channel: string; group: string };
 }
@@ -229,6 +237,8 @@ const TOKEN = new RegExp(
     /(?<![\w*])\*(?=\S)(?<star>[^*\n]*\S)\*(?![\w*])/,
     /(?<![\w_])_(?=\S)(?<em>[^_\n]*\S)_(?![\w_])/,
     /(?<![\w~])~(?=\S)(?<strike>[^~\n]*\S)~(?![\w~])/,
+    // A plain @handle, not an email's: nothing word-like right before it.
+    /(?<![\w@.])@(?<handle>\w[\w-]*(?:\.\w[\w-]*)*)/,
   ]
     .map((r) => r.source)
     .join("|"),
@@ -262,6 +272,16 @@ function inline(text: string, ctx: Ctx, prefix = ""): ReactNode[] {
     else if (g.del || g.strike)
       out.push(
         <s key={key}>{inline(g.del || g.strike || "", ctx, `${key}:`)}</s>,
+      );
+    else if (g.handle)
+      out.push(
+        ctx.handles ? (
+          <span key={key} className="sk-mention">
+            @{g.handle}
+          </span>
+        ) : (
+          m[0]
+        ),
       );
     at = i + m[0].length;
   }

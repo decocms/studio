@@ -255,7 +255,8 @@ describe("what a delivery stores", () => {
     });
     expect(events[1]).toMatchObject({
       type: "message.upsert",
-      message: { raw: { thread: "main", from_kind: "agent" } },
+      // A person's agent: the room draws its tile.
+      message: { kind: "agent", raw: { thread: "main", from_kind: "agent" } },
     });
     expect(
       (events[1] as { message: Record<string, unknown> }).message.thread_id,
@@ -334,6 +335,19 @@ describe("a line read live", () => {
       messageOf(TARGET, ROOM, { ...line, agent_id: "a_example" }, people)
         ?.author_id,
     ).toBe("a_example");
+    // Who posted it: a person (no kind), a person's agent, or a bot.
+    expect(messageOf(TARGET, ROOM, line)?.kind).toBeNull();
+    expect(
+      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "claude" })
+        ?.kind,
+    ).toBe("agent");
+    expect(
+      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "channel" })
+        ?.kind,
+    ).toBe("bot");
+    expect(
+      messageOf(TARGET, ROOM, { ...line, agent_kind: "webhook" })?.kind,
+    ).toBe("bot");
   });
 });
 

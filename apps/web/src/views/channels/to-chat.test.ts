@@ -129,6 +129,16 @@ describe("toChat", () => {
     });
   });
 
+  test("marks a deco.chat line posted by an agent or by a bot", () => {
+    const [agent, bot] = toChat([
+      row({ id: "m2", author_name: "Example bot", kind: "bot", text: "hi" }),
+      row({ id: "m1", author_name: "claude-3", kind: "agent", text: "on it" }),
+    ]);
+    expect(agent?.author).toMatchObject({ name: "claude-3", agent: true });
+    expect(agent?.placeholder).toBeNull();
+    expect(bot?.author).toMatchObject({ name: "Example bot", bot: true });
+  });
+
   test("reads a system message with no content as the channel's notice", () => {
     const chat = toChat([
       row({ id: "m3", kind: "system", author_id: "person-0001" }),

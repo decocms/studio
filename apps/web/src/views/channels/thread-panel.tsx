@@ -101,6 +101,7 @@ export function ThreadPanel({
               open={onOpenLink}
               // Jira's text is markdown already (`**x**`), never mrkdwn.
               markdown={skin === "jira" || undefined}
+              handles={skin === "chat" || undefined}
             />
           )}
           header={

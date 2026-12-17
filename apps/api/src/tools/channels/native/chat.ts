@@ -259,6 +259,8 @@ export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
         author_name: label(message.from.name),
         ts,
         text: message.text.slice(0, 100_000),
+        // A person's agent: the room draws its tile (people carry no kind).
+        ...(message.from.kind === "agent" ? { kind: "agent" } : {}),
         ...(message.reply_to != null
           ? { reply_to: String(message.reply_to) }
           : {}),
@@ -380,6 +382,20 @@ export function authorNameOf(
   );
 }
 
+/** deco.chat's bots (a webhook, a channel bot such as this one): not a person's agent. */
+const BOT_KINDS = new Set(["webhook", "channel"]);
+
+/**
+ * Who posted a line, as a message's `kind`: `bot` for a bot, `agent` for a
+ * person's coding agent, null for a person. The room draws each its own way.
+ */
+export function authorKindOf(
+  m: Pick<DecoChatMessage, "kind" | "agent_kind">,
+): "agent" | "bot" | null {
+  if (m.agent_kind && BOT_KINDS.has(m.agent_kind)) return "bot";
+  return m.kind === "agent" ? "agent" : null;
+}
+
 /** A deco.chat line as a channel message; null for a line meant for one person. */
 export function messageOf(
   target: ChannelTarget,
@@ -401,7 +417,7 @@ export function messageOf(
     ts: iso(m.ts) ?? new Date(0).toISOString(),
     text: deleted ? null : m.text,
     derived_text: null,
-    kind: null,
+    kind: authorKindOf(m),
     reply_to: m.reply_to != null ? String(m.reply_to) : null,
     thread_id: threadIdOf(m.thread),
     attachments:

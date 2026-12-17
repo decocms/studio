@@ -81,6 +81,8 @@ export interface ChatAuthor {
   /** A small label after the name: how we classify them ("deco", "Cliente"). Ours, not the channel's. */
   tag?: string | null;
   bot?: boolean;
+  /** A coding agent posted it, not the person (deco.chat): the skin draws its tile. */
+  agent?: boolean;
 }
 
 export interface ChatReaction {
@@ -118,7 +120,8 @@ export type Skin =
   | "slack"
   | "gchat"
   | "transcript"
-  | "jira";
+  | "jira"
+  | "chat";
 
 export interface SkinProps {
   /** Oldest first, as a conversation reads. */
