@@ -392,15 +392,32 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("goes to VTEX first into the client's own bucket too, which keeps the fallback", async () => {
+    const own = (vtexTool: Setup["vtexTool"]): Setup => ({
+      ...ready(vtexTool),
+      config: fileConfig({ siteSlug: null }),
+    });
+    const sent = await upload(
+      "filename=hero.png&project=proj-1",
+      PNG,
+      "image/png",
+      own(vtexAnswers(stored(fileUrl))),
+    );
+    expect(sent.json.vtex).toBe("uploaded");
+    expect(sent.json.publicUrl).toBe(fileUrl);
+
+    const refused = await upload(
+      "filename=hero.png&project=proj-1",
+      PNG,
+      "image/png",
+      own(vtexAnswers(refusal("refused"))),
+    );
+    expect(refused.json.vtex).toBe("missing_permission");
+    expect(objects.get(refused.json.key)!.body).toEqual(PNG);
+  });
+
   for (const [name, setup] of [
     ["the flag is off", (r: Setup): Setup => ({ ...r, flags: {} })],
-    [
-      "the bucket is the client's own",
-      (r: Setup): Setup => ({
-        ...r,
-        config: fileConfig({ siteSlug: "storefront" }),
-      }),
-    ],
     [
       "the project belongs to another site",
       (r: Setup): Setup => ({
