@@ -1031,6 +1031,7 @@ describe("conversationsNamed", () => {
       { source: "discord", arg: "channel_id" },
       { source: "slack", arg: "conversation_id" },
       { source: "jira", arg: "conversation_id" },
+      { source: "chat", arg: "conversation_id" },
     ]);
     expect(
       conversationsNamed("send_message", { group_jid: "g@g.us", text: "hi" }),
@@ -1041,6 +1042,7 @@ describe("conversationsNamed", () => {
     ).toEqual([
       { source: "slack", conversationId: "C0CLIENT" },
       { source: "jira", conversationId: "C0CLIENT" },
+      { source: "chat", conversationId: "C0CLIENT" },
     ]);
     expect(conversationsNamed("bot_say", { chat: "g@g.us" })).toEqual([
       { source: "whatsapp", conversationId: "g@g.us" },

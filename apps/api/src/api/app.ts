@@ -109,6 +109,7 @@ import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
 import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
 import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
 import { createChannelIngestRoutes } from "./routes/channels-events";
+import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
 import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
@@ -133,6 +134,7 @@ import {
   createLogDeprecatedRoute,
   logDeprecatedRoute,
 } from "./middleware/log-deprecated-route";
+import { createNativeChannelRateLimit } from "./middleware/native-channel-rate-limit";
 import { handleApiError } from "./error-handler";
 import {
   memberRole,
@@ -1700,6 +1702,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.route("/api/_jira", createJiraWebhookRoutes(jiraRouteDeps));
   app.route("/api/_jira", createJiraAttachmentRoutes(jiraRouteDeps));
 
+  // The native channel routes (mounted further down, as they need the
+  // context) take requests from anyone: cap them per IP and per connection
+  // here, before the StudioContext is built.
+  app.use("/api/_channels/native/*", createNativeChannelRateLimit());
+
   // Auth-gated report page + domain-derived metadata. API-only/test apps safely
   // return 404 for the HTML shell when no built client directory is supplied.
   app.route("/report", createReportPagesRoutes(options.clientDir));
@@ -2680,6 +2687,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // against the connection's credential, which names the org. Needs the
   // context, so it is mounted here rather than with the other intakes.
   app.route("/api/_channels", createNativeChannelWebhookRoutes());
+  // Where deco.chat sends a `chat` channel's reader back after signing in.
+  app.route(
+    "/api/_channels/native/chat/oauth",
+    createChatReaderCallbackRoutes(),
+  );
 
   // Provisioning a channel account that has no user: the org doesn't exist
   // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
