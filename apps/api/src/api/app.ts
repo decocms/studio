@@ -257,6 +257,7 @@ import { RunRegistry } from "./routes/decopilot/run-registry";
 import type { RunReactorDeps } from "./routes/decopilot/run-reactor";
 import { emitTerminalThreadStatus } from "./routes/decopilot/thread-status-events";
 import {
+  createRunAnswerNotifier,
   createRunEndNotifier,
   createRunProgressNotifier,
 } from "./routes/decopilot/run-notify";
@@ -2198,6 +2199,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     // The messages POST's `notify`, told the run is still working while it
     // streams (a WhatsApp chat shows "typing…" from it).
     onRunProgress: createRunProgressNotifier({
+      db: database.db,
+      vault: new CredentialVault(getSettings().encryptionKey),
+    }),
+    // ...and the answer of each turn the run goes on from, said now.
+    onRunAnswer: createRunAnswerNotifier({
       db: database.db,
       vault: new CredentialVault(getSettings().encryptionKey),
     }),
