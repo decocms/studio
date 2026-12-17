@@ -15,7 +15,7 @@ export const monitor = {
   "monitor.analysis.open": "Ver análise completa",
   "monitor.brief.unreadable": "Não deu para abrir este resumo agora.",
   "monitor.analysis.title": "Análise completa",
-  "monitor.analysis.back": "Voltar ao Monitorar",
+  "monitor.analysis.back": "Voltar à visão geral",
   "monitor.analysis.agents": "Métricas dos agentes",
   "monitor.signal.ack": "Ciente",
   "monitor.signals.title": "Precisa de atenção",

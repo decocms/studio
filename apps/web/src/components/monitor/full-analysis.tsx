@@ -3,7 +3,6 @@
 
 import { Suspense, useState, useSyncExternalStore } from "react";
 import interUrl from "@decocms/ui/assets/fonts/InterVariable.woff2?url";
-import { Button } from "@decocms/ui/components/button.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import {
@@ -11,7 +10,6 @@ import {
   ToggleGroupItem,
 } from "@decocms/ui/components/toggle-group.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { ArrowLeft } from "@untitledui/icons";
 import { DAILY_BRIEF_VOLUME } from "@decocms/shared/daily-brief";
 import { tasksNeedingMe } from "@/components/org-home/daily-pulse";
 import { ForYou, Metrics } from "@/components/org-home/home-overview";
@@ -24,7 +22,10 @@ import { authClient } from "@/lib/auth-client";
 import { buildProjectIndex } from "@/lib/project-index";
 import { useProjectContext, useVirtualMCPs } from "@/sdk";
 import { briefDocument, fitBrief } from "./brief-document";
+import { leaveHeight, settleIn } from "./card-takeover";
 import type { BriefScope, ShownBrief } from "./daily-brief";
+import { DexCard, OverviewLink } from "./dex-card";
+import type { Said } from "./sales-status";
 import { useBriefDate, useDailyBriefs } from "./use-daily-briefs";
 
 function watchTheme(onChange: () => void) {
@@ -150,7 +151,21 @@ function OrgWork() {
   );
 }
 
-export function FullAnalysis({ onBack }: { onBack: () => void }) {
+/** Reads the brief ahead, while the card is still opening. */
+export function WarmAnalysis() {
+  const { briefs } = useDailyBriefs();
+  const readUrl = useOrgFsDownloadUrl(DAILY_BRIEF_VOLUME);
+  useFileText(briefs[0] ? readUrl(briefs[0].path) : "");
+  return null;
+}
+
+export function FullAnalysis({
+  line,
+  onBack,
+}: {
+  line: Said[] | "loading" | null;
+  onBack: () => void;
+}) {
   const t = useT();
   const { briefs, settled } = useDailyBriefs();
   const loading = (
@@ -159,40 +174,38 @@ export function FullAnalysis({ onBack }: { onBack: () => void }) {
     </div>
   );
   return (
-    <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-6 px-4 pt-6 pb-10 md:px-10">
-      <div className="flex items-center gap-2">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("monitor.analysis.back")}
-          onClick={onBack}
-        >
-          <ArrowLeft size={16} />
-        </Button>
-        <h1 className="text-lg font-medium text-foreground">
-          {t("monitor.analysis.title")}
-        </h1>
-      </div>
-      {!settled ? (
-        loading
-      ) : (
-        // By its own width, not the window's: the chat can sit beside it.
-        <div className="@container">
-          <div
-            className={cn(
-              "grid items-start gap-x-8 gap-y-8",
-              briefs.length > 0 && "@4xl:grid-cols-[minmax(0,1fr)_22rem]",
-            )}
-          >
-            <DailyBrief briefs={briefs} />
-            <div className="flex min-w-0 flex-col gap-6">
-              <Suspense fallback={loading}>
-                <OrgWork />
-              </Suspense>
+    // The Overview's own width, gutters and top, so the card stays put.
+    <div className="mx-auto flex min-h-0 w-full max-w-[1200px] flex-1 flex-col px-4 pt-6 pb-6 md:px-10">
+      <DexCard
+        ref={leaveHeight}
+        fill
+        line={line}
+        link={<OverviewLink onClick={onBack} />}
+      >
+        {/* By its own width, not the window's: the chat can sit beside it. */}
+        <div ref={settleIn} className="@container flex flex-col gap-6 pt-2">
+          <h1 className="text-lg font-medium text-foreground">
+            {t("monitor.analysis.title")}
+          </h1>
+          {!settled ? (
+            loading
+          ) : (
+            <div
+              className={cn(
+                "grid items-start gap-x-8 gap-y-8",
+                briefs.length > 0 && "@4xl:grid-cols-[minmax(0,1fr)_20rem]",
+              )}
+            >
+              <DailyBrief briefs={briefs} />
+              <div className="flex min-w-0 flex-col gap-6">
+                <Suspense fallback={loading}>
+                  <OrgWork />
+                </Suspense>
+              </div>
             </div>
-          </div>
+          )}
         </div>
-      )}
+      </DexCard>
     </div>
   );
 }

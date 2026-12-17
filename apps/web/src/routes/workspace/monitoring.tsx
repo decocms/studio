@@ -19,7 +19,7 @@ import {
 import { OWN_ORG } from "@/components/monitor/monitor-org";
 import { MonitorOrgContext } from "@/components/monitor/monitor-org-context";
 import { useLiveBoard } from "@/components/monitor/use-live-board";
-import { beginMonitorVisit } from "@/components/monitor/ask-data";
+import { beginMonitorVisit } from "@/components/monitor/dex-card";
 import {
   DESTINATION_ROUTE,
   PROJECT_ROUTE,

@@ -13,7 +13,7 @@ export const monitor = {
   "monitor.analysis.open": "See full analysis",
   "monitor.brief.unreadable": "We couldn't open this brief right now.",
   "monitor.analysis.title": "Full analysis",
-  "monitor.analysis.back": "Back to Monitor",
+  "monitor.analysis.back": "Back to Overview",
   "monitor.analysis.agents": "Agent metrics",
   "monitor.signal.ack": "Ack",
   "monitor.signals.title": "Needs attention",

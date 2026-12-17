@@ -36,7 +36,8 @@ const CONNECT_SOURCES: readonly SourceId[] = [
   "deploys",
 ];
 import { AlertsView } from "./alerts-view";
-import { AnalysisLink, AskData } from "./ask-data";
+import { AskData } from "./ask-data";
+import { AnalysisLink } from "./dex-card";
 import {
   AudienceView,
   MonitorHeatmap,
@@ -354,10 +355,24 @@ export function MonitorPage({
       </MonitorFrame>
     );
   }
+  // Dex's sentence: the day's sales once every store answered.
+  const line =
+    board.stores.length === 0
+      ? null
+      : board.stores.every((s) => s.day)
+        ? salesHeadline(
+            board.stores.map((s) => s.day!),
+            board.unreadStores.length,
+            t,
+          )
+        : "loading";
   if (view === "full-analysis" && !routeScope) {
     return (
       <MonitorFrame tabs={tabs}>
-        <FullAnalysis onBack={() => onSelect({})} />
+        <FullAnalysis
+          line={loading ? "loading" : line}
+          onBack={() => onSelect({})}
+        />
       </MonitorFrame>
     );
   }
@@ -497,17 +512,7 @@ export function MonitorPage({
         ask={
           <AskData
             project={scopeProject?.title ?? null}
-            line={
-              board.stores.length === 0
-                ? null
-                : board.stores.every((s) => s.day)
-                  ? salesHeadline(
-                      board.stores.map((s) => s.day!),
-                      board.unreadStores.length,
-                      t,
-                    )
-                  : "loading"
-            }
+            line={line}
             // Asking reads your own org's data, not the customer's.
             canAsk={!selection.customer}
             onAnalysis={onAnalysis}
