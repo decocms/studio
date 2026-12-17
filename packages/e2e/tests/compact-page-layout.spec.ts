@@ -30,7 +30,12 @@ test.describe("compact page layout", () => {
         .locator('[data-slot="sidebar-picker-header"]')
         .getByText(user.orgName),
     ).toBeVisible();
-    await expect(page.locator('[data-slot="panel-toolbar"]')).toBeHidden();
+    // Monitor's own tabs are the org home's only toolbar.
+    await expect(
+      page
+        .locator('[data-slot="panel-toolbar"]')
+        .getByRole("button", { name: "Overview", exact: true }),
+    ).toBeVisible();
     await expect(
       header.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link"),
     ).toHaveCount(0);
