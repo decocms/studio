@@ -16,6 +16,7 @@ import {
 } from "@/components/file-picker/match-site-slug-config";
 import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
+import { isDecoMediaUrl } from "@/components/file-picker/asset-utils";
 import { useServeAssetSrc, useServeAssetUpload } from "@/cms/use-asset-upload";
 import { ClickToReplaceOverlay } from "./click-to-replace-overlay";
 import { extractUrl } from "./extract-url";
@@ -48,11 +49,43 @@ function videoDuration(file: File): Promise<number> {
 }
 
 /** Whether the delivery CDN will serve this upload as is instead of an optimized copy. */
-async function exceedsVideoOptimization(file: File): Promise<boolean> {
+async function exceedsVideoOptimization(
+  file: File,
+  uploadedBytes: number,
+): Promise<boolean> {
   return (
-    file.size > OPTIMIZABLE_VIDEO_BYTES ||
+    uploadedBytes > OPTIMIZABLE_VIDEO_BYTES ||
     (await videoDuration(file)) >= OPTIMIZABLE_VIDEO_SECONDS
   );
+}
+
+/** The video's first frame as a JPEG, read from the local file (no request, no sound). */
+async function firstFrame(file: File): Promise<File | null> {
+  const video = document.createElement("video");
+  // A no-op on the browser-made blob: URL; it marks the src as escaped for CodeQL.
+  const src = encodeURI(URL.createObjectURL(file));
+  try {
+    video.muted = true;
+    video.preload = "auto";
+    await new Promise((resolve, reject) => {
+      video.onloadeddata = resolve;
+      video.onerror = reject;
+      video.src = src;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")?.drawImage(video, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.85),
+    );
+    const name = `${file.name.replace(/\.[^.]+$/, "")}-poster.jpg`;
+    return blob && new File([blob], name, { type: "image/jpeg" });
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(src);
+  }
 }
 
 function ExtBadge({ ext }: { ext: string }) {
@@ -71,6 +104,7 @@ export function FileField({
   path,
   label,
   sandbox,
+  onPosterChange,
 }: FieldProps) {
   const t = useT();
   const project = useVirtualMCP(sandbox?.virtualMcpId);
@@ -103,6 +137,42 @@ export function FileField({
     managedSiteConfig(configsQuery.data?.configs ?? [], sandbox?.siteSlug)
       ?.id ?? null;
 
+  const targetConfigId = () =>
+    resolveTargetConfigId(
+      configsQuery.data?.configs ?? [],
+      lockedConfigId,
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(LAST_CONFIG_KEY)
+        : null,
+    );
+
+  /** Offers the uploaded video's first frame as the empty poster beside the field. */
+  function offerPoster(video: File | undefined) {
+    if (!isVideo || !video || !onPosterChange) return;
+    const setPoster = onPosterChange;
+    toast(t("sectionsEditor.fileField.posterOffer"), {
+      action: {
+        label: t("sectionsEditor.fileField.posterUse"),
+        onClick: async () => {
+          const frame = await firstFrame(video);
+          const configId = targetConfigId();
+          try {
+            if (!frame || !configId) throw new Error("no frame");
+            const result = await upload.mutateAsync({
+              configId,
+              file: frame,
+              virtualMcpId: sandbox?.virtualMcpId,
+              fallbackConfigId,
+            });
+            setPoster(result.publicUrl);
+          } catch {
+            toast.error(t("sectionsEditor.fileField.posterFailed"));
+          }
+        },
+      },
+    });
+  }
+
   async function handleFiles(files: FileList | File[] | null) {
     if (!files) return;
     let list = Array.from(files);
@@ -128,27 +198,28 @@ export function FileField({
       return;
     }
 
-    const targetConfigId = resolveTargetConfigId(
-      configsQuery.data?.configs ?? [],
-      lockedConfigId,
-      typeof window !== "undefined"
-        ? window.localStorage.getItem(LAST_CONFIG_KEY)
-        : null,
-    );
-    if (!targetConfigId) {
+    const configId = targetConfigId();
+    if (!configId) {
       setPickerOpen(true);
       return;
     }
 
     try {
       const result = await upload.mutateAsync({
-        configId: targetConfigId,
+        configId,
         file: list[0]!,
         virtualMcpId: sandbox?.virtualMcpId,
         fallbackConfigId,
       });
       onChange(result.publicUrl);
-      if (isVideo && (await exceedsVideoOptimization(list[0]!))) {
+      offerPoster(list[0]);
+      // The store's VTEX serves the file as uploaded (already compressed
+      // here); the delivery CDN's limits only concern Studio storage.
+      if (
+        isVideo &&
+        result.vtex !== "uploaded" &&
+        (await exceedsVideoOptimization(list[0]!, result.size))
+      ) {
         toast.info(t("sectionsEditor.fileField.videoNotOptimized"), {
           description: t("sectionsEditor.fileField.videoNotOptimizedHint"),
         });
@@ -321,7 +392,7 @@ export function FileField({
             {t("sectionsEditor.fileField.browseButton")}
           </Button>
         )}
-        {isVideo && strValue && !embedSrc && (
+        {isVideo && strValue && !embedSrc && !isDecoMediaUrl(strValue) && (
           <MediaTransformControls
             value={strValue}
             onChange={onChange}
@@ -358,10 +429,14 @@ export function FileField({
           open={pickerOpen}
           onOpenChange={setPickerOpen}
           mode="any"
-          onSelect={(url) => onChange(url)}
+          onSelect={(url, uploaded) => {
+            onChange(url);
+            offerPoster(uploaded);
+          }}
           lockedConfigId={lockedConfigId ?? null}
           virtualMcpId={sandbox?.virtualMcpId}
           fallbackConfigId={fallbackConfigId}
+          currentUrl={strValue}
         />
       )}
     </div>

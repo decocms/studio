@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import type { TFunction } from "@/i18n/use-t.ts";
 
-/** What happened to an image a VTEX project sent to its store; see `vtex-file-manager.ts` in the API. */
+/** What happened to a file a VTEX project sent to its store; see `vtex-file-manager.ts` in the API. */
 export type VtexUploadOutcome =
   | "uploaded"
   | "missing_permission"
@@ -23,6 +23,18 @@ const VTEX_REASON = {
  */
 const UPLOAD_TOAST = "media-upload";
 
+/** Progress of a video being compressed before its upload. */
+export function toastVideoProgress(t: TFunction, percent: number) {
+  toast.loading(t("filePicker.upload.optimizingVideo", { percent }), {
+    id: UPLOAD_TOAST,
+    description: undefined,
+  });
+}
+
+export function dismissUploadToast() {
+  toast.dismiss(UPLOAD_TOAST);
+}
+
 export function toastUploadOutcome(
   t: TFunction,
   outcome: { vtex?: VtexUploadOutcome; bucketRefused?: boolean },
@@ -42,5 +54,8 @@ export function toastUploadOutcome(
       id: UPLOAD_TOAST,
       description: t("filePicker.upload.bucketRefused"),
     });
+  } else {
+    // Clears a compression progress toast.
+    dismissUploadToast();
   }
 }

@@ -7,8 +7,11 @@
  * the server-side decrypted credentials.
  * `?replace=<key>` overwrites that existing object in place (see `assertReplaceable`).
  * `?project=<id>` names the CMS project uploading into its site's managed
- * bucket: an image may then go to the project's VTEX store first
+ * bucket: an image or a video may then go to the project's VTEX store first
  * (`vtex-file-manager.ts`), and the answer's `vtex` says what happened.
+ * `DELETE /api/:org/vtex-media/file?project=<id>&url=<encoded>` deletes one
+ * file such an upload stored. Only an explicit action of the editor calls it:
+ * clearing or replacing a field never does, since other pages may use the file.
  * The object is stored with the type its bytes prove, under a key whose
  * extension matches it (see `sniff-content-type.ts`).
  *
@@ -49,16 +52,41 @@ import {
   resolveContentType,
 } from "@/file-storage/sniff-content-type";
 import {
+  decoMediaFileName,
+  deleteFromVtexFileManager,
   pickProjectVtexStore,
   uploadToVtexFileManager,
-  VTEX_MAX_BYTES,
   type VtexStore,
   type VtexUploadOutcome,
+  vtexMaxBytes,
   vtexSkipReason,
 } from "@/file-storage/vtex-file-manager";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 
 type Variables = { studioContext: StudioContext };
+
+/** The project's one VTEX store, when the project is this org's (and, given one, this site's). */
+async function projectVtexStore(
+  ctx: StudioContext,
+  orgId: string,
+  projectId: string,
+  siteSlug?: string,
+): Promise<VtexStore | null> {
+  const project = await ctx.storage.virtualMcps.findById(projectId, orgId);
+  if (
+    project?.organization_id !== orgId ||
+    (siteSlug !== undefined &&
+      project.metadata?.siteSlug?.toLowerCase() !== siteSlug)
+  ) {
+    return null;
+  }
+  const connections = await Promise.all(
+    project.connections.map((c) =>
+      ctx.storage.connections.findById(c.connection_id, orgId),
+    ),
+  );
+  return pickProjectVtexStore(connections.filter((c) => c !== null));
+}
 
 /**
  * The VTEX store an upload into `fileCfg` may go to first: only into a site's
@@ -74,20 +102,8 @@ async function vtexStoreFor(
   const siteSlug = fileCfg.info.siteSlug?.toLowerCase();
   if (fileCfg.info.credentialType !== "managed" || !siteSlug) return null;
   const settings = await ctx.storage.organizationSettings.get(orgId);
-  if (!orgFlagEnabled(settings?.flags, "cms_vtex_image_upload")) return null;
-  const project = await ctx.storage.virtualMcps.findById(projectId, orgId);
-  if (
-    project?.organization_id !== orgId ||
-    project.metadata?.siteSlug?.toLowerCase() !== siteSlug
-  ) {
-    return null;
-  }
-  const connections = await Promise.all(
-    project.connections.map((c) =>
-      ctx.storage.connections.findById(c.connection_id, orgId),
-    ),
-  );
-  return pickProjectVtexStore(connections.filter((c) => c !== null));
+  if (!orgFlagEnabled(settings?.flags, "cms_vtex_media_upload")) return null;
+  return projectVtexStore(ctx, orgId, projectId, siteSlug);
 }
 
 export const createFileUploadRoutes = () => {
@@ -243,20 +259,22 @@ export const createFileUploadRoutes = () => {
     let s3Body: ReadableStream<Uint8Array> | Uint8Array = peeked.stream;
     let vtex: VtexUploadOutcome | undefined;
     const projectId = c.req.query("project");
-    // Only images are VTEX candidates; a video or a document goes to the
-    // bucket without a `vtex` note.
+    // Only media are VTEX candidates; a document goes to the bucket without a
+    // `vtex` note.
     const store =
-      projectId && !replaceKey && contentType.toLowerCase().startsWith("image/")
+      projectId && !replaceKey && /^(image|video)\//i.test(contentType)
         ? await vtexStoreFor(ctx, orgId, projectId, fileCfg)
         : null;
     if (store) {
       vtex = vtexSkipReason(contentType, contentLength) ?? undefined;
       if (!vtex) {
-        // Holds at most VTEX_MAX_BYTES + 1: a body the Content-Length
-        // understated stops there and goes on to the bucket whole.
-        const whole = await peekStream(peeked.stream, VTEX_MAX_BYTES + 1);
+        // Holds at most the cap + 1 byte (30 MB for a video): a body the
+        // Content-Length understated stops there and goes on to the bucket
+        // whole. The bytes stay in memory so a refusal can still save them.
+        const max = vtexMaxBytes(contentType);
+        const whole = await peekStream(peeked.stream, max + 1);
         s3Body = whole.stream;
-        if (whole.head.byteLength > VTEX_MAX_BYTES) {
+        if (whole.head.byteLength > max) {
           vtex = "too_large";
         } else {
           const bytes = new Uint8Array(whole.head);
@@ -321,6 +339,48 @@ export const createFileUploadRoutes = () => {
       size: bytesRead,
       ...(vtex ? { vtex } : {}),
     });
+  });
+
+  app.delete("/vtex-media/file", async (c) => {
+    const ctx = c.get("studioContext");
+    if (!ctx.auth?.user?.id) {
+      throw new HTTPException(401, { message: "Unauthorized" });
+    }
+    const orgId = ctx.organization?.id;
+    if (!orgId) {
+      throw new HTTPException(400, { message: "Organization required" });
+    }
+    try {
+      await ctx.access.check("FILE_OBJECT_DELETE");
+    } catch (error) {
+      if (error instanceof ForbiddenError) {
+        return c.json({ message: error.message }, 403);
+      }
+      throw error;
+    }
+    const projectId = c.req.query("project");
+    const url = c.req.query("url");
+    if (!projectId || !url) {
+      throw new HTTPException(400, {
+        message: "Missing `project` or `url` query parameter",
+      });
+    }
+    // Not gated on the flag: files uploaded while it was on stay deletable.
+    const store = await projectVtexStore(ctx, orgId, projectId);
+    const name = store && decoMediaFileName(store, url);
+    if (!store || !name) {
+      throw new HTTPException(400, {
+        message: "Not a file Studio uploaded to this project's VTEX store",
+      });
+    }
+    const result = await deleteFromVtexFileManager(store, name);
+    if (result === "missing_permission") {
+      return c.json({ result, message: "The VTEX key was refused" }, 403);
+    }
+    if (result === "failed") {
+      return c.json({ result, message: "VTEX did not delete the file" }, 502);
+    }
+    return c.json({ result });
   });
 
   return app;

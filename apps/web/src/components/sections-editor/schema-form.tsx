@@ -23,6 +23,7 @@ import {
 } from "./fields/named-rule-block-field";
 import { DynamicOptionsField } from "./fields/dynamic-options-field";
 import { FileField } from "./fields/file-field";
+import { posterSiblingKey } from "./fields/poster-sibling";
 import { ImageField } from "./fields/image-field";
 import { InlineUnionField } from "./fields/inline-union-field";
 import { LocationField } from "./fields/location-field";
@@ -879,6 +880,10 @@ function SchemaFormFields({
           collidesWithSibling ||
           (consumedPrefix.length === 0 && ancestorCrumbSiblings.has(key));
         const isRequired = requiredKeys.has(key);
+        const posterKey =
+          propSchema.format === "video-uri"
+            ? posterSiblingKey(key, properties)
+            : null;
         return (
           <SchemaFormField
             key={fieldPath}
@@ -903,6 +908,11 @@ function SchemaFormFields({
             onAddSectionItem={onAddSectionItem}
             onRequestAddSection={onRequestAddSection}
             sandbox={sandbox}
+            onPosterChange={
+              posterKey && isEmptyFieldValue(objValue[posterKey])
+                ? (url) => updateField(posterKey, url)
+                : undefined
+            }
           />
         );
       })}
@@ -932,6 +942,7 @@ function SchemaFormField({
   onAddSectionItem,
   onRequestAddSection,
   sandbox,
+  onPosterChange,
 }: Omit<FieldProps, "onChange"> & {
   fieldKey: string;
   updateField: (key: string, value: unknown) => void;
@@ -967,6 +978,7 @@ function SchemaFormField({
     onAddSectionItem,
     onRequestAddSection,
     sandbox,
+    onPosterChange,
   });
   if (field === null) return null;
   // Only real object properties get the marker (see RequiredFieldProvider).

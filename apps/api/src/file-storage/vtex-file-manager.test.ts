@@ -1,9 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
+  decoMediaFileName,
+  deleteFromVtexFileManager,
   pickProjectVtexStore,
   uploadToVtexFileManager,
-  VTEX_MAX_BYTES,
+  VTEX_MAX_IMAGE_BYTES,
+  VTEX_MAX_VIDEO_BYTES,
   vtexSkipReason,
+  vtexUploadFailure,
 } from "./vtex-file-manager";
 
 const vtex = (accountName: string, extra: Record<string, unknown> = {}) => ({
@@ -55,78 +59,115 @@ describe("pickProjectVtexStore", () => {
 });
 
 describe("vtexSkipReason", () => {
-  it("lets the File Manager's image types through up to 4 MB", () => {
+  it("lets deco-media's types through up to its caps", () => {
     expect(vtexSkipReason("image/png", 10)).toBeNull();
-    expect(vtexSkipReason("image/jpeg; charset=x", VTEX_MAX_BYTES)).toBeNull();
-    expect(vtexSkipReason("image/png", VTEX_MAX_BYTES + 1)).toBe("too_large");
+    expect(
+      vtexSkipReason("image/jpeg; charset=x", VTEX_MAX_IMAGE_BYTES),
+    ).toBeNull();
+    expect(vtexSkipReason("image/png", VTEX_MAX_IMAGE_BYTES + 1)).toBe(
+      "too_large",
+    );
+    expect(vtexSkipReason("video/mp4", VTEX_MAX_VIDEO_BYTES)).toBeNull();
+    expect(vtexSkipReason("video/webm", VTEX_MAX_VIDEO_BYTES + 1)).toBe(
+      "too_large",
+    );
     expect(vtexSkipReason("image/avif", 10)).toBe("unsupported_type");
-    expect(vtexSkipReason("video/mp4", 10)).toBe("unsupported_type");
+    expect(vtexSkipReason("video/quicktime", 10)).toBe("unsupported_type");
   });
 });
 
+describe("vtexUploadFailure", () => {
+  it("maps deco-media's statuses to what the editor is told", () => {
+    expect(vtexUploadFailure(401)).toBe("missing_permission");
+    expect(vtexUploadFailure(403)).toBe("missing_permission");
+    expect(vtexUploadFailure(413)).toBe("too_large");
+    expect(vtexUploadFailure(415)).toBe("unsupported_type");
+    // 404: the app is not installed on the account.
+    expect(vtexUploadFailure(404)).toBe("failed");
+    expect(vtexUploadFailure(502)).toBe("failed");
+    expect(vtexUploadFailure(400)).toBe("failed");
+  });
+});
+
+const store = {
+  accountName: "storea",
+  appKey: "synthetic-key",
+  appToken: "synthetic-token",
+};
+const STORED = "hero-1a2b3c4d___0123456789abcdef0123456789abcdef";
+const imageUrl = `https://storea.vtexassets.com/assets/vendor.deco-media/images/${STORED}.png`;
+const respond = (body: unknown, status = 200) =>
+  (async () =>
+    new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+
 describe("uploadToVtexFileManager", () => {
-  const store = {
-    accountName: "storea",
-    appKey: "synthetic-key",
-    appToken: "synthetic-token",
-  };
   const file = {
     bytes: new Uint8Array([1, 2, 3]),
     filename: "hero.png",
     contentType: "image/png",
   };
-  const respond = (body: unknown, status = 200) =>
-    (async () =>
-      new Response(JSON.stringify(body), {
-        status,
-      })) as unknown as typeof fetch;
 
-  it("posts the multipart upload to the account's gateway with the key", async () => {
+  it("posts the file and its name to deco-media on the account, with the key", async () => {
     let seen: Request | null = null;
-    const fileUrl =
-      "https://storea.vtexassets.com/assets/vtex.file-manager-graphql/images/x___y.png";
     const result = await uploadToVtexFileManager(store, file, (async (
       input: string,
       init: RequestInit,
     ) => {
       seen = new Request(input, init);
-      return new Response(
-        JSON.stringify({ data: { uploadFile: { fileUrl } } }),
-      );
+      return new Response(JSON.stringify({ url: imageUrl }));
     }) as unknown as typeof fetch);
-    expect(result).toEqual({ url: fileUrl });
+    expect(result).toEqual({ url: imageUrl });
     const req = seen as unknown as Request;
-    expect(new URL(req.url).host).toBe("storea.myvtex.com");
+    expect(req.method).toBe("POST");
+    expect(req.url).toBe("https://storea.myvtex.com/_v/deco-media/upload");
     expect(req.headers.get("x-vtex-api-appkey")).toBe("synthetic-key");
+    expect(req.headers.get("x-vtex-api-apptoken")).toBe("synthetic-token");
     const form = await req.formData();
-    expect(JSON.parse(String(form.get("map")))).toEqual({
-      "0": ["variables.file"],
-    });
-    expect((form.get("0") as File).name).toBe("hero.png");
+    expect((form.get("file") as File).name).toBe("hero.png");
+    expect(form.get("name")).toBe("hero.png");
   });
 
-  it("names a refused key apart from an outage", async () => {
-    // What the File Manager answers an app key today: HTTP 200, inner 401.
+  it("stores a video's URL on deco-media's video route of myvtex.com", async () => {
+    const video = { ...file, filename: "clip.mp4", contentType: "video/mp4" };
+    const fileUrl = `https://storea.vtexassets.com/assets/vendor.deco-media/videos/${STORED}.mp4`;
+    // Whatever host deco-media saw, the stored URL is pinned to myvtex.com.
     expect(
       await uploadToVtexFileManager(
         store,
-        file,
-        respond({ errors: [{ message: "Fail to save file" }] }),
+        video,
+        respond({
+          url: `https://elsewhere.example/_v/deco-media/video/${STORED}.mp4`,
+          fileUrl,
+        }),
       ),
-    ).toEqual({ failure: "missing_permission" });
-    expect(
-      await uploadToVtexFileManager(store, file, respond({}, 403)),
-    ).toEqual({ failure: "missing_permission" });
+    ).toEqual({
+      url: `https://storea.myvtex.com/_v/deco-media/video/${STORED}.mp4`,
+    });
     expect(
       await uploadToVtexFileManager(
         store,
-        file,
-        respond({ errors: [{ message: "Invalid file format" }] }),
+        video,
+        respond({ url: "https://storea.myvtex.com/x/../../evil" }),
       ),
     ).toEqual({ failure: "failed" });
-    expect(
-      await uploadToVtexFileManager(store, file, respond("bad gateway", 502)),
-    ).toEqual({ failure: "failed" });
+  });
+
+  it("names each refusal apart from an outage", async () => {
+    for (const [status, failure] of [
+      [401, "missing_permission"],
+      [413, "too_large"],
+      [415, "unsupported_type"],
+      [404, "failed"],
+      [502, "failed"],
+    ] as const) {
+      expect(
+        await uploadToVtexFileManager(
+          store,
+          file,
+          respond({ error: "x" }, status),
+        ),
+      ).toEqual({ failure });
+    }
     expect(
       await uploadToVtexFileManager(store, file, (async () => {
         throw new Error("offline");
@@ -139,8 +180,71 @@ describe("uploadToVtexFileManager", () => {
       await uploadToVtexFileManager(
         store,
         file,
-        respond({ data: { uploadFile: { fileUrl: "javascript:alert(1)" } } }),
+        respond({ url: "javascript:alert(1)" }),
       ),
     ).toEqual({ failure: "failed" });
+  });
+});
+
+describe("decoMediaFileName", () => {
+  it("reads the name of a file deco-media stored on this account", () => {
+    expect(decoMediaFileName(store, imageUrl)).toBe(`${STORED}.png`);
+    expect(
+      decoMediaFileName(
+        store,
+        `https://storea.myvtex.com/_v/deco-media/video/${STORED}.mp4`,
+      ),
+    ).toBe(`${STORED}.mp4`);
+    // Transform params an editor added later do not change the file.
+    expect(decoMediaFileName(store, `${imageUrl}?width=100`)).toBe(
+      `${STORED}.png`,
+    );
+  });
+
+  it("refuses other accounts, other folders and odd names", () => {
+    for (const url of [
+      imageUrl.replace("storea.", "storeb."),
+      imageUrl.replace("vendor.deco-media", "vtex.file-manager-graphql"),
+      imageUrl.replace("https:", "http:"),
+      imageUrl.replace(STORED, "..%2Fother"),
+      `https://storea.myvtex.com/_v/deco-media/file/${STORED}.mp4`,
+      "not a url",
+    ]) {
+      expect(decoMediaFileName(store, url)).toBeNull();
+    }
+  });
+});
+
+describe("deleteFromVtexFileManager", () => {
+  it("deletes through deco-media with the key", async () => {
+    let seen: Request | null = null;
+    const result = await deleteFromVtexFileManager(
+      store,
+      `${STORED}.png`,
+      (async (input: string, init: RequestInit) => {
+        seen = new Request(input, init);
+        return new Response(null, { status: 204 });
+      }) as unknown as typeof fetch,
+    );
+    expect(result).toBe("deleted");
+    const req = seen as unknown as Request;
+    expect(req.method).toBe("DELETE");
+    expect(req.url).toBe(
+      `https://storea.myvtex.com/_v/deco-media/file/${STORED}.png`,
+    );
+    expect(req.headers.get("x-vtex-api-appkey")).toBe("synthetic-key");
+  });
+
+  it("maps deco-media's answers", async () => {
+    for (const [status, outcome] of [
+      [404, "not_found"],
+      [401, "missing_permission"],
+      [400, "failed"],
+      [502, "failed"],
+    ] as const) {
+      expect(
+        await deleteFromVtexFileManager(store, "x", respond({}, status)),
+      ).toBe(outcome);
+    }
   });
 });

@@ -240,7 +240,7 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
   // A function: the bucket's endpoint exists once the mock S3 is up.
   const ready = (): Setup => ({
     config: fileConfig({ credentialType: "managed", siteSlug: "storefront" }),
-    flags: { cms_vtex_image_upload: true },
+    flags: { cms_vtex_media_upload: true },
     project: {
       organization_id: "org-1",
       metadata: { siteSlug: "storefront" },
@@ -248,12 +248,13 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
     },
     connections: { "conn-vtex": store },
   });
-  const fileUrl =
-    "https://storea.vtexassets.com/assets/vtex.file-manager-graphql/images/a___b.png";
+  const STORED = "hero-1a2b3c4d___0123456789abcdef0123456789abcdef";
+  const fileUrl = `https://storea.vtexassets.com/assets/vendor.deco-media/images/${STORED}.png`;
 
   const realFetch = globalThis.fetch;
   let vtexCalls = 0;
-  function vtexAnswers(body: unknown) {
+  let vtexRequest: Request | null = null;
+  function vtexAnswers(body: unknown, status = 200) {
     globalThis.fetch = (async (
       input: RequestInfo | URL,
       init?: RequestInit,
@@ -263,16 +264,18 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
         return realFetch(input, init);
       }
       vtexCalls++;
-      return new Response(JSON.stringify(body));
+      vtexRequest = new Request(input, init);
+      return new Response(JSON.stringify(body), { status });
     }) as typeof fetch;
   }
   afterEach(() => {
     globalThis.fetch = realFetch;
     vtexCalls = 0;
+    vtexRequest = null;
   });
 
   it("stores an image in the project's VTEX store", async () => {
-    vtexAnswers({ data: { uploadFile: { fileUrl } } });
+    vtexAnswers({ url: fileUrl });
     const { status, json } = await upload(
       "filename=hero.png&project=proj-1",
       PNG,
@@ -281,12 +284,15 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
     );
     expect(status).toBe(200);
     expect(json.publicUrl).toBe(fileUrl);
+    expect(vtexRequest!.url).toBe(
+      "https://storea.myvtex.com/_v/deco-media/upload",
+    );
     expect(json.vtex).toBe("uploaded");
     expect(objects.has(json.key)).toBe(false);
   });
 
   it("saves to the bucket and says why when VTEX refuses the key", async () => {
-    vtexAnswers({ errors: [{ message: "Fail to save file" }] });
+    vtexAnswers({ error: "unauthorized", reason: "rejected" }, 401);
     const { status, json } = await upload(
       "filename=hero.png&project=proj-1",
       PNG,
@@ -299,11 +305,15 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
     expect(objects.get(json.key)!.body).toEqual(PNG);
   });
 
-  it("sends a video to the bucket without a VTEX note", async () => {
-    vtexAnswers({});
-    const mp4 = new Uint8Array([
-      0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
-    ]);
+  const mp4 = new Uint8Array([
+    0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+  ]);
+
+  it("stores a video in the VTEX store behind deco-media's video route", async () => {
+    vtexAnswers({
+      url: `https://storea.myvtex.com/_v/deco-media/video/${STORED}.mp4`,
+      fileUrl: `https://storea.vtexassets.com/assets/vendor.deco-media/videos/${STORED}.mp4`,
+    });
     const { status, json } = await upload(
       "filename=clip.mp4&project=proj-1",
       mp4,
@@ -311,9 +321,37 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       ready(),
     );
     expect(status).toBe(200);
+    expect(json.vtex).toBe("uploaded");
+    expect(json.publicUrl).toBe(
+      `https://storea.myvtex.com/_v/deco-media/video/${STORED}.mp4`,
+    );
+    expect(objects.has(json.key)).toBe(false);
+  });
+
+  it("saves a video VTEX finds too large to the bucket, bytes intact", async () => {
+    vtexAnswers({ error: "too_large" }, 413);
+    const { json } = await upload(
+      "filename=clip.mp4&project=proj-1",
+      mp4,
+      "video/mp4",
+      ready(),
+    );
+    expect(json.vtex).toBe("too_large");
+    expect(objects.get(json.key)!.body).toEqual(mp4);
+  });
+
+  it("sends a document to the bucket without a VTEX note", async () => {
+    vtexAnswers({});
+    const pdf = new TextEncoder().encode("%PDF-1.4\n%synthetic");
+    const { status, json } = await upload(
+      "filename=doc.pdf&project=proj-1",
+      pdf,
+      "application/pdf",
+      ready(),
+    );
+    expect(status).toBe(200);
     expect(json.vtex).toBeUndefined();
     expect(vtexCalls).toBe(0);
-    expect(objects.get(json.key)!.body).toEqual(mp4);
   });
 
   it("tells the editor VTEX does not take an image type it refuses", async () => {
@@ -371,7 +409,7 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
     ],
   ] as const) {
     it(`leaves VTEX out when ${name}`, async () => {
-      vtexAnswers({ data: { uploadFile: { fileUrl } } });
+      vtexAnswers({ url: fileUrl });
       const { status, json } = await upload(
         "filename=hero.png&project=proj-1",
         PNG,
@@ -384,4 +422,83 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       expect(objects.get(json.key)!.body).toEqual(PNG);
     });
   }
+});
+
+describe("DELETE /vtex-media/file", () => {
+  const STORED = "hero-1a2b3c4d___0123456789abcdef0123456789abcdef";
+  const fileUrl = `https://storea.vtexassets.com/assets/vendor.deco-media/images/${STORED}.png`;
+  const setup: Setup = {
+    project: {
+      organization_id: "org-1",
+      metadata: {},
+      connections: [{ connection_id: "conn-vtex" }],
+    },
+    connections: {
+      "conn-vtex": {
+        app_id: "deco/vtex",
+        app_name: "vtex",
+        status: "active",
+        connection_token: null,
+        configuration_state: {
+          accountName: "storea",
+          appKey: "synthetic-key",
+          appToken: "synthetic-token",
+        },
+      },
+    },
+  };
+  const realFetch = globalThis.fetch;
+  let deleted: string[] = [];
+  function vtexAnswers(status: number) {
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const req = new Request(input, init);
+      deleted.push(`${req.method} ${req.url}`);
+      return new Response(null, { status });
+    }) as typeof fetch;
+  }
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    deleted = [];
+  });
+  const remove = (url: string, s: Setup = setup) =>
+    createApp(s).request(
+      `/vtex-media/file?project=proj-1&url=${encodeURIComponent(url)}`,
+      { method: "DELETE" },
+    );
+
+  it("deletes a file Studio uploaded, through deco-media", async () => {
+    vtexAnswers(204);
+    const res = await remove(fileUrl);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ result: "deleted" });
+    expect(deleted).toEqual([
+      `DELETE https://storea.myvtex.com/_v/deco-media/file/${STORED}.png`,
+    ]);
+  });
+
+  it("refuses a URL Studio did not upload, or another org's project", async () => {
+    vtexAnswers(204);
+    for (const [url, s] of [
+      [
+        fileUrl.replace("vendor.deco-media", "vtex.file-manager-graphql"),
+        setup,
+      ],
+      [fileUrl.replace("storea.", "storeb."), setup],
+      [
+        fileUrl,
+        { ...setup, project: { ...setup.project!, organization_id: "org-2" } },
+      ],
+    ] as const) {
+      expect((await remove(url, s)).status).toBe(400);
+    }
+    expect(deleted).toEqual([]);
+  });
+
+  it("says when VTEX refuses the key", async () => {
+    vtexAnswers(401);
+    expect((await remove(fileUrl)).status).toBe(403);
+  });
 });

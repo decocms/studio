@@ -308,3 +308,29 @@ test("video: a YouTube link previews in the player, without CDN options", async 
     component.getByRole("button", { name: "Media options" }),
   ).toHaveCount(0);
 });
+
+test("video: a video Studio stored in the store's VTEX offers no CDN options", async ({
+  mount,
+}) => {
+  const url =
+    "https://storea.myvtex.com/_v/deco-media/video/clip-1a2b3c4d___0123456789abcdef0123456789abcdef.mp4";
+  const component = await mount(
+    <FieldHarness
+      schema={VIDEO_SCHEMA}
+      label="Clip"
+      path="clip"
+      initialValue={url}
+    />,
+  );
+
+  await expect(component.locator("video")).toHaveCount(1);
+  await expect(
+    component.getByRole("button", { name: "Media options" }),
+  ).toHaveCount(0);
+  // The picker gets the value, where the editor may delete the file from VTEX.
+  await component.getByRole("button", { name: "Replace video" }).click();
+  await expect(component.getByTestId("file-picker-stub")).toHaveAttribute(
+    "data-current-url",
+    url,
+  );
+});

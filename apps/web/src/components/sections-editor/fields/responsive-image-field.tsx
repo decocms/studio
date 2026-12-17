@@ -282,6 +282,7 @@ export function ResponsiveImageField({
         lockedConfigId={lockedConfigId}
         virtualMcpId={sandbox?.virtualMcpId}
         fallbackConfigId={fallbackConfigId}
+        currentUrl={active}
       />
     </div>
   );

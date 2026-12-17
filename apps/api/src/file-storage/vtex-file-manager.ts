@@ -1,26 +1,26 @@
 /**
- * Images uploaded from a VTEX project's CMS can go to the store's own VTEX
- * File Manager (`<account>.vtexassets.com/assets/vtex.file-manager-graphql/…`)
- * instead of Studio's storage. Off by default (`cms_vtex_image_upload`); every
- * miss falls back to the managed bucket, so an upload is never lost.
+ * CMS media of a VTEX project can go to the store's own File Manager instead
+ * of Studio's storage, through the `deco-media` IO app installed on that
+ * account. Studio calls the app with the project's VTEX connection key; the
+ * app checks the key against the account and writes with its own token
+ * (file-manager-graphql's `uploadFile` takes only a user token, so a key
+ * cannot write there). Off by default (`cms_vtex_media_upload`); every miss
+ * falls back to the managed bucket, so an upload is never lost.
  *
- * TODO(vtex-upload): `uploadFile` refuses app keys today. file-manager-graphql
- * forwards only the caller's user token (`VtexIdclientAutCookie`) to the
- * File Manager's policy check, so an appKey/appToken pair, even one whose role
- * has `vtex.file-manager:file-manager-read-write`, answers "Fail to save file"
- * with an inner 401; an admin cookie works. Candidate fix, untested: a small
- * IO app declaring that policy and writing with its own app token, called here
- * with the connection's key. Turn the flag on for an org only once a key is
- * known to upload.
+ * All calls go to `<account>.myvtex.com`: it answers for every account
+ * without knowing the store's own domain, and its edge (CloudFront plus the
+ * IO router cache) keeps the video route's year-long immutable answers.
  */
 
 import type { ConnectionEntity } from "@decocms/shared/sdk";
 import { storePlatform } from "@/monitoring/order-ingest-install";
 
-/** `MAX_FILE_SIZE_MB` in file-manager-graphql. */
-export const VTEX_MAX_BYTES = 4 * 1024 * 1024;
+/** deco-media's image cap (`MAX_BYTES`). */
+export const VTEX_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+/** The File Manager refuses bodies over this (deco-media's `MAX_VIDEO_BYTES`). */
+export const VTEX_MAX_VIDEO_BYTES = 30_000_000;
 
-/** file-manager-graphql's `isValidFileFormat`, images only. */
+/** The types deco-media sniffs and stores. */
 const VTEX_IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -28,8 +28,9 @@ const VTEX_IMAGE_TYPES = new Set([
   "image/webp",
   "image/svg+xml",
 ]);
+const VTEX_VIDEO_TYPES = new Set(["video/mp4", "video/webm"]);
 
-/** What the editor is told about an image a VTEX project uploaded. */
+/** What the editor is told about a file a VTEX project uploaded. */
 export type VtexUploadOutcome =
   | "uploaded"
   | "missing_permission"
@@ -54,7 +55,7 @@ type StoreConnection = Pick<
 /**
  * The store a project's uploads may go to: its one active VTEX connection with
  * a key. None when it has no such connection or several (an org can hold many
- * stores; a guess could publish one brand's image on another's account).
+ * stores; a guess could publish one brand's file on another's account).
  * Connections that only embed a key in another app's configuration are not
  * VTEX connections and never count.
  */
@@ -74,27 +75,55 @@ export function pickProjectVtexStore(
   return ACCOUNT_NAME.test(store.accountName) ? store : null;
 }
 
-/** Why an image cannot go to VTEX at all, before any request. */
+const baseType = (contentType: string) =>
+  contentType.split(";")[0]!.trim().toLowerCase();
+
+const isVideo = (contentType: string) =>
+  VTEX_VIDEO_TYPES.has(baseType(contentType));
+
+/** The most deco-media stores of this type. */
+export function vtexMaxBytes(contentType: string): number {
+  return isVideo(contentType) ? VTEX_MAX_VIDEO_BYTES : VTEX_MAX_IMAGE_BYTES;
+}
+
+/** Why a file cannot go to VTEX at all, before any request. */
 export function vtexSkipReason(
   contentType: string,
   size: number,
 ): "unsupported_type" | "too_large" | null {
-  if (!VTEX_IMAGE_TYPES.has(contentType.split(";")[0]!.trim().toLowerCase())) {
+  const type = baseType(contentType);
+  if (!VTEX_IMAGE_TYPES.has(type) && !VTEX_VIDEO_TYPES.has(type)) {
     return "unsupported_type";
   }
-  return size > VTEX_MAX_BYTES ? "too_large" : null;
+  return size > vtexMaxBytes(type) ? "too_large" : null;
 }
 
-const UPLOAD_MUTATION =
-  'mutation($file: Upload!) { uploadFile(file: $file) @context(provider: "vtex.file-manager-graphql@0.x") { fileUrl } }';
+const appUrl = (store: VtexStore, path: string) =>
+  `https://${store.accountName}.myvtex.com/_v/deco-media/${path}`;
 
-/** A refusal of the key (role without File Manager, or no user token) rather than an outage. */
-const REFUSED = /\b40[13]\b|fail to save file|forbidden|unauthori[sz]ed/i;
+const keyHeaders = (store: VtexStore) => ({
+  "X-VTEX-API-AppKey": store.appKey,
+  "X-VTEX-API-AppToken": store.appToken,
+});
+
+/** deco-media's refusals; anything else (404: app not installed, 502: File Manager) is a failure. */
+export function vtexUploadFailure(
+  status: number,
+): Exclude<VtexUploadOutcome, "uploaded"> {
+  if (status === 401 || status === 403) return "missing_permission";
+  if (status === 413) return "too_large";
+  if (status === 415) return "unsupported_type";
+  return "failed";
+}
+
+/** A stored File Manager file name: deco-media's slug, vtexassets' `___<md5>`, an extension. */
+const STORED_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*___[0-9a-f]{32}\.[a-z0-9]{3,4}$/;
 
 /**
- * Stores one image in the account's File Manager. The GraphQL gateway answers
- * most errors with HTTP 200 and an `errors` array. Never throws; the failure
- * says whether the key was refused.
+ * Stores one file in the account's File Manager through deco-media. An image
+ * gets its vtexassets URL. A video gets deco-media's video route instead:
+ * vtexassets serves video as application/octet-stream, which iOS Safari will
+ * not play. Never throws; never logs or returns the key.
  */
 export async function uploadToVtexFileManager(
   store: VtexStore,
@@ -105,47 +134,107 @@ export async function uploadToVtexFileManager(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<
-  | { url: string }
-  | { failure: Extract<VtexUploadOutcome, "missing_permission" | "failed"> }
+  { url: string } | { failure: Exclude<VtexUploadOutcome, "uploaded"> }
 > {
   const form = new FormData();
   form.append(
-    "operations",
-    JSON.stringify({ query: UPLOAD_MUTATION, variables: { file: null } }),
-  );
-  form.append("map", JSON.stringify({ "0": ["variables.file"] }));
-  form.append(
-    "0",
+    "file",
     new Blob([file.bytes], { type: file.contentType }),
     file.filename,
   );
+  form.append("name", file.filename);
+  try {
+    const res = await fetchImpl(appUrl(store, "upload"), {
+      method: "POST",
+      headers: keyHeaders(store),
+      body: form,
+      // deco-media allows the File Manager 55 s; the IO router gives up at 60.
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return { failure: vtexUploadFailure(res.status) };
+    }
+    const body = (await res.json().catch(() => null)) as {
+      url?: unknown;
+      fileUrl?: unknown;
+    } | null;
+    if (isVideo(file.contentType)) {
+      const name = String(body?.fileUrl ?? body?.url ?? "")
+        .split("/")
+        .pop()!;
+      return STORED_NAME.test(name)
+        ? { url: appUrl(store, `video/${name}`) }
+        : { failure: "failed" };
+    }
+    const url = body?.url;
+    return typeof url === "string" && url.startsWith("https://")
+      ? { url }
+      : { failure: "failed" };
+  } catch {
+    return { failure: "failed" };
+  }
+}
+
+const IMAGE_URL =
+  /^\/assets\/[a-z0-9-]+\.deco-media\/(?:images|videos)\/([^/]+)$/;
+const VIDEO_ROUTE = /^\/_v\/deco-media\/video\/([^/]+)$/;
+
+/**
+ * The File Manager name of a file deco-media stored on this store, read from
+ * the URL an upload returned. Null for any other URL: another account, another
+ * app's folder, or a file the store's team uploaded themselves.
+ */
+export function decoMediaFileName(
+  store: VtexStore,
+  url: string,
+): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const account = store.accountName.toLowerCase();
+  const match =
+    parsed.hostname === `${account}.vtexassets.com`
+      ? IMAGE_URL.exec(parsed.pathname)
+      : parsed.hostname === `${account}.myvtex.com`
+        ? VIDEO_ROUTE.exec(parsed.pathname)
+        : null;
+  const name = match?.[1];
+  return name && STORED_NAME.test(name) ? name : null;
+}
+
+export type VtexDeleteOutcome =
+  | "deleted"
+  | "not_found"
+  | "missing_permission"
+  | "failed";
+
+/** Deletes a file deco-media stored (see {@link decoMediaFileName}). Never throws. */
+export async function deleteFromVtexFileManager(
+  store: VtexStore,
+  name: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<VtexDeleteOutcome> {
   try {
     const res = await fetchImpl(
-      `https://${store.accountName}.myvtex.com/_v/private/graphql/v1?workspace=master`,
+      appUrl(store, `file/${encodeURIComponent(name)}`),
       {
-        method: "POST",
-        headers: {
-          "X-VTEX-API-AppKey": store.appKey,
-          "X-VTEX-API-AppToken": store.appToken,
-        },
-        body: form,
+        method: "DELETE",
+        headers: keyHeaders(store),
         signal: AbortSignal.timeout(20_000),
       },
     );
-    if (res.status === 401 || res.status === 403) {
-      return { failure: "missing_permission" };
-    }
-    const body = (await res.json().catch(() => null)) as {
-      data?: { uploadFile?: { fileUrl?: unknown } };
-      errors?: { message?: unknown }[];
-    } | null;
-    const url = body?.data?.uploadFile?.fileUrl;
-    if (res.ok && typeof url === "string" && url.startsWith("https://")) {
-      return { url };
-    }
-    const message = JSON.stringify(body?.errors ?? "");
-    return { failure: REFUSED.test(message) ? "missing_permission" : "failed" };
+    await res.body?.cancel();
+    if (res.ok) return "deleted";
+    if (res.status === 404) return "not_found";
+    return res.status === 401 || res.status === 403
+      ? "missing_permission"
+      : "failed";
   } catch {
-    return { failure: "failed" };
+    return "failed";
   }
 }

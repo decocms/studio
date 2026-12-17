@@ -84,3 +84,15 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+const DECO_MEDIA_URL =
+  /^https:\/\/[a-z0-9-]+\.(?:vtexassets\.com\/assets\/[a-z0-9-]+\.deco-media\/(?:images|videos)|myvtex\.com\/_v\/deco-media\/video)\/[a-z0-9]+(?:-[a-z0-9]+)*___[0-9a-f]{32}\.[a-z0-9]{3,4}(?:[?#]|$)/;
+
+/**
+ * A file Studio uploaded to a store's VTEX (through the deco-media app). The
+ * only VTEX files the picker offers to delete: the store's own files, and
+ * other apps', are never touched.
+ */
+export function isDecoMediaUrl(url: string): boolean {
+  return DECO_MEDIA_URL.test(url);
+}

@@ -44,7 +44,14 @@ import {
   useFilePickerUpload,
 } from "@/hooks/use-file-picker";
 import { BucketListingError } from "./bucket-listing-error";
-import { basename, extensionTag, formatSize, isImageKey } from "./asset-utils";
+import { VtexFileRow } from "./vtex-file-row";
+import {
+  basename,
+  extensionTag,
+  formatSize,
+  isDecoMediaUrl,
+  isImageKey,
+} from "./asset-utils";
 
 export type FilePickerMode = "image" | "any";
 
@@ -52,12 +59,15 @@ interface FilePickerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: FilePickerMode;
-  onSelect: (publicUrl: string) => void;
+  /** `uploaded` is the file the editor just uploaded here, when they did. */
+  onSelect: (publicUrl: string, uploaded?: File) => void;
   lockedConfigId?: string | null;
   /** The CMS project uploading: an image may go to its VTEX store first. */
   virtualMcpId?: string | null;
   /** The site's managed bucket, used when the chosen bucket fails. */
   fallbackConfigId?: string | null;
+  /** The field's value: a file Studio stored in the store's VTEX can be deleted here. */
+  currentUrl?: string | null;
 }
 
 type UploadTarget = Pick<
@@ -82,6 +92,18 @@ export function FilePickerDialog(props: FilePickerDialogProps) {
             {t("filePicker.filePickerDialog.description")}
           </DialogDescription>
         </DialogHeader>
+        {props.currentUrl &&
+          props.virtualMcpId &&
+          isDecoMediaUrl(props.currentUrl) && (
+            <VtexFileRow
+              url={props.currentUrl}
+              virtualMcpId={props.virtualMcpId}
+              onDeleted={() => {
+                props.onSelect("");
+                props.onOpenChange(false);
+              }}
+            />
+          )}
         <ErrorBoundary
           fallback={({ error }) => (
             <PickerError
@@ -100,8 +122,8 @@ export function FilePickerDialog(props: FilePickerDialogProps) {
                 virtualMcpId: props.virtualMcpId,
                 fallbackConfigId: props.fallbackConfigId,
               }}
-              onSelect={(url) => {
-                props.onSelect(url);
+              onSelect={(url, uploaded) => {
+                props.onSelect(url, uploaded);
                 props.onOpenChange(false);
               }}
             />
@@ -130,7 +152,7 @@ function PickerBody({
   mode: FilePickerMode;
   lockedConfigId?: string | null;
   target: UploadTarget;
-  onSelect: (url: string) => void;
+  onSelect: (url: string, uploaded?: File) => void;
 }) {
   const configs = useFileConfigs();
   const t = useT();
@@ -240,7 +262,7 @@ function BucketPanel({
   config: FileConfigInfo;
   mode: FilePickerMode;
   target: UploadTarget;
-  onSelect: (url: string) => void;
+  onSelect: (url: string, uploaded?: File) => void;
 }) {
   const t = useT();
   const [search, setSearch] = useState("");
@@ -262,7 +284,7 @@ function BucketPanel({
     if (list.length === 0) return;
 
     // Select the first successful upload even when another file fails.
-    let firstUrl: string | null = null;
+    let first: { url: string; file: File } | null = null;
     const failures: string[] = [];
     for (const f of list) {
       try {
@@ -271,7 +293,7 @@ function BucketPanel({
           file: f,
           ...target,
         });
-        firstUrl ??= result.publicUrl;
+        first ??= { url: result.publicUrl, file: f };
       } catch (err) {
         failures.push(
           `${f.name} (${err instanceof Error ? err.message : "upload failed"})`,
@@ -293,8 +315,8 @@ function BucketPanel({
             }),
       );
     }
-    if (firstUrl) {
-      onSelect(firstUrl);
+    if (first) {
+      onSelect(first.url, first.file);
     }
   }
 

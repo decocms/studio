@@ -214,6 +214,10 @@ export const sectionsEditor = {
     "Please drop a video file (mp4, webm, …).",
   "sectionsEditor.fileField.videoUrlPlaceholder": "YouTube, Vimeo or URL",
   "sectionsEditor.fileField.videoPreview": "Video preview",
+  "sectionsEditor.fileField.posterOffer":
+    "Use the video's first frame as its poster?",
+  "sectionsEditor.fileField.posterUse": "Use frame",
+  "sectionsEditor.fileField.posterFailed": "Couldn't save the poster",
   "sectionsEditor.fileField.videoNotOptimized": "Video won't be optimized",
   "sectionsEditor.fileField.videoNotOptimizedHint":
     "Only videos up to 16 MB and under 60 s are. Compress it to save bandwidth.",
