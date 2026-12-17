@@ -64,7 +64,9 @@ async function mintedFor(args: {
         : undefined,
     }),
     storage: {
-      virtualMcps: { findById: async () => agent },
+      virtualMcps: {
+        findById: async (id: string) => (id === AGENT_ID ? agent : null),
+      },
       connections: { list: async () => ({ items: [] }) },
     },
     access: {

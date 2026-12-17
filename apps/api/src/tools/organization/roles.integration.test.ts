@@ -547,6 +547,23 @@ describe("custom roles through the tools", () => {
     });
   });
 
+  it("lets a key with a wildcard and denials grant the same, never the bare wildcard", async () => {
+    const key = ownerKey({ self: ["*", "!API_KEY_CREATE"] });
+    await expect(
+      create({ role: "ops", permission: { self: ["*"] } }, key),
+    ).rejects.toThrow("Insufficient privileges");
+    await create(
+      {
+        role: "ops",
+        permission: { self: ["*", "!API_KEY_CREATE", "!CHANNELS_LABEL_LIST"] },
+      },
+      key,
+    );
+    expect(await stored(ORG_ID, "ops")).toEqual({
+      self: ["*", "!API_KEY_CREATE", "!CHANNELS_LABEL_LIST"],
+    });
+  });
+
   it("rejects resource names outside letters, digits, hyphens and underscores", () => {
     const parse = (permission: unknown) =>
       ORGANIZATION_ROLE_CREATE.inputSchema.safeParse({ role: "r", permission })

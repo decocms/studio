@@ -241,12 +241,17 @@ export function dropUnknownStudioTools(permission: Permission): {
   };
 }
 
-/** What a permission map grants: `!` entries and empty lists grant nothing. */
+/**
+ * What a permission map grants: `!` entries and empty lists grant nothing.
+ * A list holding `*` keeps its denials, since without them it would ask for
+ * more than the role holds: `canGrant` reads `["*", "!X"]` as a subset check.
+ */
 function grantsOf(permission: Permission): Permission {
   const grants: Permission = {};
   for (const [resource, entries] of Object.entries(permission)) {
     const granted = entries.filter((entry) => !entry.startsWith("!"));
-    if (granted.length > 0) grants[resource] = granted;
+    if (granted.length === 0) continue;
+    grants[resource] = granted.includes("*") ? entries : granted;
   }
   return grants;
 }
