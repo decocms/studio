@@ -50,6 +50,26 @@ describe("native channel rate limit", () => {
     expect((await post("conn_c", "198.51.100.7")).status).toBe(200);
   });
 
+  it("reads the IP as Better Auth does: a proxy's x-real-ip or a chain of hops is no client", async () => {
+    const { app } = appWith({ perConnection: 100, perIp: 1 });
+    const callback = (headers: Record<string, string>) =>
+      app.request("/api/_channels/native/chat/oauth/callback", { headers });
+    // One address in x-forwarded-for is a client.
+    expect((await callback({ "x-forwarded-for": "203.0.113.9" })).status).toBe(
+      200,
+    );
+    expect((await callback({ "x-forwarded-for": "203.0.113.9" })).status).toBe(
+      429,
+    );
+    // x-real-ip, or a chain, names no client: no per-IP bucket to share.
+    for (let i = 0; i < 3; i++) {
+      expect((await callback({ "x-real-ip": "10.0.0.1" })).status).toBe(200);
+      expect(
+        (await callback({ "x-forwarded-for": "203.0.113.5, 10.0.0.1" })).status,
+      ).toBe(200);
+    }
+  });
+
   it("opens again when the minute is over", async () => {
     const { clock, post } = appWith({ perConnection: 1, perIp: 100 });
     expect((await post("conn_a")).status).toBe(200);

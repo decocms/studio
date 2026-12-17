@@ -33,16 +33,17 @@ const MAX_TRACKED = 20_000;
 /** `/api/_channels/native/:source/:connectionId/webhook` */
 const WEBHOOK_PATH = /\/native\/[^/]+\/([^/]+)\/webhook\/?$/;
 
-function clientIp(c: Context): string {
-  // cf-connecting-ip is set by Cloudflare and can't be forged behind it;
-  // x-real-ip by many proxies; the leftmost x-forwarded-for is the client's
-  // own word, a last resort.
-  return (
-    c.req.header("cf-connecting-ip") ||
-    c.req.header("x-real-ip") ||
-    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "unknown"
-  );
+/**
+ * The client's IP, read as Better Auth reads it (`auth/client-ip.ts`):
+ * `cf-connecting-ip`, else an `x-forwarded-for` that holds one address.
+ * Null when neither names the client: no per-IP limit then, rather than
+ * one bucket for everyone behind the same proxy.
+ */
+function clientIp(c: Context): string | null {
+  const cf = c.req.header("cf-connecting-ip")?.trim();
+  if (cf) return cf;
+  const forwarded = c.req.header("x-forwarded-for")?.trim();
+  return forwarded && !forwarded.includes(",") ? forwarded : null;
 }
 
 export function createNativeChannelRateLimit(
@@ -71,8 +72,9 @@ export function createNativeChannelRateLimit(
   return async (c, next) => {
     const at = now();
     const connectionId = WEBHOOK_PATH.exec(c.req.path)?.[1];
+    const ip = clientIp(c);
     const waits = [
-      take(`ip:${clientIp(c)}`, limits.perIp, at),
+      ip ? take(`ip:${ip}`, limits.perIp, at) : null,
       connectionId
         ? take(`connection:${connectionId}`, limits.perConnection, at)
         : null,
