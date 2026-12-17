@@ -1,8 +1,8 @@
 /**
  * Dex's card becoming the full analysis, and back. The card grows down to the
- * foot of the page, pushing what is under it off screen, and only then does
- * the page change; the analysis opens in a card of that same size. Coming
- * back, the card shrinks from it. Nothing moves when motion is reduced.
+ * foot of the page as its lime closes, pushing what is under it off screen,
+ * and only then does the page change; the analysis opens in a card of that
+ * same size. Coming back, the card shrinks from it and the lime opens again. Nothing moves when motion is reduced.
  */
 
 import { scrollParent } from "./scroll-parent";
@@ -71,7 +71,16 @@ export function shrinkBack(card: HTMLElement) {
   left = null;
   if (from === null || still()) return;
   card.animate(
-    [{ height: `${from}px` }, { height: `${card.offsetHeight}px` }],
+    [
+      // The analysis' plain card; the end is the card's own lime.
+      {
+        height: `${from}px`,
+        padding: "0px",
+        borderRadius: "16px",
+        backgroundColor: "transparent",
+      },
+      { height: `${card.offsetHeight}px` },
+    ],
     { duration: GROW_MS, easing: EASE },
   );
   for (const el of [...askParts(card), ...below(card)]) {

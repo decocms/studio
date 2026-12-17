@@ -219,6 +219,7 @@ export function FullAnalysis({
       <DexCard
         ref={leaveHeight}
         fill
+        framed={false}
         line={line}
         link={<OverviewLink onClick={onBack} />}
       >

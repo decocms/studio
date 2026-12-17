@@ -1,10 +1,10 @@
 /**
- * Dex's card: the brand's lime around a card, with Dex saying how the day is
- * going. The Overview asks from it and the full analysis opens inside it, so
+ * Dex's card: Dex saying how the day is going. The Overview sets it in the
+ * brand's lime and asks from it; the full analysis opens inside it, plain, so
  * the two look like one card.
  */
 
-import { type ReactNode, type Ref, type UIEvent, useState } from "react";
+import { type ReactNode, type Ref, useState } from "react";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { ArrowLeft, ArrowRight } from "@untitledui/icons";
 import { useT } from "@/i18n/use-t.ts";
@@ -88,14 +88,11 @@ export function OverviewLink({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** More than the lime takes from the card's height (`sm:p-8`, twice). */
-const FRAME_ROOM = 96;
-
 export function DexCard({
   ref,
   line,
   link,
-  framed: wanted = true,
+  framed = true,
   fill = false,
   children,
 }: {
@@ -112,16 +109,6 @@ export function DexCard({
 }) {
   // Dex pops up once per visit to the Monitor, not on every tab change.
   const [greet] = useState(() => greetedVisit !== visit);
-  // Reading further in, the card takes the frame's room too.
-  const [reading, setReading] = useState(false);
-  const framed = wanted && !reading;
-  const onScroll = (e: UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    if (scrollTop <= 0) setReading(false);
-    // With barely anything to scroll, the room gained would end the scroll
-    // and bring the frame straight back.
-    else if (scrollHeight - clientHeight > FRAME_ROOM) setReading(true);
-  };
   return (
     <section
       ref={ref}
@@ -134,7 +121,6 @@ export function DexCard({
       )}
     >
       <div
-        onScroll={fill ? onScroll : undefined}
         className={cn(
           "flex flex-1 flex-col gap-4 rounded-2xl bg-card p-3.5 transition-shadow sm:p-5 duration-300 motion-reduce:transition-none",
           !framed && "shadow-edge",

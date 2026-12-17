@@ -57,7 +57,7 @@ export function AskData({
   const [text, setText] = useState("");
   const card = useRef<HTMLElement>(null);
   const [aimed, setAimed] = useState(false);
-  const opening = useRef(false);
+  const [opening, setOpening] = useState(false);
   // Lime-framed only with the page at its top; scrolled, a plain card like the rest.
   const [atTop, setAtTop] = useState(true);
   const followScroll = (el: HTMLElement | null) => {
@@ -75,12 +75,12 @@ export function AskData({
     if (el) shrinkBack(el);
     return followScroll(el);
   };
-  // The card grows over the page first; a tab picked meanwhile wins.
+  // The card grows over the page first, its lime closing on the way; a tab
+  // picked meanwhile wins. Either way this card is gone, so it stays closed.
   const openAnalysis = async (open: () => void) => {
-    if (opening.current) return;
-    opening.current = true;
+    if (opening) return;
+    setOpening(true);
     if (!card.current || (await takeOver(card.current))) open();
-    opening.current = false;
   };
   // What was typed when dictation started; the words said go after it.
   const [typed, setTyped] = useState("");
@@ -138,7 +138,7 @@ export function AskData({
   return (
     <DexCard
       ref={attach}
-      framed={atTop}
+      framed={atTop && !opening}
       line={line}
       link={
         onAnalysis && (
