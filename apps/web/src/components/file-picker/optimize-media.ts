@@ -4,8 +4,9 @@
  * failure sends the original: optimizing never costs an upload.
  *
  * Images: decoded with EXIF orientation applied, capped at MAX_IMAGE_SIDE,
- * re-encoded without metadata, kept only when smaller. The format follows
- * the destination:
+ * re-encoded without metadata, kept only when clearly smaller (`worthKeeping`).
+ * PNG is never re-encoded: it stays lossless, alpha included. The format
+ * follows the destination:
  * - VTEX File Manager: JPEG, or PNG when the image has real alpha. Never
  *   WebP: vtexassets serves a WebP source at its original size whatever
  *   `?width=` asks for, while it resizes JPEG/PNG and negotiates WebP per
@@ -14,10 +15,14 @@
  *   WebP source exactly like a JPEG one, and WebP is the smaller source.
  *
  * Videos: H.264 MP4 with the index first (playback starts before the whole
- * file arrives), capped at MAX_VIDEO_SIDE, kept only when smaller. Audio is
- * kept: the field cannot tell whether the site renders the video muted, and
- * an editor can unmute it later.
+ * file arrives), capped at MAX_VIDEO_SIDE, kept only when clearly smaller.
+ * Audio is kept: the field cannot tell whether the site renders the video
+ * muted, and an editor can unmute it later. WebM goes as is.
+ *
+ * Optimizing that outlasts its timeout is dropped and the original goes.
  */
+
+import { sleep } from "@decocms/shared/std";
 
 export type UploadDestination = "vtex" | "bucket";
 
@@ -37,32 +42,22 @@ const MAX_VIDEO_SIDE = 1920;
 /** H.264 at 1080p30: clean for banners and loops; scaled by pixel count below that. */
 const VIDEO_BITRATE_1080P = 4_000_000;
 
-const DECODABLE = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/avif",
-]);
+/** A canvas re-encode can only lose a PNG's exactness, so PNG is not here. */
+const DECODABLE = new Set(["image/jpeg", "image/webp", "image/avif"]);
 /** Sources vtexassets will not resize (WebP) or will not take (AVIF). */
 const NOT_FOR_VTEX = new Set(["image/webp", "image/avif"]);
 
 const ascii = (bytes: Uint8Array, start: number, length: number) =>
   String.fromCharCode(...bytes.subarray(start, start + length));
 
-/** An animated WebP (VP8X animation flag) or APNG (`acTL` before the first `IDAT`), from the file's first bytes. */
+/** An animated WebP (VP8X animation flag), from the file's first bytes. */
 export function isAnimatedImage(head: Uint8Array): boolean {
-  if (ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 4) === "WEBP") {
-    return ascii(head, 12, 4) === "VP8X" && (head[20]! & 0x02) !== 0;
-  }
-  if (head[0] !== 0x89 || ascii(head, 1, 3) !== "PNG") return false;
-  const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
-  for (let at = 8; at + 8 <= head.byteLength; ) {
-    const type = ascii(head, at + 4, 4);
-    if (type === "acTL") return true;
-    if (type === "IDAT") return false;
-    at += 12 + view.getUint32(at);
-  }
-  return false;
+  return (
+    ascii(head, 0, 4) === "RIFF" &&
+    ascii(head, 8, 4) === "WEBP" &&
+    ascii(head, 12, 4) === "VP8X" &&
+    (head[20]! & 0x02) !== 0
+  );
 }
 
 /** Whether an image upload is left exactly as the editor picked it. */
@@ -73,7 +68,8 @@ export function skipImage(file: {
   destination: UploadDestination;
 }): boolean {
   // SVG is already tiny and resolution-free; GIF is skipped whole, since a
-  // still GIF is rare and an animated one would lose its frames.
+  // still GIF is rare and an animated one would lose its frames; PNG stays
+  // lossless.
   if (!DECODABLE.has(file.type) || file.animated) return true;
   const mustLeaveFormat =
     file.destination === "vtex" && NOT_FOR_VTEX.has(file.type);
@@ -88,7 +84,16 @@ export function imageOutputType(
   return hasAlpha ? "image/png" : "image/jpeg";
 }
 
-/** Keep the re-encoded file: smaller, or the original's format is one VTEX cannot resize. */
+/** A smaller output must save this share and this many bytes: a marginal win is not worth a generation of loss. */
+const MIN_GAIN_RATIO = 0.1;
+const MIN_GAIN_BYTES = 16 * 1024;
+
+export function worthKeeping(originalSize: number, encodedSize: number) {
+  const saved = originalSize - encodedSize;
+  return saved >= originalSize * MIN_GAIN_RATIO && saved >= MIN_GAIN_BYTES;
+}
+
+/** Keep the re-encoded file: clearly smaller, or the original's format is one VTEX cannot resize. */
 export function keepEncoded(file: {
   originalType: string;
   originalSize: number;
@@ -96,7 +101,7 @@ export function keepEncoded(file: {
   destination: UploadDestination;
 }): boolean {
   return (
-    file.encodedSize < file.originalSize ||
+    worthKeeping(file.originalSize, file.encodedSize) ||
     (file.destination === "vtex" && NOT_FOR_VTEX.has(file.originalType))
   );
 }
@@ -196,11 +201,12 @@ async function optimizeImage(
 /**
  * The transcoded video, or the original when this browser has no H.264
  * WebCodecs encoder (Firefox on some systems), when a track could not be
- * carried over, or when the result is not smaller.
+ * carried over, or when the result is not clearly smaller. `stop` cancels it.
  */
 async function optimizeVideo(
   file: File,
   onProgress: (progress: number) => void,
+  stop: AbortSignal,
 ): Promise<File> {
   if (typeof VideoEncoder === "undefined") return file;
   const mb = await import("mediabunny");
@@ -240,8 +246,13 @@ async function optimizeVideo(
     const lostMedia = conversion.discardedTracks.some(
       ({ track }) => track.isVideoTrack() || track.isAudioTrack(),
     );
-    if (!conversion.isValid || lostMedia) return file;
-    conversion.onProgress = onProgress;
+    if (!conversion.isValid || lostMedia || stop.aborted) return file;
+    stop.addEventListener("abort", () => void conversion.cancel(), {
+      once: true,
+    });
+    conversion.onProgress = (progress) => {
+      if (!stop.aborted) onProgress(progress);
+    };
     await conversion.execute();
     const bytes = output.target.buffer;
     // Extension point (WebM sibling): a second Output with WebmOutputFormat
@@ -251,7 +262,7 @@ async function optimizeVideo(
     // <source>, and an AV1 WebM must never be a bare `video/webm` first
     // source: iOS 26.4/26.5 picks it, stalls at readyState 1 and never falls
     // back to the MP4.
-    return bytes && bytes.byteLength < file.size
+    return bytes && worthKeeping(file.size, bytes.byteLength)
       ? new File([bytes], renamed(file.name, "video/mp4"), {
           type: "video/mp4",
         })
@@ -261,21 +272,37 @@ async function optimizeVideo(
   }
 }
 
-/** The file to upload in place of `file`; the original on any failure. */
+const IMAGE_TIMEOUT_MS = 15_000;
+const VIDEO_TIMEOUT_MS = 120_000;
+
+/** The file to upload in place of `file`; the original on any failure or timeout. */
 export async function optimizeUpload(
   file: File,
   destination: UploadDestination,
   onVideoProgress: (progress: number) => void,
+  timeoutMs?: number,
 ): Promise<File> {
+  const isImage = file.type.startsWith("image/");
+  // WebM is uploaded as picked: re-encoding it to MP4 would change its format.
+  const isVideo = file.type.startsWith("video/") && file.type !== "video/webm";
+  if (!isImage && !isVideo) return file;
+  const stop = new AbortController();
   try {
-    if (file.type.startsWith("image/")) {
-      return await optimizeImage(file, destination);
-    }
-    if (file.type.startsWith("video/")) {
-      return await optimizeVideo(file, onVideoProgress);
-    }
+    return await Promise.race([
+      isImage
+        ? optimizeImage(file, destination)
+        : optimizeVideo(file, onVideoProgress, stop.signal),
+      sleep(timeoutMs ?? (isImage ? IMAGE_TIMEOUT_MS : VIDEO_TIMEOUT_MS), {
+        signal: stop.signal,
+      }).then(() => {
+        throw new Error("timed out");
+      }),
+    ]);
   } catch (err) {
     console.warn("Upload optimization skipped:", err);
+    return file;
+  } finally {
+    // Ends the timer, or a conversion still running after the timeout.
+    stop.abort();
   }
-  return file;
 }

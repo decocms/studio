@@ -1,10 +1,11 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
   fitWithin,
   imageOutputType,
   isAnimatedImage,
   keepEncoded,
   MAX_IMAGE_SIDE,
+  optimizeUpload,
   skipImage,
   videoBitrate,
 } from "./optimize-media";
@@ -15,32 +16,10 @@ const bytes = (...parts: (string | number[])[]) =>
       typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : p,
     ),
   );
-const u32 = (n: number) => [
-  n >>> 24,
-  (n >>> 16) & 255,
-  (n >>> 8) & 255,
-  n & 255,
-];
-const pngChunk = (type: string, length: number) =>
-  bytes(u32(length), type, new Array(length + 4).fill(0));
-const png = (...chunks: Uint8Array[]) =>
-  new Uint8Array([
-    ...bytes([0x89], "PNG\r\n", [0x1a, 0x0a]),
-    ...chunks.flatMap((c) => [...c]),
-  ]);
 const webp = (chunk: string, flags = 0) =>
   bytes("RIFF", [0, 0, 0, 0], "WEBP", chunk, [10, 0, 0, 0], [flags, 0, 0, 0]);
 
 describe("isAnimatedImage", () => {
-  it("finds APNG's acTL before the first IDAT", () => {
-    expect(
-      isAnimatedImage(png(pngChunk("IHDR", 13), pngChunk("acTL", 8))),
-    ).toBe(true);
-    expect(
-      isAnimatedImage(png(pngChunk("IHDR", 13), pngChunk("IDAT", 4))),
-    ).toBe(false);
-  });
-
   it("reads the animation flag of an extended WebP", () => {
     expect(isAnimatedImage(webp("VP8X", 0x02))).toBe(true);
     expect(isAnimatedImage(webp("VP8X", 0x10))).toBe(false);
@@ -81,7 +60,12 @@ describe("skipImage", () => {
 
   it("re-encodes a large photo", () => {
     expect(skipImage(file("image/jpeg"))).toBe(false);
-    expect(skipImage(file("image/png"))).toBe(false);
+    expect(skipImage(file("image/webp"))).toBe(false);
+  });
+
+  it("never re-encodes a PNG, for either destination", () => {
+    expect(skipImage(file("image/png"))).toBe(true);
+    expect(skipImage({ ...file("image/png"), destination: "vtex" })).toBe(true);
   });
 });
 
@@ -104,10 +88,15 @@ describe("keepEncoded", () => {
     destination: "bucket" as const,
   };
 
-  it("keeps only a smaller result", () => {
-    expect(keepEncoded({ ...facts, encodedSize: 999 })).toBe(true);
-    expect(keepEncoded({ ...facts, encodedSize: 1000 })).toBe(false);
-    expect(keepEncoded({ ...facts, encodedSize: 1500 })).toBe(false);
+  it("keeps only a result at least 10% and 16 KB smaller", () => {
+    const big = { ...facts, originalSize: 1_000_000 };
+    expect(keepEncoded({ ...big, encodedSize: 900_000 })).toBe(true);
+    expect(keepEncoded({ ...big, encodedSize: 900_001 })).toBe(false);
+    expect(keepEncoded({ ...big, encodedSize: 1_500_000 })).toBe(false);
+    // 20% smaller, but only 12 KB saved.
+    const small = { ...facts, originalSize: 60_000 };
+    expect(keepEncoded({ ...small, encodedSize: 48_000 })).toBe(false);
+    expect(keepEncoded({ ...small, encodedSize: 40_000 })).toBe(true);
   });
 
   it("swaps a WebP or AVIF bound for VTEX even when larger", () => {
@@ -157,5 +146,49 @@ describe("videoBitrate", () => {
     expect(videoBitrate(1920, 1080)).toBe(4_000_000);
     expect(videoBitrate(1280, 720)).toBe(1_777_778);
     expect(videoBitrate(160, 90)).toBe(800_000);
+  });
+});
+
+describe("optimizeUpload", () => {
+  const original = globalThis.createImageBitmap;
+  afterEach(() => {
+    globalThis.createImageBitmap = original;
+  });
+  const photo = new File([new Uint8Array(500_000)], "a.jpg", {
+    type: "image/jpeg",
+  });
+
+  it("uploads the original when optimizing fails", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    globalThis.createImageBitmap = () => Promise.reject(new Error("decode"));
+    expect(await optimizeUpload(photo, "bucket", () => {})).toBe(photo);
+    warn.mockRestore();
+  });
+
+  it("uploads the original when optimizing outlasts its timeout", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    globalThis.createImageBitmap = () => new Promise(() => {});
+    expect(await optimizeUpload(photo, "vtex", () => {}, 20)).toBe(photo);
+    expect(String(warn.mock.calls[0]?.[1])).toContain("timed out");
+    warn.mockRestore();
+  });
+
+  it("leaves a WebM untouched", async () => {
+    const webm = new File([new Uint8Array(500_000)], "a.webm", {
+      type: "video/webm",
+    });
+    // With an encoder present, anything but the WebM rule would try (and
+    // here fail) to transcode, which warns.
+    const g = globalThis as { VideoEncoder?: unknown };
+    const encoder = g.VideoEncoder;
+    g.VideoEncoder = class {};
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await optimizeUpload(webm, "bucket", () => {})).toBe(webm);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      g.VideoEncoder = encoder;
+      warn.mockRestore();
+    }
   });
 });
