@@ -51,7 +51,7 @@ import {
   postStatus,
   relationPickerState,
   slugifyTitle,
-  stampPostModified,
+  preparePostWrite,
   uniquePostSlug,
 } from "./blog-data";
 import { POST_STATUS_LABEL, type PostStatusMove } from "./use-post-status-move";
@@ -73,6 +73,8 @@ import {
 } from "@/components/sections-editor/use-save-block";
 import { usePreviewLinkDraftPointer } from "@/components/sections-editor/use-fast-preview-draft-url";
 import { useAutosave } from "./use-autosave";
+import { PostDateField } from "./post-date-field";
+import { localDay, postDateError } from "./post-dates";
 import { SaveStatus } from "./save-status";
 import { BlockDocument } from "./block-document";
 import { asBlocks } from "./block-items";
@@ -176,9 +178,11 @@ function PostEditorForm({
   const [post, setPost, syncPost, saveScheduled] = useAutosave(
     initial,
     (next) => {
+      // Not saved until fixed: the site can't show an update before the publication.
+      if (postDateError(next)) return;
       save.mutate({
         blockKey,
-        data: buildPostBlock(blockKey, stampPostModified(next)),
+        data: buildPostBlock(blockKey, preparePostWrite(next)),
       });
     },
     { isSaving: save.isPending, onSeed: () => save.hold(blockKey) },
@@ -198,7 +202,12 @@ function PostEditorForm({
    * autosave has nothing left to write — and letting it fire would write to a
    * block key the move is about to retire, resurrecting the post's old form.
    */
+  const dateError = postDateError(post);
   const moveStatus = (next: PostStatus) => {
+    if (dateError) {
+      toast.error(t("sandbox.postEditor.dateModifiedBeforeDate"));
+      return;
+    }
     syncPost(post);
     // Built from the form's own copy: a change it never showed is asked.
     void move.apply(blockKey, next, post, () => shownCopy(blockKey));
@@ -284,12 +293,19 @@ function PostEditorForm({
       <div className="absolute inset-x-0 top-0 z-10 bg-background/80 backdrop-blur-sm">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 px-8 py-3">
           <div className="flex items-center gap-3">
-            <SaveStatus
-              isPending={
-                save.isPending || referenceSave.isPending || saveScheduled
-              }
-              isError={save.isError || referenceSave.isError}
-            />
+            {dateError ? (
+              <span className="flex items-center gap-1.5 text-xs text-destructive">
+                <AlertCircle size={13} />
+                {t("sandbox.postEditor.notSavedDates")}
+              </span>
+            ) : (
+              <SaveStatus
+                isPending={
+                  save.isPending || referenceSave.isPending || saveScheduled
+                }
+                isError={save.isError || referenceSave.isError}
+              />
+            )}
             {hasErrors && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -688,17 +704,6 @@ function PostSettings({
             </p>
           )}
         </div>
-        <StringField
-          schema={{
-            type: "string",
-            format: "date",
-            title: t("sandbox.postEditor.dateLabel"),
-          }}
-          value={str(post.date)}
-          onChange={(v) => onChange("date", v)}
-          path="post-date"
-          label={t("sandbox.postEditor.dateLabel")}
-        />
         {/* The blog app's `readTime`, in minutes — nothing computes it, so an
             empty value means the site shows no estimate. */}
         <NumberField
@@ -710,6 +715,39 @@ function PostSettings({
           onChange={(v) => onChange("readTime", v)}
           path="post-read-time"
           label={t("sandbox.postEditor.readTimeLabel")}
+        />
+      </div>
+      {/* Editorial dates, stored as bare days. `dateModified` changes only
+          here: a save never stamps it. */}
+      <div className="grid grid-cols-2 gap-4">
+        <PostDateField
+          id="post-date"
+          label={t("sandbox.postEditor.dateLabel")}
+          value={post.date}
+          onChange={(v) => onChange("date", v)}
+        />
+        <PostDateField
+          id="post-date-modified"
+          label={t("sandbox.postEditor.dateModifiedLabel")}
+          value={post.dateModified}
+          onChange={(v) => onChange("dateModified", v)}
+          error={
+            postDateError(post)
+              ? t("sandbox.postEditor.dateModifiedBeforeDate")
+              : null
+          }
+          footer={
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-xs"
+              disabled={str(post.dateModified) === localDay(new Date())}
+              onClick={() => onChange("dateModified", localDay(new Date()))}
+            >
+              {t("sandbox.postEditor.markUpdatedToday")}
+            </Button>
+          }
         />
       </div>
       {/* Cover image + its alt text: `alt` is the blog app's alt for `image`,

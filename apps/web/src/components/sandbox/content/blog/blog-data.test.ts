@@ -33,7 +33,7 @@ import {
   filledTerms,
   selectBrandEvidence,
   setPostStatus,
-  stampPostModified,
+  preparePostWrite,
   scanCampaigns,
   buildCampaignBlock,
   emptyCampaign,
@@ -1472,20 +1472,34 @@ describe("relationPickerState", () => {
   });
 });
 
-describe("stampPostModified", () => {
-  test("sets dateModified to an ISO date-time, preserving other fields", () => {
-    const next = stampPostModified({ title: "P", slug: "p" });
-    expect(next.title).toBe("P");
-    expect(next.slug).toBe("p");
-    expect(typeof next.dateModified).toBe("string");
-    const stamp = String(next.dateModified);
-    expect(new Date(stamp).toISOString()).toBe(stamp);
+describe("preparePostWrite", () => {
+  test("never stamps dateModified", () => {
+    expect(preparePostWrite({ title: "P", slug: "p" })).toEqual({
+      title: "P",
+      slug: "p",
+    });
+    expect(
+      preparePostWrite({ date: "2026-10-21", dateModified: "2026-11-02" })
+        .dateModified,
+    ).toBe("2026-11-02");
+  });
+
+  test("stores ISO dates as the bare day they stand for", () => {
+    const next = preparePostWrite({
+      date: "2026-10-21T00:00:00.000Z",
+      dateModified: "2026-10-21",
+    });
+    expect(next.date).toBe("2026-10-21");
+  });
+
+  test("renames legacy statuses", () => {
+    expect(preparePostWrite({ status: "idea" }).status).not.toBe("idea");
   });
 
   test("does not mutate the input payload", () => {
-    const payload = { title: "P" };
-    stampPostModified(payload);
-    expect(payload).toEqual({ title: "P" });
+    const payload = { title: "P", date: "2026-10-21T00:00:00.000Z" };
+    preparePostWrite(payload);
+    expect(payload).toEqual({ title: "P", date: "2026-10-21T00:00:00.000Z" });
   });
 });
 

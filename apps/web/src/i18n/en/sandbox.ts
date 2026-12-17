@@ -975,7 +975,14 @@ export const sandbox = {
     "Describes the image for screen readers and when it fails to load. Empty: the post title is used.",
   "sandbox.postEditor.coverAltLabel": "Cover image alt text",
   "sandbox.postEditor.coverImageLabel": "Cover image",
-  "sandbox.postEditor.dateLabel": "Date",
+  "sandbox.postEditor.dateLabel": "Publication date",
+  "sandbox.postEditor.dateModifiedLabel": "Update date",
+  "sandbox.postEditor.markUpdatedToday": "Mark as updated today",
+  "sandbox.postEditor.dateModifiedBeforeDate":
+    "The update date is before the publication date. Fix it to save the post.",
+  "sandbox.postEditor.notSavedDates": "Not saved: check the dates",
+  "sandbox.postEditor.dateInvalid": "Not a valid date. Use DD/MM/YYYY.",
+  "sandbox.postEditor.datePlaceholder": "DD/MM/YYYY",
   "sandbox.postEditor.deletePost": "Delete post",
   "sandbox.postEditor.deletePostCancel": "Cancel",
   "sandbox.postEditor.deletePostConfirmBody":
