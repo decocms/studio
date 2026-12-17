@@ -34,6 +34,11 @@ const maxDispatchBodyBytes = 32 * 1024 * 1024
 // `SANDBOX_GONE_TERMINAL_CODE` in packages/sandbox/dispatch/error-codes.ts.
 const sandboxGoneCode = "sandbox_gone"
 
+// Terminal code for a BODY that ended because its client asked to hand the run
+// to another one (HandleDetach). The run itself keeps going. TypeScript half:
+// `DETACHED_TERMINAL_CODE` in packages/sandbox/dispatch/error-codes.ts.
+const detachedCode = "detached"
+
 // How long a takeover waits for the run it displaced to actually exit before
 // starting the new one. The displaced harness holds `claude` processes writing
 // into the checkout the new run is about to read, so overlapping them is how
@@ -252,6 +257,23 @@ func (a *activeRun) detach(body *bodyWriter) {
 	if a.sink == body {
 		a.detachLocked()
 	}
+}
+
+// handOff ends the attached client's body with a `detached` terminal and keeps
+// the run going. Unlike a dropped connection it loses nothing: under `a.mu`,
+// every frame is either before the terminal, where the leaving client reads it,
+// or in `pending`, where the next one does. False when no client is attached.
+func (a *activeRun) handOff() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sink == nil {
+		return false
+	}
+	sink := a.sink
+	sink.write(terminalFrame(detachedCode, "the client handed this run off"))
+	a.detachLocked()
+	close(sink.released)
+	return true
 }
 
 func (a *activeRun) detachLocked() {
@@ -555,11 +577,13 @@ type bodyWriter struct {
 	w       http.ResponseWriter
 	flusher http.Flusher
 	failed  bool
+	// released closes when the run no longer needs this body (handOff).
+	released chan struct{}
 }
 
 func newBodyWriter(w http.ResponseWriter) *bodyWriter {
 	flusher, _ := w.(http.Flusher)
-	return &bodyWriter{w: w, flusher: flusher}
+	return &bodyWriter{w: w, flusher: flusher, released: make(chan struct{})}
 }
 
 func (b *bodyWriter) write(data []byte) bool {
@@ -750,6 +774,9 @@ func (reg *Registry) HandleDispatch(w http.ResponseWriter, r *http.Request, deps
 
 	select {
 	case <-entry.done:
+	case <-sink.released:
+		slog.Info("dispatch handed off; run continues detached",
+			"harness", harnessId, "run_id", runId)
 	case <-r.Context().Done():
 		// This client left; the run has NOT. Detach before returning — net/http
 		// forbids touching the ResponseWriter afterwards — and the harness
@@ -1032,6 +1059,25 @@ func (reg *Registry) HandleCancel(w http.ResponseWriter, r *http.Request, tokenF
 	}
 	reg.tombstones[runId] = time.Now().Add(tombstoneTTL)
 	reg.mu.Unlock()
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.WriteHeader(204)
+}
+
+// HandleDetach lets a client that is going away leave a run without losing or
+// stopping it (POST /_sandbox/runs/{runId}/detach): its dispatch body ends with
+// a `detached` terminal, and the next dispatch of the same runId reattaches.
+func (reg *Registry) HandleDetach(w http.ResponseWriter, r *http.Request, tokenFn func() string) {
+	if !auth.TokenOK(r, tokenFn()) {
+		jsonError(w, 401, map[string]string{"error": "unauthorized"})
+		return
+	}
+	reg.mu.Lock()
+	entry := reg.activeRuns[r.PathValue("runId")]
+	reg.mu.Unlock()
+	if entry == nil || !entry.handOff() {
+		jsonError(w, 409, map[string]string{"error": "not_attached"})
+		return
+	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.WriteHeader(204)
 }

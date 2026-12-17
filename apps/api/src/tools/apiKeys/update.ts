@@ -98,7 +98,7 @@ export const API_KEY_UPDATE = defineTool({
       item: {
         id: result.id,
         name: result.name ?? input.name ?? "Unnamed Key", // Fallback if name is null
-        userId: result.userId,
+        userId: result.referenceId,
         permissions: result.permissions ?? {},
         expiresAt: result.expiresAt
           ? result.expiresAt instanceof Date

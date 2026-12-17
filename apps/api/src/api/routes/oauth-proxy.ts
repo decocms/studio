@@ -13,7 +13,7 @@
  */
 
 import { Hono } from "hono";
-import { oAuthProtectedResourceMetadata } from "better-auth/plugins";
+import { mcpProtectedResourceMetadata } from "../../auth/mcp-oauth";
 import { ContextFactory } from "../../core/context-factory";
 import type { StudioContext } from "../../core/studio-context";
 import { auth } from "../../auth";
@@ -404,15 +404,14 @@ function protectedResourceUrlFromDiscovery(url: URL): string {
 }
 
 async function studioProtectedResourceMetadata(
-  request: Request,
   resource?: string,
 ): Promise<Response> {
-  const res = await oAuthProtectedResourceMetadata(auth)(request);
-  const data = (await res.json()) as Record<string, unknown>;
+  const { options } = await auth.$context;
+  const data = mcpProtectedResourceMetadata(String(options.baseURL));
   if (resource) {
     data.resource = resource;
   }
-  return Response.json(data, res);
+  return Response.json(data);
 }
 
 /**
@@ -503,7 +502,6 @@ export const protectedResourceMetadataHandler = async (c: {
   // instead of falling through to a connection lookup for id "self".
   if (connectionId === "self") {
     return studioProtectedResourceMetadata(
-      c.req.raw,
       protectedResourceUrlFromDiscovery(requestUrl),
     );
   }
@@ -524,7 +522,6 @@ export const protectedResourceMetadataHandler = async (c: {
   // the same `resource` override as the `self` branch above.
   if (connectionUrl.startsWith("virtual://")) {
     return studioProtectedResourceMetadata(
-      c.req.raw,
       protectedResourceUrlFromDiscovery(requestUrl),
     );
   }

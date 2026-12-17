@@ -1,6 +1,6 @@
 {
   "name": "@decocms/sandbox",
-  "version": "1.119.5",
+  "version": "1.120.0",
   "private": true,
   "type": "module",
   "description": "Sandbox runtime for isolated Studio tool execution",

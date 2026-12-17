@@ -22,17 +22,16 @@ import { useProjectContext } from "@/sdk";
 
 type OrgClient = typeof authClient.organization;
 
-type Params<K extends keyof OrgClient> = OrgClient[K] extends (
-  args: infer A,
-  ...rest: unknown[]
-) => unknown
-  ? A
+// `never[]`: every method's parameters accept `never`. With `unknown` the
+// precisely typed second argument (fetch options) fails the match.
+type AnyFn = (...args: never[]) => unknown;
+
+type Params<K extends keyof OrgClient> = OrgClient[K] extends AnyFn
+  ? Parameters<OrgClient[K]>[0]
   : never;
 
-type Result<K extends keyof OrgClient> = OrgClient[K] extends (
-  ...args: unknown[]
-) => infer R
-  ? R
+type Result<K extends keyof OrgClient> = OrgClient[K] extends AnyFn
+  ? ReturnType<OrgClient[K]>
   : never;
 
 export function useOrgAuthClient() {
@@ -68,7 +67,6 @@ export function useOrgAuthClient() {
       inviteMember: withBodyOrgId("inviteMember"),
       removeMember: withBodyOrgId("removeMember"),
       updateMemberRole: withBodyOrgId("updateMemberRole"),
-      addMember: withBodyOrgId("addMember"),
       deleteRole: withBodyOrgId("deleteRole"),
       cancelInvitation: withBodyOrgId("cancelInvitation"),
       update: withBodyOrgId("update"),

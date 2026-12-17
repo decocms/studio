@@ -194,7 +194,9 @@ creation, for the user's next run to push. The VM's clone token has expired
 by then, so with a `mintCloneUrl` hook the sweep hands the daemon a fresh one
 before the check and the stop. The VM's metadata names its tenant and repo for
 that mint. On the control plane the hook reads pushed credentials, so the
-provider lists the VMs it checks next to Studio's credential push. The first
+provider lists the VMs it checks next to Studio's credential push. A VM
+that goes silent mid-run is paused and started, then replaced by a fresh clone
+if that did not help. The first
 ensure for an image builds a base snapshot with the image pulled, unless the
 host already called `warm()` (the control plane does when it starts);
 `STUDIO_SANDBOX_FREESTYLE_IMAGE` overrides the default image, which is the

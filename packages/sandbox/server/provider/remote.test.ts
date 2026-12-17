@@ -30,6 +30,7 @@ const calls: string[] = [];
 let ensureFails: Error | null = null;
 let ensureWaitMs = 0;
 let lastEnsureOpts: unknown = null;
+let hostRecovered: "restarted" | undefined;
 const store = new PushedCredentials();
 const TENANT = { orgId: "o1", userId: "u1" };
 const REPO = { connectionId: "c1", repo: "acme/site" };
@@ -59,6 +60,7 @@ const fake = {
       previewUrl: null,
       warmPoolAdopted: true,
       provider: "kubernetes",
+      recovered: hostRecovered,
     };
   },
   daemonEndpoint: async () => {
@@ -222,6 +224,15 @@ describe("RemoteSandboxProvider against the host tools", () => {
     expect(await provider.resolvePreviewUpstreamUrl(HANDLE)).toBe(
       "http://127.0.0.1:1",
     );
+  });
+
+  it("carries what to do about a silent sandbox, and what the host did", async () => {
+    const recover = { step: "restart" as const, silentSince: 1 };
+    hostRecovered = "restarted";
+    const sandbox = await provider.ensure(ID, { recover });
+    hostRecovered = undefined;
+    expect(lastEnsureOpts).toEqual({ recover });
+    expect(sandbox.recovered).toBe("restarted");
   });
 
   it("surfaces a rejected bootstrap as the daemon's own error", async () => {

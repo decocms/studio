@@ -721,6 +721,8 @@ describe("delete", () => {
       exec: async () => ({ statusCode, stdout: "" }),
       delete: async () => void log.push("delete"),
       update: async (o: { slug: string }) => void log.push(`slug=${o.slug}`),
+      firewallRules: async () => ({ rules: [{ id: "f1" }] }),
+      pause: async () => void log.push("pause"),
     };
     const client = {
       vms: {
@@ -736,6 +738,9 @@ describe("delete", () => {
           delete: async (id: string) => void log.push(`rule ${id}`),
         },
       },
+      firewall: {
+        rules: { delete: async (id: string) => void log.push(`cut ${id}`) },
+      },
     } as unknown as Freestyle;
     return { client, log };
   }
@@ -748,11 +753,147 @@ describe("delete", () => {
     provider.close();
   });
 
-  test("detaches a VM whose shutdown sync is not confirmed", async () => {
+  test("detaches a VM whose shutdown sync is not confirmed, off the network and paused", async () => {
     const { client, log } = vmWithShutdown(1);
     const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
     await provider.delete("h");
-    expect(log).toEqual(["rule r1", "slug="]);
+    expect(log).toEqual(["cut f1", "rule r1", "slug=", "pause"]);
+    provider.close();
+  });
+});
+
+describe("ensure with recover", () => {
+  const silentSince = Date.now() - 90_000;
+  /** One VM under the handle, whose daemon answers /health only if `healthy`. */
+  function silentVm(opts: { createdAt: number; healthy?: boolean }) {
+    const log: string[] = [];
+    let held = true;
+    let state = "running";
+    let createdAt = opts.createdAt;
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response("{}", {
+          status: opts.healthy || createdAt !== opts.createdAt ? 200 : 502,
+        }),
+      { preconnect: realFetch.preconnect },
+    );
+    const vm = {
+      data: async () => ({
+        state,
+        metadata: {},
+        createdAt: new Date(createdAt).toISOString(),
+      }),
+      pause: async () => {
+        log.push("pause");
+        state = "paused";
+      },
+      start: async () => {
+        log.push("start");
+        state = "running";
+      },
+      exec: async ({ command }: { command: string }) => {
+        log.push(command === "reboot -f" ? "reboot" : "sync");
+        return { statusCode: 0, stdout: "" };
+      },
+      delete: async () => void log.push("delete"),
+      firewallRules: async () => ({ rules: [{ id: "f1" }] }),
+      update: async () => {
+        log.push("detach");
+        held = false;
+      },
+    };
+    const client = {
+      tls: { rules: { list: async () => ({ rules: [] }) } },
+      firewall: { rules: { delete: async () => void log.push("cut") } },
+      vms: {
+        snapshots: { get: async () => ({}) },
+        get: async () => {
+          if (held) {
+            return { id: "vm-1", metadata: { "studio-daemon-token": "t" } };
+          }
+          throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+        },
+        ref: () => vm,
+        create: async () => {
+          log.push("create");
+          held = true;
+          createdAt = Date.now();
+          return { vm };
+        },
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client,
+      daemonBootTimeoutMs: 50,
+    });
+    return { provider, log };
+  }
+
+  test("a VM that does not come back from its restart is replaced at once", async () => {
+    const { provider, log } = silentVm({ createdAt: silentSince - 1 });
+    const sandbox = await provider.ensure(ID, {
+      recover: { step: "restart", silentSince },
+    });
+    expect(sandbox.recovered).toBe("replaced");
+    expect(log).toEqual([
+      "pause",
+      "start",
+      "reboot",
+      // Exit 0 does not prove the unsaved work was pushed, so it is kept.
+      "sync",
+      "cut",
+      "detach",
+      "pause",
+      "create",
+    ]);
+    provider.close();
+  });
+
+  test.each(["restart", "replace"] as const)(
+    "a VM another run restarted since is not cut off again: %s",
+    async (step) => {
+      const { provider, log } = silentVm({
+        createdAt: silentSince - 1,
+        healthy: true,
+      });
+      await provider.ensure(ID, { recover: { step: "restart", silentSince } });
+      const sandbox = await provider.ensure(ID, {
+        recover: { step, silentSince: silentSince + 1 },
+      });
+      expect(sandbox.recovered).toBe("restarted");
+      expect(log).toEqual(["pause", "start"]);
+      provider.close();
+    },
+  );
+
+  test("only a silence soon after the restart replaces the VM", async () => {
+    const { provider, log } = silentVm({
+      createdAt: silentSince - 1,
+      healthy: true,
+    });
+    const recover = async (step: "restart" | "replace", since: number) =>
+      (await provider.ensure(ID, { recover: { step, silentSince: since } }))
+        .recovered;
+    await recover("restart", silentSince);
+    // The stream lived on for two minutes, so that restart had worked.
+    expect(await recover("replace", Date.now() + 120_000)).toBe("restarted");
+    expect(log).toEqual(["pause", "start", "pause", "start"]);
+    expect(await recover("replace", Date.now() + 1_000)).toBe("replaced");
+    expect(log.slice(4)).toEqual(["sync", "cut", "detach", "pause", "create"]);
+    provider.close();
+  });
+
+  test("a VM another run already put there is left alone", async () => {
+    const { provider, log } = silentVm({
+      createdAt: silentSince + 1,
+      healthy: true,
+    });
+    const sandbox = await provider.ensure(ID, {
+      recover: { step: "replace", silentSince },
+    });
+    expect(sandbox.recovered).toBe("replaced");
+    expect(log).toEqual([]);
     provider.close();
   });
 });
@@ -1846,9 +1987,10 @@ describe("retireIdle", () => {
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = new URL(String(input));
           if (url.pathname.endsWith("/idle")) {
-            return Response.json({
-              idleMs: opts.idleMs ?? Date.now() - lastRequestAt,
-            });
+            const idleMs = opts.idleMs ?? Date.now() - lastRequestAt;
+            // The answer takes time to arrive; that must not read as use.
+            await sleep(5);
+            return Response.json({ idleMs });
           }
           lastRequestAt = Date.now();
           log.push(`config ${url.hostname.split(".")[0]}`);

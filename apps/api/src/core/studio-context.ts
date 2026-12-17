@@ -57,9 +57,10 @@ export type UpdateMemberRoleResult = Awaited<
 export type CreateApiKeyResult = Awaited<
   ReturnType<BetterAuthApi["createApiKey"]>
 >;
+/** The keys of one `/api-key/list` response (it also carries paging fields). */
 export type ListApiKeysResult = Awaited<
   ReturnType<BetterAuthApi["listApiKeys"]>
->;
+>["apiKeys"];
 export type UpdateApiKeyResult = Awaited<
   ReturnType<BetterAuthApi["updateApiKey"]>
 >;

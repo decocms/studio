@@ -2560,15 +2560,15 @@ async function orgShareKeys(
   );
   const creators = await apiKeyCreators(
     ctx.authInstance,
-    keys.flatMap((key) => (key.userId ? [key.userId] : [])),
+    keys.flatMap((key) => (key.referenceId ? [key.referenceId] : [])),
   );
   return {
     keys: keys.flatMap((key) => {
       const shareKey = asShareKey(key, orgId);
       if (!shareKey) return [];
-      const created_by = key.userId
-        ? (creators.get(key.userId) ?? {
-            id: key.userId,
+      const created_by = key.referenceId
+        ? (creators.get(key.referenceId) ?? {
+            id: key.referenceId,
             name: null,
             email: null,
           })

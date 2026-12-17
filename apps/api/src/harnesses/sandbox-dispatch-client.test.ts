@@ -24,6 +24,7 @@ import {
   isUnreachableStatus,
   ndjsonLines,
   pushSandboxEnv,
+  RunDetachedError,
   RunSupersededError,
   SandboxUnreachableError,
 } from "./sandbox-dispatch-client";
@@ -1266,6 +1267,10 @@ describe("errorForTerminal", () => {
 
   // A cancel a human asked for, and a harness that really crashed, are the
   // run's own outcome — continuing either would re-run work that already ended.
+  test("a run this pod left is neither continued here nor failed", () => {
+    expect(errorForTerminal("detached", "")).toBeInstanceOf(RunDetachedError);
+  });
+
   test("a real terminal fails the run", () => {
     for (const code of ["cancelled", "harness_crashed", "bad_input"]) {
       const err = errorForTerminal(code, "why");

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey, organization } from "better-auth/plugins";
+import { apiKey } from "@better-auth/api-key";
+import { organization } from "better-auth/plugins";
 import { createBoundAuthClient } from "../core/context-factory";
 import type { BetterAuthInstance } from "../core/studio-context";
 import { apiKeyForSessionCall } from "./api-key-permissions";
+import { API_KEY_SCHEMA_OPTIONS } from "./schema-options";
 
 const STUDIO = "http://localhost:3000";
 
@@ -27,6 +29,7 @@ async function setup() {
     plugins: [
       organization(),
       apiKey({
+        ...API_KEY_SCHEMA_OPTIONS,
         enableMetadata: true,
         enableSessionForAPIKeys: true,
         customAPIKeyGetter: apiKeyForSessionCall,

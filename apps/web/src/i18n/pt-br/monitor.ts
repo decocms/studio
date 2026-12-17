@@ -560,6 +560,11 @@ export const monitor = {
   "monitor.repos.toggle": "Acompanhar deploys de {repo}",
   "monitor.view.deploys": "Deploys",
   "monitor.connect.firstExperiment": "Criar experimento",
+  "monitor.experiments.earlier.title": "Testes anteriores",
+  "monitor.experiments.earlier.description":
+    "Criados antes de os testes A/B deste site passarem para o conteúdo. Os resultados continuam aqui.",
+  "monitor.experiments.earlier.unreadable":
+    "Não deu para carregar os testes anteriores deste site.",
   "monitor.experiments.external.title":
     "Testes A/B só funcionam em sites na deco",
   "monitor.experiments.external.description":

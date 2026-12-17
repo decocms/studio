@@ -964,7 +964,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     (auth.api.verifyApiKey as unknown as { mockRestore(): void }).mockRestore();
     const verified = await auth.api.verifyApiKey({ body: { key: token } });
     expect(verified.valid).toBe(true);
-    expect(verified.key?.userId).toBe(FOUNDER);
+    expect(verified.key?.referenceId).toBe(FOUNDER);
   });
 
   it("turns off the connections the provisional user made, so its server gets nothing of the new owner's", async () => {

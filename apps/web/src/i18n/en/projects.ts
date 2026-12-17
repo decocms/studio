@@ -15,7 +15,7 @@ export const projects = {
   "projects.card.updated": "Updated {time}",
 
   // Empty state
-  "projects.empty.title": "Your commerce, one project at a time",
+  "projects.empty.title": "Your business, one project at a time",
   "projects.empty.description":
     "A site, an app, a store. Each one keeps its own connections, report and board.",
   "projects.empty.readOnly": "Ask an admin to create the first project.",

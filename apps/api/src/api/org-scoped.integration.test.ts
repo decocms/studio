@@ -45,7 +45,7 @@ function mockApiKey(userId: string, orgId: string, orgSlug: string) {
     key: {
       id: "test-key-id",
       name: "Test API Key",
-      userId,
+      referenceId: userId,
       // No permissions field — we don't need RBAC for the routes under test.
       // The handlers only check that ctx.organization.id is set + a real
       // connection exists.

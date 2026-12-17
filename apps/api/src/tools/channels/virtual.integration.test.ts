@@ -1710,7 +1710,7 @@ describe("a channel added with a share key", () => {
       valid: true,
       key: {
         id: KEY_ID,
-        userId: OWNER_USER,
+        referenceId: OWNER_USER,
         permissions: { self: READ_TOOLS },
         metadata: { organization: { id: OWNER } },
       },
