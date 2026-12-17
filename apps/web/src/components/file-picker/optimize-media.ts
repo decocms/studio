@@ -17,7 +17,8 @@
  * Videos: H.264 MP4 with the index first (playback starts before the whole
  * file arrives), capped at MAX_VIDEO_SIDE, kept only when clearly smaller.
  * Audio is kept: the field cannot tell whether the site renders the video
- * muted, and an editor can unmute it later. WebM goes as is.
+ * muted, and an editor can unmute it later. WebM goes as is to a bucket; to
+ * VTEX, which stores only MP4, every video becomes MP4.
  *
  * Optimizing that outlasts its timeout is dropped and the original goes.
  */
@@ -201,10 +202,12 @@ async function optimizeImage(
 /**
  * The transcoded video, or the original when this browser has no H.264
  * WebCodecs encoder (Firefox on some systems), when a track could not be
- * carried over, or when the result is not clearly smaller. `stop` cancels it.
+ * carried over, or when the result is not clearly smaller (to VTEX, a video
+ * that was not MP4 keeps the MP4 anyway). `stop` cancels it.
  */
 async function optimizeVideo(
   file: File,
+  destination: UploadDestination,
   onProgress: (progress: number) => void,
   stop: AbortSignal,
 ): Promise<File> {
@@ -262,7 +265,8 @@ async function optimizeVideo(
     // <source>, and an AV1 WebM must never be a bare `video/webm` first
     // source: iOS 26.4/26.5 picks it, stalls at readyState 1 and never falls
     // back to the MP4.
-    return bytes && worthKeeping(file.size, bytes.byteLength)
+    const mustConvert = destination === "vtex" && file.type !== "video/mp4";
+    return bytes && (mustConvert || worthKeeping(file.size, bytes.byteLength))
       ? new File([bytes], renamed(file.name, "video/mp4"), {
           type: "video/mp4",
         })
@@ -283,15 +287,18 @@ export async function optimizeUpload(
   timeoutMs?: number,
 ): Promise<File> {
   const isImage = file.type.startsWith("image/");
-  // WebM is uploaded as picked: re-encoding it to MP4 would change its format.
-  const isVideo = file.type.startsWith("video/") && file.type !== "video/webm";
+  // To a bucket, WebM is uploaded as picked: re-encoding it to MP4 would
+  // change its format. VTEX takes only MP4, so there it is converted.
+  const isVideo =
+    file.type.startsWith("video/") &&
+    (destination === "vtex" || file.type !== "video/webm");
   if (!isImage && !isVideo) return file;
   const stop = new AbortController();
   try {
     return await Promise.race([
       isImage
         ? optimizeImage(file, destination)
-        : optimizeVideo(file, onVideoProgress, stop.signal),
+        : optimizeVideo(file, destination, onVideoProgress, stop.signal),
       sleep(timeoutMs ?? (isImage ? IMAGE_TIMEOUT_MS : VIDEO_TIMEOUT_MS), {
         signal: stop.signal,
       }).then(() => {

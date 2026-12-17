@@ -393,7 +393,7 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "CMS image uploads of a project with exactly one VTEX connection go to that store's VTEX File Manager through the connection's VTEX_FILE_MANAGER_UPLOAD tool, and so do MP4 videos up to 4 MB (played through the connection's /media route); other videos stay in Studio's storage, and any refusal or failure saves there too. Off by default: turn it on only for orgs whose VTEX key has the \"Upload Image\" License Manager resource.",
+      "CMS images (up to 4 MB) and MP4 videos (up to 30 MB) of a project with exactly one VTEX connection go straight to that store's VTEX File Manager through the connection (raw upload, authorized as its VTEX_FILE_MANAGER_UPLOAD tool); videos play through the connection's /media route. Other files, and any refusal or failure, save to Studio's storage. Off by default: turn it on only for orgs whose VTEX key has the \"Upload Image\" License Manager resource.",
     ),
   hide_default_blog_blocks: z
     .boolean()

@@ -3,7 +3,6 @@ import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import type { FileConfigContext } from "@/file-storage/file-config-s3";
 import { headObjectContentType } from "@/file-storage/file-config-s3";
-import type { ToolResult } from "@/file-storage/vtex-file-manager";
 import { createFileUploadRoutes } from "./file-uploads";
 
 /** A minimal S3: PUT stores an object, HEAD/GET read it back. */
@@ -79,8 +78,9 @@ interface Setup {
   vtexTool?: (
     connection: unknown,
     ctx: unknown,
-    args: Record<string, unknown>,
-  ) => Promise<ToolResult>;
+    bytes: Uint8Array,
+    filename: string,
+  ) => Promise<Response>;
 }
 
 function createApp(setup: Setup = {}) {
@@ -107,7 +107,8 @@ function createApp(setup: Setup = {}) {
   app.route(
     "/",
     createFileUploadRoutes({
-      callVtexTool: setup.vtexTool ?? (async () => ({ isError: true })),
+      sendVtexFile:
+        setup.vtexTool ?? (async () => new Response(null, { status: 502 })),
     }),
   );
   return app;
@@ -252,24 +253,24 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
   const fileUrl =
     "https://storea.vtexassets.com/assets/vtex.file-manager-graphql/images/0b3c7a8e-1f2d-4c5b-9a6e-7d8f9e0a1b2c___0123456789abcdef0123456789abcdef.png";
 
-  let calls: Record<string, unknown>[] = [];
-  /** The VTEX connection's tool answers `result`; every call is recorded. */
-  function vtexAnswers(result: ToolResult | Error) {
+  let calls: { bytes: Uint8Array; filename: string }[] = [];
+  /** The VTEX connection's upload route answers `result`; every call is recorded. */
+  function vtexAnswers(result: (() => Response) | Error) {
     calls = [];
     return async (
       _connection: unknown,
       _ctx: unknown,
-      args: Record<string, unknown>,
+      bytes: Uint8Array,
+      filename: string,
     ) => {
-      calls.push(args);
+      calls.push({ bytes, filename });
       if (result instanceof Error) throw result;
-      return result;
+      return result();
     };
   }
-  const refusal = (text: string): ToolResult => ({
-    isError: true,
-    content: [{ type: "text", text }],
-  });
+  const stored = (url: string) => () => Response.json({ fileUrl: url });
+  const refusal = (error: string) => () =>
+    Response.json({ error }, { status: 403 });
   // A function: the bucket's endpoint exists once the mock S3 is up.
   const ready = (vtexTool: Setup["vtexTool"]): Setup => ({
     config: fileConfig({ credentialType: "managed", siteSlug: "storefront" }),
@@ -288,18 +289,15 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       "filename=hero.png&project=proj-1",
       PNG,
       "image/png",
-      ready(vtexAnswers({ structuredContent: { fileUrl } })),
+      ready(vtexAnswers(stored(fileUrl))),
     );
     expect(status).toBe(200);
     expect(json.publicUrl).toBe(fileUrl);
     expect(json.vtex).toBe("uploaded");
     expect(objects.has(json.key)).toBe(false);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.mimeType).toBe("image/png");
     expect(calls[0]!.filename).toEndWith(".png");
-    expect(Buffer.from(String(calls[0]!.contentBase64), "base64")).toEqual(
-      Buffer.from(PNG),
-    );
+    expect(calls[0]!.bytes).toEqual(PNG);
   });
 
   it("saves to the bucket and says why when VTEX refuses the key", async () => {
@@ -341,12 +339,12 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       "filename=clip.mp4&project=proj-1",
       mp4,
       "video/mp4",
-      ready(vtexAnswers({ structuredContent: { fileUrl: videoUrl } })),
+      ready(vtexAnswers(stored(videoUrl))),
     );
     expect(status).toBe(200);
     expect(json.vtex).toBe("uploaded");
     expect(json.publicUrl).toBe(videoUrl);
-    expect(calls[0]!.mimeType).toBe("video/mp4");
+    expect(calls[0]!.filename).toEndWith(".mp4");
     expect(objects.has(json.key)).toBe(false);
   });
 
@@ -358,7 +356,7 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       "filename=clip.webm&project=proj-1",
       webm,
       "video/webm",
-      ready(vtexAnswers({ structuredContent: { fileUrl } })),
+      ready(vtexAnswers(stored(fileUrl))),
     );
     expect(status).toBe(200);
     expect(json.vtex).toBe("unsupported_type");
@@ -372,7 +370,7 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       "filename=doc.pdf&project=proj-1",
       pdf,
       "application/pdf",
-      ready(vtexAnswers({ structuredContent: { fileUrl } })),
+      ready(vtexAnswers(stored(fileUrl))),
     );
     expect(status).toBe(200);
     expect(json.vtex).toBeUndefined();
@@ -387,7 +385,7 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
       "filename=hero.avif&project=proj-1",
       avif,
       "image/avif",
-      ready(vtexAnswers({ structuredContent: { fileUrl } })),
+      ready(vtexAnswers(stored(fileUrl))),
     );
     expect(status).toBe(200);
     expect(json.vtex).toBe("unsupported_type");
@@ -437,7 +435,7 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
         "filename=hero.png&project=proj-1",
         PNG,
         "image/png",
-        setup(ready(vtexAnswers({ structuredContent: { fileUrl } }))),
+        setup(ready(vtexAnswers(stored(fileUrl)))),
       );
       expect(status).toBe(200);
       expect(json.vtex).toBeUndefined();

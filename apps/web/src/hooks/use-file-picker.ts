@@ -171,7 +171,7 @@ async function postUpload(
  * `fallbackConfigId` is the site's managed bucket when the upload targets a
  * client's own one: if that bucket fails, the same file goes there instead, so
  * an upload is never lost to a misconfigured bucket. `virtualMcpId` lets the
- * server send an image or an MP4 up to 4 MB to the project's VTEX store first.
+ * server send an image up to 4 MB or an MP4 up to 30 MB to the project's VTEX store first.
  *
  * A new file is optimized first (see `optimize-media.ts`). When it may reach
  * VTEX, its image format is one VTEX resizes; a replace keeps its bytes, since

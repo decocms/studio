@@ -1,11 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import {
   pickProjectVtexConnection,
-  type ToolResult,
   uploadToVtexFileManager,
-  VTEX_MAX_BYTES,
+  vtexMaxBytes,
   vtexSkipReason,
-  vtexUploadFailure,
 } from "./vtex-file-manager";
 
 const vtex = (accountName: string, extra: Record<string, unknown> = {}) => ({
@@ -63,9 +61,11 @@ describe("vtexSkipReason", () => {
       "image/svg+xml",
       "IMAGE/PNG; charset=binary",
     ]) {
-      expect(vtexSkipReason(type, VTEX_MAX_BYTES)).toBeNull();
+      expect(vtexSkipReason(type, vtexMaxBytes(type))).toBeNull();
     }
-    expect(vtexSkipReason("image/png", VTEX_MAX_BYTES + 1)).toBe("too_large");
+    expect(vtexSkipReason("image/png", vtexMaxBytes("image/png") + 1)).toBe(
+      "too_large",
+    );
   });
 
   it("refuses other video and image types the tool does not take", () => {
@@ -81,78 +81,61 @@ describe("vtexSkipReason", () => {
   });
 });
 
-describe("vtexUploadFailure", () => {
-  it("reads the tool's refusals", () => {
-    expect(
-      vtexUploadFailure(
-        "VTEX File Manager upload failed: Fail to save file (403)",
-      ),
-    ).toBe("missing_permission");
-    expect(vtexUploadFailure("File is larger than 4000000 bytes.")).toBe(
-      "too_large",
-    );
-    expect(
-      vtexUploadFailure('".avif" is not accepted by the VTEX File Manager'),
-    ).toBe("unsupported_type");
-    expect(vtexUploadFailure("Tool VTEX_FILE_MANAGER_UPLOAD not found")).toBe(
-      "failed",
-    );
+describe("vtexMaxBytes", () => {
+  it("takes images up to 4 MB and MP4 up to 30 MB", () => {
+    expect(vtexMaxBytes("image/png")).toBe(4_000_000);
+    expect(vtexMaxBytes("video/mp4; codecs=avc1")).toBe(30_000_000);
+    expect(vtexSkipReason("video/mp4", 30_000_000)).toBeNull();
+    expect(vtexSkipReason("video/mp4", 30_000_001)).toBe("too_large");
+    expect(vtexSkipReason("image/png", 4_000_001)).toBe("too_large");
   });
 });
 
 describe("uploadToVtexFileManager", () => {
-  const file = {
-    bytes: new Uint8Array([1, 2, 3]),
-    filename: "hero.png",
-    contentType: "image/png; charset=binary",
-  };
+  const file = { bytes: new Uint8Array([1, 2, 3]), filename: "hero.png" };
   const fileUrl =
     "https://storea.vtexassets.com/assets/vtex.file-manager-graphql/images/x___0123456789abcdef0123456789abcdef.png";
 
-  it("sends the file as base64 with its name and type, and returns its URL", async () => {
-    let sent: Record<string, unknown> = {};
-    const result = await uploadToVtexFileManager(async (args) => {
-      sent = args;
-      return { structuredContent: { fileUrl } };
+  it("sends the raw bytes and name, and returns the connection's URL", async () => {
+    let sent: [Uint8Array, string] | undefined;
+    const result = await uploadToVtexFileManager(async (bytes, name) => {
+      sent = [bytes, name];
+      return Response.json({ fileUrl });
     }, file);
     expect(result).toEqual({ url: fileUrl });
-    expect(sent).toEqual({
-      filename: "hero.png",
-      contentBase64: "AQID",
-      mimeType: "image/png",
-    });
+    expect(sent).toEqual([file.bytes, "hero.png"]);
   });
 
   it("names each refusal apart from an outage", async () => {
-    const answer = (r: ToolResult | Error) => async () => {
+    const answer = (r: Response | Error) => async () => {
       if (r instanceof Error) throw r;
       return r;
     };
+    const failure = async (r: Response | Error) =>
+      (await uploadToVtexFileManager(answer(r), file)) as { failure: string };
     expect(
-      await uploadToVtexFileManager(
-        answer({
-          isError: true,
-          content: [{ type: "text", text: "Fail to save file (403)" }],
-        }),
-        file,
-      ),
+      await failure(Response.json({ error: "x" }, { status: 403 })),
     ).toEqual({ failure: "missing_permission" });
     expect(
-      await uploadToVtexFileManager(
-        answer(new Error("Request timed out")),
-        file,
-      ),
-    ).toEqual({ failure: "failed" });
+      await failure(Response.json({ error: "x" }, { status: 401 })),
+    ).toEqual({ failure: "missing_permission" });
     expect(
-      await uploadToVtexFileManager(
-        answer({
-          structuredContent: { fileUrl: "http://storea.vtexassets.com/x.png" },
-        }),
-        file,
-      ),
-    ).toEqual({ failure: "failed" });
-    expect(await uploadToVtexFileManager(answer({}), file)).toEqual({
+      await failure(Response.json({ error: "x" }, { status: 413 })),
+    ).toEqual({ failure: "too_large" });
+    expect(
+      await failure(Response.json({ error: "x" }, { status: 415 })),
+    ).toEqual({ failure: "unsupported_type" });
+    expect(await failure(new Response("Not found", { status: 404 }))).toEqual({
       failure: "failed",
     });
+    expect(await failure(new Error("Request timed out"))).toEqual({
+      failure: "failed",
+    });
+    expect(
+      await failure(
+        Response.json({ fileUrl: "http://storea.vtexassets.com/x.png" }),
+      ),
+    ).toEqual({ failure: "failed" });
+    expect(await failure(Response.json({}))).toEqual({ failure: "failed" });
   });
 });

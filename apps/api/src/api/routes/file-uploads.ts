@@ -51,13 +51,13 @@ import {
 import {
   pickProjectVtexConnection,
   uploadToVtexFileManager,
-  VTEX_MAX_BYTES,
+  VTEX_UPLOAD_PATH,
   VTEX_UPLOAD_TOOL,
-  type ToolResult,
+  vtexMaxBytes,
   type VtexUploadOutcome,
   vtexSkipReason,
 } from "@/file-storage/vtex-file-manager";
-import { clientFromConnection } from "@/mcp-clients";
+import { connectionRequest } from "@/mcp-clients/outbound";
 import type { ConnectionEntity } from "@/tools/connection/schema";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 
@@ -103,27 +103,34 @@ async function vtexConnectionFor(
   return projectVtexConnection(ctx, orgId, projectId, siteSlug);
 }
 
-/** Calls the upload tool on the project's VTEX connection, as the editor. */
-type CallVtexTool = (
+/** Sends a file's bytes to the project's VTEX connection, as the editor. */
+type SendVtexFile = (
   connection: ConnectionEntity,
   ctx: StudioContext,
-  args: Record<string, unknown>,
-) => Promise<ToolResult>;
+  bytes: Uint8Array,
+  filename: string,
+) => Promise<Response>;
 
-const callVtexToolAsEditor: CallVtexTool = async (connection, ctx, args) => {
-  // Not super-user: the proxy authorizes this editor on the tool.
-  const client = await clientFromConnection(connection, ctx, false);
-  return client.callTool(
-    { name: VTEX_UPLOAD_TOOL, arguments: args },
-    undefined,
-    { timeout: 60_000 },
+const sendVtexFileAsEditor: SendVtexFile = (connection, ctx, bytes, filename) =>
+  // The raw body, not the tool's base64 arguments: a 30 MB video would not
+  // fit a Worker that way. Authorized as a call of the upload tool.
+  connectionRequest(
+    connection,
+    ctx,
+    VTEX_UPLOAD_TOOL,
+    `${VTEX_UPLOAD_PATH}?filename=${encodeURIComponent(filename)}`,
+    {
+      method: "POST",
+      body: bytes,
+      headers: { "content-type": "application/octet-stream" },
+      signal: AbortSignal.timeout(120_000),
+    },
   );
-};
 
 export const createFileUploadRoutes = ({
-  callVtexTool = callVtexToolAsEditor,
+  sendVtexFile = sendVtexFileAsEditor,
 }: {
-  callVtexTool?: CallVtexTool;
+  sendVtexFile?: SendVtexFile;
 } = {}) => {
   const app = new Hono<{ Variables: Variables }>();
 
@@ -289,16 +296,17 @@ export const createFileUploadRoutes = ({
         // Holds at most the cap + 1 byte: a body the Content-Length
         // understated stops there and goes on to the bucket whole. The bytes
         // stay in memory so a refusal can still save them.
-        const whole = await peekStream(peeked.stream, VTEX_MAX_BYTES + 1);
+        const max = vtexMaxBytes(contentType);
+        const whole = await peekStream(peeked.stream, max + 1);
         s3Body = whole.stream;
-        if (whole.head.byteLength > VTEX_MAX_BYTES) {
+        if (whole.head.byteLength > max) {
           vtex = "too_large";
         } else {
           const bytes = new Uint8Array(whole.head);
           s3Body = bytes;
           const result = await uploadToVtexFileManager(
-            (args) => callVtexTool(connection, ctx, args),
-            { bytes, filename: key.split("/").pop()!, contentType },
+            (body, name) => sendVtexFile(connection, ctx, body, name),
+            { bytes, filename: key.split("/").pop()! },
           );
           if ("url" in result) {
             return c.json({
