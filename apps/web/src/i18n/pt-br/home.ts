@@ -6,6 +6,8 @@ export const home = {
   "home.overview.commented": "{actor} comentou",
   "home.overview.someone": "Alguém",
   "home.overview.forYou": "Pra você",
+  "home.overview.showAll": "Ver todos",
+  "home.overview.showLess": "Ver menos",
   "home.overview.allClearTitle": "Tudo em dia",
   "home.overview.allClearDescription":
     "Quando algo precisar de você, aparece aqui.",

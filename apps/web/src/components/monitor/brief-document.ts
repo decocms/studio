@@ -19,11 +19,16 @@ const CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src 'self'";
 
 /** The frame is as tall as its content, and the page owns the margins.
- *  Figures keep their currency sign on the same line. */
+ *  Figures keep their currency sign on the same line; a long address breaks
+ *  instead of widening its card, except in tables, which scroll. */
 const FLUSH_CSS = `
 html, body { height: auto !important; min-height: 0 !important; margin: 0 !important; overflow: hidden !important; }
 body > :only-child { max-width: none !important; margin: 0 !important; padding: 0 !important; }
+body { overflow-wrap: anywhere; }
+table { overflow-wrap: normal; }
 td.n { white-space: nowrap; }
+body > :only-child > h2:first-child { margin-top: 0 !important; }
+body > :only-child > :last-child { margin-bottom: 0 !important; }
 .tile .v { white-space: nowrap; font-size: 20px; }
 `;
 
@@ -38,16 +43,38 @@ export function pinColorScheme(css: string, dark: boolean): string {
   );
 }
 
+/** `lead` is what comes before the brief's first section, `rest` is from
+ *  there on. */
+export type BriefPart = "lead" | "rest";
+
+/** Leaves only one part in the document. A brief without sections is all
+ *  lead. False when nothing is left. */
+function keepPart(doc: Document, part: BriefPart): boolean {
+  const blocks = (parent: Element) =>
+    [...parent.children].filter((el) => el.tagName !== "STYLE");
+  const [only, ...others] = blocks(doc.body);
+  const content = blocks(only && others.length === 0 ? only : doc.body);
+  const at = content.findIndex(
+    (el, i) => i > 0 && (el.matches("h2") || el.querySelector("h2") !== null),
+  );
+  const split = at === -1 ? content.length : at;
+  const drop = part === "lead" ? content.slice(split) : content.slice(0, split);
+  for (const el of drop) el.remove();
+  return drop.length < content.length || part === "lead";
+}
+
+/** Null when the brief has nothing in that part. */
 export function briefDocument(
   html: string,
-  { dark, fontUrl }: { dark: boolean; fontUrl: string },
-): string {
+  { dark, fontUrl, part }: { dark: boolean; fontUrl: string; part: BriefPart },
+): string | null {
   const doc = new DOMParser().parseFromString(html, "text/html");
   for (const el of doc.querySelectorAll(
     "script, meta[http-equiv], base, link",
   )) {
     el.remove();
   }
+  if (!keepPart(doc, part)) return null;
   for (const link of doc.querySelectorAll("a, area")) {
     const href = link.getAttribute("href") ?? "";
     // A link opens outside the sandbox, so only web addresses may.

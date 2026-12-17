@@ -1,16 +1,20 @@
 import { setupComponentTest } from "../../../test/setup"; // happy-dom (DOMParser)
 setupComponentTest();
 import { describe, expect, test } from "bun:test";
-import { briefDocument, pinColorScheme } from "./brief-document";
+import {
+  briefDocument,
+  type BriefPart,
+  pinColorScheme,
+} from "./brief-document";
 
-const parse = (body: string, dark = false) =>
-  new DOMParser().parseFromString(
-    briefDocument(`<html><head></head><body>${body}</body></html>`, {
-      dark,
-      fontUrl: "https://app.example/inter.woff2",
-    }),
-    "text/html",
-  );
+const render = (body: string, dark = false, part: BriefPart = "lead") =>
+  briefDocument(`<html><head></head><body>${body}</body></html>`, {
+    dark,
+    fontUrl: "https://app.example/inter.woff2",
+    part,
+  });
+const parse = (body: string, dark = false, part: BriefPart = "lead") =>
+  new DOMParser().parseFromString(render(body, dark, part) ?? "", "text/html");
 
 describe("pinColorScheme", () => {
   const css =
@@ -45,6 +49,31 @@ describe("briefDocument", () => {
     expect(web?.getAttribute("rel")).toBe("noopener noreferrer");
     expect(script?.hasAttribute("href")).toBe(false);
     expect(relative?.hasAttribute("href")).toBe(false);
+  });
+
+  test("splits before the first section", () => {
+    const body =
+      "<main><header>Title</header><p>Lede</p><h2>Look at</h2><p>One</p><h2>Sales</h2></main>";
+    const text = (part: BriefPart) =>
+      parse(body, false, part).body.textContent?.trim();
+    expect(text("lead")).toBe("TitleLede");
+    expect(text("rest")).toBe("Look atOneSales");
+  });
+
+  test("splits sections that carry their own heading, without a wrapper", () => {
+    const body =
+      "<style>p{}</style><header><h2>Title</h2></header><section><h2>Sales</h2></section>";
+    expect(parse(body).querySelector("header")).not.toBeNull();
+    expect(parse(body).querySelector("section")).toBeNull();
+    const rest = parse(body, false, "rest");
+    expect(rest.querySelector("header")).toBeNull();
+    expect(rest.querySelector("section")).not.toBeNull();
+    expect(rest.body.querySelector("style")).not.toBeNull();
+  });
+
+  test("a brief without sections is all lead", () => {
+    expect(parse("<p>Text</p>").body.textContent).toBe("Text");
+    expect(render("<p>Text</p>", false, "rest")).toBeNull();
   });
 
   test("pins the stylesheet to the theme", () => {

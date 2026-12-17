@@ -1,7 +1,12 @@
 /** The org's full analysis, one step in from the Overview: the day's brief,
  *  what asks for you and how the agents are doing. */
 
-import { Suspense, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  Suspense,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import interUrl from "@decocms/ui/assets/fonts/InterVariable.woff2?url";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
@@ -21,7 +26,7 @@ import { useT } from "@/i18n/use-t.ts";
 import { authClient } from "@/lib/auth-client";
 import { buildProjectIndex } from "@/lib/project-index";
 import { useProjectContext, useVirtualMCPs } from "@/sdk";
-import { briefDocument, fitBrief } from "./brief-document";
+import { briefDocument, type BriefPart, fitBrief } from "./brief-document";
 import { leaveHeight, settleIn } from "./card-takeover";
 import type { BriefScope, ShownBrief } from "./daily-brief";
 import { DexCard, OverviewLink } from "./dex-card";
@@ -50,53 +55,89 @@ function attachBrief(frame: HTMLIFrameElement | null) {
   };
 }
 
-/** The brief as part of the page: no box, no scroll of its own. */
-function BriefText({ url, title }: { url: string; title: string }) {
-  const t = useT();
-  const { data: html, isPending } = useFileText(url);
+/** One part of the brief as part of the page: no box, no scroll of its own. */
+function BriefFrame({
+  html,
+  title,
+  part,
+}: {
+  html: string;
+  title: string;
+  part: BriefPart;
+}) {
   const dark = useSyncExternalStore(watchTheme, isDark);
-  if (isPending) return <Skeleton className="h-96" />;
-  if (!html) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        {t("monitor.brief.unreadable")}
-      </p>
-    );
-  }
+  const srcDoc = briefDocument(html, {
+    dark,
+    fontUrl: new URL(interUrl, window.location.href).href,
+    part,
+  });
+  if (srcDoc === null) return null;
   return (
     <iframe
       title={title}
-      srcDoc={briefDocument(html, {
-        dark,
-        fontUrl: new URL(interUrl, window.location.href).href,
-      })}
+      srcDoc={srcDoc}
       // An agent wrote this page. No `allow-scripts`, so nothing in it runs;
       // same-origin is only for the app to read its height and color it.
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
       ref={attachBrief}
-      className="block h-96 w-full"
+      className={cn("block w-full", part === "lead" ? "h-48" : "h-96")}
     />
   );
 }
 
-function DailyBrief({ briefs }: { briefs: readonly ShownBrief[] }) {
+/** The day's brief, with the org's own numbers between its opening and its
+ *  first section. */
+function Brief({
+  brief,
+  children,
+}: {
+  brief: ShownBrief;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const readUrl = useOrgFsDownloadUrl(DAILY_BRIEF_VOLUME);
+  const { data: html, isPending } = useFileText(readUrl(brief.path));
+  const title = t("monitor.brief.title");
+  return (
+    <>
+      {isPending ? (
+        <Skeleton className="h-48" />
+      ) : html ? (
+        <BriefFrame html={html} title={title} part="lead" />
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          {t("monitor.brief.unreadable")}
+        </p>
+      )}
+      {children}
+      {html && <BriefFrame html={html} title={title} part="rest" />}
+    </>
+  );
+}
+
+function Analysis({ briefs }: { briefs: readonly ShownBrief[] }) {
   const t = useT();
   const briefDate = useBriefDate();
-  const readUrl = useOrgFsDownloadUrl(DAILY_BRIEF_VOLUME);
   const [scope, setScope] = useState<BriefScope | null>(null);
   const brief = briefs.find((b) => b.scope === scope) ?? briefs[0];
-  if (!brief) return null;
+  const work = (
+    <Suspense fallback={<Loading />}>
+      <OrgWork />
+    </Suspense>
+  );
 
   return (
-    <section className="flex min-w-0 flex-col gap-4">
+    <>
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <h2 className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium text-foreground">
-          {t("monitor.brief.title")}
-          <span className="text-xs font-normal text-muted-foreground">
-            {briefDate(brief)}
-          </span>
-        </h2>
-        {briefs.length > 1 && (
+        <h1 className="flex flex-wrap items-baseline gap-x-2 text-lg font-medium text-foreground">
+          {t("monitor.analysis.title")}
+          {brief && (
+            <span className="text-xs font-normal text-muted-foreground">
+              {briefDate(brief)}
+            </span>
+          )}
+        </h1>
+        {brief && briefs.length > 1 && (
           <ToggleGroup
             type="single"
             variant="segmented"
@@ -115,12 +156,16 @@ function DailyBrief({ briefs }: { briefs: readonly ShownBrief[] }) {
           </ToggleGroup>
         )}
       </div>
-      <BriefText
-        key={brief.path}
-        url={readUrl(brief.path)}
-        title={t("monitor.brief.title")}
-      />
-    </section>
+      {brief ? <Brief brief={brief}>{work}</Brief> : work}
+    </>
+  );
+}
+
+function Loading() {
+  return (
+    <div className="flex h-72 items-center justify-center">
+      <Spinner className="size-5 text-muted-foreground" />
+    </div>
   );
 }
 
@@ -133,7 +178,7 @@ function OrgWork() {
   const inbox = useInboxFeed();
 
   return (
-    <>
+    <div className="flex min-w-0 flex-col gap-6">
       <section className="flex flex-col gap-2">
         <h2 className="flex h-8 items-center text-sm font-medium text-foreground">
           {t("monitor.analysis.agents")}
@@ -146,8 +191,9 @@ function OrgWork() {
         mentions={inbox.updates}
         index={buildProjectIndex(scopableProjects(all))}
         orgSlug={org.slug}
+        compact
       />
-    </>
+    </div>
   );
 }
 
@@ -166,13 +212,7 @@ export function FullAnalysis({
   line: Said[] | "loading" | null;
   onBack: () => void;
 }) {
-  const t = useT();
   const { briefs, settled } = useDailyBriefs();
-  const loading = (
-    <div className="flex h-72 items-center justify-center">
-      <Spinner className="size-5 text-muted-foreground" />
-    </div>
-  );
   return (
     // The Overview's own width, gutters and top, so the card stays put.
     <div className="mx-auto flex min-h-0 w-full max-w-[1200px] flex-1 flex-col px-4 pt-6 pb-6 md:px-10">
@@ -182,28 +222,8 @@ export function FullAnalysis({
         line={line}
         link={<OverviewLink onClick={onBack} />}
       >
-        {/* By its own width, not the window's: the chat can sit beside it. */}
-        <div ref={settleIn} className="@container flex flex-col gap-6 pt-2">
-          <h1 className="text-lg font-medium text-foreground">
-            {t("monitor.analysis.title")}
-          </h1>
-          {!settled ? (
-            loading
-          ) : (
-            <div
-              className={cn(
-                "grid items-start gap-x-8 gap-y-8",
-                briefs.length > 0 && "@4xl:grid-cols-[minmax(0,1fr)_20rem]",
-              )}
-            >
-              <DailyBrief briefs={briefs} />
-              <div className="flex min-w-0 flex-col gap-6">
-                <Suspense fallback={loading}>
-                  <OrgWork />
-                </Suspense>
-              </div>
-            </div>
-          )}
+        <div ref={settleIn} className="flex flex-col gap-6 pt-2">
+          {settled ? <Analysis briefs={briefs} /> : <Loading />}
         </div>
       </DexCard>
     </div>

@@ -4,6 +4,8 @@ export const home = {
   "home.overview.commented": "{actor} commented",
   "home.overview.someone": "Someone",
   "home.overview.forYou": "For you",
+  "home.overview.showAll": "See all",
+  "home.overview.showLess": "See less",
   "home.overview.allClearTitle": "You're all caught up",
   "home.overview.allClearDescription":
     "When something needs you, it shows up here.",

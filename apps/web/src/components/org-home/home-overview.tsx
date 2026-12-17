@@ -4,7 +4,7 @@
  * is moving (a few rhythms).
  */
 
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import {
   Bar,
   BarChart as RechartsBarChart,
@@ -16,6 +16,7 @@ import {
 import { Link } from "@tanstack/react-router";
 import { AlertCircle, CheckCircle, Eye, HelpCircle } from "@untitledui/icons";
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
+import { Button } from "@decocms/ui/components/button.tsx";
 import {
   ChartContainer,
   ChartTooltip,
@@ -152,6 +153,7 @@ export function forYouItems(
 }
 
 const ROWS = 7;
+const COMPACT_ROWS = 4;
 
 function MentionAvatar({ mention }: { mention: InboxTaskUpdate }) {
   const t = useT();
@@ -187,15 +189,20 @@ export function ForYou({
   mentions,
   index,
   orgSlug,
+  compact = false,
 }: {
   waiting: readonly TaskBoardItem[];
   tasks: readonly TaskBoardItem[];
   mentions: readonly InboxTaskUpdate[];
   index: ProjectIndex;
   orgSlug: string;
+  /** Fewer rows, with a button for the others. */
+  compact?: boolean;
 }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   const items = forYouItems(queueRows(waiting, tasks), mentions);
+  const rows = compact ? (open ? items.length : COMPACT_ROWS) : ROWS;
 
   return (
     <section className="@container flex flex-col gap-2 surface p-3">
@@ -223,7 +230,7 @@ export function ForYou({
         </div>
       ) : (
         <div className="flex flex-col">
-          {items.slice(0, ROWS).map((item) => {
+          {items.slice(0, rows).map((item) => {
             const target =
               item.kind === "mention"
                 ? {
@@ -280,6 +287,28 @@ export function ForYou({
               </Link>
             );
           })}
+        </div>
+      )}
+      {compact && items.length > COMPACT_ROWS && (
+        // Open, the list can be long: closing it stays at hand.
+        <div
+          className={cn(
+            "mx-2 w-fit rounded-full bg-card",
+            open && "sticky bottom-3",
+          )}
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            aria-expanded={open}
+            onClick={(e) => {
+              // The rows leave from above the reader: back to the list's top.
+              if (open) e.currentTarget.closest("section")?.scrollIntoView();
+              setOpen(!open);
+            }}
+          >
+            {t(open ? "home.overview.showLess" : "home.overview.showAll")}
+          </Button>
         </div>
       )}
     </section>
