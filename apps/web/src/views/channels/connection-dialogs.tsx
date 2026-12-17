@@ -59,6 +59,7 @@ const SOURCES = [
   "grain",
   "teams",
   "jira",
+  "chat",
 ] as const;
 type Source = (typeof SOURCES)[number];
 
@@ -97,12 +98,16 @@ const isSiteUrl = (value: string) => {
 /**
  * What the form sends, or null while it can't be sent. A worker's source
  * names its account; Jira sends the site's credential, which the server
- * checks against Jira (its error says what was wrong).
+ * checks against Jira (its error says what was wrong); a deco.chat bot
+ * sends only its name, since deco.chat names the bot after its install.
  */
 export function connectInput(
   source: Source,
   fields: ConnectFields,
 ): StudioToolIO["CHANNELS_CONNECTION_CREATE"]["input"] | null {
+  if (source === "chat") {
+    return { source, name: fields.name.trim() || undefined };
+  }
   if (source === "jira") {
     const site_url = fields.siteUrl.trim();
     const email = fields.email.trim();
@@ -145,7 +150,10 @@ export function ConnectDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (secret: Secret) => void;
-  /** A Jira site is connected and its boards picked: open it. */
+  /**
+   * A Jira site is connected and its boards picked, or a deco.chat bot is
+   * made: open it (a bot's setup is on its page).
+   */
   onDone?: (connection: Connection) => void;
 }) {
   const t = useT();
@@ -169,13 +177,17 @@ export function ConnectDialog({
     ) => studio.call("CHANNELS_CONNECTION_CREATE", request),
     onSuccess: async ({ connection, token }) => {
       setFields(EMPTY_FIELDS);
-      // Every source this picker offers gets a token; only Jira gets none.
+      // A worker's source gets a token; Jira and deco.chat get none.
       if (token) {
         onCreated({
           token,
           name: connectionLabel(connection),
           rotated: false,
         });
+      } else if (connection.source === "chat") {
+        // Its webhook URL and bot form are on its page.
+        close(false);
+        onDone?.(connection);
       } else {
         setConnected(connection);
       }
@@ -239,7 +251,9 @@ export function ConnectDialog({
               {t(
                 source === "jira"
                   ? "channels.jira.formDescription"
-                  : "channels.form.description",
+                  : source === "chat"
+                    ? "channels.chat.formDescription"
+                    : "channels.form.description",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -330,6 +344,17 @@ export function ConnectDialog({
                 </p>
               </div>
             </>
+          ) : source === "chat" ? (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="channel-name">{t("channels.form.name")}</Label>
+              <Input
+                id="channel-name"
+                maxLength={200}
+                placeholder="deco.chat bot"
+                value={fields.name}
+                onChange={set("name")}
+              />
+            </div>
           ) : (
             <>
               <div className="flex flex-col gap-2">

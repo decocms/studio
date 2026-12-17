@@ -91,9 +91,18 @@ const KEY = {
   accessToken: "reader_access_token",
   refreshToken: "reader_refresh_token",
   expiresAt: "reader_expires_at",
+  /** The Studio user who connected the reader, and when: what setup shows. */
+  connectedBy: "reader_connected_by",
+  connectedAt: "reader_connected_at",
 } as const;
 
-const READER_TOKENS = [KEY.accessToken, KEY.refreshToken, KEY.expiresAt];
+const READER_TOKENS = [
+  KEY.accessToken,
+  KEY.refreshToken,
+  KEY.expiresAt,
+  KEY.connectedBy,
+  KEY.connectedAt,
+];
 const READER_STATE = [
   KEY.state,
   KEY.stateUser,
@@ -708,6 +717,8 @@ export async function finishReaderConnect(
       [KEY.accessToken]: tokens.access,
       [KEY.refreshToken]: tokens.refresh,
       [KEY.expiresAt]: String(tokens.expiresAt),
+      [KEY.connectedBy]: keptUser,
+      [KEY.connectedAt]: new Date().toISOString(),
     });
     return true;
   } catch (error) {
@@ -774,7 +785,7 @@ const inRoom = (args: readonly string[], share?: readonly string[]) => ({
 const ACTIONS: Record<string, ChatAction> = {
   setup_status: action(
     { scope: "channels:manage", args: [] },
-    "How the channel is set up: the webhook URL to install the bot with in deco.chat (type it as is), whether its id, token and signing secret are saved, and whether a reader is connected.",
+    "How the channel is set up: the webhook URL to install the bot with in deco.chat (type it as is), whether its id, token and signing secret are saved, and whether a reader is connected (with the Studio user id of who connected it, and when).",
     z.object({}).strict(),
     async (ctx, target) => {
       const credential = await credentialOf(ctx, target);
@@ -787,6 +798,12 @@ const ACTIONS: Record<string, ChatAction> = {
         ),
         bot_id: credential[KEY.botId] ?? null,
         reader_connected: !!credential[KEY.accessToken],
+        reader_connected_by: credential[KEY.accessToken]
+          ? (credential[KEY.connectedBy] ?? null)
+          : null,
+        reader_connected_at: credential[KEY.accessToken]
+          ? (credential[KEY.connectedAt] ?? null)
+          : null,
       };
     },
   ),

@@ -546,6 +546,8 @@ describe("the chat provider", () => {
       bot_saved: false,
       bot_id: null,
       reader_connected: false,
+      reader_connected_by: null,
+      reader_connected_at: null,
     });
     await expect(
       call(ctx, "send_message", { conversation_id: ROOM, text: "hi" }),
@@ -714,6 +716,12 @@ describe("the reader", () => {
       reader_refresh_token: "refresh-1",
     });
     expect(store.credential?.reader_state).toBeUndefined();
+    // Setup names the Studio user who connected the reader, and when.
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      reader_connected: true,
+      reader_connected_by: USER,
+      reader_connected_at: expect.any(String),
+    });
     // Used once.
     expect(
       await finishReaderConnect(ctx, TARGET, {
@@ -733,6 +741,16 @@ describe("the reader", () => {
     expect(seen.filter((s) => s.url.endsWith("/oauth/register"))).toHaveLength(
       1,
     );
+
+    // Disconnecting forgets the reader and who connected it.
+    await call(ctx, "disconnect_reader", { confirm: true });
+    expect(store.credential?.reader_access_token).toBeUndefined();
+    expect(store.credential?.reader_connected_by).toBeUndefined();
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      reader_connected: false,
+      reader_connected_by: null,
+      reader_connected_at: null,
+    });
   });
 
   test("the link is finished only by the Studio user who asked for it, and used up by anyone else", async () => {

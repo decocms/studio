@@ -31,17 +31,20 @@ const SKINS: Record<Skin, React.ComponentType<SkinProps>> = {
 /**
  * The skin a source wears. Grain is a call, read as a transcript; Teams has
  * no skin of its own and its chats look most like Google Chat's (a grey
- * bubble with the name and time above it, ours tinted on the right); any
- * other source reads as bubbles.
+ * bubble with the name and time above it, ours tinted on the right); a
+ * deco.chat room (`chat`) is a named room with threads, read like Slack's
+ * flat rows; any other source reads as bubbles.
  */
 export const skinOf = (source: string): Skin =>
   source === "grain"
     ? "transcript"
     : source === "teams"
       ? "gchat"
-      : source in SKINS
-        ? (source as Skin)
-        : "whatsapp";
+      : source === "chat"
+        ? "slack"
+        : source in SKINS
+          ? (source as Skin)
+          : "whatsapp";
 
 export function ChatView({ skin, ...props }: SkinProps & { skin: Skin }) {
   const Drawn = SKINS[skin];

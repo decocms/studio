@@ -5,7 +5,11 @@
  * tile with its initial.
  */
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { MessageChatSquare, VideoRecorder } from "@untitledui/icons";
+import {
+  MessageChatCircle,
+  MessageChatSquare,
+  VideoRecorder,
+} from "@untitledui/icons";
 import type { ReactNode } from "react";
 import { DiscordIcon } from "@/components/icons/discord-icon";
 import { JiraIcon } from "@/components/icons/jira-icon";
@@ -55,6 +59,11 @@ const MARKS: Record<string, { color: string; glyph: ReactNode }> = {
   jira: {
     color: "#0052cc",
     glyph: <JiraIcon className="size-[58%] fill-white" />,
+  },
+  // deco.chat: a chat bubble on deco's dark green.
+  chat: {
+    color: "#07401a",
+    glyph: <MessageChatCircle className="size-[62%]" />,
   },
 };
 

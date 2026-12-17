@@ -13,6 +13,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckSquare,
   ChevronLeft,
   MessageChatSquare,
@@ -46,6 +47,7 @@ import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
+import { ChatPanel } from "./chat-panel.tsx";
 import {
   type Connection,
   connectionLabel,
@@ -536,6 +538,10 @@ function Overview({ connection }: { connection: Connection }) {
         <JiraPanel connection={connection} />
       )}
 
+      {connection.source === "chat" && !connection.virtual && canManage && (
+        <ChatPanel connection={connection} />
+      )}
+
       {/* Where a worker posts with the connection's token; a source read
           with the organization's own integration has none. */}
       {!connection.virtual && connection.credential === "connection-token" && (
@@ -621,6 +627,9 @@ function Reader({
     getNextPageParam: (last) => last.next_before ?? undefined,
   });
   const rows = messages.data?.pages.flatMap((p) => p.messages) ?? [];
+  // Why the source couldn't be read live (a deco.chat room its reader isn't
+  // in): what is shown is only what Studio stored.
+  const notice = messages.data?.pages[0]?.notice;
   const skin = skinOf(connection.source);
   const title = conversationTitle(conversation, conversationId);
   const openLink = (url: string) => window.open(url, "_blank", "noopener");
@@ -668,6 +677,12 @@ function Reader({
           />
         )}
       </header>
+      {notice && (
+        <Alert variant="warning" className="m-3 mb-0 w-auto shrink-0">
+          <AlertTriangle />
+          <AlertDescription className="break-words">{notice}</AlertDescription>
+        </Alert>
+      )}
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col-reverse overflow-y-auto">
           <div className="flex flex-1 flex-col *:flex-1">

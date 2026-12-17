@@ -756,6 +756,9 @@ export const KEYS = {
   // Every list of a connection's conversations, whatever its search and filters.
   channelsConversationLists: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId] as const,
+  // A deco.chat connection's setup (`setup_status`): under its connection's key.
+  channelsChatSetup: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "connection", connectionId, "chat-setup"] as const,
   // A Jira connection's boards (its `board:` conversations), for backfills.
   channelsJiraBoards: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,
