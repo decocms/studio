@@ -60,8 +60,10 @@ export function createChatReaderCallbackRoutes() {
       {
         state,
         code: c.req.query("code") ?? null,
-        // A browser session only: the link is for the person who asked.
-        userId: ctx.auth.user?.id ?? null,
+        // A browser session only (no key or bearer): the link is for the
+        // person who asked.
+        userId:
+          ctx.auth.method === "session" ? (ctx.auth.user?.id ?? null) : null,
       },
     );
     return connected
