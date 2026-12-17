@@ -245,7 +245,12 @@ async function optimizeVideo(
     await conversion.execute();
     const bytes = output.target.buffer;
     // Extension point (WebM sibling): a second Output with WebmOutputFormat
-    // would be encoded here and uploaded next to this MP4, never instead of it.
+    // would be encoded here and uploaded next to this MP4, never instead of
+    // it. Its <source> must declare codecs in `type` (e.g.
+    // `video/webm; codecs="vp09.00.30.08"`), the H.264 MP4 must be the last
+    // <source>, and an AV1 WebM must never be a bare `video/webm` first
+    // source: iOS 26.4/26.5 picks it, stalls at readyState 1 and never falls
+    // back to the MP4.
     return bytes && bytes.byteLength < file.size
       ? new File([bytes], renamed(file.name, "video/mp4"), {
           type: "video/mp4",
