@@ -8,8 +8,8 @@
  * above: a spine from the face curls up to a small face, "@author" and the
  * start of that line. A coding agent's line has its provider's tile (Claude's
  * orange ✻, Codex's black ◎…) and its name in that colour. A thread is a
- * card under the line that started it: its title, "3 replies · last reply
- * 5m ago" and an arrow. The day is a small label between two rules.
+ * card under the line that started it: its title, "3 replies · Last reply
+ * 17:42" and an arrow. The day is a small label between two rules.
  */
 import { ArrowRight } from "@untitledui/icons";
 import { cn } from "@decocms/ui/lib/utils.ts";
@@ -73,7 +73,7 @@ export const plainQuote = (text: string | null | undefined) =>
   (text ?? "")
     .replace(/```[^`]*```/g, " ")
     .replace(/\*\*|__|~~|`/g, "")
-    .replace(/^\s*(?:#{1,6}|>|[-*•]|\d+[.)])\s+/gm, "")
+    .replace(/^[ \t]*(?:#{1,6}|>|[-*•]|\d+[.)])[ \t]+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -297,7 +297,7 @@ function ThreadCard({
       : t("channelSkins.replies", { count: thread.count })
     : null;
   const last = thread.lastTs
-    ? t("channelSkins.lastReply", { time: hhmm(f.locale, thread.lastTs) })
+    ? t("channelSkins.lastReply", { time: f.chatStamp(thread.lastTs) })
     : null;
   return (
     <button

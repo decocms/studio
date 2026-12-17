@@ -730,7 +730,9 @@ function Reader({
                         <ChatText
                           text={m.text ?? ""}
                           open={openLink}
-                          markdown={skin === "jira" || undefined}
+                          markdown={
+                            skin === "jira" || skin === "chat" || undefined
+                          }
                           handles={skin === "chat" || undefined}
                         />
                       )

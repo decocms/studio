@@ -36,12 +36,15 @@ describe("agentProvider", () => {
 });
 
 describe("plainQuote", () => {
-  test("cuts a quoted line to plain text, without markdown marks", () => {
+  test("cuts a quoted line to plain text, without markdown marks, fast", () => {
     expect(
       plainQuote(
         "**Open this week**\n- Checkout copy\n- Fix the `invoice_total`",
       ),
     ).toBe("Open this week Checkout copy Fix the invoice_total");
+    const started = performance.now();
+    plainQuote(`x${"\n".repeat(100_000)}x`);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });
 
@@ -133,6 +136,14 @@ describe("ChatText handles", () => {
     const mention = on.container.querySelector(".sk-mention");
     expect(mention?.textContent).toBe("@claude-3");
     expect(on.container.querySelectorAll(".sk-mention")).toHaveLength(1);
+    // A package scope is no mention.
+    const scope = render(<ChatText text="npm i @types/node" handles />);
+    expect(scope.container.querySelector(".sk-mention")).toBeNull();
+    // A link after an @ stays a link.
+    const link = render(
+      <ChatText text="ping @https://example.com/a" handles />,
+    );
+    expect(link.container.querySelector("a")).not.toBeNull();
     const off = render(<ChatText text="@claude-3 look" />);
     expect(off.container.querySelector(".sk-mention")).toBeNull();
     expect(off.container.textContent).toBe("@claude-3 look");

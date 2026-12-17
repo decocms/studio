@@ -226,19 +226,28 @@ const decode = (s: string) =>
  * and no space just inside, so "2 * 3 * 4" and snake_case stay as written;
  * an address is taken whole before any mark (a `*` inside a URL is the URL's).
  */
-const TOKEN = new RegExp(
+const MARKS = [
+  /`(?<code>[^`\n]+)`/,
+  /<(?<entity>(?:[@#!]|https?:\/\/|mailto:|tel:)[^<>\s|][^<>]*)>/,
+  /\[(?<label>[^\]\n]+)\]\((?<href>https?:\/\/[^)\s]+)\)/,
+  /(?<url>https?:\/\/[^\s<>]+[^\s<>.,;:!?)\]])/,
+  /\*\*(?=\S)(?<strong>[^\n]*?\S)\*\*/,
+  /~~(?=\S)(?<del>[^\n]*?\S)~~/,
+  /(?<![\w*])\*(?=\S)(?<star>[^*\n]*\S)\*(?![\w*])/,
+  /(?<![\w_])_(?=\S)(?<em>[^_\n]*\S)_(?![\w_])/,
+  /(?<![\w~])~(?=\S)(?<strike>[^~\n]*\S)~(?![\w~])/,
+];
+const TOKEN = new RegExp(MARKS.map((r) => r.source).join("|"), "g");
+/**
+ * The same, plus a plain @handle (deco.chat): not an email's (nothing
+ * word-like right before it), a path's (`@types/node`) or a link's
+ * (`@https://…`, which stays a link).
+ * Only where `handles` is asked for, so no other skin tokenizes differently.
+ */
+const TOKEN_HANDLES = new RegExp(
   [
-    /`(?<code>[^`\n]+)`/,
-    /<(?<entity>(?:[@#!]|https?:\/\/|mailto:|tel:)[^<>\s|][^<>]*)>/,
-    /\[(?<label>[^\]\n]+)\]\((?<href>https?:\/\/[^)\s]+)\)/,
-    /(?<url>https?:\/\/[^\s<>]+[^\s<>.,;:!?)\]])/,
-    /\*\*(?=\S)(?<strong>[^\n]*?\S)\*\*/,
-    /~~(?=\S)(?<del>[^\n]*?\S)~~/,
-    /(?<![\w*])\*(?=\S)(?<star>[^*\n]*\S)\*(?![\w*])/,
-    /(?<![\w_])_(?=\S)(?<em>[^_\n]*\S)_(?![\w_])/,
-    /(?<![\w~])~(?=\S)(?<strike>[^~\n]*\S)~(?![\w~])/,
-    // A plain @handle, not an email's: nothing word-like right before it.
-    /(?<![\w@.])@(?<handle>\w[\w-]*(?:\.\w[\w-]*)*)/,
+    ...MARKS,
+    /(?<![\w@.+])@(?<handle>\w[\w-]*(?:\.\w[\w-]*)*)(?![\w.-]*(?:\/|:\/\/))/,
   ]
     .map((r) => r.source)
     .join("|"),
@@ -248,7 +257,7 @@ const TOKEN = new RegExp(
 function inline(text: string, ctx: Ctx, prefix = ""): ReactNode[] {
   const out: ReactNode[] = [];
   let at = 0;
-  for (const m of text.matchAll(TOKEN)) {
+  for (const m of text.matchAll(ctx.handles ? TOKEN_HANDLES : TOKEN)) {
     const i = m.index ?? 0;
     if (i > at) out.push(decode(text.slice(at, i)));
     const g = m.groups ?? {};
@@ -275,13 +284,9 @@ function inline(text: string, ctx: Ctx, prefix = ""): ReactNode[] {
       );
     else if (g.handle)
       out.push(
-        ctx.handles ? (
-          <span key={key} className="sk-mention">
-            @{g.handle}
-          </span>
-        ) : (
-          m[0]
-        ),
+        <span key={key} className="sk-mention">
+          @{g.handle}
+        </span>,
       );
     at = i + m[0].length;
   }

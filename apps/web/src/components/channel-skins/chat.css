@@ -634,8 +634,10 @@
   --sk-agent-codex: #ececec;
   --sk-agent-codex-text: #ececec;
   --sk-agent-gemini-text: #7c9ef5;
+  --sk-agent-cursor: #4a4a4a;
   --sk-agent-cursor-text: #d4d4d4;
   --sk-agent-copilot-text: #a98bf0;
+  --sk-agent-opencode: #4a4545;
   --sk-agent-opencode-text: #d4d4d4;
 }
 .dark [data-skin="chat"] [data-agent="codex"] {
