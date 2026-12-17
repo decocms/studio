@@ -84,6 +84,8 @@ const KEY = {
   clientId: "reader_client_id",
   redirectUri: "reader_redirect_uri",
   state: "reader_state",
+  /** The Studio user who asked for the link: only their session finishes it. */
+  stateUser: "reader_state_user",
   verifier: "reader_verifier",
   stateExpiresAt: "reader_state_expires_at",
   accessToken: "reader_access_token",
@@ -92,7 +94,12 @@ const KEY = {
 } as const;
 
 const READER_TOKENS = [KEY.accessToken, KEY.refreshToken, KEY.expiresAt];
-const READER_STATE = [KEY.state, KEY.verifier, KEY.stateExpiresAt];
+const READER_STATE = [
+  KEY.state,
+  KEY.stateUser,
+  KEY.verifier,
+  KEY.stateExpiresAt,
+];
 
 export const webhookUrl = (baseUrl: string, connectionId: string) =>
   `${baseUrl.replace(/\/+$/, "")}/api/_channels/native/chat/${encodeURIComponent(connectionId)}/webhook`;
@@ -611,9 +618,15 @@ async function readRoom({
 /**
  * A link that signs someone in to deco.chat and makes them this channel's
  * reader. The client is registered once per redirect URI; the state names
- * the connection and is kept, with the PKCE verifier, for 10 minutes.
+ * the connection and is kept, with the PKCE verifier and the Studio user
+ * who asked for it, for 10 minutes. Only that user's Studio session
+ * finishes it, so a link sent to someone else connects nothing.
  */
 async function connectReader(ctx: StudioContext, target: ChannelTarget) {
+  const userId = ctx.auth.user?.id ?? ctx.auth.apiKey?.userId;
+  if (!userId) {
+    throw new Error("connect_reader needs a signed-in Studio user.");
+  }
   const credential = await credentialOf(ctx, target);
   const redirectUri = readerRedirectUri(ctx.baseUrl);
   const kept = credential[KEY.clientId];
@@ -627,6 +640,7 @@ async function connectReader(ctx: StudioContext, target: ChannelTarget) {
     [KEY.clientId]: clientId,
     [KEY.redirectUri]: redirectUri,
     [KEY.state]: nonce,
+    [KEY.stateUser]: userId,
     [KEY.verifier]: verifier,
     [KEY.stateExpiresAt]: String(Date.now() + STATE_TTL_MS),
   });
@@ -638,7 +652,7 @@ async function connectReader(ctx: StudioContext, target: ChannelTarget) {
       verifier,
     }),
     expires_in_s: STATE_TTL_MS / 1000,
-    note: "Open the link as the person whose deco.chat rooms this channel reads: Studio reads each room as they see it.",
+    note: "Open the link in the browser where you are signed in to Studio, then sign in to deco.chat as the person whose rooms this channel reads: Studio reads each room as they see it.",
   };
 }
 
@@ -653,16 +667,18 @@ export function connectionOfState(state: string): string | null {
 
 /**
  * The OAuth callback: the code for the reader's tokens, when the state is
- * the one `connect_reader` kept and still fresh. The state is used once,
- * whatever happens. Returns whether the reader is connected.
+ * the one `connect_reader` kept, still fresh, and the request carries the
+ * Studio session of the user who asked for it (`userId`). The state is
+ * used once, whatever happens. Returns whether the reader is connected.
  */
 export async function finishReaderConnect(
   ctx: StudioContext,
   target: ChannelTarget,
-  params: { state: string; code: string | null },
+  params: { state: string; code: string | null; userId: string | null },
 ): Promise<boolean> {
   const credential = await credentialOf(ctx, target);
   const kept = credential[KEY.state];
+  const keptUser = credential[KEY.stateUser];
   const verifier = credential[KEY.verifier];
   const clientId = credential[KEY.clientId];
   const redirectUri = credential[KEY.redirectUri];
@@ -671,6 +687,9 @@ export async function finishReaderConnect(
   await updateCredential(ctx, target, removing(READER_STATE));
   if (
     !params.code ||
+    !keptUser ||
+    !params.userId ||
+    !sameText(keptUser, params.userId) ||
     !verifier ||
     !clientId ||
     !redirectUri ||

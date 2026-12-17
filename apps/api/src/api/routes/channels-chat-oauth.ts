@@ -2,9 +2,11 @@
  * GET /api/_channels/native/chat/oauth/callback?code&state — where deco.chat
  * sends the person who opened a `chat` channel's `connect_reader` link. The
  * state names the connection and must be the one that link kept, still
- * fresh; the code becomes the channel's reader tokens
- * (`finishReaderConnect`). Answers a small page either way: nothing in it
- * names the connection, the org or the person.
+ * fresh, and the request must carry the Studio session (the cookie, sent on
+ * this top-level redirect) of the user who asked for the link; the code
+ * then becomes the channel's reader tokens (`finishReaderConnect`). Answers
+ * a small page either way: nothing in it names the connection, the org or
+ * the person.
  *
  * Instance-level (underscore namespace, before the `/api/:org` catch-all):
  * the organization comes from the connection.
@@ -35,7 +37,7 @@ const page = (title: string, body: string, status: 200 | 400) =>
 const FAILED = () =>
   page(
     "deco.chat not connected",
-    "The link expired or was already used. Ask Studio for a new one with the channel's connect_reader action.",
+    "The link expired, was already used, or was opened without the Studio sign-in of the person who asked for it. Ask Studio for a new one with the channel's connect_reader action.",
     400,
   );
 
@@ -55,7 +57,12 @@ export function createChatReaderCallbackRoutes() {
         organizationId: connection.organizationId,
         connectionId: connection.id,
       },
-      { state, code: c.req.query("code") ?? null },
+      {
+        state,
+        code: c.req.query("code") ?? null,
+        // A browser session only: the link is for the person who asked.
+        userId: ctx.auth.user?.id ?? null,
+      },
     );
     return connected
       ? page(

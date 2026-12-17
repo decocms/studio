@@ -29,6 +29,8 @@ const BOT_ID = "0123456789abcdef";
 const ROOM = "room_example";
 const TARGET = { organizationId: "org_example", connectionId: "chan_example" };
 const BASE = "https://studio.example.com";
+/** The Studio user the fake context is signed in as. */
+const USER = "user_example";
 
 const signed = (body: string, timestamp: number, secret = SECRET) =>
   new Headers({
@@ -47,6 +49,7 @@ function fakeContext(initial: NativeCredential | null, held: string[] = []) {
   };
   const ctx = {
     baseUrl: BASE,
+    auth: { user: { id: USER } },
     storage: {
       channels: {
         holdsConversation: async (
@@ -687,15 +690,22 @@ describe("the reader", () => {
     const state = url.searchParams.get("state") ?? "";
     expect(connectionOfState(state)).toBe(TARGET.connectionId);
 
+    expect(store.credential?.reader_state_user).toBe(USER);
+
     // Another state, or no code, connects nothing.
     expect(
       await finishReaderConnect(ctx, TARGET, {
         state: `${TARGET.connectionId}.forged`,
         code: "code-1",
+        userId: USER,
       }),
     ).toBe(false);
     expect(
-      await finishReaderConnect(ctx, TARGET, { state, code: "code-1" }),
+      await finishReaderConnect(ctx, TARGET, {
+        state,
+        code: "code-1",
+        userId: USER,
+      }),
     ).toBe(true);
     expect(store.credential).toMatchObject({
       bot_id: BOT_ID,
@@ -706,7 +716,11 @@ describe("the reader", () => {
     expect(store.credential?.reader_state).toBeUndefined();
     // Used once.
     expect(
-      await finishReaderConnect(ctx, TARGET, { state, code: "code-1" }),
+      await finishReaderConnect(ctx, TARGET, {
+        state,
+        code: "code-1",
+        userId: USER,
+      }),
     ).toBe(false);
     expect(seen.map((s) => new URL(s.url).pathname)).toEqual([
       "/oauth/register",
@@ -718,6 +732,50 @@ describe("the reader", () => {
     await call(ctx, "connect_reader", {});
     expect(seen.filter((s) => s.url.endsWith("/oauth/register"))).toHaveLength(
       1,
+    );
+  });
+
+  test("the link is finished only by the Studio user who asked for it, and used up by anyone else", async () => {
+    const seen = fakeDecoChat(({ url }) =>
+      url.endsWith("/oauth/register")
+        ? Response.json({ client_id: "client-example" })
+        : Response.json({ access_token: "access-1", expires_in: 3600 }),
+    );
+    const { ctx, store } = fakeContext({ bot_id: BOT_ID });
+    const stateOf = async () => {
+      const linked = (await call(ctx, "connect_reader", {})) as {
+        authorize_url: string;
+      };
+      return new URL(linked.authorize_url).searchParams.get("state") ?? "";
+    };
+
+    for (const userId of ["user_other", null]) {
+      const state = await stateOf();
+      expect(
+        await finishReaderConnect(ctx, TARGET, {
+          state,
+          code: "code-1",
+          userId,
+        }),
+      ).toBe(false);
+      // The state is gone: the right user can't reuse that link either.
+      expect(store.credential?.reader_state).toBeUndefined();
+      expect(
+        await finishReaderConnect(ctx, TARGET, {
+          state,
+          code: "code-1",
+          userId: USER,
+        }),
+      ).toBe(false);
+    }
+    expect(store.credential?.reader_access_token).toBeUndefined();
+    expect(seen.some((s) => s.url.endsWith("/oauth/token"))).toBe(false);
+
+    // No Studio user, no link.
+    const anonymous = fakeContext({ bot_id: BOT_ID });
+    (anonymous.ctx as unknown as { auth: object }).auth = {};
+    await expect(call(anonymous.ctx, "connect_reader", {})).rejects.toThrow(
+      "signed-in Studio user",
     );
   });
 

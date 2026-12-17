@@ -379,7 +379,7 @@ describe("the deco.chat channel", () => {
     });
   });
 
-  it("the reader's callback takes only the state its link kept", async () => {
+  it("the reader's callback takes only the state its link kept, from the Studio user who asked for it", async () => {
     __setDecoChatForTesting({
       origin: "https://chat.example.com",
       fetch: async () =>
@@ -389,29 +389,73 @@ describe("the deco.chat channel", () => {
           expires_in: 3600,
         }),
     });
-    await credentials.set(ORG_ID, connectionId, {
-      bot_id: BOT_ID,
-      reader_client_id: "client-example",
-      reader_redirect_uri:
-        "https://studio.example.com/api/_channels/native/chat/oauth/callback",
-      reader_state: "nonce-example",
-      reader_verifier: "verifier-example",
-      reader_state_expires_at: String(Date.now() + 60_000),
-    });
-    const callback = (state: string) =>
+    // A cookie names a Studio session: `session=<user id>`.
+    vi.spyOn(auth.api, "getSession").mockImplementation((async ({
+      headers,
+    }: {
+      headers: Headers;
+    }) => {
+      const id = /^session=(\S+)$/.exec(headers.get("cookie") ?? "")?.[1];
+      return id
+        ? {
+            user: {
+              id,
+              email: `${id}@example.com`,
+              name: id,
+              emailVerified: true,
+            },
+            session: { activeOrganizationId: null, impersonatedBy: null },
+          }
+        : null;
+    }) as never);
+    const link = (nonce: string) =>
+      credentials.set(ORG_ID, connectionId, {
+        bot_id: BOT_ID,
+        reader_client_id: "client-example",
+        reader_redirect_uri:
+          "https://studio.example.com/api/_channels/native/chat/oauth/callback",
+        reader_state: nonce,
+        reader_state_user: USER_ID,
+        reader_verifier: "verifier-example",
+        reader_state_expires_at: String(Date.now() + 60_000),
+      });
+    const callback = (state: string, user?: string) =>
       app.fetch(
         new Request(
           `http://test/api/_channels/native/chat/oauth/callback?code=code-example&state=${encodeURIComponent(state)}`,
+          user ? { headers: { cookie: `session=${user}` } } : undefined,
         ),
       );
-    expect((await callback(`${connectionId}.forged`)).status).toBe(400);
-    expect((await callback("chan_missing.nonce-example")).status).toBe(400);
-    const ok = await callback(`${connectionId}.nonce-example`);
+    const connected = async () =>
+      (await credentials.get(ORG_ID, connectionId))?.reader_access_token;
+
+    // No session, or another user's: refused, and the link is used up.
+    for (const user of [undefined, "user_other"]) {
+      await link("nonce-example");
+      const refused = await callback(`${connectionId}.nonce-example`, user);
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).not.toContain(connectionId);
+      expect(
+        (await callback(`${connectionId}.nonce-example`, USER_ID)).status,
+      ).toBe(400);
+      expect(await connected()).toBeUndefined();
+    }
+
+    await link("nonce-example");
+    expect((await callback(`${connectionId}.forged`, USER_ID)).status).toBe(
+      400,
+    );
+    expect((await callback("chan_missing.nonce-example", USER_ID)).status).toBe(
+      400,
+    );
+    const ok = await callback(`${connectionId}.nonce-example`, USER_ID);
     expect(ok.status).toBe(200);
     expect(await credentials.get(ORG_ID, connectionId)).toMatchObject({
       reader_access_token: "access-example",
       reader_refresh_token: "refresh-example",
     });
-    expect((await callback(`${connectionId}.nonce-example`)).status).toBe(400);
+    expect(
+      (await callback(`${connectionId}.nonce-example`, USER_ID)).status,
+    ).toBe(400);
   });
 });
