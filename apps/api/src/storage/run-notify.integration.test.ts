@@ -9,6 +9,8 @@ import {
 import { sql } from "kysely";
 import {
   createRunEndNotifier,
+  createRunProgressNotifier,
+  PROGRESS_EVERY_MS,
   type RunEndStatus,
   type RunNotifyPayload,
 } from "@/api/routes/decopilot/run-notify";
@@ -182,5 +184,63 @@ describe("run-end notify", () => {
       .where("thread_id", "=", id)
       .execute();
     expect(left).toEqual([]);
+  });
+
+  it("while a run streams, its target hears in_progress at most every 20 s, once per try, until the run ends", async () => {
+    const id = await newThread();
+    await arm(id, "fence-1", "msg-1");
+    let t = 1_000_000;
+    const tries: Record<string, unknown>[] = [];
+    const progress = createRunProgressNotifier({
+      db: database.db,
+      vault,
+      now: () => t,
+      send: async (target, payload, deps) => {
+        sent.push({ target, payload });
+        tries.push({ attempts: deps?.attempts });
+      },
+    });
+    const settle = () => new Promise((r) => setTimeout(r, 50));
+    progress({ runId: id, fenceToken: "fence-1" });
+    t += 3_000;
+    progress({ runId: id, fenceToken: "fence-1" });
+    await settle();
+    t += PROGRESS_EVERY_MS;
+    progress({ runId: id, fenceToken: "fence-1" });
+    await settle();
+    expect(sent).toEqual([
+      {
+        target: { url: URL_A, secret: SECRET },
+        payload: {
+          thread_id: id,
+          message_id: "msg-1",
+          status: "in_progress",
+          org: ORG,
+        },
+      },
+      {
+        target: { url: URL_A, secret: SECRET },
+        payload: {
+          thread_id: id,
+          message_id: "msg-1",
+          status: "in_progress",
+          org: ORG,
+        },
+      },
+    ]);
+    expect(tries).toEqual([{ attempts: 1 }, { attempts: 1 }]);
+    // A run posted without notify, or another fence: nothing.
+    const other = await newThread();
+    progress({ runId: other, fenceToken: "fence-1" });
+    progress({ runId: id, fenceToken: "fence-2" });
+    await settle();
+    expect(sent).toHaveLength(2);
+    // The run's end still fires, once, with its target.
+    await runEnded({ runId: id, fenceToken: "fence-1", status: "completed" });
+    expect(sent.map((s) => s.payload.status)).toEqual([
+      "in_progress",
+      "in_progress",
+      "completed",
+    ]);
   });
 });

@@ -256,7 +256,10 @@ import { NatsStreamBuffer } from "./routes/decopilot/nats-stream-buffer";
 import { RunRegistry } from "./routes/decopilot/run-registry";
 import type { RunReactorDeps } from "./routes/decopilot/run-reactor";
 import { emitTerminalThreadStatus } from "./routes/decopilot/thread-status-events";
-import { createRunEndNotifier } from "./routes/decopilot/run-notify";
+import {
+  createRunEndNotifier,
+  createRunProgressNotifier,
+} from "./routes/decopilot/run-notify";
 import { CredentialVault } from "../encryption/credential-vault";
 import { SqlThreadStorage } from "../storage/threads";
 import { setBoardMoveListener, TaskBoardStorage } from "../storage/task-board";
@@ -2192,6 +2195,12 @@ export async function createApp(options: CreateAppOptions = {}) {
     purgeRun: async (runId) => {
       streamBuffer.purge(runId);
     },
+    // The messages POST's `notify`, told the run is still working while it
+    // streams (a WhatsApp chat shows "typing…" from it).
+    onRunProgress: createRunProgressNotifier({
+      db: database.db,
+      vault: new CredentialVault(getSettings().encryptionKey),
+    }),
     // The messages POST's `notify`, armed by the thread gate for this fence;
     // and a founder's direct chat hears of a failed run (`noticeDmRunFailed`).
     onRunEnded: (() => {

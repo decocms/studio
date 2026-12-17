@@ -4,6 +4,11 @@
  * requires_action, failed), so it need not poll the thread. The body carries
  * ids and the status only; the caller reads the result with its own token.
  *
+ * While the run streams, the same target also gets `in_progress`, at most
+ * every PROGRESS_EVERY_MS and never retried: the run is still working (a
+ * chat shows "typing…" from it). A receiver that doesn't know it can ignore
+ * it.
+ *
  * Signature: `x-studio-signature: sha256=<hex HMAC-SHA256(secret,
  * "<x-studio-timestamp>.<raw body>")>`. The timestamp (unix seconds) is signed
  * so a receiver can refuse a replayed delivery.
@@ -55,7 +60,7 @@ export function signRunNotify(
 export interface RunNotifyPayload {
   thread_id: string;
   message_id: string;
-  status: RunEndStatus;
+  status: RunEndStatus | "in_progress";
   org: string;
 }
 
@@ -67,6 +72,8 @@ export interface SendRunNotifyDeps {
   now?: () => number;
   /** First retry delay; the next ones double. */
   minTimeoutMs?: number;
+  /** Tries in all (4). */
+  attempts?: number;
 }
 
 /**
@@ -108,7 +115,7 @@ export async function sendRunNotify(
       throw transient ? err : new PermanentNotifyError(err.message);
     },
     {
-      maxAttempts: 4,
+      maxAttempts: deps.attempts ?? 4,
       minTimeout: deps.minTimeoutMs ?? 1_000,
       maxTimeout: 8_000,
       isRetriable: (err) => !(err instanceof PermanentNotifyError),
@@ -168,5 +175,78 @@ export function createRunEndNotifier(deps: {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  };
+}
+
+/** How often a streaming run tells its notify target it is still working. */
+export const PROGRESS_EVERY_MS = 20_000;
+
+/**
+ * The projector's hook on each stretch of a run's stream: tells the run's
+ * notify target `in_progress`, at most every PROGRESS_EVERY_MS per run, once
+ * and in the background (a lost one is a missed "typing…", nothing more).
+ * The target is read and its secret decrypted once per run.
+ */
+export function createRunProgressNotifier(deps: {
+  db: Kysely<Database>;
+  vault: { decrypt(ciphertext: string): Promise<string> };
+  send?: typeof sendRunNotify;
+  now?: () => number;
+}): (run: { runId: string; fenceToken: string }) => void {
+  const storage = new RunNotifyStorage(deps.db);
+  const send = deps.send ?? sendRunNotify;
+  const now = deps.now ?? Date.now;
+  /** Per run (thread and fence): when it was last told, and its target. */
+  const runs = new Map<
+    string,
+    {
+      at: number;
+      target: Promise<{
+        url: string;
+        secret: string;
+        payload: RunNotifyPayload;
+      } | null>;
+    }
+  >();
+  return ({ runId: threadId, fenceToken }) => {
+    const t = now();
+    // ponytail: runs never say they ended here; one idle past a few minutes
+    // is forgotten on the next call, so the map stays small.
+    for (const [k, v] of runs)
+      if (t - v.at > 10 * PROGRESS_EVERY_MS) runs.delete(k);
+    const key = `${threadId}\u0000${fenceToken}`;
+    const seen = runs.get(key);
+    if (seen && t - seen.at < PROGRESS_EVERY_MS) return;
+    const target =
+      seen?.target ??
+      storage.peek(threadId, fenceToken).then(async (row) =>
+        row
+          ? {
+              url: row.url,
+              secret: await deps.vault.decrypt(row.encryptedSecret),
+              payload: {
+                thread_id: row.threadId,
+                message_id: row.messageId,
+                status: "in_progress" as const,
+                org: row.organizationId,
+              },
+            }
+          : null,
+      );
+    runs.set(key, { at: t, target });
+    target
+      .then((to) =>
+        to
+          ? send({ url: to.url, secret: to.secret }, to.payload, {
+              attempts: 1,
+            })
+          : undefined,
+      )
+      .catch((err: unknown) => {
+        console.warn("[decopilot:run-notify] progress not sent", {
+          threadId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
   };
 }
