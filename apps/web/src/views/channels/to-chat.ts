@@ -223,6 +223,7 @@ export function toChat(
         ? {
             author: nameOf(quoted),
             text: quoted.text ?? quoted.derived_text,
+            ...(quoted.kind === "agent" ? { agent: true } : {}),
           }
         : null,
       media,

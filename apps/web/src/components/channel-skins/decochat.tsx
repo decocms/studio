@@ -57,6 +57,26 @@ const MARKS: Record<Provider, string> = {
   opencode: "▣",
 };
 
+/** deco.chat's clock beside a name: 24 hours, "22:05". */
+const hhmm = (locale: string, iso: string) =>
+  new Intl.DateTimeFormat(locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(iso));
+
+/**
+ * A quoted line as deco.chat cuts it: one line of plain text, its markdown
+ * marks left out.
+ */
+export const plainQuote = (text: string | null | undefined) =>
+  (text ?? "")
+    .replace(/```[^`]*```/g, " ")
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/^\s*(?:#{1,6}|>|[-*•]|\d+[.)])\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
 /** A face: a person's (Studio's avatar), or an agent's tinted tile with its glyph. */
 function Face({
   author,
@@ -73,7 +93,7 @@ function Face({
         data-agent={provider}
         className={cn("grid shrink-0 place-items-center", className)}
       >
-        <span className="sk-dc-tile grid size-full place-items-center rounded-[25%] leading-none">
+        <span className="sk-ch-tile grid size-full place-items-center rounded-[25%] leading-none">
           {MARKS[provider]}
         </span>
       </span>
@@ -153,15 +173,34 @@ export function DecoChat({
               </div>
             ) : null}
             {m.reply ? (
-              <div className="sk-muted relative mb-1 flex h-[22px] min-w-0 items-center gap-1 pl-14 text-[13px] leading-[18px]">
+              <div
+                data-agent={
+                  m.reply.agent ? agentProvider(m.reply.author) : undefined
+                }
+                className="sk-muted relative mb-1 flex h-[22px] min-w-0 items-center gap-1 pl-14 text-[14px] leading-[18px]"
+              >
                 <span
                   aria-hidden
-                  className="sk-dc-spine pointer-events-none absolute top-1/2 -bottom-1 left-[19px] w-[29px]"
+                  className="sk-ch-spine pointer-events-none absolute top-1/2 -bottom-1 left-[19px] w-[29px]"
                 />
-                <span className="shrink-0 font-medium text-[var(--sk-fg)] opacity-80">
+                <Face
+                  author={{
+                    name: m.reply.author,
+                    ...(m.reply.agent ? { agent: true } : {}),
+                  }}
+                  className="size-4 text-[9px]"
+                />
+                <span
+                  className={cn(
+                    "shrink-0 font-medium",
+                    m.reply.agent ? "sk-ch-agent-name" : "sk-quote-who",
+                  )}
+                >
                   @{m.reply.author ?? t("channelSkins.someone")}
                 </span>
-                <span className="min-w-0 truncate">{m.reply.text}</span>
+                <span className="min-w-0 truncate">
+                  {plainQuote(m.reply.text)}
+                </span>
               </div>
             ) : null}
             <div className="flex items-start gap-4">
@@ -170,7 +209,7 @@ export function DecoChat({
                   <Face author={m.author} className="size-10 text-lg" />
                 ) : (
                   <span className="sk-muted -mx-3 block text-center text-xs leading-6 whitespace-nowrap opacity-0 group-hover/m:opacity-100 group-focus-within/m:opacity-100">
-                    {m.ts ? f.hourMin(m.ts) : ""}
+                    {m.ts ? hhmm(f.locale, m.ts) : ""}
                   </span>
                 )}
               </div>
@@ -180,18 +219,18 @@ export function DecoChat({
                     <span
                       className={cn(
                         "text-[14px] leading-5 font-semibold",
-                        agent ? "sk-dc-agent-name" : null,
+                        agent ? "sk-ch-agent-name" : null,
                       )}
                       style={agent ? undefined : { color: "var(--sk-head)" }}
                     >
                       {m.author?.name ?? "?"}
                     </span>
                     {m.author?.bot ? (
-                      <span className="sk-dc-bot">BOT</span>
+                      <span className="sk-ch-bot">BOT</span>
                     ) : null}
                     {m.author?.tag ? <span>{m.author.tag}</span> : null}
                     {m.ts ? (
-                      <time dateTime={m.ts}>{f.hourMin(m.ts)}</time>
+                      <time dateTime={m.ts}>{hhmm(f.locale, m.ts)}</time>
                     ) : null}
                   </div>
                 ) : null}
@@ -248,28 +287,31 @@ function ThreadCard({
   const f = useSkinFormat();
   const thread = m.thread;
   if (!thread) return null;
-  const face = thread.people?.[0] ?? null;
+  // deco.chat shows the person whose thread it is; the closest here is the
+  // latest person who replied, else the latest agent.
+  const face =
+    thread.people?.find((p) => !p.agent) ?? thread.people?.[0] ?? null;
   const count = thread.count
     ? thread.count === 1
       ? t("channelSkins.repliesOne")
       : t("channelSkins.replies", { count: thread.count })
     : null;
   const last = thread.lastTs
-    ? t("channelSkins.lastReply", { time: f.chatStamp(thread.lastTs) })
+    ? t("channelSkins.lastReply", { time: hhmm(f.locale, thread.lastTs) })
     : null;
   return (
     <button
       type="button"
       onClick={() => onThread?.(m)}
       disabled={!onThread}
-      className="focus-ring mt-2 flex w-full items-center gap-3 rounded-xl border border-[var(--sk-line)] bg-[var(--sk-in)] p-3 text-left transition-colors enabled:hover:bg-[var(--sk-hover)]"
+      className="sk-ch-card focus-ring mt-2 flex w-full items-center gap-3 rounded-xl bg-[var(--sk-in)] p-3 text-left transition-colors enabled:hover:bg-[var(--sk-hover)]"
     >
       {face ? <Face author={face} className="size-8 text-sm" /> : null}
       <span className="min-w-0 flex-1">
-        <strong className="block font-medium [overflow-wrap:anywhere]">
+        <strong className="block truncate leading-5 font-medium">
           {thread.title ?? t("channelSkins.thread")}
         </strong>
-        <small className="sk-muted block text-xs leading-5">
+        <small className="sk-muted block truncate text-xs leading-4">
           {[count, last].filter(Boolean).join(" · ")}
         </small>
       </span>

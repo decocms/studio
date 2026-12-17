@@ -4,7 +4,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { fireEvent, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { en } from "@/i18n/en/index.ts";
-import { agentProvider } from "./decochat.tsx";
+import { agentProvider, plainQuote } from "./decochat.tsx";
 import { ChatView, type ChatMessage, skinOf } from "./index.tsx";
 import { ChatText } from "./text.tsx";
 
@@ -32,6 +32,16 @@ describe("agentProvider", () => {
     expect(agentProvider("gemini-2")).toBe("gemini");
     expect(agentProvider("claude-3")).toBe("claude");
     expect(agentProvider("helper")).toBe("claude");
+  });
+});
+
+describe("plainQuote", () => {
+  test("cuts a quoted line to plain text, without markdown marks", () => {
+    expect(
+      plainQuote(
+        "**Open this week**\n- Checkout copy\n- Fix the `invoice_total`",
+      ),
+    ).toBe("Open this week Checkout copy Fix the invoice_total");
   });
 });
 
@@ -63,7 +73,7 @@ describe("deco.chat skin", () => {
     const row = view.container.querySelector('[data-message-id="1"]');
     expect(row).toHaveAttribute("data-agent", "codex");
     expect(row?.textContent).toContain("◎");
-    expect(view.getByText("codex-1")).toHaveClass("sk-dc-agent-name");
+    expect(view.getByText("codex-1")).toHaveClass("sk-ch-agent-name");
     expect(view.getByText("BOT")).toBeInTheDocument();
   });
 
@@ -81,6 +91,9 @@ describe("deco.chat skin", () => {
     expect(view.getAllByText("Ana Example")).toHaveLength(2);
     expect(view.getByText("@Bruno Example")).toBeInTheDocument();
     expect(view.getByText("which one?")).toBeInTheDocument();
+    // deco.chat's clock: 24 hours.
+    for (const time of view.container.querySelectorAll("time"))
+      expect(time.textContent).toMatch(/^\d{2}:\d{2}$/);
   });
 
   test("a thread is a card with its replies, and opens the thread", () => {

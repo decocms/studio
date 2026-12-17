@@ -22,7 +22,12 @@ export interface ChatMessage {
   forwarded?: boolean;
   /** A notice from the channel itself ("Ana added Rafael"), not from a person. */
   system?: string | null;
-  reply?: { author: string | null; text: string | null } | null;
+  reply?: {
+    author: string | null;
+    text: string | null;
+    /** The quoted line is a coding agent's (deco.chat): its name in the agent's colour. */
+    agent?: boolean;
+  } | null;
   reactions?: ChatReaction[];
   media?: ChatMedia[];
   /** Link previews and bots' cards (Discord's embeds). Skins without them ignore it. */

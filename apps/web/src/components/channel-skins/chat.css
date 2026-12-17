@@ -642,11 +642,11 @@
   --sk-agent-fg: #111;
 }
 /* An agent's tile and name, in its provider's colour. */
-[data-skin="chat"] [data-agent] .sk-dc-tile {
+[data-skin="chat"] [data-agent] .sk-ch-tile {
   background-color: var(--sk-agent);
   color: var(--sk-agent-fg);
 }
-[data-skin="chat"] [data-agent] .sk-dc-agent-name {
+[data-skin="chat"] [data-agent] .sk-ch-agent-name {
   color: var(--sk-agent-text);
 }
 [data-skin="chat"] [data-agent="claude"] {
@@ -675,12 +675,12 @@
 }
 /* A mention: deco.chat's purple chip. */
 [data-skin="chat"] .sk-mention {
-  border-radius: 4px;
+  border-radius: 6px;
   padding: 0 4px;
   font-weight: 500;
 }
 /* The reply's spine: from the avatar's middle, curling up to the quote. */
-.sk-dc-spine {
+.sk-ch-spine {
   border-top: 2px solid var(--sk-quote-line);
   border-left: 2px solid var(--sk-quote-line);
   border-top-left-radius: 6px;
@@ -689,8 +689,9 @@
   --sk-gap: 8px;
 }
 [data-skin="chat"] .sk-text code {
-  border-radius: 4px;
-  padding: 2px 4px;
+  border-radius: 6px;
+  padding: 0 4px;
+  line-height: 17px;
 }
 [data-skin="chat"] .sk-text pre {
   border-radius: 8px;
@@ -706,11 +707,30 @@
   padding-left: 12px;
   color: var(--sk-muted);
 }
-[data-skin="chat"] .sk-text .sk-h {
+[data-skin="chat"] .sk-text .sk-h,
+[data-skin="chat"] .sk-text strong {
   font-weight: 600;
 }
+[data-skin="chat"] .sk-text ul,
+[data-skin="chat"] .sk-text ol {
+  padding-inline-start: 20px;
+}
+[data-skin="chat"] .sk-text li + li {
+  margin-top: 4px;
+}
+/* A thread's card: a hairline ring and a soft shadow, no border. */
+.sk-ch-card {
+  box-shadow:
+    0 0 0 1px #0000001c,
+    0 1px 2px #0000000d;
+}
+.dark .sk-ch-card {
+  box-shadow:
+    0 0 0 1px #ffffff1a,
+    0 1px 2px #00000033;
+}
 /* "BOT" after a bot's name: a solid purple pill (deco.chat's BotTag). */
-.sk-dc-bot {
+.sk-ch-bot {
   display: inline-flex;
   align-items: center;
   border-radius: 9999px;
@@ -722,4 +742,9 @@
   font-weight: 600;
   text-transform: uppercase;
   user-select: none;
+}
+/* The quoted person's name, a little lighter than a name in a row. */
+[data-skin="chat"] .sk-quote-who {
+  color: var(--sk-fg);
+  opacity: 0.8;
 }
