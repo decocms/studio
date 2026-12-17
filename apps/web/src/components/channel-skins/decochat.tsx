@@ -67,15 +67,17 @@ const hhmm = (locale: string, iso: string) =>
 
 /**
  * A quoted line as deco.chat cuts it: one line of plain text, its markdown
- * marks left out.
+ * marks left out and its lines joined with " - ".
  */
 export const plainQuote = (text: string | null | undefined) =>
   (text ?? "")
     .replace(/```[^`]*```/g, " ")
     .replace(/\*\*|__|~~|`/g, "")
     .replace(/^[ \t]*(?:#{1,6}|>|[-*•]|\d+[.)])[ \t]+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" - ");
 
 /** A face: a person's (Studio's avatar), or an agent's tinted tile with its glyph. */
 function Face({

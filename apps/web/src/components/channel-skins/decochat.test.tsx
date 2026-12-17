@@ -41,7 +41,7 @@ describe("plainQuote", () => {
       plainQuote(
         "**Open this week**\n- Checkout copy\n- Fix the `invoice_total`",
       ),
-    ).toBe("Open this week Checkout copy Fix the invoice_total");
+    ).toBe("Open this week - Checkout copy - Fix the invoice_total");
     const started = performance.now();
     plainQuote(`x${"\n".repeat(100_000)}x`);
     expect(performance.now() - started).toBeLessThan(200);

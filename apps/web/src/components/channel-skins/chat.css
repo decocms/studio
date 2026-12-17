@@ -691,9 +691,10 @@
   --sk-gap: 8px;
 }
 [data-skin="chat"] .sk-text code {
+  border: 0;
   border-radius: 6px;
-  padding: 0 4px;
-  line-height: 17px;
+  padding: 2px 4px;
+  line-height: 13px;
 }
 [data-skin="chat"] .sk-text pre {
   border-radius: 8px;
