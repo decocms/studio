@@ -63,16 +63,42 @@ function riseIn(el: HTMLElement | null) {
   return () => pop.cancel();
 }
 
+/** Opens the org's full analysis, as a link in running text. */
+export function AnalysisLink({
+  onClick,
+  className,
+}: {
+  onClick: () => void;
+  className?: string;
+}) {
+  const t = useT();
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "focus-ring cursor-pointer rounded-sm underline decoration-current/40 underline-offset-4 transition-colors hover:decoration-current",
+        className,
+      )}
+    >
+      {t("monitor.analysis.open")}
+    </button>
+  );
+}
+
 export function AskData({
   project,
   line,
   canAsk = true,
+  onAnalysis,
 }: {
   project: string | null;
   /** The day's sales in a sentence, still loading, or nothing to say. */
   line: Said[] | "loading" | null;
   /** Asking reads your own org's data; a customer's board only shows the line. */
   canAsk?: boolean;
+  /** The org's full analysis, one step in; absent on one project or customer. */
+  onAnalysis?: () => void;
 }) {
   const t = useT();
   const ask = useAskInChat();
@@ -145,7 +171,7 @@ export function AskData({
   };
 
   // Nothing to say and nobody to ask: no card for Dex to sit in alone.
-  if (!line && !canAsk) return null;
+  if (!line && !canAsk && !onAnalysis) return null;
 
   return (
     // The Overview's highlight: a white card set in the brand's lime, like the
@@ -188,9 +214,9 @@ export function AskData({
                 <span className="h-4 w-2/3 animate-pulse rounded-full bg-foreground/10" />
               </span>
             ) : (
-              line && (
+              (line || onAnalysis) && (
                 <p className="w-fit max-w-full rounded-2xl rounded-bl-md bg-muted px-3.5 py-2.5 text-base leading-snug sm:px-4 sm:text-lg font-medium text-brand-foreground dark:text-foreground">
-                  {line.map((part, i) => (
+                  {line?.map((part, i) => (
                     <span
                       key={i}
                       className={cn(
@@ -205,6 +231,8 @@ export function AskData({
                       {part.text}
                     </span>
                   ))}
+                  {line && onAnalysis && " "}
+                  {onAnalysis && <AnalysisLink onClick={onAnalysis} />}
                 </p>
               )
             )}

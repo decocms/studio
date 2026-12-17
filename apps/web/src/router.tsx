@@ -1387,6 +1387,7 @@ const monitoringSearch = z.object({
   view: z
     .enum([
       "metrics",
+      "full-analysis",
       "alerts",
       "performance",
       "logs",

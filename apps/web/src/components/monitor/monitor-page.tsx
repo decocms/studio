@@ -36,8 +36,7 @@ const CONNECT_SOURCES: readonly SourceId[] = [
   "deploys",
 ];
 import { AlertsView } from "./alerts-view";
-import { DailyBriefRow } from "./daily-brief-row";
-import { AskData } from "./ask-data";
+import { AnalysisLink, AskData } from "./ask-data";
 import {
   AudienceView,
   MonitorHeatmap,
@@ -47,6 +46,7 @@ import {
   useSiteProjects,
 } from "./monitor-views";
 import { DeploysView } from "./deploys-view";
+import { FullAnalysis } from "./full-analysis";
 import { ExperimentsView } from "./experiments-view";
 import { LogsView } from "./logs-view";
 import { MonitoredRepos } from "./monitored-repos";
@@ -63,7 +63,8 @@ import { Sparkline } from "./sparkline";
 import { ReadProblemState } from "./read-problem";
 
 export interface MonitorSelection {
-  view?: MonitorView;
+  /** A tab, or the org's full analysis, opened from the Overview. */
+  view?: MonitorView | "full-analysis";
   /** Across the org, the one project every tab shows (the filter's pick). */
   project?: string;
   /** A past local day, `YYYY-MM-DD`; today when absent. */
@@ -174,7 +175,6 @@ function Board({
   selection,
   onSelect,
   ask,
-  brief,
   numbers,
   more,
 }: {
@@ -184,8 +184,6 @@ function Board({
   selection: MonitorSelection;
   onSelect: (selection: MonitorSelection) => void;
   ask: ReactNode;
-  /** The org's daily brief; null on a project or another org's numbers. */
-  brief: ReactNode;
   numbers: ReactNode;
   /** The sources still missing, last. */
   more: ReactNode;
@@ -194,7 +192,6 @@ function Board({
   return (
     <div className="flex flex-col gap-8">
       {ask}
-      {brief}
       {signals.length > 0 && (
         <SignalsPanel
           signals={signals}
@@ -267,7 +264,7 @@ export function MonitorPage({
   const tabs = (
     <>
       <MonitorTabs
-        view={view}
+        view={view === "full-analysis" ? "metrics" : view}
         onView={(next) =>
           onSelect({
             view: next === "metrics" ? undefined : next,
@@ -275,14 +272,17 @@ export function MonitorPage({
           })
         }
       />
-      {/* A customer's view isn't this org's projects; its stores filter the sales. */}
-      {!routeScope && !selection.customer && projects.length > 1 && (
-        <ProjectFilter
-          projects={projects}
-          value={scopeId}
-          onChange={onProject}
-        />
-      )}
+      {/* A customer's view isn't this org's projects; its stores filter the sales. The full analysis is the whole org's. */}
+      {!routeScope &&
+        !selection.customer &&
+        view !== "full-analysis" &&
+        projects.length > 1 && (
+          <ProjectFilter
+            projects={projects}
+            value={scopeId}
+            onChange={onProject}
+          />
+        )}
     </>
   );
   // Every tab but the Overview is its own screen, inside the one frame.
@@ -354,6 +354,13 @@ export function MonitorPage({
       </MonitorFrame>
     );
   }
+  if (view === "full-analysis" && !routeScope) {
+    return (
+      <MonitorFrame tabs={tabs}>
+        <FullAnalysis onBack={() => onSelect({})} />
+      </MonitorFrame>
+    );
+  }
   if (view === "experiments") {
     return (
       <MonitorFrame tabs={tabs}>
@@ -406,10 +413,13 @@ export function MonitorPage({
   // source carries its own button.
   const unconnected = board.sources.every((s) => s.state === "off");
 
-  const brief =
-    scopeId || selection.project || selection.customer ? null : (
-      <DailyBriefRow />
-    );
+  // Your org's own day, so not on one project's or one customer's numbers.
+  const onAnalysis =
+    scopeId ||
+    selection.project ||
+    (selection.customer && selection.customer !== "all")
+      ? undefined
+      : () => onSelect({ view: "full-analysis" });
 
   let body: ReactNode;
   if (selection.store) {
@@ -455,7 +465,6 @@ export function MonitorPage({
   } else if (unconnected) {
     body = (
       <div className="flex flex-col gap-8">
-        {brief}
         <Locked
           illustration="connectSources"
           title={t("monitor.locked.metrics.title")}
@@ -472,6 +481,12 @@ export function MonitorPage({
             }))}
           />
         </Locked>
+        {onAnalysis && (
+          <AnalysisLink
+            onClick={onAnalysis}
+            className="self-center text-sm text-muted-foreground"
+          />
+        )}
       </div>
     );
   } else {
@@ -498,9 +513,9 @@ export function MonitorPage({
             }
             // Asking reads your own org's data, not the customer's.
             canAsk={!selection.customer}
+            onAnalysis={onAnalysis}
           />
         }
-        brief={brief}
         numbers={
           <OverviewNumbers
             project={scopeProject}
