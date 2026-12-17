@@ -114,6 +114,9 @@ export interface ProjectorWorkflowRuntime {
    * (a cancel's force-fail can land first). Keyed by the fence, so a later
    * run on the thread is never taken for this one.
    */
+  /** The run streamed a chunk (throttled like bumpProgress): it is working.
+   *  Never awaited, never fails the stream. */
+  onRunProgress?(input: { runId: string; fenceToken: string }): void;
   onRunEnded?(input: {
     runId: string;
     fenceToken: string;
@@ -188,6 +191,14 @@ export async function projectFromJetStreamStep(
         // stream (a missed bump is a missed heartbeat, not a projection
         // error — the reaper simply relies on an older timestamp).
         void rt.bumpProgress({ runId: input.runId, orgId }).catch(() => {});
+        try {
+          rt.onRunProgress?.({
+            runId: input.runId,
+            fenceToken: input.fenceToken,
+          });
+        } catch {
+          // A missed "still working" is nothing to fail a projection on.
+        }
       },
     ),
     persistence: await createRunPersistence({
