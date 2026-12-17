@@ -78,6 +78,7 @@ import {
   type ChannelProvider,
   type ChannelTarget,
   type LiveMessages,
+  type LiveUnavailable,
   providerOf,
   runProviderCall,
 } from "./provider";
@@ -947,7 +948,8 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
  * A conversation's messages read at its source, for a connection whose
  * provider keeps them there (`ChannelProvider.readMessages`), once the
  * conversation is checked as one `scope` reads. Null for every other
- * connection, or when the source can't be read now: read what is stored.
+ * connection, or when the source can't be read now (a notice when it says
+ * why): read what is stored.
  */
 async function liveMessages(
   ctx: StudioContext,
@@ -960,7 +962,7 @@ async function liveMessages(
     before?: string;
     threadId?: string;
   },
-): Promise<LiveMessages | null> {
+): Promise<LiveMessages | LiveUnavailable | null> {
   const target = await ctx.storage.channels.actionTarget(
     organizationId,
     opts.connectionId,
@@ -1007,6 +1009,12 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
   outputSchema: z.object({
     messages: z.array(MessageSchema),
     next_before: z.string().nullable(),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        "Why the source couldn't be read live and only what Studio stored is listed, when there is something to do about it.",
+      ),
   }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
@@ -1028,13 +1036,20 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
         before: input.before,
         threadId: input.thread_id,
       };
+      const live = await liveMessages(
+        ctx,
+        origin.organizationId,
+        origin.scope,
+        opts,
+      );
       const page =
-        (await liveMessages(ctx, origin.organizationId, origin.scope, opts)) ??
-        (await ctx.storage.channels.listMessages(
-          origin.organizationId,
-          opts,
-          origin.scope,
-        ));
+        live && "messages" in live
+          ? live
+          : await ctx.storage.channels.listMessages(
+              origin.organizationId,
+              opts,
+              origin.scope,
+            );
       return {
         messages: await virtualMessages(
           ctx,
@@ -1044,6 +1059,7 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
           page.messages,
         ),
         next_before: page.nextBefore,
+        ...(live && "notice" in live ? { notice: live.notice } : {}),
       };
     }
     const opts = {
@@ -1053,12 +1069,15 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
       before: input.before,
       threadId: input.thread_id,
     };
+    const live = await liveMessages(ctx, org.id, scope, opts);
     const page =
-      (await liveMessages(ctx, org.id, scope, opts)) ??
-      (await ctx.storage.channels.listMessages(org.id, opts, scope));
+      live && "messages" in live
+        ? live
+        : await ctx.storage.channels.listMessages(org.id, opts, scope);
     return {
       messages: await withFiles(ctx, scope, page.messages),
       next_before: page.nextBefore,
+      ...(live && "notice" in live ? { notice: live.notice } : {}),
     };
   },
 });

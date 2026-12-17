@@ -5,13 +5,16 @@ import type { NativeCredential } from "@/storage/channel-credentials";
 import { bindAction, inventory } from "../action-binding";
 import { ChannelRefusal } from "../refusal";
 import {
+  authorNameOf,
   chatEvents,
   chatProvider,
   connectionOfState,
   finishReaderConnect,
   messageOf,
+  READER_NOT_IN_ROOM,
   threadIdOf,
   threadOfId,
+  UNNAMED_AUTHOR,
   webhookUrl,
 } from "./chat";
 import {
@@ -33,14 +36,23 @@ const signed = (body: string, timestamp: number, secret = SECRET) =>
     "x-deco-delivery-id": "evt-1",
   });
 
-/** A context with only what the provider reads: the connection's credential. */
-function fakeContext(initial: NativeCredential | null) {
+/**
+ * A context with only what the provider reads: the connection's credential
+ * and whether Studio holds a room already.
+ */
+function fakeContext(initial: NativeCredential | null, held: string[] = []) {
   const store: { credential: NativeCredential | null } = {
     credential: initial,
   };
   const ctx = {
     baseUrl: BASE,
     storage: {
+      channels: {
+        holdsConversation: async (
+          _org: string,
+          target: { conversationId: string },
+        ) => held.includes(target.conversationId),
+      },
       channelCredentials: {
         get: async () => store.credential,
         set: async (_org: string, _conn: string, next: NativeCredential) => {
@@ -261,6 +273,7 @@ describe("a line read live", () => {
       conversation_id: ROOM,
       id: "7",
       author_id: "person@example.com",
+      author_name: UNNAMED_AUTHOR,
       ts: "2026-12-01T10:00:00.000Z",
       text: "hello",
       reply_to: "5",
@@ -274,6 +287,117 @@ describe("a line read live", () => {
     expect(
       messageOf(TARGET, ROOM, { ...line, deleted: line.ts + 1 }),
     ).toMatchObject({ text: null, attachments: null });
+  });
+});
+
+describe("a line's author", () => {
+  const people = {
+    names: { "ana@example.com": "Ana", "raw@example.com": "raw@example.com" },
+    handles: { "bia@example.com": "@bia", "raw@example.com": "raw" },
+  };
+  const by = (author: string, agent_name?: string) =>
+    authorNameOf({ author, agent_name }, people);
+
+  test("is a name, else an @handle, else a generic label; never an email", () => {
+    expect(by("ana@example.com")).toBe("Ana");
+    expect(by("ANA@example.com")).toBe("Ana");
+    expect(by("bia@example.com")).toBe("@bia");
+    // A name that is an email is no name.
+    expect(by("raw@example.com")).toBe("@raw");
+    expect(by("gone@example.com")).toBe(UNNAMED_AUTHOR);
+    expect(authorNameOf({ author: "ana@example.com" })).toBe(UNNAMED_AUTHOR);
+  });
+
+  test("an agent's line keeps the agent's own name", () => {
+    expect(by("ana@example.com", "claude-3")).toBe("claude-3");
+    expect(by("ana@example.com", "ana@example.com")).toBe("Ana");
+  });
+});
+
+describe("the room's title", () => {
+  const installed = { event_id: "e", type: "installed", room: ROOM };
+  const reader = (now: number) => ({
+    bot_id: BOT_ID,
+    reader_access_token: "access-1",
+    reader_expires_at: String(now + 60_000),
+  });
+  const deliver = (ctx: StudioContext, payload: unknown) =>
+    chatProvider.handleWebhook?.(payload, {
+      ctx,
+      target: TARGET,
+      credential: null,
+      headers: new Headers(),
+    });
+
+  test("an install reads it with the reader's token and stores it on the room's row", async () => {
+    const seen = fakeDecoChat(() =>
+      Response.json({
+        kind: "room",
+        room: ROOM,
+        title: " Launch room ",
+        icon: null,
+      }),
+    );
+    const { ctx } = fakeContext(reader(Date.now()));
+    expect(await deliver(ctx, installed)).toEqual([
+      {
+        type: "conversation.upsert",
+        conversation: { id: ROOM, kind: "room", title: "Launch room" },
+      },
+    ]);
+    expect(seen.map((s) => new URL(s.url).pathname)).toEqual([
+      `/api/books/${ROOM}/link`,
+    ]);
+    expect(seen[0]?.auth).toBe("Bearer access-1");
+  });
+
+  test("a room's first line reads it; a room Studio holds is not read again", async () => {
+    const seen = fakeDecoChat(() =>
+      Response.json({ kind: "room", room: ROOM, title: "Launch room" }),
+    );
+    const message = {
+      event_id: "e",
+      type: "message",
+      room: ROOM,
+      thread: "main",
+      message: {
+        id: 1,
+        text: "@bot hi",
+        from: { kind: "person", name: "Ana" },
+      },
+    };
+    const first = await deliver(fakeContext(reader(Date.now())).ctx, message);
+    expect(first?.[0]).toMatchObject({
+      conversation: { id: ROOM, title: "Launch room" },
+    });
+    const again = await deliver(
+      fakeContext(reader(Date.now()), [ROOM]).ctx,
+      message,
+    );
+    expect(again?.[0]).toMatchObject({ conversation: { id: ROOM } });
+    expect(again?.[0]).not.toHaveProperty("conversation.title");
+    expect(seen).toHaveLength(1);
+  });
+
+  test("no reader, a reader who isn't in the room, or a failure: the id stays and the delivery goes on", async () => {
+    const bare = {
+      type: "conversation.upsert" as const,
+      conversation: { id: ROOM, kind: "room" },
+    };
+    expect(
+      await deliver(fakeContext({ bot_id: BOT_ID }).ctx, installed),
+    ).toEqual([bare]);
+
+    fakeDecoChat(() => Response.json({ kind: "private" }));
+    const outside = fakeContext(reader(Date.now()));
+    expect(await deliver(outside.ctx, installed)).toEqual([bare]);
+    // Not an auth failure: the reader's tokens stay.
+    expect(outside.store.credential?.reader_access_token).toBe("access-1");
+
+    fakeDecoChat(() => new Response("down", { status: 502 }));
+    expect(
+      await deliver(fakeContext(reader(Date.now())).ctx, installed),
+    ).toEqual([bare]);
   });
 });
 
@@ -549,8 +673,9 @@ describe("the reader", () => {
       limit: 500,
       before: "8",
     });
-    expect(read?.messages.map((m) => m.id)).toEqual(["7", "6", "5"]);
-    expect(read?.nextBefore).toBe("5");
+    if (!read || !("messages" in read)) throw new Error("no live page");
+    expect(read.messages.map((m) => m.id)).toEqual(["7", "6", "5"]);
+    expect(read.nextBefore).toBe("5");
     expect(seen[0]?.url).toBe(
       `https://chat.example.com/api/books/${ROOM}/messages?thread=main&limit=100&before=8`,
     );
@@ -570,7 +695,7 @@ describe("the reader", () => {
       limit: 20,
       threadId: "thread:a1b2c3d4",
     });
-    expect(read?.nextBefore).toBeNull();
+    expect(read).toMatchObject({ nextBefore: null });
     expect(new URL(seen[0]?.url ?? "").searchParams.get("thread")).toBe(
       "a1b2c3d4",
     );
@@ -603,11 +728,67 @@ describe("the reader", () => {
       conversationId: ROOM,
       limit: 20,
     });
-    expect(seen.map((s) => s.auth)).toEqual([null, "Bearer access-2"]);
+    expect(seen.slice(0, 2).map((s) => s.auth)).toEqual([
+      null,
+      "Bearer access-2",
+    ]);
     expect(store.credential).toMatchObject({
       reader_access_token: "access-2",
       reader_refresh_token: "refresh-1",
     });
+  });
+
+  test("names each line's author from the room's members, read once a while", async () => {
+    const room = "room_people_example";
+    const seen = fakeDecoChat(({ url }) =>
+      new URL(url).pathname.endsWith("/room")
+        ? Response.json({
+            names: { "person@example.com": "Ana" },
+            handles: { "person@example.com": "@ana" },
+          })
+        : Response.json(page([1, 2], false)),
+    );
+    const { ctx } = fakeContext({
+      reader_access_token: "access-1",
+      reader_expires_at: String(now + 60_000),
+    });
+    const read = () =>
+      chatProvider.readMessages?.({
+        ctx,
+        target: TARGET,
+        conversationId: room,
+        limit: 20,
+      });
+    const first = await read();
+    if (!first || !("messages" in first)) throw new Error("no live page");
+    expect(first.messages.map((m) => m.author_name)).toEqual(["Ana", "Ana"]);
+    await read();
+    expect(seen.map((s) => new URL(s.url).pathname)).toEqual([
+      `/api/books/${room}/messages`,
+      `/api/books/${room}/room`,
+      `/api/books/${room}/messages`,
+    ]);
+  });
+
+  test("a reader who isn't in the room keeps their tokens, and the list says why", async () => {
+    fakeDecoChat(() => Response.json({ error: "forbidden" }, { status: 403 }));
+    const credential = {
+      bot_id: BOT_ID,
+      reader_client_id: "client-example",
+      reader_access_token: "access-1",
+      reader_refresh_token: "refresh-1",
+      reader_expires_at: String(now + 60_000),
+    };
+    const { ctx, store } = fakeContext(credential);
+    expect(
+      await chatProvider.readMessages?.({
+        ctx,
+        target: TARGET,
+        conversationId: ROOM,
+        limit: 20,
+      }),
+    ).toEqual({ notice: READER_NOT_IN_ROOM });
+    expect(store.credential).toEqual(credential);
   });
 
   test("without a reader, or with one deco.chat refuses, Studio reads what it stored", async () => {

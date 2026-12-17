@@ -103,9 +103,10 @@ export interface ChannelProvider {
    * A conversation's messages read at the source, newest first, for a
    * source Studio doesn't copy (CHANNELS_MESSAGE_LIST). The caller has
    * checked the conversation is the connection's and one it may read. Null
-   * when it can't read there now: Studio shows what it stored.
+   * when it can't read there now, or a notice that says why: Studio shows
+   * what it stored.
    */
-  readMessages?(read: LiveRead): Promise<LiveMessages | null>;
+  readMessages?(read: LiveRead): Promise<LiveMessages | LiveUnavailable | null>;
 }
 
 /** One page of a conversation to read at its source. */
@@ -123,6 +124,11 @@ export interface LiveRead {
 export interface LiveMessages {
   messages: ChannelMessage[];
   nextBefore: string | null;
+}
+
+/** The source refused the read for a reason the person can act on. */
+export interface LiveUnavailable {
+  notice: string;
 }
 
 export interface ProviderCall {

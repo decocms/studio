@@ -957,6 +957,7 @@ export interface StudioToolIO {
         } | null;
       }[];
       next_before: string | null;
+      notice?: string | undefined;
     };
   };
   CHANNELS_MESSAGE_SEARCH: {

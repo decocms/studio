@@ -11,8 +11,11 @@
  *   nothing else: it reads no history.
  * - The reader's calls: a person's OAuth token (scope `person`, the one who
  *   connected the channel's reader) reads a room's messages, one thread at a
- *   time, as that person sees them. deco.chat is the OAuth server: dynamic
- *   registration of a public client, PKCE, refresh tokens.
+ *   time, as that person sees them, its members' names and its title.
+ *   deco.chat answers 401 to a token it no longer takes and 403 (or, for a
+ *   link, `private`) when the person isn't a member of the room. deco.chat
+ *   is the OAuth server: dynamic registration of a public client, PKCE,
+ *   refresh tokens.
  *
  * Bodies carry message content and tokens: never log them. A refusal keeps
  * deco.chat's short error and the HTTP status only.
@@ -81,13 +84,13 @@ export function signedEventId(rawBody: string): string | null {
 
 async function call(
   path: string,
-  init: RequestInit & { token?: string },
+  init: RequestInit & { token?: string; timeoutMs?: number },
 ): Promise<Response> {
-  const { token, ...rest } = init;
+  const { token, timeoutMs = TIMEOUT_MS, ...rest } = init;
   return send(`${origin}${path}`, {
     ...rest,
     redirect: "manual",
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
     headers: {
       ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(rest.body ? { "content-type": "application/json" } : {}),
@@ -193,6 +196,25 @@ export class ReaderRefused extends Error {
   }
 }
 
+/**
+ * Thrown when deco.chat answers that the reader isn't a member of the room:
+ * their token is fine, the room isn't theirs to read.
+ */
+export class ReaderNotInRoom extends Error {
+  constructor() {
+    super("deco.chat's reader isn't a member of this room.");
+    this.name = "ReaderNotInRoom";
+  }
+}
+
+/** A reader call's answer: 401 is the token refused, 403 the room. */
+async function readerAnswer(r: Response, what: string): Promise<Response> {
+  if (r.status === 401) throw new ReaderRefused();
+  if (r.status === 403) throw new ReaderNotInRoom();
+  if (!r.ok) throw await refusal(r, what);
+  return r;
+}
+
 /** One page of a room's thread, newest last, as the reader sees it. */
 export async function readMessages(
   accessToken: string,
@@ -204,17 +226,82 @@ export async function readMessages(
     limit: String(query.limit),
     ...(query.before !== undefined ? { before: String(query.before) } : {}),
   });
-  const r = await call(
-    `/api/books/${encodeURIComponent(room)}/messages?${params}`,
-    { method: "GET", token: accessToken },
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/messages?${params}`, {
+      method: "GET",
+      token: accessToken,
+    }),
+    "the read",
   );
-  if (r.status === 401) throw new ReaderRefused();
-  if (!r.ok) throw await refusal(r, "the read");
   const body = (await r.json()) as Partial<DecoChatPage>;
   return {
     messages: Array.isArray(body.messages) ? body.messages : [],
     more: body.more === true,
   };
+}
+
+/** A room's members by email: their names and @handles, when they have one. */
+export interface DecoChatPeople {
+  names: Record<string, string>;
+  handles: Record<string, string>;
+}
+
+const textRecord = (value: unknown): Record<string, string> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter(
+          (e): e is [string, string] => typeof e[1] === "string",
+        ),
+      )
+    : {};
+
+/**
+ * The room's members' names and handles, from its snapshot
+ * (`GET /api/books/:room/room`): deco.chat has no lighter read of them.
+ */
+export async function readPeople(
+  accessToken: string,
+  room: string,
+): Promise<DecoChatPeople> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/room`, {
+      method: "GET",
+      token: accessToken,
+    }),
+    "the room",
+  );
+  const body = (await r.json().catch(() => null)) as {
+    names?: unknown;
+    handles?: unknown;
+  } | null;
+  return { names: textRecord(body?.names), handles: textRecord(body?.handles) };
+}
+
+/**
+ * The room's title (`GET /api/books/:room/link`, a light read). deco.chat
+ * answers `private` to a person who isn't a member of the room.
+ */
+export async function readTitle(
+  accessToken: string,
+  room: string,
+  timeoutMs?: number,
+): Promise<string | null> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/link`, {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the room's title",
+  );
+  const body = (await r.json().catch(() => null)) as {
+    kind?: unknown;
+    title?: unknown;
+  } | null;
+  if (body?.kind === "private") throw new ReaderNotInRoom();
+  return body?.kind === "room" && typeof body.title === "string"
+    ? body.title
+    : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -286,10 +373,11 @@ export async function tokenCall(
         code_verifier: string;
       }
     | { grant_type: "refresh_token"; refresh_token: string },
-  now = Date.now(),
+  { now = Date.now(), timeoutMs }: { now?: number; timeoutMs?: number } = {},
 ): Promise<ReaderTokens> {
   const r = await call("/oauth/token", {
     method: "POST",
+    timeoutMs,
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ ...grant, client_id: clientId }).toString(),
   });

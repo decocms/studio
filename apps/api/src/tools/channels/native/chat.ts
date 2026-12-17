@@ -11,7 +11,8 @@
  * the `channel_message` triggers start on them. The rest of a room is read
  * live (`readMessages`), with the OAuth token of the person who connected
  * the channel's reader: it shows what that person sees, never more. With no
- * reader, Studio shows what it stored.
+ * reader, or a reader who isn't in the room, Studio shows what it stored.
+ * The same token reads a room's title when the room is first seen.
  *
  * The connection's credential (`ctx.storage.channelCredentials`) holds the
  * bot's id, token and signing secret (`save_bot`) and the reader's tokens
@@ -29,18 +30,25 @@ import type {
   ChannelTarget,
   LiveMessages,
   LiveRead,
+  LiveUnavailable,
 } from "../provider";
 import type { WorkerTool } from "../worker";
+import type { NativeWebhookContext } from "./webhook";
 import {
   authorizeUrl,
   botAck,
   botPost,
   type DecoChatMessage,
+  type DecoChatPage,
+  type DecoChatPeople,
   decoSignedAt,
   MAX_TEXT,
+  ReaderNotInRoom,
   ReaderRefused,
   randomToken,
   readMessages,
+  readPeople,
+  readTitle,
   registerClient,
   signedEventId,
   tokenCall,
@@ -246,6 +254,68 @@ export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
   ];
 }
 
+/**
+ * How long the webhook waits for the room's title: deco.chat counts a
+ * delivery not answered in 3 seconds as failed.
+ */
+const TITLE_TIMEOUT_MS = 1_000;
+
+/**
+ * The room's title, read with the reader's token; undefined with no reader,
+ * a reader who isn't in the room, or any failure. Never fails the delivery.
+ */
+async function roomTitle(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  room: string,
+): Promise<string | undefined> {
+  try {
+    return label(
+      await asReader(
+        ctx,
+        target,
+        (token) => readTitle(token, room, TITLE_TIMEOUT_MS),
+        TITLE_TIMEOUT_MS,
+      ),
+    );
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: "channels_chat_room_title_failed",
+        connection_id: target.connectionId,
+        reason:
+          error instanceof ReaderNotInRoom ? "reader_not_in_room" : "error",
+      }),
+    );
+    return undefined;
+  }
+}
+
+/**
+ * `chatEvents`, with the room's title on its row when the room is new to
+ * Studio: an install, or the first line from a room Studio doesn't hold.
+ */
+async function handleDelivery(
+  payload: unknown,
+  { ctx, target }: NativeWebhookContext,
+): Promise<ChannelEvent[]> {
+  const events = chatEvents(payload);
+  const [row, ...rest] = events;
+  if (row?.type !== "conversation.upsert") return events;
+  const room = row.conversation.id;
+  const isNew =
+    InstalledEvent.safeParse(payload).success ||
+    !(await ctx.storage.channels.holdsConversation(
+      target.organizationId,
+      { connectionId: target.connectionId, conversationId: room },
+      null,
+    ));
+  const title = isNew ? await roomTitle(ctx, target, room) : undefined;
+  return title
+    ? [{ ...row, conversation: { ...row.conversation, title } }, ...rest]
+    : events;
+}
+
 // ---------------------------------------------------------------------------
 // The live read.
 // ---------------------------------------------------------------------------
@@ -255,11 +325,39 @@ const iso = (ms: number | null | undefined) =>
     ? new Date(ms).toISOString()
     : null;
 
+/** The name a line shows when deco.chat gives none of its author. */
+export const UNNAMED_AUTHOR = "deco.chat member";
+
+const NO_PEOPLE: DecoChatPeople = { names: {}, handles: {} };
+const EMAIL = /\S+@\S+/;
+
+/**
+ * Who wrote a line, as a name and never an email: an agent's own name, else
+ * the member's name, else their @handle, else `UNNAMED_AUTHOR`.
+ */
+export function authorNameOf(
+  m: Pick<DecoChatMessage, "author" | "agent_name">,
+  people: DecoChatPeople = NO_PEOPLE,
+): string {
+  const shown = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    return trimmed && !EMAIL.test(trimmed) ? trimmed : null;
+  };
+  const author = (m.author ?? "").trim().toLowerCase();
+  const handle = shown(people.handles[author])?.replace(/^@+/, "");
+  return (
+    shown(m.agent_name) ??
+    shown(people.names[author]) ??
+    (handle ? `@${handle}` : UNNAMED_AUTHOR)
+  );
+}
+
 /** A deco.chat line as a channel message; null for a line meant for one person. */
 export function messageOf(
   target: ChannelTarget,
   room: string,
   m: DecoChatMessage,
+  people: DecoChatPeople = NO_PEOPLE,
 ): ChannelMessage | null {
   if (m.for_who) return null;
   const deleted = iso(m.deleted);
@@ -268,7 +366,7 @@ export function messageOf(
     conversation_id: room,
     id: String(m.id),
     author_id: m.author || null,
-    author_name: m.agent_name?.trim() || null,
+    author_name: authorNameOf(m, people),
     ts: iso(m.ts) ?? new Date(0).toISOString(),
     text: deleted ? null : m.text,
     derived_text: null,
@@ -294,7 +392,7 @@ async function readerToken(
   ctx: StudioContext,
   target: ChannelTarget,
   credential: NativeCredential,
-  force = false,
+  { force = false, timeoutMs }: { force?: boolean; timeoutMs?: number } = {},
 ): Promise<string | null> {
   const access = credential[KEY.accessToken];
   if (!access) return null;
@@ -303,10 +401,11 @@ async function readerToken(
   const refresh = credential[KEY.refreshToken];
   const clientId = credential[KEY.clientId];
   if (!refresh || !clientId) throw new ReaderRefused();
-  const tokens = await tokenCall(clientId, {
-    grant_type: "refresh_token",
-    refresh_token: refresh,
-  });
+  const tokens = await tokenCall(
+    clientId,
+    { grant_type: "refresh_token", refresh_token: refresh },
+    { timeoutMs },
+  );
   await updateCredential(ctx, target, {
     [KEY.accessToken]: tokens.access,
     [KEY.refreshToken]: tokens.refresh,
@@ -316,50 +415,31 @@ async function readerToken(
 }
 
 /**
- * A page of the room, newest first, as the reader sees it: `main` without
- * `threadId`, else the thread it names (`thread:<id>`). Null with no reader,
- * or one deco.chat no longer takes (its tokens are then forgotten): Studio
- * reads what it stored instead.
+ * `run` with the reader's token: refreshed when it expired, and once more
+ * when deco.chat refuses it. Null with no reader, or one deco.chat no
+ * longer takes (its tokens are then forgotten). A reader who isn't in the
+ * room (`ReaderNotInRoom`) keeps their tokens: the error is the caller's.
  */
-async function readRoom({
-  ctx,
-  target,
-  conversationId,
-  limit,
-  before,
-  threadId,
-}: LiveRead): Promise<LiveMessages | null> {
-  const thread = threadOfId(threadId);
-  if (thread === null) return { messages: [], nextBefore: null };
-  if (before !== undefined && !/^\d{1,18}$/.test(before)) {
-    throw new Error("`before` isn't a cursor of this deco.chat conversation.");
-  }
+async function asReader<T>(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  run: (token: string) => Promise<T>,
+  timeoutMs?: number,
+): Promise<T | null> {
   const credential = await credentialOf(ctx, target);
-  const query = {
-    thread,
-    limit: Math.min(limit, MAX_PAGE),
-    ...(before !== undefined ? { before: Number(before) } : {}),
-  };
   try {
-    let token = await readerToken(ctx, target, credential);
+    const token = await readerToken(ctx, target, credential, { timeoutMs });
     if (!token) return null;
-    let page: Awaited<ReturnType<typeof readMessages>>;
     try {
-      page = await readMessages(token, conversationId, query);
+      return await run(token);
     } catch (error) {
       if (!(error instanceof ReaderRefused)) throw error;
-      token = await readerToken(ctx, target, credential, true);
-      if (!token) return null;
-      page = await readMessages(token, conversationId, query);
+      const fresh = await readerToken(ctx, target, credential, {
+        force: true,
+        timeoutMs,
+      });
+      return fresh ? await run(fresh) : null;
     }
-    const lines = [...page.messages].sort((a, b) => b.id - a.id);
-    const oldest = lines.at(-1);
-    return {
-      messages: lines.flatMap(
-        (m) => messageOf(target, conversationId, m) ?? [],
-      ),
-      nextBefore: page.more && oldest ? String(oldest.id) : null,
-    };
   } catch (error) {
     if (!(error instanceof ReaderRefused)) throw error;
     console.warn(
@@ -371,6 +451,96 @@ async function readRoom({
     await updateCredential(ctx, target, removing(READER_TOKENS));
     return null;
   }
+}
+
+/** How long a room's members' names are kept, per replica. */
+const PEOPLE_TTL_MS = 5 * 60_000;
+const MAX_PEOPLE_ROOMS = 1_000;
+const peopleCache = new Map<string, { at: number; people: DecoChatPeople }>();
+
+/**
+ * The room's members' names, for the lines' authors: read at most once per
+ * `PEOPLE_TTL_MS` per room, and best effort (none on any failure).
+ */
+async function peopleOf(
+  target: ChannelTarget,
+  room: string,
+  token: string,
+): Promise<DecoChatPeople> {
+  const key = `${target.organizationId}:${target.connectionId}:${room}`;
+  const kept = peopleCache.get(key);
+  if (kept && Date.now() - kept.at < PEOPLE_TTL_MS) return kept.people;
+  const people = await readPeople(token, room).catch(() => null);
+  if (!people) return kept?.people ?? NO_PEOPLE;
+  peopleCache.delete(key);
+  if (peopleCache.size >= MAX_PEOPLE_ROOMS) {
+    const oldest = peopleCache.keys().next().value;
+    if (oldest !== undefined) peopleCache.delete(oldest);
+  }
+  peopleCache.set(key, { at: Date.now(), people });
+  return people;
+}
+
+/** Why a room read from storage only, when the reader isn't in it. */
+export const READER_NOT_IN_ROOM =
+  "deco.chat refused to show this room to the channel's reader: they aren't a member of it. Only the lines sent to the bot are shown. Add the reader (the person who connected it with `connect_reader`) to the room in deco.chat, or connect a reader who is in it.";
+
+/**
+ * A page of the room, newest first, as the reader sees it: `main` without
+ * `threadId`, else the thread it names (`thread:<id>`). Null with no
+ * reader, or one deco.chat no longer takes; a notice when the reader isn't
+ * in the room. Either way Studio reads what it stored instead.
+ */
+async function readRoom({
+  ctx,
+  target,
+  conversationId,
+  limit,
+  before,
+  threadId,
+}: LiveRead): Promise<LiveMessages | LiveUnavailable | null> {
+  const thread = threadOfId(threadId);
+  if (thread === null) return { messages: [], nextBefore: null };
+  if (before !== undefined && !/^\d{1,18}$/.test(before)) {
+    throw new Error("`before` isn't a cursor of this deco.chat conversation.");
+  }
+  const query = {
+    thread,
+    limit: Math.min(limit, MAX_PAGE),
+    ...(before !== undefined ? { before: Number(before) } : {}),
+  };
+  let read: { page: DecoChatPage; people: DecoChatPeople } | null;
+  try {
+    read = await asReader(ctx, target, async (token) => {
+      const page = await readMessages(token, conversationId, query);
+      const unnamed = page.messages.some((m) => !m.agent_name?.trim());
+      return {
+        page,
+        people: unnamed
+          ? await peopleOf(target, conversationId, token)
+          : NO_PEOPLE,
+      };
+    });
+  } catch (error) {
+    if (!(error instanceof ReaderNotInRoom)) throw error;
+    console.warn(
+      JSON.stringify({
+        event: "channels_chat_reader_not_in_room",
+        connection_id: target.connectionId,
+      }),
+    );
+    return { notice: READER_NOT_IN_ROOM };
+  }
+  if (!read) return null;
+  const { page, people } = read;
+  const lines = [...page.messages].sort((a, b) => b.id - a.id);
+  const oldest = lines.at(-1);
+  return {
+    messages: lines.flatMap(
+      (m) => messageOf(target, conversationId, m, people) ?? [],
+    ),
+    nextBefore: page.more && oldest ? String(oldest.id) : null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -687,7 +857,7 @@ export const chatProvider: ChannelProvider = {
     if (!timestamp) return { ok: false };
     return { ok: true, deliveryId: signedEventId(rawBody), timestamp };
   },
-  handleWebhook: async (payload) => chatEvents(payload),
+  handleWebhook: handleDelivery,
   readMessages: readRoom,
 };
 

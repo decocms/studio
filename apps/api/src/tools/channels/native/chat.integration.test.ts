@@ -28,6 +28,7 @@ import { ChannelsStorage } from "../../../storage/channels";
 import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
 import { CHANNELS_CONNECTION_CREATE, CHANNELS_MESSAGE_LIST } from "../index";
+import { READER_NOT_IN_ROOM } from "./chat";
 import { __setDecoChatForTesting } from "./chat-client";
 
 const ORG_ID = "org_123";
@@ -237,6 +238,25 @@ describe("the deco.chat channel", () => {
     expect(await stored()).toEqual([]);
   });
 
+  const withReader = () =>
+    credentials.set(ORG_ID, connectionId, {
+      bot_id: BOT_ID,
+      bot_token: "bot-token-example",
+      signing_secret: SECRET,
+      reader_access_token: "access-example",
+      reader_expires_at: String(Date.now() + 3_600_000),
+    });
+
+  const roomTitle = async () =>
+    (
+      await database.db
+        .selectFrom("channels.conversations")
+        .select("title")
+        .where("connection_id", "=", connectionId)
+        .where("external_id", "=", ROOM)
+        .executeTakeFirst()
+    )?.title;
+
   it("an install makes the room a conversation", async () => {
     const body = JSON.stringify({
       event_id: "evt-i",
@@ -253,6 +273,26 @@ describe("the deco.chat channel", () => {
         null,
       ),
     ).toBe(true);
+    // No reader: the room keeps its id only.
+    expect(await roomTitle()).toBeNull();
+  });
+
+  it("an install with a reader stores the room's title", async () => {
+    __setDecoChatForTesting({
+      origin: "https://chat.example.com",
+      fetch: async () =>
+        Response.json({ kind: "room", room: ROOM, title: "Launch room" }),
+    });
+    await withReader();
+    const body = JSON.stringify({
+      event_id: "evt-t",
+      type: "installed",
+      room: ROOM,
+      agent_id: "a_example",
+    });
+    const res = await deliver(body, sign(body, "evt-t"));
+    expect(await res.json()).toEqual({ accepted: 1 });
+    expect(await roomTitle()).toBe("Launch room");
   });
 
   it("lists what it stored without a reader, and reads deco.chat live with one", async () => {
@@ -264,7 +304,10 @@ describe("the deco.chat channel", () => {
     __setDecoChatForTesting({
       origin: "https://chat.example.com",
       fetch: async (input) => {
-        seen.push(input);
+        seen.push(new URL(input).pathname);
+        if (input.includes("/room")) {
+          return Response.json({ names: { "person@example.com": "Ana" } });
+        }
         return Response.json({
           thread: "main",
           acks: [],
@@ -279,16 +322,20 @@ describe("the deco.chat channel", () => {
         });
       },
     });
-    await credentials.set(ORG_ID, connectionId, {
-      bot_id: BOT_ID,
-      bot_token: "bot-token-example",
-      signing_secret: SECRET,
-      reader_access_token: "access-example",
-      reader_expires_at: String(Date.now() + 3_600_000),
-    });
+    await withReader();
     const live = await listMessages();
     expect(live.messages.map((m) => m.id)).toEqual(["42", "41", "40"]);
-    expect(seen).toHaveLength(1);
+    // A name, never the member's email.
+    expect(live.messages.map((m) => m.author_name)).toEqual([
+      "Ana",
+      "Ana",
+      "Ana",
+    ]);
+    expect(live.notice).toBeUndefined();
+    expect(seen).toEqual([
+      `/api/books/${ROOM}/messages`,
+      `/api/books/${ROOM}/room`,
+    ]);
 
     // A room the connection doesn't hold is never read.
     const other = await CHANNELS_MESSAGE_LIST.handler(
@@ -296,7 +343,25 @@ describe("the deco.chat channel", () => {
       makeCtx("CHANNELS_MESSAGE_LIST"),
     );
     expect(other.messages).toEqual([]);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("a reader who isn't in the room: what it stored, the reason, and the reader kept", async () => {
+    const body = line(42);
+    await deliver(body, sign(body, "evt-42"));
+    __setDecoChatForTesting({
+      origin: "https://chat.example.com",
+      fetch: async () => Response.json({ error: "forbidden" }, { status: 403 }),
+    });
+    await withReader();
+    const listed = await listMessages();
+    expect(listed.messages.map((m) => [m.id, m.author_name])).toEqual([
+      ["42", "Ana"],
+    ]);
+    expect(listed.notice).toBe(READER_NOT_IN_ROOM);
+    expect(await credentials.get(ORG_ID, connectionId)).toMatchObject({
+      reader_access_token: "access-example",
+    });
   });
 
   it("the reader's callback takes only the state its link kept", async () => {
