@@ -85,8 +85,39 @@ export const EDITOR_APP: AppManifest = {
   ],
 };
 
+export const PLP_PERMISSIONS = {
+  read: "plp:read",
+  operate: "plp:operate",
+} as const;
+
+/**
+ * PLP optimizer (decocms/plp-optimizer): ranks a storefront's product listing
+ * pages and runs A/B tests on them. A token's site is the storefront the
+ * optimizer instance serves; the instance accepts only its own organization.
+ */
+export const PLP_APP: AppManifest = {
+  id: "plp",
+  audience: "deco:plp",
+  permissions: [
+    {
+      id: PLP_PERMISSIONS.read,
+      memberDefault: true,
+      description: "See the dashboard, tests, predictions and reports.",
+      cms: "read",
+    },
+    {
+      id: PLP_PERMISSIONS.operate,
+      memberDefault: false,
+      description:
+        "Change the live store: apply rankings, start or stop tests, change settings.",
+      cms: "write",
+    },
+  ],
+};
+
 const CATALOG: ReadonlyMap<string, AppManifest> = new Map([
   [EDITOR_APP.id, EDITOR_APP],
+  [PLP_APP.id, PLP_APP],
 ]);
 
 /** The manifest of a first-party app, or null for any other id. */
