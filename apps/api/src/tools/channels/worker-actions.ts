@@ -104,8 +104,8 @@ export const WORKER_ACTIONS: Record<ChannelWorkerSource, ActionInventory> = {
       // Discord's embed takes only a public URL and Slack only text: no
       // other worker sends a file's bytes.
       file: WHATSAPP_IMAGE,
-      args: ["text", "source"],
-      share: ["text"],
+      args: ["text", "source", "idempotency_key"],
+      share: ["text", "idempotency_key"],
     },
     // The bot's agent: a short line right away, mid-task. The worker also
     // refuses a chat where nobody wrote to the account in the last day.
