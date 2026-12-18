@@ -326,20 +326,48 @@ export function isDexDmTrigger(
 const DM_PROMPT_URL =
   "https://studio.decocms.com/api/decocms/fs/home/read?path=dex-startups%2Fprompt.md";
 
+/** How a run on the chat sends it a message. */
+const dmSendCall = (connectionId: string, chat: string) =>
+  `CHANNELS_ACTION_SEND {"connection_id": "${connectionId}", "tool": "send_message", "arguments": {"group_jid": "${chat}", "text": …}}`;
+
+/** A run that speaks only through tools: the morning one, and what Dex's DM
+ *  automations made before `dm-answer.ts` still store. */
+const onlyToolsSpeak = (connectionId: string, chat: string) =>
+  `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${dmSendCall(connectionId, chat)}.`;
+
+/** A run whose final text Studio sends (`dm-answer.ts`). */
+const finalTextSpeaks = (connectionId: string, chat: string) =>
+  `Your final text is your answer: when your turn ends, Studio sends it to this chat, as the instructions say of the bot passing it on. Send with ${dmSendCall(connectionId, chat)} only what has to come before it: a short note before long work, or an image. Don't repeat in the final text what you already sent. When what you sent was already the whole answer, or no answer is due, end with only "[sem-dados]" and nothing more is sent.`;
+
+/** The instructions of Dex's DM automation as its turn is told them now: one
+ *  made before `dm-answer.ts` says its final text reaches nobody. Anything a
+ *  person changed there stays. */
+export const withFinalTextAnswer = (
+  text: string,
+  connectionId: string,
+  chat: string,
+) =>
+  text
+    .split(onlyToolsSpeak(connectionId, chat))
+    .join(finalTextSpeaks(connectionId, chat));
+
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
  * and doesn't change between turns, sent with every turn. Dex's
  * instructions are named, not copied, so the team's edits still apply.
+ * `howToAnswer`: whether the run's final text reaches the founder.
  */
-function dmSystemMessage(connectionId: string, chat: string) {
-  const send = (tool: string, args: string) =>
-    `CHANNELS_ACTION_SEND {"connection_id": "${connectionId}", "tool": "${tool}", "arguments": ${args}}`;
+function dmSystemMessage(
+  connectionId: string,
+  chat: string,
+  howToAnswer: typeof onlyToolsSpeak,
+) {
   const text = [
     "This is a founder's private WhatsApp conversation with Dex's number. You act as the number's bot: your own user in this organization, with only the role you were given here, not as the founder.",
     `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
-    `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${send("send_message", `{"group_jid": "${chat}", "text": …}`)}. For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,
+    `${howToAnswer(connectionId, chat)} For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,
   ].join("\n\n");
   return { role: "system", parts: [{ type: "text", text }] };
 }
@@ -455,7 +483,9 @@ export async function ensureDmAutomation(
       name: "Dex on WhatsApp",
       active: true,
       created_by: input.dexId,
-      messages: JSON.stringify([dmSystemMessage(input.connectionId, chat)]),
+      messages: JSON.stringify([
+        dmSystemMessage(input.connectionId, chat, finalTextSpeaks),
+      ]),
       models: JSON.stringify({ tier: "smart" }),
       virtual_mcp_id: getDecopilotId(input.organizationId),
     });
@@ -529,7 +559,7 @@ export async function ensureMorningFollowUp(
     active: true,
     created_by: input.dexId,
     messages: JSON.stringify([
-      dmSystemMessage(input.connectionId, chat),
+      dmSystemMessage(input.connectionId, chat, onlyToolsSpeak),
       ...normalizeMessages(
         followUpInstruction({
           note: morningNote(chat),
@@ -590,25 +620,13 @@ export interface DmTurnTarget {
   userId: string;
 }
 
-/**
- * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
- * (its run failed, or the pump dropped it) tells the founder, as the worker
- * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
- * first. A turn that is not a channel turn (one the worker posted on the same
- * thread: an event, a replay) stays the worker's to tell. Sent through the
- * chat's channel as the automation's user (Dex). When its trigger or
- * automation is gone, it is told where `taken` says, with nothing to claim
- * it by: once per pump step that drops it. Whether it was sent.
- */
-export async function noticeDmTurn(
-  deps: DmNoticeDeps,
+/** The chat a thread or segment of Dex's DM automation (`isDexDmTrigger`)
+ *  answers, and the trigger its turns are claimed under. Null for any other. */
+export async function dexDmChat(
+  db: Kysely<Database>,
+  dexId: string,
   at: { segmentId: string } | { threadId: string },
-  turnId: string,
-  taken?: DmTurnTarget,
-): Promise<boolean> {
-  if (!turnId.startsWith("chmsg-")) return false;
-  const dexId = await dexUserId(deps.db);
-  if (!dexId) return false;
+): Promise<{ triggerId: string; to: DmTurnTarget } | null> {
   const { rows } = await sql<{
     trigger_id: string;
     organization_id: string;
@@ -624,26 +642,57 @@ export async function noticeDmTurn(
     JOIN automation_triggers t ON t.id = s.trigger_id
     WHERE ${"segmentId" in at ? sql`s.id = ${at.segmentId}` : sql`s.thread_id = ${at.threadId}`}
       AND a.created_by = ${dexId}
-  `.execute(deps.db);
-  const turn = rows.find((r) =>
+  `.execute(db);
+  const row = rows.find((r) =>
     isDexDmTrigger(r.created_by, dmTriggerConfig(r.params), dexId),
   );
+  return row
+    ? {
+        triggerId: row.trigger_id,
+        to: {
+          organizationId: row.organization_id,
+          connectionId: row.connection_id,
+          conversationId: row.conversation_id,
+          userId: row.created_by,
+        },
+      }
+    : null;
+}
+
+/** The claim on sending the first message of a turn's answer. */
+export const dmAnswerKey = (turnId: string) => `dm-answer:${turnId}`;
+
+/**
+ * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
+ * (its run failed, or the pump dropped it) tells the founder, as the worker
+ * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
+ * first. A turn that is not a channel turn (one the worker posted on the same
+ * thread: an event, a replay) stays the worker's to tell. Sent through the
+ * chat's channel as the automation's user (Dex). When its trigger or
+ * automation is gone, it is told where `taken` says, with nothing to claim
+ * it by: once per pump step that drops it. A turn Studio answered
+ * (`dm-answer.ts`) is never told it failed. Whether it was sent.
+ */
+export async function noticeDmTurn(
+  deps: DmNoticeDeps,
+  at: { segmentId: string } | { threadId: string },
+  turnId: string,
+  taken?: DmTurnTarget,
+): Promise<boolean> {
+  if (!turnId.startsWith("chmsg-")) return false;
+  const dexId = await dexUserId(deps.db);
+  if (!dexId) return false;
+  const turn = await dexDmChat(deps.db, dexId, at);
   let to: DmTurnTarget;
   if (turn) {
+    const fires = createAutomationsStorage(deps.db);
     if (
-      !(await createAutomationsStorage(deps.db).claimTriggerFire(
-        turn.trigger_id,
-        `dm-notice:${turnId}`,
-      ))
+      (await fires.triggerFired(turn.triggerId, dmAnswerKey(turnId))) ||
+      !(await fires.claimTriggerFire(turn.triggerId, `dm-notice:${turnId}`))
     ) {
       return false;
     }
-    to = {
-      organizationId: turn.organization_id,
-      connectionId: turn.connection_id,
-      conversationId: turn.conversation_id,
-      userId: turn.created_by,
-    };
+    to = turn.to;
   } else if (taken?.userId === dexId) {
     to = taken;
   } else {

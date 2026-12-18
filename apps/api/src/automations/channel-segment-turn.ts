@@ -58,6 +58,7 @@ import type { Automation } from "@/storage/types";
 import {
   type DmTurnTarget,
   isDexDmTrigger,
+  withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
@@ -313,11 +314,36 @@ export async function deliverTurn(
     undefined,
     harnessId,
   );
+  // Dex's DM automation: Studio sends the turn's final text (`dm-answer.ts`).
+  const dexDm = isDexDmTrigger(
+    automation.created_by,
+    config,
+    (await rt.dexId?.()) ?? null,
+  );
   // The automation's system prompt on every turn; its instruction opens the
   // thread's first turn.
   const system = base.messages
     .filter((m) => m.role === "system")
-    .map((m, i) => ({ ...m, id: `${messageId}:system:${i}` }));
+    .map((m, i) => ({
+      ...m,
+      id: `${messageId}:system:${i}`,
+      ...(dexDm
+        ? {
+            parts: m.parts.map((part) =>
+              part.type === "text"
+                ? {
+                    ...part,
+                    text: withFinalTextAnswer(
+                      part.text,
+                      segment.connectionId,
+                      segment.conversationId,
+                    ),
+                  }
+                : part,
+            ),
+          }
+        : {}),
+    }));
   const instruction = firstTurn
     ? textParts(base.messages.find((m) => m.role !== "system")?.parts ?? [])
     : [];
@@ -330,6 +356,7 @@ export async function deliverTurn(
       conversationId: segment.conversationId,
       segmentKey: segment.segmentKey,
       messages: await turnMessages(rt, automation, config, messages),
+      finalTextAnswers: dexDm,
     }),
     metadata: { created_at: new Date().toISOString() },
   };

@@ -87,7 +87,7 @@ import {
   providerOf,
   runProviderCall,
 } from "./provider";
-import { ChannelRefusal } from "./refusal";
+import { CHANNEL_REFUSED, ChannelRefusal } from "./refusal";
 import { withSentFile } from "./send-file";
 import type { WorkerActor } from "./worker";
 
@@ -1971,11 +1971,7 @@ async function sendThroughShareKey(
     // not how the owner's channel is set up. A founder's tool's refusal is
     // about that organization's own DM: what to tell the founder, ids out.
     if (error instanceof ChannelRefusal) {
-      throw new Error(
-        bound.spec.virtualOnly
-          ? error.message
-          : "The channel didn't take this message.",
-      );
+      throw new Error(bound.spec.virtualOnly ? error.message : CHANNEL_REFUSED);
     }
     throw error;
   }

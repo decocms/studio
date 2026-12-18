@@ -701,6 +701,8 @@ export function segmentTurnParts(input: {
   conversationId: string;
   segmentKey: string;
   messages: UndeliveredMessage[];
+  /** Studio sends the turn's final text (`dm-answer.ts`). */
+  finalTextAnswers?: boolean;
 }): ContextMessagePart[] {
   const last = input.messages.at(-1);
   const [event] = triggerEventContext({
@@ -731,7 +733,9 @@ export function segmentTurnParts(input: {
   });
   const intro: ContextMessagePart = {
     type: "text",
-    text: "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
+    text: input.finalTextAnswers
+      ? "New messages in a channel conversation. Your final text answers them; read more of the conversation with CHANNELS_MESSAGE_LIST."
+      : "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
   };
   return [...input.instruction, intro, ...(event?.parts ?? [])];
 }

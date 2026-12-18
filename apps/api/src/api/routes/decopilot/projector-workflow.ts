@@ -122,6 +122,8 @@ export interface ProjectorWorkflowRuntime {
   onRunAnswer?(input: {
     runId: string;
     fenceToken: string;
+    /** The user message this run answers, when known. */
+    turnId?: string;
     text: string;
   }): void;
   onRunEnded?(input: {
@@ -220,6 +222,7 @@ export async function projectFromJetStreamStep(
           rt.onRunAnswer?.({
             runId: input.runId,
             fenceToken: input.fenceToken,
+            turnId: input.turnId,
             text,
           }),
       ),

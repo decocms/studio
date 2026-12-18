@@ -11,6 +11,10 @@ export class ChannelRefusal extends Error {
   }
 }
 
+/** What another organization's key holder reads of a refusal: the channel
+ *  said no, so the message wasn't sent. */
+export const CHANNEL_REFUSED = "The channel didn't take this message.";
+
 const MAX_REFUSAL = 200;
 
 /** A channel's words with emails, ids and phone numbers taken out. */

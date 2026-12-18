@@ -309,6 +309,7 @@ import {
   noticeDmRunFailed,
   noticeDmTurn,
 } from "@/tools/channel-accounts/dm-channel";
+import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
 import { dexUserId } from "@/auth/bot-role";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
@@ -1947,6 +1948,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     contextOf: automationContextFactory,
     send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
   };
+  const dmAnswerer = createDmAnswerer(dmNotice);
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
   // it only writes a module-level pointer, no DBOS API calls.
   // The actual dispatch (and its dispatch-run deps) lives on the thread-gate
@@ -2213,12 +2215,18 @@ export async function createApp(options: CreateAppOptions = {}) {
       vault: new CredentialVault(getSettings().encryptionKey),
     }),
     // ...and the answer of each turn the run goes on from, said now.
-    onRunAnswer: createRunAnswerNotifier({
-      db: database.db,
-      vault: new CredentialVault(getSettings().encryptionKey),
-    }),
+    onRunAnswer: (() => {
+      const notify = createRunAnswerNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      return (run) => {
+        notify(run);
+        dmAnswerer.onRunAnswer(run);
+      };
+    })(),
     // The messages POST's `notify`, armed by the thread gate for this fence;
-    // and a founder's direct chat hears of a failed run (`noticeDmRunFailed`).
+    // and a founder's direct chat gets the answer, or hears the run failed.
     onRunEnded: (() => {
       const notify = createRunEndNotifier({
         db: database.db,
@@ -2226,10 +2234,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       });
       return async (run) => {
         await notify(run);
-        if (run.status !== "failed") return;
-        await noticeDmRunFailed(dmNotice, run).catch((err) =>
-          console.error("[channels] failed run notice not sent", err),
-        );
+        await dmAnswerer.onRunEnded(run);
       };
     })(),
   });
