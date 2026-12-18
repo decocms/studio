@@ -249,6 +249,13 @@ export function chatSettingsOf(
 const normalizeDomain = (domain: string) =>
   domain.trim().toLowerCase().replace(/^@+/, "");
 
+/**
+ * Whether an address is a person's: deco.chat gives its bots and webhooks
+ * `.invalid` addresses.
+ */
+const isPerson = (email: string) =>
+  !email.trim().toLowerCase().endsWith(".invalid");
+
 /** Whether `email`'s domain is one of `domains`, exactly (no subdomains). */
 export function emailAllowed(
   email: string,
@@ -256,7 +263,7 @@ export function emailAllowed(
 ): boolean {
   const address = email.trim().toLowerCase();
   const at = address.lastIndexOf("@");
-  if (at < 1 || address.endsWith(".invalid")) return false;
+  if (at < 1 || !isPerson(address)) return false;
   return domains.includes(address.slice(at + 1));
 }
 
@@ -465,6 +472,13 @@ const ROOM_CHECK_TTL_MS = 60_000;
 const roomChecks = roomCache<boolean>(ROOM_CHECK_TTL_MS);
 /** The rooms told, this minute, that the bot doesn't answer there. */
 const roomNotices = roomCache<true>(ROOM_CHECK_TTL_MS);
+/** The room checks in flight, so lines that arrive together share one. */
+const roomChecking = new Map<string, Promise<boolean>>();
+/**
+ * How long deco.chat's members route gets, out of `ALLOWLIST_WAIT_MS`: the
+ * rest is left for the reader when it can't say.
+ */
+const BOT_CHECK_WAIT_MS = 700;
 
 /**
  * deco.chat's yes or no for the room, asked with the bot's token; null when
@@ -485,7 +499,7 @@ async function roomAllMatchAsBot(
       { id, token },
       room,
       domains,
-      ALLOWLIST_WAIT_MS,
+      BOT_CHECK_WAIT_MS,
     );
   } catch (error) {
     console.warn(
@@ -511,8 +525,8 @@ async function roomAllMatchAsBot(
  * person. deco.chat is asked with the bot's token first, which answers only
  * yes or no; when it can't say, the members are read with the reader's
  * token. A yes or a no is kept a minute per room, also when it comes after
- * the webhook stopped waiting. Anything else is a refusal: the allowlist
- * fails closed.
+ * the webhook stopped waiting, and lines that arrive while it is asked share
+ * the one check. Anything else is a refusal: the allowlist fails closed.
  */
 function roomVerdict(
   ctx: StudioContext,
@@ -526,34 +540,53 @@ function roomVerdict(
   if (kept !== undefined) {
     return Promise.resolve(kept ? "allowed" : "not_allowed");
   }
-  const lookup = (async (): Promise<AllowlistVerdict> => {
-    let allMatch = await roomAllMatchAsBot(target, credential, room, domains);
-    if (allMatch === null) {
+  let checking = roomChecking.get(key);
+  if (!checking) {
+    checking = (async () => {
+      const asBot = await roomAllMatchAsBot(target, credential, room, domains);
+      if (asBot !== null) return asBot;
       const members = await asReader(ctx, target, (token) =>
         readMemberEmails(token, room, ALLOWLIST_WAIT_MS),
       );
-      if (!members) return "no_reader";
-      const people = members.filter(
-        (email) => !email.trim().toLowerCase().endsWith(".invalid"),
-      );
-      allMatch =
+      if (!members) throw new NoReader();
+      const people = members.filter(isPerson);
+      return (
         people.length > 0 &&
-        people.every((email) => emailAllowed(email, domains));
-    }
-    roomChecks.set(key, allMatch);
-    return allMatch ? "allowed" : "not_allowed";
-  })().catch(
-    (error: unknown): AllowlistVerdict =>
-      error instanceof ReaderNotInRoom ? "reader_not_in_room" : "error",
+        people.every((email) => emailAllowed(email, domains))
+      );
+    })().then((allMatch) => {
+      roomChecks.set(key, allMatch);
+      return allMatch;
+    });
+    const settled = checking;
+    void settled
+      .catch(() => {})
+      .finally(() => {
+        if (roomChecking.get(key) === settled) roomChecking.delete(key);
+      });
+    roomChecking.set(key, settled);
+  }
+  return inTime(
+    checking.then(
+      (allMatch): AllowlistVerdict => (allMatch ? "allowed" : "not_allowed"),
+      (error: unknown): AllowlistVerdict =>
+        error instanceof NoReader
+          ? "no_reader"
+          : error instanceof ReaderNotInRoom
+            ? "reader_not_in_room"
+            : "error",
+    ),
   );
-  return inTime(lookup);
 }
+
+/** The room check had no reader to fall back on. */
+class NoReader extends Error {}
 
 /** What the bot says in a room where `room` mode keeps it from answering. */
 export const ROOM_NOT_ALLOWED_NOTICE =
   "I don't answer in this room: someone in it isn't at one of the email domains this bot answers.";
 export const ROOM_UNCHECKED_NOTICE =
-  "I can't check who is in this room, so I don't answer here. Whoever set up this bot in Studio can connect a deco.chat reader who is a member of this room.";
+  "I couldn't check who is in this room, so I didn't answer. If this keeps happening, whoever set up this bot in Studio should check its deco.chat reader.";
 
 /** A `client_id` for a bot's line: `prefix` and a hash of `parts`, at most 64 characters. */
 function botClientId(prefix: string, ...parts: string[]): string {
@@ -567,15 +600,15 @@ function welcomeClientId(botId: string, room: string): string {
 }
 
 /**
- * How long the webhook waits for a line the bot says on its own (the
- * welcome, a room's notice): deco.chat counts a delivery not answered in 3
- * seconds as failed. A slower post goes on.
+ * How long the webhook waits for the welcome: deco.chat counts a delivery
+ * not answered in 3 seconds as failed. A slower post goes on.
  */
-const BOT_LINE_WAIT_MS = 1_000;
+const WELCOME_WAIT_MS = 1_000;
 
 /**
- * Posts a line as the bot, as `send_message` posts. Never fails the
- * delivery: a failure is logged as `failureEvent`.
+ * Posts a line as the bot, as `send_message` posts, waiting for it at most
+ * `waitMs` (a slower post goes on). Never fails the delivery: a failure is
+ * logged as `failureEvent`.
  */
 async function sayAsBot(
   target: ChannelTarget,
@@ -583,6 +616,7 @@ async function sayAsBot(
   room: string,
   post: (botId: string) => BotPost,
   failureEvent: string,
+  waitMs: number,
 ): Promise<void> {
   const logFailure = (error: unknown) =>
     console.warn(
@@ -605,9 +639,10 @@ async function sayAsBot(
     logFailure(error);
     return;
   }
+  if (waitMs <= 0) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, BOT_LINE_WAIT_MS);
+    timer = setTimeout(resolve, waitMs);
   });
   try {
     await Promise.race([posted, late]);
@@ -629,13 +664,14 @@ function sayWelcome(
     room,
     (botId) => ({ text, client_id: welcomeClientId(botId, room) }),
     "channels_chat_welcome_failed",
+    WELCOME_WAIT_MS,
   );
 }
 
 /**
  * Says, under the line, why the bot doesn't answer in this room: once a
  * minute per room, so a busy room isn't flooded. A retry of the same line
- * posts once (its `client_id`).
+ * posts once (its `client_id`). The webhook doesn't wait for it.
  */
 async function sayNotAnswered(
   target: ChannelTarget,
@@ -660,6 +696,7 @@ async function sayNotAnswered(
       client_id: botClientId("notice", botId, line.room, String(line.id)),
     }),
     "channels_chat_notice_failed",
+    0,
   );
 }
 
@@ -1286,7 +1323,7 @@ const ACTIONS: Record<string, ChatAction> = {
       scope: "channels:manage",
       args: ["welcome_message", "allowed_email_domains", "allowlist_mode"],
     },
-    `How the bot replies; each is off when null. \`welcome_message\`: a line (up to ${MAX_WELCOME} characters) the bot says in a room when it is added there, or on the room's first line it answers. \`allowed_email_domains\`: the bot answers only emails at one of these domains (exact, no subdomains). \`allowlist_mode\` says whose: \`room\` (the default) answers only in a room where every person is at one of the domains (bots don't count; a person's agent counts as that person), asking deco.chat with the bot's token (up to ${MAX_MEMBER_DOMAINS} domains) and else with the reader's login, and the bot says in the room, at most once a minute, why it doesn't answer; \`author\` answers a line whose author is at one of them, read back with the reader's login. Either way, with no answer (no reader, a reader outside the room, any failure) the line isn't answered. Each argument left out keeps what is saved.`,
+    `How the bot replies; each is off when null. \`welcome_message\`: a line (up to ${MAX_WELCOME} characters) the bot says in a room when it is added there, or on the room's first line it answers. \`allowed_email_domains\`: the bot answers only emails at one of these domains (exact, no subdomains). \`allowlist_mode\` says whose: \`room\` (the default) answers a line only when, as it arrives, every person in its room is at one of the domains (bots don't count; a person's agent counts as that person), asking deco.chat with the bot's token (up to ${MAX_MEMBER_DOMAINS} domains) and else with the reader's login, and the bot says in the room, at most once a minute, why it doesn't answer; \`author\` answers a line whose author is at one of them, read back with the reader's login. Either way, with no answer (no reader, a reader outside the room, any failure) the line isn't answered. Each argument left out keeps what is saved.`,
     z
       .object({
         welcome_message: z

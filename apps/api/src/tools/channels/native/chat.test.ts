@@ -1312,7 +1312,7 @@ describe("the reply settings", () => {
     const roomOf = (
       opts: {
         members?: number | boolean | "hang";
-        emails?: string[];
+        emails?: unknown[];
         snapshot?: number;
       } = {},
     ) =>
@@ -1448,10 +1448,16 @@ describe("the reply settings", () => {
       await check(on, { members: 404 });
       await check({ ...on, ...reader }, { members: 429, snapshot: 403 });
       await check({ ...on, ...reader }, { members: 502, snapshot: 502 });
+      // A member list with anything but emails in it can't be read.
+      await check(
+        { ...on, ...reader },
+        { emails: ["ana@example.com", { email: "bia@example.org" }] },
+      );
       await check({ ...on, ...reader }, { members: "hang" });
       expect(reasons).toEqual([
         "no_reader",
         "reader_not_in_room",
+        "error",
         "error",
         "timeout",
       ]);
@@ -1460,17 +1466,18 @@ describe("the reply settings", () => {
         logged().filter(
           (l) => l.event === "channels_chat_members_check_failed",
         ),
-      ).toHaveLength(3);
+      ).toHaveLength(4);
     });
 
     test("keeps the room's answer a minute, and says why at most once in it", async () => {
       const room = nextRoom();
       let seen = roomOf({ members: false });
-      await take(room, on, 7);
+      // Lines that arrive together share one check.
+      await Promise.all([take(room, on, 7), take(room, on, 8)]);
       await take(room, on, 9);
       expect(seen.filter((r) => r.url.includes("/members?"))).toHaveLength(1);
       expect(posts(seen)).toHaveLength(1);
-      expect(notAnswered()).toHaveLength(2);
+      expect(notAnswered()).toHaveLength(3);
 
       // Another list of domains is asked again.
       seen = roomOf({ members: true });

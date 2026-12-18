@@ -97,6 +97,8 @@ interface ReplyFields {
 /** The longest welcome line `save_settings` takes. */
 const MAX_WELCOME = 2_000;
 const MAX_DOMAINS = 30;
+/** The most domains deco.chat checks a room for with the bot's token. */
+const MAX_BOT_CHECK_DOMAINS = 10;
 const DOMAIN =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
@@ -787,7 +789,10 @@ function ReplySettings({
             </div>
             <p className="text-xs text-muted-foreground">
               {fields.allowlistMode === "room"
-                ? t("channels.chat.allowlistRoomHint")
+                ? !setup.reader_connected &&
+                  domainsOf(fields.domains).length > MAX_BOT_CHECK_DOMAINS
+                  ? t("channels.chat.allowlistRoomNoReader")
+                  : t("channels.chat.allowlistRoomHint")
                 : setup.reader_connected
                   ? t("channels.chat.allowlistHint")
                   : t("channels.chat.allowlistNoReader")}
