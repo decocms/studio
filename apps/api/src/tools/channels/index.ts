@@ -1,4 +1,5 @@
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { getDecopilotId } from "@decocms/shared/sdk";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -69,7 +70,11 @@ import {
   virtualExternalId,
   virtualFileUrl,
   virtualMessages,
+  eventReadSource,
 } from "./virtual";
+import { Cron } from "croner";
+import { normalizeMessages } from "../automations/normalize-messages";
+import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
@@ -2315,6 +2320,151 @@ export const CHANNELS_ACTION_SEND = defineTool({
         );
       }
     });
+  },
+});
+
+/** At least this far ahead: a follow-up is not a way to send now. */
+const FOLLOW_UP_MIN_AHEAD_MS = 60_000;
+const FOLLOW_UP_MAX_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
+/** A recurring follow-up's runs are at least this far apart. */
+const FOLLOW_UP_MIN_EVERY_MS = 12 * 60 * 60 * 1000;
+/** Pending per conversation, recurring ones included, so an agent in a loop
+ *  can't pile up turns. */
+const FOLLOW_UP_MAX_PENDING = 5;
+/** Scheduled per conversation in a week, fired or not: a follow-up's run
+ *  can schedule the next one, and the chain has to end. */
+const FOLLOW_UP_MAX_WEEKLY = 10;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The cron's first run, refused when it has none or runs too often. */
+function recurringStart(every: string): Date {
+  let runs: Date[];
+  try {
+    runs = new Cron(every, { timezone: "UTC" }).nextRuns(4);
+  } catch {
+    throw new Error("`every` isn't a cron expression (5 fields, in UTC).");
+  }
+  const [first] = runs;
+  if (!first) throw new Error("`every` has no future runs.");
+  for (let i = 1; i < runs.length; i++) {
+    if (runs[i]!.getTime() - runs[i - 1]!.getTime() < FOLLOW_UP_MIN_EVERY_MS) {
+      throw new Error(
+        "A recurring follow-up runs at most every 12 hours: widen `every`.",
+      );
+    }
+  }
+  return first;
+}
+
+export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
+  name: "CHANNELS_FOLLOW_UP_SCHEDULE",
+  description:
+    'Schedule a message you will send to a channel conversation later, once (`at`) or on a schedule (`every`). Never tell someone you will write back at a time ("tomorrow at 9 I\'ll send you…", "every day at 9…") without scheduling it here in the same turn. Each time, a new chat of your agent starts with `note` and the conversation\'s latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead. `every` is a cron in UTC (9:00 in Brasília is `0 12 * * *`), at most every 12 hours, and repeats until cancelled; it skips its runs while nobody but you has written in the conversation for 7 days, and AUTOMATION_UPDATE with `active: false` pauses it. A conversation holds 5 pending, and 10 scheduled in a week, at most. `note` says what you promised, for a run that won\'t see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.',
+  annotations: {
+    title: "Schedule a Channel Follow-up",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  inputSchema: z
+    .object({
+      connection_id: z.string().min(1).max(100),
+      conversation_id: z.string().min(1).max(512),
+      at: z.iso.datetime({ offset: true }).optional(),
+      every: z.string().trim().min(1).max(100).optional(),
+      note: z.string().trim().min(1).max(2000),
+    })
+    .refine((i) => (i.at === undefined) !== (i.every === undefined), {
+      message: "Give `at` for once or `every` for a schedule, not both.",
+    }),
+  outputSchema: z.object({
+    id: z.string(),
+    automation_id: z.string(),
+    at: z.string().describe("When it first runs."),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    if (scope) {
+      throw new Error("A shared channels key can't schedule follow-ups.");
+    }
+    const userId = getUserId(ctx);
+    if (!userId) throw new Error("Unable to determine user identity");
+    const at = input.every ? recurringStart(input.every) : new Date(input.at!);
+    if (!input.every) {
+      const ahead = at.getTime() - Date.now();
+      if (ahead < FOLLOW_UP_MIN_AHEAD_MS || ahead > FOLLOW_UP_MAX_AHEAD_MS) {
+        throw new Error(
+          "`at` must be between a minute and 30 days from now. To write now, use CHANNELS_ACTION_SEND.",
+        );
+      }
+    }
+    // Scheduled is cancellable: whoever can't delete automations can't make one.
+    if (!(await ctx.access.can("AUTOMATION_DELETE"))) {
+      throw new Error(
+        "Scheduling a follow-up needs permission to delete automations, which is how one is cancelled.",
+      );
+    }
+    const target = {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+    };
+    if (!(await eventReadSource(ctx, org.id, target))) {
+      throw new Error(
+        "You can't read that conversation through that connection: check both ids with CHANNELS_CONVERSATION_LIST.",
+      );
+    }
+    // The agent of the chat that promised it; Decopilot outside one.
+    const threadId = ctx.auth.boundThreadId ?? ctx.metadata?.threadId;
+    const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
+    const note = input.note;
+    const automation = await ctx.storage.automations.create({
+      organization_id: org.id,
+      created_by: userId,
+      name: `Follow-up: ${note.length > 60 ? `${note.slice(0, 60)}…` : note}`,
+      messages: JSON.stringify(
+        normalizeMessages(
+          followUpInstruction({
+            note,
+            scheduledAt: new Date().toISOString(),
+            when: input.every
+              ? `on the schedule \`${input.every}\` (cron, UTC)`
+              : `at ${at.toISOString()}`,
+            connectionId: input.connection_id,
+            conversationId: input.conversation_id,
+          }),
+        ),
+      ),
+      models: JSON.stringify({ tier: "smart" }),
+      tools: null,
+      max_agent_steps: null,
+      temperature: 0.5,
+      active: true,
+      virtual_mcp_id: thread?.virtual_mcp_id ?? getDecopilotId(org.id),
+    });
+    const followUp = await ctx.storage.channels.createFollowUp({
+      organizationId: org.id,
+      automationId: automation.id,
+      ...target,
+      fireAt: at,
+      cron: input.every ?? null,
+      maxPending: FOLLOW_UP_MAX_PENDING,
+      maxRecent: FOLLOW_UP_MAX_WEEKLY,
+      recentSince: new Date(Date.now() - WEEK_MS),
+    });
+    if ("full" in followUp) {
+      await ctx.storage.automations.delete(automation.id, org.id);
+      throw new Error(
+        followUp.full === "pending"
+          ? `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`
+          : `This conversation already had ${FOLLOW_UP_MAX_WEEKLY} follow-ups scheduled this week: wait for the person to write back.`,
+      );
+    }
+    return {
+      id: followUp.id,
+      automation_id: automation.id,
+      at: at.toISOString(),
+    };
   },
 });
 

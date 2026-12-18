@@ -733,6 +733,21 @@ export interface ChannelSourceSync {
   cursor: { at: string; id: string } | null;
 }
 
+/** A follow-up whose time has come (`dueFollowUps`). */
+export interface DueFollowUp {
+  id: string;
+  organizationId: string;
+  automationId: string;
+  /** Who scheduled it: the turn reads the conversation as them. */
+  createdBy: string;
+  connectionId: string;
+  conversationId: string;
+  /** ISO time it was due. */
+  fireAt: string;
+  /** A recurring one's schedule (cron, UTC); null: once. */
+  cron: string | null;
+}
+
 export class ChannelsStorage {
   constructor(private readonly db: Kysely<Database>) {}
 
@@ -3278,6 +3293,127 @@ export class ChannelsStorage {
       );
       return held.size;
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Follow-ups (`CHANNELS_FOLLOW_UP_SCHEDULE`)
+  // -------------------------------------------------------------------------
+
+  /** Stores a follow-up, or says which cap the conversation is at: `pending`
+   *  not fired yet, or `recent` scheduled since `recentSince`, fired or not,
+   *  so runs that each schedule the next one come to an end. */
+  async createFollowUp(input: {
+    organizationId: string;
+    automationId: string;
+    connectionId: string;
+    conversationId: string;
+    fireAt: Date;
+    cron: string | null;
+    maxPending: number;
+    maxRecent: number;
+    recentSince: Date;
+  }): Promise<{ id: string } | { full: "pending" | "recent" }> {
+    // ponytail: count then insert, so concurrent calls can pass a cap by one
+    // each; a lock per conversation if that ever matters.
+    const { pending, recent } = await this.db
+      .selectFrom("channel_follow_ups")
+      .select([
+        sql<number>`count(*) FILTER (WHERE fired_at IS NULL)::int`.as(
+          "pending",
+        ),
+        sql<number>`count(*) FILTER (WHERE created_at >= ${input.recentSince})::int`.as(
+          "recent",
+        ),
+      ])
+      .where("organization_id", "=", input.organizationId)
+      .where("connection_id", "=", input.connectionId)
+      .where("conversation_id", "=", input.conversationId)
+      .executeTakeFirstOrThrow();
+    if (pending >= input.maxPending) return { full: "pending" };
+    if (recent >= input.maxRecent) return { full: "recent" };
+    const id = generatePrefixedId("chfu");
+    await this.db
+      .insertInto("channel_follow_ups")
+      .values({
+        id,
+        organization_id: input.organizationId,
+        automation_id: input.automationId,
+        connection_id: input.connectionId,
+        conversation_id: input.conversationId,
+        fire_at: input.fireAt,
+        cron: input.cron,
+      })
+      .execute();
+    return { id };
+  }
+
+  /** Follow-ups due by `now` and not run yet, oldest first: a one-off one,
+   *  or a recurring one's next run. */
+  async dueFollowUps(now: Date, limit: number): Promise<DueFollowUp[]> {
+    const rows = await this.db
+      .selectFrom("channel_follow_ups as f")
+      .innerJoin("automations as a", "a.id", "f.automation_id")
+      .select([
+        "f.id",
+        "f.organization_id",
+        "f.automation_id",
+        "a.created_by",
+        "f.connection_id",
+        "f.conversation_id",
+        "f.fire_at",
+        "f.cron",
+      ])
+      .where("f.fired_at", "is", null)
+      .where("f.fire_at", "<=", now)
+      .orderBy("f.fire_at")
+      .limit(limit)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      organizationId: r.organization_id,
+      automationId: r.automation_id,
+      createdBy: r.created_by,
+      connectionId: r.connection_id,
+      conversationId: r.conversation_id,
+      fireAt: new Date(r.fire_at).toISOString(),
+      cron: r.cron,
+    }));
+  }
+
+  /** Deletes the automations of follow-ups fired before `before`, and so
+   *  the follow-ups: what is left would run the old promise again. */
+  async dropFiredFollowUps(before: Date, limit: number): Promise<number> {
+    const result = await this.db
+      .deleteFrom("automations")
+      .where("id", "in", (eb) =>
+        eb
+          .selectFrom("channel_follow_ups")
+          .select("automation_id")
+          .where("fired_at", "<", before)
+          .limit(limit),
+      )
+      .executeTakeFirst();
+    return Number(result.numDeletedRows ?? 0n);
+  }
+
+  /** A recurring follow-up's next run, once: a tick that read it at `from`
+   *  moves it. */
+  async rescheduleFollowUp(id: string, from: Date, next: Date): Promise<void> {
+    await this.db
+      .updateTable("channel_follow_ups")
+      .set({ fire_at: next })
+      .where("id", "=", id)
+      .where("fire_at", "=", from)
+      .execute();
+  }
+
+  async markFollowUpFired(id: string): Promise<void> {
+    await this.db
+      .updateTable("channel_follow_ups")
+      .set({ fired_at: new Date() })
+      .where("id", "=", id)
+      .where("fired_at", "is", null)
+      .execute();
   }
 }
 

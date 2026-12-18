@@ -32,6 +32,10 @@ import {
   setChannelsHubForwarderRuntime,
 } from "@/tools/channels/dbos-hub-forwarder";
 import {
+  registerChannelFollowUpsWorkflow,
+  setChannelFollowUpsRuntime,
+} from "@/tools/channels/dbos-follow-ups";
+import {
   registerDemoBoardResetWorkflow,
   setDemoBoardResetRuntime,
 } from "@/tools/demo-board/dbos-demo-board-reset";
@@ -1951,6 +1955,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     db: database.db,
     contextFactory: automationContextFactory,
   });
+  // Every minute: the channel follow-ups agents scheduled, now due.
+  setChannelFollowUpsRuntime({
+    db: database.db,
+    contextFactory: automationContextFactory,
+  });
   setAutomationRuntime({
     storage: automationsStorage,
     studioContextFactory: automationContextFactory,
@@ -2247,6 +2256,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   if (getSettings().channelsSourceDatabaseUrl) {
     registerChannelsHubForwarderWorkflow();
   }
+  registerChannelFollowUpsWorkflow();
   registerDemoBoardResetWorkflow();
   registerOrderMonitorWorkflow();
   registerOrderIngestBackfillWorkflow();

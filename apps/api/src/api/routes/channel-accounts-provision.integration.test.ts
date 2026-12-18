@@ -716,6 +716,57 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await automations(founder.org_id)).toEqual([]);
   });
 
+  it("adds the founder's 9:00 morning as Dex's recurring follow-up, once, and a paused one stays paused", async () => {
+    const founder = await provision();
+    await provision();
+    const [channel] = await virtualConnections(founder.org_id);
+    const morning = () =>
+      database.db
+        .selectFrom("channel_follow_ups as f")
+        .innerJoin("automations as a", "a.id", "f.automation_id")
+        .select([
+          "f.automation_id",
+          "f.connection_id",
+          "f.conversation_id",
+          "f.cron",
+          "f.fire_at",
+          "f.fired_at",
+          "a.active",
+          "a.created_by",
+          "a.virtual_mcp_id",
+          "a.messages",
+        ])
+        .where("f.organization_id", "=", founder.org_id)
+        .execute();
+    const [row, ...others] = await morning();
+    expect(others).toEqual([]);
+    expect(row).toMatchObject({
+      connection_id: channel?.id,
+      conversation_id: DM,
+      cron: "0 12 * * *",
+      fired_at: null,
+      active: true,
+      created_by: DEX_ID,
+      virtual_mcp_id: `decopilot_${founder.org_id}`,
+    });
+    const at = new Date(row!.fire_at);
+    expect(at.getUTCHours()).toBe(12);
+    expect(at.getTime() - Date.now()).toBeLessThanOrEqual(24 * 3_600_000);
+    // The chat's own instructions, then the morning's: sent with daily_ready.
+    const [system, instruction] = JSON.parse(row!.messages as never);
+    expect(system.parts[0].text).toContain(`"connection_id": "${channel?.id}"`);
+    expect(instruction.parts[0].text).toContain("[daily] Prepare a melhoria");
+    expect(instruction.parts[0].text).toContain(`daily_ready (chat ${DM})`);
+    // The founder asked to stop: paused, it isn't made again.
+    await database.db
+      .updateTable("automations")
+      .set({ active: false })
+      .where("id", "=", row!.automation_id)
+      .execute();
+    await provision();
+    expect(await morning()).toMatchObject([{ active: false }]);
+  });
+
   it("makes Dex's, on its next call, the automation an earlier release left on the channel", async () => {
     const founder = await provision();
     const [channel] = await virtualConnections(founder.org_id);

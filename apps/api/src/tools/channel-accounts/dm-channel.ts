@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
+import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import {
@@ -13,6 +15,8 @@ import { ChannelsStorage } from "@/storage/channels";
 import type { StudioContext } from "@/core/studio-context";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
+import { normalizeMessages } from "@/tools/automations/normalize-messages";
+import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
 import {
   SHARE_KEY_FEED_TOOL,
   SHARE_KEY_SEND_TOOL,
@@ -335,7 +339,7 @@ function dmSystemMessage(connectionId: string, chat: string) {
     `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
-    `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${send("send_message", `{"group_jid": "${chat}", "text": …}`)}. For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "daily_mute" {"chat", "muted"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}.`,
+    `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${send("send_message", `{"group_jid": "${chat}", "text": …}`)}. For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,
   ].join("\n\n");
   return { role: "system", parts: [{ type: "text", text }] };
 }
@@ -480,6 +484,78 @@ export async function ensureDmAutomation(
   };
   // A migration already runs in one, and Kysely nests none.
   return db.isTransaction ? add(db) : db.transaction().execute(add);
+}
+
+/** A founder's morning: 9:00 in Brasília, every day. */
+const MORNING_CRON = "0 12 * * *";
+
+/** What the morning's run is told, after the chat's own instructions. */
+const morningNote = (chat: string) =>
+  `[daily] Prepare a melhoria de hoje para o site da ficha do founder (dex/ficha.md) e entregue com daily_ready (chat ${chat}). Não use send_message, bot_say nem react_message: o founder só recebe o que vai pelo daily_ready. Se a ficha não tem site, não faça nada. Se o founder pediu para não receber mais a mensagem da manhã, pause esta automação (AUTOMATION_UPDATE com active false) e não faça nada.`;
+
+/**
+ * A founder's morning message, as a recurring channel follow-up of Dex's in
+ * their org (src/tools/channels/dbos-follow-ups.ts): every day at 9:00 in
+ * Brasília a run with the chat's instructions prepares the day's
+ * improvement and sends it with daily_ready; it waits while the founder has
+ * been silent a week. Made once with the chat's automation: deleted or
+ * paused (the founder asked to stop), it stays so.
+ */
+export async function ensureMorningFollowUp(
+  db: Kysely<Database>,
+  input: {
+    organizationId: string;
+    dexId: string;
+    connectionId: string;
+    account: ChannelAccountRef;
+  },
+): Promise<"added" | "present" | "skipped"> {
+  const chat = dmConversationId(input.account);
+  // A simulated founder (5500…, the worker's src/phone.ts): each morning
+  // would be a run for nobody.
+  if (!chat || /^5500\d{8,9}@/.test(chat)) return "skipped";
+  const present = await db
+    .selectFrom("channel_follow_ups")
+    .select("id")
+    .where("organization_id", "=", input.organizationId)
+    .where("connection_id", "=", input.connectionId)
+    .where("conversation_id", "=", chat)
+    .where("cron", "is not", null)
+    .executeTakeFirst();
+  if (present) return "present";
+  const automation = await createAutomationsStorage(db).create({
+    organization_id: input.organizationId,
+    name: "Melhoria da manhã (9h)",
+    active: true,
+    created_by: input.dexId,
+    messages: JSON.stringify([
+      dmSystemMessage(input.connectionId, chat),
+      ...normalizeMessages(
+        followUpInstruction({
+          note: morningNote(chat),
+          scheduledAt: new Date().toISOString(),
+          when: `every day at 9:00 in Brasília (\`${MORNING_CRON}\`, UTC)`,
+          connectionId: input.connectionId,
+          conversationId: chat,
+        }),
+      ),
+    ]),
+    models: JSON.stringify({ tier: "smart" }),
+    virtual_mcp_id: getDecopilotId(input.organizationId),
+  });
+  await db
+    .insertInto("channel_follow_ups")
+    .values({
+      id: generatePrefixedId("chfu"),
+      organization_id: input.organizationId,
+      automation_id: automation.id,
+      connection_id: input.connectionId,
+      conversation_id: chat,
+      fire_at: new Cron(MORNING_CRON, { timezone: "UTC" }).nextRun()!,
+      cron: MORNING_CRON,
+    })
+    .execute();
+  return "added";
 }
 
 /** What a founder reads when Dex's run on their chat fails: the worker's

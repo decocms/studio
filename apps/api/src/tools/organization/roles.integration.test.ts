@@ -214,6 +214,7 @@ describe("custom roles through the tools", () => {
       self: [
         ...CHANNELS_READ,
         "CHANNELS_ACTION_SEND",
+        "CHANNELS_FOLLOW_UP_SCHEDULE",
         "MONITORING_STATS",
       ].sort(),
       conn_a: ["X"],

@@ -434,6 +434,7 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_ACTION_LIST",
   "CHANNELS_ACTION_CALL",
   "CHANNELS_ACTION_SEND",
+  "CHANNELS_FOLLOW_UP_SCHEDULE",
   "CHANNELS_LABEL_LIST",
   "CHANNELS_LABEL_CREATE",
   "CHANNELS_LABEL_DELETE",
@@ -2014,6 +2015,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_FOLLOW_UP_SCHEDULE",
+    description: "Schedule a message to send to a channel conversation later",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
     name: "CHANNELS_LABEL_LIST",
     description: "List the organization's channel labels",
     category: "Connections",
@@ -2682,7 +2689,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     description:
       "Send, react to, edit and cancel messages in outside channels as yourself",
     section: "Connections & Agents",
-    tools: ["CHANNELS_ACTION_SEND"],
+    tools: ["CHANNELS_ACTION_SEND", "CHANNELS_FOLLOW_UP_SCHEDULE"],
     dangerous: true,
   },
   // Owners and admins only by default: what it decides is read outside the
