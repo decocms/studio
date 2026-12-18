@@ -1,8 +1,10 @@
 /**
- * The Jira webhook intake against real Postgres: who gets in (path secret,
- * then the signature rule), what each delivery starts, and that the trigger
- * path still starts the settle wait. The two workflows are recorded instead
- * of started: DBOS is not part of this test.
+ * Jira's old per-org webhook URL against real Postgres, without DBOS: who
+ * gets in (path secret, then the signature rule), that a delivery is handed
+ * to the native recording (here in the request, as before DBOS is up), and
+ * that an integration with no channel connection still starts the settle
+ * wait. Its run on `channelEventWorkflow` is
+ * `jira-native-webhook-workflow.integration.test.ts`'s.
  */
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
@@ -14,12 +16,13 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
-import type { JiraChannelEvent } from "../../jira/dbos-jira-channel";
+import { setJiraChannelRuntime } from "../../jira/dbos-jira-channel";
 import type { IssueTransition } from "../../jira/trigger";
 import { createAutomationsStorage } from "../../storage/automations";
 import { JiraIntegrationStorage } from "../../storage/jira-integrations";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
-import { createJiraWebhookRoutes, verifyJiraSignature } from "./jira-webhook";
+import { verifyJiraSignature } from "../../tools/channels/native/jira";
+import { createJiraWebhookRoutes } from "./jira-webhook";
 
 const ORG = "org_1";
 const KEY = "0".repeat(64);
@@ -37,7 +40,7 @@ const issueUpdated = (changelogId = "30001") =>
 const sign = (body: string, secret: string) =>
   `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 
-/** The route answers before its work is done: wait for what it starts. */
+/** The settle wait is started after the answer: wait for it. */
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 100 && !check(); i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -75,11 +78,6 @@ describe("POST /webhook/:secret (real Postgres)", () => {
   let jira: JiraIntegrationStorage;
   let integration: Awaited<ReturnType<JiraIntegrationStorage["upsert"]>>;
   let settles: Array<{ integrationId: string; transition: IssueTransition }>;
-  let channel: Array<{
-    integrationId: string;
-    deliveryId: string;
-    event: JiraChannelEvent;
-  }>;
   let app: ReturnType<typeof createJiraWebhookRoutes>;
 
   beforeEach(async () => {
@@ -97,19 +95,17 @@ describe("POST /webhook/:secret (real Postgres)", () => {
       enabled: true,
       createdBy: "user_1",
     });
+    // Channels off: the delivery maps to no events, so Jira is never read.
     await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: true },
+      flags: { channels_enabled: false },
     });
+    setJiraChannelRuntime({ db: database.db, encryptionKey: KEY });
     settles = [];
-    channel = [];
     app = createJiraWebhookRoutes({
       db: database.db,
       encryptionKey: KEY,
       enqueueSettle: async (integrationId, transition) => {
         settles.push({ integrationId, transition });
-      },
-      enqueueChannelEvent: async (integrationId, deliveryId, event) => {
-        channel.push({ integrationId, deliveryId, event });
       },
     });
   });
@@ -138,16 +134,23 @@ describe("POST /webhook/:secret (real Postgres)", () => {
     expect((await post("{nope")).status).toBe(400);
   });
 
+  it("hands a delivery to the native recording, which ingests it in the request before DBOS is up", async () => {
+    const res = await post(issueUpdated());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ accepted: 0 });
+    // The settle wait is the run's; with no run, nothing starts it here.
+    expect(settles).toEqual([]);
+  });
+
   it("accepts an unsigned delivery until a signed one arrives, then refuses unsigned ones", async () => {
     const body = issueUpdated();
-    expect((await post(body)).status).toBe(202);
-    await until(() => channel.length === 1);
+    expect((await post(body)).status).toBe(200);
 
     const secret = await jira.ensureWebhookSigningSecret(ORG);
     expect(await jira.ensureWebhookSigningSecret(ORG)).toBe(secret);
     expect(
       (await post(body, { "X-Hub-Signature": sign(body, secret) })).status,
-    ).toBe(202);
+    ).toBe(200);
     expect(
       (await jira.getWebhookSigning(integration.id)).signedAt,
     ).not.toBeNull();
@@ -155,9 +158,7 @@ describe("POST /webhook/:secret (real Postgres)", () => {
     expect((await post(body)).status).toBe(401);
     expect(
       (await post(body, { "X-Hub-Signature": sign(body, secret) })).status,
-    ).toBe(202);
-    await until(() => channel.length === 3);
-    expect(channel).toHaveLength(3);
+    ).toBe(200);
   });
 
   it("refuses a signature that doesn't verify, signed before or not", async () => {
@@ -176,54 +177,15 @@ describe("POST /webhook/:secret (real Postgres)", () => {
     ).toBe(401);
     // A refused delivery doesn't count as the first signed one.
     expect((await jira.getWebhookSigning(integration.id)).signedAt).toBeNull();
-    expect((await post(body)).status).toBe(202);
-    await until(() => channel.length === 1);
-    expect(channel).toHaveLength(1);
+    expect((await post(body)).status).toBe(200);
   });
 
-  it("keys each delivery by Jira's identifier, else by the body", async () => {
-    const body = JSON.stringify({
-      webhookEvent: "comment_deleted",
-      issue: { id: "10001" },
-      comment: { id: "40001" },
-    });
-    const deliver = async (raw: string, headers?: Record<string, string>) => {
-      const before = channel.length;
-      expect((await post(raw, headers)).status).toBe(202);
-      await until(() => channel.length > before);
-    };
-    await deliver(body, { "X-Atlassian-Webhook-Identifier": "delivery-1" });
-    await deliver(body, { "X-Atlassian-Webhook-Identifier": "delivery-1" });
-    await deliver(body);
-    await deliver(body);
-    await deliver(body.replace("40001", "40002"));
-    const ids = channel.map((c) => c.deliveryId);
-    expect(ids[0]).toBe("delivery-1");
-    expect(ids[1]).toBe("delivery-1");
-    expect(ids[2]).toMatch(/^[0-9a-f]{64}$/);
-    expect(ids[3]).toBe(ids[2]);
-    expect(ids[4]).not.toBe(ids[2]);
-    expect(channel[0]).toEqual({
-      integrationId: integration.id,
-      deliveryId: "delivery-1",
-      event: {
-        kind: "message_deleted",
-        messageId: "comment:40001",
-        issueId: "10001",
-      },
-    });
-  });
-
-  it("starts nothing on the channel for an org without channels on", async () => {
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: false },
-    });
-    expect((await post(issueUpdated())).status).toBe(202);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(channel).toEqual([]);
-  });
-
-  it("still starts the settle wait for a status change an automation watches", async () => {
+  it("starts the settle wait in the request for an integration with no channel connection", async () => {
+    await database.db
+      .updateTable("org_jira_integrations")
+      .set({ connection_id: null })
+      .where("id", "=", integration.id)
+      .execute();
     const automations = createAutomationsStorage(database.db);
     const automation = await automations.create({
       organization_id: ORG,
@@ -240,8 +202,9 @@ describe("POST /webhook/:secret (real Postgres)", () => {
       column_key: "Doing",
       from_kind: "any",
     });
+    expect((await post(`{"webhookEvent":"comment_created"}`)).status).toBe(202);
     expect((await post(issueUpdated("30009"))).status).toBe(202);
-    await until(() => settles.length === 1 && channel.length === 1);
+    await until(() => settles.length === 1);
     expect(settles).toEqual([
       {
         integrationId: integration.id,
@@ -253,6 +216,5 @@ describe("POST /webhook/:secret (real Postgres)", () => {
         },
       },
     ]);
-    expect(channel[0]?.event).toEqual({ kind: "issue", issueId: "10001" });
   });
 });

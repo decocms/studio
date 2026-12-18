@@ -1,6 +1,8 @@
 /**
- * One Jira issue into its site's channel connection: what the webhook runs
- * per event, and what the backfill and the reconciliation sweep will call.
+ * One Jira issue into its site's channel connection. A webhook delivery's
+ * run only plans it (`planJiraIssue` and the deletes, in the `channelEvent`
+ * run's `parse`), and the run stores what the plan holds; a write's
+ * read-back, the backfill and the reconciliation sweep write in place.
  *
  * The issue is always read back from Jira with the connection's credential;
  * a webhook only says which issue to read. Each of the connection's board
@@ -117,7 +119,7 @@ export function rethrowTransient(err: unknown): void {
 }
 
 async function boardConversationIds(
-  deps: JiraChannelDeps,
+  deps: Pick<JiraChannelDeps, "channels">,
   target: JiraChannelTarget,
 ): Promise<string[]> {
   const rows = await deps.channels.listConversationRaws(
@@ -132,7 +134,7 @@ async function boardConversationIds(
  * cached one is stale; a board whose scope can't be read is in `errors`.
  */
 export async function loadBoards(
-  deps: JiraChannelDeps,
+  deps: Pick<JiraChannelDeps, "channels" | "client">,
   target: JiraChannelTarget,
   now: Date,
 ): Promise<{ boards: Board[]; errors: string[] }> {
@@ -204,6 +206,17 @@ export async function ingestInBatches(
       );
     }
   }
+  await copyAttachedMedia(deps, events);
+}
+
+/**
+ * Hands the attachment messages among `events`, once stored, to
+ * `copyMedia`, per conversation.
+ */
+export async function copyAttachedMedia(
+  deps: Pick<JiraChannelDeps, "copyMedia">,
+  events: ChannelEvent[],
+): Promise<void> {
   if (!deps.copyMedia) return;
   const attached = new Map<string, string[]>();
   for (const event of events) {
@@ -229,7 +242,7 @@ export const deleteEvent = (
 });
 
 async function threadMessages(
-  deps: JiraChannelDeps,
+  deps: Pick<JiraChannelDeps, "channels">,
   target: JiraChannelTarget,
   conversationIds: string[],
   issueId: string,
@@ -280,33 +293,54 @@ export const projectOnBoard = (parsed: JiraParsedIssue, board: Board) => {
   return projectKey !== null && board.projectKeys.includes(projectKey);
 };
 
+/** What bringing the boards in line with Jira writes, before it is written. */
+export interface JiraChannelPlan extends JiraIngestResult {
+  events: ChannelEvent[];
+  /** It stores people (the avatar pass runs after). */
+  people: boolean;
+}
+
+type PlanDeps = Pick<JiraChannelDeps, "channels" | "client" | "now">;
+
 /**
- * Read the issue from Jira and bring every board conversation of the
- * connection in line with it. A board whose scope can't be read is left as
- * it is and named in `errors`; a 429 or 5xx from Jira throws, to retry.
+ * Read the issue from Jira and work out what brings every board
+ * conversation of the connection in line with it, without writing. A board
+ * whose scope can't be read is left as it is and named in `errors`; a 429
+ * or 5xx from Jira throws, to retry.
  */
-export async function ingestJiraIssue(
-  deps: JiraChannelDeps,
+export async function planJiraIssue(
+  deps: PlanDeps,
   target: JiraChannelTarget,
   issueId: string,
-): Promise<JiraIngestResult> {
+): Promise<JiraChannelPlan> {
   const now = deps.now?.() ?? new Date();
   const { boards, errors } = await loadBoards(deps, target, now);
-  const result: JiraIngestResult = { on: [], removed: [], errors };
+  const refreshed = boards.flatMap((b) => (b.refreshed ? [b.refreshed] : []));
   const read = await deps.client.getChannelIssue(issueId);
   if (!read) {
-    const removed = await deleteJiraIssue(deps, target, issueId);
-    const refreshed = boards.flatMap((b) => (b.refreshed ? [b.refreshed] : []));
-    await ingestInBatches(deps, target, refreshed);
-    return { ...result, removed };
+    const gone = await planJiraIssueDelete(deps, target, issueId);
+    return {
+      events: [...gone.events, ...refreshed],
+      on: [],
+      removed: gone.removed,
+      errors,
+      people: false,
+    };
   }
+  const plan: JiraChannelPlan = {
+    events: [],
+    on: [],
+    removed: [],
+    errors,
+    people: false,
+  };
   const parsed = parseJiraIssue(read);
   const names = await new JiraUserDirectory(deps.client).resolve(
     unnamedMentionIds(parsed),
   );
   const people = jiraPeopleEvents(parsed);
-  let storedPeople = false;
   for (const board of boards) {
+    if (board.refreshed) plan.events.push(board.refreshed);
     let on: boolean;
     try {
       on =
@@ -323,9 +357,8 @@ export async function ingestJiraIssue(
       [board.conversationId],
       parsed.issue.id,
     );
-    const events: ChannelEvent[] = board.refreshed ? [board.refreshed] : [];
     if (on) {
-      events.push(
+      plan.events.push(
         ...people,
         ...boardIssueEvents(parsed, stored, {
           siteUrl: target.siteUrl,
@@ -333,43 +366,61 @@ export async function ingestJiraIssue(
           names,
         }),
       );
-      storedPeople ||= people.length > 0;
-      result.on.push(board.conversationId);
+      plan.people ||= people.length > 0;
+      plan.on.push(board.conversationId);
     } else if (stored.length) {
-      events.push(...stored.map((m) => deleteEvent(m.conversationId, m.id)));
-      result.removed.push(board.conversationId);
+      plan.events.push(
+        ...stored.map((m) => deleteEvent(m.conversationId, m.id)),
+      );
+      plan.removed.push(board.conversationId);
     }
-    await ingestInBatches(deps, target, events);
   }
-  if (storedPeople) await deps.afterPeople?.();
-  return result;
+  return plan;
 }
 
-/** The issue is gone from Jira: its thread goes from every board. */
-export async function deleteJiraIssue(
+/**
+ * Read the issue from Jira and bring every board conversation of the
+ * connection in line with it (`planJiraIssue`), in place.
+ */
+export async function ingestJiraIssue(
   deps: JiraChannelDeps,
   target: JiraChannelTarget,
   issueId: string,
-): Promise<string[]> {
-  const conversations = await boardConversationIds(deps, target);
-  const stored = await threadMessages(deps, target, conversations, issueId);
-  await ingestInBatches(
+): Promise<JiraIngestResult> {
+  const { events, people, ...result } = await planJiraIssue(
     deps,
     target,
-    stored.map((m) => deleteEvent(m.conversationId, m.id)),
+    issueId,
   );
-  return [...new Set(stored.map((m) => m.conversationId))];
+  await ingestInBatches(deps, target, events);
+  if (people) await deps.afterPeople?.();
+  return result;
+}
+
+/** The issue is gone from Jira: the deletes of its thread on every board. */
+export async function planJiraIssueDelete(
+  deps: Pick<JiraChannelDeps, "channels">,
+  target: JiraChannelTarget,
+  issueId: string,
+): Promise<{ events: ChannelEvent[]; removed: string[] }> {
+  const conversations = await boardConversationIds(deps, target);
+  const stored = await threadMessages(deps, target, conversations, issueId);
+  return {
+    events: stored.map((m) => deleteEvent(m.conversationId, m.id)),
+    removed: [...new Set(stored.map((m) => m.conversationId))],
+  };
 }
 
 /**
  * A comment or attachment deleted in Jira (`comment:<id>`,
- * `attachment:<id>`): its message goes from every board that holds it.
+ * `attachment:<id>`): the deletes of its message on every board that
+ * holds it.
  */
-export async function deleteJiraMessage(
-  deps: JiraChannelDeps,
+export async function planJiraMessageDelete(
+  deps: Pick<JiraChannelDeps, "channels">,
   target: JiraChannelTarget,
   messageId: string,
-): Promise<string[]> {
+): Promise<{ events: ChannelEvent[]; removed: string[] }> {
   const conversations = await boardConversationIds(deps, target);
   const stored = await deps.channels.findMessages(
     target.organizationId,
@@ -377,10 +428,8 @@ export async function deleteJiraMessage(
     conversations,
     { id: messageId },
   );
-  await ingestInBatches(
-    deps,
-    target,
-    stored.map((m) => deleteEvent(m.conversationId, m.id)),
-  );
-  return stored.map((m) => m.conversationId);
+  return {
+    events: stored.map((m) => deleteEvent(m.conversationId, m.id)),
+    removed: stored.map((m) => m.conversationId),
+  };
 }

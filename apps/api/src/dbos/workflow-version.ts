@@ -159,5 +159,17 @@
  * automation with a `tool_call`. A v22 fire in flight recorded only the agent
  * steps, which replay unchanged; the bump keeps the source guard honest about
  * the new step sequence.
+ *
+ * Version 24 moves Jira's webhook onto the native `channelEventWorkflow`
+ * run: a Jira delivery's run adds a `jiraTransition` step and the settle
+ * wait's start before `parse`, and every native run an `afterStore` step
+ * after `tidy` (the provider's post-store work). A native delivery about one
+ * item (a Jira issue) runs on `channel-events-serial`, one per item at a
+ * time. `jiraChannelWorkflow` (and its `jira-channel` queue) is removed. A
+ * v23 pod would run a Jira run's `parse` with no Jira `handleWebhook` and
+ * drop it, so the bump keeps those runs off v23 pods. A v23
+ * `jiraChannelWorkflow` run still queued strands; the channel's 5-minute
+ * sweep reads what it would have. v23 `channelEventWorkflow` runs are
+ * started again under v24 by the segment sweep, as for v22.
  */
-export const DBOS_WORKFLOW_VERSION = "23";
+export const DBOS_WORKFLOW_VERSION = "24";

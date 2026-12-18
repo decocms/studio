@@ -18,7 +18,10 @@
  *
  * The connection id in the path is not a secret: the provider checks the
  * delivery (a signature over the exact bytes) against the connection's
- * credential (`channels.connection_credentials`) before the body is parsed.
+ * credential (`channels.connection_credentials`, or the one the provider
+ * reads, `webhookCredential`: Jira's signing secret) before the body is
+ * parsed. Jira's old per-org URL hands its deliveries to the same
+ * recording (`receiveNativeDelivery`, from `jira-webhook.ts`).
  *
  * The request only checks the delivery: its signature and age, that it is
  * JSON, and the org's block. It then records it, as it came, as a durable
@@ -39,8 +42,9 @@
  * whatever cookie or key the request carried.
  */
 import { createHash } from "node:crypto";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import type { Kysely } from "kysely";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import {
   channelEventStarter,
@@ -49,10 +53,13 @@ import {
 } from "@/automations/channel-event-workflow";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import type { StudioContext } from "@/core/studio-context";
+import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
+import type { ChannelsStorage } from "@/storage/channels";
+import type { Database } from "@/storage/types";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import {
-  ChannelEventsBodySchema,
   ingestChannelEvents,
+  NativeChannelEventsSchema,
 } from "@/tools/channels/ingest-events";
 import { nativeProviderOf } from "@/tools/channels/native";
 import { deliveryKey, isFreshDelivery } from "@/tools/channels/native/webhook";
@@ -77,6 +84,104 @@ function deliveryKeyOf(
   return createHash("sha256")
     .update(`${verdict.timestamp.getTime()}\n${rawBody}`)
     .digest("hex");
+}
+
+/** What recording a delivery reads and writes outside the request's caller. */
+interface NativeDeliveryDeps {
+  db: Kysely<Database>;
+  channels: ChannelsStorage;
+  credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+}
+
+/** A delivery its route has verified as the connection's source's own. */
+interface VerifiedDelivery {
+  connection: { id: string; organizationId: string; source: string };
+  rawBody: string;
+  verdict: { deliveryId: string | null; timestamp?: Date };
+  /** When the request came (ms). */
+  receivedAt: number;
+}
+
+/**
+ * Record a verified delivery and answer for it: its signed time is checked,
+ * the body must be JSON and the org not blocked, then it becomes the
+ * connection's `channelEvent` run, named by the delivery. Both this route
+ * and Jira's per-org URL (`jira-webhook.ts`), which verifies its own way,
+ * end here.
+ */
+export async function receiveNativeDelivery(
+  c: Context,
+  deps: NativeDeliveryDeps,
+  { connection, rawBody, verdict, receivedAt }: VerifiedDelivery,
+): Promise<Response> {
+  const { source } = connection;
+  if (!isFreshDelivery(verdict.timestamp)) {
+    return c.json({ error: "Stale delivery" }, 401);
+  }
+  try {
+    JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: "Body must be JSON" }, 400);
+  }
+  if (await isOrgBlocked(deps.db, connection.organizationId)) {
+    return c.json(ORG_BLOCKED_BODY, 403);
+  }
+
+  const start = channelEventStarter();
+  if (start) {
+    const key = deliveryKeyOf(rawBody, verdict);
+    // Recorded once this resolves; a failure throws, and the route
+    // answers 500 for the source to send it again.
+    const { duplicate } = await startNativeChannelEvent(
+      {
+        connectionId: connection.id,
+        body: rawBody,
+        receivedAt,
+        native: { source },
+      },
+      key,
+      start,
+    );
+    return c.json(
+      duplicate ? { received: true, duplicate: true } : { received: true },
+    );
+  }
+
+  // Before DBOS is up: in the request, as the run would (but a Jira
+  // status change, whose settle wait is a workflow).
+  const events = await nativeDeliveryEvents(
+    { db: deps.db, credentials: deps.credentials },
+    connection.id,
+    source,
+    rawBody,
+  );
+  if (!events) return c.json({ accepted: 0 });
+  const batch = NativeChannelEventsSchema.parse({ events });
+  const result = await ingestChannelEvents(
+    {
+      db: deps.db,
+      channels: deps.channels,
+      orgFs: channelOrgFs(deps.db, connection.organizationId),
+    },
+    connection,
+    batch.events,
+  );
+  if (!result.ok) {
+    if (result.blocked) return c.json(ORG_BLOCKED_BODY, 403);
+    console.error(
+      JSON.stringify({
+        event: "channels_native_webhook_refused",
+        source,
+        issues: result.issues,
+      }),
+    );
+    return c.json({ error: "The delivery could not be ingested" }, 500);
+  }
+  await nativeProviderOf(source)?.afterWebhookStored?.(
+    { organizationId: connection.organizationId, connectionId: connection.id },
+    batch.events,
+  );
+  return c.json({ accepted: batch.events.length });
 }
 
 export function createNativeChannelWebhookRoutes() {
@@ -106,80 +211,33 @@ export function createNativeChannelWebhookRoutes() {
       ) {
         return unknown();
       }
+      const target = {
+        organizationId: connection.organizationId,
+        connectionId: connection.id,
+      };
 
       // Raw body first: the signature covers the exact bytes.
       const rawBody = await c.req.text();
-      const credential = await ctx.storage.channelCredentials.get(
-        connection.organizationId,
-        connection.id,
-      );
+      const credential = provider.webhookCredential
+        ? await provider.webhookCredential(ctx, target)
+        : await ctx.storage.channelCredentials.get(
+            target.organizationId,
+            target.connectionId,
+          );
       const verdict = await provider.verifyWebhook(
         { rawBody, headers: c.req.raw.headers },
         credential,
       );
       if (!verdict.ok) return c.json({ error: "Invalid signature" }, 401);
-      if (!isFreshDelivery(verdict.timestamp)) {
-        return c.json({ error: "Stale delivery" }, 401);
-      }
-      try {
-        JSON.parse(rawBody);
-      } catch {
-        return c.json({ error: "Body must be JSON" }, 400);
-      }
-      if (await isOrgBlocked(ctx.db, connection.organizationId)) {
-        return c.json(ORG_BLOCKED_BODY, 403);
-      }
-
-      const start = channelEventStarter();
-      if (start) {
-        const key = deliveryKeyOf(rawBody, verdict);
-        // Recorded once this resolves; a failure throws, and the route
-        // answers 500 for the source to send it again.
-        const { duplicate } = await startNativeChannelEvent(
-          {
-            connectionId: connection.id,
-            body: rawBody,
-            receivedAt,
-            native: { source },
-          },
-          key,
-          start,
-        );
-        return c.json(
-          duplicate ? { received: true, duplicate: true } : { received: true },
-        );
-      }
-
-      // Before DBOS is up: in the request, as the run would.
-      const events = await nativeDeliveryEvents(
-        { db: ctx.db, credentials: ctx.storage.channelCredentials },
-        connection.id,
-        source,
-        rawBody,
-      );
-      if (!events) return c.json({ accepted: 0 });
-      const batch = ChannelEventsBodySchema.parse({ events });
-      const result = await ingestChannelEvents(
+      return receiveNativeDelivery(
+        c,
         {
           db: ctx.db,
           channels: ctx.storage.channels,
-          orgFs: channelOrgFs(ctx.db, connection.organizationId),
+          credentials: ctx.storage.channelCredentials,
         },
-        connection,
-        batch.events,
+        { connection, rawBody, verdict, receivedAt },
       );
-      if (!result.ok) {
-        if (result.blocked) return c.json(ORG_BLOCKED_BODY, 403);
-        console.error(
-          JSON.stringify({
-            event: "channels_native_webhook_refused",
-            source,
-            issues: result.issues,
-          }),
-        );
-        return c.json({ error: "The delivery could not be ingested" }, 500);
-      }
-      return c.json({ accepted: batch.events.length });
     },
   );
   return app;

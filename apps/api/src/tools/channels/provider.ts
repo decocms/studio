@@ -107,6 +107,26 @@ export interface ChannelProvider {
     webhook: NativeWebhookContext,
   ): Promise<ChannelEvent[]>;
   /**
+   * The credential `verifyWebhook` checks a delivery against, for a source
+   * that doesn't keep it as the connection's own
+   * (`channels.connection_credentials`): Jira's signing secret is its
+   * integration's. Null when there is none, and the delivery is refused.
+   */
+  webhookCredential?(
+    ctx: StudioContext,
+    target: ChannelTarget,
+  ): Promise<NativeCredential | null>;
+  /**
+   * What a webhook's `channelEvent` run does once the events
+   * `handleWebhook` mapped are stored, in its `tidy` step: Jira copies the
+   * files of attachment messages and people's pictures. Runs again when the
+   * step is tried again, so it must be idempotent. Never throws.
+   */
+  afterWebhookStored?(
+    target: ChannelTarget,
+    events: ChannelEvent[],
+  ): Promise<void>;
+  /**
    * A conversation's messages read at the source, newest first, for a
    * source Studio doesn't copy (CHANNELS_MESSAGE_LIST). The caller has
    * checked the conversation is the connection's and one it may read. Null
