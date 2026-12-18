@@ -1245,6 +1245,12 @@ describe("userTurn", () => {
     expect(userTurn(input(), () => []).message.content).toBe("hi");
   });
 
+  test("every turn is named, so its result can be told from another's", () => {
+    const [first, second] = [userTurn(input()), userTurn(input())];
+    expect(first.uuid).toBeString();
+    expect(second.uuid).not.toBe(first.uuid);
+  });
+
   test("images follow the text, which keeps its path line", () => {
     const text = "- a.png: /app/org/upload/a.png (tool URL: x)\n\nlook";
     const turn = userTurn(
