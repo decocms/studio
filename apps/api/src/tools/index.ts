@@ -120,6 +120,7 @@ export const CORE_TOOLS = [
   ChannelsTools.CHANNELS_ACTION_LIST,
   ChannelsTools.CHANNELS_ACTION_CALL,
   ChannelsTools.CHANNELS_ACTION_SEND,
+  ChannelsTools.CHANNELS_MESSAGE_SEND,
   ChannelsTools.CHANNELS_FOLLOW_UP_SCHEDULE,
   ChannelsTools.CHANNELS_LABEL_LIST,
   ChannelsTools.CHANNELS_LABEL_CREATE,

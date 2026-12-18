@@ -2258,6 +2258,67 @@ export const CHANNELS_ACTION_CALL = defineTool({
   },
 });
 
+/** The caller's organization and scope, for a tool that sends. */
+async function channelsSend(ctx: StudioContext) {
+  const { org, scope } = await channelsRead(ctx);
+  if (scope && !scope.canSend) {
+    throw new Error("A shared channels key can only read.");
+  }
+  return { org, scope };
+}
+
+/** One send, with every check on who may send what where. */
+async function runSend(
+  ctx: StudioContext,
+  { org, scope }: Awaited<ReturnType<typeof channelsSend>>,
+  sent: z.infer<typeof SendInput>,
+) {
+  const input = {
+    ...sent,
+    connection_id:
+      sent.connection_id ??
+      (await connectionOfConversation(
+        ctx,
+        org.id,
+        scope,
+        sent.tool,
+        sent.arguments,
+      )),
+  };
+  if (scope) {
+    return sendThroughShareKey(input, ctx, {
+      organizationId: org.id,
+      connectionId: input.connection_id,
+      scope,
+      keyId: ctx.auth.apiKey?.id ?? "",
+      actor: async () => ({ viewer: await viewerEmail(ctx) }),
+      who: "A shared channels key",
+      outOfScope: OUT_OF_SCOPE,
+      unverified: UNVERIFIED,
+      files: null,
+    });
+  }
+  const { rows, origins } = await virtualConnections(
+    ctx,
+    org.id,
+    scope,
+    SHARE_KEY_SEND_TOOL,
+    input.connection_id,
+  );
+  const [virtual] = rows;
+  if (virtual) {
+    return sendThroughVirtual(input, ctx, origins.get(virtual.id));
+  }
+  // `channels:read` actions run for whoever runs sends: no new access.
+  return runAction(input, ctx, org.id, (spec) => {
+    if (spec.scope === "channels:manage") {
+      throw new Error(
+        `'${input.tool}' is a setup action: run it with CHANNELS_ACTION_CALL.`,
+      );
+    }
+  });
+}
+
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
@@ -2271,55 +2332,108 @@ export const CHANNELS_ACTION_SEND = defineTool({
   },
   inputSchema: SendInput,
   outputSchema: ActionOutput,
-  handler: async (sent, ctx) => {
-    const { org, scope } = await channelsRead(ctx);
-    if (scope && !scope.canSend) {
-      throw new Error("A shared channels key can only read.");
+  handler: async (sent, ctx) => runSend(ctx, await channelsSend(ctx), sent),
+});
+
+const ChannelId = z.string().min(1).max(512);
+
+/** A `send_message` to a conversation named only by its id, on any source. */
+async function sendTextTo(
+  ctx: StudioContext,
+  caller: Awaited<ReturnType<typeof channelsSend>>,
+  channel: string,
+  text: string,
+) {
+  const named = conversationArgs("send_message");
+  // The id under every source's argument: the connection found tells which.
+  const connectionId = await connectionOfConversation(
+    ctx,
+    caller.org.id,
+    caller.scope,
+    "send_message",
+    Object.fromEntries(named.map(({ arg }) => [arg, channel])),
+  );
+  const target = await ctx.storage.channels.actionTarget(
+    caller.org.id,
+    connectionId,
+  );
+  const arg = named.find(({ source }) => source === target?.source)?.arg;
+  if (!arg) throw new Error(NOT_FOUND);
+  return runSend(ctx, caller, {
+    connection_id: connectionId,
+    tool: "send_message",
+    arguments: { [arg]: channel, text },
+  });
+}
+
+export const CHANNELS_MESSAGE_SEND = defineTool({
+  name: "CHANNELS_MESSAGE_SEND",
+  description:
+    'Send a text message to one or more channel conversations at once, on any mix of WhatsApp, deco.chat, Discord and Slack: use it to post somewhere other than the conversation you are in, or in several places. `channels` lists the conversations, each by its `id` from CHANNELS_CONVERSATION_LIST (search it by name with `query`). Every one gets `text` exactly as written; to word it differently in some, put that channel\'s own text in `overrides`, by the same id: {"channels": ["5511…@g.us", "<room id>"], "text": "Deploy done", "overrides": {"<room id>": "**Deploy done**, notes in the PR"}}. WhatsApp shows no markdown. `results` has one entry per channel: `error` is null where it was sent, else why not. The others were still sent, so retry only the ones that failed. For an image, a reply to a message or a reaction, use CHANNELS_ACTION_SEND.',
+  annotations: {
+    title: "Send a Message to Channels",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  inputSchema: z.object({
+    channels: z
+      .array(ChannelId)
+      .min(1)
+      .max(20)
+      .describe("Conversation ids, as CHANNELS_CONVERSATION_LIST returns."),
+    text: z
+      .string()
+      .trim()
+      .min(1)
+      .describe("What every channel gets, unless `overrides` has its own."),
+    overrides: z
+      .record(ChannelId, z.string().trim().min(1))
+      .optional()
+      .describe("Channel id → the text only that channel gets instead."),
+  }),
+  outputSchema: z.object({
+    results: z.array(
+      z.object({
+        channel: z.string(),
+        error: z.string().nullable(),
+        result: z.unknown(),
+      }),
+    ),
+  }),
+  handler: async ({ channels, text, overrides = {} }, ctx) => {
+    const caller = await channelsSend(ctx);
+    // A mistyped id would silently send the common text there: nothing goes.
+    const stray = Object.keys(overrides).filter((id) => !channels.includes(id));
+    if (stray.length > 0) {
+      throw new Error(
+        `Nothing was sent: 'overrides' names ${stray.join(", ")}, not in 'channels'.`,
+      );
     }
-    const input = {
-      ...sent,
-      connection_id:
-        sent.connection_id ??
-        (await connectionOfConversation(
-          ctx,
-          org.id,
-          scope,
-          sent.tool,
-          sent.arguments,
-        )),
-    };
-    if (scope) {
-      return sendThroughShareKey(input, ctx, {
-        organizationId: org.id,
-        connectionId: input.connection_id,
-        scope,
-        keyId: ctx.auth.apiKey?.id ?? "",
-        actor: async () => ({ viewer: await viewerEmail(ctx) }),
-        who: "A shared channels key",
-        outOfScope: OUT_OF_SCOPE,
-        unverified: UNVERIFIED,
-        files: null,
-      });
-    }
-    const { rows, origins } = await virtualConnections(
-      ctx,
-      org.id,
-      scope,
-      SHARE_KEY_SEND_TOOL,
-      input.connection_id,
+    const results = await Promise.all(
+      [...new Set(channels)].map(async (channel) => {
+        try {
+          const own = Object.hasOwn(overrides, channel)
+            ? overrides[channel]
+            : undefined;
+          const { result } = await sendTextTo(
+            ctx,
+            caller,
+            channel,
+            own ?? text,
+          );
+          return { channel, error: null, result };
+        } catch (error) {
+          return {
+            channel,
+            error: error instanceof Error ? error.message : String(error),
+            result: null,
+          };
+        }
+      }),
     );
-    const [virtual] = rows;
-    if (virtual) {
-      return sendThroughVirtual(input, ctx, origins.get(virtual.id));
-    }
-    // `channels:read` actions run for whoever runs sends: no new access.
-    return runAction(input, ctx, org.id, (spec) => {
-      if (spec.scope === "channels:manage") {
-        throw new Error(
-          `'${input.tool}' is a setup action: run it with CHANNELS_ACTION_CALL.`,
-        );
-      }
-    });
+    return { results };
   },
 });
 

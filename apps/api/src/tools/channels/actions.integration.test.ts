@@ -29,6 +29,7 @@ import { OrgFs } from "../../file-storage/org-fs";
 import fixture from "../../jira/fixtures/channel-issue.json";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
+import { ChannelCredentialStorage } from "../../storage/channel-credentials";
 import { ChannelsStorage } from "../../storage/channels";
 import { JiraIntegrationStorage } from "../../storage/jira-integrations";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
@@ -45,7 +46,9 @@ import {
   CHANNELS_CONNECTION_LIST,
   CHANNELS_CONNECTION_ROTATE_TOKEN,
   CHANNELS_LABEL_CREATE,
+  CHANNELS_MESSAGE_SEND,
 } from "./index";
+import { __setDecoChatForTesting } from "./native/chat-client";
 import { jiraProvider } from "./native/jira";
 import { callWorkerTool } from "./worker";
 
@@ -239,6 +242,7 @@ describe("CHANNELS_ACTION tools", () => {
   let users: UserStorage;
   let organizationSettings: OrganizationSettingsStorage;
   let jiraIntegrations: JiraIntegrationStorage;
+  let channelCredentials: ChannelCredentialStorage;
   let worker: ReturnType<typeof Bun.serve>;
   let connectionId: string;
   let foreignConnectionId: string;
@@ -305,7 +309,13 @@ describe("CHANNELS_ACTION tools", () => {
         undefined,
         ORG_ID,
       ),
-      storage: { channels, users, organizationSettings, jiraIntegrations },
+      storage: {
+        channels,
+        users,
+        organizationSettings,
+        jiraIntegrations,
+        channelCredentials,
+      },
       db: database.db,
       orgFs: orgFsOf(ORG_ID),
     } as unknown as StudioContext;
@@ -468,6 +478,10 @@ describe("CHANNELS_ACTION tools", () => {
     users = new UserStorage(database.db);
     organizationSettings = new OrganizationSettingsStorage(database.db);
     jiraIntegrations = new JiraIntegrationStorage(
+      database.db,
+      new CredentialVault("0".repeat(64)),
+    );
+    channelCredentials = new ChannelCredentialStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
     );
@@ -2203,6 +2217,139 @@ describe("CHANNELS_ACTION tools", () => {
         ),
       ).rejects.toThrow("can only read");
       expect(calls).toEqual([]);
+    });
+  });
+
+  describe("one message to several channels", () => {
+    const ROOM = "room_example";
+    const posts: { path: string; text: unknown }[] = [];
+    const sendAll = (
+      input: {
+        channels: string[];
+        text: string;
+        overrides?: Record<string, string>;
+      },
+      principal?: Principal,
+    ) =>
+      CHANNELS_MESSAGE_SEND.handler(
+        input,
+        makeCtx("CHANNELS_MESSAGE_SEND", principal),
+      );
+    const sentTexts = () =>
+      calls.map((c) => {
+        const a = c.arguments as Record<string, unknown>;
+        return [a.group_jid ?? a.channel_id, a.text];
+      });
+
+    beforeAll(async () => {
+      const chat = await CHANNELS_CONNECTION_CREATE.handler(
+        { source: "chat", name: "Example bot" },
+        makeCtx("CHANNELS_CONNECTION_CREATE"),
+      );
+      await channelCredentials.set(ORG_ID, chat.connection.id, {
+        bot_id: "0123456789abcdef",
+        bot_token: "bot-token-example",
+        signing_secret: "example-signing-secret-0123456789abcdefghijk",
+      });
+      const discord = await channels.createConnection({
+        organizationId: ORG_ID,
+        source: "discord",
+        externalId: "discord-bot",
+      });
+      if (!discord) throw new Error("connection not created");
+      await channels.setSourceLink(ORG_ID, discord.connection.id, "admin");
+      for (const [id, conversation] of [
+        [chat.connection.id, ROOM],
+        [discord.connection.id, "123456789"],
+      ] as const) {
+        await channels.ingest(ORG_ID, id, [
+          { type: "conversation.upsert", conversation: { id: conversation } },
+        ]);
+      }
+    });
+
+    beforeEach(() => {
+      posts.length = 0;
+      const url = `http://127.0.0.1:${worker.port}`;
+      configure({ whatsapp: url, discord: url });
+      __setDecoChatForTesting({
+        origin: "https://chat.example.com",
+        fetch: async (input, init) => {
+          posts.push({
+            path: new URL(input).pathname,
+            text: JSON.parse(String(init?.body)).text,
+          });
+          return Response.json({ id: 7 });
+        },
+      });
+    });
+
+    afterEach(() => __setDecoChatForTesting(null));
+
+    it("sends the same text everywhere, each on its own source, once", async () => {
+      const { results } = await sendAll({
+        channels: ["client@g.us", ROOM, "123456789", "client@g.us"],
+        text: "Deploy done",
+      });
+      expect(results.map((r) => [r.channel, r.error])).toEqual([
+        ["client@g.us", null],
+        [ROOM, null],
+        ["123456789", null],
+      ]);
+      expect(sentTexts().sort()).toEqual([
+        ["123456789", "Deploy done"],
+        ["client@g.us", "Deploy done"],
+      ]);
+      expect(posts.map((p) => p.text)).toEqual(["Deploy done"]);
+      expect(posts[0]?.path).toContain(ROOM);
+    });
+
+    it("a channel in overrides gets its own text", async () => {
+      await sendAll({
+        channels: ["client@g.us", ROOM],
+        text: "Deploy done",
+        overrides: { [ROOM]: "**Deploy done**" },
+      });
+      expect(sentTexts()).toEqual([["client@g.us", "Deploy done"]]);
+      expect(posts.map((p) => p.text)).toEqual(["**Deploy done**"]);
+    });
+
+    it("sends nothing when overrides names a channel it isn't sending to", async () => {
+      await expect(
+        sendAll({
+          channels: ["client@g.us"],
+          text: "a",
+          overrides: { [ROOM]: "b" },
+        }),
+      ).rejects.toThrow("Nothing was sent");
+      expect([calls, posts]).toEqual([[], []]);
+    });
+
+    it("one that fails says why, and the others still go", async () => {
+      const { results } = await sendAll({
+        channels: ["unknown@g.us", "foreign@g.us", "client@g.us", ROOM],
+        text: "hello",
+        overrides: { "client@g.us": "refuse" },
+      });
+      expect(results.map((r) => r.error === null)).toEqual([
+        false,
+        false,
+        false,
+        true,
+      ]);
+      expect(results[0]?.error).toContain("No channel connection");
+      expect(results[2]?.error).toContain("can't send there");
+      expect(posts).toHaveLength(1);
+    });
+
+    it("refuses a member without channels:send", async () => {
+      await expect(
+        sendAll(
+          { channels: ["client@g.us", ROOM], text: "hello" },
+          { kind: "member", role: "user" },
+        ),
+      ).rejects.toThrow("Access denied");
+      expect([calls, posts]).toEqual([[], []]);
     });
   });
 

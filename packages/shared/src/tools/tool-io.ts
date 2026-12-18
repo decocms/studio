@@ -1110,6 +1110,16 @@ export interface StudioToolIO {
     };
     output: { result: unknown };
   };
+  CHANNELS_MESSAGE_SEND: {
+    input: {
+      channels: string[];
+      text: string;
+      overrides?: Record<string, string> | undefined;
+    };
+    output: {
+      results: { channel: string; error: string | null; result: unknown }[];
+    };
+  };
   CHANNELS_FOLLOW_UP_SCHEDULE: {
     input: {
       connection_id: string;
