@@ -390,7 +390,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     ]);
     expect(first.status).toBe(200);
     expect(again.status).toBe(200);
-    expect(await deliver(installed(room)).then((r) => r.json())).toEqual({
+    expect(await (await deliver(installed(room))).json()).toEqual({
       received: true,
       duplicate: true,
     });
