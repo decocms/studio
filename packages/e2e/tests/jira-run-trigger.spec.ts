@@ -330,7 +330,7 @@ test.describe("Jira run trigger", () => {
     // Sent back from review, which is right of it on the board: not this rule.
     await moveInJira(api, "9301", "Code Review", Date.now() - 10 * 60_000);
     await moveInJira(api, "9302", AUTOMATED_STATUS);
-    expect((await hook(statusChange("9302"))).status()).toBe(202);
+    expect((await hook(statusChange("9302"))).ok()).toBe(true);
     await page.waitForTimeout(SETTLED_MS);
     expect(await claimed()).toEqual([]);
 
@@ -339,7 +339,7 @@ test.describe("Jira run trigger", () => {
     await moveInJira(api, "9303", "Backlog");
     await page.waitForTimeout(3_000);
     await moveInJira(api, "9304", AUTOMATED_STATUS);
-    expect((await hook(statusChange("9304"))).status()).toBe(202);
+    expect((await hook(statusChange("9304"))).ok()).toBe(true);
     await expect.poll(claimed, { timeout: 30_000 }).toEqual(["9304"]);
   });
 
@@ -365,13 +365,13 @@ test.describe("Jira run trigger", () => {
     await moveInJira(api, "9001", AUTOMATED_STATUS);
     // Answered before the work: Jira times a hook out in seconds. The run
     // starts once the card has stayed put for the settle window.
-    expect((await hook(statusChange("9001"))).status()).toBe(202);
+    expect((await hook(statusChange("9001"))).ok()).toBe(true);
     await expect
       .poll(async () => (await anchors(db, orgId)).length, { timeout: 30_000 })
       .toBe(1);
 
     // A redelivery of the SAME transition must not buy a second run.
-    expect((await hook(statusChange("9001"))).status()).toBe(202);
+    expect((await hook(statusChange("9001"))).ok()).toBe(true);
     // An update that did not touch the status is not a transition at all.
     expect(
       (
@@ -380,11 +380,11 @@ test.describe("Jira run trigger", () => {
           issue: { id: ISSUE_ID, key: ISSUE_KEY },
           changelog: { id: "9002", items: [{ field: "summary" }] },
         })
-      ).status(),
-    ).toBe(202);
+      ).ok(),
+    ).toBe(true);
     // A status with no rule is uneventful.
     await moveInJira(api, "9003", "Teste");
-    expect((await hook(statusChange("9003", "Teste"))).status()).toBe(202);
+    expect((await hook(statusChange("9003", "Teste"))).ok()).toBe(true);
     await page.waitForTimeout(SETTLED_MS);
 
     const [anchor] = await anchors(db, orgId);
@@ -444,11 +444,9 @@ test.describe("Jira run trigger", () => {
     await moveInJira(api, "9201", AUTOMATED_STATUS, Date.now() - 10 * 60_000);
     // …when someone drops it in review by mistake and drags it straight back.
     await moveInJira(api, "9202", "Code Review");
-    expect((await hook(statusChange("9202", "Code Review"))).status()).toBe(
-      202,
-    );
+    expect((await hook(statusChange("9202", "Code Review"))).ok()).toBe(true);
     await moveInJira(api, "9203", AUTOMATED_STATUS);
-    expect((await hook(statusChange("9203"))).status()).toBe(202);
+    expect((await hook(statusChange("9203"))).ok()).toBe(true);
     await page.waitForTimeout(SETTLED_MS);
 
     // The drop was superseded, and the card went back where it rested: no
