@@ -27,7 +27,6 @@ import {
   ruleFromColumns,
 } from "./rule-from";
 import { type Settled, settle, settleWindowMs } from "./settle";
-import type { IssueTransition } from "./webhook-transition";
 
 export type TriggerOutcome =
   | "fired"
