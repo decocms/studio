@@ -255,7 +255,8 @@ describe("what a delivery stores", () => {
     });
     expect(events[1]).toMatchObject({
       type: "message.upsert",
-      message: { raw: { thread: "main", from_kind: "agent" } },
+      // A person's agent: the room draws its tile.
+      message: { kind: "agent", raw: { thread: "main", from_kind: "agent" } },
     });
     expect(
       (events[1] as { message: Record<string, unknown> }).message.thread_id,
@@ -334,6 +335,19 @@ describe("a line read live", () => {
       messageOf(TARGET, ROOM, { ...line, agent_id: "a_example" }, people)
         ?.author_id,
     ).toBe("a_example");
+    // Who posted it: a person (no kind), a person's agent, or a bot.
+    expect(messageOf(TARGET, ROOM, line)?.kind).toBeNull();
+    expect(
+      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "claude" })
+        ?.kind,
+    ).toBe("agent");
+    expect(
+      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "channel" })
+        ?.kind,
+    ).toBe("bot");
+    expect(
+      messageOf(TARGET, ROOM, { ...line, agent_kind: "webhook" })?.kind,
+    ).toBe("bot");
   });
 });
 
@@ -546,6 +560,8 @@ describe("the chat provider", () => {
       bot_saved: false,
       bot_id: null,
       reader_connected: false,
+      reader_connected_by: null,
+      reader_connected_at: null,
     });
     await expect(
       call(ctx, "send_message", { conversation_id: ROOM, text: "hi" }),
@@ -714,6 +730,12 @@ describe("the reader", () => {
       reader_refresh_token: "refresh-1",
     });
     expect(store.credential?.reader_state).toBeUndefined();
+    // Setup names the Studio user who connected the reader, and when.
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      reader_connected: true,
+      reader_connected_by: USER,
+      reader_connected_at: expect.any(String),
+    });
     // Used once.
     expect(
       await finishReaderConnect(ctx, TARGET, {
@@ -733,6 +755,16 @@ describe("the reader", () => {
     expect(seen.filter((s) => s.url.endsWith("/oauth/register"))).toHaveLength(
       1,
     );
+
+    // Disconnecting forgets the reader and who connected it.
+    await call(ctx, "disconnect_reader", { confirm: true });
+    expect(store.credential?.reader_access_token).toBeUndefined();
+    expect(store.credential?.reader_connected_by).toBeUndefined();
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      reader_connected: false,
+      reader_connected_by: null,
+      reader_connected_at: null,
+    });
   });
 
   test("the link is finished only by the Studio user who asked for it, and used up by anyone else", async () => {

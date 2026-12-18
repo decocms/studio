@@ -85,6 +85,53 @@ export const channels = {
   "channels.jira.webhook.eventsAttachment": "Attachment: created, deleted",
   "channels.jira.webhook.step5":
     "Salve. Depois da primeira entrega assinada, o Studio recusa as que vierem sem assinatura.",
+  "channels.chat.formDescription":
+    "O Studio recebe o que é enviado a um bot do deco.chat e lê as salas dele. Em seguida você recebe a URL de webhook para instalar o bot.",
+  "channels.chat.setupTitle": "Bot do deco.chat",
+  "channels.chat.setupDescription":
+    "Este canal é um bot. Cada sala em que ele está instalado vira uma conversa aqui.",
+  "channels.chat.botLabel": "Bot",
+  "channels.chat.botSaved": "Salvo · {id}",
+  "channels.chat.botNotSaved": "Ainda não salvo",
+  "channels.chat.readerLabel": "Leitor",
+  "channels.chat.readerOn": "Conectado",
+  "channels.chat.readerOff": "Não conectado",
+  "channels.chat.webhookUrl": "URL de webhook",
+  "channels.chat.step1":
+    "No deco.chat, adicione um bot a uma sala e cole a URL de webhook acima.",
+  "channels.chat.step2":
+    "O deco.chat mostra o id, o token e o segredo de assinatura do bot uma única vez. Cole-os abaixo.",
+  "channels.chat.step3":
+    "Mencione o bot na sala: a sala aparece aqui com essa mensagem.",
+  "channels.chat.replaceTitle": "Trocar as credenciais do bot",
+  "channels.chat.replaceDescription":
+    "Quando o deco.chat der ao bot um novo token ou segredo de assinatura, salve-os aqui.",
+  "channels.chat.botId": "Id do bot",
+  "channels.chat.botToken": "Token do bot",
+  "channels.chat.signingSecret": "Segredo de assinatura",
+  "channels.chat.secretHint":
+    "Guardado criptografado e nunca mais mostrado. O segredo tem pelo menos 32 caracteres.",
+  "channels.chat.saveBot": "Salvar bot",
+  "channels.chat.replaceBot": "Trocar",
+  "channels.chat.saving": "Salvando…",
+  "channels.chat.botSavedToast": "Bot salvo",
+  "channels.chat.readerTitle": "Leitor",
+  "channels.chat.readerDescription":
+    "O Studio lê cada sala ao vivo, como o leitor a vê no deco.chat. Sem leitor, uma sala mostra só as mensagens enviadas ao bot.",
+  "channels.chat.readerConnectedBy": "Conectado por {name} {time}",
+  "channels.chat.readerConnectedByName": "Conectado por {name}",
+  "channels.chat.readerConnectedAt": "Conectado {time}",
+  "channels.chat.readerNone": "Nenhum leitor conectado",
+  "channels.chat.readerLinkHint":
+    "Entre no deco.chat como a pessoa cujas salas o Studio lê. O link vale por 10 minutos.",
+  "channels.chat.readerOpenLink": "Abrir o link de login",
+  "channels.chat.connectReader": "Conectar leitor",
+  "channels.chat.reconnectReader": "Conectar outro leitor",
+  "channels.chat.disconnectReader": "Desconectar leitor",
+  "channels.chat.disconnectTitle": "Desconectar o leitor?",
+  "channels.chat.disconnectDescription":
+    "O Studio esquece o login do leitor no deco.chat. As salas mostram só as mensagens enviadas ao bot até alguém conectar de novo.",
+  "channels.chat.readerDisconnected": "Leitor desconectado",
   "channels.token.title": "{name} está conectado",
   "channels.token.rotatedTitle": "Novo token para {name}",
   "channels.token.description":

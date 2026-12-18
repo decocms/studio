@@ -204,6 +204,9 @@ export function toChat(
             ...(photoOf(m) ? { photo: photoOf(m) } : {}),
             // Beside a name, the number it came from (WhatsApp shows it).
             handle: m.author_name && phone ? phone : null,
+            // deco.chat says who posted a line: a bot, or a person's agent.
+            ...(m.kind === "bot" ? { bot: true } : {}),
+            ...(m.kind === "agent" ? { agent: true } : {}),
           }
         : null,
       // A voice note's transcript is its text; beside a caption it goes under it.
@@ -220,6 +223,7 @@ export function toChat(
         ? {
             author: nameOf(quoted),
             text: quoted.text ?? quoted.derived_text,
+            ...(quoted.kind === "agent" ? { agent: true } : {}),
           }
         : null,
       media,

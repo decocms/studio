@@ -91,9 +91,18 @@ const KEY = {
   accessToken: "reader_access_token",
   refreshToken: "reader_refresh_token",
   expiresAt: "reader_expires_at",
+  /** The Studio user who connected the reader, and when: what setup shows. */
+  connectedBy: "reader_connected_by",
+  connectedAt: "reader_connected_at",
 } as const;
 
-const READER_TOKENS = [KEY.accessToken, KEY.refreshToken, KEY.expiresAt];
+const READER_TOKENS = [
+  KEY.accessToken,
+  KEY.refreshToken,
+  KEY.expiresAt,
+  KEY.connectedBy,
+  KEY.connectedAt,
+];
 const READER_STATE = [
   KEY.state,
   KEY.stateUser,
@@ -250,6 +259,8 @@ export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
         author_name: label(message.from.name),
         ts,
         text: message.text.slice(0, 100_000),
+        // A person's agent: the room draws its tile (people carry no kind).
+        ...(message.from.kind === "agent" ? { kind: "agent" } : {}),
         ...(message.reply_to != null
           ? { reply_to: String(message.reply_to) }
           : {}),
@@ -371,6 +382,20 @@ export function authorNameOf(
   );
 }
 
+/** deco.chat's bots (a webhook, a channel bot such as this one): not a person's agent. */
+const BOT_KINDS = new Set(["webhook", "channel"]);
+
+/**
+ * Who posted a line, as a message's `kind`: `bot` for a bot, `agent` for a
+ * person's coding agent, null for a person. The room draws each its own way.
+ */
+function authorKindOf(
+  m: Pick<DecoChatMessage, "kind" | "agent_kind">,
+): "agent" | "bot" | null {
+  if (m.agent_kind && BOT_KINDS.has(m.agent_kind)) return "bot";
+  return m.kind === "agent" ? "agent" : null;
+}
+
 /** A deco.chat line as a channel message; null for a line meant for one person. */
 export function messageOf(
   target: ChannelTarget,
@@ -392,7 +417,7 @@ export function messageOf(
     ts: iso(m.ts) ?? new Date(0).toISOString(),
     text: deleted ? null : m.text,
     derived_text: null,
-    kind: null,
+    kind: authorKindOf(m),
     reply_to: m.reply_to != null ? String(m.reply_to) : null,
     thread_id: threadIdOf(m.thread),
     attachments:
@@ -708,6 +733,8 @@ export async function finishReaderConnect(
       [KEY.accessToken]: tokens.access,
       [KEY.refreshToken]: tokens.refresh,
       [KEY.expiresAt]: String(tokens.expiresAt),
+      [KEY.connectedBy]: keptUser,
+      [KEY.connectedAt]: new Date().toISOString(),
     });
     return true;
   } catch (error) {
@@ -774,7 +801,7 @@ const inRoom = (args: readonly string[], share?: readonly string[]) => ({
 const ACTIONS: Record<string, ChatAction> = {
   setup_status: action(
     { scope: "channels:manage", args: [] },
-    "How the channel is set up: the webhook URL to install the bot with in deco.chat (type it as is), whether its id, token and signing secret are saved, and whether a reader is connected.",
+    "How the channel is set up: the webhook URL to install the bot with in deco.chat (type it as is), whether its id, token and signing secret are saved, and whether a reader is connected (with the Studio user id of who connected it, and when).",
     z.object({}).strict(),
     async (ctx, target) => {
       const credential = await credentialOf(ctx, target);
@@ -787,6 +814,12 @@ const ACTIONS: Record<string, ChatAction> = {
         ),
         bot_id: credential[KEY.botId] ?? null,
         reader_connected: !!credential[KEY.accessToken],
+        reader_connected_by: credential[KEY.accessToken]
+          ? (credential[KEY.connectedBy] ?? null)
+          : null,
+        reader_connected_at: credential[KEY.accessToken]
+          ? (credential[KEY.connectedAt] ?? null)
+          : null,
       };
     },
   ),
