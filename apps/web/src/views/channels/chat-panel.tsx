@@ -3,9 +3,11 @@
  * in deco.chat with the connection's webhook URL, and deco.chat then shows
  * its id, token and signing secret once, which are saved here. The reader is
  * the person whose deco.chat login Studio reads the bot's rooms with; without
- * one, a room shows only the lines sent to the bot. All of it goes through
- * the provider's actions: `setup_status`, `save_bot`, `connect_reader` and
- * `disconnect_reader`.
+ * one, a room shows only the lines sent to the bot. Two reply settings, both
+ * off until set: a welcome line for a room the bot joins, and the email
+ * domains whose lines the bot answers. All of it goes through the provider's
+ * actions: `setup_status`, `save_bot`, `connect_reader`, `disconnect_reader`
+ * and `save_settings`.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, LinkExternal01 } from "@untitledui/icons";
@@ -30,6 +32,8 @@ import { Input } from "@decocms/ui/components/input.tsx";
 import { Label } from "@decocms/ui/components/label.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { toast } from "@decocms/ui/components/sonner.tsx";
+import { Switch } from "@decocms/ui/components/switch.tsx";
+import { Textarea } from "@decocms/ui/components/textarea.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
 import type { OrgMemberRow } from "@/components/sections-editor/conflict-author";
@@ -51,6 +55,10 @@ export interface ChatSetup {
   /** The Studio user who connected the reader, when the API kept it. */
   reader_connected_by?: string | null;
   reader_connected_at?: string | null;
+  /** The welcome line; null (or absent from an older API): off. */
+  welcome_message?: string | null;
+  /** The email domains answered; null (or absent): anyone's lines. */
+  allowed_email_domains?: string[] | null;
 }
 
 export interface BotFields {
@@ -65,6 +73,68 @@ const EMPTY_BOT: BotFields = { botId: "", token: "", signingSecret: "" };
 const BOT_ID = /^[0-9a-f]{16}$/;
 /** The shortest signing secret `save_bot` takes (deco.chat's have 43). */
 const MIN_SIGNING_SECRET = 32;
+
+interface ReplyFields {
+  welcomeOn: boolean;
+  welcome: string;
+  allowlistOn: boolean;
+  /** As typed: domains split by commas, spaces or lines. */
+  domains: string;
+}
+
+/** The longest welcome line `save_settings` takes. */
+const MAX_WELCOME = 2_000;
+const MAX_DOMAINS = 30;
+const DOMAIN =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+
+function replyFieldsOf(setup: ChatSetup): ReplyFields {
+  return {
+    welcomeOn: !!setup.welcome_message,
+    welcome: setup.welcome_message ?? "",
+    allowlistOn: !!setup.allowed_email_domains?.length,
+    domains: (setup.allowed_email_domains ?? []).join(", "),
+  };
+}
+
+/** The typed domains, lowercase and without a leading `@`, each once. */
+function domainsOf(typed: string): string[] {
+  return [
+    ...new Set(
+      typed
+        .split(/[\s,;]+/)
+        .map((d) => d.trim().toLowerCase().replace(/^@+/, ""))
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/**
+ * `save_settings`' arguments, or null while the form can't be sent: a
+ * setting switched on needs its text, and every domain must be one.
+ */
+export function saveSettingsInput(fields: ReplyFields): {
+  welcome_message: string | null;
+  allowed_email_domains: string[] | null;
+} | null {
+  const welcome = fields.welcome.trim();
+  if (fields.welcomeOn && (!welcome || welcome.length > MAX_WELCOME)) {
+    return null;
+  }
+  const domains = domainsOf(fields.domains);
+  if (
+    fields.allowlistOn &&
+    (domains.length === 0 ||
+      domains.length > MAX_DOMAINS ||
+      !domains.every((d) => DOMAIN.test(d)))
+  ) {
+    return null;
+  }
+  return {
+    welcome_message: fields.welcomeOn ? welcome : null,
+    allowed_email_domains: fields.allowlistOn ? domains : null,
+  };
+}
 
 /** `save_bot`'s arguments, trimmed, or null while the form can't be sent. */
 export function saveBotInput(fields: BotFields): {
@@ -134,6 +204,9 @@ export function ChatPanel({ connection }: { connection: Connection }) {
           <SetupStatus setup={setup.data} />
           <Bot connection={connection} setup={setup.data} />
           <ReaderSetup connection={connection} setup={setup.data} />
+          {setup.data.bot_saved && (
+            <ReplySettings connection={connection} setup={setup.data} />
+          )}
         </>
       )}
     </section>
@@ -544,5 +617,140 @@ function ReaderSetup({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+function ReplySettings({
+  connection,
+  setup,
+}: {
+  connection: Connection;
+  setup: ChatSetup;
+}) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const studio = useStudioTools();
+  const queryClient = useQueryClient();
+  const saved = replyFieldsOf(setup);
+  const [fields, setFields] = useState<ReplyFields>(saved);
+  const input = saveSettingsInput(fields);
+  const changed =
+    JSON.stringify(input) !== JSON.stringify(saveSettingsInput(saved));
+  const set = <K extends keyof ReplyFields>(key: K, value: ReplyFields[K]) =>
+    setFields((was) => ({ ...was, [key]: value }));
+  const id = (name: string) => `chat-${name}-${connection.id}`;
+
+  const save = useMutation({
+    mutationFn: (args: NonNullable<ReturnType<typeof saveSettingsInput>>) =>
+      studio.call("CHANNELS_ACTION_CALL", {
+        connection_id: connection.id,
+        tool: "save_settings",
+        arguments: args,
+      }),
+    onSuccess: async () => {
+      toast.success(t("channels.chat.settingsSaved"));
+      await queryClient.invalidateQueries({
+        queryKey: KEYS.channelsChatSetup(org.id, connection.id),
+      });
+    },
+  });
+
+  return (
+    <form
+      className="flex flex-col gap-4 rounded-xl border px-4 py-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (input) save.mutate(input);
+      }}
+    >
+      <div>
+        <h4 className="text-sm font-medium text-foreground">
+          {t("channels.chat.repliesTitle")}
+        </h4>
+        <p className="text-sm text-muted-foreground">
+          {t("channels.chat.repliesDescription")}
+        </p>
+      </div>
+      <div className="flex flex-col gap-2">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <Label htmlFor={id("welcome-on")}>
+              {t("channels.chat.welcomeTitle")}
+            </Label>
+            <p className="text-sm text-muted-foreground">
+              {t("channels.chat.welcomeDescription")}
+            </p>
+          </div>
+          <Switch
+            id={id("welcome-on")}
+            checked={fields.welcomeOn}
+            onCheckedChange={(on) => set("welcomeOn", on)}
+          />
+        </div>
+        {fields.welcomeOn && (
+          <Textarea
+            id={id("welcome")}
+            aria-label={t("channels.chat.welcomeTitle")}
+            maxLength={MAX_WELCOME}
+            rows={3}
+            placeholder={t("channels.chat.welcomePlaceholder")}
+            value={fields.welcome}
+            onChange={(e) => set("welcome", e.target.value)}
+          />
+        )}
+      </div>
+      <div className="flex flex-col gap-2">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <Label htmlFor={id("allowlist-on")}>
+              {t("channels.chat.allowlistTitle")}
+            </Label>
+            <p className="text-sm text-muted-foreground">
+              {t("channels.chat.allowlistDescription")}
+            </p>
+          </div>
+          <Switch
+            id={id("allowlist-on")}
+            checked={fields.allowlistOn}
+            onCheckedChange={(on) => set("allowlistOn", on)}
+          />
+        </div>
+        {fields.allowlistOn && (
+          <>
+            <Input
+              id={id("domains")}
+              aria-label={t("channels.chat.allowlistTitle")}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="example.com, example.org"
+              value={fields.domains}
+              onChange={(e) => set("domains", e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              {setup.reader_connected
+                ? t("channels.chat.allowlistHint")
+                : t("channels.chat.allowlistNoReader")}
+            </p>
+          </>
+        )}
+      </div>
+      {save.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          {save.error.message}
+        </p>
+      )}
+      <div>
+        <Button
+          type="submit"
+          size="sm"
+          variant="outline"
+          disabled={!input || !changed || save.isPending}
+        >
+          {save.isPending
+            ? t("channels.chat.saving")
+            : t("channels.chat.saveSettings")}
+        </Button>
+      </div>
+    </form>
   );
 }

@@ -131,6 +131,23 @@ export const channels = {
   "channels.chat.disconnectDescription":
     "Studio forgets the reader's deco.chat login. Rooms show only the lines sent to the bot until someone connects again.",
   "channels.chat.readerDisconnected": "Reader disconnected",
+  "channels.chat.repliesTitle": "Replies",
+  "channels.chat.repliesDescription":
+    "The agent of an automation that listens to this channel answers the lines sent to the bot. Both settings stay off until you turn them on.",
+  "channels.chat.welcomeTitle": "Welcome message",
+  "channels.chat.welcomeDescription":
+    "Said once in a room when the bot is added to it, or on the first line it answers there.",
+  "channels.chat.welcomePlaceholder":
+    "Hi! Mention me or reply to one of my messages and I'll answer in the thread.",
+  "channels.chat.allowlistTitle": "Only answer these email domains",
+  "channels.chat.allowlistDescription":
+    "The bot answers a line only when its author's email is at one of these domains.",
+  "channels.chat.allowlistHint":
+    "Studio checks each author with the reader's deco.chat login, so the reader must be in the room. When it can't check, the bot doesn't answer.",
+  "channels.chat.allowlistNoReader":
+    "Connect a reader first: Studio checks each author with the reader's login. Without one, the bot answers no one.",
+  "channels.chat.saveSettings": "Save settings",
+  "channels.chat.settingsSaved": "Settings saved",
   "channels.token.title": "{name} is connected",
   "channels.token.rotatedTitle": "New token for {name}",
   "channels.token.description":

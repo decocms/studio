@@ -53,6 +53,9 @@ mock.module("@/lib/studio-tools", () => ({
       if (name === "CHANNELS_ACTION_CALL" && input.tool === "save_bot") {
         return { result: { saved: true } };
       }
+      if (name === "CHANNELS_ACTION_CALL" && input.tool === "save_settings") {
+        return { result: { saved: true } };
+      }
       return { result: {} };
     },
   }),
@@ -64,7 +67,9 @@ mock.module("@/sdk", () => ({
   }),
 }));
 
-const { ChatPanel, saveBotInput } = await import("./chat-panel.tsx");
+const { ChatPanel, saveBotInput, saveSettingsInput } = await import(
+  "./chat-panel.tsx"
+);
 
 const connection: Connection = {
   id: "conn_chat",
@@ -103,6 +108,52 @@ describe("saveBotInput", () => {
     expect(saveBotInput({ ...fields, token: "short" })).toBeNull();
     expect(
       saveBotInput({ ...fields, signingSecret: "x".repeat(31) }),
+    ).toBeNull();
+  });
+});
+
+describe("saveSettingsInput", () => {
+  const off = {
+    welcomeOn: false,
+    welcome: "",
+    allowlistOn: false,
+    domains: "",
+  };
+
+  test("off sends null for each", () => {
+    expect(saveSettingsInput(off)).toEqual({
+      welcome_message: null,
+      allowed_email_domains: null,
+    });
+    // What was typed before switching off isn't sent.
+    expect(
+      saveSettingsInput({ ...off, welcome: "Hi", domains: "example.com" }),
+    ).toEqual({ welcome_message: null, allowed_email_domains: null });
+  });
+
+  test("on sends the welcome trimmed and the domains normalized, once each", () => {
+    expect(
+      saveSettingsInput({
+        welcomeOn: true,
+        welcome: "  Hi, room!  ",
+        allowlistOn: true,
+        domains: "Example.com, @example.org\nexample.com",
+      }),
+    ).toEqual({
+      welcome_message: "Hi, room!",
+      allowed_email_domains: ["example.com", "example.org"],
+    });
+  });
+
+  test("waits for a welcome to say and for domains that are domains", () => {
+    expect(saveSettingsInput({ ...off, welcomeOn: true })).toBeNull();
+    expect(saveSettingsInput({ ...off, allowlistOn: true })).toBeNull();
+    expect(
+      saveSettingsInput({
+        ...off,
+        allowlistOn: true,
+        domains: "not_a domain!",
+      }),
     ).toBeNull();
   });
 });
@@ -223,6 +274,90 @@ describe("ChatPanel", () => {
     expect(view.queryByLabelText(en["channels.chat.botToken"])).toBeNull();
     expect(
       view.getByRole("button", { name: en["channels.chat.disconnectReader"] }),
+    ).toBeInTheDocument();
+  });
+
+  test("no reply settings before the bot is saved", async () => {
+    const view = open();
+    await waitFor(() => expect(view.getByText(WEBHOOK)).toBeInTheDocument());
+    expect(view.queryByText(en["channels.chat.repliesTitle"])).toBeNull();
+  });
+
+  test("the reply settings start off, and save what is switched on", async () => {
+    state.setup = {
+      ...state.setup,
+      bot_saved: true,
+      bot_id: "0123456789abcdef",
+      reader_connected: true,
+      welcome_message: null,
+      allowed_email_domains: null,
+    };
+    const view = open();
+    const welcome = await waitFor(() =>
+      view.getByRole("switch", { name: en["channels.chat.welcomeTitle"] }),
+    );
+    const allowlist = view.getByRole("switch", {
+      name: en["channels.chat.allowlistTitle"],
+    });
+    expect(welcome).toHaveAttribute("aria-checked", "false");
+    expect(allowlist).toHaveAttribute("aria-checked", "false");
+    const save = view.getByRole("button", {
+      name: en["channels.chat.saveSettings"],
+    });
+    // Nothing changed yet.
+    expect(save).toBeDisabled();
+
+    fireEvent.click(welcome);
+    type(
+      view.getByRole("textbox", { name: en["channels.chat.welcomeTitle"] }),
+      "Hi, room!",
+    );
+    fireEvent.click(allowlist);
+    expect(
+      view.getByText(en["channels.chat.allowlistHint"]),
+    ).toBeInTheDocument();
+    type(
+      view.getByRole("textbox", { name: en["channels.chat.allowlistTitle"] }),
+      "example.com",
+    );
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(
+        state.calls.find((c) => c.input.tool === "save_settings")?.input,
+      ).toEqual({
+        connection_id: "conn_chat",
+        tool: "save_settings",
+        arguments: {
+          welcome_message: "Hi, room!",
+          allowed_email_domains: ["example.com"],
+        },
+      }),
+    );
+  });
+
+  test("saved settings show switched on, with what was saved", async () => {
+    state.setup = {
+      ...state.setup,
+      bot_saved: true,
+      bot_id: "0123456789abcdef",
+      reader_connected: false,
+      welcome_message: "Hi, room!",
+      allowed_email_domains: ["example.com", "example.org"],
+    };
+    const view = open();
+    const welcome = await waitFor(() =>
+      view.getByRole("switch", { name: en["channels.chat.welcomeTitle"] }),
+    );
+    expect(welcome).toHaveAttribute("aria-checked", "true");
+    expect(
+      view.getByRole("textbox", { name: en["channels.chat.welcomeTitle"] }),
+    ).toHaveValue("Hi, room!");
+    expect(
+      view.getByRole("textbox", { name: en["channels.chat.allowlistTitle"] }),
+    ).toHaveValue("example.com, example.org");
+    // With no reader, the allowlist can't check anyone.
+    expect(
+      view.getByText(en["channels.chat.allowlistNoReader"]),
     ).toBeInTheDocument();
   });
 });
