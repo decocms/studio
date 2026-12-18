@@ -91,7 +91,11 @@ export interface ChannelProvider {
    * from an unsigned header; a source that signs a send time returns it as
    * `timestamp`, and the route refuses a delivery more than 5 minutes from
    * now (`WebhookVerdict`). `handleWebhook` maps the verified payload to
-   * the events to ingest; it may run again for a delivery that failed.
+   * the events to ingest, in the request; the route then records them as a
+   * durable `channelEvent` workflow, which stores and offers them. It may
+   * run again for a delivery that failed (a 5xx releases its id), so
+   * anything it posts to the source must be idempotent there (deco.chat's
+   * `client_id`).
    */
   verifyWebhook?(
     delivery: WebhookDelivery,

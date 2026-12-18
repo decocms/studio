@@ -2,8 +2,10 @@
  * `channelEvent`: one delivery of channel events, durable from the moment
  * the route answers. The route checks who sent it and the body, enqueues
  * this workflow on the worker pods' `channel-events` queue with the body as
- * it came, and answers. Every step is idempotent, so a resend is simply
- * another run:
+ * it came, and answers. The native webhook route
+ * (`channels-native-webhook.ts`) records a source's verified delivery the
+ * same way, as the batch of events its provider mapped it to. Every step is
+ * idempotent, so a resend is simply another run:
  *
  *   1. `store`: the events into the connection (`storeChannelEvents`); it
  *      returns the messages never offered (`offered_at`) and hand-overs.
