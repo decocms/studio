@@ -571,6 +571,7 @@ describe("the chat provider", () => {
       // Both reply settings start off.
       welcome_message: null,
       allowed_email_domains: null,
+      allowlist_mode: "room",
     });
     await expect(
       call(ctx, "send_message", { conversation_id: ROOM, text: "hi" }),
