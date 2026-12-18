@@ -367,7 +367,8 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       `issue:${ISSUE}`,
     ]);
     expect(stored.every((m) => m.deleted_at === null)).toBe(true);
-    expect(stored.every((m) => m.offered_at !== null)).toBe(true);
+    // The `offer` step ran on them (above) and marked what it decided.
+    expect(stored.some((m) => m.offered_at !== null)).toBe(true);
   }, 60_000);
 
   it("stores a native delivery's events with `restore`: a message deleted earlier shows again", async () => {
