@@ -89,6 +89,7 @@ import {
 } from "@decocms/shared/sdk";
 import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
+import { isDexDmRun } from "@/tools/channel-accounts/dm-channel";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
 import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
@@ -366,6 +367,7 @@ export class SandboxDispatchClient {
   private readonly harnessId: HarnessId;
   private readonly virtualMcpId: string;
   private readonly branch: string;
+  private readonly triggerId: string | undefined;
   private readonly fenceToken: string;
   private readonly credential: ClaudeCodeCredential | null;
   private readonly resume: { reason: string } | null;
@@ -378,6 +380,8 @@ export class SandboxDispatchClient {
     harnessId: HarnessId;
     virtualMcpId: string;
     branch: string;
+    /** The automation trigger that started the run, if one did. */
+    triggerId: string | undefined;
     /** The turn's fence token; with the thread id it names the daemon run. */
     fenceToken: string;
     /** Resolved thinking-slot credential; becomes the sandbox's model env. */
@@ -407,6 +411,7 @@ export class SandboxDispatchClient {
     this.harnessId = args.harnessId;
     this.virtualMcpId = args.virtualMcpId;
     this.branch = args.branch;
+    this.triggerId = args.triggerId;
     this.fenceToken = args.fenceToken;
     this.credential = args.credential;
     this.resume = args.resume ?? null;
@@ -504,7 +509,13 @@ export class SandboxDispatchClient {
     const organization = access.host;
     const [{ candidates, homeChat }, authority, thread, ownAgent, settings] =
       await Promise.all([
-        this.orgMcpConnections(organization, agent, settingsRead, threadRead),
+        this.orgMcpConnections(
+          organization,
+          dispatcherUserId,
+          agent,
+          settingsRead,
+          threadRead,
+        ),
         dispatcherAuthority(this.ctx.db, organization.id, dispatcherUserId),
         threadRead,
         agent,
@@ -664,6 +675,7 @@ export class SandboxDispatchClient {
   /** This run's {@link runConnectionCandidates}, read from storage. */
   private orgMcpConnections(
     organization: { id: string; slug?: string },
+    dispatcherUserId: string,
     agentRead: Promise<VirtualMCPEntity | null>,
     settingsRead: Promise<OrganizationSettings | null>,
     threadRead: Promise<HomeChatThread | null>,
@@ -680,6 +692,13 @@ export class SandboxDispatchClient {
         (await this.ctx.storage.connections.list(organization.id)).items,
       linkedTaskIds: (threadId) =>
         this.ctx.storage.taskBoard.linkedTaskIds(threadId, organization.id),
+      isDexDmRun: (automationId) =>
+        isDexDmRun(this.ctx.db, {
+          organizationId: organization.id,
+          userId: dispatcherUserId,
+          triggerId: this.triggerId,
+          automationId,
+        }),
     });
   }
 
@@ -1817,7 +1836,7 @@ export function selectRunConnections<
   organizationId: string;
   /** The org opted into every connection (`coding_agent_org_mcps`). */
   orgWide: boolean;
-  /** The run is an interactive home chat (see {@link isInteractiveHomeChat}). */
+  /** The run reaches what a home chat does (see {@link isInteractiveHomeChat}). */
   homeChat?: boolean;
   /** Connections aggregated on the agent itself; always mounted. */
   ownIds: ReadonlySet<string>;
@@ -1874,6 +1893,10 @@ function errorKind(error: unknown): string {
  * undecided asks whether its thread is linked to a card, so a board or
  * triggered run never pays for that query. A lookup that throws answers "no":
  * the run keeps the connections it had without this feature.
+ *
+ * Dex's two runs in a founder's direct chat (`isDexDmRun`) count as one: that
+ * chat is the same conversation the channels worker drives as a home chat.
+ * The run stays unattended for everything else (priority, memory, model).
  */
 async function isInteractiveHomeChat(args: {
   flags: Record<string, unknown> | null | undefined;
@@ -1882,13 +1905,23 @@ async function isInteractiveHomeChat(args: {
   runClass: string | undefined;
   threadRead: Promise<HomeChatThread | null>;
   linkedTaskIds: (threadId: string) => Promise<readonly string[]>;
+  isDexDmRun: (automationId: string | undefined) => Promise<boolean>;
 }): Promise<boolean> {
   if (!orgFlagEnabled(args.flags, "home_chat_org_connections")) return false;
   if (args.agentId !== getDecopilotId(args.organizationId)) return false;
-  if (args.runClass) return false;
   const thread = await args.threadRead.catch(() => null);
+  const automationId = thread?.metadata?.[AUTOMATION_THREAD_KEY];
+  if (args.runClass || automationId != null) {
+    return args
+      .isDexDmRun(typeof automationId === "string" ? automationId : undefined)
+      .catch((error) => {
+        console.warn(
+          `[${SANDBOX_HOSTED_HARNESS}] direct chat lookup failed (${errorKind(error)}); the run keeps only its agent's connections`,
+        );
+        return false;
+      });
+  }
   if (!thread || thread.trigger_id || thread.metadata?.source) return false;
-  if (thread.metadata?.[AUTOMATION_THREAD_KEY] != null) return false;
   try {
     return (await args.linkedTaskIds(thread.id)).length === 0;
   } catch (error) {
@@ -1938,6 +1971,9 @@ export async function runConnectionCandidates<
   listConnections: () => Promise<readonly T[]>;
   /** Ids of the task-board items a thread is linked to. */
   linkedTaskIds: (threadId: string) => Promise<readonly string[]>;
+  /** Whether the run, of its thread's automation, is one of Dex's in a
+   *  founder's direct chat. */
+  isDexDmRun: (automationId: string | undefined) => Promise<boolean>;
 }): Promise<{ candidates: T[]; homeChat: boolean }> {
   // Also keeps `home_chat_org_connections` off the slug-less path, which would mount every candidate.
   if (!args.organization.slug) return { candidates: [], homeChat: false };
@@ -1953,6 +1989,7 @@ export async function runConnectionCandidates<
       runClass: args.runClass,
       threadRead: args.threadRead,
       linkedTaskIds: args.linkedTaskIds,
+      isDexDmRun: args.isDexDmRun,
     }),
     args.listConnections(),
   ]);

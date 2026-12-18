@@ -1562,6 +1562,7 @@ async function prepareRun(
               ctx,
               harnessId,
               virtualMcpId: effectiveVirtualMcp.id,
+              triggerId: input.triggerId,
               fenceToken: runFenceToken,
               // Where its `starting-sandbox` stage goes — the same stream the
               // rest of the run's status chunks ride.
