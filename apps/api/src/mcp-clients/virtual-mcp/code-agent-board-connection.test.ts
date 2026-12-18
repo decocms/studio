@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { WellKnownOrgMCPId } from "@decocms/shared/sdk";
+import type { StudioContext } from "../../core/studio-context";
 import type { VirtualMCPEntity } from "../../tools/virtual/schema";
-import { codeAgentBoardConnection } from "./index";
+import { namespaceCode } from "@decocms/mcp-utils/aggregate";
+import { codeAgentBoardConnection, virtualMcpExposedTools } from "./index";
 
 type VmcpArg = Pick<
   VirtualMCPEntity,
@@ -57,5 +59,80 @@ describe("codeAgentBoardConnection", () => {
       }),
     );
     expect(conn).toBeNull();
+  });
+});
+
+describe("virtualMcpExposedTools", () => {
+  const ctx = (items: unknown[], agents: Record<string, unknown> = {}) =>
+    ({
+      storage: {
+        connections: { list: async () => ({ items }) },
+        virtualMcps: { findById: async (id: string) => agents[id] ?? null },
+      },
+    }) as unknown as StudioContext;
+
+  test("follows the connections the agent surface adds at runtime", async () => {
+    const agent = {
+      ...vmcp({
+        connections: [
+          { connection_id: "conn_github", selected_tools: ["READ"] },
+        ],
+      }),
+      id: "vmcp_1",
+    } as VirtualMCPEntity;
+    const exposed = await virtualMcpExposedTools(
+      agent,
+      ctx([
+        { id: "conn_shared", status: "active", metadata: { orgShared: true } },
+        { id: "conn_private", status: "active", metadata: {} },
+        { id: "conn_github", status: "active", metadata: { orgShared: true } },
+      ]),
+    );
+    expect(exposed).toEqual({
+      conn_github: ["READ"],
+      conn_shared: null,
+      [WellKnownOrgMCPId.SELF("org_1")]: [
+        "TASK_BOARD_ITEM_LIST",
+        "TASK_BOARD_ITEM_CREATE",
+        "TASK_BOARD_ITEM_UPDATE",
+        "TASK_BOARD_COMMENT_CREATE",
+      ],
+      dev_vmcp_1: null,
+    });
+  });
+
+  test("replaces a nested agent's row with its own connections", async () => {
+    const nested = {
+      id: "vmcp_inner",
+      organization_id: "org_1",
+      status: "active",
+      metadata: {},
+      connections: [
+        { connection_id: "conn_x", selected_tools: null },
+        { connection_id: "conn_y", selected_tools: ["ONLY"] },
+      ],
+    };
+    const agent = {
+      id: "vmcp_outer",
+      organization_id: "org_1",
+      metadata: {},
+      connections: [
+        {
+          connection_id: "vmcp_inner",
+          // The nested agent's aggregated names: `<code>_<tool>`.
+          selected_tools: [
+            `${namespaceCode("conn_x")}_READ`,
+            `${namespaceCode("conn_y")}_OTHER`,
+          ],
+        },
+        // A cycle back to the outer agent adds nothing.
+        { connection_id: "vmcp_outer", selected_tools: null },
+      ],
+    } as VirtualMCPEntity;
+    const exposed = await virtualMcpExposedTools(
+      agent,
+      ctx([], { vmcp_inner: nested, vmcp_outer: agent }),
+    );
+    expect(exposed).toEqual({ conn_x: ["READ"], dev_vmcp_outer: null });
   });
 });

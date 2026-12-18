@@ -6,13 +6,18 @@
  */
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { isDecopilot, WellKnownOrgMCPId } from "@decocms/shared/sdk";
+import {
+  getDevConnectionId,
+  isDecopilot,
+  WellKnownOrgMCPId,
+} from "@decocms/shared/sdk";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { getMcpListCache } from "../mcp-list-cache";
 import type { StudioContext } from "../../core/studio-context";
 import type { ConnectionEntity } from "../../tools/connection/schema";
 import type { VirtualMCPEntity } from "../../tools/virtual/schema";
 import { isOrgSharedConnection } from "@decocms/shared/github-repo-scope";
+import { namespaceCode } from "@decocms/mcp-utils/aggregate";
 import { PassthroughClient } from "./passthrough-client";
 import { renderSkillsCatalogBlock } from "./skills-instructions";
 import type { VirtualClientOptions } from "./types";
@@ -237,6 +242,98 @@ export async function createVirtualClientFrom(
   };
 
   return new PassthroughClient(clientOptions, ctx);
+}
+
+/**
+ * The connections `/mcp/virtual-mcp/<agentId>` can route a call to, with the
+ * tools it exposes from each (null is every tool): the agent's own rows, the
+ * org-shared repo connections and the coding-agent board grant
+ * ({@link createVirtualClientFrom}), and the acting user's dev connection (the
+ * route). A key for that surface is scoped to this, so it has to follow any
+ * connection those add.
+ *
+ * A row that is another agent is replaced by that agent's own connections:
+ * its calls are authorized per inner connection, never under the agent's id,
+ * so a key naming the agent would grant nothing there and, through
+ * `agentKeyCovers`, could reach inner tools a role denies.
+ */
+export async function virtualMcpExposedTools(
+  virtualMcp: VirtualMCPEntity,
+  ctx: StudioContext,
+): Promise<Record<string, string[] | null>> {
+  const exposed = await aggregatedConnections(virtualMcp, ctx, new Set());
+  if (virtualMcp.id) exposed[getDevConnectionId(virtualMcp.id)] = null;
+  return exposed;
+}
+
+/** {@link virtualMcpExposedTools} less the route's dev connection. */
+async function aggregatedConnections(
+  virtualMcp: VirtualMCPEntity,
+  ctx: StudioContext,
+  seen: Set<string>,
+): Promise<Record<string, string[] | null>> {
+  if (virtualMcp.id) seen.add(virtualMcp.id);
+  const exposed: Record<string, string[] | null> = {};
+  const nested: Array<{ agent: VirtualMCPEntity; selected: string[] | null }> =
+    [];
+  for (const row of virtualMcp.connections) {
+    const agent = await ctx.storage.virtualMcps.findById(
+      row.connection_id,
+      virtualMcp.organization_id ?? undefined,
+    );
+    if (!agent) {
+      exposed[row.connection_id] = row.selected_tools ?? null;
+    } else if (
+      agent.organization_id === virtualMcp.organization_id &&
+      agent.status === "active" &&
+      agent.id &&
+      !seen.has(agent.id)
+    ) {
+      nested.push({ agent, selected: row.selected_tools ?? null });
+    }
+  }
+  if (virtualMcp.organization_id) {
+    const { items } = await ctx.storage.connections.list(
+      virtualMcp.organization_id,
+      { slug: "mcp-github" },
+    );
+    for (const conn of items) {
+      if (
+        conn.status === "active" &&
+        !(conn.id in exposed) &&
+        isOrgSharedConnection(conn)
+      ) {
+        exposed[conn.id] = null;
+      }
+    }
+  }
+  const boardConn = codeAgentBoardConnection(virtualMcp);
+  if (boardConn && !(boardConn.connection_id in exposed)) {
+    exposed[boardConn.connection_id] = boardConn.selected_tools ?? null;
+  }
+  for (const { agent, selected } of nested) {
+    // A copy per branch: `seen` only stops a cycle, not a sibling's reuse.
+    const inner = await aggregatedConnections(agent, ctx, new Set(seen));
+    for (const [id, tools] of Object.entries(inner)) {
+      // The row's selection names the nested agent's aggregated tools,
+      // `<namespaceCode(connectionId)>_<tool>`.
+      const prefix = `${namespaceCode(id)}_`;
+      const picked =
+        selected === null
+          ? tools
+          : selected
+              .filter((name) => name.startsWith(prefix))
+              .map((name) => name.slice(prefix.length))
+              .filter((tool) => tools === null || tools.includes(tool));
+      if (picked !== null && picked.length === 0) continue;
+      const current = exposed[id];
+      exposed[id] =
+        picked === null || current === null
+          ? null
+          : [...new Set([...(current ?? []), ...picked])];
+    }
+  }
+  return exposed;
 }
 
 /**
