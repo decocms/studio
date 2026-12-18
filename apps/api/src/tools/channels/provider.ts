@@ -72,12 +72,14 @@ export interface ChannelProvider {
   callTool(call: ProviderCall): Promise<unknown>;
   /**
    * An org's MCP connection was just authorized (its OAuth token saved);
-   * `app` names the flow that did it, when the connection can't tell.
+   * `app` names the flow that did it, when the connection can't tell, and
+   * `name` what was connected, when it isn't a connection (a repository).
    */
   onConnected?(
     organizationId: string,
     connectionId: string,
     app?: string,
+    name?: string,
   ): Promise<void>;
   /**
    * A native source that receives webhooks
@@ -166,17 +168,30 @@ export function providerOf(source: string): ChannelProvider {
 
 /**
  * Tells every source that waits for it that an org's MCP connection was just
- * authorized. Never throws.
+ * authorized. Never throws (some callers don't await it): a source that fails is
+ * logged, and the others still hear.
  */
 export async function announceConnected(
   organizationId: string,
   connectionId: string,
   app?: string,
+  name?: string,
 ): Promise<void> {
   await Promise.all(
-    CHANNEL_SOURCES.map((source) =>
-      providerOf(source).onConnected?.(organizationId, connectionId, app),
-    ),
+    CHANNEL_SOURCES.map(async (source) => {
+      try {
+        await providerOf(source).onConnected?.(
+          organizationId,
+          connectionId,
+          app,
+          name,
+        );
+      } catch (error) {
+        console.warn(
+          `[channels] connected notice failed at ${source}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }),
   );
 }
 
