@@ -530,7 +530,7 @@ export interface PlacedBlock {
 }
 
 type ViewMessage =
-  | { t: "ready"; url?: string; anchors?: number }
+  | { t: "ready"; url?: string; anchors?: number; features: string[] }
   | {
       t: "placed";
       items: PlacedItem[];
@@ -564,7 +564,15 @@ export function readViewMessage(
     return null;
   switch (d.t) {
     case "ready":
-      return { t: "ready", url: str(d.url), anchors: num(d.anchors) };
+      return {
+        t: "ready",
+        url: str(d.url),
+        anchors: num(d.anchors),
+        // Optional messages the page's runtime understands; older ones send none.
+        features: Array.isArray(d.features)
+          ? d.features.filter((f): f is string => typeof f === "string")
+          : [],
+      };
     case "placed":
       return Array.isArray(d.items) && Array.isArray(d.blocks)
         ? (d as unknown as ViewMessage)

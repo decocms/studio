@@ -40,6 +40,7 @@ import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Slider } from "@decocms/ui/components/slider.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Tabs, TabsList, TabsTrigger } from "@decocms/ui/components/tabs.tsx";
+import { Toggle } from "@decocms/ui/components/toggle.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { TopbarSelect } from "@/components/monitor/topbar-select";
 import { ViewSwitch } from "@/components/monitor/view-switch";
@@ -494,6 +495,8 @@ function Viewer({
   const [railOpen, setRailOpen] = useState(false);
   const [rankBy, setRankBy] = useState<"clicks" | "ctr">("clicks");
   const [avail, setAvail] = useState({ w: 1000, h: 640 });
+  const [canInteract, setCanInteract] = useState(false);
+  const [interact, setInteract] = useState(false);
 
   // Lives as long as this document (the Viewer is keyed by it); talks to the frame or the window.
   const [bridge] = useState(() => {
@@ -516,6 +519,7 @@ function Viewer({
       if (m.t === "ready") {
         peer = e.origin;
         window.clearInterval(timer);
+        setCanInteract(m.features.includes("interact"));
         setStatus("ready");
       } else if (m.t === "placed") {
         setPlaced(m);
@@ -637,6 +641,11 @@ function Viewer({
   useEffect(() => {
     if (status === "ready") post({ t: "data", d: payload });
   }, [status, payload, post]);
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- syncs the cross-origin page (an external system); a page reopened in a window starts with interact off and is told again
+  useEffect(() => {
+    if (status === "ready" && canInteract)
+      post({ t: "interact", on: interact });
+  }, [status, canInteract, interact, post]);
 
   const highlight = (key: string | null, scroll: boolean) =>
     post({ t: "highlight", key, scroll });
@@ -1012,6 +1021,24 @@ function Viewer({
                 <span>{legend[1]}</span>
               </div>
             </div>
+            {status === "ready" && canInteract && (
+              <Toggle
+                size="sm"
+                pressed={interact}
+                onPressedChange={(on) => {
+                  setInteract(on);
+                  if (on) {
+                    setPinned(null);
+                    highlight(null, false);
+                  }
+                }}
+                title={t(k("interactHint"))}
+                className="gap-1.5 font-normal text-muted-foreground"
+              >
+                <CursorClick01 className="size-3.5" />
+                {t(k("interact"))}
+              </Toggle>
+            )}
             <Popover>
               <PopoverTrigger asChild>
                 <Button

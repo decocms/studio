@@ -520,6 +520,9 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.colors": "Cores",
   "mainPanelTabs.analyticsTab.heatmap.allClicks": "Todos os cliques",
   "mainPanelTabs.analyticsTab.heatmap.display": "Exibição",
+  "mainPanelTabs.analyticsTab.heatmap.interact": "Interagir",
+  "mainPanelTabs.analyticsTab.heatmap.interactHint":
+    "Os cliques agem na página, então “ver mais” funciona. Links para outras páginas continuam bloqueados.",
   "mainPanelTabs.analyticsTab.heatmap.zoom": "Zoom",
   "mainPanelTabs.analyticsTab.heatmap.thermal": "Térmica",
   "mainPanelTabs.analyticsTab.heatmap.inferno": "Inferno",
