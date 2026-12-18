@@ -42,9 +42,10 @@ export function ScheduleStatusDot({ schedule }: { schedule: VariantSchedule }) {
   );
 }
 
+/** A variant's status label; null for one covered by a variant above. */
 export function useScheduleStatusLabel(): (
   schedule: VariantSchedule,
-) => string {
+) => string | null {
   const t = useT();
   return (schedule) => {
     if (schedule.kind === "experiment") {
@@ -55,7 +56,7 @@ export function useScheduleStatusLabel(): (
       : schedule.status === "upcoming"
         ? t("sectionsEditor.variantSchedule.upcoming")
         : schedule.status === "overridden"
-          ? ""
+          ? null
           : t("sectionsEditor.variantSchedule.ended");
   };
 }

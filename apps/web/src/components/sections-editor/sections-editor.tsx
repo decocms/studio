@@ -1061,6 +1061,8 @@ export function SectionsEditor({
     effectivePageRules.map((rule) =>
       variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
     ),
+    effectivePageRules,
+    protocolProject,
   );
   // A campaign's dates and a test's share live in the site's campaigns and
   // experiments blocks, which a hosted site loads on demand.
@@ -3528,15 +3530,15 @@ export function SectionsEditor({
     ? parseSectionFlagVariants(sectionMvObj, formatMatcher, protocolProject)
     : [];
   // The open section's tests and campaigns, as the page's variants show them.
+  const effectiveSectionRules = sectionFlagVariants.map((variant) =>
+    resolveEffectiveMatcherRule(variant.rule, decofile, meta),
+  );
   const sectionVariantSchedules = resolveScheduleOverlaps(
-    sectionFlagVariants.map((variant) =>
-      variantSchedule(
-        resolveEffectiveMatcherRule(variant.rule, decofile, meta),
-        namedRuleValues,
-        protocolProject,
-        clockNow,
-      ),
+    effectiveSectionRules.map((rule) =>
+      variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
     ),
+    effectiveSectionRules,
+    protocolProject,
   );
   const sectionNamesNamedRules =
     protocolProject &&

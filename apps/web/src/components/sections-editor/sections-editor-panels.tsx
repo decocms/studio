@@ -672,6 +672,7 @@ export function VariantSelect({
   const active = variants[activeIndex];
   if (!active) return null;
   const activeSchedule = schedules?.[activeIndex] ?? null;
+  const activeStatus = activeSchedule ? statusLabel(activeSchedule) : null;
   const anyScheduled = !!schedules?.some((schedule) => schedule !== null);
 
   return (
@@ -685,11 +686,7 @@ export function VariantSelect({
           activeSchedule && <ScheduleStatusDot schedule={activeSchedule} />
         }
         title={
-          activeSchedule
-            ? [active.label, statusLabel(activeSchedule)]
-                .filter(Boolean)
-                .join(" · ")
-            : active.label
+          activeStatus ? `${active.label} · ${activeStatus}` : active.label
         }
         wide={anyScheduled}
       />
