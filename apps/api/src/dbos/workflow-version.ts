@@ -171,5 +171,8 @@
  * `jiraChannelWorkflow` run still queued strands; the channel's 5-minute
  * sweep reads what it would have. v23 `channelEventWorkflow` runs are
  * started again under v24 by the segment sweep, as for v22.
+ * `jiraChannelWorkflow` run still queued strands; the channel's 5-minute
+ * sweep reads what it would have. v23 `channelEventWorkflow` runs are
+ * started again under v24 by the segment sweep, as for v22.
  */
 export const DBOS_WORKFLOW_VERSION = "24";

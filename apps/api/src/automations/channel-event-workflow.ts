@@ -26,9 +26,10 @@
  *      offered again after a durable sleep; a claimed message isn't placed
  *      twice.
  *   3. `tidy`: people's pictures and the folders of deleted messages, also
- *      after an offer that never settles; for a native delivery, what its
- *      provider fetches once the events are stored (`afterWebhookStored`:
- *      Jira's attachment files and people's pictures).
+ *      after an offer that never settles.
+ *   4. `afterStore`, for a native delivery only: what its provider fetches
+ *      once the events are stored (`afterWebhookStored`: Jira's attachment
+ *      files and people's pictures).
  *
  * A batch that hands a founder's DM over sets `handed` (`HandedAnswer`)
  * right after each offer, for the route to answer the worker with.
@@ -38,7 +39,10 @@ import { DBOS, Error as DBOSError } from "@dbos-inc/dbos-sdk";
 import { exponentialBackoffWithJitter } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
-import { CHANNEL_EVENTS_QUEUE } from "@/dispatch-queue/queue-names";
+import {
+  CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
+} from "@/dispatch-queue/queue-names";
 import { createHash } from "node:crypto";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
@@ -73,8 +77,28 @@ export interface ChannelEventInput {
   /** When the request came (ms): each trigger judges `max_age_s` against
    *  it, however late the batch is stored or offered. */
   receivedAt: number;
-  /** A native source's verified delivery, which `parse` maps to events. */
-  native?: { source: string };
+  /** A native source's verified delivery, which `parse` maps to events.
+   *  `serial` names the item at the source it is about (`webhookSerial`):
+   *  such runs go one at a time per item (`CHANNEL_EVENTS_SERIAL_QUEUE`). */
+  native?: { source: string; serial?: string };
+}
+
+/** The queue and partition a run goes on: a native delivery about one item
+ *  waits for the item's run before it, any other for a slot of its
+ *  connection's. */
+function queueOf(input: ChannelEventInput) {
+  return input.native?.serial
+    ? {
+        queueName: CHANNEL_EVENTS_SERIAL_QUEUE,
+        enqueueOptions: {
+          queuePartitionKey: `${input.connectionId}:${input.native.serial}`,
+        },
+      }
+    : {
+        queueName: CHANNEL_EVENTS_QUEUE,
+        // One connection's runs, waiting out its failures, hold only its slots.
+        enqueueOptions: { queuePartitionKey: input.connectionId },
+      };
 }
 
 /** The event the route waits on for a hand-over's answer. */
@@ -286,7 +310,7 @@ function connectionScope(
  * derived from the delivery, so a try again posts nothing twice.
  */
 async function parse(
-  input: ChannelEventInput & { native: { source: string } },
+  input: ChannelEventInput & { native: { source: string; serial?: string } },
 ): Promise<unknown[] | null> {
   const { db, credentials } = requireRuntime();
   if (!credentials) throw new Error("The channelEvent workflow is not wired");
@@ -339,38 +363,44 @@ async function offerStep(
   );
 }
 
-/** A native delivery's mapped events, for its provider after the store. */
-interface NativeStored {
-  source: string;
-  events: unknown[];
-}
-
-async function tidyStep(
-  connectionId: string,
-  files: BatchFiles,
-  native: NativeStored | null,
-) {
+async function tidyStep(connectionId: string, files: BatchFiles) {
   const { db } = requireRuntime();
   const channels = new ChannelsStorage(db);
   const connection = await channels.connectionById(connectionId);
   if (!connection) return;
+  await tidyChannelFiles(
+    { channels, orgFs: channelOrgFs(db, connection.organizationId) },
+    connectionId,
+    files,
+  );
+}
+
+/** A native delivery's provider, once its events are stored
+ *  (`afterWebhookStored`). Never throws. */
+async function afterStoreStep(
+  connectionId: string,
+  source: string,
+  raw: unknown[],
+): Promise<void> {
   try {
-    await tidyChannelFiles(
-      { channels, orgFs: channelOrgFs(db, connection.organizationId) },
+    const { nativeProviderOf } = await import("@/tools/channels/native");
+    const after = nativeProviderOf(source)?.afterWebhookStored;
+    if (!after) return;
+    const { db } = requireRuntime();
+    const connection = await new ChannelsStorage(db).connectionById(
       connectionId,
-      files,
     );
-  } finally {
-    if (native) {
-      const { nativeProviderOf } = await import("@/tools/channels/native");
-      const { events } = NativeChannelEventsSchema.parse({
-        events: native.events,
-      });
-      await nativeProviderOf(native.source)?.afterWebhookStored?.(
-        { organizationId: connection.organizationId, connectionId },
-        events,
-      );
-    }
+    if (!connection) return;
+    const { events } = NativeChannelEventsSchema.parse({ events: raw });
+    await after(
+      { organizationId: connection.organizationId, connectionId },
+      events,
+    );
+  } catch (err) {
+    console.error(
+      `[channels] connection ${connectionId}: ${source}'s work after the store failed`,
+      err,
+    );
   }
 }
 
@@ -413,11 +443,14 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   else if (stored.handsOver) {
     await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
   }
-  await tidy(
-    input.connectionId,
-    stored.files,
-    input.native ? { source: input.native.source, events } : null,
-  );
+  await tidy(input.connectionId, stored.files);
+  if (input.native) {
+    const { source } = input.native;
+    await DBOS.runStep(
+      () => afterStoreStep(input.connectionId, source, events),
+      { name: "afterStore" },
+    );
+  }
 }
 
 /** A Jira delivery's status change (`settleDeliveredTransition`); a
@@ -436,13 +469,9 @@ async function jiraTransition(input: ChannelEventInput): Promise<void> {
   }
 }
 
-async function tidy(
-  connectionId: string,
-  files: BatchFiles,
-  native: NativeStored | null,
-) {
+async function tidy(connectionId: string, files: BatchFiles) {
   try {
-    await DBOS.runStep(() => tidyStep(connectionId, files, native), {
+    await DBOS.runStep(() => tidyStep(connectionId, files), {
       name: "tidy",
       retriesAllowed: true,
       maxAttempts: 3,
@@ -657,9 +686,7 @@ export async function startChannelEvent(
     throw new Error("The channelEvent workflow is not registered");
   const handle = await DBOS.startWorkflow(registered, {
     ...(workflowID ? { workflowID } : {}),
-    queueName: CHANNEL_EVENTS_QUEUE,
-    // One connection's runs, waiting out its failures, hold only its slots.
-    enqueueOptions: { queuePartitionKey: input.connectionId },
+    ...queueOf(input),
   })(input);
   return handle.workflowID;
 }
@@ -720,7 +747,7 @@ async function nextNativeRunId(
  * delivery was there already.
  */
 export async function startNativeChannelEvent(
-  input: ChannelEventInput & { native: { source: string } },
+  input: ChannelEventInput & { native: { source: string; serial?: string } },
   deliveryKey: string,
   start: ChannelEventStarter,
 ): Promise<{ workflowID: string; duplicate: boolean }> {
@@ -763,7 +790,6 @@ export async function restartStrandedChannelEvents(): Promise<void> {
       if (earlier.length === 0) return [];
       const runs = await DBOS.listWorkflows({
         workflowName: "channelEventWorkflow",
-        queueName: CHANNEL_EVENTS_QUEUE,
         status: ["ENQUEUED", "PENDING"],
         applicationVersion: earlier,
         endTime: new Date(now - STRANDED_ENQUEUED_MS).toISOString(),
@@ -795,8 +821,7 @@ export async function restartStrandedChannelEvents(): Promise<void> {
     if (nativeID !== null) {
       await DBOS.startWorkflow(registered, {
         ...(nativeID ? { workflowID: nativeID } : {}),
-        queueName: CHANNEL_EVENTS_QUEUE,
-        enqueueOptions: { queuePartitionKey: input.connectionId },
+        ...queueOf(input),
       })(input);
     }
     await DBOS.runStep(() => DBOS.cancelWorkflow(workflowID), {

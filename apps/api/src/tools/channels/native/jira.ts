@@ -38,10 +38,12 @@ import { uploadCommentImages } from "@/jira/comment-images";
 import {
   afterJiraEventsStored,
   jiraDeliveryEvents,
+  parseChannelWebhook,
   requireJiraChannelRuntime,
 } from "@/jira/dbos-jira-channel";
 import { enqueueJiraBackfill } from "@/jira/dbos-jira-channel-sync";
 import { issueUrl } from "@/jira/issue-prompt";
+import { parseWebhookTransition } from "@/jira/trigger";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { Database, OrgJiraIntegration } from "@/storage/types";
 import { taskRunContextStore } from "@/tools/task-board/task-run-context";
@@ -941,11 +943,6 @@ async function runAction(
 }
 
 /**
- * Whether `header` is Jira's `X-Hub-Signature` of the exact bytes under
- * `secret`: `sha256=<hex HMAC-SHA256>`, compared in constant time. Jira
- * sends it when the webhook was given the integration's signing secret.
- */
-/**
  * A Jira delivery's id: the hash of its signed body. Jira signs no id of
  * its own (its `X-Atlassian-Webhook-Identifier` header is unsigned), and
  * the body carries the event's time and ids, so the same bytes are the
@@ -955,6 +952,11 @@ export function jiraDeliveryId(rawBody: string): string {
   return createHash("sha256").update(rawBody).digest("hex");
 }
 
+/**
+ * Whether `header` is Jira's `X-Hub-Signature` of the exact bytes under
+ * `secret`: `sha256=<hex HMAC-SHA256>`, compared in constant time. Jira
+ * sends it when the webhook was given the integration's signing secret.
+ */
 export function verifyJiraSignature(
   rawBody: string,
   header: string,
@@ -1002,6 +1004,20 @@ export const jiraProvider: ChannelProvider = {
       verifyJiraSignature(rawBody, signature, secret)
       ? { ok: true, deliveryId: jiraDeliveryId(rawBody) }
       : { ok: false };
+  },
+  // An issue, comment or attachment event, or a status change: the rest
+  // (sprints, worklogs, ...) starts no run.
+  acceptsWebhook: (payload) =>
+    parseChannelWebhook(payload) !== null ||
+    parseWebhookTransition(payload) !== null,
+  // Each run re-reads its issue whole: one at a time per issue.
+  webhookSerial: (payload) => {
+    const event = parseChannelWebhook(payload);
+    const issueId =
+      event && "issueId" in event
+        ? event.issueId
+        : (parseWebhookTransition(payload)?.issueId ?? null);
+    return issueId ? `issue:${issueId}` : null;
   },
   handleWebhook: (payload, { target }) =>
     jiraDeliveryEvents(requireJiraChannelRuntime(), target, payload),
