@@ -1,4 +1,5 @@
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { getDecopilotId } from "@decocms/shared/sdk";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -69,7 +70,9 @@ import {
   virtualExternalId,
   virtualFileUrl,
   virtualMessages,
+  eventReadSource,
 } from "./virtual";
+import { normalizeMessages } from "../automations/normalize-messages";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
@@ -2315,6 +2318,117 @@ export const CHANNELS_ACTION_SEND = defineTool({
         );
       }
     });
+  },
+});
+
+/** At least this far ahead: a follow-up is not a way to send now. */
+const FOLLOW_UP_MIN_AHEAD_MS = 60_000;
+const FOLLOW_UP_MAX_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
+/** Pending per conversation, so an agent in a loop can't pile up turns. */
+const FOLLOW_UP_MAX_PENDING = 5;
+
+/** What the follow-up's run is told, as its automation's message. */
+function followUpInstruction(input: {
+  note: string;
+  scheduledAt: string;
+  at: string;
+}): string {
+  return [
+    `You said you would follow up in this channel conversation at ${input.at} (scheduled at ${input.scheduledAt}). What you said you'd bring:`,
+    "",
+    input.note,
+    "",
+    "Do it now, in a new message: send it with CHANNELS_ACTION_SEND (send_message to the conversation in the event data). Its latest messages are in the event data; read more with CHANNELS_MESSAGE_LIST. If the conversation shows it is no longer wanted, send nothing.",
+  ].join("\n");
+}
+
+export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
+  name: "CHANNELS_FOLLOW_UP_SCHEDULE",
+  description:
+    "Schedule a message you will send to a channel conversation later. Never tell someone you will write back at a time (\"tomorrow at 9 I'll send you…\") without scheduling it here in the same turn. At `at`, a new chat of your agent starts with `note` and the conversation's latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead; a conversation holds 5 pending at most. `note` says what you promised, for a run that won't see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.",
+  annotations: {
+    title: "Schedule a Channel Follow-up",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  inputSchema: z.object({
+    connection_id: z.string().min(1).max(100),
+    conversation_id: z.string().min(1).max(512),
+    at: z.iso.datetime({ offset: true }),
+    note: z.string().trim().min(1).max(2000),
+  }),
+  outputSchema: z.object({
+    id: z.string(),
+    automation_id: z.string(),
+    at: z.string(),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    if (scope) {
+      throw new Error("A shared channels key can't schedule follow-ups.");
+    }
+    const userId = getUserId(ctx);
+    if (!userId) throw new Error("Unable to determine user identity");
+    const at = new Date(input.at);
+    const ahead = at.getTime() - Date.now();
+    if (ahead < FOLLOW_UP_MIN_AHEAD_MS || ahead > FOLLOW_UP_MAX_AHEAD_MS) {
+      throw new Error(
+        "`at` must be between a minute and 30 days from now. To write now, use CHANNELS_ACTION_SEND.",
+      );
+    }
+    const target = {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+    };
+    if (!(await eventReadSource(ctx, org.id, target))) {
+      throw new Error(
+        "You can't read that conversation through that connection: check both ids with CHANNELS_CONVERSATION_LIST.",
+      );
+    }
+    // The agent of the chat that promised it; Decopilot outside one.
+    const threadId = ctx.auth.boundThreadId ?? ctx.metadata?.threadId;
+    const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
+    const note = input.note;
+    const automation = await ctx.storage.automations.create({
+      organization_id: org.id,
+      created_by: userId,
+      name: `Follow-up: ${note.length > 60 ? `${note.slice(0, 60)}…` : note}`,
+      messages: JSON.stringify(
+        normalizeMessages(
+          followUpInstruction({
+            note,
+            scheduledAt: new Date().toISOString(),
+            at: at.toISOString(),
+          }),
+        ),
+      ),
+      models: JSON.stringify({ tier: "smart" }),
+      tools: null,
+      max_agent_steps: null,
+      temperature: 0.5,
+      active: true,
+      virtual_mcp_id: thread?.virtual_mcp_id ?? getDecopilotId(org.id),
+    });
+    const followUp = await ctx.storage.channels.createFollowUp({
+      organizationId: org.id,
+      automationId: automation.id,
+      ...target,
+      fireAt: at,
+      max: FOLLOW_UP_MAX_PENDING,
+    });
+    if (!followUp) {
+      await ctx.storage.automations.delete(automation.id, org.id);
+      throw new Error(
+        `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`,
+      );
+    }
+    return {
+      id: followUp.id,
+      automation_id: automation.id,
+      at: at.toISOString(),
+    };
   },
 });
 

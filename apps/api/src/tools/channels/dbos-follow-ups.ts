@@ -1,0 +1,176 @@
+/**
+ * DBOS scheduled workflow that runs the follow-ups agents scheduled with
+ * `CHANNELS_FOLLOW_UP_SCHEDULE`. Each minute, one pod reads those due (in a
+ * step, so a replay iterates the recorded list) and fires each one's
+ * automation once: a new thread whose first turn holds the conversation's
+ * latest messages, read as whoever scheduled it.
+ *
+ * A row, not a workflow sleeping until the time: a follow-up can be weeks
+ * away, and a `DBOS_WORKFLOW_VERSION` bump strands a sleeping workflow.
+ *
+ * Runtime deps come from `setChannelFollowUpsRuntime`, wired by app boot
+ * BEFORE `DBOS.launch()`.
+ */
+
+import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
+import type { Kysely } from "kysely";
+import { triggerEventContext } from "@/automations/automation-event-dispatcher";
+import type { ContextMessage } from "@/automations/dbos-workflow";
+import { enqueueAutomationFire } from "@/automations/dbos-sync";
+import type { StudioContextFactory } from "@/automations/fire";
+import { ChannelsStorage, type DueFollowUp } from "@/storage/channels";
+import type { Database } from "@/storage/types";
+import { CHANNELS_MESSAGE_LIST } from "./index";
+
+const FOLLOW_UPS_CRONTAB = "* * * * *";
+const MAX_PER_TICK = 50;
+/** The conversation's latest messages the turn starts with. */
+const RECENT_MESSAGES = 20;
+
+export interface ChannelFollowUpsRuntime {
+  db: Kysely<Database>;
+  contextFactory: StudioContextFactory;
+}
+
+let runtime: ChannelFollowUpsRuntime | null = null;
+
+export function setChannelFollowUpsRuntime(rt: ChannelFollowUpsRuntime): void {
+  runtime = rt;
+}
+
+function requireRuntime(): ChannelFollowUpsRuntime {
+  if (!runtime) {
+    throw new Error(
+      "[channel-follow-ups] runtime not initialized — setChannelFollowUpsRuntime() must run before the workflow fires",
+    );
+  }
+  return runtime;
+}
+
+interface RecentMessage {
+  id: string;
+  ts: string;
+  author: string | null;
+  text: string | null;
+}
+
+/** The turn's event: the conversation, where a reply goes, and its latest
+ *  messages, oldest first. */
+export function followUpContext(
+  followUp: Pick<DueFollowUp, "connectionId" | "conversationId">,
+  messages: RecentMessage[],
+): ContextMessage[] {
+  const last = messages.at(-1);
+  return triggerEventContext({
+    source: "channels",
+    type: "channel.follow_up",
+    data: {
+      connection_id: followUp.connectionId,
+      conversation_id: followUp.conversationId,
+      reply: last
+        ? {
+            connection_id: followUp.connectionId,
+            conversation_id: followUp.conversationId,
+            message_id: last.id,
+          }
+        : null,
+      messages,
+    },
+  });
+}
+
+async function recentMessages(followUp: DueFollowUp): Promise<RecentMessage[]> {
+  const ctx = await requireRuntime().contextFactory(
+    followUp.organizationId,
+    followUp.createdBy,
+  );
+  // Gone from the org: the fire skips it too (`creator_invalid`).
+  if (!ctx) return [];
+  const { messages } = await CHANNELS_MESSAGE_LIST.execute(
+    {
+      connection_id: followUp.connectionId,
+      conversation_id: followUp.conversationId,
+      limit: RECENT_MESSAGES,
+    },
+    ctx,
+  );
+  return messages.reverse().map((m) => ({
+    id: m.id,
+    ts: m.ts,
+    author: m.author_name ?? m.author_id,
+    text: m.text ?? m.derived_text,
+  }));
+}
+
+/** Fires one follow-up; never throws, so one can't hold the others back. */
+async function fireOne(followUp: DueFollowUp): Promise<string | null> {
+  try {
+    const messages = await recentMessages(followUp).catch((err) => {
+      // Still due: the run can read the conversation itself.
+      console.warn(
+        `[channel-follow-ups] ${followUp.id}: messages unread: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return [];
+    });
+    // Keyed by the follow-up: a tick that dies before marking it fired
+    // enqueues the same run again, which DBOS keeps once.
+    await enqueueAutomationFire(
+      {
+        automationId: followUp.automationId,
+        organizationId: followUp.organizationId,
+        triggerId: null,
+        contextMessages: followUpContext(followUp, messages),
+      },
+      { idempotencyKey: followUp.id },
+    );
+    await new ChannelsStorage(requireRuntime().db).markFollowUpFired(
+      followUp.id,
+    );
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
+async function followUpsWorkflowFn(
+  scheduledTime: Date,
+  _currentTime: Date,
+): Promise<void> {
+  const due = await DBOS.runStep(
+    () =>
+      new ChannelsStorage(requireRuntime().db).dueFollowUps(
+        scheduledTime,
+        MAX_PER_TICK,
+      ),
+    { name: "loadDueFollowUps" },
+  );
+  for (const followUp of due) {
+    const error = await DBOS.runStep(() => fireOne(followUp), {
+      name: `fireFollowUp:${followUp.id}`,
+    });
+    if (error) {
+      console.warn(`[channel-follow-ups] ${followUp.id} failed: ${error}`);
+    }
+  }
+}
+
+let registeredWorkflow: typeof followUpsWorkflowFn | null = null;
+
+/**
+ * Must run before DBOS.launch(). Guarded so HMR repeats don't re-register.
+ *
+ * ⚠️ Durable DBOS workflow. Changing its STEP SEQUENCE (add/remove/reorder a
+ * step, or change a step's recorded I/O) requires bumping
+ * DBOS_WORKFLOW_VERSION — see apps/api/src/dbos/workflow-version.ts.
+ */
+export function registerChannelFollowUpsWorkflow(): void {
+  if (registeredWorkflow) return;
+  registeredWorkflow = DBOS.registerWorkflow(followUpsWorkflowFn, {
+    name: "channelFollowUpsWorkflow",
+  });
+  DBOS.registerScheduled(registeredWorkflow, {
+    name: "channelFollowUpsWorkflow",
+    crontab: FOLLOW_UPS_CRONTAB,
+    mode: SchedulerMode.ExactlyOncePerIntervalWhenActive,
+  });
+}

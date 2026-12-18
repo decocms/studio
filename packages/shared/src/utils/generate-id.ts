@@ -38,6 +38,7 @@ type IdPrefixes =
   | "chlk"
   | "chlv"
   | "chs"
+  | "chfu"
   | "prq";
 
 export function generatePrefixedId(prefix: IdPrefixes) {

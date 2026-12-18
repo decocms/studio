@@ -2109,6 +2109,18 @@ export interface ChannelSegmentTurnTable {
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
+/** A message an agent will send to a channel conversation later — see migration 318. */
+export interface ChannelFollowUpTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  connection_id: string;
+  conversation_id: string;
+  fire_at: ColumnType<Date, Date | string, never>;
+  fired_at: ColumnType<Date | null, never, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
 /** One fire claimed per (trigger, event) — see migration 241. */
 export interface AutomationTriggerFireTable {
   trigger_id: string;
@@ -3377,6 +3389,7 @@ export interface Database {
   channel_segment_messages: ChannelSegmentMessageTable;
   channel_handovers: ChannelHandoverTable;
   channel_segment_turns: ChannelSegmentTurnTable;
+  channel_follow_ups: ChannelFollowUpTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;
