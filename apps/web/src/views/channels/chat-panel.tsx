@@ -5,7 +5,8 @@
  * the person whose deco.chat login Studio reads the bot's rooms with; without
  * one, a room shows only the lines sent to the bot. Two reply settings, both
  * off until set: a welcome line for a room the bot joins, and the email
- * domains whose lines the bot answers. All of it goes through the provider's
+ * domains the bot answers, checked on everyone in the room or on each line's
+ * author. All of it goes through the provider's
  * actions: `setup_status`, `save_bot`, `connect_reader`, `disconnect_reader`
  * and `save_settings`.
  */
@@ -30,6 +31,10 @@ import {
 } from "@decocms/ui/components/collapsible.tsx";
 import { Input } from "@decocms/ui/components/input.tsx";
 import { Label } from "@decocms/ui/components/label.tsx";
+import {
+  RadioGroup,
+  RadioGroupItem,
+} from "@decocms/ui/components/radio-group.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { toast } from "@decocms/ui/components/sonner.tsx";
 import { Switch } from "@decocms/ui/components/switch.tsx";
@@ -59,7 +64,13 @@ export interface ChatSetup {
   welcome_message?: string | null;
   /** The email domains answered; null (or absent): anyone's lines. */
   allowed_email_domains?: string[] | null;
+  /** Who must be at those domains; absent (an older API): `room`. */
+  allowlist_mode?: AllowlistMode;
 }
+
+/** Everyone in the room (the default), or each line's author. */
+type AllowlistMode = "room" | "author";
+const ALLOWLIST_MODES: readonly AllowlistMode[] = ["room", "author"];
 
 export interface BotFields {
   botId: string;
@@ -80,11 +91,14 @@ interface ReplyFields {
   allowlistOn: boolean;
   /** As typed: domains split by commas, spaces or lines. */
   domains: string;
+  allowlistMode: AllowlistMode;
 }
 
 /** The longest welcome line `save_settings` takes. */
 const MAX_WELCOME = 2_000;
 const MAX_DOMAINS = 30;
+/** The most domains deco.chat checks a room for with the bot's token. */
+const MAX_BOT_CHECK_DOMAINS = 10;
 const DOMAIN =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
@@ -94,6 +108,7 @@ function replyFieldsOf(setup: ChatSetup): ReplyFields {
     welcome: setup.welcome_message ?? "",
     allowlistOn: !!setup.allowed_email_domains?.length,
     domains: (setup.allowed_email_domains ?? []).join(", "),
+    allowlistMode: setup.allowlist_mode === "author" ? "author" : "room",
   };
 }
 
@@ -111,11 +126,13 @@ function domainsOf(typed: string): string[] {
 
 /**
  * `save_settings`' arguments, or null while the form can't be sent: a
- * setting switched on needs its text, and every domain must be one.
+ * setting switched on needs its text, and every domain must be one. The
+ * allowlist's mode goes with the allowlist on; off, the saved one stays.
  */
 export function saveSettingsInput(fields: ReplyFields): {
   welcome_message: string | null;
   allowed_email_domains: string[] | null;
+  allowlist_mode?: AllowlistMode;
 } | null {
   const welcome = fields.welcome.trim();
   if (fields.welcomeOn && (!welcome || welcome.length > MAX_WELCOME)) {
@@ -133,6 +150,7 @@ export function saveSettingsInput(fields: ReplyFields): {
   return {
     welcome_message: fields.welcomeOn ? welcome : null,
     allowed_email_domains: fields.allowlistOn ? domains : null,
+    ...(fields.allowlistOn ? { allowlist_mode: fields.allowlistMode } : {}),
   };
 }
 
@@ -726,10 +744,58 @@ function ReplySettings({
               value={fields.domains}
               onChange={(e) => set("domains", e.target.value)}
             />
+            <div className="flex flex-col gap-1.5">
+              <Label id={id("allowlist-mode")}>
+                {t("channels.chat.allowlistModeLabel")}
+              </Label>
+              <RadioGroup
+                aria-labelledby={id("allowlist-mode")}
+                value={fields.allowlistMode}
+                onValueChange={(value) => {
+                  const mode = ALLOWLIST_MODES.find((m) => m === value);
+                  if (mode) set("allowlistMode", mode);
+                }}
+                className="gap-2"
+              >
+                {ALLOWLIST_MODES.map((mode) => (
+                  <label
+                    key={mode}
+                    className="flex cursor-pointer items-start gap-3 rounded-md border border-border px-3 py-2.5 hover:bg-accent has-[[data-state=checked]]:border-primary"
+                  >
+                    <RadioGroupItem
+                      value={mode}
+                      className="mt-0.5"
+                      aria-label={
+                        mode === "room"
+                          ? t("channels.chat.allowlistModeRoom")
+                          : t("channels.chat.allowlistModeAuthor")
+                      }
+                    />
+                    <div className="min-w-0">
+                      <span className="block text-sm font-medium">
+                        {mode === "room"
+                          ? t("channels.chat.allowlistModeRoom")
+                          : t("channels.chat.allowlistModeAuthor")}
+                      </span>
+                      <span className="block text-xs text-muted-foreground">
+                        {mode === "room"
+                          ? t("channels.chat.allowlistModeRoomDescription")
+                          : t("channels.chat.allowlistModeAuthorDescription")}
+                      </span>
+                    </div>
+                  </label>
+                ))}
+              </RadioGroup>
+            </div>
             <p className="text-xs text-muted-foreground">
-              {setup.reader_connected
-                ? t("channels.chat.allowlistHint")
-                : t("channels.chat.allowlistNoReader")}
+              {fields.allowlistMode === "room"
+                ? !setup.reader_connected &&
+                  domainsOf(fields.domains).length > MAX_BOT_CHECK_DOMAINS
+                  ? t("channels.chat.allowlistRoomNoReader")
+                  : t("channels.chat.allowlistRoomHint")
+                : setup.reader_connected
+                  ? t("channels.chat.allowlistHint")
+                  : t("channels.chat.allowlistNoReader")}
             </p>
           </>
         )}

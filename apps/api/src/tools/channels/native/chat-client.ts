@@ -7,8 +7,9 @@
  *   body, and as `X-Deco-Delivery-Id`) is the same on each retry; a retry
  *   is signed again with a new timestamp.
  * - The bot's own calls, with its bearer token: post a line in a room where
- *   it has a seat, and ack one (`doing` / `done` / `idle`). The token does
- *   nothing else: it reads no history.
+ *   it has a seat, ack one (`doing` / `done` / `idle`), and ask whether
+ *   every person in the room is at some email domains (a yes or a no). The
+ *   token does nothing else: it reads no history and no member.
  * - The reader's calls: a person's OAuth token (scope `person`, the one who
  *   connected the channel's reader) reads a room's messages, one thread at a
  *   time, as that person sees them, its members' names and its title.
@@ -21,6 +22,7 @@
  * deco.chat's short error and the HTTP status only.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
 import { ChannelRefusal } from "../refusal";
 import { hmacSha256Matches } from "./webhook";
 
@@ -113,7 +115,11 @@ async function refusal(r: Response, what: string): Promise<ChannelRefusal> {
   );
 }
 
-const botPath = (botId: string, room: string, action: "post" | "ack") =>
+const botPath = (
+  botId: string,
+  room: string,
+  action: "post" | "ack" | "members",
+) =>
   `/bot/${encodeURIComponent(botId)}/rooms/${encodeURIComponent(room)}/${action}`;
 
 export interface BotPost {
@@ -162,6 +168,41 @@ export async function botAck(
     body: JSON.stringify({ message_id: messageId, status }),
   });
   if (!r.ok) throw await refusal(r, "the ack");
+}
+
+/** The most domains deco.chat's members route takes in one call. */
+export const MAX_MEMBER_DOMAINS = 10;
+
+const MembersAnswer = z.object({ all_match: z.boolean() });
+/** Every member must be an email: anything else makes the room unreadable. */
+const RoomMembers = z.object({ members: z.array(z.string()) });
+
+/**
+ * Whether the room has at least one person and every person has an email at
+ * one of `domains` (`GET /bot/:id/rooms/:room/members?domains=`). deco.chat
+ * answers the bot a yes or a no, never who is in the room, and skips bots
+ * and webhooks (the `.invalid` addresses). Throws when it doesn't answer: a
+ * bot without a seat in the room (404), more than 10 domains (400), a rate
+ * limit (429), an error, or a deco.chat without the route.
+ */
+export async function botRoomAllMatch(
+  bot: { id: string; token: string },
+  room: string,
+  domains: readonly string[],
+  timeoutMs?: number,
+): Promise<boolean> {
+  const query = new URLSearchParams({ domains: domains.join(",") });
+  const r = await call(`${botPath(bot.id, room, "members")}?${query}`, {
+    method: "GET",
+    token: bot.token,
+    timeoutMs,
+  });
+  if (!r.ok) throw await refusal(r, "the members check");
+  const body = MembersAnswer.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
+    throw new Error("deco.chat's members check gave no answer.");
+  }
+  return body.data.all_match;
 }
 
 /** A message as `GET /api/books/:room/messages` returns it (what is read of it). */
@@ -288,6 +329,31 @@ export async function readPeople(
     handles: textRecord(body?.handles),
     uids: textRecord(body?.uids),
   };
+}
+
+/**
+ * The emails of the room's members, from its snapshot
+ * (`GET /api/books/:room/room`), as the reader reads it. Throws when the
+ * snapshot has no member list, or one with anything but emails in it.
+ */
+export async function readMemberEmails(
+  accessToken: string,
+  room: string,
+  timeoutMs?: number,
+): Promise<string[]> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/room`, {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the room",
+  );
+  const body = RoomMembers.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
+    throw new Error("deco.chat's room snapshot has no member list.");
+  }
+  return body.data.members;
 }
 
 /** The ids of the bots installed in the room (`GET /api/books/:room/bots`). */
