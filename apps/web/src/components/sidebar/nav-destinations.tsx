@@ -42,6 +42,7 @@ import { useSearch } from "@tanstack/react-router";
 import { useNavigateToAgent } from "@/hooks/use-navigate-to-agent";
 import { useActivePanelTabId } from "@/layouts/main-panel-tabs/use-panel-navigate";
 import {
+  EDITOR_SIDEBAR_ROW_LABEL_KEY,
   editorDestinationRoute,
   isEditorAppRowActive,
   type EditorAppRoute,
@@ -186,7 +187,7 @@ function useNavDestinations(
     },
     monitor: {
       key: "monitor",
-      label: t("sidebar.navDestinations.monitor"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.monitor),
       icon: <Activity size={16} />,
       isActive:
         leafPath === DESTINATION_ROUTE.monitoring ||

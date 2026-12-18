@@ -479,7 +479,7 @@ export const CHANNEL_TOKEN_PREFIX = "chit_";
  * connections are created by Studio code from a credential the org saved,
  * and never take an ingestion token.
  */
-export const NATIVE_SOURCES = ["jira"] as const;
+export const NATIVE_SOURCES = ["jira", "chat"] as const;
 
 export type NativeSource = (typeof NATIVE_SOURCES)[number];
 
@@ -559,6 +559,17 @@ const addressedBy = (connectionId: string) => {
   const keepStored = sql`excluded.addressed IS NULL OR (messages.addressed_connection_id IS NOT NULL
     AND messages.addressed_connection_id <> ${connectionId})`;
   return {
+    // A copy that says nothing (the hub's) can be stored, and offered,
+    // before the worker's copy that says the message is addressed: that
+    // first claim offers it again. Only over a message nobody had said
+    // anything of (a `false` turned `true`, an edit adding a mention, is not
+    // offered again), and only from a copy no later than the stored one, so
+    // a late copy can't make an old message young for the age gate. A
+    // trigger the first offer already started (a shared 1:1 chat counts a
+    // message nobody claimed as addressed) takes it once: claimTriggerFire.
+    offered_at: sql<never>`CASE WHEN NOT (${keepStored}) AND excluded.addressed IS TRUE
+      AND messages.addressed IS NULL AND excluded.ts <= messages.ts + interval '1 minute'
+      THEN NULL ELSE messages.offered_at END`,
     addressed: sql<never>`CASE WHEN ${keepStored} THEN messages.addressed ELSE excluded.addressed END`,
     addressed_connection_id: sql<never>`CASE WHEN ${keepStored}
       THEN messages.addressed_connection_id ELSE excluded.addressed_connection_id END`,
@@ -1998,7 +2009,8 @@ export class ChannelsStorage {
    * (`inserted: false`); never a deleted or withheld one. `inserted` holds
    * the ones never offered to the triggers (`offered_at`, set by
    * `markOffered`): stored now, or stored by a batch whose offer didn't
-   * finish; and every hand-over, whose offer answers it again.
+   * finish; one a first claim of being addressed offers again
+   * (`addressedBy`); and every hand-over, whose offer answers it again.
    */
   async ingest(
     organizationId: string,

@@ -658,6 +658,70 @@ function systemPromptAppend(input: HarnessStreamInputWire): string {
     .join("\n\n");
 }
 
+/** A Bash `timeout` past this is a command meant to wait. */
+const WAIT_TIMEOUT_MS = 60_000;
+/** A `sleep` this long or longer is waiting, not pacing. */
+const WAIT_SLEEP_S = 5;
+const SLEEP_UNIT_S: Record<string, number> = {
+  "": 1,
+  s: 1,
+  m: 60,
+  h: 3600,
+  d: 86400,
+};
+
+/**
+ * Whether a Bash call would hold the turn waiting on something else: a
+ * sleep, a poll loop with one, a watch, a long timeout. Exported for the test.
+ * ponytail: words, not a shell parser; a wait it misses blocks as before.
+ */
+export function waitsInForeground(input: Record<string, unknown>): boolean {
+  if (input.run_in_background === true) return false;
+  if (typeof input.timeout === "number" && input.timeout > WAIT_TIMEOUT_MS) {
+    return true;
+  }
+  const command = typeof input.command === "string" ? input.command : "";
+  for (const m of command.matchAll(/\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)\b/g)) {
+    if (Number(m[1]) * (SLEEP_UNIT_S[m[2] ?? ""] ?? 1) >= WAIT_SLEEP_S) {
+      return true;
+    }
+  }
+  return /(^|[\s;&|(])(watch\s|tail\s+-\w*[fF])|\s--watch\b|\bgh\s+run\s+watch\b/.test(
+    command,
+  );
+}
+
+/**
+ * Never block the run's turn on a wait: a Bash call that would
+ * (`waitsInForeground`) runs in the background. The turn then ends, a message
+ * sent meanwhile is answered at once (live messages), and Claude Code starts
+ * a turn of this same run when the command settles. Only where live messages
+ * reach the run; a subagent's calls are its own.
+ */
+export const backgroundWaitsHook: HookCallbackMatcher = {
+  matcher: "Bash",
+  hooks: [
+    async (hookInput) => {
+      if (hookInput.hook_event_name !== "PreToolUse" || hookInput.agent_id) {
+        return {};
+      }
+      const input = isPlainObject(hookInput.tool_input)
+        ? hookInput.tool_input
+        : {};
+      if (!waitsInForeground(input)) return {};
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "allow" as const,
+          updatedInput: { ...input, run_in_background: true },
+          additionalContext:
+            "This command waits, so it runs in the background: you are told when it finishes. Meanwhile, say in a line what you are waiting for and end your turn, so a message sent meanwhile is answered at once.",
+        },
+      };
+    },
+  ],
+};
+
 /** SDK options for one run. Exported for the unit test — it is the whole policy. */
 export function buildOptions(args: {
   input: HarnessStreamInputWire;
@@ -672,6 +736,9 @@ export function buildOptions(args: {
     ...(onAwaitUser ? [interactiveToolHook(onAwaitUser)] : []),
     ...(input.mode === "plan" && input.studioCli
       ? [planModeStudioCliHook]
+      : []),
+    ...(input.liveMessages && input.mode !== "plan"
+      ? [backgroundWaitsHook]
       : []),
   ];
   const cwd = input.workspace.cwd ?? undefined;
@@ -1168,6 +1235,13 @@ export async function runClaudeCode(
     }
   }
 }
+
+/**
+ * A turn ended and the run goes on (a live message to read, a background
+ * task to wait for): what the turn wrote is its answer, said now
+ * (`createTurnAnswerTap`). Transient: never a part of the message.
+ */
+const TURN_END = { type: "data-turn-end", data: {}, transient: true };
 
 /** How long a run waits for the CLI turn a live message starts. */
 const LIVE_MESSAGE_TURN_WAIT_MS = 120_000;
@@ -1748,13 +1822,17 @@ async function runTurn(
         !translator.isAwaitingUser()
       ) {
         awaitingQueuedTurn = true;
+        push([TURN_END]);
         continue;
       }
       awaitingBackground =
         background.size > 0 &&
         !message.is_error &&
         !translator.isAwaitingUser();
-      if (awaitingBackground) continue;
+      if (awaitingBackground) {
+        push([TURN_END]);
+        continue;
+      }
       // Decided: this run finishes. Close BEFORE emitting, so a message that
       // arrives from here on is refused and queued as the next turn instead.
       if (liveMessages && liveMessages.close().length > 0) {

@@ -335,12 +335,16 @@ export class RemoteSandboxProvider implements SandboxProvider {
 
   private async status(
     handle: string,
-    opts: { resurrect?: boolean; signal?: AbortSignal } = {},
+    opts: { resurrect?: boolean; stale?: boolean; signal?: AbortSignal } = {},
   ) {
     const read = (signal?: AbortSignal, timeoutMs?: number | null) =>
       this.call(
         SANDBOX_TOOLS.status,
-        { handle, resurrect: opts.resurrect ?? false },
+        {
+          handle,
+          resurrect: opts.resurrect ?? false,
+          ...(opts.stale && { stale: true }),
+        },
         statusOutputSchema,
         { signal, timeoutMs },
       );
@@ -422,6 +426,10 @@ export class RemoteSandboxProvider implements SandboxProvider {
 
   async alive(handle: string): Promise<boolean> {
     return (await this.status(handle)).alive;
+  }
+
+  async stale(handle: string): Promise<boolean> {
+    return (await this.status(handle, { stale: true })).stale;
   }
 
   /** Stable for a sandbox's life, so a cached one answers without a call. */

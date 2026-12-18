@@ -84,6 +84,70 @@ export const channels = {
   "channels.jira.webhook.eventsAttachment": "Attachment: created, deleted",
   "channels.jira.webhook.step5":
     "Save. Studio refuses unsigned deliveries once the first signed one arrives.",
+  "channels.chat.formDescription":
+    "Studio receives what is sent to a deco.chat bot and reads its rooms. Next you get the webhook URL to install the bot with.",
+  "channels.chat.setupTitle": "deco.chat bot",
+  "channels.chat.setupDescription":
+    "This channel is one bot. Each room it is installed in becomes a conversation here.",
+  "channels.chat.botLabel": "Bot",
+  "channels.chat.botSaved": "Saved · {id}",
+  "channels.chat.botNotSaved": "Not saved yet",
+  "channels.chat.readerLabel": "Reader",
+  "channels.chat.readerOn": "Connected",
+  "channels.chat.readerOff": "Not connected",
+  "channels.chat.webhookUrl": "Webhook URL",
+  "channels.chat.step1":
+    "In deco.chat, add a bot to a room and paste the webhook URL above.",
+  "channels.chat.step2":
+    "deco.chat shows the bot's id, token and signing secret once. Paste them below.",
+  "channels.chat.step3":
+    "Mention the bot in the room: the room shows up here with that line.",
+  "channels.chat.replaceTitle": "Replace the bot's credentials",
+  "channels.chat.replaceDescription":
+    "When deco.chat gives the bot a new token or signing secret, save them here.",
+  "channels.chat.botId": "Bot id",
+  "channels.chat.botToken": "Bot token",
+  "channels.chat.signingSecret": "Signing secret",
+  "channels.chat.secretHint":
+    "Stored encrypted and never shown again. The secret has at least 32 characters.",
+  "channels.chat.saveBot": "Save bot",
+  "channels.chat.replaceBot": "Replace",
+  "channels.chat.saving": "Saving…",
+  "channels.chat.botSavedToast": "Bot saved",
+  "channels.chat.readerTitle": "Reader",
+  "channels.chat.readerDescription":
+    "Studio reads each room live, as the reader sees it in deco.chat. Without a reader, a room shows only the lines sent to the bot.",
+  "channels.chat.readerConnectedBy": "Connected by {name} {time}",
+  "channels.chat.readerConnectedByName": "Connected by {name}",
+  "channels.chat.readerConnectedAt": "Connected {time}",
+  "channels.chat.readerNone": "No reader connected",
+  "channels.chat.readerLinkHint":
+    "Sign in to deco.chat as the person whose rooms Studio reads. The link works for 10 minutes.",
+  "channels.chat.readerOpenLink": "Open the sign-in link",
+  "channels.chat.connectReader": "Connect reader",
+  "channels.chat.reconnectReader": "Connect another reader",
+  "channels.chat.disconnectReader": "Disconnect reader",
+  "channels.chat.disconnectTitle": "Disconnect the reader?",
+  "channels.chat.disconnectDescription":
+    "Studio forgets the reader's deco.chat login. Rooms show only the lines sent to the bot until someone connects again.",
+  "channels.chat.readerDisconnected": "Reader disconnected",
+  "channels.chat.repliesTitle": "Replies",
+  "channels.chat.repliesDescription":
+    "The agent of an automation that listens to this channel answers the lines sent to the bot. Both settings stay off until you turn them on.",
+  "channels.chat.welcomeTitle": "Welcome message",
+  "channels.chat.welcomeDescription":
+    "Said once in a room when the bot is added to it, or on the first line it answers there.",
+  "channels.chat.welcomePlaceholder":
+    "Hi! Mention me or reply to one of my messages and I'll answer in the thread.",
+  "channels.chat.allowlistTitle": "Only answer these email domains",
+  "channels.chat.allowlistDescription":
+    "The bot answers a line only when its author's email is at one of these domains.",
+  "channels.chat.allowlistHint":
+    "Studio checks each author with the reader's deco.chat login, so the reader must be in the room. When it can't check, the bot doesn't answer.",
+  "channels.chat.allowlistNoReader":
+    "Connect a reader first: Studio checks each author with the reader's login. Without one, the bot answers no one.",
+  "channels.chat.saveSettings": "Save settings",
+  "channels.chat.settingsSaved": "Settings saved",
   "channels.token.title": "{name} is connected",
   "channels.token.rotatedTitle": "New token for {name}",
   "channels.token.description":

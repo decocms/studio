@@ -38,6 +38,7 @@ const mockRunner: Pick<
   | "getPreviewUrl"
   | "hasSchedulableCapacity"
   | "proxyDaemonRequest"
+  | "stale"
   | "watchClaimLifecycle"
 > = {
   ensure: (id, opts) => mockEnsure(id, opts),
@@ -787,6 +788,33 @@ describe("SANDBOX_START", () => {
     );
     expect(mockEnsure).toHaveBeenCalledTimes(1);
     expect(entry.createdAt).toBe(1_000);
+  });
+
+  it("ensureSandbox ensures a live sandbox its provider calls stale", async () => {
+    const recorded = { ...CACHED_ENTRY, createdAt: 1_000 };
+    mockEnsure.mockImplementation(async () => ({
+      handle: recorded.sandboxHandle,
+      workdir: "/app",
+      previewUrl: recorded.previewUrl,
+      warmPoolAdopted: false,
+      provider: "freestyle",
+    }));
+    const virtualMcp = makeVirtualMcp(ORG_ID, {
+      ...BASE_METADATA,
+      sandboxMap: { [USER_ID]: { [BRANCH]: { "agent-sandbox": recorded } } },
+    });
+    mockRunner.stale = async () => true;
+    try {
+      const entry = await ensureSandbox(
+        { virtualMcpId: VMCP_ID, branch: BRANCH },
+        makeCtx({ virtualMcp }),
+      );
+      expect(mockEnsure).toHaveBeenCalledTimes(1);
+      expect(mockDelete).not.toHaveBeenCalled();
+      expect(entry.sandboxHandle).toBe(recorded.sandboxHandle);
+    } finally {
+      delete mockRunner.stale;
+    }
   });
 
   it("ensureSandbox rebinds a live sandbox whose daemon rejects Studio's token", async () => {

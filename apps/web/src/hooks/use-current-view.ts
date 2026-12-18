@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { useRouterState } from "@tanstack/react-router";
+import { editorAppTitleKey } from "@/components/sidebar/editor-app-routes";
 import { useInSettings } from "@/hooks/use-in-settings";
 import { useScopeId } from "@/hooks/use-project-scope";
 import { useT } from "@/i18n/use-t";
@@ -26,6 +27,16 @@ export function useCurrentView(): CurrentView {
     select: (state) =>
       state.matches.findLast((match) => match.staticData.pageTitle)?.staticData,
   });
+  /** The Editor app is named by the sidebar row that opened it, not "App". */
+  const editorTitleKey = useRouterState({
+    select: (state) => {
+      const match = state.matches.at(-1);
+      if (match?.staticData.mainView !== "app") return null;
+      const params = match.params as Record<string, unknown>;
+      const search = match.search as Record<string, unknown>;
+      return editorAppTitleKey(params.toolName, search.view);
+    },
+  });
   const isHome = page?.mainView === "overview";
   const projectTitle = project?.title ?? t("common.loading");
   const title = isHome
@@ -35,7 +46,7 @@ export function useCurrentView(): CurrentView {
       : t("sidebar.navDestinations.home")
     : page?.mainView === "files"
       ? t("sidebar.navDestinations.context")
-      : t(page?.pageTitle ?? "page.view");
+      : t(editorTitleKey ?? page?.pageTitle ?? "page.view");
   return { project: scopeId ? project : null, title, isHome, inSettings };
 }
 

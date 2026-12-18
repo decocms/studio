@@ -353,7 +353,14 @@ export async function ensureSandbox(
     // the same way the events handler does. Reaping on a throttled control-plane
     // call would tear down a healthy sandbox and re-clone it from scratch.
     const alive = await runner.alive(existing.sandboxHandle).catch(() => true);
-    if (alive) {
+    // A stale sandbox goes on to `ensure`, which replaces it.
+    const stale =
+      alive &&
+      ((await runner.stale?.(existing.sandboxHandle).catch(() => false)) ??
+        false);
+    if (stale) {
+      revalidate = true;
+    } else if (alive) {
       const accepted = await rotateGitCredentialOnReuse(
         ctx,
         runner,

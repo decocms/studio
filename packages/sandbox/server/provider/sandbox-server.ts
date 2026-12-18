@@ -82,6 +82,8 @@ type Provider = {
   providerOf?(handle: string): Promise<SandboxProviderKind>;
   /** Starts a paused sandbox (Freestyle). Absent on a Kubernetes-only host. */
   wake?(handle: string): Promise<void>;
+  /** See `SandboxProvider.stale`. Absent on a Kubernetes-only host. */
+  stale?(handle: string): Promise<boolean>;
 } & Pick<
   AgentSandboxProvider,
   | "ensure"
@@ -137,7 +139,7 @@ export function sandboxTools(
         "A sandbox's liveness, preview URL, daemon address and last pod termination.",
       inputSchema: statusInputSchema,
       outputSchema: statusOutputSchema,
-      execute: async ({ handle, resurrect }) => {
+      execute: async ({ handle, resurrect, stale }) => {
         // A caller that resurrects is about to dial the daemon: a paused
         // Freestyle VM answers nothing until it is started.
         if (resurrect) {
@@ -162,6 +164,10 @@ export function sandboxTools(
           daemon,
           lastTermination,
           provider: (await provider().providerOf?.(handle)) ?? "kubernetes",
+          stale:
+            stale === true &&
+            daemon !== null &&
+            ((await provider().stale?.(handle)) ?? false),
         };
       },
     }),

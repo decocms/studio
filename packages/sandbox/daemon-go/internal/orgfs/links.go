@@ -388,7 +388,7 @@ func (l *Links) ensureSkillsLinkLocked() {
 	}
 	target := filepath.Join(l.AppRoot, "org", "home", "skills")
 	var names []string
-	if err := withinBudget(mountOpBudget, func() error {
+	if err := withinBudget(skillsWalkBudget, func() error {
 		if err := mkdirAll(target, 0o755); err != nil {
 			return err
 		}
@@ -441,6 +441,17 @@ func (l *Links) ensureSkillsLinkLocked() {
 // Generous for a network filesystem, tiny next to a dead run. A var only so the
 // wedged-mount tests don't each wait it out.
 var mountOpBudget = 3 * time.Second
+
+// How long the skills dir's walk (a mkdir, a listing and a SKILL.md stat per
+// skill) may take. It is many calls, not one: on the org-fs mount each stat is
+// a round-trip to Studio, so an org with ~20 skills took 3-6s, never finished
+// within mountOpBudget, and every dispatch waited out orgReadyBudget (90s) —
+// each retry 15s later found rclone's 10s dir cache cold again. Listing and
+// stat stay answerable on a wedged backend (see skillDirNames); the read probe
+// that guards against one keeps mountOpBudget.
+// ponytail: fixed, ~100 skills at today's ~150ms per stat; scale it by the
+// skill count (or list SKILL.md in one call) if an org outgrows it.
+var skillsWalkBudget = 15 * time.Second
 
 // errMountTimeout marks the ONE failure that speaks for the whole mount: a call
 // that never answered. Every other error is one object's problem.

@@ -789,7 +789,8 @@ export interface StudioToolIO {
         | "whatsapp"
         | "grain"
         | "gchat"
-        | "jira";
+        | "jira"
+        | "chat";
       external_id?: string | undefined;
       credentials?:
         | { site_url: string; email: string; api_token: string }
@@ -959,6 +960,7 @@ export interface StudioToolIO {
         } | null;
       }[];
       next_before: string | null;
+      notice?: string | undefined;
     };
   };
   CHANNELS_MESSAGE_SEARCH: {

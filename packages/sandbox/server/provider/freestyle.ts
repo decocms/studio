@@ -27,7 +27,7 @@ import {
 } from "freestyle";
 import { appHostLabel } from "@decocms/shared/app-preview-host";
 import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
-import type { VmSize } from "@decocms/shared/runtime-defaults";
+import { VM_SIZES, type VmSize } from "@decocms/shared/runtime-defaults";
 import { retry, sleep } from "@decocms/shared/std";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -513,7 +513,8 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
   }
 
-  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
+  /** The slug of this image's base snapshot for `size`, built or not. */
+  private baseSlug(size: VmSize = "medium"): string {
     const { image, sidecarImage } = this;
     const namespaceMode = this.allowUserNamespaces ? "\nuser-namespaces" : "";
     // In the slug so that setting or rotating the key builds a new snapshot.
@@ -523,7 +524,13 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     // Only `small` is in the slug, so `medium` keeps the slug the base had before sizes.
     const from = FREESTYLE_BASES[size];
     const sized = from ? `\nsize:${size}\nstorage:${from.storageMib}` : "";
-    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
+    return `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
+  }
+
+  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
+    const { image, sidecarImage } = this;
+    const from = FREESTYLE_BASES[size];
+    const slug = this.baseSlug(size);
     if (this.knownSnapshots.has(slug)) return Promise.resolve(slug);
     return this.snapshotInflight.run(slug, async () => {
       if (await this.snapshotExists(slug)) {
@@ -1004,6 +1011,16 @@ export class FreestyleSandboxProvider implements SandboxProvider {
           existing = await this.find(handle, { refresh: true });
         }
       }
+      if (
+        existing &&
+        !opts.recover &&
+        (await this.pausedOnOldBase(existing, opts.vmSize))
+      ) {
+        // Resumed, it would keep its old daemon. `delete` pushes unsaved work
+        // first, and keeps a VM whose push it cannot confirm.
+        await this.delete(handle);
+        existing = await this.find(handle, { refresh: true });
+      }
       if (!existing) {
         warmPoolAdopted = await this.create(handle, opts);
       } else if (recovered !== "restarted") {
@@ -1019,6 +1036,25 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         ...(recovered && { recovered }),
       };
     });
+  }
+
+  /**
+   * A VM that is not running and was booted from another base snapshot than
+   * this image's (another image, sidecar or signing key). Only once that base
+   * exists, so a failed build never costs the VM its replacement.
+   */
+  private async pausedOnOldBase(found: Found, size?: VmSize): Promise<boolean> {
+    const { state, sourceSnapshotSlugAtCreate, metadata } =
+      await found.vm.data();
+    const from = metadata?.[BASE_KEY] ?? sourceSnapshotSlugAtCreate;
+    // Any size's: a size change alone never replaces a VM.
+    const current = VM_SIZES.some((s) => this.baseSlug(s) === from);
+    if (state === "running" || !from || current) return false;
+    const base = this.baseSlug(size);
+    return (
+      this.knownSnapshots.has(base) ||
+      (await this.snapshotExists(base).catch(() => false))
+    );
   }
 
   /** "replaced" leaves the handle to a newer VM, or to none when `ensure` has to create it. */
@@ -1504,6 +1540,15 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   /** A paused VM is alive: the next request resumes it. */
   async alive(handle: string): Promise<boolean> {
     return (await this.find(handle, { refresh: true })) !== null;
+  }
+
+  /**
+   * A paused VM on an old base: reused, traffic would wake it on its old
+   * daemon, so its caller should `ensure` it, which replaces it.
+   */
+  async stale(handle: string): Promise<boolean> {
+    const found = await this.find(handle, { refresh: true });
+    return found !== null && (await this.pausedOnOldBase(found));
   }
 
   /** `ensure` only returns once the daemon answers, so this only has to see that. */

@@ -5,6 +5,7 @@ import {
   type Settings,
   setGlobalSettings,
 } from "@/settings";
+import { chatProvider } from "./native/chat";
 import { jiraProvider } from "./native/jira";
 import {
   CHANNEL_SOURCES,
@@ -34,6 +35,7 @@ const fake = (run: ChannelProvider["callTool"]): ChannelProvider => ({
 describe("providerOf", () => {
   test("a native source gets Studio's own provider, any other its worker's", () => {
     expect(providerOf("jira")).toBe(jiraProvider);
+    expect(providerOf("chat")).toBe(chatProvider);
     for (const source of CHANNEL_WORKER_SOURCES) {
       expect(providerOf(source)).toMatchObject({
         source,
@@ -42,7 +44,11 @@ describe("providerOf", () => {
         actions: WORKER_ACTIONS[source],
       });
     }
-    expect(CHANNEL_SOURCES).toEqual([...CHANNEL_WORKER_SOURCES, "jira"]);
+    expect(CHANNEL_SOURCES).toEqual([
+      ...CHANNEL_WORKER_SOURCES,
+      "jira",
+      "chat",
+    ]);
   });
 
   test("an unknown source is a worker's with nothing inventoried", () => {
