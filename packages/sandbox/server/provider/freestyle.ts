@@ -513,7 +513,8 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     );
   }
 
-  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
+  /** The slug of this image's base snapshot for `size`, built or not. */
+  private baseSlug(size: VmSize = "medium"): string {
     const { image, sidecarImage } = this;
     const namespaceMode = this.allowUserNamespaces ? "\nuser-namespaces" : "";
     // In the slug so that setting or rotating the key builds a new snapshot.
@@ -523,7 +524,13 @@ export class FreestyleSandboxProvider implements SandboxProvider {
     // Only `small` is in the slug, so `medium` keeps the slug the base had before sizes.
     const from = FREESTYLE_BASES[size];
     const sized = from ? `\nsize:${size}\nstorage:${from.storageMib}` : "";
-    const slug = `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
+    return `studio-sandbox-${createHash("sha256").update(`${image}\n${sidecarImage}\nrunning${namespaceMode}${signing}${sized}`).digest("hex").slice(0, 16)}`;
+  }
+
+  private baseSnapshot(size: VmSize = "medium"): Promise<string> {
+    const { image, sidecarImage } = this;
+    const from = FREESTYLE_BASES[size];
+    const slug = this.baseSlug(size);
     if (this.knownSnapshots.has(slug)) return Promise.resolve(slug);
     return this.snapshotInflight.run(slug, async () => {
       if (await this.snapshotExists(slug)) {
@@ -1004,6 +1011,16 @@ export class FreestyleSandboxProvider implements SandboxProvider {
           existing = await this.find(handle, { refresh: true });
         }
       }
+      if (
+        existing &&
+        !opts.recover &&
+        (await this.pausedOnOldBase(existing, opts.vmSize))
+      ) {
+        // Resumed, it would keep its old daemon. `delete` pushes unsaved work
+        // first, and keeps a VM whose push it cannot confirm.
+        await this.delete(handle);
+        existing = await this.find(handle, { refresh: true });
+      }
       if (!existing) {
         warmPoolAdopted = await this.create(handle, opts);
       } else if (recovered !== "restarted") {
@@ -1019,6 +1036,26 @@ export class FreestyleSandboxProvider implements SandboxProvider {
         ...(recovered && { recovered }),
       };
     });
+  }
+
+  /**
+   * A VM that is not running and was booted from another base snapshot than
+   * this image's (another image, sidecar or signing key). Only once that base
+   * exists, so a failed build never costs the VM its replacement.
+   */
+  private async pausedOnOldBase(
+    found: Found,
+    size: VmSize | undefined,
+  ): Promise<boolean> {
+    const { state, sourceSnapshotSlugAtCreate, metadata } =
+      await found.vm.data();
+    const from = metadata?.[BASE_KEY] ?? sourceSnapshotSlugAtCreate;
+    const base = this.baseSlug(size);
+    if (state === "running" || !from || from === base) return false;
+    return (
+      this.knownSnapshots.has(base) ||
+      (await this.snapshotExists(base).catch(() => false))
+    );
   }
 
   /** "replaced" leaves the handle to a newer VM, or to none when `ensure` has to create it. */

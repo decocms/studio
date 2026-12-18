@@ -898,6 +898,101 @@ describe("ensure with recover", () => {
   });
 });
 
+describe("a VM booted from another image's base", () => {
+  /** One VM under the handle, booted from `from`; `base` says whether this image's base is built. */
+  function vmFrom(opts: { from: string | null; state: string; base: boolean }) {
+    const log: string[] = [];
+    let held = true;
+    let state = opts.state;
+    const vm = {
+      data: async () => ({
+        state,
+        sourceSnapshotSlugAtCreate: held ? opts.from : null,
+        metadata: {},
+      }),
+      start: async () => {
+        log.push("start");
+        state = "running";
+      },
+      exec: async () => {
+        log.push("sync");
+        return { statusCode: 0, stdout: "" };
+      },
+      delete: async () => {
+        log.push("delete");
+        held = false;
+      },
+    };
+    const client = {
+      vms: {
+        snapshots: {
+          get: async () => {
+            if (opts.base) return {};
+            throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+          },
+        },
+        get: async () => {
+          if (held) {
+            return { id: "vm-1", metadata: { "studio-daemon-token": "t" } };
+          }
+          throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+        },
+        ref: () => vm,
+        create: async () => {
+          log.push("create");
+          held = true;
+          return { vm };
+        },
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    const base = (provider as unknown as { baseSlug(): string }).baseSlug();
+    return { provider, log, base };
+  }
+
+  test("is replaced when paused, after its unsaved work is pushed", async () => {
+    const { provider, log } = vmFrom({
+      from: "studio-sandbox-old",
+      state: "paused",
+      base: true,
+    });
+    await provider.ensure(ID);
+    expect(log).toEqual(["start", "sync", "delete", "create"]);
+    provider.close();
+  });
+
+  test("is resumed while this image's base is not built yet", async () => {
+    const { provider, log } = vmFrom({
+      from: "studio-sandbox-old",
+      state: "paused",
+      base: false,
+    });
+    await provider.ensure(ID);
+    expect(log).toEqual(["start"]);
+    provider.close();
+  });
+
+  test("is left alone while it runs", async () => {
+    const { provider, log } = vmFrom({
+      from: "studio-sandbox-old",
+      state: "running",
+      base: true,
+    });
+    await provider.ensure(ID);
+    expect(log).toEqual([]);
+    provider.close();
+  });
+
+  test("a paused VM on this image's base is resumed", async () => {
+    const opts = { from: "", state: "paused", base: true };
+    const { provider, log, base } = vmFrom(opts);
+    opts.from = base;
+    await provider.ensure(ID);
+    expect(log).toEqual(["start"]);
+    provider.close();
+  });
+});
+
 describe("repo snapshots", () => {
   const TOKEN = "ghs_secret";
   const CLONE_URL = `https://x-access-token:${TOKEN}@github.com/acme/site.git`;
