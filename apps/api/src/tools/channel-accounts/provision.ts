@@ -3,8 +3,9 @@ import {
   channelAccountEmail,
   DEX_EMAIL,
 } from "@decocms/shared/auth/bot-account";
-import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import type { ToolName } from "@decocms/shared/tools/registry-metadata";
 import { dexUserId, ensureBotExtrasRole } from "@/auth/bot-role";
 import { placeProvisionedOrgPlan } from "./provisioned-plan";
 import {
@@ -22,6 +23,7 @@ import {
   type ChannelAccountRef,
   ChannelAccountStorage,
 } from "@/storage/channel-accounts";
+import { PermissionRequestStorage } from "@/storage/permission-requests";
 import type { Database } from "@/storage/types";
 import {
   type DmChannelDeps,
@@ -63,12 +65,14 @@ export class ChannelAccountEmailTakenError extends Error {
 /**
  * Gives a channel account that has no Studio user one: a provisional user
  * (an identity only, with no login), a new organization it owns, Dex as a
- * member there with the bot role, and the `channel_accounts` row. Runs in that
+ * member there with the bot role (its `bot-extras` holding
+ * `FOUNDER_DEX_TOOLS`), and the `channel_accounts` row. Runs in that
  * org act as Dex; the provisional user never runs anything.
  *
  * Idempotent per account. A second call returns the existing mapping with
- * `created: false`, and restores Dex's membership when the mapping is still a
- * provisional user's. A mapping to a real user is returned as it is. Calls for
+ * `created: false`, and restores Dex's membership and tools when the mapping
+ * is still a provisional user's. A mapping to a real user is returned as it
+ * is. Calls for
  * one account are serialized by an advisory lock, and each step finds what an
  * interrupted earlier call left before creating anything.
  *
@@ -338,6 +342,20 @@ function orgBaseName(accountName: string): string {
   return /\p{L}/u.test(first) ? first : "Workspace";
 }
 
+/**
+ * What Dex may do in a founder's org beyond the `bot` role: open a pull
+ * request on the org's repository and merge it (`changes:propose` and
+ * `changes:publish`). In the org's `bot-extras`, not in `bot`: Dex is a
+ * member of every org. Merging only once the founder approves is Dex's
+ * instruction, not a grant. Migration 320 gave the orgs provisioned before.
+ */
+export const FOUNDER_DEX_TOOLS: readonly ToolName[] = [
+  "CHANGE_REQUEST_MERGE",
+  "CHANGE_REQUEST_OPEN",
+  "REPOSITORY_COMMIT_FILES",
+  "REPOSITORY_READ_FILE",
+];
+
 async function addDex(
   db: Kysely<Database>,
   authApi: AuthOrganizationApi,
@@ -345,6 +363,11 @@ async function addDex(
   organizationId: string,
 ): Promise<void> {
   await ensureBotExtrasRole(db, organizationId);
+  await new PermissionRequestStorage(db).addToRole(
+    organizationId,
+    BOT_EXTRAS_ROLE,
+    { self: [...FOUNDER_DEX_TOOLS] },
+  );
   await addMemberIdempotent(authApi, dexId, organizationId, BOT_MEMBER_ROLE);
 }
 

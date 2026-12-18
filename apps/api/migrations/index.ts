@@ -55,6 +55,7 @@ import * as migration316alertemailfilters from "./316-alert-email-filters";
 import * as migration317mcpoauthprovider from "./317-mcp-oauth-provider";
 import * as migration318channelfollowups from "./318-channel-follow-ups";
 import * as migration319morningfollowups from "./319-morning-follow-ups";
+import * as migration320founderdexprtools from "./320-founder-dex-pr-tools";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -673,6 +674,7 @@ const migrations: Record<string, Migration> = {
   "317-mcp-oauth-provider": migration317mcpoauthprovider,
   "318-channel-follow-ups": migration318channelfollowups,
   "319-morning-follow-ups": migration319morningfollowups,
+  "320-founder-dex-pr-tools": migration320founderdexprtools,
 };
 
 export default migrations;
