@@ -43,7 +43,7 @@ import {
 } from "@/jira/dbos-jira-channel";
 import { enqueueJiraBackfill } from "@/jira/dbos-jira-channel-sync";
 import { issueUrl } from "@/jira/issue-prompt";
-import { parseWebhookTransition } from "@/jira/trigger";
+import { parseWebhookTransition } from "@/jira/webhook-transition";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { Database, OrgJiraIntegration } from "@/storage/types";
 import { taskRunContextStore } from "@/tools/task-board/task-run-context";

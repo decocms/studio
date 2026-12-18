@@ -40,7 +40,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { enqueueJiraSettle } from "@/jira/dbos-jira-trigger-sweep";
-import { parseWebhookTransition } from "@/jira/trigger";
+import { parseWebhookTransition } from "@/jira/webhook-transition";
 import { createAutomationsStorage } from "@/storage/automations";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
