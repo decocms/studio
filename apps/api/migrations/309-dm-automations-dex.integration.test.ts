@@ -18,6 +18,7 @@ import { ChannelsStorage } from "../src/storage/channels";
 import {
   DM_CUTOVER_AT,
   DM_CUTOVER_PENDING,
+  setDmCutoverForTest,
   triggerStartsAt,
 } from "../src/tools/channel-accounts/dm-channel";
 import { up as up309 } from "./309-dm-automations-dex";
@@ -34,6 +35,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   let n = 0;
 
   beforeEach(async () => {
+    // As when the migration ran: before the cutover.
+    setDmCutoverForTest(Date.now() + 60_000);
     database ??= await connectTestPgDatabase();
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
@@ -53,6 +56,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   });
 
   afterAll(async () => {
+    setDmCutoverForTest(null);
     await closeTestPgDatabase(database);
   });
 
@@ -172,7 +176,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     expect(automation).toMatchObject({
       active: true,
       created_by: DEX,
-      created_at: DM_CUTOVER_AT,
+      created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
       connection_ids: [channel],
@@ -304,6 +308,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   });
 
   it("a trigger stamped pending starts at the cutover the code names now", () => {
+    setDmCutoverForTest(null);
     expect(triggerStartsAt(DM_CUTOVER_PENDING)).toBe(Date.parse(DM_CUTOVER_AT));
     expect(triggerStartsAt("2026-01-02T03:04:05.000Z")).toBe(
       Date.parse("2026-01-02T03:04:05.000Z"),
