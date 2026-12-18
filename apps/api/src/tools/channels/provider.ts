@@ -72,12 +72,14 @@ export interface ChannelProvider {
   callTool(call: ProviderCall): Promise<unknown>;
   /**
    * An org's MCP connection was just authorized (its OAuth token saved);
-   * `app` names the flow that did it, when the connection can't tell.
+   * `app` names the flow that did it, when the connection can't tell, and
+   * `name` what was connected, when it isn't a connection (a repository).
    */
   onConnected?(
     organizationId: string,
     connectionId: string,
     app?: string,
+    name?: string,
   ): Promise<void>;
   /**
    * A native source that receives webhooks
@@ -172,10 +174,11 @@ export async function announceConnected(
   organizationId: string,
   connectionId: string,
   app?: string,
+  name?: string,
 ): Promise<void> {
   await Promise.all(
     CHANNEL_SOURCES.map((source) =>
-      providerOf(source).onConnected?.(organizationId, connectionId, app),
+      providerOf(source).onConnected?.(organizationId, connectionId, app, name),
     ),
   );
 }
