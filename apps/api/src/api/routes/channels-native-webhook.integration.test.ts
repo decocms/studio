@@ -37,6 +37,7 @@ function exampleProvider(handled: unknown[], failNext: { on: boolean }) {
     runtime: "native",
     credential: "org-integration",
     actions: {},
+    events: [],
     ready: async () => {},
     listTools: async () => [],
     callTool: async () => {

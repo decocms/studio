@@ -432,6 +432,7 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_MESSAGE_SEARCH",
   "CHANNELS_MESSAGE_FEED",
   "CHANNELS_ACTION_LIST",
+  "CHANNELS_EVENT_LIST",
   "CHANNELS_ACTION_CALL",
   "CHANNELS_ACTION_SEND",
   "CHANNELS_FOLLOW_UP_SCHEDULE",
@@ -2003,6 +2004,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Connections",
   },
   {
+    name: "CHANNELS_EVENT_LIST",
+    description: "List the events a channel connection emits",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_ACTION_CALL",
     description: "Run a channel worker's setup action",
     category: "Connections",
@@ -2679,6 +2685,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_MESSAGE_SEARCH",
       "CHANNELS_MESSAGE_FEED",
       "CHANNELS_ACTION_LIST",
+      "CHANNELS_EVENT_LIST",
       "CHANNELS_LABEL_LIST",
     ],
   },

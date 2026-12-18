@@ -108,6 +108,14 @@ export type ChannelMessageTriggerConfig = z.infer<
   typeof ChannelMessageTriggerConfigSchema
 >;
 
+/**
+ * The params of a `channel_event` trigger on `message`: the
+ * `channel_message` config without `connection_ids`, since the trigger's
+ * `connection_id` names its one connection.
+ */
+export const ChannelMessageEventParamsSchema =
+  ChannelMessageTriggerConfigSchema.omit({ connection_ids: true });
+
 /** A message as the filter sees it. */
 export interface ChannelMessageFacts {
   /** The connection holding its conversation. */

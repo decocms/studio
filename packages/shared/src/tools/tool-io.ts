@@ -1094,6 +1094,19 @@ export interface StudioToolIO {
       owner: { email: string; name: string | null; you: boolean } | null;
     };
   };
+  CHANNELS_EVENT_LIST: {
+    input: { connection_id: string };
+    output: {
+      events: {
+        type: string;
+        label: string;
+        description: string;
+        exclusive: boolean;
+        emitted: boolean;
+        params_schema: unknown;
+      }[];
+    };
+  };
   CHANNELS_ACTION_CALL: {
     input: {
       connection_id: string;
@@ -8342,7 +8355,8 @@ export interface StudioToolIO {
             | "jira_transition"
             | "github_pull_request"
             | "alert_opened"
-            | "channel_message";
+            | "channel_message"
+            | "channel_event";
           cron_expression: string | null;
           connection_id: string | null;
           event_type: string | null;
@@ -8430,11 +8444,12 @@ export interface StudioToolIO {
         | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_message";
+        | "channel_message"
+        | "channel_event";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
       event_type?: string | undefined;
-      params?: Record<string, string> | undefined;
+      params?: Record<string, unknown> | undefined;
       column_key?:
         | "done"
         | "triage"
@@ -8472,7 +8487,8 @@ export interface StudioToolIO {
         | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_message";
+        | "channel_message"
+        | "channel_event";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
     };
