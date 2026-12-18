@@ -99,6 +99,11 @@ export default defineConfig({
             find: /^@\/hooks\/use-hide-default-blog-blocks$/,
             replacement: stub("use-hide-default-blog-blocks.ts"),
           },
+          // The new media flow's org flag, read via useProjectContext(): off unless a spec turns it on.
+          {
+            find: /^@\/hooks\/use-vtex-media-upload$/,
+            replacement: stub("use-vtex-media-upload.ts"),
+          },
           // Editor uploads PUT to the org filesystem via useProjectContext(), which a bare mount lacks.
           {
             find: /^@\/components\/markdown-editor\/use-file-upload$/,

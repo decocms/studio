@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/experimental-ct-react";
 import { FieldHarness } from "../harness/field-harness";
 import { readFormValue } from "../harness/ct-utils";
+import { VTEX_MEDIA_UPLOAD_KEY } from "../harness/stubs/use-vtex-media-upload";
 import type { SchemaProperty } from "@/components/sections-editor/resolve-schema";
 
 const FILE_SCHEMA: SchemaProperty = {
@@ -267,4 +268,73 @@ test("file: plain (non-video) files expose no ⋮ media-options menu", async ({
   await expect(
     component.getByRole("button", { name: "Media options" }),
   ).toHaveCount(0);
+});
+
+test("video: without the media flag a YouTube link keeps the old field", async ({
+  mount,
+}) => {
+  const component = await mount(
+    <FieldHarness
+      schema={VIDEO_SCHEMA}
+      label="Clip"
+      path="clip"
+      initialValue="https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+    />,
+  );
+
+  await expect(component.locator("iframe")).toHaveCount(0);
+  await expect(component.getByLabel("Clip")).toHaveAttribute(
+    "placeholder",
+    "https://...",
+  );
+});
+
+// ── VTEX media upload flow ──────────────────────────────────────────────────
+
+test.describe("with the media flag on", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.evaluate((key) => {
+      localStorage.setItem(key, "true");
+    }, VTEX_MEDIA_UPLOAD_KEY);
+  });
+
+  test("video: the empty URL input says a YouTube or Vimeo link works", async ({
+    mount,
+  }) => {
+    const component = await mount(
+      <FieldHarness schema={VIDEO_SCHEMA} label="Clip" path="clip" />,
+    );
+
+    await expect(component.getByLabel("Clip")).toHaveAttribute(
+      "placeholder",
+      "YouTube, Vimeo or URL",
+    );
+  });
+
+  test("video: a YouTube link previews in the player, without CDN options", async ({
+    mount,
+  }) => {
+    const component = await mount(
+      <FieldHarness
+        schema={VIDEO_SCHEMA}
+        label="Clip"
+        path="clip"
+        initialValue="https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+      />,
+    );
+
+    await expect(component.locator("iframe")).toHaveAttribute(
+      "src",
+      "https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ",
+    );
+    // YouTube's player stays blank in an opaque origin.
+    await expect(component.locator("iframe")).toHaveAttribute(
+      "sandbox",
+      /\ballow-same-origin\b/,
+    );
+    await expect(component.locator("video")).toHaveCount(0);
+    await expect(
+      component.getByRole("button", { name: "Media options" }),
+    ).toHaveCount(0);
+  });
 });

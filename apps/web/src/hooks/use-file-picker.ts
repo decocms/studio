@@ -14,8 +14,17 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useT } from "@/i18n/use-t.ts";
 import { useStudioTools } from "@/lib/studio-tools";
+import { optimizeUpload } from "@/components/file-picker/optimize-media";
 import { KEYS } from "../lib/query-keys";
+import { useVtexMediaUpload } from "./use-vtex-media-upload";
+import {
+  dismissUploadToast,
+  toastUploadOutcome,
+  toastVideoProgress,
+  type VtexUploadOutcome,
+} from "./upload-toasts";
 
 export interface PickerObject {
   key: string;
@@ -77,6 +86,75 @@ export interface UploadResult {
   publicUrl: string;
   contentType: string;
   size: number;
+  vtex?: VtexUploadOutcome;
+}
+
+class UploadError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+  ) {
+    super(message);
+  }
+}
+
+/** A refusal of the file itself, which another bucket would refuse too. */
+const REFUSES_THE_FILE = new Set([400, 411, 413]);
+
+/** The upload route's cap (`MAX_UPLOAD_BYTES` in the API). */
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+interface UploadInput {
+  configId: string;
+  file: File;
+  /** Overwrite this existing key instead of creating a new one. */
+  replaceKey?: string;
+  virtualMcpId?: string | null;
+  fallbackConfigId?: string | null;
+}
+
+async function postUpload(
+  orgSlug: string,
+  input: UploadInput,
+): Promise<UploadResult> {
+  const contentType = input.file.type || "application/octet-stream";
+  const params = new URLSearchParams(
+    input.replaceKey
+      ? { replace: input.replaceKey }
+      : { filename: input.file.name },
+  );
+  if (input.virtualMcpId) params.set("project", input.virtualMcpId);
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/${encodeURIComponent(orgSlug)}/file-configs/${encodeURIComponent(input.configId)}/upload?${params}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": contentType },
+        body: input.file,
+      },
+    );
+  } catch (err) {
+    throw new UploadError(
+      `Upload failed: ${err instanceof Error ? err.message : String(err)}`,
+      null,
+    );
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const parsed = JSON.parse(text) as { message?: string };
+      if (parsed.message) message = parsed.message;
+    } catch {
+      if (text) message = text.slice(0, 200);
+    }
+    throw new UploadError(`Upload failed: ${message}`, response.status);
+  }
+
+  return (await response.json()) as UploadResult;
 }
 
 /**
@@ -89,44 +167,84 @@ export interface UploadResult {
  * The file is sent as the raw POST body (NOT multipart) so the server
  * can stream it straight to S3 via `@aws-sdk/lib-storage` without ever
  * buffering the full payload — necessary for the 100 MB cap.
+ *
+ * `fallbackConfigId` is the site's managed bucket when the upload targets a
+ * client's own one: if that bucket fails, the same file goes there instead, so
+ * an upload is never lost to a misconfigured bucket. `virtualMcpId` lets the
+ * server send an image up to 4 MB or an MP4 up to 30 MB to the project's VTEX store first.
+ *
+ * A new file is optimized first (see `optimize-media.ts`). When it may reach
+ * VTEX, its image format is one VTEX resizes; a replace keeps its bytes, since
+ * the object it overwrites fixes the type.
+ *
+ * All of this needs the project's VTEX media uploads on
+ * (`metadata.vtexMediaUpload`). Off, the file goes as picked to the chosen
+ * bucket only, as before.
  */
 export function useFilePickerUpload() {
   const { org } = useProjectContext();
+  const t = useT();
+  const mediaFlow = useVtexMediaUpload();
 
-  return useMutation({
-    mutationFn: async (input: {
-      configId: string;
-      file: File;
-      /** Overwrite this existing key instead of creating a new one. */
-      replaceKey?: string;
-    }): Promise<UploadResult> => {
-      const contentType = input.file.type || "application/octet-stream";
-      const target = input.replaceKey
-        ? `replace=${encodeURIComponent(input.replaceKey)}`
-        : `filename=${encodeURIComponent(input.file.name)}`;
-
-      const response = await fetch(
-        `/api/${encodeURIComponent(org.slug)}/file-configs/${encodeURIComponent(input.configId)}/upload?${target}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": contentType },
-          body: input.file,
+  async function upload(input: UploadInput): Promise<UploadResult> {
+    if (!mediaFlow) {
+      return postUpload(org.slug, {
+        configId: input.configId,
+        file: input.file,
+        replaceKey: input.replaceKey,
+      });
+    }
+    if (!input.replaceKey) {
+      let shown = -1;
+      const file = await optimizeUpload(
+        input.file,
+        input.virtualMcpId ? "vtex" : "bucket",
+        (progress) => {
+          const percent = Math.floor(progress * 100);
+          if (percent !== shown) toastVideoProgress(t, (shown = percent));
         },
       );
-
-      if (!response.ok) {
-        const text = await response.text().catch(() => "");
-        let message = `${response.status} ${response.statusText}`;
-        try {
-          const parsed = JSON.parse(text) as { message?: string };
-          if (parsed.message) message = parsed.message;
-        } catch {
-          if (text) message = text.slice(0, 200);
-        }
-        throw new Error(`Upload failed: ${message}`);
+      input = { ...input, file };
+    }
+    if (input.file.size > MAX_UPLOAD_BYTES) {
+      throw new UploadError(
+        t("filePicker.upload.tooLarge", { name: input.file.name }),
+        413,
+      );
+    }
+    let result: UploadResult;
+    let bucketRefused = false;
+    try {
+      result = await postUpload(org.slug, input);
+    } catch (err) {
+      const fallback = input.fallbackConfigId;
+      if (
+        !fallback ||
+        fallback === input.configId ||
+        input.replaceKey ||
+        (err instanceof UploadError &&
+          err.status !== null &&
+          REFUSES_THE_FILE.has(err.status))
+      ) {
+        throw err;
       }
+      result = await postUpload(org.slug, { ...input, configId: fallback });
+      bucketRefused = true;
+      // The bucket's own error is for whoever configures it, not the toast.
+      console.warn("Bucket upload failed; saved to Studio storage:", err);
+    }
+    toastUploadOutcome(t, { vtex: result.vtex, bucketRefused });
+    return result;
+  }
 
-      return (await response.json()) as UploadResult;
+  return useMutation({
+    mutationFn: async (input: UploadInput): Promise<UploadResult> => {
+      try {
+        return await upload(input);
+      } catch (err) {
+        dismissUploadToast();
+        throw err;
+      }
     },
   });
 }

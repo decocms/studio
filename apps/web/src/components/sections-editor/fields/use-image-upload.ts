@@ -2,9 +2,13 @@ import { useVirtualMCP } from "@/sdk/hooks/use-virtual-mcp";
 import { useState } from "react";
 import { toast } from "sonner";
 import { LAST_CONFIG_KEY } from "@/components/file-picker/file-picker-dialog";
-import { matchSiteSlugConfig } from "@/components/file-picker/match-site-slug-config";
+import {
+  managedSiteConfig,
+  matchSiteSlugConfig,
+} from "@/components/file-picker/match-site-slug-config";
 import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
+import { useVtexMediaUpload } from "@/hooks/use-vtex-media-upload";
 import { useT } from "@/i18n/use-t.ts";
 import { resolveTargetConfigId } from "./resolve-target-config-id";
 
@@ -62,13 +66,19 @@ export function useImageUpload({
   const explicitConfigId = project?.metadata?.assetStorageConfigId;
   const configsQuery = useFileConfigsQuery({ enabled: !serveUpload });
   const upload = useFilePickerUpload();
+  const mediaFlow = useVtexMediaUpload();
   const [isDragging, setIsDragging] = useState(false);
   const lockedConfig = matchSiteSlugConfig(
     configsQuery.data?.configs ?? [],
     siteSlug,
     explicitConfigId,
+    mediaFlow,
   );
   const lockedConfigId = lockedConfig?.id ?? null;
+  const fallbackConfigId = mediaFlow
+    ? (managedSiteConfig(configsQuery.data?.configs ?? [], siteSlug)?.id ??
+      null)
+    : null;
 
   async function handleFiles(files: FileList | File[] | null) {
     if (!files) return;
@@ -109,6 +119,8 @@ export function useImageUpload({
       const result = await upload.mutateAsync({
         configId: targetConfigId,
         file: list[0]!,
+        virtualMcpId,
+        fallbackConfigId,
       });
       const uploaded = httpUrl(result.publicUrl);
       if (!uploaded) {
@@ -136,6 +148,7 @@ export function useImageUpload({
     isDragging,
     isPending: upload.isPending,
     lockedConfigId,
+    fallbackConfigId,
     handleFiles,
     dropProps: {
       onDragOver: (e: React.DragEvent) => {
