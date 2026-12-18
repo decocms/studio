@@ -78,6 +78,9 @@ export type RunIdentity =
       organization?: string;
       /** The run reaches the org connections its dispatcher may use. */
       reachesOrgConnections: boolean;
+      /** Its own role decides which, not a person's: Dex, in a founder's
+       *  direct chat. */
+      withItsOwnRole?: boolean;
     };
 
 const MAX_NAME_CHARS = 80;
@@ -129,8 +132,11 @@ export function runIdentityParagraph(identity: RunIdentity): string {
         ? `You are the general assistant of ${organization}.`
         : "You are this organization's general assistant.",
       identity.reachesOrgConnections
-        ? "You can reach the organization's connections that the person you " +
-          `are talking to can use: ${connectionTools("their")}.`
+        ? "You can reach the organization's connections that " +
+          (identity.withItsOwnRole
+            ? "your own role here may use"
+            : "the person you are talking to can use") +
+          `: ${connectionTools("their")}.`
         : null,
     ]
       .filter(Boolean)
@@ -178,7 +184,8 @@ export function resolveRunIdentity(args: {
   /** The Studio tools the run's key carries. */
   selfTools: readonly string[];
 }): RunIdentity | null {
-  if (!args.homeChat && isUnattendedRun(args)) return null;
+  const unattended = isUnattendedRun(args);
+  if (!args.homeChat && unattended) return null;
   const organization = args.organization.name ?? args.organization.slug;
   const viaStudio = (connections: readonly { id: string }[]) =>
     args.selfTools.includes("CONNECTION_TOOLS_SEARCH") &&
@@ -189,6 +196,7 @@ export function resolveRunIdentity(args: {
       kind: "home",
       organization,
       reachesOrgConnections: args.homeChat && viaStudio(args.connections),
+      ...(unattended ? { withItsOwnRole: true } : {}),
     };
   }
   const title = args.agent?.title?.trim();

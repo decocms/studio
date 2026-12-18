@@ -414,13 +414,24 @@ describe("resolveRunIdentity", () => {
     }
   });
 
-  test("a triggered or automation run given the org's connections is told how to reach them", () => {
+  test("a triggered or automation run given the org's connections is told how to reach them, with its own role", () => {
+    const paragraph = (run: Args) => {
+      const identity = resolveRunIdentity(run);
+      if (!identity) throw new Error("no identity");
+      return runIdentityParagraph(identity);
+    };
+    const attended = paragraph(homeRun);
+    expect(attended).toContain("the person you are talking to can use: find");
     for (const run of [
       { runClass: "new_task" },
       { thread: { ...chat, metadata: { [AUTOMATION_THREAD_KEY]: "auto_1" } } },
     ]) {
-      expect(resolveRunIdentity({ ...homeRun, ...run })).toEqual(
-        resolveRunIdentity(homeRun),
+      // Only whose access it is changes: the same tools, called the same way.
+      expect(paragraph({ ...homeRun, ...run })).toBe(
+        attended.replace(
+          "the person you are talking to can use",
+          "your own role here may use",
+        ),
       );
     }
   });
