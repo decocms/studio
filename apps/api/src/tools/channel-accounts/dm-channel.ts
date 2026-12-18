@@ -337,7 +337,7 @@ const onlyToolsSpeak = (connectionId: string, chat: string) =>
 
 /** A run whose final text Studio sends (`dm-answer.ts`). */
 const finalTextSpeaks = (connectionId: string, chat: string) =>
-  `Your final text is your answer: when your turn ends, Studio sends it to this chat, as the instructions say of the bot passing it on. Send with ${dmSendCall(connectionId, chat)} only what has to come before it: a short note before long work, or an image. Don't repeat in the final text what you already sent. When what you sent was already the whole answer, or no answer is due, end with only "[sem-dados]" and nothing more is sent.`;
+  `Your final text is what the founder receives: when your turn ends, Studio sends it to this chat, as the instructions say of the bot passing it on. So don't send the answer with send_message: use it only for an image, or for a short note before long work, with ${dmSendCall(connectionId, chat)}. When there is nothing more to say, end with "[sem-dados]".`;
 
 /** The instructions of Dex's DM automation as its turn is told them now: one
  *  made before `dm-answer.ts` says its final text reaches nobody. Anything a

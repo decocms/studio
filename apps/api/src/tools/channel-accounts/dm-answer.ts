@@ -1,8 +1,8 @@
 /**
- * Studio sends a founder the answer of each turn of Dex's DM automation: the
- * text the turn ends with, or the question it stopped on, through the chat's
- * channel as Dex. Without this, a model that just answers in text leaves the
- * founder hearing nothing.
+ * Studio sends a founder the final text of each turn of Dex's DM automation,
+ * and the question it stopped on, through the chat's channel as Dex: what the
+ * channels worker does for the runs it posts, and what Dex's instructions
+ * assume.
  *
  * Only Studio's own turns (`chmsg-…`): a run the channels worker posted on
  * the thread (an event, a replay) is the worker's to deliver. A failed run
@@ -29,18 +29,14 @@ import {
   noticeDmRunFailed,
 } from "./dm-channel";
 
-/** What the worker reads in an answer (apps/whatsapp/src/ask.ts): the line
- *  that says nothing is to be said, choices, a link button, a new message. */
-const QUIET = /^[ \t]*\[sem-dados\]/im;
-const CHOICE = /^\s*\[(?:opção|opcao|option)\]/im;
-const BUTTON = /^\s*\[(?:opção|opcao|option|link)\]/im;
-const NEW_MESSAGE = /^[ \t]*---[ \t]*$/m;
+/** "Nothing more to say" (the worker's `noDataOf`, apps/whatsapp/src/ask.ts).
+ *  What follows it is for the team, never for the founder. */
+const QUIET = /\[sem-dados\]/i;
+
+const cutQuiet = (text: string) => text.split(QUIET, 1)[0]!.trim();
 
 /** The channel's limit on one send is 4096. */
 const MAX_SEND_CHARS = 4_000;
-
-/** Shorter than this, text found inside another is a coincidence. */
-const MIN_REPEAT_CHARS = 20;
 
 interface AnswerPart {
   type: string;
@@ -52,41 +48,25 @@ interface AnswerPart {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 
-/** The words alone, so quoting, markdown and escaped newlines don't count. */
-const words = (text: string) =>
-  text
-    .replace(/\\n/g, " ")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]/gu, "");
+const isPendingAsk = (part: AnswerPart) =>
+  part.type === "tool-user_ask" && part.state === "input-available";
 
-/** A message the turn sent to this chat itself, as a call of its own. */
+/** The arguments of what the turn sent to this chat itself, by a direct call
+ *  the channel took. */
 function sentBy(
   part: AnswerPart,
   chat: string,
-): { text: string; image: boolean } | null {
+): Record<string, unknown> | null {
   if (part.type !== "tool-CHANNELS_ACTION_SEND") return null;
   if (part.state !== "output-available") return null;
-  const input = record(part.input);
-  const args = record(input.arguments);
-  if (input.tool !== "send_message" || args.group_jid !== chat) return null;
-  return {
-    text: typeof args.text === "string" ? args.text : "",
-    image: !!args.image_path,
-  };
+  const args = record(record(part.input).arguments);
+  return args.group_jid === chat || args.chat === chat ? args : null;
 }
 
-/** Anything sent through a channel: alone, or inside a larger command. */
-const sentAnything = (part: AnswerPart) =>
-  part.state === "output-available" &&
-  (part.type === "tool-CHANNELS_ACTION_SEND" ||
-    /tools call[^;&|]*CHANNELS_ACTION_SEND/.test(
-      JSON.stringify(part.input ?? ""),
-    ));
-
 /** The question the turn stopped on, its choices as the channel's buttons. */
-function questionOf(part: AnswerPart | undefined): string | null {
+function questionOf(part: AnswerPart | undefined): string {
   const { prompt, type, options } = record(part?.input);
-  if (typeof prompt !== "string" || !prompt.trim()) return null;
+  if (typeof prompt !== "string" || !prompt.trim()) return "";
   const choices =
     type === "confirm"
       ? ["Sim", "Não"]
@@ -96,99 +76,56 @@ function questionOf(part: AnswerPart | undefined): string | null {
   return [prompt.trim(), ...choices.map((c) => `[opção] ${c}`)].join("\n");
 }
 
+const spaced = (text: string) => text.replace(/\s+/g, " ").trim();
+
 /**
- * What Studio still has to send for a turn, from its parts; null when there
- * is nothing.
+ * What Studio sends for a turn, from its parts; null for nothing.
  *
- * The answer is what the model wrote after its last tool call, as the worker
- * reads it, cut at a `[sem-dados]` line: that one says to stay quiet, and
- * what follows is for the team. What the turn already sent decides the rest:
+ * As the worker reads an answer: the text written after the last tool call,
+ * cut at `[sem-dados]`, then the question it stopped on. With neither, the
+ * last text it wrote. A turn that wrote nothing and sent nothing to the chat
+ * tells the founder it failed, as a failed run does.
  *
- * - A message repeated in the final text is taken out of it.
- * - The final text is dropped when the turn already answered by itself: it
- *   sent choices, or its last act was sending a text at least as long as
- *   what it wrote next ("Respondi ao founder."). A final text with buttons
- *   of its own is an answer whatever came before.
- * - Otherwise what was sent was said on the way (a note before the work, an
- *   image), and the final text is the answer.
+ * Only a text the turn sent word for word itself is not sent again: whether
+ * something else it sent was already the answer is the model's to say, with
+ * `[sem-dados]`.
  *
- * A turn that ends without text says the last thing it wrote since it last
- * sent something; one that neither wrote nor sent anything tells the founder
- * it failed, as a failed run does.
- *
- * `said`: what Studio sent already for the turn (`createDmAnswerer`).
+ * `said`: what Studio sent already while the run went on (`onRunAnswer`),
+ * taken out of the text as the worker does.
  */
 export function dmAnswerOf(
   parts: readonly AnswerPart[],
   chat: string,
   said: readonly string[] = [],
 ): string | null {
-  const isText = (p: AnswerPart) => p.type === "text" && !!p.text?.trim();
-  const isAsk = (p: AnswerPart) =>
-    p.type === "tool-user_ask" && p.state === "input-available";
-  const isTool = (p: AnswerPart) => p.type.startsWith("tool-") && !isAsk(p);
+  const texts = (from: number) =>
+    parts
+      .slice(from)
+      .flatMap((p) => (p.type === "text" && p.text?.trim() ? [p.text] : []));
+  const lastTool = parts.findLastIndex(
+    (p) => p.type.startsWith("tool-") && !isPendingAsk(p),
+  );
+  const question = questionOf(parts.findLast(isPendingAsk));
+  const written =
+    texts(lastTool + 1).join("\n") || (question ? "" : (texts(0).at(-1) ?? ""));
+  const unsaid = said.reduce(
+    (text, t) => text.replace(t, ""),
+    cutQuiet(written),
+  );
 
   const sent = parts.flatMap((p) => sentBy(p, chat) ?? []);
-  const heard = [...said, ...sent.map((s) => s.text)].map(words);
-  // A message sent inside a larger command is only known by its words there.
-  const commands = parts
-    .filter((p) => sentAnything(p) && !sentBy(p, chat))
-    .map((p) => words(JSON.stringify(p.input)));
-  const repeated = (text: string) => {
-    const w = words(text);
-    if (!w) return false;
-    return (
-      heard.includes(w) ||
-      (w.length >= MIN_REPEAT_CHARS &&
-        [...heard, ...commands].some((h) => h.includes(w)))
-    );
-  };
-  const fresh = (texts: string[]) =>
-    texts
-      .map((text) =>
-        text
-          .split(NEW_MESSAGE)
-          .filter((message) => message.trim() && !repeated(message))
-          .join("\n---\n"),
-      )
-      .filter(Boolean)
-      .join("\n")
-      .trim();
-
-  const lastTool = parts.findLastIndex(isTool);
-  const after = parts.slice(lastTool + 1).filter(isText);
-  const written = after.map((p) => p.text!).join("\n");
-  const quiet = written.search(QUIET);
-  let answer = fresh(
-    quiet < 0 ? after.map((p) => p.text!) : [written.slice(0, quiet)],
+  const repeated = new Set(
+    sent.flatMap((args) =>
+      typeof args.text === "string" ? [spaced(args.text)] : [],
+    ),
   );
-
-  const asked = questionOf(parts.findLast(isAsk));
-  if (asked) {
-    const question = repeated(asked) ? "" : asked;
-    return [answer, question].filter(Boolean).join("\n\n") || null;
-  }
-
-  const lastCall = parts[lastTool];
-  const last = lastCall ? sentBy(lastCall, chat) : null;
-  if (
-    answer &&
-    !BUTTON.test(answer) &&
-    (sent.some((s) => CHOICE.test(s.text)) ||
-      (last && !last.image && answer.length <= last.text.length))
-  ) {
-    answer = "";
-  }
-  if (answer || quiet >= 0 || after.length > 0) return answer || null;
-
-  const lastSent = parts.findLastIndex(sentAnything);
-  const earlier = parts.slice(lastSent + 1).findLast(isText)?.text ?? "";
-  const cut = earlier.search(QUIET);
-  if (cut >= 0) return fresh([earlier.slice(0, cut)]) || null;
-  return (
-    fresh([earlier]) ||
-    (lastSent >= 0 || said.length > 0 ? null : DM_RUN_FAILED_TEXT)
-  );
+  const answer = [unsaid.trim(), question]
+    .filter((text) => text && !repeated.has(spaced(text)))
+    .join("\n\n");
+  if (answer) return answer;
+  return question || texts(0).length > 0 || sent.length > 0
+    ? null
+    : DM_RUN_FAILED_TEXT;
 }
 
 /** A turn's parts: what the assistant wrote after its message, up to the
@@ -311,7 +248,8 @@ interface DmRun {
 /** The projector's two hooks for Dex's DM automation. Neither throws. */
 export function createDmAnswerer(deps: DmAnswerDeps): {
   /** A turn the run goes on from (it waits on background work) ended with
-   *  this text: sent now, not when the work ends. */
+   *  this text: sent now, and not again at the end, as the worker does
+   *  (`early`, apps/whatsapp/src/run-wait.ts). */
   onRunAnswer: (run: DmRun & { text: string }) => void;
   onRunEnded: (run: DmRun & { status: RunEndStatus }) => Promise<void>;
 } {
@@ -371,10 +309,7 @@ export function createDmAnswerer(deps: DmAnswerDeps): {
         key,
         before.then(async (said) => {
           try {
-            const quiet = run.text.search(QUIET);
-            const text = (
-              quiet < 0 ? run.text : run.text.slice(0, quiet)
-            ).trim();
+            const text = cutQuiet(run.text);
             const chat = text ? await chatOf(run) : null;
             if (!chat) return said;
             const id = createHash("sha256")

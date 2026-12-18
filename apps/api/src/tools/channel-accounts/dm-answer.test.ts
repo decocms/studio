@@ -28,114 +28,65 @@ const work = bash("bun run build");
 
 describe("dmAnswerOf", () => {
   const cases: [string, Parameters<typeof dmAnswerOf>[0], string | null][] = [
-    ["a plain answer", [text("São 12 pedidos.")], "São 12 pedidos."],
+    ["the final text", [text("São 12 pedidos.")], "São 12 pedidos."],
     [
       "only what comes after the last tool call",
       [text("Vou ver."), work, text("São 12."), text("Quer a lista?")],
       "São 12.\nQuer a lista?",
     ],
-    ["the quiet marker", [text("[sem-dados] fora do ar")], null],
-    ["the quiet marker in capitals", [work, text("  [SEM-DADOS]")], null],
     [
-      "an answer, without the note for the team under it",
-      [text("São 12.\n[sem-dados] faltou o frete")],
-      "São 12.",
-    ],
-    [
-      "an answer sent by the turn itself, then a remark on it",
-      [work, send({ text: "São 12 pedidos hoje." }), text("Respondi.")],
-      null,
-    ],
-    [
-      "an answer sent by the turn itself, then nothing",
-      [send({ text: "São 12 pedidos hoje." })],
-      null,
-    ],
-    [
-      "a note, the work, then a shorter answer",
+      "the final text, whatever longer message or choices the turn sent",
       [
-        send({ text: "Vou conferir no sistema, já volto." }),
-        work,
+        send({ text: "Vou conferir no sistema.\n[opção] Ok\n[opção] Pare" }),
         text("São 12."),
       ],
       "São 12.",
     ],
     [
-      "a note and the work in one command, then a shorter answer",
+      "the final text, though a command sent the same words",
       [
-        bash(
-          `decocms tools call CHANNELS_ACTION_SEND -d '{"text":"Vou conferir no sistema, já volto."}' && bun run build`,
-        ),
+        bash(`decocms tools call CHANNELS_ACTION_SEND -d '{"text":"São 12."}'`),
         text("São 12."),
       ],
       "São 12.",
     ],
     [
-      "a note, then straight a longer answer",
-      [send({ text: "Já vejo." }), text("São 12 pedidos desde ontem.")],
-      "São 12 pedidos desde ontem.",
+      "the final text, though part of it was sent",
+      [send({ text: "São 12." }), text("São 12. Quer a lista?")],
+      "São 12. Quer a lista?",
     ],
     [
-      "choices the turn sent itself, then more work and a remark",
+      "nothing, when the turn sent that very text",
       [
-        send({ text: "Qual?\n[opção] A\n[opção] B" }),
+        send({ text: "São 12.\n\nQuer a lista?" }),
         work,
-        text("Perguntei ao founder qual ele prefere."),
+        text(" São 12.\nQuer  a lista? "),
       ],
       null,
     ],
     [
-      "buttons of its own, after a longer message",
-      [
-        send({ text: "Aqui está tudo o que mudou no site hoje." }),
-        text("Publico?\n[opção] Sim\n[opção] Não"),
-      ],
-      "Publico?\n[opção] Sim\n[opção] Não",
-    ],
-    [
-      "an image, then its answer",
-      [
-        send({ text: "Sua nova vitrine, com o banner.", image_path: "/a.png" }),
-        text("Publico?"),
-      ],
-      "Publico?",
-    ],
-    [
-      "a refused send, then the answer",
-      [send({ text: "São 12 pedidos hoje." }, "output-error"), text("São 12.")],
+      "the final text, when its own send was refused",
+      [send({ text: "São 12." }, "output-error"), text("São 12.")],
       "São 12.",
     ],
     [
-      "a send to another chat, then the answer",
-      [send({ group_jid: "group-1", text: "São 12 pedidos." }), text("Feito.")],
-      "Feito.",
+      "the final text, when it was sent to another chat",
+      [send({ group_jid: "group-1", text: "São 12." }), text("São 12.")],
+      "São 12.",
     ],
+    ["nothing for the quiet marker", [text("[sem-dados] fora do ar")], null],
     [
-      "only the message not sent yet",
-      [
-        send({ text: "Mudei o banner da *home*." }),
-        work,
-        text("Mudei o banner da home.\n---\nQuer ver?"),
-      ],
-      "Quer ver?",
-    ],
-    [
-      "nothing it sent inside a command",
-      [
-        bash(
-          `decocms tools call CHANNELS_ACTION_SEND -d '{"text":"Mudei o banner.\\nQuer ver agora?"}'`,
-        ),
-        text("Mudei o banner.\nQuer ver agora?"),
-      ],
+      "nothing for the quiet marker, not an earlier text",
+      [text("Vou ver."), work, text("[SEM-DADOS]")],
       null,
     ],
     [
-      "a short answer whose letters are inside a longer message",
-      [send({ text: "Simples: já confiro." }), work, text("Sim")],
-      "Sim",
+      "the text before the quiet marker, never what follows",
+      [text("São 12. [sem-dados] faltou o frete\ne o estoque")],
+      "São 12.",
     ],
     [
-      "a choice it stopped on",
+      "the question it stopped on, after its text",
       [
         text("Olhei."),
         work,
@@ -145,17 +96,25 @@ describe("dmAnswerOf", () => {
       "Achei duas.\n\nQual?\n[opção] A\n[opção] B",
     ],
     [
-      "a confirmation it stopped on",
-      [ask({ prompt: "Publico?", type: "confirm" })],
+      "the question alone, not a text from before the work",
+      [text("Olhei."), work, ask({ prompt: "Publico?", type: "confirm" })],
       "Publico?\n[opção] Sim\n[opção] Não",
     ],
     [
-      "an open question it stopped on",
+      "an open question",
       [ask({ prompt: "Qual o nome da loja?", type: "text" })],
       "Qual o nome da loja?",
     ],
     [
-      "a question already answered is not asked again",
+      "nothing, when the turn sent that very question",
+      [
+        send({ text: "Publico?\n[opção] Sim\n[opção] Não" }),
+        ask({ prompt: "Publico?", type: "confirm" }),
+      ],
+      null,
+    ],
+    [
+      "not a question that was answered",
       [
         ask({ prompt: "Publico?", type: "confirm" }, "output-available"),
         text("Publicado."),
@@ -163,25 +122,36 @@ describe("dmAnswerOf", () => {
       "Publicado.",
     ],
     [
-      "the last thing it wrote, when it ends on a tool call",
-      [text("Salvei a sua ficha."), work],
-      "Salvei a sua ficha.",
+      "the last text it wrote, when it ends on a tool call",
+      [text("Vou ver."), work, text("Salvei a ficha."), work],
+      "Salvei a ficha.",
     ],
-    ["the failure notice, when nothing was said", [work], DM_RUN_FAILED_TEXT],
-    ["the failure notice, for an empty turn", [], DM_RUN_FAILED_TEXT],
     [
-      "nothing, when it only sent something",
+      "nothing, when it wrote nothing but sent an image",
       [send({ text: "Olha", image_path: "/a.png" }), work],
       null,
     ],
+    [
+      "nothing, when it wrote nothing but used another founder tool",
+      [
+        {
+          ...work,
+          type: "tool-CHANNELS_ACTION_SEND",
+          input: { tool: "daily_ready", arguments: { chat: CHAT } },
+        },
+      ],
+      null,
+    ],
+    ["the failure notice, when it did neither", [work], DM_RUN_FAILED_TEXT],
+    ["the failure notice, for an empty turn", [], DM_RUN_FAILED_TEXT],
   ];
   for (const [name, parts, expected] of cases) {
     test(name, () => expect(dmAnswerOf(parts, CHAT)).toBe(expected));
   }
 
   test("what Studio sent while the run went on is not sent again", () => {
-    const said = ["Estou gerando o banner agora."];
-    const before = text("Estou gerando o banner agora.");
+    const said = ["Estou gerando o banner."];
+    const before = text("Estou gerando o banner.");
     expect(dmAnswerOf([before, text("Pronto.")], CHAT, said)).toBe("Pronto.");
     expect(dmAnswerOf([before], CHAT, said)).toBeNull();
     expect(dmAnswerOf([before, work], CHAT, said)).toBeNull();
@@ -239,7 +209,9 @@ describe("withFinalTextAnswer", () => {
 
   test("replaces the old sentence only, keeping what a person wrote", () => {
     const now = withFinalTextAnswer(stored, "chan_v", CHAT);
-    expect(now).toStartWith("Antes. Your final text is your answer:");
+    expect(now).toStartWith(
+      "Antes. Your final text is what the founder receives:",
+    );
     expect(now).toEndWith(" For an image, depois.");
     expect(now).not.toContain("reaches nobody");
     expect(withFinalTextAnswer(now, "chan_v", CHAT)).toBe(now);
