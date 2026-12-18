@@ -674,10 +674,10 @@ export async function isDexDmRun(
   return !!channel;
 }
 
-/** What a founder reads when Dex's run on their chat fails: the worker's
- *  own words for one (`failureText`, apps/whatsapp/src/ask.ts). */
+/** What a founder reads when Dex's run on their chat fails. They don't know
+ *  Studio: nothing here names it or sends them there. */
 export const DM_RUN_FAILED_TEXT =
-  "Não consegui terminar isso no Studio. Já registrei o erro para o time olhar. Pode tentar de novo daqui a pouco?";
+  "Não consegui te responder agora. Pode me mandar de novo daqui a pouco?";
 
 export interface DmNoticeDeps {
   db: Kysely<Database>;
