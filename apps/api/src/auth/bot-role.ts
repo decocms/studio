@@ -39,13 +39,12 @@ export function assignableAdminRole(
 
 /**
  * What Dex may do in a founder's org beyond the `bot` role: open a pull
- * request on the org's repository and merge it (`changes:propose` and
- * `changes:publish`). In the org's `bot-extras`, not in `bot`: Dex is a
- * member of every org. Merging only once the founder approves is Dex's
- * instruction, not a grant. Migration 321 gave the orgs provisioned before.
+ * request on the org's repository (`changes:propose`). In the org's
+ * `bot-extras`, not in `bot`: Dex is a member of every org. Not merge it:
+ * nothing in Studio checks that the founder approved, and a merge publishes
+ * the site. Migration 321 gave the orgs provisioned before.
  */
 export const FOUNDER_DEX_TOOLS: readonly ToolName[] = [
-  "CHANGE_REQUEST_MERGE",
   "CHANGE_REQUEST_OPEN",
   "REPOSITORY_COMMIT_FILES",
   "REPOSITORY_READ_FILE",

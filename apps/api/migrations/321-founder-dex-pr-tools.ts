@@ -1,7 +1,7 @@
 /**
  * Provisioning now puts `FOUNDER_DEX_TOOLS` in a founder org's `bot-extras`
- * role, so Dex can open a pull request there and merge it; the founder orgs
- * already there get them here.
+ * role, so Dex can open a pull request there; the founder orgs already there get
+ * them here.
  *
  * A founder org is recognized as migration 319 recognizes one, by what
  * provisioning wrote: a WhatsApp account mapped to the org, whose direct chat
@@ -23,7 +23,6 @@ import { type Kysely, sql } from "kysely";
 const DEX_EMAIL = "dex@deco.bot";
 
 const FOUNDER_DEX_TOOLS_SNAPSHOT = [
-  "CHANGE_REQUEST_MERGE",
   "CHANGE_REQUEST_OPEN",
   "REPOSITORY_COMMIT_FILES",
   "REPOSITORY_READ_FILE",

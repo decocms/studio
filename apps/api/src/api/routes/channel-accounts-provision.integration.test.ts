@@ -286,7 +286,7 @@ describe("provisioning a channel account with no Studio user", () => {
     });
   });
 
-  it("gives a run Dex dispatches in the founder's org the change request tools", async () => {
+  it("gives a run Dex dispatches in the founder's org the tools to open a pull request, not to merge it", async () => {
     const { org_id } = (await (await provision()).json()) as Provisioned;
     const runKeyTools = async (organizationId: string) =>
       selfToolGrantsFor({
@@ -294,9 +294,10 @@ describe("provisioning a channel account with no Studio user", () => {
         toolNames: resolveThreadToolNames(null),
         runScoped: resolveRunScopedToolNames(null),
       });
-    expect(await runKeyTools(org_id)).toEqual(
-      expect.arrayContaining([...FOUNDER_DEX_TOOLS]),
-    );
+    const founders = await runKeyTools(org_id);
+    expect(founders).toEqual(expect.arrayContaining([...FOUNDER_DEX_TOOLS]));
+    // Nothing checks that the founder approved a merge, so Dex can't make one.
+    expect(founders).not.toContain("CHANGE_REQUEST_MERGE");
 
     // Any other org Dex joins as `bot,bot-extras` gets none of them.
     const now = new Date().toISOString();

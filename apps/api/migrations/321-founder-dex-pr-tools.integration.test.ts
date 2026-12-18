@@ -19,7 +19,6 @@ import { up as up321 } from "./321-founder-dex-pr-tools";
 const SOURCE_ORG = "org_1";
 const DEX = "user_dex";
 const TOOLS = [
-  "CHANGE_REQUEST_MERGE",
   "CHANGE_REQUEST_OPEN",
   "REPOSITORY_COMMIT_FILES",
   "REPOSITORY_READ_FILE",
