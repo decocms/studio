@@ -524,6 +524,10 @@ export const conversationCursorAfter = (last: {
   encodeCursor({ at: last.last_message_at, c: last.connection_id, e: last.id });
 const MessageCursor = z.object({ ts: z.string(), e: z.string() });
 
+/** Whether `cursor` is a `nextBefore` that `listMessages` wrote. */
+export const isMessageCursor = (cursor: string): boolean =>
+  decodeCursor(cursor, MessageCursor) !== null;
+
 const json = (value: unknown) =>
   value === undefined ? null : JSON.stringify(value);
 

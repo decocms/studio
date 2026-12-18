@@ -379,6 +379,96 @@ describe("the deco.chat channel", () => {
     });
   });
 
+  const listPage = (before?: string) =>
+    CHANNELS_MESSAGE_LIST.handler(
+      { connection_id: connectionId, conversation_id: ROOM, limit: 2, before },
+      makeCtx("CHANNELS_MESSAGE_LIST"),
+    );
+
+  it("a page after one read from storage continues in storage, never at deco.chat", async () => {
+    for (const id of [40, 41, 42]) {
+      const body = line(id);
+      await deliver(body, sign(body, `evt-${id}`));
+    }
+    const first = await listPage();
+    expect(first.messages.map((m) => m.id)).toEqual(["42", "41"]);
+    expect(first.next_before).not.toBeNull();
+    const cursor = first.next_before ?? "";
+    // No reader.
+    const second = await listPage(cursor);
+    expect(second.messages.map((m) => m.id)).toEqual(["40"]);
+    expect(second.next_before).toBeNull();
+
+    // A reader deco.chat refuses: the first page falls back to storage, and
+    // its cursor isn't sent to deco.chat.
+    const seen: string[] = [];
+    __setDecoChatForTesting({
+      origin: "https://chat.example.com",
+      fetch: async (input) => {
+        seen.push(new URL(input).pathname);
+        return Response.json({ error: "forbidden" }, { status: 403 });
+      },
+    });
+    await withReader();
+    expect((await listPage()).notice).toBe(READER_NOT_IN_ROOM);
+    const calls = seen.length;
+    const again = await listPage(cursor);
+    expect(again.messages.map((m) => m.id)).toEqual(["40"]);
+    expect(seen).toHaveLength(calls);
+  });
+
+  it("a page after one read live is read live", async () => {
+    const body = line(42);
+    await deliver(body, sign(body, "evt-42"));
+    const befores: (string | null)[] = [];
+    __setDecoChatForTesting({
+      origin: "https://chat.example.com",
+      fetch: async (input) => {
+        const url = new URL(input);
+        if (url.pathname.endsWith("/bots")) {
+          return Response.json({ bots: [{ id: BOT_ID }] });
+        }
+        if (url.pathname.endsWith("/room")) {
+          return Response.json({
+            names: { "person@example.com": "Ana" },
+            uids: { "person@example.com": "u123" },
+          });
+        }
+        const before = url.searchParams.get("before");
+        befores.push(before);
+        const ids = before === null ? [41, 42] : [40];
+        return Response.json({
+          thread: "main",
+          acks: [],
+          more: before === null,
+          messages: ids.map((id) => ({
+            id,
+            thread: "main",
+            author: "person@example.com",
+            ts: Date.now(),
+            text: `line ${id}`,
+          })),
+        });
+      },
+    });
+    await withReader();
+    const first = await listPage();
+    expect(first.messages.map((m) => m.id)).toEqual(["42", "41"]);
+    expect(first.next_before).toBe("41");
+    const second = await listPage("41");
+    expect(second.messages.map((m) => m.id)).toEqual(["40"]);
+    expect(second.next_before).toBeNull();
+    expect(befores).toEqual([null, "41"]);
+  });
+
+  it("refuses a cursor neither deco.chat nor storage wrote", async () => {
+    const body = line(42);
+    await deliver(body, sign(body, "evt-42"));
+    await expect(listPage("not-a-cursor")).rejects.toThrow(
+      "`before` isn't a cursor of this deco.chat conversation.",
+    );
+  });
+
   it("the reader's callback takes only the state its link kept, from the Studio user who asked for it", async () => {
     __setDecoChatForTesting({
       origin: "https://chat.example.com",
