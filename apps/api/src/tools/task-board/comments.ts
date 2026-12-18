@@ -17,6 +17,7 @@ import {
   commentUploadsAsSandboxPaths,
   sandboxPathsAsUploads,
 } from "./description-uploads";
+import { hiddenByRunScope } from "./run-scope-filter";
 import { taskRunContextStore } from "./task-run-context";
 import { planMention, runCommentParent, runMention } from "./mention-runs";
 import { emitTaskBoardUpdated } from "./run-reactions";
@@ -81,9 +82,17 @@ export const TASK_BOARD_COMMENT_LIST = defineTool({
   handler: async (input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check();
+    const organizationId = requireOrg(ctx);
+    // A card out of a run's scope answers as one that isn't there.
+    if (
+      (await hiddenByRunScope(ctx, organizationId, [input.taskBoardItemId]))
+        .size > 0
+    ) {
+      return { comments: [] };
+    }
     const comments = await ctx.storage.taskBoard.listComments(
       input.taskBoardItemId,
-      requireOrg(ctx),
+      organizationId,
     );
     // A run's endpoint is sandbox-hosted (thread-mcp.ts): there an upload's `/api/…` URL can't be fetched, its mounted path can.
     const orgSlug = ctx.organization?.slug;

@@ -18,7 +18,7 @@ import { checkApiKeyPermission } from "@/auth/api-key-permissions";
 import type { StudioContext } from "@/core/studio-context";
 import type {
   ChannelConversation,
-  ChannelReadScope,
+  ChannelShareReadScope,
   ChannelsStorage,
   ChannelVirtualConnection,
 } from "@/storage/channels";
@@ -73,7 +73,10 @@ export function shareKeyMetadata(
 }
 
 /** A share key's narrowing: what it reads and whether it may post there. */
-export type ShareScope = ChannelReadScope & { canSend: boolean };
+export type ShareScope = ChannelShareReadScope & {
+  kind: "share";
+  canSend: boolean;
+};
 
 /** A share key that verified just now, and the organization that issued it. */
 export interface OpenedShareKey {
@@ -118,6 +121,7 @@ export async function openShareKey(
   return {
     organizationId: organization.data.id,
     scope: {
+      kind: "share",
       labelValueIds: scope.data.labelValueIds,
       canSend: scope.data.canSend === true,
     },

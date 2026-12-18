@@ -318,7 +318,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
       },
     });
     expect(holds.at(-1)).toEqual({
-      scope: { labelValueIds: ["lv_1"], canSend: false },
+      scope: { kind: "share", labelValueIds: ["lv_1"], canSend: false },
     });
     expect(added).toHaveLength(1);
   });
