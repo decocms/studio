@@ -227,4 +227,39 @@ describe("createTurnAnswerTap", () => {
       "Vou acompanhar o deploy.\nTe aviso quando subir.",
     ]);
   });
+
+  it("what it wrote right after reading a live message is said before it goes on, and only that", () => {
+    const answers: [string, string | undefined][] = [];
+    const tap = createTurnAnswerTap((t, to) => answers.push([t, to]));
+    const read = { type: "data-live-message", data: { messageId: "m1" } };
+    const call = { type: "tool-input-start", id: "c1" };
+    const output = { type: "tool-output-available", id: "c1" };
+    for (const chunk of [
+      ...text("t1", "Vou gerar o banner."),
+      call,
+      read,
+      // An earlier call's output, after the message was read.
+      output,
+      ...text("t2", "Sim, dá para trocar a cor."),
+      call,
+      output,
+      ...text("t3", "Agora o rodapé."),
+      call,
+      read,
+      // Nothing written before the next call: no answer to say.
+      call,
+      ...text("t4", "Quase lá."),
+      call,
+      read,
+      ...text("t5", "O banner fica pronto já."),
+      { type: "data-turn-end" },
+      ...text("t6", "Pronto."),
+      { type: "finish" },
+    ])
+      tap(chunk);
+    expect(answers).toEqual([
+      ["Sim, dá para trocar a cor.", "m1"],
+      ["O banner fica pronto já.", undefined],
+    ]);
+  });
 });

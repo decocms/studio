@@ -2224,7 +2224,8 @@ export async function createApp(options: CreateAppOptions = {}) {
         vault: new CredentialVault(getSettings().encryptionKey),
       });
       return (run) => {
-        notify(run);
+        // Who posted a message with `notify` hears of turns that ended only.
+        if (!run.liveMessageId) notify(run);
         dmAnswerer.onRunAnswer(run);
       };
     })(),

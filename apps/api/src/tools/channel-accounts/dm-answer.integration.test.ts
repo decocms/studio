@@ -481,6 +481,65 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
     expect(sent).toEqual([text, "Pronto."]);
   });
 
+  it("a message that joined the run is answered as the run goes on, once, with no notice of its own", async () => {
+    const { thread, turn } = await chat();
+    const run = await turn("chmsg-a", [
+      { type: "data-live-message", data: { messageId: "chmsg-b" } },
+      ...says("Sim, dá para trocar a cor."),
+      {
+        type: "tool-bash",
+        toolCallId: "t-1",
+        state: "output-available",
+        input: { command: "bun run build" },
+        output: "ok",
+      },
+      ...says("O banner está pronto."),
+    ]);
+    const joined = {
+      id: "chmsg-b",
+      role: "user" as const,
+      parts: says("dá para trocar a cor?"),
+      metadata: { liveRunId: `${thread}:${FENCE}` },
+    };
+    await new PartEmitter({
+      storage: new SqlThreadMessagePartStorage(database.db),
+      orgId: ORG,
+      threadId: thread,
+      runId: thread,
+      baseTimeMs: Date.now() + 60_000,
+    }).emitRequestMessage(joined);
+    for (const answerer of [pod(), pod()]) {
+      answerer.onRunAnswer({
+        ...run,
+        text: "Sim, dá para trocar a cor.",
+        liveMessageId: joined.id,
+      });
+      // Its answer to something else that joined, not the founder's.
+      answerer.onRunAnswer({
+        ...run,
+        text: "Registrei o evento.",
+        liveMessageId: "msg_event",
+      });
+      await answerer.onRunEnded({ ...run, ...completed });
+    }
+    expect(sent).toEqual([
+      "Sim, dá para trocar a cor.",
+      "O banner está pronto.",
+    ]);
+  });
+
+  it("two messages that joined get the same answer each, and the final text stays whole", async () => {
+    const { turn } = await chat();
+    const run = await turn("chmsg-a", says("Publiquei. Sim. Está no ar."));
+    for (const answerer of [pod(), pod()]) {
+      for (const liveMessageId of ["chmsg-b", "chmsg-c"]) {
+        answerer.onRunAnswer({ ...run, text: "Sim.", liveMessageId });
+      }
+      await answerer.onRunEnded({ ...run, ...completed });
+    }
+    expect(sent).toEqual(["Sim.", "Sim.", "Publiquei. Sim. Está no ar."]);
+  });
+
   it("a long answer goes in order, each piece once", async () => {
     const { turn } = await chat();
     const long = Array.from({ length: 900 }, (_, i) => `palavra${i}`).join(" ");

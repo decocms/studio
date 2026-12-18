@@ -15,7 +15,8 @@
  * automation's `thread_by_key` target, the key being the segment's): the
  * first turn creates the thread, the next ones queue on it behind the run
  * working there (or join it, with `live_or_queue`). A turn behind another
- * that already took its messages finds none and ends.
+ * that already took its messages finds none and ends. A turn of Dex's DM
+ * automation always joins the run answering the founder, when it can.
  *
  * A sweep (`channelSegmentSweepWorkflow`, every few minutes) debounces a
  * turn for messages nobody debounced (a process that died between placing
@@ -43,6 +44,7 @@ import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
 import { CHANNEL_SEGMENTS_QUEUE } from "@/dispatch-queue/queue-names";
+import { listThreadGateQueue } from "@/dispatch-queue/thread-gate-queue";
 import { agentSandboxEnabled } from "@/settings";
 import type { AutomationsStorage } from "@/storage/automations";
 import type {
@@ -70,6 +72,7 @@ import {
   type SegmentDebounce,
   type SegmentTurnInput,
   segmentTurnParts,
+  TURN_ID_PREFIX,
   turnMessageId,
 } from "./channel-message";
 import { placingTurns, stepTurns } from "./channel-step-turns";
@@ -163,6 +166,21 @@ function textParts(parts: readonly unknown[]): ContextMessagePart[] {
       ? [{ type: "text" as const, text: p.text }]
       : [];
   });
+}
+
+/**
+ * Whether the thread has one run, a channel turn's, and nothing waits behind
+ * it. Any other run's answer isn't Studio's to send the founder
+ * (`dm-answer.ts`), and a message that went past a waiting one would be
+ * answered before it.
+ */
+async function onlyChannelTurnRuns(threadId: string): Promise<boolean> {
+  const [running, ...waiting] = await listThreadGateQueue(threadId);
+  return (
+    waiting.length === 0 &&
+    running?.status === "running" &&
+    running.messageId.startsWith(TURN_ID_PREFIX)
+  );
 }
 
 type TurnOutcome =
@@ -302,6 +320,7 @@ export async function deliverTurn(
     );
     if (!thread) throw new Error(`segment ${segment.id} has no thread`);
   }
+  const threadId = thread.id;
   const harnessId =
     thread.harness_id === "claude-code" ? "claude-code" : "decopilot";
 
@@ -347,17 +366,18 @@ export async function deliverTurn(
   const instruction = firstTurn
     ? textParts(base.messages.find((m) => m.role !== "system")?.parts ?? [])
     : [];
+  const parts = segmentTurnParts({
+    instruction,
+    connectionId: segment.connectionId,
+    conversationId: segment.conversationId,
+    segmentKey: segment.segmentKey,
+    messages: await turnMessages(rt, automation, config, messages),
+    finalTextAnswers: dexDm,
+  });
   const message = {
     id: messageId,
     role: "user" as const,
-    parts: segmentTurnParts({
-      instruction,
-      connectionId: segment.connectionId,
-      conversationId: segment.conversationId,
-      segmentKey: segment.segmentKey,
-      messages: await turnMessages(rt, automation, config, messages),
-      finalTextAnswers: dexDm,
-    }),
+    parts,
     metadata: { created_at: new Date().toISOString() },
   };
 
@@ -365,12 +385,23 @@ export async function deliverTurn(
     organizationId: automation.organization_id,
     thread,
     message,
-    mode: config.delivery,
+    // A founder never waits for what Dex is doing to end.
+    mode: dexDm ? "live_or_queue" : config.delivery,
     live: {
       userId: automation.created_by,
       agentId: automation.virtual_mcp_id,
       harnessId: thread.harness_id,
       runBranch: thread.branch ?? threadBranch(thread.id),
+      ...(dexDm
+        ? {
+            // As the queued turn's model reads it, the untrusted data fenced;
+            // the card beside it is only for the chat.
+            text: parts
+              .flatMap((p) => (p.type === "text" ? [p.text] : []))
+              .join("\n"),
+            canJoin: () => onlyChannelTurnRuns(threadId),
+          }
+        : {}),
     },
     persist: "once",
     source: "automation",
