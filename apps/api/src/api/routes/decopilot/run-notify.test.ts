@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
-import { refuseNotifyUrl, sendRunNotify, signRunNotify } from "./run-notify";
+import {
+  createTurnAnswerTap,
+  refuseNotifyUrl,
+  sendRunNotify,
+  signRunNotify,
+} from "./run-notify";
 import { StreamRequestSchema } from "./schemas";
 
 const SECRET = "s".repeat(32);
@@ -190,5 +195,36 @@ describe("sendRunNotify", () => {
       ),
     ).rejects.toThrow();
     expect(received).toHaveLength(0);
+  });
+});
+
+describe("createTurnAnswerTap", () => {
+  const text = (id: string, ...deltas: string[]) => [
+    { type: "text-start", id },
+    ...deltas.map((delta) => ({ type: "text-delta", id, delta })),
+    { type: "text-end", id },
+  ];
+  it("a turn's answer is what it wrote after its last tool call, said at the turn's end only", () => {
+    const answers: string[] = [];
+    const tap = createTurnAnswerTap((t) => answers.push(t));
+    for (const chunk of [
+      { type: "start" },
+      ...text("t1", "Looking at ", "the build"),
+      { type: "tool-input-start", id: "c1" },
+      { type: "tool-output-available", id: "c1" },
+      ...text("t2", "Vou acompanhar o deploy."),
+      { type: "reasoning-start", id: "r1" },
+      ...text("t3", "Te aviso quando subir."),
+      { type: "data-turn-end" },
+      // The next turn: nothing written, then the run's last answer, which
+      // the run's end says.
+      { type: "data-turn-end" },
+      ...text("t4", "Está no ar."),
+      { type: "finish" },
+    ])
+      tap(chunk);
+    expect(answers).toEqual([
+      "Vou acompanhar o deploy.\nTe aviso quando subir.",
+    ]);
   });
 });

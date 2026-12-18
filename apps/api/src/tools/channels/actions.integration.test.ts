@@ -1188,6 +1188,63 @@ describe("CHANNELS_ACTION tools", () => {
     ]);
   });
 
+  describe("a bot number's founder funnel", () => {
+    it("runs for a manager on the connection's own number, as them", async () => {
+      expect(
+        await call(
+          "get_bot_funnel",
+          { account: OTHER_ORG_ACCOUNT, include_team: true },
+          { kind: "member", role: "admin", email: "admin@example.com" },
+          secondConnectionId,
+        ),
+      ).toEqual({ result: { ok: true, tool: "get_bot_funnel" } });
+      expect(calls.map((c) => [c.name, c.arguments])).toEqual([
+        [
+          "get_bot_funnel",
+          {
+            include_team: true,
+            account: "account-3",
+            _viewer: "admin@example.com",
+          },
+        ],
+      ]);
+    });
+
+    it("runs for no one without channels:manage, nor on another org's number, nor as a send", async () => {
+      await expect(
+        call(
+          "get_bot_funnel",
+          {},
+          { kind: "member", role: "user" },
+          secondConnectionId,
+        ),
+      ).rejects.toThrow("Access denied");
+      await expect(
+        call(
+          "get_bot_funnel",
+          {},
+          {
+            kind: "apiKey",
+            allowlist: {
+              self: ["CHANNELS_ACTION_SEND", "CHANNELS_ACTION_LIST"],
+            },
+          },
+          secondConnectionId,
+        ),
+      ).rejects.toThrow("Access denied");
+      await expect(
+        call("get_bot_funnel", {}, undefined, foreignConnectionId),
+      ).rejects.toThrow("Channel connection not found");
+      await expect(
+        call("get_bot_funnel", {}, undefined, unlinkedConnectionId),
+      ).rejects.toThrow("isn't verified as this organization's");
+      await expect(
+        send("get_bot_funnel", {}, undefined, secondConnectionId),
+      ).rejects.toThrow("CHANNELS_ACTION_CALL");
+      expect(calls).toEqual([]);
+    });
+  });
+
   it("keeps each tool to its own scope", async () => {
     await expect(call("send_message")).rejects.toThrow("CHANNELS_ACTION_SEND");
     await expect(send("restart_number")).rejects.toThrow(

@@ -221,6 +221,15 @@ export const sectionsEditor = {
   "sectionsEditor.fileField.uploading": "Enviando…",
   "sectionsEditor.fileField.videoFileError":
     "Por favor, solte um arquivo de vídeo (mp4, webm, …).",
+  "sectionsEditor.fileField.videoUrlPlaceholder": "YouTube, Vimeo ou URL",
+  "sectionsEditor.fileField.posterOffer":
+    "Usar o primeiro quadro do vídeo como capa?",
+  "sectionsEditor.fileField.posterUse": "Usar quadro",
+  "sectionsEditor.fileField.posterFailed": "Não foi possível salvar a capa",
+  "sectionsEditor.fileField.videoPreview": "Prévia do vídeo",
+  "sectionsEditor.fileField.videoNotOptimized": "Vídeo não será otimizado",
+  "sectionsEditor.fileField.videoNotOptimizedHint":
+    "Só vídeos de até 16 MB e menos de 60 s são. Comprima para economizar banda.",
   "sectionsEditor.generalSeoForm.useDefault": "Usar padrão",
   "sectionsEditor.imageField.browse": "Procurar",
   "sectionsEditor.imageField.dropImageOrClickToBrowse":

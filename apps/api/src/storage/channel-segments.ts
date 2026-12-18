@@ -1,16 +1,16 @@
 /**
  * Segments of channel conversations for `channel_message` automations
  * (migrations 305 and 313): which segment a matched message joins, the
- * Studio thread each segment's turns go to, and what the segment's pump has
+ * Studio thread each segment's turns go to, and what the segment's turns have
  * delivered.
  *
- * The pump delivers a segment's messages in the order they arrived here, not
+ * A turn delivers a segment's messages in the order they arrived here, not
  * by the timestamp their source gave them: a late copy with an older
  * timestamp than what was delivered still goes out, and a timestamp in the
  * future can't hold the segment's delivery back.
  *
  * Hourly caps bound what one automation and one organization can start (new
- * segments, turns), so a flood in one organization can't open pumps without
+ * segments, turns), so a flood in one organization can't open turns without
  * end. Each placement also prunes its conversation's old rows (as
  * `claimTriggerFire` prunes its own), and each claimed turn the
  * organization's old turn rows.
@@ -26,6 +26,7 @@ import {
 import { threadOf, threadRootId } from "@decocms/shared/channels/threads";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
+import { z } from "zod";
 import type { Database } from "./types";
 
 /** Open segments segmentation reads per conversation, newest first. */
@@ -84,7 +85,7 @@ export interface SegmentPlacement {
   segmentId: string;
   segmentKey: string;
   decision: SegmentDecision;
-  /** The segment's first message its pump has not delivered yet. */
+  /** The segment's first message no turn has delivered yet. */
   firstUndeliveredId: string;
 }
 
@@ -102,6 +103,26 @@ export interface PlacementLimits {
   /** Messages the automation takes from one conversation per minute. */
   perConversationPerMinute: number;
   now: Date;
+}
+
+/** A turn's messages: after `after` (none: from the first) through
+ *  `through`. */
+export interface TurnRange {
+  after: SegmentCursor | null;
+  through: SegmentCursor;
+}
+
+/** What `take` took: nothing when `through` is null. `more`: messages are
+ *  left behind it. */
+export type TakenTurn =
+  | { after: SegmentCursor | null; through: null; more: false }
+  | (TurnRange & { more: boolean });
+
+/** A segment with messages no turn delivered (`pendingSegments`). */
+export interface PendingSegment {
+  organizationId: string;
+  segmentId: string;
+  firstMessageId: string;
 }
 
 /** Why a message was not placed. */
@@ -133,7 +154,7 @@ export interface ConnectionAccountRow {
   name: string | null;
 }
 
-export interface PumpSegment {
+export interface TurnSegment {
   id: string;
   organizationId: string;
   automationId: string;
@@ -142,13 +163,6 @@ export interface PumpSegment {
   connectionId: string;
   conversationId: string;
   threadId: string | null;
-  /** The status of the segment's thread, null without one. */
-  threadStatus: string | null;
-  /** The trigger's stored config. */
-  triggerParams: string | null;
-  /** When the first and the last undelivered messages arrived. */
-  firstPendingAt: Date | null;
-  lastPendingAt: Date | null;
 }
 
 export interface UndeliveredMessage {
@@ -179,8 +193,8 @@ export interface ConversationFacts {
   labelValueIds: Set<string>;
 }
 
-/** A hand-over Dex's DM automation took: its trigger, and the pump started
- *  for it (a `PumpInput`). */
+/** A hand-over Dex's DM automation took: its trigger, and the turn
+ *  debounced for it (a `SegmentTurnInput`; stored as `pump`). */
 export interface HandedOver {
   triggerId: string;
   pump: {
@@ -188,8 +202,18 @@ export interface HandedOver {
     segmentId: string;
     firstMessageId: string;
     dm?: { connectionId: string; conversationId: string; userId: string };
+    /** The trigger's debounce; none on a take of an earlier release. */
+    debounce?: { quiet_ms: number; max_wait_ms: number };
   };
 }
+
+const HandedOverDm = z.object({
+  dm: z.object({
+    connectionId: z.string(),
+    conversationId: z.string(),
+    userId: z.string(),
+  }),
+});
 
 /** How long a hand-over's take is kept: far past the source's retries. */
 const HANDOVER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -395,7 +419,7 @@ export class ChannelSegmentsStorage {
       });
 
       // Only a thread the automation's runs may write: in its org, with its
-      // agent, started by its creator. Anything else is null, and the pump
+      // agent, started by its creator. Anything else is null, and the turn
       // opens one.
       const adopt = (id: string | null | undefined) =>
         id
@@ -488,7 +512,7 @@ export class ChannelSegmentsStorage {
           ts: message.ts,
           // The clock now, not the transaction's start: placements of one
           // conversation are serialized by the lock above, so arrival order
-          // is commit order and the pump never skips past an uncommitted row.
+          // is commit order and a turn never skips past an uncommitted row.
           created_at: sql<Date>`clock_timestamp()`,
         })
         .onConflict((oc) => oc.doNothing())
@@ -509,6 +533,100 @@ export class ChannelSegmentsStorage {
         firstUndeliveredId: pending[0]?.message_id ?? message.messageId,
       };
     });
+  }
+
+  /** A segment as its turn reads it. */
+  async turnSegment(segmentId: string): Promise<TurnSegment | null> {
+    const row = await this.db
+      .selectFrom("channel_segments")
+      .select([
+        "id",
+        "organization_id",
+        "automation_id",
+        "trigger_id",
+        "segment_key",
+        "connection_id",
+        "conversation_id",
+        "thread_id",
+      ])
+      .where("id", "=", segmentId)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      id: row.id,
+      organizationId: row.organization_id,
+      automationId: row.automation_id,
+      triggerId: row.trigger_id,
+      segmentKey: row.segment_key,
+      connectionId: row.connection_id,
+      conversationId: row.conversation_id,
+      threadId: row.thread_id,
+    };
+  }
+
+  /** The segment's messages after what it delivered, in arrival order, as
+   *  the conversation stores them now (no text for a deleted or withheld
+   *  one). `from`: where they are stored, when not under the segment's own
+   *  organization and connection. */
+  async undelivered(
+    segmentId: string,
+    limit: number,
+    from?: ReadSource,
+    range?: TurnRange,
+  ): Promise<UndeliveredMessage[]> {
+    const which = range
+      ? sql<boolean>`(m.created_at, m.message_id) <= (${range.through.at}::timestamptz, ${range.through.id})
+          AND ${
+            range.after
+              ? sql<boolean>`(m.created_at, m.message_id) > (${range.after.at}::timestamptz, ${range.after.id})`
+              : sql<boolean>`true`
+          }`
+      : PENDING;
+    const { rows } = await sql<{
+      message_id: string;
+      ts: Date;
+      arrived_at: string;
+      author_id: string | null;
+      author_name: string | null;
+      text: string | null;
+      derived_text: string | null;
+      reply_to: string | null;
+      thread_id: string | null;
+    }>`
+      SELECT m.message_id, m.ts, m.created_at::text AS arrived_at, c.author_id,
+        coalesce(c.author_name, p.name) AS author_name,
+        CASE WHEN c.deleted_at IS NULL
+          AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
+          THEN coalesce(c.text, c.derived_text) END AS text,
+        CASE WHEN c.deleted_at IS NULL
+          AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
+          AND c.text IS NOT NULL THEN c.derived_text END AS derived_text,
+        c.reply_to, c.thread_id
+      FROM channel_segment_messages m
+      JOIN channel_segments s ON s.id = m.segment_id
+      LEFT JOIN channels.messages c
+        ON c.organization_id = ${from ? from.organizationId : sql.ref("s.organization_id")}
+        AND c.connection_id = ${from ? from.connectionId : sql.ref("m.connection_id")}
+        AND c.conversation_id = m.conversation_id
+        AND c.external_id = m.message_id
+      LEFT JOIN channels.people p
+        ON p.connection_id = c.connection_id
+        AND p.external_id = c.author_id
+      WHERE m.segment_id = ${segmentId} AND ${which}
+      ORDER BY m.created_at, m.message_id
+      LIMIT ${limit}
+    `.execute(this.db);
+    return rows.map((r) => ({
+      id: r.message_id,
+      ts: new Date(r.ts),
+      cursor: { at: r.arrived_at, id: r.message_id },
+      authorId: r.author_id,
+      authorName: r.author_name,
+      text: r.text,
+      derivedText: r.derived_text,
+      replyTo: r.reply_to,
+      threadId: r.thread_id,
+    }));
   }
 
   /** Where the automation placed a message no turn has delivered yet, and
@@ -545,111 +663,196 @@ export class ChannelSegmentsStorage {
       : null;
   }
 
-  /** A segment as its pump reads it, with what it has to deliver. */
-  async pumpSegment(segmentId: string): Promise<PumpSegment | null> {
-    const { rows } = await sql<{
-      id: string;
-      organization_id: string;
-      automation_id: string;
-      trigger_id: string | null;
-      segment_key: string;
-      connection_id: string;
-      conversation_id: string;
-      thread_id: string | null;
-      thread_status: string | null;
-      trigger_params: string | null;
-      first_pending_at: Date | null;
-      last_pending_at: Date | null;
-    }>`
-      SELECT s.id, s.organization_id, s.automation_id, s.trigger_id,
-        s.segment_key, s.connection_id, s.conversation_id, s.thread_id,
-        t.status AS thread_status, g.params AS trigger_params,
-        p.first_pending_at, p.last_pending_at
-      FROM channel_segments s
-      LEFT JOIN threads t ON t.id = s.thread_id
-      LEFT JOIN automation_triggers g ON g.id = s.trigger_id
-      CROSS JOIN LATERAL (
-        SELECT min(m.created_at) AS first_pending_at,
-          max(m.created_at) AS last_pending_at
-        FROM channel_segment_messages m
-        WHERE m.segment_id = s.id AND ${PENDING}
-      ) p
-      WHERE s.id = ${segmentId}
-    `.execute(this.db);
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      organizationId: row.organization_id,
-      automationId: row.automation_id,
-      triggerId: row.trigger_id,
-      segmentKey: row.segment_key,
-      connectionId: row.connection_id,
-      conversationId: row.conversation_id,
-      threadId: row.thread_id,
-      threadStatus: row.thread_status,
-      triggerParams: row.trigger_params,
-      firstPendingAt: row.first_pending_at
-        ? new Date(row.first_pending_at)
-        : null,
-      lastPendingAt: row.last_pending_at ? new Date(row.last_pending_at) : null,
-    };
-  }
-
-  /** The segment's messages after what it delivered, in arrival order, as
-   *  the conversation stores them now (no text for a deleted or withheld
-   *  one). `from`: where they are stored, when not under the segment's own
-   *  organization and connection. */
-  async undelivered(
-    segmentId: string,
+  /** Segments with a message since `since` and one not delivered yet, or
+   *  a take older than `takenBefore` not finished (its turn stopped), with
+   *  the first such message; the `limit` most recent. */
+  async pendingSegments(
+    since: Date,
+    takenBefore: Date,
     limit: number,
-    from?: ReadSource,
-  ): Promise<UndeliveredMessage[]> {
+  ): Promise<PendingSegment[]> {
     const { rows } = await sql<{
+      organization_id: string;
+      segment_id: string;
       message_id: string;
-      ts: Date;
-      arrived_at: string;
-      author_id: string | null;
-      author_name: string | null;
-      text: string | null;
-      derived_text: string | null;
-      reply_to: string | null;
-      thread_id: string | null;
     }>`
-      SELECT m.message_id, m.ts, m.created_at::text AS arrived_at, c.author_id,
-        coalesce(c.author_name, p.name) AS author_name,
-        CASE WHEN c.deleted_at IS NULL
-          AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
-          THEN coalesce(c.text, c.derived_text) END AS text,
-        CASE WHEN c.deleted_at IS NULL
-          AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
-          AND c.text IS NOT NULL THEN c.derived_text END AS derived_text,
-        c.reply_to, c.thread_id
-      FROM channel_segment_messages m
-      JOIN channel_segments s ON s.id = m.segment_id
-      LEFT JOIN channels.messages c
-        ON c.organization_id = ${from ? from.organizationId : sql.ref("s.organization_id")}
-        AND c.connection_id = ${from ? from.connectionId : sql.ref("m.connection_id")}
-        AND c.conversation_id = m.conversation_id
-        AND c.external_id = m.message_id
-      LEFT JOIN channels.people p
-        ON p.connection_id = c.connection_id
-        AND p.external_id = c.author_id
-      WHERE m.segment_id = ${segmentId} AND ${PENDING}
-      ORDER BY m.created_at, m.message_id
+      SELECT s.organization_id, s.id AS segment_id,
+        coalesce(p.message_id, s.delivered_through_id) AS message_id
+      FROM channel_segments s
+      LEFT JOIN LATERAL (
+        SELECT m.message_id FROM channel_segment_messages m
+        WHERE m.segment_id = s.id AND ${PENDING}
+        ORDER BY m.created_at, m.message_id
+        LIMIT 1
+      ) p ON true
+      WHERE s.last_message_at >= ${since}
+        AND (p.message_id IS NOT NULL OR s.taken_at < ${takenBefore})
+      ORDER BY s.last_message_at DESC
       LIMIT ${limit}
     `.execute(this.db);
     return rows.map((r) => ({
-      id: r.message_id,
-      ts: new Date(r.ts),
-      cursor: { at: r.arrived_at, id: r.message_id },
-      authorId: r.author_id,
-      authorName: r.author_name,
-      text: r.text,
-      derivedText: r.derived_text,
-      replyTo: r.reply_to,
-      threadId: r.thread_id,
+      organizationId: r.organization_id,
+      segmentId: r.segment_id,
+      firstMessageId: r.message_id,
     }));
+  }
+
+  /**
+   * Take the segment's next turn: up to `limit` messages not delivered yet,
+   * marked delivered at once, so no other turn (nor a pump of the previous
+   * version) delivers them too. The turn delivers them by the range
+   * returned (`undelivered` with `range`) and then `finishTake`s. A take
+   * not finished (its turn stopped: cancelled, handed off, crashed) is
+   * taken again whole. Messages placed before `staleBefore` are no longer
+   * news: passed over, delivered to no one. Null when the segment is gone.
+   */
+  async take(
+    segmentId: string,
+    limit: number,
+    staleBefore: Date,
+  ): Promise<TakenTurn | null> {
+    return await this.db.transaction().execute(async (trx) => {
+      const { rows: held } = await sql<{
+        at: string | null;
+        id: string | null;
+        taken: boolean;
+        retake: boolean;
+        after_at: string | null;
+        after_id: string | null;
+      }>`
+        SELECT delivered_through_ts::text AS at, delivered_through_id AS id,
+          taken_at IS NOT NULL AS taken,
+          taken_at IS NOT NULL AND delivered_through_ts >= ${staleBefore}
+            AS retake,
+          taken_after_ts::text AS after_at, taken_after_id AS after_id
+        FROM channel_segments WHERE id = ${segmentId} FOR UPDATE
+      `.execute(trx);
+      const segment = held[0];
+      if (!segment) return null;
+      const cursor = (at: string | null, id: string | null) =>
+        at === null ? null : { at, id: id ?? "" };
+      let after = cursor(segment.at, segment.id);
+      const pending = (n: number) => sql<{
+        message_id: string;
+        arrived_at: string;
+      }>`
+        SELECT m.message_id, m.created_at::text AS arrived_at
+        FROM channel_segment_messages m
+        JOIN channel_segments s ON s.id = m.segment_id
+        WHERE m.segment_id = ${segmentId} AND ${PENDING}
+        ORDER BY m.created_at, m.message_id
+        LIMIT ${n}
+      `;
+      if (segment.retake && after) {
+        const { rows: next } = await pending(1).execute(trx);
+        await trx
+          .updateTable("channel_segments")
+          .set({ taken_at: sql<Date>`now()` })
+          .where("id", "=", segmentId)
+          .execute();
+        return {
+          after: cursor(segment.after_at, segment.after_id),
+          through: after,
+          more: next.length > 0,
+        };
+      }
+      // Arrival order: what is stale comes first.
+      const { rows: stale } = await sql<{ n: number; at: string; id: string }>`
+        SELECT count(*)::int AS n, max(m.created_at)::text AS at,
+          (array_agg(m.message_id ORDER BY m.created_at DESC, m.message_id DESC))[1] AS id
+        FROM channel_segment_messages m
+        JOIN channel_segments s ON s.id = m.segment_id
+        WHERE m.segment_id = ${segmentId} AND ${PENDING}
+          AND m.created_at < ${staleBefore}
+      `.execute(trx);
+      const old = stale[0];
+      if (old && old.n > 0) {
+        console.warn(
+          `[automations] channel segment ${segmentId}: ${old.n} messages placed too long ago to answer; passed over`,
+        );
+        after = { at: old.at, id: old.id };
+        await trx
+          .updateTable("channel_segments")
+          .set({
+            delivered_through_ts: sql<Date>`${old.at}::timestamptz`,
+            delivered_through_id: old.id,
+          })
+          .where("id", "=", segmentId)
+          .execute();
+      }
+      const { rows } = await pending(limit + 1).execute(trx);
+      const turn = rows.slice(0, limit);
+      const last = turn.at(-1);
+      if (!last) {
+        // A take left too long ago to answer: passed over too.
+        if (segment.taken) await this.clearTake(trx, segmentId);
+        return { after, through: null, more: false };
+      }
+      const through = { at: last.arrived_at, id: last.message_id };
+      await trx
+        .updateTable("channel_segments")
+        .set({
+          delivered_through_ts: sql<Date>`${through.at}::timestamptz`,
+          delivered_through_id: through.id,
+          taken_at: sql<Date>`now()`,
+          taken_after_ts: after ? sql<Date>`${after.at}::timestamptz` : null,
+          taken_after_id: after?.id ?? null,
+        })
+        .where("id", "=", segmentId)
+        .execute();
+      return { after, through, more: rows.length > limit };
+    });
+  }
+
+  /** The turn that took through `through` delivered it, or dropped it. */
+  async finishTake(segmentId: string, through: SegmentCursor): Promise<void> {
+    await this.clearTake(this.db, segmentId, through.id);
+  }
+
+  private async clearTake(
+    db: Kysely<Database>,
+    segmentId: string,
+    throughId?: string,
+  ): Promise<void> {
+    let update = db
+      .updateTable("channel_segments")
+      .set({ taken_at: null, taken_after_ts: null, taken_after_id: null })
+      .where("id", "=", segmentId);
+    if (throughId)
+      update = update.where("delivered_through_id", "=", throughId);
+    await update.execute();
+  }
+
+  /** Every active `channel_message` trigger's params, across orgs. */
+  async channelMessageTriggerParams(): Promise<(string | null)[]> {
+    const rows = await this.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select("t.params")
+      .where("t.type", "=", "channel_message")
+      .where("a.active", "=", true)
+      .where("a.system_key", "is", null)
+      .execute();
+    return rows.map((r) => r.params);
+  }
+
+  /** Where the segment's latest hand-over said to tell the founder of a
+   *  dropped turn (`dm`); null when it has none. */
+  async handedOverDm(
+    organizationId: string,
+    segmentId: string,
+  ): Promise<NonNullable<HandedOver["pump"]["dm"]> | null> {
+    const row = await this.db
+      .selectFrom("channel_handovers")
+      .select("pump")
+      .where("organization_id", "=", organizationId)
+      .where(sql<boolean>`pump->>'segmentId' = ${segmentId}`)
+      .where(sql<boolean>`pump ? 'dm'`)
+      .orderBy("created_at", "desc")
+      .limit(1)
+      .executeTakeFirst();
+    const parsed = HandedOverDm.safeParse(row?.pump);
+    return parsed.success ? parsed.data.dm : null;
   }
 
   /** Give the segment its thread unless it has one; returns the thread it

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
+import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import {
@@ -13,6 +15,8 @@ import { ChannelsStorage } from "@/storage/channels";
 import type { StudioContext } from "@/core/studio-context";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
+import { normalizeMessages } from "@/tools/automations/normalize-messages";
+import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
 import {
   SHARE_KEY_FEED_TOOL,
   SHARE_KEY_SEND_TOOL,
@@ -234,22 +238,23 @@ export function dmThreadId(input: {
 }
 
 /**
- * When Studio starts answering the direct chats (`ensureDmAutomation`) and
- * the channels worker, at the same instant, stops (its `DM_CUTOVER_AT`,
- * apps/whatsapp/src/ask.ts): a trigger takes no message sent before it
- * starts (`triggerStartsAt`), which is never earlier than this, so no
- * message is answered twice, nor by neither.
+ * When Studio starts answering the direct chats (`ensureDmAutomation`): a
+ * trigger takes no message sent before it starts (`triggerStartsAt`), which
+ * is this. From here on Studio takes a direct chat's message only when the
+ * channels worker hands it over (`handed_over`), and the worker answers the
+ * ones it doesn't, so no message is answered twice, nor by neither.
  *
- * ponytail: a placeholder far ahead, so the automations are on but take
- * nothing yet. At the cutover both repos set the same instant; the triggers
- * already made follow it (`DM_CUTOVER_PENDING`), no migration needed.
+ * The worker has a date of its own (`DM_CUTOVER_AT`, apps/whatsapp/src/ask.ts)
+ * and until then hands over only its test phones. A message it hands over
+ * from before this date is taken by no trigger, and the worker answers it. Every
+ * trigger of `ensureDmAutomation` starts at this date (`DM_CUTOVER_PENDING`).
  */
-export const DM_CUTOVER_AT = "2099-01-01T00:00:00.000Z";
+export const DM_CUTOVER_AT = "2026-12-18T21:00:00.000Z";
 
 /**
- * The `created_at` of a direct chat's trigger made before the cutover
- * (migration 309, `ensureDmAutomation`, a pod of an earlier release): read
- * as `DM_CUTOVER_AT`, whatever that is now.
+ * The `created_at` of a direct chat's trigger (migration 309,
+ * `ensureDmAutomation`, before the cutover and after): read as
+ * `DM_CUTOVER_AT`, whatever that is now.
  */
 export const DM_CUTOVER_PENDING = "2099-01-01T00:00:00.000Z";
 
@@ -322,20 +327,48 @@ export function isDexDmTrigger(
 const DM_PROMPT_URL =
   "https://studio.decocms.com/api/decocms/fs/home/read?path=dex-startups%2Fprompt.md";
 
+/** How a run on the chat sends it a message. */
+const dmSendCall = (connectionId: string, chat: string) =>
+  `CHANNELS_ACTION_SEND {"connection_id": "${connectionId}", "tool": "send_message", "arguments": {"group_jid": "${chat}", "text": …}}`;
+
+/** A run that speaks only through tools: the morning one, and what Dex's DM
+ *  automations made before `dm-answer.ts` still store. */
+const onlyToolsSpeak = (connectionId: string, chat: string) =>
+  `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${dmSendCall(connectionId, chat)}.`;
+
+/** A run whose final text Studio sends (`dm-answer.ts`). */
+const finalTextSpeaks = (connectionId: string, chat: string) =>
+  `Your final text is what the founder receives: when your turn ends, Studio sends it to this chat, as the instructions say of the bot passing it on. So don't send the answer with send_message: use it only for an image, or for a short note before long work, with ${dmSendCall(connectionId, chat)}. When there is nothing more to say, end with "[sem-dados]".`;
+
+/** The instructions of Dex's DM automation as its turn is told them now: one
+ *  made before `dm-answer.ts` says its final text reaches nobody. Anything a
+ *  person changed there stays. */
+export const withFinalTextAnswer = (
+  text: string,
+  connectionId: string,
+  chat: string,
+) =>
+  text
+    .split(onlyToolsSpeak(connectionId, chat))
+    .join(finalTextSpeaks(connectionId, chat));
+
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
  * and doesn't change between turns, sent with every turn. Dex's
  * instructions are named, not copied, so the team's edits still apply.
+ * `howToAnswer`: whether the run's final text reaches the founder.
  */
-function dmSystemMessage(connectionId: string, chat: string) {
-  const send = (tool: string, args: string) =>
-    `CHANNELS_ACTION_SEND {"connection_id": "${connectionId}", "tool": "${tool}", "arguments": ${args}}`;
+function dmSystemMessage(
+  connectionId: string,
+  chat: string,
+  howToAnswer: typeof onlyToolsSpeak,
+) {
   const text = [
     "This is a founder's private WhatsApp conversation with Dex's number. You act as the number's bot: your own user in this organization, with only the role you were given here, not as the founder.",
     `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
-    `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${send("send_message", `{"group_jid": "${chat}", "text": …}`)}. For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "daily_mute" {"chat", "muted"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}.`,
+    `${howToAnswer(connectionId, chat)} For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,
   ].join("\n\n");
   return { role: "system", parts: [{ type: "text", text }] };
 }
@@ -402,8 +435,8 @@ export async function dropEarlierDmAutomation(
  * already keeps for the chat as Dex (`thread_id`, `dmThreadId`) and never
  * split it (`idle_gap_s: null`).
  *
- * Active, but its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`):
- * until then the worker answers the chat itself.
+ * Active; its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`), and
+ * takes only what the worker hands over: the worker answers the rest itself.
  *
  * Done when any `channel_message` trigger of the org already names the
  * connection, so a repeat call adds nothing. Checked under a lock on the org
@@ -451,7 +484,9 @@ export async function ensureDmAutomation(
       name: "Dex on WhatsApp",
       active: true,
       created_by: input.dexId,
-      messages: JSON.stringify([dmSystemMessage(input.connectionId, chat)]),
+      messages: JSON.stringify([
+        dmSystemMessage(input.connectionId, chat, finalTextSpeaks),
+      ]),
       models: JSON.stringify({ tier: "smart" }),
       virtual_mcp_id: getDecopilotId(input.organizationId),
     });
@@ -472,14 +507,168 @@ export async function ensureDmAutomation(
         per_conversation_per_minute: 30,
       }),
     });
-    if (Date.parse(trigger.created_at) < dmCutoverAt()) {
-      await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
-        WHERE id = ${trigger.id}`.execute(trx);
-    }
+    // Also after the cutover: were the date put off again, or a pod still on
+    // an earlier one, it takes nothing beside the worker's own answer.
+    await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
+      WHERE id = ${trigger.id}`.execute(trx);
     return "added" as const;
   };
   // A migration already runs in one, and Kysely nests none.
   return db.isTransaction ? add(db) : db.transaction().execute(add);
+}
+
+/** A founder's morning: 9:00 in Brasília, every day. */
+const MORNING_CRON = "0 12 * * *";
+
+/** What the morning's run is told, after the chat's own instructions. */
+const morningNote = (chat: string) =>
+  `[daily] Prepare a melhoria de hoje para o site da ficha do founder (dex/ficha.md) e entregue com daily_ready (chat ${chat}). Não use send_message, bot_say nem react_message: o founder só recebe o que vai pelo daily_ready. Se a ficha não tem site, não faça nada. Se o founder pediu para não receber mais a mensagem da manhã, pause esta automação (AUTOMATION_UPDATE com active false) e não faça nada.`;
+
+/**
+ * A founder's morning message, as a recurring channel follow-up of Dex's in
+ * their org (src/tools/channels/dbos-follow-ups.ts): every day at 9:00 in
+ * Brasília a run with the chat's instructions prepares the day's
+ * improvement and sends it with daily_ready; it waits while the founder has
+ * been silent a week. Made once with the chat's automation: deleted or
+ * paused (the founder asked to stop), it stays so.
+ */
+export async function ensureMorningFollowUp(
+  db: Kysely<Database>,
+  input: {
+    organizationId: string;
+    dexId: string;
+    connectionId: string;
+    account: ChannelAccountRef;
+  },
+): Promise<"added" | "present" | "skipped"> {
+  const chat = dmConversationId(input.account);
+  // A simulated founder (5500…, the worker's src/phone.ts): each morning
+  // would be a run for nobody.
+  if (!chat || /^5500\d{8,9}@/.test(chat)) return "skipped";
+  const present = await db
+    .selectFrom("channel_follow_ups")
+    .select("id")
+    .where("organization_id", "=", input.organizationId)
+    .where("connection_id", "=", input.connectionId)
+    .where("conversation_id", "=", chat)
+    .where("cron", "is not", null)
+    .executeTakeFirst();
+  if (present) return "present";
+  const automation = await createAutomationsStorage(db).create({
+    organization_id: input.organizationId,
+    name: "Melhoria da manhã (9h)",
+    active: true,
+    created_by: input.dexId,
+    messages: JSON.stringify([
+      dmSystemMessage(input.connectionId, chat, onlyToolsSpeak),
+      ...normalizeMessages(
+        followUpInstruction({
+          note: morningNote(chat),
+          scheduledAt: new Date().toISOString(),
+          when: `every day at 9:00 in Brasília (\`${MORNING_CRON}\`, UTC)`,
+          connectionId: input.connectionId,
+          conversationId: chat,
+        }),
+      ),
+    ]),
+    models: JSON.stringify({ tier: "smart" }),
+    virtual_mcp_id: getDecopilotId(input.organizationId),
+  });
+  await db
+    .insertInto("channel_follow_ups")
+    .values({
+      id: generatePrefixedId("chfu"),
+      organization_id: input.organizationId,
+      automation_id: automation.id,
+      connection_id: input.connectionId,
+      conversation_id: chat,
+      fire_at: new Cron(MORNING_CRON, { timezone: "UTC" }).nextRun()!,
+      cron: MORNING_CRON,
+    })
+    .execute();
+  return "added";
+}
+
+/**
+ * Whether a run is one of the two that answer a founder in their direct chat
+ * as Dex: a turn of Dex's DM automation (`ensureDmAutomation`), or the
+ * chat's morning follow-up (`ensureMorningFollowUp`). Decided from what no
+ * webhook or edit sets: who the run acts as and who made its automation, the
+ * trigger that started it, and the channel, a virtual one of Dex's over the
+ * deployment's number. Never from the run's metadata, nor an automation's
+ * name or messages.
+ *
+ * The morning one is the chat's first recurring follow-up, at MORNING_CRON:
+ * any other Dex schedules there (`CHANNELS_FOLLOW_UP_SCHEDULE`) comes after.
+ */
+export async function isDexDmRun(
+  db: Kysely<Database>,
+  run: {
+    organizationId: string;
+    /** Who the run acts as. */
+    userId: string;
+    /** The trigger that started it. */
+    triggerId: string | undefined;
+    /** Its thread's automation (`AUTOMATION_THREAD_KEY`). */
+    automationId: string | undefined;
+  },
+): Promise<boolean> {
+  const { organizationId, userId, triggerId, automationId } = run;
+  const source = dmSourceConnectionId();
+  if (!source || (!triggerId && !automationId)) return false;
+  const dexId = await dexUserId(db);
+  if (!dexId || userId !== dexId) return false;
+
+  let connectionId: string | undefined;
+  if (triggerId) {
+    const trigger = await db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select(["a.created_by", "t.params"])
+      .where("t.id", "=", triggerId)
+      .where("t.type", "=", "channel_message")
+      .where("a.organization_id", "=", organizationId)
+      .executeTakeFirst();
+    const config = trigger ? dmTriggerConfig(trigger.params) : null;
+    if (!trigger || !isDexDmTrigger(trigger.created_by, config, dexId)) {
+      return false;
+    }
+    connectionId = config?.connection_ids?.[0];
+  } else {
+    const morning = await db
+      .selectFrom("channel_follow_ups as f")
+      .innerJoin("automations as a", "a.id", "f.automation_id")
+      .select("f.connection_id")
+      .where("f.automation_id", "=", automationId!)
+      .where("f.organization_id", "=", organizationId)
+      .where("a.created_by", "=", dexId)
+      .where("f.cron", "=", MORNING_CRON)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("channel_follow_ups as e")
+              .select("e.id")
+              .whereRef("e.organization_id", "=", "f.organization_id")
+              .whereRef("e.connection_id", "=", "f.connection_id")
+              .whereRef("e.conversation_id", "=", "f.conversation_id")
+              .where("e.cron", "is not", null)
+              .whereRef("e.created_at", "<", "f.created_at"),
+          ),
+        ),
+      )
+      .executeTakeFirst();
+    connectionId = morning?.connection_id;
+  }
+  if (!connectionId) return false;
+  const channel = await db
+    .selectFrom("channels.connections")
+    .select("id")
+    .where("id", "=", connectionId)
+    .where("organization_id", "=", organizationId)
+    .where("virtual_origin_id", "=", source)
+    .where("created_by", "=", dexId)
+    .executeTakeFirst();
+  return !!channel;
 }
 
 /** What a founder reads when Dex's run on their chat fails: the worker's
@@ -514,25 +703,13 @@ export interface DmTurnTarget {
   userId: string;
 }
 
-/**
- * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
- * (its run failed, or the pump dropped it) tells the founder, as the worker
- * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
- * first. A turn that is not a channel turn (one the worker posted on the same
- * thread: an event, a replay) stays the worker's to tell. Sent through the
- * chat's channel as the automation's user (Dex). When its trigger or
- * automation is gone, it is told where `taken` says, with nothing to claim
- * it by: once per pump step that drops it. Whether it was sent.
- */
-export async function noticeDmTurn(
-  deps: DmNoticeDeps,
+/** The chat a thread or segment of Dex's DM automation (`isDexDmTrigger`)
+ *  answers, and the trigger its turns are claimed under. Null for any other. */
+export async function dexDmChat(
+  db: Kysely<Database>,
+  dexId: string,
   at: { segmentId: string } | { threadId: string },
-  turnId: string,
-  taken?: DmTurnTarget,
-): Promise<boolean> {
-  if (!turnId.startsWith("chmsg-")) return false;
-  const dexId = await dexUserId(deps.db);
-  if (!dexId) return false;
+): Promise<{ triggerId: string; to: DmTurnTarget } | null> {
   const { rows } = await sql<{
     trigger_id: string;
     organization_id: string;
@@ -548,26 +725,64 @@ export async function noticeDmTurn(
     JOIN automation_triggers t ON t.id = s.trigger_id
     WHERE ${"segmentId" in at ? sql`s.id = ${at.segmentId}` : sql`s.thread_id = ${at.threadId}`}
       AND a.created_by = ${dexId}
-  `.execute(deps.db);
-  const turn = rows.find((r) =>
+  `.execute(db);
+  const row = rows.find((r) =>
     isDexDmTrigger(r.created_by, dmTriggerConfig(r.params), dexId),
   );
+  return row
+    ? {
+        triggerId: row.trigger_id,
+        to: {
+          organizationId: row.organization_id,
+          connectionId: row.connection_id,
+          conversationId: row.conversation_id,
+          userId: row.created_by,
+        },
+      }
+    : null;
+}
+
+/** The claim on sending the first message of a turn's answer. */
+export const dmAnswerKey = (turnId: string) => `dm-answer:${turnId}`;
+
+/** The mark that the channel refused the message claimed as `key` every time,
+ *  and no pod will send it anymore. */
+export const refusedKey = (key: string) => `${key}:refused`;
+
+/**
+ * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
+ * (its run failed, or the pump dropped it) tells the founder, as the worker
+ * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
+ * first. A turn that is not a channel turn (one the worker posted on the same
+ * thread: an event, a replay) stays the worker's to tell. Sent through the
+ * chat's channel as the automation's user (Dex). When its trigger or
+ * automation is gone, it is told where `taken` says, with nothing to claim
+ * it by: once per pump step that drops it. A turn Studio answered, or may be
+ * answering (`dm-answer.ts`), is never told it failed; one whose answer the
+ * channel refused for good is. Whether it was sent.
+ */
+export async function noticeDmTurn(
+  deps: DmNoticeDeps,
+  at: { segmentId: string } | { threadId: string },
+  turnId: string,
+  taken?: DmTurnTarget,
+): Promise<boolean> {
+  if (!turnId.startsWith("chmsg-")) return false;
+  const dexId = await dexUserId(deps.db);
+  if (!dexId) return false;
+  const turn = await dexDmChat(deps.db, dexId, at);
   let to: DmTurnTarget;
   if (turn) {
+    const fires = createAutomationsStorage(deps.db);
+    const answer = dmAnswerKey(turnId);
     if (
-      !(await createAutomationsStorage(deps.db).claimTriggerFire(
-        turn.trigger_id,
-        `dm-notice:${turnId}`,
-      ))
+      ((await fires.triggerFired(turn.triggerId, answer)) &&
+        !(await fires.triggerFired(turn.triggerId, refusedKey(answer)))) ||
+      !(await fires.claimTriggerFire(turn.triggerId, `dm-notice:${turnId}`))
     ) {
       return false;
     }
-    to = {
-      organizationId: turn.organization_id,
-      connectionId: turn.connection_id,
-      conversationId: turn.conversation_id,
-      userId: turn.created_by,
-    };
+    to = turn.to;
   } else if (taken?.userId === dexId) {
     to = taken;
   } else {

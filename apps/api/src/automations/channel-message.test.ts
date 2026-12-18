@@ -2,8 +2,6 @@ import { describe, expect, it } from "bun:test";
 import {
   channelMessageConfig,
   channelMessageEventKey,
-  debounceWaitMs,
-  pumpWorkflowId,
   segmentTurnParts,
   topLevelThreads,
   turnMessageId,
@@ -11,67 +9,8 @@ import {
 } from "./channel-message";
 
 const at = (s: number) => new Date(Date.UTC(2026, 11, 14, 12, 0, s));
-const debounce = { quiet_ms: 2500, max_wait_ms: 10_000 };
-
-describe("debounceWaitMs", () => {
-  it("waits quiet_ms after the newest message", () => {
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: at(0), lastPendingAt: at(1), threadStatus: null },
-        debounce,
-        at(2).getTime(),
-      ),
-    ).toBe(1500);
-  });
-
-  it("never past max_wait_ms after the first one", () => {
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: at(0), lastPendingAt: at(9), threadStatus: null },
-        debounce,
-        at(9).getTime(),
-      ),
-    ).toBe(1000);
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: at(0), lastPendingAt: at(12), threadStatus: null },
-        debounce,
-        at(12).getTime(),
-      ),
-    ).toBe(0);
-  });
-
-  it("doesn't wait with a run working on the thread, or nothing pending", () => {
-    for (const threadStatus of ["in_progress", "requires_action"]) {
-      expect(
-        debounceWaitMs(
-          { firstPendingAt: at(0), lastPendingAt: at(1), threadStatus },
-          debounce,
-          at(1).getTime(),
-        ),
-      ).toBe(0);
-    }
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: null, lastPendingAt: null, threadStatus: null },
-        debounce,
-        at(1).getTime(),
-      ),
-    ).toBe(0);
-  });
-});
 
 describe("ids", () => {
-  it("one pump per segment and first undelivered message", () => {
-    expect(
-      pumpWorkflowId({
-        organizationId: "org_1",
-        segmentId: "chs_1",
-        firstMessageId: "m-1",
-      }),
-    ).toBe("chseg-pump:chs_1:m-1");
-  });
-
   it("one claim per message of a conversation of a connection", () => {
     expect(
       channelMessageEventKey({
@@ -200,6 +139,23 @@ describe("segmentTurnParts", () => {
     expect(parts[0]?.type === "text" && parts[0].text).toContain(
       "New messages in a channel conversation",
     );
+  });
+
+  it("says the final text answers only where Studio sends it", () => {
+    const intro = (finalTextAnswers?: boolean) => {
+      const [first] = segmentTurnParts({
+        instruction: [],
+        connectionId: "chan_a",
+        conversationId: "dm-1",
+        segmentKey: "chseg:chan_a:dm-1",
+        messages,
+        finalTextAnswers,
+      });
+      return first?.type === "text" ? first.text : "";
+    };
+    expect(intro(true)).toContain("Your final text answers them");
+    expect(intro(true)).not.toContain("CHANNELS_ACTION_SEND");
+    expect(intro()).toContain("Answer with CHANNELS_ACTION_SEND");
   });
 });
 

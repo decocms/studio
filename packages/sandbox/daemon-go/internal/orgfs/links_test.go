@@ -236,10 +236,10 @@ func TestRepointGivesUpOnAWedgedMkdir(t *testing.T) {
 	}
 	hang, entered := make(chan struct{}), make(chan struct{}, 1)
 	t.Cleanup(func() { close(hang) })
-	prevMkdir, prevBudget := mkdirAll, mountOpBudget
+	prevMkdir, prevBudget, prevWalk := mkdirAll, mountOpBudget, skillsWalkBudget
 	mkdirAll = func(string, os.FileMode) error { entered <- struct{}{}; <-hang; return nil }
-	mountOpBudget = 100 * time.Millisecond
-	t.Cleanup(func() { mkdirAll, mountOpBudget = prevMkdir, prevBudget })
+	mountOpBudget, skillsWalkBudget = 100*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { mkdirAll, mountOpBudget, skillsWalkBudget = prevMkdir, prevBudget, prevWalk })
 
 	l := &Links{AppRoot: appRoot, StatusPath: statusPath, ConfigPath: "unused"}
 	done := make(chan struct{})
@@ -253,6 +253,40 @@ func TestRepointGivesUpOnAWedgedMkdir(t *testing.T) {
 		t.Fatal("skills counted as linked on a mount that never answered")
 	}
 	<-entered // the parked call read mkdirAll before the cleanup restores it
+}
+
+// The walk is a call per skill, so it outlasts a single call's budget on a
+// slow but working mount. Held to that budget it never linked, and every
+// dispatch of an org with ~20 skills waited 90s for nothing.
+func TestSkillsLinkOutlastsOneCallsBudget(t *testing.T) {
+	appRoot := t.TempDir()
+	configDir := filepath.Join(t.TempDir(), "config")
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	homeMount := filepath.Join(appRoot, "org", "home")
+	statusPath := filepath.Join(t.TempDir(), "status.json")
+	raw, _ := json.Marshal(sidecarStatus{Mounts: []Mount{{Volume: "home", MountPath: homeMount}}})
+	if err := os.WriteFile(statusPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prevMkdir, prevBudget, prevWalk := mkdirAll, mountOpBudget, skillsWalkBudget
+	mkdirAll = func(p string, m os.FileMode) error {
+		time.Sleep(300 * time.Millisecond) // a slow mount, not a dead one
+		return os.MkdirAll(p, m)
+	}
+	mountOpBudget, skillsWalkBudget = 100*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { mkdirAll, mountOpBudget, skillsWalkBudget = prevMkdir, prevBudget, prevWalk })
+
+	l := &Links{AppRoot: appRoot, StatusPath: statusPath, ConfigPath: "unused"}
+	l.mu.Lock()
+	l.ensureSkillsLinkLocked()
+	l.mu.Unlock()
+	if !l.skillsReady() {
+		t.Fatal("a walk slower than one call's budget never linked the skills")
+	}
+	if cur, err := os.Readlink(filepath.Join(configDir, "skills")); err != nil ||
+		cur != filepath.Join(homeMount, "skills") {
+		t.Fatalf("skills link = %q, %v", cur, err)
+	}
 }
 
 func TestExpectedRequiresSidecarEnv(t *testing.T) {

@@ -574,3 +574,180 @@
 [data-skin="jira"] .sk-text {
   --sk-gap: 8px;
 }
+
+/* ---- deco.chat ---------------------------------------------------------- */
+/*
+ * Taken from deco.chat's own web UI (github.com/decocms/chat, web/styles/
+ * tailwind.css and features/chat/Message.svelte): its warm white and greys,
+ * a 14px body on 24px lines, names in semibold, @mentions on brand purple,
+ * and each coding agent in its provider's colour (the tile behind its glyph
+ * and its name).
+ */
+[data-skin="chat"] {
+  --sk-bg: #fefdfb;
+  --sk-fg: #0a0a09;
+  --sk-muted: #676664;
+  --sk-head: #0a0a09;
+  --sk-link: #216bf2;
+  --sk-in: #fffffd;
+  --sk-line: #edecea;
+  --sk-hover: #f5f4f28c;
+  --sk-chip: #f5f4f2;
+  --sk-code: inherit;
+  --sk-code-bg: #f5f4f2;
+  --sk-code-line: transparent;
+  --sk-mention: #a595ff1f;
+  --sk-mention-fg: #6a58d6;
+  --sk-quote-line: #67666459;
+  --sk-agent-claude: #d97757;
+  --sk-agent-claude-text: #a84a25;
+  --sk-agent-codex: #111;
+  --sk-agent-codex-text: #111;
+  --sk-agent-gemini: #4f7cf0;
+  --sk-agent-gemini-text: #2f5fd6;
+  --sk-agent-cursor: #2b2b2b;
+  --sk-agent-cursor-text: #2b2b2b;
+  --sk-agent-copilot: #6e40c9;
+  --sk-agent-copilot-text: #6e40c9;
+  --sk-agent-opencode: #211e1e;
+  --sk-agent-opencode-text: #211e1e;
+  --sk-agent-fg: #fff;
+  font-size: 14px;
+  line-height: 24px;
+}
+.dark [data-skin="chat"] {
+  --sk-bg: oklch(17.5% 0 0);
+  --sk-fg: oklch(96% 0 0);
+  --sk-muted: oklch(62% 0 0);
+  --sk-head: oklch(96% 0 0);
+  --sk-link: #739eff;
+  --sk-in: oklch(21% 0 0);
+  --sk-line: oklch(26% 0 0);
+  --sk-hover: oklch(26% 0 0 / 0.55);
+  --sk-chip: oklch(23% 0 0);
+  --sk-code-bg: oklch(23% 0 0);
+  --sk-mention: #a595ff1f;
+  --sk-mention-fg: #a595ff;
+  --sk-quote-line: oklch(62% 0 0 / 0.35);
+  --sk-agent-claude: #e07f55;
+  --sk-agent-claude-text: #e07f55;
+  --sk-agent-codex: #ececec;
+  --sk-agent-codex-text: #ececec;
+  --sk-agent-gemini-text: #7c9ef5;
+  --sk-agent-cursor: #4a4a4a;
+  --sk-agent-cursor-text: #d4d4d4;
+  --sk-agent-copilot-text: #a98bf0;
+  --sk-agent-opencode: #4a4545;
+  --sk-agent-opencode-text: #d4d4d4;
+}
+.dark [data-skin="chat"] [data-agent="codex"] {
+  --sk-agent-fg: #111;
+}
+/* An agent's tile and name, in its provider's colour. */
+[data-skin="chat"] [data-agent] .sk-ch-tile {
+  background-color: var(--sk-agent);
+  color: var(--sk-agent-fg);
+}
+[data-skin="chat"] [data-agent] .sk-ch-agent-name {
+  color: var(--sk-agent-text);
+}
+[data-skin="chat"] [data-agent="claude"] {
+  --sk-agent: var(--sk-agent-claude);
+  --sk-agent-text: var(--sk-agent-claude-text);
+}
+[data-skin="chat"] [data-agent="codex"] {
+  --sk-agent: var(--sk-agent-codex);
+  --sk-agent-text: var(--sk-agent-codex-text);
+}
+[data-skin="chat"] [data-agent="gemini"] {
+  --sk-agent: var(--sk-agent-gemini);
+  --sk-agent-text: var(--sk-agent-gemini-text);
+}
+[data-skin="chat"] [data-agent="cursor"] {
+  --sk-agent: var(--sk-agent-cursor);
+  --sk-agent-text: var(--sk-agent-cursor-text);
+}
+[data-skin="chat"] [data-agent="copilot"] {
+  --sk-agent: var(--sk-agent-copilot);
+  --sk-agent-text: var(--sk-agent-copilot-text);
+}
+[data-skin="chat"] [data-agent="opencode"] {
+  --sk-agent: var(--sk-agent-opencode);
+  --sk-agent-text: var(--sk-agent-opencode-text);
+}
+/* A mention: deco.chat's purple chip. */
+[data-skin="chat"] .sk-mention {
+  border-radius: 6px;
+  padding: 0 4px;
+  font-weight: 500;
+}
+/* The reply's spine: from the avatar's middle, curling up to the quote. */
+.sk-ch-spine {
+  border-top: 2px solid var(--sk-quote-line);
+  border-left: 2px solid var(--sk-quote-line);
+  border-top-left-radius: 6px;
+}
+[data-skin="chat"] .sk-text {
+  --sk-gap: 8px;
+}
+[data-skin="chat"] .sk-text code {
+  border: 0;
+  border-radius: 6px;
+  padding: 2px 4px;
+  line-height: 13px;
+}
+[data-skin="chat"] .sk-text pre {
+  border-radius: 8px;
+  padding: 12px;
+  line-height: 20px;
+}
+[data-skin="chat"] .sk-text pre code {
+  background: transparent;
+  padding: 0;
+}
+[data-skin="chat"] .sk-text blockquote {
+  border-left-width: 2px;
+  padding-left: 12px;
+  color: var(--sk-muted);
+}
+[data-skin="chat"] .sk-text .sk-h,
+[data-skin="chat"] .sk-text strong {
+  font-weight: 600;
+}
+[data-skin="chat"] .sk-text ul,
+[data-skin="chat"] .sk-text ol {
+  padding-inline-start: 20px;
+}
+[data-skin="chat"] .sk-text li + li {
+  margin-top: 4px;
+}
+/* A thread's card: a hairline ring and a soft shadow, no border. */
+.sk-ch-card {
+  box-shadow:
+    0 0 0 1px #0000001c,
+    0 1px 2px #0000000d;
+}
+.dark .sk-ch-card {
+  box-shadow:
+    0 0 0 1px #ffffff1a,
+    0 1px 2px #00000033;
+}
+/* "BOT" after a bot's name: a solid purple pill (deco.chat's BotTag). */
+.sk-ch-bot {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  padding: 1px 6px;
+  background-color: var(--sk-mention-fg);
+  color: var(--sk-bg);
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  user-select: none;
+}
+/* The quoted person's name, a little lighter than a name in a row. */
+[data-skin="chat"] .sk-quote-who {
+  color: var(--sk-fg);
+  opacity: 0.8;
+}

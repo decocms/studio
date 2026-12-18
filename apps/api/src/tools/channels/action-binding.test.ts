@@ -88,6 +88,26 @@ describe("the inventory", () => {
     expect(actionOf("discord", "update_message").scope).toBe("channels:send");
     expect(actionOf("whatsapp", "set_profile").scope).toBe("channels:manage");
   });
+
+  test("a bot number's founder funnel is a setup-scope read of the connection's own number", () => {
+    expect(actionOf("whatsapp", "get_bot_funnel").scope).toBe(
+      "channels:manage",
+    );
+    expect(
+      bindAction(
+        "whatsapp",
+        "get_bot_funnel",
+        { account: "other", include_team: true, _viewer: "x@example.com" },
+        ACCOUNT,
+      ).arguments,
+    ).toEqual({ account: ACCOUNT, include_team: true });
+    expect(() =>
+      bindAction("whatsapp", "get_bot_funnel", { days: 7 }, ACCOUNT),
+    ).toThrow("doesn't take 'days' through Studio");
+    expect(() =>
+      bindAction("whatsapp", "get_bot_funnel", {}, ACCOUNT, { share: true }),
+    ).toThrow("can only send into a conversation it reads");
+  });
 });
 
 describe("bindAction", () => {
@@ -1031,6 +1051,7 @@ describe("conversationsNamed", () => {
       { source: "discord", arg: "channel_id" },
       { source: "slack", arg: "conversation_id" },
       { source: "jira", arg: "conversation_id" },
+      { source: "chat", arg: "conversation_id" },
     ]);
     expect(
       conversationsNamed("send_message", { group_jid: "g@g.us", text: "hi" }),
@@ -1041,6 +1062,7 @@ describe("conversationsNamed", () => {
     ).toEqual([
       { source: "slack", conversationId: "C0CLIENT" },
       { source: "jira", conversationId: "C0CLIENT" },
+      { source: "chat", conversationId: "C0CLIENT" },
     ]);
     expect(conversationsNamed("bot_say", { chat: "g@g.us" })).toEqual([
       { source: "whatsapp", conversationId: "g@g.us" },

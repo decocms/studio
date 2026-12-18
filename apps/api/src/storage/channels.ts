@@ -479,7 +479,7 @@ export const CHANNEL_TOKEN_PREFIX = "chit_";
  * connections are created by Studio code from a credential the org saved,
  * and never take an ingestion token.
  */
-export const NATIVE_SOURCES = ["jira"] as const;
+export const NATIVE_SOURCES = ["jira", "chat"] as const;
 
 export type NativeSource = (typeof NATIVE_SOURCES)[number];
 
@@ -559,6 +559,17 @@ const addressedBy = (connectionId: string) => {
   const keepStored = sql`excluded.addressed IS NULL OR (messages.addressed_connection_id IS NOT NULL
     AND messages.addressed_connection_id <> ${connectionId})`;
   return {
+    // A copy that says nothing (the hub's) can be stored, and offered,
+    // before the worker's copy that says the message is addressed: that
+    // first claim offers it again. Only over a message nobody had said
+    // anything of (a `false` turned `true`, an edit adding a mention, is not
+    // offered again), and only from a copy no later than the stored one, so
+    // a late copy can't make an old message young for the age gate. A
+    // trigger the first offer already started (a shared 1:1 chat counts a
+    // message nobody claimed as addressed) takes it once: claimTriggerFire.
+    offered_at: sql<never>`CASE WHEN NOT (${keepStored}) AND excluded.addressed IS TRUE
+      AND messages.addressed IS NULL AND excluded.ts <= messages.ts + interval '1 minute'
+      THEN NULL ELSE messages.offered_at END`,
     addressed: sql<never>`CASE WHEN ${keepStored} THEN messages.addressed ELSE excluded.addressed END`,
     addressed_connection_id: sql<never>`CASE WHEN ${keepStored}
       THEN messages.addressed_connection_id ELSE excluded.addressed_connection_id END`,
@@ -720,6 +731,21 @@ export interface ChannelSourceSync {
   source: string;
   externalId: string;
   cursor: { at: string; id: string } | null;
+}
+
+/** A follow-up whose time has come (`dueFollowUps`). */
+export interface DueFollowUp {
+  id: string;
+  organizationId: string;
+  automationId: string;
+  /** Who scheduled it: the turn reads the conversation as them. */
+  createdBy: string;
+  connectionId: string;
+  conversationId: string;
+  /** ISO time it was due. */
+  fireAt: string;
+  /** A recurring one's schedule (cron, UTC); null: once. */
+  cron: string | null;
 }
 
 export class ChannelsStorage {
@@ -1956,6 +1982,76 @@ export class ChannelsStorage {
       : null;
   }
 
+  /**
+   * Messages stored but never offered (`offered_at`): their offer failed, or
+   * the run stopped before it. Dated since `since`, last stored before
+   * `before` (an offer may still be under way), not deleted nor withheld;
+   * oldest first, at most `limit` and at most `perOrganization` of one
+   * organization (one whose offers keep failing doesn't crowd out the
+   * others), with their organization and source. Read by organization
+   * (`messages_org_ts`).
+   */
+  async unofferedMessages(
+    since: Date,
+    before: Date,
+    limit: number,
+    perOrganization: number,
+  ): Promise<(InsertedMessage & { organizationId: string; source: string })[]> {
+    const { rows } = await sql<{
+      organization_id: string;
+      source: string;
+      connection_id: string;
+      conversation_id: string;
+      external_id: string;
+      ts: Date;
+      thread_id: string | null;
+      author_id: string | null;
+      author_name: string | null;
+      kind: string | null;
+      text: string | null;
+      reply_to: string | null;
+      mentions: unknown;
+      addressed: boolean | null;
+      addressed_connection_id: string | null;
+    }>`
+      SELECT c.source, m.organization_id, m.connection_id, m.conversation_id,
+        m.external_id, m.ts, m.thread_id, m.author_id, m.author_name, m.kind,
+        coalesce(m.text, m.derived_text) AS text, m.reply_to, m.mentions,
+        m.addressed, m.addressed_connection_id
+      FROM (SELECT DISTINCT organization_id FROM channels.connections) o
+      CROSS JOIN LATERAL (
+        SELECT * FROM channels.messages m
+        WHERE m.organization_id = o.organization_id AND m.ts >= ${since}
+          AND m.offered_at IS NULL AND m.updated_at < ${before}
+          AND m.deleted_at IS NULL
+          AND NOT coalesce(m.raw @> ${WITHHELD_RAW}, false)
+        ORDER BY m.ts, m.external_id
+        LIMIT ${perOrganization}
+      ) m
+      JOIN channels.connections c ON c.id = m.connection_id
+      ORDER BY m.ts, m.external_id
+      LIMIT ${limit}
+    `.execute(this.db);
+    return rows.map((m) => ({
+      organizationId: m.organization_id,
+      source: m.source,
+      connectionId: m.connection_id,
+      conversationId: m.conversation_id,
+      externalId: m.external_id,
+      ts: new Date(m.ts),
+      threadId: m.thread_id,
+      authorId: m.author_id,
+      authorName: m.author_name,
+      kind: m.kind,
+      text: m.text,
+      replyTo: m.reply_to,
+      mentions: Array.isArray(m.mentions)
+        ? m.mentions.filter((x): x is string => typeof x === "string")
+        : [],
+      addressedConnectionId: m.addressed ? m.addressed_connection_id : null,
+    }));
+  }
+
   /** Record the messages as offered to the triggers: a later batch with
    *  them doesn't offer them again (`ingest`). */
   async markOffered(
@@ -1998,7 +2094,8 @@ export class ChannelsStorage {
    * (`inserted: false`); never a deleted or withheld one. `inserted` holds
    * the ones never offered to the triggers (`offered_at`, set by
    * `markOffered`): stored now, or stored by a batch whose offer didn't
-   * finish; and every hand-over, whose offer answers it again.
+   * finish; one a first claim of being addressed offers again
+   * (`addressedBy`); and every hand-over, whose offer answers it again.
    */
   async ingest(
     organizationId: string,
@@ -3266,6 +3363,127 @@ export class ChannelsStorage {
       );
       return held.size;
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Follow-ups (`CHANNELS_FOLLOW_UP_SCHEDULE`)
+  // -------------------------------------------------------------------------
+
+  /** Stores a follow-up, or says which cap the conversation is at: `pending`
+   *  not fired yet, or `recent` scheduled since `recentSince`, fired or not,
+   *  so runs that each schedule the next one come to an end. */
+  async createFollowUp(input: {
+    organizationId: string;
+    automationId: string;
+    connectionId: string;
+    conversationId: string;
+    fireAt: Date;
+    cron: string | null;
+    maxPending: number;
+    maxRecent: number;
+    recentSince: Date;
+  }): Promise<{ id: string } | { full: "pending" | "recent" }> {
+    // ponytail: count then insert, so concurrent calls can pass a cap by one
+    // each; a lock per conversation if that ever matters.
+    const { pending, recent } = await this.db
+      .selectFrom("channel_follow_ups")
+      .select([
+        sql<number>`count(*) FILTER (WHERE fired_at IS NULL)::int`.as(
+          "pending",
+        ),
+        sql<number>`count(*) FILTER (WHERE created_at >= ${input.recentSince})::int`.as(
+          "recent",
+        ),
+      ])
+      .where("organization_id", "=", input.organizationId)
+      .where("connection_id", "=", input.connectionId)
+      .where("conversation_id", "=", input.conversationId)
+      .executeTakeFirstOrThrow();
+    if (pending >= input.maxPending) return { full: "pending" };
+    if (recent >= input.maxRecent) return { full: "recent" };
+    const id = generatePrefixedId("chfu");
+    await this.db
+      .insertInto("channel_follow_ups")
+      .values({
+        id,
+        organization_id: input.organizationId,
+        automation_id: input.automationId,
+        connection_id: input.connectionId,
+        conversation_id: input.conversationId,
+        fire_at: input.fireAt,
+        cron: input.cron,
+      })
+      .execute();
+    return { id };
+  }
+
+  /** Follow-ups due by `now` and not run yet, oldest first: a one-off one,
+   *  or a recurring one's next run. */
+  async dueFollowUps(now: Date, limit: number): Promise<DueFollowUp[]> {
+    const rows = await this.db
+      .selectFrom("channel_follow_ups as f")
+      .innerJoin("automations as a", "a.id", "f.automation_id")
+      .select([
+        "f.id",
+        "f.organization_id",
+        "f.automation_id",
+        "a.created_by",
+        "f.connection_id",
+        "f.conversation_id",
+        "f.fire_at",
+        "f.cron",
+      ])
+      .where("f.fired_at", "is", null)
+      .where("f.fire_at", "<=", now)
+      .orderBy("f.fire_at")
+      .limit(limit)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      organizationId: r.organization_id,
+      automationId: r.automation_id,
+      createdBy: r.created_by,
+      connectionId: r.connection_id,
+      conversationId: r.conversation_id,
+      fireAt: new Date(r.fire_at).toISOString(),
+      cron: r.cron,
+    }));
+  }
+
+  /** Deletes the automations of follow-ups fired before `before`, and so
+   *  the follow-ups: what is left would run the old promise again. */
+  async dropFiredFollowUps(before: Date, limit: number): Promise<number> {
+    const result = await this.db
+      .deleteFrom("automations")
+      .where("id", "in", (eb) =>
+        eb
+          .selectFrom("channel_follow_ups")
+          .select("automation_id")
+          .where("fired_at", "<", before)
+          .limit(limit),
+      )
+      .executeTakeFirst();
+    return Number(result.numDeletedRows ?? 0n);
+  }
+
+  /** A recurring follow-up's next run, once: a tick that read it at `from`
+   *  moves it. */
+  async rescheduleFollowUp(id: string, from: Date, next: Date): Promise<void> {
+    await this.db
+      .updateTable("channel_follow_ups")
+      .set({ fire_at: next })
+      .where("id", "=", id)
+      .where("fire_at", "=", from)
+      .execute();
+  }
+
+  async markFollowUpFired(id: string): Promise<void> {
+    await this.db
+      .updateTable("channel_follow_ups")
+      .set({ fired_at: new Date() })
+      .where("id", "=", id)
+      .where("fired_at", "is", null)
+      .execute();
   }
 }
 

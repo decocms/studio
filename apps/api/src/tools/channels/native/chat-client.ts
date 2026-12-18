@@ -1,0 +1,507 @@
+/**
+ * deco.chat's HTTP API, as the `chat` channel uses it (`chat.ts`):
+ *
+ * - Its signed events: `v1=` + hex HMAC-SHA256 of `v1:<X-Deco-Timestamp>:<raw
+ *   body>` under the bot's signing secret. The webhook route keeps the
+ *   timestamp to a 5-minute window. Each event's `event_id` (in the signed
+ *   body, and as `X-Deco-Delivery-Id`) is the same on each retry; a retry
+ *   is signed again with a new timestamp.
+ * - The bot's own calls, with its bearer token: post a line in a room where
+ *   it has a seat, ack one (`doing` / `done` / `idle`), and ask whether
+ *   every person in the room is at some email domains (a yes or a no). The
+ *   token does nothing else: it reads no history and no member.
+ * - The reader's calls: a person's OAuth token (scope `person`, the one who
+ *   connected the channel's reader) reads a room's messages, one thread at a
+ *   time, as that person sees them, its members' names and its title.
+ *   deco.chat answers 401 to a token it no longer takes and 403 (or, for a
+ *   link, `private`) when the person isn't a member of the room. deco.chat
+ *   is the OAuth server: dynamic registration of a public client, PKCE,
+ *   refresh tokens.
+ *
+ * Bodies carry message content and tokens: never log them. A refusal keeps
+ * deco.chat's short error and the HTTP status only.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
+import { ChannelRefusal } from "../refusal";
+import { hmacSha256Matches } from "./webhook";
+
+const DECO_CHAT_ORIGIN = "https://chat.decocms.com";
+
+/** deco.chat takes a line of up to 16 KB; the worker cut at this. */
+export const MAX_TEXT = 15_000;
+/** The reader's scope: acts as the person on `/api/*`, never on `/mcp`. */
+const READER_SCOPE = "person offline_access";
+
+const TIMEOUT_MS = 10_000;
+
+type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+let origin = DECO_CHAT_ORIGIN;
+let send: Fetch = (input, init) => fetch(input, init);
+
+/** Tests talk to a fake deco.chat; null restores the real one. */
+export function __setDecoChatForTesting(
+  fake: { origin?: string; fetch: Fetch } | null,
+): void {
+  origin = fake?.origin ?? DECO_CHAT_ORIGIN;
+  send = fake?.fetch ?? ((input, init) => fetch(input, init));
+}
+
+/**
+ * When deco.chat signed the delivery, if it is signed with `secret`; null
+ * when it isn't. How old it may be is the webhook route's check
+ * (`isFreshDelivery`).
+ */
+export function decoSignedAt(
+  secret: string,
+  headers: Headers,
+  rawBody: string,
+): Date | null {
+  const timestamp = headers.get("x-deco-timestamp") ?? "";
+  const signature = headers.get("x-deco-signature") ?? "";
+  if (!/^\d{1,12}$/.test(timestamp)) return null;
+  if (!signature.startsWith("v1=")) return null;
+  const signed = hmacSha256Matches(
+    secret,
+    `v1:${timestamp}:${rawBody}`,
+    signature.slice(3),
+  );
+  return signed ? new Date(Number(timestamp) * 1000) : null;
+}
+
+/**
+ * The event's id from the signed body (`event_id`), the same on each retry;
+ * null when it has none. Never the `X-Deco-Delivery-Id` header, which the
+ * signature doesn't cover.
+ */
+export function signedEventId(rawBody: string): string | null {
+  try {
+    const id = (JSON.parse(rawBody) as { event_id?: unknown } | null)?.event_id;
+    return typeof id === "string" && id.trim() ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+async function call(
+  path: string,
+  init: RequestInit & { token?: string; timeoutMs?: number },
+): Promise<Response> {
+  const { token, timeoutMs = TIMEOUT_MS, ...rest } = init;
+  return send(`${origin}${path}`, {
+    ...rest,
+    redirect: "manual",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(rest.body ? { "content-type": "application/json" } : {}),
+      ...(rest.headers as Record<string, string> | undefined),
+    },
+  });
+}
+
+/** deco.chat's own words for a refusal: its short `error`, never the body. */
+async function refusal(r: Response, what: string): Promise<ChannelRefusal> {
+  const body = (await r.json().catch(() => null)) as { error?: unknown } | null;
+  const error =
+    typeof body?.error === "string" ? `: ${body.error.slice(0, 200)}` : "";
+  const wait =
+    r.status === 429
+      ? ` Try again in ${Number(r.headers.get("retry-after")) || 60} s.`
+      : "";
+  return new ChannelRefusal(
+    `deco.chat refused ${what} (HTTP ${r.status}${error}).${wait}`,
+  );
+}
+
+const botPath = (
+  botId: string,
+  room: string,
+  action: "post" | "ack" | "members",
+) =>
+  `/bot/${encodeURIComponent(botId)}/rooms/${encodeURIComponent(room)}/${action}`;
+
+export interface BotPost {
+  text: string;
+  /** `main` or a thread's id; none: where the line it answers is. */
+  thread?: string;
+  reply_to?: number;
+  /** 8–64 of `[A-Za-z0-9_-]`: a retry with the same one posts once. */
+  client_id?: string;
+}
+
+/** Posts a line as the bot; the line's id. */
+export async function botPost(
+  bot: { id: string; token: string },
+  room: string,
+  post: BotPost,
+): Promise<{ id: string; repeat: boolean }> {
+  const r = await call(botPath(bot.id, room, "post"), {
+    method: "POST",
+    token: bot.token,
+    body: JSON.stringify({ ...post, text: post.text.slice(0, MAX_TEXT) }),
+  });
+  if (!r.ok) throw await refusal(r, "the message");
+  const body = (await r.json().catch(() => null)) as {
+    id?: unknown;
+    repeat?: unknown;
+  } | null;
+  return {
+    id: body?.id === undefined || body.id === null ? "" : String(body.id),
+    repeat: body?.repeat === true,
+  };
+}
+
+export type AckStatus = "doing" | "done" | "idle";
+
+/** Marks a line as being worked on (`doing`), finished, or neither. */
+export async function botAck(
+  bot: { id: string; token: string },
+  room: string,
+  messageId: number,
+  status: AckStatus,
+): Promise<void> {
+  const r = await call(botPath(bot.id, room, "ack"), {
+    method: "POST",
+    token: bot.token,
+    body: JSON.stringify({ message_id: messageId, status }),
+  });
+  if (!r.ok) throw await refusal(r, "the ack");
+}
+
+/** The most domains deco.chat's members route takes in one call. */
+export const MAX_MEMBER_DOMAINS = 10;
+
+const MembersAnswer = z.object({ all_match: z.boolean() });
+/** Every member must be an email: anything else makes the room unreadable. */
+const RoomMembers = z.object({ members: z.array(z.string()) });
+
+/**
+ * Whether the room has at least one person and every person has an email at
+ * one of `domains` (`GET /bot/:id/rooms/:room/members?domains=`). deco.chat
+ * answers the bot a yes or a no, never who is in the room, and skips bots
+ * and webhooks (the `.invalid` addresses). Throws when it doesn't answer: a
+ * bot without a seat in the room (404), more than 10 domains (400), a rate
+ * limit (429), an error, or a deco.chat without the route.
+ */
+export async function botRoomAllMatch(
+  bot: { id: string; token: string },
+  room: string,
+  domains: readonly string[],
+  timeoutMs?: number,
+): Promise<boolean> {
+  const query = new URLSearchParams({ domains: domains.join(",") });
+  const r = await call(`${botPath(bot.id, room, "members")}?${query}`, {
+    method: "GET",
+    token: bot.token,
+    timeoutMs,
+  });
+  if (!r.ok) throw await refusal(r, "the members check");
+  const body = MembersAnswer.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
+    throw new Error("deco.chat's members check gave no answer.");
+  }
+  return body.data.all_match;
+}
+
+/** A message as `GET /api/books/:room/messages` returns it (what is read of it). */
+export interface DecoChatMessage {
+  id: number;
+  thread: string;
+  author: string;
+  ts: number;
+  text: string;
+  kind?: string | null;
+  agent_name?: string;
+  /** The agent (an `a_` id) that posted it; absent on a person's line. */
+  agent_id?: string;
+  /** What kind of agent posted it (claude, codex…; `webhook` or `channel` for a bot). */
+  agent_kind?: string | null;
+  reply_to?: number | null;
+  for_who?: string | null;
+  edited?: number | null;
+  deleted?: number | null;
+  files?: { id: string; name: string; type: string; size: number }[];
+}
+
+export interface DecoChatPage {
+  messages: DecoChatMessage[];
+  /** More on the far side of the page (older, for `before` or newest). */
+  more: boolean;
+}
+
+/** Thrown when the reader's token is refused: connect the reader again. */
+export class ReaderRefused extends Error {
+  constructor() {
+    super(
+      "deco.chat refused this channel's reader: connect it again with `connect_reader`.",
+    );
+    this.name = "ReaderRefused";
+  }
+}
+
+/**
+ * Thrown when deco.chat answers that the reader isn't a member of the room:
+ * their token is fine, the room isn't theirs to read.
+ */
+export class ReaderNotInRoom extends Error {
+  constructor() {
+    super("deco.chat's reader isn't a member of this room.");
+    this.name = "ReaderNotInRoom";
+  }
+}
+
+/** A reader call's answer: 401 is the token refused, 403 the room. */
+async function readerAnswer(r: Response, what: string): Promise<Response> {
+  if (r.status === 401) throw new ReaderRefused();
+  if (r.status === 403) throw new ReaderNotInRoom();
+  if (!r.ok) throw await refusal(r, what);
+  return r;
+}
+
+/** One page of a room's thread, newest last, as the reader sees it. */
+export async function readMessages(
+  accessToken: string,
+  room: string,
+  query: { thread: string; before?: number; limit: number },
+): Promise<DecoChatPage> {
+  const params = new URLSearchParams({
+    thread: query.thread,
+    limit: String(query.limit),
+    ...(query.before !== undefined ? { before: String(query.before) } : {}),
+  });
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/messages?${params}`, {
+      method: "GET",
+      token: accessToken,
+    }),
+    "the read",
+  );
+  const body = (await r.json()) as Partial<DecoChatPage>;
+  return {
+    messages: Array.isArray(body.messages) ? body.messages : [],
+    more: body.more === true,
+  };
+}
+
+/**
+ * A room's members by email: their names, @handles and public user ids
+ * (the id of their `/u/<uid>` link), when they have one.
+ */
+export interface DecoChatPeople {
+  names: Record<string, string>;
+  handles: Record<string, string>;
+  uids: Record<string, string>;
+}
+
+const textRecord = (value: unknown): Record<string, string> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter(
+          (e): e is [string, string] => typeof e[1] === "string",
+        ),
+      )
+    : {};
+
+/**
+ * The room's members' names and handles, from its snapshot
+ * (`GET /api/books/:room/room`): deco.chat has no lighter read of them.
+ */
+export async function readPeople(
+  accessToken: string,
+  room: string,
+): Promise<DecoChatPeople> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/room`, {
+      method: "GET",
+      token: accessToken,
+    }),
+    "the room",
+  );
+  const body = (await r.json().catch(() => null)) as {
+    names?: unknown;
+    handles?: unknown;
+    uids?: unknown;
+  } | null;
+  return {
+    names: textRecord(body?.names),
+    handles: textRecord(body?.handles),
+    uids: textRecord(body?.uids),
+  };
+}
+
+/**
+ * The emails of the room's members, from its snapshot
+ * (`GET /api/books/:room/room`), as the reader reads it. Throws when the
+ * snapshot has no member list, or one with anything but emails in it.
+ */
+export async function readMemberEmails(
+  accessToken: string,
+  room: string,
+  timeoutMs?: number,
+): Promise<string[]> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/room`, {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the room",
+  );
+  const body = RoomMembers.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
+    throw new Error("deco.chat's room snapshot has no member list.");
+  }
+  return body.data.members;
+}
+
+/** The ids of the bots installed in the room (`GET /api/books/:room/bots`). */
+export async function readBotIds(
+  accessToken: string,
+  room: string,
+  timeoutMs?: number,
+): Promise<string[]> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/bots`, {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the room's bots",
+  );
+  const body = (await r.json().catch(() => null)) as {
+    bots?: { id?: unknown }[];
+  } | null;
+  return Array.isArray(body?.bots)
+    ? body.bots.flatMap((b) => (typeof b?.id === "string" ? [b.id] : []))
+    : [];
+}
+
+/**
+ * The room's title (`GET /api/books/:room/link`, a light read). deco.chat
+ * answers `private` to a person who isn't a member of the room.
+ */
+export async function readTitle(
+  accessToken: string,
+  room: string,
+  timeoutMs?: number,
+): Promise<string | null> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/link`, {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the room's title",
+  );
+  const body = (await r.json().catch(() => null)) as {
+    kind?: unknown;
+    title?: unknown;
+  } | null;
+  if (body?.kind === "private") throw new ReaderNotInRoom();
+  return body?.kind === "room" && typeof body.title === "string"
+    ? body.title
+    : null;
+}
+
+// ---------------------------------------------------------------------------
+// The reader's OAuth: deco.chat's /oauth/register, /authorize, /oauth/token.
+// ---------------------------------------------------------------------------
+
+const b64url = (bytes: Buffer) => bytes.toString("base64url");
+
+export const randomToken = (bytes = 32) => b64url(randomBytes(bytes));
+
+const pkceChallenge = (verifier: string) =>
+  b64url(createHash("sha256").update(verifier).digest());
+
+/** Registers Studio as a public client of deco.chat for `redirectUri`. */
+export async function registerClient(redirectUri: string): Promise<string> {
+  const r = await call("/oauth/register", {
+    method: "POST",
+    body: JSON.stringify({
+      client_name: "deco Studio channels",
+      redirect_uris: [redirectUri],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  const body = (await r.json().catch(() => null)) as {
+    client_id?: unknown;
+  } | null;
+  if (!r.ok || typeof body?.client_id !== "string") {
+    throw new Error(
+      `deco.chat didn't register Studio as an app (HTTP ${r.status}).`,
+    );
+  }
+  return body.client_id;
+}
+
+export function authorizeUrl(params: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  verifier: string;
+}): string {
+  const url = new URL(`${origin}/authorize`);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", params.clientId);
+  url.searchParams.set("redirect_uri", params.redirectUri);
+  url.searchParams.set("scope", READER_SCOPE);
+  url.searchParams.set("state", params.state);
+  url.searchParams.set("code_challenge", pkceChallenge(params.verifier));
+  url.searchParams.set("code_challenge_method", "S256");
+  return url.toString();
+}
+
+export interface ReaderTokens {
+  access: string;
+  refresh: string | null;
+  /** ms epoch, a minute early. */
+  expiresAt: number;
+}
+
+/** A code or a refresh token for tokens; throws `ReaderRefused` when refused. */
+export async function tokenCall(
+  clientId: string,
+  grant:
+    | {
+        grant_type: "authorization_code";
+        code: string;
+        redirect_uri: string;
+        code_verifier: string;
+      }
+    | { grant_type: "refresh_token"; refresh_token: string },
+  now = Date.now(),
+): Promise<ReaderTokens> {
+  const r = await call("/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ ...grant, client_id: clientId }).toString(),
+  });
+  const body = (await r.json().catch(() => null)) as {
+    access_token?: unknown;
+    refresh_token?: unknown;
+    expires_in?: unknown;
+  } | null;
+  if (r.status === 400 || r.status === 401) throw new ReaderRefused();
+  if (!r.ok || typeof body?.access_token !== "string") {
+    throw new Error(`deco.chat's token endpoint failed (HTTP ${r.status}).`);
+  }
+  const expiresIn =
+    typeof body.expires_in === "number" && body.expires_in > 0
+      ? body.expires_in
+      : 3600;
+  return {
+    access: body.access_token,
+    refresh:
+      typeof body.refresh_token === "string"
+        ? body.refresh_token
+        : grant.grant_type === "refresh_token"
+          ? grant.refresh_token
+          : null,
+    expiresAt: now + Math.max(60, expiresIn - 60) * 1000,
+  };
+}

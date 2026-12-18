@@ -6,11 +6,17 @@
  * an action already bound. Messages come in outside it: a worker pushes
  * them with its connection's token, a native source through its own route
  * or through the native webhook route (`verifyWebhook`, `handleWebhook`).
+ * A native source that keeps its messages at the source is read there
+ * (`readMessages`).
  */
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
 import type { NativeCredential } from "@/storage/channel-credentials";
-import { type ChannelEvent, NATIVE_SOURCES } from "@/storage/channels";
+import {
+  type ChannelEvent,
+  type ChannelMessage,
+  NATIVE_SOURCES,
+} from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
 import { nativeProviderOf } from "./native";
 import type {
@@ -66,12 +72,14 @@ export interface ChannelProvider {
   callTool(call: ProviderCall): Promise<unknown>;
   /**
    * An org's MCP connection was just authorized (its OAuth token saved);
-   * `app` names the flow that did it, when the connection can't tell.
+   * `app` names the flow that did it, when the connection can't tell, and
+   * `name` what was connected, when it isn't a connection (a repository).
    */
   onConnected?(
     organizationId: string,
     connectionId: string,
     app?: string,
+    name?: string,
   ): Promise<void>;
   /**
    * A native source that receives webhooks
@@ -79,11 +87,16 @@ export interface ChannelProvider {
    * hooks; with only one it receives none. `verifyWebhook` checks the
    * delivery against the connection's credential (null when it has none),
    * over the exact bytes, before anything is parsed, and names the
-   * delivery's id for dedupe. The id must come from signed content, never
-   * from an unsigned header; a source that signs a send time returns it as
-   * `timestamp`, and the route refuses a delivery more than 5 minutes from
-   * now (`WebhookVerdict`). `handleWebhook` maps the verified payload to
-   * the events to ingest; it may run again for a delivery that failed.
+   * delivery's id, which names its run. The id must come from signed
+   * content, never from an unsigned header; a source that signs a send time
+   * returns it as `timestamp`, and the route refuses a delivery more than 5
+   * minutes from now (`WebhookVerdict`). `handleWebhook` maps the verified
+   * payload to the events to ingest, in the `channelEvent` workflow's
+   * `parse` step, on a worker, with no request and no caller
+   * (`NativeWebhookScope`). A step retry, a redelivery after a failed run,
+   * or a crash before the step's output is recorded runs it again for the
+   * same delivery, so anything it posts to the source must be idempotent
+   * there under an id derived from the delivery (deco.chat's `client_id`).
    */
   verifyWebhook?(
     delivery: WebhookDelivery,
@@ -93,6 +106,36 @@ export interface ChannelProvider {
     payload: unknown,
     webhook: NativeWebhookContext,
   ): Promise<ChannelEvent[]>;
+  /**
+   * A conversation's messages read at the source, newest first, for a
+   * source Studio doesn't copy (CHANNELS_MESSAGE_LIST). The caller has
+   * checked the conversation is the connection's and one it may read. Null
+   * when it can't read there now, or a notice that says why: Studio shows
+   * what it stored.
+   */
+  readMessages?(read: LiveRead): Promise<LiveMessages | LiveUnavailable | null>;
+}
+
+/** One page of a conversation to read at its source. */
+export interface LiveRead {
+  ctx: StudioContext;
+  target: ChannelTarget;
+  conversationId: string;
+  limit: number;
+  /** The `nextBefore` of the page before, as this provider wrote it. */
+  before?: string;
+  /** Only that thread (a message's `thread_id`). */
+  threadId?: string;
+}
+
+export interface LiveMessages {
+  messages: ChannelMessage[];
+  nextBefore: string | null;
+}
+
+/** The source refused the read for a reason the person can act on. */
+export interface LiveUnavailable {
+  notice: string;
 }
 
 export interface ProviderCall {
@@ -130,17 +173,30 @@ export function providerOf(source: string): ChannelProvider {
 
 /**
  * Tells every source that waits for it that an org's MCP connection was just
- * authorized. Never throws.
+ * authorized. Never throws (some callers don't await it): a source that fails is
+ * logged, and the others still hear.
  */
 export async function announceConnected(
   organizationId: string,
   connectionId: string,
   app?: string,
+  name?: string,
 ): Promise<void> {
   await Promise.all(
-    CHANNEL_SOURCES.map((source) =>
-      providerOf(source).onConnected?.(organizationId, connectionId, app),
-    ),
+    CHANNEL_SOURCES.map(async (source) => {
+      try {
+        await providerOf(source).onConnected?.(
+          organizationId,
+          connectionId,
+          app,
+          name,
+        );
+      } catch (error) {
+        console.warn(
+          `[channels] connected notice failed at ${source}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }),
   );
 }
 

@@ -143,6 +143,16 @@ describe("connectInput", () => {
       connectInput("slack", { ...fields, externalId: " T01 ", name: "" }),
     ).toEqual({ source: "slack", external_id: "T01", name: undefined });
   });
+
+  test("a deco.chat bot sends only its name", () => {
+    expect(
+      connectInput("chat", { ...fields, externalId: "ignored", name: " Bot " }),
+    ).toEqual({ source: "chat", name: "Bot" });
+    expect(connectInput("chat", { ...fields, name: "" })).toEqual({
+      source: "chat",
+      name: undefined,
+    });
+  });
 });
 
 describe("ConnectDialog: Jira", () => {

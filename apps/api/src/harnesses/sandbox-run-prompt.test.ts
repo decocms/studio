@@ -414,6 +414,28 @@ describe("resolveRunIdentity", () => {
     }
   });
 
+  test("a triggered or automation run given the org's connections is told how to reach them, with its own role", () => {
+    const paragraph = (run: Args) => {
+      const identity = resolveRunIdentity(run);
+      if (!identity) throw new Error("no identity");
+      return runIdentityParagraph(identity);
+    };
+    const attended = paragraph(homeRun);
+    expect(attended).toContain("the person you are talking to can use: find");
+    for (const run of [
+      { runClass: "new_task" },
+      { thread: { ...chat, metadata: { [AUTOMATION_THREAD_KEY]: "auto_1" } } },
+    ]) {
+      // Only whose access it is changes: the same tools, called the same way.
+      expect(paragraph({ ...homeRun, ...run })).toBe(
+        attended.replace(
+          "the person you are talking to can use",
+          "your own role here may use",
+        ),
+      );
+    }
+  });
+
   test("board, reviewer, Jira, triggered and automation runs get no paragraph", () => {
     const threads = [
       null,
@@ -425,7 +447,7 @@ describe("resolveRunIdentity", () => {
       { ...chat, metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." } },
       { ...chat, title: "Reviewer: Fix the header" },
     ];
-    for (const run of [projectRun, homeRun]) {
+    for (const run of [projectRun, { ...homeRun, homeChat: false }]) {
       for (const thread of threads) {
         expect(resolveRunIdentity({ ...run, thread })).toBeNull();
       }

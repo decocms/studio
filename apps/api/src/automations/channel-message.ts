@@ -4,9 +4,9 @@
  * and the messages a batch stored for the first time are offered to the
  * org's `channel_message` triggers. A message a trigger's filter accepts is
  * claimed once per trigger (`claimTriggerFire`, so the real-time route and
- * the forwarder's later copy never both fire), placed in its segment
- * (`segmentMessage`, one Studio thread per segment), and handed to the
- * segment's pump (`channel-segment-pump.ts`), which debounces a burst into
+ * the forwarder's later copy never both fire) and placed in its segment
+ * (`segmentMessage`, one Studio thread per segment) in one transaction, and
+ * the segment's turn is debounced (`channel-segment-turn.ts`), so a burst is
  * one turn on that thread.
  *
  * A message older than its trigger (`triggerStartsAt`), or than the
@@ -34,7 +34,6 @@ import type {
   ChannelSegmentsStorage,
   ConversationFacts,
   HandedOver,
-  PumpSegment,
   SegmentPlacement,
   UndeliveredMessage,
 } from "@/storage/channel-segments";
@@ -55,10 +54,11 @@ import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type { ContextMessagePart } from "./dbos-workflow";
 
-export interface PumpInput {
+/** A segment's turn, as its debounce hands it over. */
+export interface SegmentTurnInput {
   organizationId: string;
   segmentId: string;
-  /** The segment's first undelivered message: a burst opens one pump. */
+  /** The segment's first undelivered message when it was placed. */
   firstMessageId: string;
   /** Set when Dex's DM automation took a hand-over into the segment: where
    *  the founder is told a turn won't be answered, should its trigger or
@@ -66,9 +66,8 @@ export interface PumpInput {
   dm?: Omit<DmTurnTarget, "organizationId">;
 }
 
-/** `chseg-pump:<segment>:<first undelivered message>`. */
-export const pumpWorkflowId = (input: PumpInput) =>
-  `chseg-pump:${input.segmentId}:${input.firstMessageId}`;
+/** A debounce of a segment's turn: the turn and its trigger's debounce. */
+export type SegmentDebounce = SegmentTurnInput & { debounce?: DebounceConfig };
 
 /** The claim of one message for one trigger. */
 export const channelMessageEventKey = (m: {
@@ -119,8 +118,9 @@ export interface ChannelMessageDeps {
     | "markHandedOver"
     | "placedPending"
   >;
-  /** Enqueue the segment's pump; a second call for the same pump is a no-op. */
-  startPump: (input: PumpInput) => Promise<void>;
+  /** Debounce the segment's turn (`debounceSegmentTurn`): a call during a
+   *  burst joins the segment's open debouncer. */
+  debounceTurn: (call: SegmentDebounce) => Promise<void>;
   /** Record messages as offered (`ChannelsStorage.markOffered`), once every
    *  trigger decided them: a later batch with them isn't offered them
    *  again. Unset, they are offered again. */
@@ -199,11 +199,11 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * connection's id. From the cutover (`afterDmCutover`), an account's direct
  * chat with the number only in the org the account is mapped to, only
  * what is handed over, and only to Dex's DM automation. A message deleted
- * or withheld (`gone`) is offered to none. Returns the pumps started;
- * `taken` gets each handed-over message Dex's DM automation took there (now
- * or before, its pump started), and `unsettled` each whose outcome isn't
- * known: its pump didn't start, or what decides it failed (the shares,
- * Dex's user, the trigger). `failures` gets every failure logged, and
+ * or withheld (`gone`) is offered to none. Returns the turns debounced, one
+ * per segment; `taken` gets each handed-over message Dex's DM automation
+ * took there (now or before, its turn debounced), and `unsettled` each
+ * whose outcome isn't known: its debounce failed, or what decides it failed
+ * (the shares, Dex's user, the trigger). `failures` gets every failure logged, and
  * what it left undecided.
  */
 export async function dispatchChannelMessages(
@@ -215,10 +215,10 @@ export async function dispatchChannelMessages(
   taken?: Set<string>,
   unsettled?: Set<string>,
   failures: OfferFailures = offerFailures(),
-): Promise<PumpInput[]> {
+): Promise<SegmentDebounce[]> {
   if (inserted.length === 0) return [];
   // Deleted or withheld: only a hand-over taken before is told (and its
-  // pump started again), never offered.
+  // turn debounced again), never offered.
   const live = inserted.filter((m) => !m.gone);
   const conversations = [
     ...new Map(
@@ -240,10 +240,11 @@ export async function dispatchChannelMessages(
       kind: null,
       labelValueIds: new Set<string>(),
     };
-  const pumps = new Map<string, PumpInput>();
-  // The messages placed under each pump.
+  // One turn per segment, by segment.
+  const turns = new Map<string, SegmentDebounce>();
+  // The messages placed in each segment.
   const placedIn = new Map<string, Set<string>>();
-  // Each handed-over message taken, by the pump this call starts for it.
+  // Each handed-over message taken, by the segment of its turn.
   const took = new Map<string, string>();
   // Each handed-over message whose outcome a failure left unknown.
   const lost = new Set<string>();
@@ -261,7 +262,7 @@ export async function dispatchChannelMessages(
     (m) => factsOf(m.connectionId, m.conversationId),
     channelMessageEventKey,
     now,
-    pumps,
+    turns,
     undefined,
     failures,
     placedIn,
@@ -288,7 +289,7 @@ export async function dispatchChannelMessages(
   // A hand-over Dex's DM automation took before (`markHandedOver`, which
   // outlives its trigger): taken there, whatever changed since (the shares,
   // the mapping, the trigger, the message), offered to that trigger alone,
-  // and its pump started again.
+  // and its turn debounced again.
   let before = new Map<string, HandedOver>();
   // Not read: a hand-over taken before can't be told apart, so none is
   // offered (another trigger would take it again).
@@ -376,7 +377,7 @@ export async function dispatchChannelMessages(
       // conversation takes each message once.
       (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
       now,
-      pumps,
+      turns,
       { dexId, took, lost, dexOnly, only },
       failures,
       placedIn,
@@ -387,50 +388,57 @@ export async function dispatchChannelMessages(
   // leaves no doubt (a take is never made twice, `markHandedOver`).
   const placedNow = new Set(took.keys());
   // Taken before, though not placed again now (its trigger off, edited or
-  // deleted, its share's key not opening, the message gone): its pump is
-  // started again, a no-op once it exists. One that never started delivers
-  // the turn, or tells the founder it won't be answered.
+  // deleted, its share's key not opening, the message gone): its turn is
+  // debounced again; one that finds nothing to deliver ends. One that never
+  // ran delivers the turn, or tells the founder it won't be answered.
   for (const m of inserted) {
     const ref = conversationRef(m.conversationId, m.externalId);
     const prior = takenBefore(m);
     if (!prior || took.has(ref)) continue;
-    const id = pumpWorkflowId(prior.pump);
-    if (!pumps.get(id)?.dm) pumps.set(id, prior.pump);
-    took.set(ref, id);
-    placedIn.set(id, (placedIn.get(id) ?? new Set()).add(ref));
+    const segmentId = prior.pump.segmentId;
+    addTurn(turns, prior.pump);
+    took.set(ref, segmentId);
+    placedIn.set(segmentId, (placedIn.get(segmentId) ?? new Set()).add(ref));
   }
 
-  const started: PumpInput[] = [];
+  const started: SegmentDebounce[] = [];
   const failed = new Set<string>();
-  for (const pump of pumps.values()) {
+  for (const turn of turns.values()) {
     try {
-      await deps.startPump(pump);
-      started.push(pump);
+      await deps.debounceTurn(turn);
+      started.push(turn);
     } catch (err) {
-      failed.add(pumpWorkflowId(pump));
+      failed.add(turn.segmentId);
       failures.failed = true;
-      // Placed, its pump not started: offered again, which starts it.
-      for (const ref of placedIn.get(pumpWorkflowId(pump)) ?? []) {
+      // Placed, its turn not debounced: offered again, which debounces it.
+      for (const ref of placedIn.get(turn.segmentId) ?? []) {
         failures.refs.add(ref);
       }
       console.error(
-        `[automations] channel segment pump ${pumpWorkflowId(pump)} not enqueued`,
+        `[automations] channel segment ${turn.segmentId} turn not debounced`,
         err,
       );
     }
   }
-  // A hand-over whose pump didn't start is neither taken nor not: it is
-  // placed, and a retry of it starts its pump.
-  for (const [ref, pump] of took) {
-    if (failed.has(pump)) unsettled?.add(ref);
+  // A hand-over whose turn wasn't debounced is neither taken nor not: it is
+  // placed, and a retry of it debounces its turn.
+  for (const [ref, segmentId] of took) {
+    if (failed.has(segmentId)) unsettled?.add(ref);
     else taken?.add(ref);
   }
   for (const ref of lost) if (!placedNow.has(ref)) unsettled?.add(ref);
   return started;
 }
 
+/** One turn per segment; the one that says where to tell the founder
+ *  (`dm`) wins. */
+function addTurn(turns: Map<string, SegmentDebounce>, turn: SegmentDebounce) {
+  const had = turns.get(turn.segmentId);
+  if (!had?.dm) turns.set(turn.segmentId, { ...had, ...turn });
+}
+
 /**
- * Offer messages to one org's triggers, adding the pumps to start. With
+ * Offer messages to one org's triggers, adding the turns to debounce. With
  * `handover` (a share's org), a handed-over message Dex's DM automation
  * takes is noted in `took`, or in `lost` when that trigger fails on it, and
  * only it follows the thread the source's agent names (`agentThreadId`).
@@ -439,7 +447,7 @@ export async function dispatchChannelMessages(
  * source's agent, which is told none took it. One in `only` (a hand-over
  * taken before) is offered to the trigger that took it alone, as taken.
  * A failure on a message is logged and collected in `failures`; each
- * placement is noted under its pump in `placedIn`.
+ * placement is noted under its segment in `placedIn`.
  */
 async function offer(
   deps: ChannelMessageDeps,
@@ -449,7 +457,7 @@ async function offer(
   factsOf: (m: InsertedMessage) => Promise<ConversationFacts>,
   claimKey: (m: InsertedMessage) => string,
   now: number,
-  pumps: Map<string, PumpInput>,
+  turns: Map<string, SegmentDebounce>,
   handover:
     | {
         dexId: string | null;
@@ -568,12 +576,13 @@ async function offer(
                   now: new Date(),
                 },
           );
-        const pumpOf = (
+        const turnOf = (
           placed: Pick<SegmentPlacement, "segmentId" | "firstUndeliveredId">,
-        ): PumpInput => ({
+        ): SegmentDebounce => ({
           organizationId,
           segmentId: placed.segmentId,
           firstMessageId: placed.firstUndeliveredId,
+          debounce: config.debounce,
           ...(handed
             ? {
                 dm: {
@@ -592,8 +601,8 @@ async function offer(
         const decide = async (tx: Store) => {
           if (!(await tx.automations.claimTriggerFire(trigger.id, key))) {
             if (!handed) {
-              // Placed by an offer whose pump didn't start (a retried
-              // offer): its pump is started while no turn delivered it.
+              // Placed by an offer that didn't debounce it (a retried
+              // offer): debounced again while no turn took it.
               return tx.segments.placedPending(trigger.automation_id, {
                 connectionId: message.connectionId,
                 conversationId: message.conversationId,
@@ -605,8 +614,8 @@ async function offer(
             ) {
               return null;
             }
-            // Taken by an earlier copy, placed with its claim: its pump is
-            // started again (the same pump, a no-op once it exists).
+            // Taken by an earlier copy, placed with its claim: its turn is
+            // debounced again (one that finds nothing to deliver ends).
             const again = await place(tx, true);
             return again.placed ? again : null;
           }
@@ -633,7 +642,7 @@ async function offer(
           if (handed) {
             await tx.segments.markHandedOver(key, {
               triggerId: trigger.id,
-              pump: pumpOf(placed),
+              pump: turnOf(placed),
             });
           }
           return placed;
@@ -642,11 +651,13 @@ async function offer(
           ? await deps.transaction(decide)
           : await decide(deps);
         if (!placed) continue;
-        const pump = pumpOf(placed);
-        const id = pumpWorkflowId(pump);
-        if (!pumps.get(id)?.dm) pumps.set(id, pump);
-        placedIn.set(id, (placedIn.get(id) ?? new Set()).add(ref));
-        if (handed) handover?.took.set(ref, id);
+        const segmentId = placed.segmentId;
+        addTurn(turns, turnOf(placed));
+        placedIn.set(
+          segmentId,
+          (placedIn.get(segmentId) ?? new Set()).add(ref),
+        );
+        if (handed) handover?.took.set(ref, segmentId);
       } catch (err) {
         console.error(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,
@@ -670,33 +681,6 @@ const clip = (text: string | null) =>
   text && text.length > MESSAGE_TEXT_LIMIT
     ? `${text.slice(0, MESSAGE_TEXT_LIMIT)}[…]`
     : text;
-/** Thread statuses with a run working (or waiting on input). */
-const BUSY_STATUSES = new Set(["in_progress", "requires_action"]);
-
-/**
- * How long a pump waits before delivering: until `quiet_ms` after the newest
- * undelivered message arrived, at most `max_wait_ms` after the first did.
- * Zero when the thread has a run working: the turn queues behind it anyway.
- */
-export function debounceWaitMs(
-  segment: Pick<
-    PumpSegment,
-    "firstPendingAt" | "lastPendingAt" | "threadStatus"
-  >,
-  debounce: DebounceConfig,
-  now: number,
-): number {
-  if (!segment.firstPendingAt || !segment.lastPendingAt) return 0;
-  if (segment.threadStatus && BUSY_STATUSES.has(segment.threadStatus)) {
-    return 0;
-  }
-  const deadline = Math.min(
-    segment.lastPendingAt.getTime() + debounce.quiet_ms,
-    segment.firstPendingAt.getTime() + debounce.max_wait_ms,
-  );
-  return Math.max(0, deadline - now);
-}
-
 /** A turn's id: one per segment and last message, so a retried delivery
  *  collapses onto the turn it already queued. */
 export function turnMessageId(segmentKey: string, lastMessageId: string) {
@@ -717,6 +701,8 @@ export function segmentTurnParts(input: {
   conversationId: string;
   segmentKey: string;
   messages: UndeliveredMessage[];
+  /** Studio sends the turn's final text (`dm-answer.ts`). */
+  finalTextAnswers?: boolean;
 }): ContextMessagePart[] {
   const last = input.messages.at(-1);
   const [event] = triggerEventContext({
@@ -747,7 +733,9 @@ export function segmentTurnParts(input: {
   });
   const intro: ContextMessagePart = {
     type: "text",
-    text: "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
+    text: input.finalTextAnswers
+      ? "New messages in a channel conversation. Your final text answers them; read more of the conversation with CHANNELS_MESSAGE_LIST."
+      : "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
   };
   return [...input.instruction, intro, ...(event?.parts ?? [])];
 }
@@ -789,7 +777,8 @@ const offerFailures = (): OfferFailures => ({
  * logged and reported (`failed`); the messages it left undecided stay
  * unoffered, and the next offer of them decides what is left. `handed`: how many handed-over messages Dex's
  * DM automation took; null when a hand-over's outcome isn't settled (its
- * pump didn't start, or what decides it failed), so the source asks again.
+ * turn wasn't debounced, or what decides it failed), so the source asks
+ * again.
  */
 export async function offerIngestedMessages(
   deps: ChannelMessageDeps,

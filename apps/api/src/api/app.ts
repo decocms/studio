@@ -32,6 +32,10 @@ import {
   setChannelsHubForwarderRuntime,
 } from "@/tools/channels/dbos-hub-forwarder";
 import {
+  registerChannelFollowUpsWorkflow,
+  setChannelFollowUpsRuntime,
+} from "@/tools/channels/dbos-follow-ups";
+import {
   registerDemoBoardResetWorkflow,
   setDemoBoardResetRuntime,
 } from "@/tools/demo-board/dbos-demo-board-reset";
@@ -109,6 +113,7 @@ import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
 import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
 import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
 import { createChannelIngestRoutes } from "./routes/channels-events";
+import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
 import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
@@ -133,6 +138,7 @@ import {
   createLogDeprecatedRoute,
   logDeprecatedRoute,
 } from "./middleware/log-deprecated-route";
+import { createNativeChannelRateLimit } from "./middleware/native-channel-rate-limit";
 import { handleApiError } from "./error-handler";
 import {
   memberRole,
@@ -254,7 +260,11 @@ import { NatsStreamBuffer } from "./routes/decopilot/nats-stream-buffer";
 import { RunRegistry } from "./routes/decopilot/run-registry";
 import type { RunReactorDeps } from "./routes/decopilot/run-reactor";
 import { emitTerminalThreadStatus } from "./routes/decopilot/thread-status-events";
-import { createRunEndNotifier } from "./routes/decopilot/run-notify";
+import {
+  createRunAnswerNotifier,
+  createRunEndNotifier,
+  createRunProgressNotifier,
+} from "./routes/decopilot/run-notify";
 import { CredentialVault } from "../encryption/credential-vault";
 import { SqlThreadStorage } from "../storage/threads";
 import { setBoardMoveListener, TaskBoardStorage } from "../storage/task-board";
@@ -278,10 +288,11 @@ import {
   setChannelMessageDispatcher,
 } from "@/automations/channel-message";
 import {
-  registerChannelSegmentPumpWorkflow,
-  setChannelSegmentPumpRuntime,
-  startChannelSegmentPump,
-} from "@/automations/channel-segment-pump";
+  debounceSegmentTurn,
+  registerChannelSegmentTurnWorkflow,
+  setChannelSegmentTurnRuntime,
+  sweepChannelSegments,
+} from "@/automations/channel-segment-turn";
 import {
   registerChannelEventWorkflow,
   setChannelEventRuntime,
@@ -290,6 +301,7 @@ import {
   stopChannelEventRetries,
 } from "@/automations/channel-event-workflow";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
 import { CHANNELS_ACTION_SEND } from "@/tools/channels";
@@ -298,6 +310,7 @@ import {
   noticeDmRunFailed,
   noticeDmTurn,
 } from "@/tools/channel-accounts/dm-channel";
+import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
 import { dexUserId } from "@/auth/bot-role";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
@@ -1700,6 +1713,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.route("/api/_jira", createJiraWebhookRoutes(jiraRouteDeps));
   app.route("/api/_jira", createJiraAttachmentRoutes(jiraRouteDeps));
 
+  // The native channel routes (mounted further down, as they need the
+  // context) take requests from anyone: cap them per IP and per connection
+  // here, before the StudioContext is built.
+  app.use("/api/_channels/native/*", createNativeChannelRateLimit());
+
   // Auth-gated report page + domain-derived metadata. API-only/test apps safely
   // return 404 for the HTML shell when no built client directory is supplied.
   app.route("/report", createReportPagesRoutes(options.clientDir));
@@ -1931,12 +1949,18 @@ export async function createApp(options: CreateAppOptions = {}) {
     contextOf: automationContextFactory,
     send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
   };
+  const dmAnswerer = createDmAnswerer(dmNotice);
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
   // it only writes a module-level pointer, no DBOS API calls.
   // The actual dispatch (and its dispatch-run deps) lives on the thread-gate
   // runtime now — automations invoke its shared `runDispatchSteps` body.
   // Once: the order ingest for VTEX connections that had their keys before saving installed it.
   setOrderIngestBackfillRuntime({
+    db: database.db,
+    contextFactory: automationContextFactory,
+  });
+  // Every minute: the channel follow-ups agents scheduled, now due.
+  setChannelFollowUpsRuntime({
     db: database.db,
     contextFactory: automationContextFactory,
   });
@@ -2185,8 +2209,25 @@ export async function createApp(options: CreateAppOptions = {}) {
     purgeRun: async (runId) => {
       streamBuffer.purge(runId);
     },
+    // The messages POST's `notify`, told the run is still working while it
+    // streams (a WhatsApp chat shows "typing…" from it).
+    onRunProgress: createRunProgressNotifier({
+      db: database.db,
+      vault: new CredentialVault(getSettings().encryptionKey),
+    }),
+    // ...and the answer of each turn the run goes on from, said now.
+    onRunAnswer: (() => {
+      const notify = createRunAnswerNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      return (run) => {
+        notify(run);
+        dmAnswerer.onRunAnswer(run);
+      };
+    })(),
     // The messages POST's `notify`, armed by the thread gate for this fence;
-    // and a founder's direct chat hears of a failed run (`noticeDmRunFailed`).
+    // and a founder's direct chat gets the answer, or hears the run failed.
     onRunEnded: (() => {
       const notify = createRunEndNotifier({
         db: database.db,
@@ -2194,10 +2235,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       });
       return async (run) => {
         await notify(run);
-        if (run.status !== "failed") return;
-        await noticeDmRunFailed(dmNotice, run).catch((err) =>
-          console.error("[channels] failed run notice not sent", err),
-        );
+        await dmAnswerer.onRunEnded(run);
       };
     })(),
   });
@@ -2225,6 +2263,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   if (getSettings().channelsSourceDatabaseUrl) {
     registerChannelsHubForwarderWorkflow();
   }
+  registerChannelFollowUpsWorkflow();
   registerDemoBoardResetWorkflow();
   registerOrderMonitorWorkflow();
   registerOrderIngestBackfillWorkflow();
@@ -2235,7 +2274,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerJiraChannelWorkflow();
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
-  registerChannelSegmentPumpWorkflow();
+  registerChannelSegmentTurnWorkflow();
   registerChannelEventWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
@@ -2279,26 +2318,31 @@ export async function createApp(options: CreateAppOptions = {}) {
     automationEventDispatcher.dispatchAlertOpened(alert),
   );
   // `channel_message` starters: ingestion places matched messages in their
-  // segments, and each segment's pump delivers a debounced turn to its thread.
+  // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
-  setChannelEventRuntime({ db: database.db });
-  setChannelSegmentPumpRuntime({
+  setChannelEventRuntime({
+    db: database.db,
+    // A native webhook's `parse` step reads (and refreshes) the connection's
+    // credential.
+    credentials: new ChannelCredentialStorage(
+      database.db,
+      new CredentialVault(getSettings().encryptionKey),
+    ),
+  });
+  setChannelSegmentTurnRuntime({
     segments: channelSegments,
+    channels: new ChannelsStorage(database.db),
     automations: automationsStorage,
     studioContextFactory: automationContextFactory,
     dexId: () => dexUserId(database.db),
     noticeDropped: (segmentId, turnId, taken) =>
       noticeDmTurn(dmNotice, { segmentId }, turnId, taken),
-    systemDatabaseUrl: withSslmode(
-      getSettings().databaseUrl,
-      getSettings().databasePgSsl,
-    ),
   });
   const channelsForShares = new ChannelsStorage(database.db);
   setChannelMessageDispatcher({
     automations: automationsStorage,
     segments: channelSegments,
-    startPump: startChannelSegmentPump,
+    debounceTurn: debounceSegmentTurn,
     markOffered: (messages) => channelsForShares.markOffered(messages),
     dexId: () => dexUserId(database.db),
     transaction: (fn) =>
@@ -2680,6 +2724,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // against the connection's credential, which names the org. Needs the
   // context, so it is mounted here rather than with the other intakes.
   app.route("/api/_channels", createNativeChannelWebhookRoutes());
+  // Where deco.chat sends a `chat` channel's reader back after signing in.
+  app.route(
+    "/api/_channels/native/chat/oauth",
+    createChatReaderCallbackRoutes(),
+  );
 
   // Provisioning a channel account that has no user: the org doesn't exist
   // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
@@ -2854,11 +2903,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     // the one thing an in-process token bucket could never be.
     await DBOS.registerQueue(GITHUB_READS_QUEUE, GITHUB_READS_QUEUE_PARAMS);
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
-    // One pump per channel segment at a time; none waits on another segment.
+    // One turn per channel segment at a time; none waits on another segment.
     // Partitioned by segment, not by org: an org partition would let two
-    // pumps of one segment deliver at once. What one org can put here is
+    // turns of one segment deliver at once. What one org can put here is
     // bounded before the enqueue instead: no new segment or turn past its
-    // hourly caps (`storage/channel-segments.ts`), so no pump starts.
+    // hourly caps (`storage/channel-segments.ts`).
     await DBOS.registerQueue(CHANNEL_SEGMENTS_QUEUE, {
       partitionQueue: true,
       concurrency: 1,
@@ -2874,6 +2923,11 @@ export async function createApp(options: CreateAppOptions = {}) {
       concurrency: 4,
     });
     setChannelEventStarter(startChannelEvent);
+    // What a dead process left (a debouncer holding its segment, messages
+    // placed but not debounced) goes now, not at the sweep's next run.
+    void sweepChannelSegments({ atBoot: true }).catch((err) =>
+      console.error("[automations] channel segment sweep failed", err),
+    );
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,

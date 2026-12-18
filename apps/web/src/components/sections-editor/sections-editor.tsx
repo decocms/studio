@@ -133,7 +133,11 @@ import {
   readNamedRuleBlock,
   readNamedRuleValues,
 } from "./named-rules";
-import { liveScheduledVariantIndex, variantSchedule } from "./variant-schedule";
+import {
+  liveScheduledVariantIndex,
+  resolveScheduleOverlaps,
+  variantSchedule,
+} from "./variant-schedule";
 import { useApplyNamedRule } from "./use-apply-named-rule";
 import { AddSectionModal } from "./add-section-modal";
 import { useSectionPreviewBase } from "./use-section-preview-base";
@@ -1053,8 +1057,12 @@ export function SectionsEditor({
   const effectivePageRules = pageVariants.map((variant) =>
     resolveEffectiveMatcherRule(variant.rule, decofile, meta),
   );
-  const pageVariantSchedules = effectivePageRules.map((rule) =>
-    variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
+  const pageVariantSchedules = resolveScheduleOverlaps(
+    effectivePageRules.map((rule) =>
+      variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
+    ),
+    effectivePageRules,
+    protocolProject,
   );
   // A campaign's dates and a test's share live in the site's campaigns and
   // experiments blocks, which a hosted site loads on demand.
@@ -3522,13 +3530,15 @@ export function SectionsEditor({
     ? parseSectionFlagVariants(sectionMvObj, formatMatcher, protocolProject)
     : [];
   // The open section's tests and campaigns, as the page's variants show them.
-  const sectionVariantSchedules = sectionFlagVariants.map((variant) =>
-    variantSchedule(
-      resolveEffectiveMatcherRule(variant.rule, decofile, meta),
-      namedRuleValues,
-      protocolProject,
-      clockNow,
+  const effectiveSectionRules = sectionFlagVariants.map((variant) =>
+    resolveEffectiveMatcherRule(variant.rule, decofile, meta),
+  );
+  const sectionVariantSchedules = resolveScheduleOverlaps(
+    effectiveSectionRules.map((rule) =>
+      variantSchedule(rule, namedRuleValues, protocolProject, clockNow),
     ),
+    effectiveSectionRules,
+    protocolProject,
   );
   const sectionNamesNamedRules =
     protocolProject &&

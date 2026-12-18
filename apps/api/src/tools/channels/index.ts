@@ -1,4 +1,5 @@
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { getDecopilotId } from "@decocms/shared/sdk";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -69,16 +70,24 @@ import {
   virtualExternalId,
   virtualFileUrl,
   virtualMessages,
+  eventReadSource,
 } from "./virtual";
+import { Cron } from "croner";
+import { normalizeMessages } from "../automations/normalize-messages";
+import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
+import { nativeProviderOf } from "./native";
+import { connectChatChannel } from "./native/chat";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
   type ChannelProvider,
   type ChannelTarget,
+  type LiveMessages,
+  type LiveUnavailable,
   providerOf,
   runProviderCall,
 } from "./provider";
-import { ChannelRefusal } from "./refusal";
+import { CHANNEL_BROKE, CHANNEL_REFUSED, ChannelRefusal } from "./refusal";
 import { withSentFile } from "./send-file";
 import type { WorkerActor } from "./worker";
 
@@ -90,6 +99,7 @@ const SOURCES = [
   "gchat",
   "teams",
   "jira",
+  "chat",
 ] as const;
 
 const ConnectionSchema = z.object({
@@ -492,7 +502,7 @@ const NOT_FOUND = "Channel connection not found";
 export const CHANNELS_CONNECTION_CREATE = defineTool({
   name: "CHANNELS_CONNECTION_CREATE",
   description:
-    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential.",
+    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential. A deco.chat bot (`chat`) takes neither: the new channel's `setup_status` action gives the webhook URL to install the bot with in deco.chat, and `save_bot` saves what deco.chat shows.",
   annotations: {
     title: "Create Channel Connection",
     readOnlyHint: false,
@@ -514,6 +524,27 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    if (input.source === "chat") {
+      if (input.credentials || input.external_id !== undefined) {
+        throw new Error(
+          "A chat channel takes no `credentials` nor `external_id`: install the bot in deco.chat with the URL its `setup_status` action gives, then run `save_bot`.",
+        );
+      }
+      const userId = getUserId(ctx);
+      if (!userId) throw new Error("User ID required");
+      const connectionId = await connectChatChannel(
+        ctx,
+        org.id,
+        userId,
+        input.name,
+      );
+      const detail = await ctx.storage.channels.getConnection(
+        org.id,
+        connectionId,
+      );
+      if (!detail) throw new Error(NOT_FOUND);
+      return { connection: shown(detail.connection) };
+    }
     if (isNativeSource(input.source)) {
       if (!input.credentials || input.external_id !== undefined) {
         throw new Error(
@@ -918,10 +949,54 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
   },
 });
 
+/**
+ * A conversation's messages read at its source, for a connection whose
+ * provider keeps them there (`ChannelProvider.readMessages`), once the
+ * conversation is checked as one `scope` reads. Null for every other
+ * connection, or when the source can't be read now (a notice when it says
+ * why): read what is stored.
+ */
+async function liveMessages(
+  ctx: StudioContext,
+  organizationId: string,
+  scope: ChannelReadScope | null,
+  opts: {
+    connectionId: string;
+    conversationId: string;
+    limit: number;
+    before?: string;
+    threadId?: string;
+  },
+): Promise<LiveMessages | LiveUnavailable | null> {
+  const target = await ctx.storage.channels.actionTarget(
+    organizationId,
+    opts.connectionId,
+  );
+  const provider = target ? nativeProviderOf(target.source) : undefined;
+  if (!provider?.readMessages) return null;
+  if (
+    !(await ctx.storage.channels.holdsConversation(
+      organizationId,
+      { connectionId: opts.connectionId, conversationId: opts.conversationId },
+      scope,
+    ))
+  ) {
+    return { messages: [], nextBefore: null };
+  }
+  return provider.readMessages({
+    ctx,
+    target: { organizationId, connectionId: opts.connectionId },
+    conversationId: opts.conversationId,
+    limit: opts.limit,
+    before: opts.before,
+    threadId: opts.threadId,
+  });
+}
+
 export const CHANNELS_MESSAGE_LIST = defineTool({
   name: "CHANNELS_MESSAGE_LIST",
   description:
-    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones. With `thread_id` (a message's `thread_id`), only that thread: its first message and its replies.",
+    "Read a channel conversation's messages, newest first. Pass the returned `next_before` as `before` for older ones. With `thread_id` (a message's `thread_id`), only that thread: its first message and its replies. A deco.chat (`chat`) room is read live in deco.chat, one thread at a time (without `thread_id`, its main conversation), when the channel has a reader; otherwise only the lines sent to its bot.",
   annotations: {
     title: "List Channel Messages",
     readOnlyHint: true,
@@ -939,6 +1014,12 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
   outputSchema: z.object({
     messages: z.array(MessageSchema),
     next_before: z.string().nullable(),
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        "Why the source couldn't be read live and only what Studio stored is listed, when there is something to do about it.",
+      ),
   }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
@@ -953,17 +1034,27 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
     if (virtual) {
       const origin = origins.get(virtual.id);
       if (!origin) return { messages: [], next_before: null };
-      const page = await ctx.storage.channels.listMessages(
+      const opts = {
+        connectionId: origin.connectionId,
+        conversationId: input.conversation_id,
+        limit: input.limit,
+        before: input.before,
+        threadId: input.thread_id,
+      };
+      const live = await liveMessages(
+        ctx,
         origin.organizationId,
-        {
-          connectionId: origin.connectionId,
-          conversationId: input.conversation_id,
-          limit: input.limit,
-          before: input.before,
-          threadId: input.thread_id,
-        },
         origin.scope,
+        opts,
       );
+      const page =
+        live && "messages" in live
+          ? live
+          : await ctx.storage.channels.listMessages(
+              origin.organizationId,
+              opts,
+              origin.scope,
+            );
       return {
         messages: await virtualMessages(
           ctx,
@@ -973,22 +1064,25 @@ export const CHANNELS_MESSAGE_LIST = defineTool({
           page.messages,
         ),
         next_before: page.nextBefore,
+        ...(live && "notice" in live ? { notice: live.notice } : {}),
       };
     }
-    const page = await ctx.storage.channels.listMessages(
-      org.id,
-      {
-        connectionId: input.connection_id,
-        conversationId: input.conversation_id,
-        limit: input.limit,
-        before: input.before,
-        threadId: input.thread_id,
-      },
-      scope,
-    );
+    const opts = {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+      limit: input.limit,
+      before: input.before,
+      threadId: input.thread_id,
+    };
+    const live = await liveMessages(ctx, org.id, scope, opts);
+    const page =
+      live && "messages" in live
+        ? live
+        : await ctx.storage.channels.listMessages(org.id, opts, scope);
     return {
       messages: await withFiles(ctx, scope, page.messages),
       next_before: page.nextBefore,
+      ...(live && "notice" in live ? { notice: live.notice } : {}),
     };
   },
 });
@@ -1877,11 +1971,8 @@ async function sendThroughShareKey(
     // not how the owner's channel is set up. A founder's tool's refusal is
     // about that organization's own DM: what to tell the founder, ids out.
     if (error instanceof ChannelRefusal) {
-      throw new Error(
-        bound.spec.virtualOnly
-          ? error.message
-          : "The channel didn't take this message.",
-      );
+      if (bound.spec.virtualOnly) throw new Error(error.message);
+      throw new Error(error.mayHaveRun ? CHANNEL_BROKE : CHANNEL_REFUSED);
     }
     throw error;
   }
@@ -2226,6 +2317,151 @@ export const CHANNELS_ACTION_SEND = defineTool({
         );
       }
     });
+  },
+});
+
+/** At least this far ahead: a follow-up is not a way to send now. */
+const FOLLOW_UP_MIN_AHEAD_MS = 60_000;
+const FOLLOW_UP_MAX_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
+/** A recurring follow-up's runs are at least this far apart. */
+const FOLLOW_UP_MIN_EVERY_MS = 12 * 60 * 60 * 1000;
+/** Pending per conversation, recurring ones included, so an agent in a loop
+ *  can't pile up turns. */
+const FOLLOW_UP_MAX_PENDING = 5;
+/** Scheduled per conversation in a week, fired or not: a follow-up's run
+ *  can schedule the next one, and the chain has to end. */
+const FOLLOW_UP_MAX_WEEKLY = 10;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The cron's first run, refused when it has none or runs too often. */
+function recurringStart(every: string): Date {
+  let runs: Date[];
+  try {
+    runs = new Cron(every, { timezone: "UTC" }).nextRuns(4);
+  } catch {
+    throw new Error("`every` isn't a cron expression (5 fields, in UTC).");
+  }
+  const [first] = runs;
+  if (!first) throw new Error("`every` has no future runs.");
+  for (let i = 1; i < runs.length; i++) {
+    if (runs[i]!.getTime() - runs[i - 1]!.getTime() < FOLLOW_UP_MIN_EVERY_MS) {
+      throw new Error(
+        "A recurring follow-up runs at most every 12 hours: widen `every`.",
+      );
+    }
+  }
+  return first;
+}
+
+export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
+  name: "CHANNELS_FOLLOW_UP_SCHEDULE",
+  description:
+    'Schedule a message you will send to a channel conversation later, once (`at`) or on a schedule (`every`). Never tell someone you will write back at a time ("tomorrow at 9 I\'ll send you…", "every day at 9…") without scheduling it here in the same turn. Each time, a new chat of your agent starts with `note` and the conversation\'s latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead. `every` is a cron in UTC (9:00 in Brasília is `0 12 * * *`), at most every 12 hours, and repeats until cancelled; it skips its runs while nobody but you has written in the conversation for 7 days, and AUTOMATION_UPDATE with `active: false` pauses it. A conversation holds 5 pending, and 10 scheduled in a week, at most. `note` says what you promised, for a run that won\'t see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.',
+  annotations: {
+    title: "Schedule a Channel Follow-up",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  inputSchema: z
+    .object({
+      connection_id: z.string().min(1).max(100),
+      conversation_id: z.string().min(1).max(512),
+      at: z.iso.datetime({ offset: true }).optional(),
+      every: z.string().trim().min(1).max(100).optional(),
+      note: z.string().trim().min(1).max(2000),
+    })
+    .refine((i) => (i.at === undefined) !== (i.every === undefined), {
+      message: "Give `at` for once or `every` for a schedule, not both.",
+    }),
+  outputSchema: z.object({
+    id: z.string(),
+    automation_id: z.string(),
+    at: z.string().describe("When it first runs."),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    if (scope) {
+      throw new Error("A shared channels key can't schedule follow-ups.");
+    }
+    const userId = getUserId(ctx);
+    if (!userId) throw new Error("Unable to determine user identity");
+    const at = input.every ? recurringStart(input.every) : new Date(input.at!);
+    if (!input.every) {
+      const ahead = at.getTime() - Date.now();
+      if (ahead < FOLLOW_UP_MIN_AHEAD_MS || ahead > FOLLOW_UP_MAX_AHEAD_MS) {
+        throw new Error(
+          "`at` must be between a minute and 30 days from now. To write now, use CHANNELS_ACTION_SEND.",
+        );
+      }
+    }
+    // Scheduled is cancellable: whoever can't delete automations can't make one.
+    if (!(await ctx.access.can("AUTOMATION_DELETE"))) {
+      throw new Error(
+        "Scheduling a follow-up needs permission to delete automations, which is how one is cancelled.",
+      );
+    }
+    const target = {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+    };
+    if (!(await eventReadSource(ctx, org.id, target))) {
+      throw new Error(
+        "You can't read that conversation through that connection: check both ids with CHANNELS_CONVERSATION_LIST.",
+      );
+    }
+    // The agent of the chat that promised it; Decopilot outside one.
+    const threadId = ctx.auth.boundThreadId ?? ctx.metadata?.threadId;
+    const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
+    const note = input.note;
+    const automation = await ctx.storage.automations.create({
+      organization_id: org.id,
+      created_by: userId,
+      name: `Follow-up: ${note.length > 60 ? `${note.slice(0, 60)}…` : note}`,
+      messages: JSON.stringify(
+        normalizeMessages(
+          followUpInstruction({
+            note,
+            scheduledAt: new Date().toISOString(),
+            when: input.every
+              ? `on the schedule \`${input.every}\` (cron, UTC)`
+              : `at ${at.toISOString()}`,
+            connectionId: input.connection_id,
+            conversationId: input.conversation_id,
+          }),
+        ),
+      ),
+      models: JSON.stringify({ tier: "smart" }),
+      tools: null,
+      max_agent_steps: null,
+      temperature: 0.5,
+      active: true,
+      virtual_mcp_id: thread?.virtual_mcp_id ?? getDecopilotId(org.id),
+    });
+    const followUp = await ctx.storage.channels.createFollowUp({
+      organizationId: org.id,
+      automationId: automation.id,
+      ...target,
+      fireAt: at,
+      cron: input.every ?? null,
+      maxPending: FOLLOW_UP_MAX_PENDING,
+      maxRecent: FOLLOW_UP_MAX_WEEKLY,
+      recentSince: new Date(Date.now() - WEEK_MS),
+    });
+    if ("full" in followUp) {
+      await ctx.storage.automations.delete(automation.id, org.id);
+      throw new Error(
+        followUp.full === "pending"
+          ? `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`
+          : `This conversation already had ${FOLLOW_UP_MAX_WEEKLY} follow-ups scheduled this week: wait for the person to write back.`,
+      );
+    }
+    return {
+      id: followUp.id,
+      automation_id: automation.id,
+      at: at.toISOString(),
+    };
   },
 });
 

@@ -5,8 +5,10 @@ import {
   type Settings,
   setGlobalSettings,
 } from "@/settings";
+import { chatProvider } from "./native/chat";
 import { jiraProvider } from "./native/jira";
 import {
+  announceConnected,
   CHANNEL_SOURCES,
   type ChannelProvider,
   providerOf,
@@ -34,6 +36,7 @@ const fake = (run: ChannelProvider["callTool"]): ChannelProvider => ({
 describe("providerOf", () => {
   test("a native source gets Studio's own provider, any other its worker's", () => {
     expect(providerOf("jira")).toBe(jiraProvider);
+    expect(providerOf("chat")).toBe(chatProvider);
     for (const source of CHANNEL_WORKER_SOURCES) {
       expect(providerOf(source)).toMatchObject({
         source,
@@ -42,7 +45,11 @@ describe("providerOf", () => {
         actions: WORKER_ACTIONS[source],
       });
     }
-    expect(CHANNEL_SOURCES).toEqual([...CHANNEL_WORKER_SOURCES, "jira"]);
+    expect(CHANNEL_SOURCES).toEqual([
+      ...CHANNEL_WORKER_SOURCES,
+      "jira",
+      "chat",
+    ]);
   });
 
   test("an unknown source is a worker's with nothing inventoried", () => {
@@ -55,6 +62,46 @@ describe("providerOf", () => {
     expect(
       CHANNEL_SOURCES.filter((s) => providerOf(s).onConnected !== undefined),
     ).toEqual(["whatsapp"]);
+  });
+});
+
+describe("announceConnected", () => {
+  afterEach(() => {
+    delete jiraProvider.onConnected;
+    delete chatProvider.onConnected;
+  });
+
+  test("a source that fails, at once or later, is logged and never rejects; the others still hear", async () => {
+    const heard: unknown[] = [];
+    chatProvider.onConnected = async (...args) => {
+      heard.push(args);
+    };
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const onConnected of [
+        async () => {
+          throw new Error("down");
+        },
+        () => {
+          throw new Error("down");
+        },
+      ]) {
+        jiraProvider.onConnected = onConnected;
+        await expect(
+          announceConnected("org_1", "repo_1", "repository", "host/a/b"),
+        ).resolves.toBeUndefined();
+      }
+      expect(warn.mock.calls).toEqual([
+        ["[channels] connected notice failed at jira: down"],
+        ["[channels] connected notice failed at jira: down"],
+      ]);
+      expect(heard).toEqual([
+        ["org_1", "repo_1", "repository", "host/a/b"],
+        ["org_1", "repo_1", "repository", "host/a/b"],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

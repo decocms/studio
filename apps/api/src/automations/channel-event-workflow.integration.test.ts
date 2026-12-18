@@ -1,15 +1,16 @@
 /**
- * The worker's ingest route, `channelEventWorkflow` and the segment pump it
- * starts, against real Postgres and a real DBOS executor. A turn's context
- * can't be built here (no model credentials), so each pump reads its
- * segment's pending messages and drops them as unreadable: which messages a
- * turn took shows in the turn id it notices (`turnMessageId` of the last
- * one).
+ * The worker's ingest route, `channelEventWorkflow`, the segment debounce and
+ * `channelSegmentTurnWorkflow` against real Postgres and a real DBOS
+ * executor. A turn's context can't be built here (no model credentials), so
+ * each turn reads its segment's pending messages and drops them as
+ * unreadable: which messages a turn took shows in the turn id it notices
+ * (`turnMessageId` of the last one) and in what is left undelivered.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Hono } from "hono";
+import { sql } from "kysely";
 import { createChannelEventsRoutes } from "@/api/routes/channels-events";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
@@ -41,18 +42,49 @@ import {
 } from "./channel-event-workflow";
 import {
   type ChannelMessageDeps,
+  channelMessageEventKey,
+  dispatchChannelMessages,
+  type SegmentDebounce,
   setChannelMessageDispatcher,
   turnMessageId,
 } from "./channel-message";
 import {
-  registerChannelSegmentPumpWorkflow,
-  setChannelSegmentPumpRuntime,
-  startChannelSegmentPump,
-} from "./channel-segment-pump";
+  cancelStaleSegmentWorkflows,
+  debounceSegmentTurn,
+  registerChannelSegmentTurnWorkflow,
+  setChannelSegmentTurnRuntime,
+  sweepChannelSegments,
+} from "./channel-segment-turn";
+import { debounceTurns, placingTurns } from "./channel-step-turns";
 
 const ORG = "org_1";
 /** Long enough that a batch's workflow ends well inside it. */
 const QUIET_MS = 3_000;
+
+/** A step that places a turn, as the hub forwarder's and Jira's do: it
+ *  records the turn, and its workflow debounces it. */
+const debounceFromStep = DBOS.registerWorkflow(
+  async (call: SegmentDebounce) => {
+    const { turns } = await DBOS.runStep(
+      placingTurns(() => debounceSegmentTurn(call)),
+      { name: "debounceFromStep" },
+    );
+    await debounceTurns(turns);
+  },
+  { name: "testDebounceFromStep" },
+);
+
+/** The previous version's pump, as the queue it ran on sees it: running
+ *  until released. */
+let releaseOldPump = () => {};
+const oldPump = DBOS.registerWorkflow(
+  async () => {
+    await new Promise<void>((r) => {
+      releaseOldPump = r;
+    });
+  },
+  { name: "channelSegmentPumpWorkflow" },
+);
 
 async function until<T>(
   read: () => Promise<T | undefined | null | false>,
@@ -66,6 +98,9 @@ async function until<T>(
     await new Promise((r) => setTimeout(r, 200));
   }
 }
+
+/** Nothing placed in these tests is too old to take. */
+const LONG_AGO = new Date(0);
 
 describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)", () => {
   const databaseUrl =
@@ -92,7 +127,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     segments = new ChannelSegmentsStorage(database.db);
 
     registerChannelEventWorkflow();
-    registerChannelSegmentPumpWorkflow();
+    registerChannelSegmentTurnWorkflow();
     DBOS.setConfig(
       buildDbosConfig({
         systemDatabaseUrl: databaseUrl,
@@ -109,13 +144,18 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       partitionQueue: true,
       concurrency: 4,
     });
+    // The previous version's queue, where its pumps ran.
+    await DBOS.registerQueue("channel-segments", {
+      partitionQueue: true,
+      concurrency: 1,
+    });
 
     setChannelEventRuntime({ db: database.db });
-    setChannelSegmentPumpRuntime({
+    setChannelSegmentTurnRuntime({
       segments,
+      channels,
       automations,
       studioContextFactory: async () => null,
-      systemDatabaseUrl: databaseUrl,
       noticeDropped: async (segmentId, turnId, taken) => {
         turns.set(segmentId, [...(turns.get(segmentId) ?? []), turnId]);
         if (taken) told.set(segmentId, taken);
@@ -124,7 +164,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     dispatch = {
       automations,
       segments,
-      startPump: startChannelSegmentPump,
+      debounceTurn: debounceSegmentTurn,
       markOffered: (messages) => channels.markOffered(messages),
       transaction: (fn) =>
         database.db.transaction().execute((trx) =>
@@ -139,6 +179,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
   });
 
   afterAll(async () => {
+    releaseOldPump();
     setChannelEventStarter(null);
     setChannelMessageDispatcher(null);
     delete process.env[DM_SOURCE_CONNECTION_ENV];
@@ -263,7 +304,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
   const turnRuns = async (segmentId: string) =>
     (
       await DBOS.listWorkflows({
-        workflowName: "channelSegmentPumpWorkflow",
+        workflowName: "channelSegmentTurnWorkflow",
         queueName: CHANNEL_SEGMENTS_QUEUE,
         loadInput: true,
       })
@@ -631,5 +672,303 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     // What the hand-off does (`resumeWorkflows`), for a live executor.
     await (await DBOS.resumeWorkflow(id)).getResult();
     expect(await storedIds(connection.id)).toEqual(["m-1"]);
+  }, 60_000);
+
+  it("three messages within the quiet period are one turn with all three; one after it is a second turn", async () => {
+    const { connection, post } = await setup();
+    for (const id of ["m-1", "m-2", "m-3"]) {
+      await ingest(connection.id, post, batch(id));
+    }
+    const segment = await segmentOf(connection.id);
+    const firstTurn = turnMessageId(segment.segment_key, "m-3");
+    await until(async () => turns.get(segment.id)?.length);
+    expect(turns.get(segment.id)).toEqual([firstTurn]);
+    expect(await segments.undelivered(segment.id, 50)).toEqual([]);
+
+    // After the burst went to its turn (in production, while the gate runs
+    // it): a turn of its own, not lost.
+    await ingest(connection.id, post, batch("m-4"));
+    await until(async () => (turns.get(segment.id)?.length ?? 0) > 1);
+    expect(turns.get(segment.id)).toEqual([
+      firstTurn,
+      turnMessageId(segment.segment_key, "m-4"),
+    ]);
+    expect(await segments.undelivered(segment.id, 50)).toEqual([]);
+
+    // Nothing more runs: one turn run per burst.
+    await new Promise((r) => setTimeout(r, QUIET_MS + 2_000));
+    expect(await turnRuns(segment.id)).toHaveLength(2);
+    expect(turns.get(segment.id)).toHaveLength(2);
+  }, 60_000);
+
+  it("a debounce from a request and one from a DBOS step share the segment's debouncer", async () => {
+    const { connection, post } = await setup();
+    await ingest(connection.id, post, batch("m-1"));
+    const segment = await segmentOf(connection.id);
+    await until(async () => turns.get(segment.id)?.length);
+    turns.delete(segment.id);
+
+    // Placed as ingestion would, then debounced from both kinds of caller.
+    const call: SegmentDebounce = {
+      organizationId: ORG,
+      segmentId: segment.id,
+      firstMessageId: "m-2",
+      debounce: { quiet_ms: QUIET_MS, max_wait_ms: 20_000 },
+    };
+    await ingest(connection.id, post, batch("m-2"));
+    await debounceSegmentTurn(call);
+    await (await DBOS.startWorkflow(debounceFromStep)(call)).getResult();
+    await until(async () => turns.get(segment.id)?.length);
+    await new Promise((r) => setTimeout(r, QUIET_MS + 2_000));
+    expect(turns.get(segment.id)).toEqual([
+      turnMessageId(segment.segment_key, "m-2"),
+    ]);
+  }, 60_000);
+
+  /** A message stored and placed as a process that died before its
+   *  debounce would leave it. */
+  async function placedOnly(connectionId: string, id: string) {
+    const { inserted } = await channels.ingest(ORG, connectionId, [
+      JSON.parse(batch(id)).events[0],
+    ]);
+    await dispatchChannelMessages(
+      {
+        automations,
+        segments,
+        debounceTurn: async () => {},
+      },
+      ORG,
+      "whatsapp",
+      inserted,
+    );
+  }
+
+  it("the sweep debounces messages placed with no debounce; a dropped turn's notice reads the hand-over's dm", async () => {
+    const { connection } = await setup();
+    await placedOnly(connection.id, "m-1");
+    const segment = await segmentOf(connection.id);
+    expect(
+      (await segments.undelivered(segment.id, 50)).map((m) => m.id),
+    ).toEqual(["m-1"]);
+    // Taken as a hand-over: the sweep debounces it with what that carried.
+    const dm = {
+      connectionId: connection.id,
+      conversationId: "group-1",
+      userId: "user_1",
+    };
+    await segments.markHandedOver(
+      channelMessageEventKey({
+        connectionId: connection.id,
+        conversationId: "group-1",
+        externalId: "m-1",
+      }),
+      {
+        triggerId: "trigger-x",
+        pump: {
+          organizationId: ORG,
+          segmentId: segment.id,
+          firstMessageId: "m-1",
+          dm,
+        },
+      },
+    );
+
+    await sweepChannelSegments();
+    await until(async () => turns.get(segment.id)?.length);
+    expect(turns.get(segment.id)).toEqual([
+      turnMessageId(segment.segment_key, "m-1"),
+    ]);
+    expect(told.get(segment.id)).toEqual({ organizationId: ORG, ...dm });
+    expect(await segments.undelivered(segment.id, 50)).toEqual([]);
+  }, 60_000);
+
+  it("a debouncer that outlived its deadline is cancelled, and the segment debounces again", async () => {
+    const { connection } = await setup();
+    await placedOnly(connection.id, "m-1");
+    const segment = await segmentOf(connection.id);
+    // A debouncer that won't end soon, made to look 20 minutes old (as one
+    // whose process died, or of a version no process runs).
+    await debounceSegmentTurn({
+      organizationId: ORG,
+      segmentId: segment.id,
+      firstMessageId: "m-1",
+      debounce: { quiet_ms: 60_000, max_wait_ms: 120_000 },
+    });
+    const [debouncer] = await until(async () => {
+      const open = (
+        await DBOS.listWorkflows({
+          workflowName: "_dbos_debouncer_workflow",
+          status: ["ENQUEUED", "PENDING"],
+          loadInput: true,
+        })
+      ).filter((w) => JSON.stringify(w.input ?? []).includes(segment.id));
+      return open.length ? open : null;
+    });
+    await sql`UPDATE dbos.workflow_status
+      SET created_at = created_at - 20 * 60 * 1000
+      WHERE workflow_uuid = ${debouncer!.workflowID}`.execute(database.db);
+
+    await cancelStaleSegmentWorkflows();
+    expect((await DBOS.getWorkflowStatus(debouncer!.workflowID))?.status).toBe(
+      "CANCELLED",
+    );
+    await debounceSegmentTurn({
+      organizationId: ORG,
+      segmentId: segment.id,
+      firstMessageId: "m-1",
+      debounce: { quiet_ms: 500, max_wait_ms: 5_000 },
+    });
+    await until(async () => turns.get(segment.id)?.length);
+    expect(turns.get(segment.id)).toEqual([
+      turnMessageId(segment.segment_key, "m-1"),
+    ]);
+  }, 60_000);
+
+  it("a take marks its messages delivered at once: what reads the undelivered ones (the previous version's pump) finds none", async () => {
+    const { connection } = await setup();
+    await placedOnly(connection.id, "m-1");
+    await placedOnly(connection.id, "m-2");
+    const segment = await segmentOf(connection.id);
+    const taken = await segments.take(segment.id, 50, LONG_AGO);
+    expect(await segments.undelivered(segment.id, 50)).toEqual([]);
+    const range = taken?.through
+      ? { after: taken.after, through: taken.through }
+      : undefined;
+    expect(
+      (await segments.undelivered(segment.id, 50, undefined, range)).map(
+        (m) => m.id,
+      ),
+    ).toEqual(["m-1", "m-2"]);
+    // Turns of a segment run one at a time: one taking again finds the
+    // take unfinished (its turn stopped) and takes the same messages.
+    expect(await segments.take(segment.id, 50, LONG_AGO)).toEqual({
+      ...taken!,
+      more: false,
+    });
+    await segments.finishTake(segment.id, taken!.through!);
+    expect((await segments.take(segment.id, 50, LONG_AGO))?.through).toBeNull();
+  });
+
+  it("a take passes over messages placed longer ago than the trigger's max_age_s", async () => {
+    const { connection } = await setup();
+    await placedOnly(connection.id, "m-1");
+    await placedOnly(connection.id, "m-2");
+    const segment = await segmentOf(connection.id);
+    await sql`UPDATE channel_segment_messages
+      SET created_at = now() - interval '2 hours'
+      WHERE segment_id = ${segment.id} AND message_id = 'm-1'`.execute(
+      database.db,
+    );
+    const staleBefore = new Date(Date.now() - 45 * 60_000);
+    const taken = await segments.take(segment.id, 50, staleBefore);
+    expect(taken?.after?.id).toBe("m-1");
+    expect(taken?.through?.id).toBe("m-2");
+
+    // All of it stale: nothing to deliver, and passed over.
+    await placedOnly(connection.id, "m-3");
+    await segments.finishTake(segment.id, taken!.through!);
+    await sql`UPDATE channel_segment_messages
+      SET created_at = now() - interval '2 hours'
+      WHERE segment_id = ${segment.id} AND message_id = 'm-3'`.execute(
+      database.db,
+    );
+    expect((await segments.take(segment.id, 50, staleBefore))?.through).toBe(
+      null,
+    );
+    expect(await segments.undelivered(segment.id, 50)).toEqual([]);
+  });
+
+  it("the sweep offers a message stored but never offered, once its offer is past", async () => {
+    const { connection } = await setup();
+    await channels.ingest(ORG, connection.id, [
+      JSON.parse(batch("m-1")).events[0],
+    ]);
+    await sql`UPDATE channels.messages SET updated_at = now() - interval '10 minutes'
+      WHERE connection_id = ${connection.id}`.execute(database.db);
+    await sweepChannelSegments();
+    const segment = await segmentOf(connection.id);
+    await until(async () => turns.get(segment.id)?.length);
+    expect(turns.get(segment.id)).toEqual([
+      turnMessageId(segment.segment_key, "m-1"),
+    ]);
+    const row = await database.db
+      .selectFrom("channels.messages")
+      .select("offered_at")
+      .where("connection_id", "=", connection.id)
+      .executeTakeFirstOrThrow();
+    expect(row.offered_at).not.toBeNull();
+  }, 60_000);
+
+  it("a turn waits while the previous version's pump of its segment runs", async () => {
+    const { connection } = await setup();
+    await placedOnly(connection.id, "m-1");
+    const segment = await segmentOf(connection.id);
+    const pump = await DBOS.startWorkflow(oldPump, {
+      queueName: "channel-segments",
+      enqueueOptions: { queuePartitionKey: segment.id },
+    })();
+    await until(
+      async () =>
+        (await DBOS.getWorkflowStatus(pump.workflowID))?.status === "PENDING",
+    );
+    await debounceSegmentTurn({
+      organizationId: ORG,
+      segmentId: segment.id,
+      firstMessageId: "m-1",
+      debounce: { quiet_ms: 200, max_wait_ms: 1_000 },
+    });
+    await new Promise((r) => setTimeout(r, 6_000));
+    expect(turns.get(segment.id)).toBeUndefined();
+    expect(
+      (await segments.undelivered(segment.id, 50)).map((m) => m.id),
+    ).toEqual(["m-1"]);
+
+    releaseOldPump();
+    await until(async () => turns.get(segment.id)?.length, 30_000);
+    expect(turns.get(segment.id)).toEqual([
+      turnMessageId(segment.segment_key, "m-1"),
+    ]);
+  }, 60_000);
+
+  it("a turn stopped after its take loses nothing: the next one, or the sweep's, takes it again", async () => {
+    const { connection } = await setup();
+    await placedOnly(connection.id, "m-1");
+    const segment = await segmentOf(connection.id);
+    const turnId = turnMessageId(segment.segment_key, "m-1");
+
+    // Handed off (or recovered) after its take: the turn that runs next
+    // takes the same messages.
+    expect((await segments.take(segment.id, 50, LONG_AGO))?.through?.id).toBe(
+      "m-1",
+    );
+    await debounceSegmentTurn({
+      organizationId: ORG,
+      segmentId: segment.id,
+      firstMessageId: "m-1",
+      debounce: { quiet_ms: 200, max_wait_ms: 1_000 },
+    });
+    await until(async () => turns.get(segment.id)?.length);
+    expect(turns.get(segment.id)).toEqual([turnId]);
+
+    // Cancelled after its take, nothing else coming: the sweep finds the
+    // take that never finished.
+    await placedOnly(connection.id, "m-2");
+    expect((await segments.take(segment.id, 50, LONG_AGO))?.through?.id).toBe(
+      "m-2",
+    );
+    await sql`UPDATE channel_segments SET taken_at = now() - interval '20 minutes'
+      WHERE id = ${segment.id}`.execute(database.db);
+    await sweepChannelSegments();
+    await until(async () => (turns.get(segment.id)?.length ?? 0) > 1);
+    expect(turns.get(segment.id)).toEqual([
+      turnId,
+      turnMessageId(segment.segment_key, "m-2"),
+    ]);
+    const after = await database.db
+      .selectFrom("channel_segments")
+      .select("taken_at")
+      .where("id", "=", segment.id)
+      .executeTakeFirstOrThrow();
+    expect(after.taken_at).toBeNull();
   }, 60_000);
 });

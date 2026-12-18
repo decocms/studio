@@ -175,8 +175,12 @@ async function rpc(
     }
     throw error;
   }
-  if (!res.ok)
-    throw new ChannelRefusal(`${source}: ${res.status} ${text.slice(0, 500)}`);
+  if (!res.ok) {
+    throw new ChannelRefusal(
+      `${source}: ${res.status} ${text.slice(0, 500)}`,
+      res.status >= 500,
+    );
+  }
   const msg = rpcMessageOf(text);
   if (msg.error) throw new ChannelRefusal(`${source}: ${msg.error.message}`);
   return msg.result ?? {};
@@ -218,18 +222,35 @@ export async function callWorkerTool(
 }
 
 const NOTIFY_TIMEOUT_MS = 5_000;
+const MAX_NOTICE_NAME = 200;
+
+/**
+ * What a notice calls the thing connected, without control or invisible
+ * characters, at most 200 characters; undefined when nothing is left. A
+ * repository linked without an account has whatever path was typed.
+ */
+function noticeName(name: string | undefined): string | undefined {
+  return (
+    name
+      ?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, "")
+      .slice(0, MAX_NOTICE_NAME) || undefined
+  );
+}
 
 /**
  * Tells the WhatsApp worker a connection was just authorized (its OAuth
- * token saved, or a connect-wp link finished), so a conversation that sent
- * its connect link can go on. `app` names the flow that authorized it, when
- * the worker can't tell from the connection. Never throws: nothing
- * is sent when this Studio has no WhatsApp worker, and a failure is logged.
+ * token saved, or a connect-wp link finished), or a repository linked, so a
+ * conversation that sent its connect link can go on. `app` names the flow
+ * that authorized it, when the worker can't tell from the connection, and
+ * `name` what the worker shows for it when it isn't a connection. Never
+ * throws: nothing is sent when this Studio has no WhatsApp worker, and a
+ * failure is logged.
  */
 export async function notifyConnected(
   orgId: string,
   connectionId: string,
   app?: string,
+  name?: string,
 ): Promise<void> {
   let worker: { origin: string; token: string };
   try {
@@ -249,6 +270,7 @@ export async function notifyConnected(
         connection_id: connectionId,
         token_at: new Date().toISOString(),
         app,
+        name: noticeName(name),
       }),
       redirect: "error",
       signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),

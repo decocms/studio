@@ -786,7 +786,8 @@ export interface StudioToolIO {
         | "whatsapp"
         | "grain"
         | "gchat"
-        | "jira";
+        | "jira"
+        | "chat";
       external_id?: string | undefined;
       credentials?:
         | { site_url: string; email: string; api_token: string }
@@ -956,6 +957,7 @@ export interface StudioToolIO {
         } | null;
       }[];
       next_before: string | null;
+      notice?: string | undefined;
     };
   };
   CHANNELS_MESSAGE_SEARCH: {
@@ -1107,6 +1109,16 @@ export interface StudioToolIO {
       connection_id?: string | undefined;
     };
     output: { result: unknown };
+  };
+  CHANNELS_FOLLOW_UP_SCHEDULE: {
+    input: {
+      connection_id: string;
+      conversation_id: string;
+      at?: string | undefined;
+      every?: string | undefined;
+      note: string;
+    };
+    output: { id: string; automation_id: string; at: string };
   };
   CHANNELS_LABEL_LIST: {
     input: { [x: string]: never };
@@ -4872,6 +4884,7 @@ export interface StudioToolIO {
           previewServerUrl?: string | null | undefined;
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
+          vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           releases?:
@@ -5471,6 +5484,7 @@ export interface StudioToolIO {
               previewServerUrl?: string | null | undefined;
               productionUrl?: string | null | undefined;
               fieldDescriptionTooltips?: boolean | null | undefined;
+              vtexMediaUpload?: boolean | null | undefined;
               legacyBlogPostFormat?: boolean | null | undefined;
               fastPreview?: boolean | null | undefined;
               releases?:
@@ -5698,6 +5712,7 @@ export interface StudioToolIO {
           previewServerUrl?: string | null | undefined;
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
+          vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           releases?:
@@ -5971,6 +5986,7 @@ export interface StudioToolIO {
           previewServerUrl?: string | null | undefined;
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
+          vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           releases?:
@@ -6235,6 +6251,7 @@ export interface StudioToolIO {
           previewServerUrl?: string | null | undefined;
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
+          vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           releases?:
@@ -6507,6 +6524,7 @@ export interface StudioToolIO {
               previewServerUrl?: string | null | undefined;
               productionUrl?: string | null | undefined;
               fieldDescriptionTooltips?: boolean | null | undefined;
+              vtexMediaUpload?: boolean | null | undefined;
               legacyBlogPostFormat?: boolean | null | undefined;
               fastPreview?: boolean | null | undefined;
               releases?:
@@ -6742,6 +6760,7 @@ export interface StudioToolIO {
           previewServerUrl?: string | null | undefined;
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
+          vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           releases?:
@@ -7004,6 +7023,7 @@ export interface StudioToolIO {
           previewServerUrl?: string | null | undefined;
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
+          vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           releases?:
@@ -8724,6 +8744,7 @@ export interface StudioToolIO {
           previewServerUrl?: string | null | undefined;
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
+          vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           releases?:

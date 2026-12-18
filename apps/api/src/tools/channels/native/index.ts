@@ -6,10 +6,12 @@
  */
 import type { NativeSource } from "@/storage/channels";
 import type { ChannelProvider } from "../provider";
+import { chatProvider } from "./chat";
 import { jiraProvider } from "./jira";
 
 const PROVIDERS: Record<NativeSource, ChannelProvider> = {
   jira: jiraProvider,
+  chat: chatProvider,
 };
 
 let testProvider: ChannelProvider | null = null;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   EDITOR_VIEW_BY_SIDEBAR_ROW,
+  editorAppTitleKey,
   editorAppRoute,
   editorDestinationRoute,
   findEditorConnection,
@@ -204,5 +205,26 @@ describe("siteEditorAppRoute", () => {
   it("keeps the built-in editor without a connection", () => {
     expect(siteEditorAppRoute("preview", null)).toBeNull();
     expect(siteEditorAppRoute("preview", undefined)).toBeNull();
+  });
+});
+
+describe("editorAppTitleKey", () => {
+  it("names the Editor app by the sidebar row that opened it", () => {
+    expect(editorAppTitleKey("open_site_editor", undefined)).toBe(
+      "sidebar.projectNav.siteEditor",
+    );
+    expect(editorAppTitleKey("open_site_editor", "editor")).toBe(
+      "sidebar.projectNav.siteEditor",
+    );
+    expect(editorAppTitleKey("open_site_editor", "blog")).toBe(
+      "sidebar.projectNav.blog",
+    );
+    expect(editorAppTitleKey("open_site_editor", "monitoring")).toBe(
+      "sidebar.navDestinations.monitor",
+    );
+  });
+
+  it("leaves other apps alone", () => {
+    expect(editorAppTitleKey("some_tool", "editor")).toBeNull();
   });
 });

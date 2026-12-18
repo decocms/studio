@@ -5,7 +5,11 @@ import {
 } from "../harness/variant-harnesses";
 import { readEvents } from "../harness/ct-utils";
 import type { PageVariant } from "@/components/sections-editor/page-variants";
-import type { VariantSchedule } from "@/components/sections-editor/variant-schedule";
+import {
+  resolveScheduleOverlaps,
+  variantSchedule,
+  type VariantSchedule,
+} from "@/components/sections-editor/variant-schedule";
 
 /**
  * Dated variants (campaigns) show whether they are running and their whole
@@ -30,8 +34,20 @@ const VARIANTS: PageVariant[] = [
 ];
 
 const SCHEDULES: Array<VariantSchedule | null> = [
-  { kind: "dated", name: LONG_NAME, dates: LONG_DATES, status: "ended" },
-  { kind: "dated", name: "Holidays", dates: "Dec 2 – Dec 16", status: "live" },
+  {
+    kind: "dated",
+    name: LONG_NAME,
+    dates: LONG_DATES,
+    end: Date.parse("2026-12-02T12:00:00Z"),
+    status: "ended",
+  },
+  {
+    kind: "dated",
+    name: "Holidays",
+    dates: "Dec 2 – Dec 16",
+    end: Date.parse("2026-12-16T03:00:00Z"),
+    status: "live",
+  },
   null,
 ];
 
@@ -158,4 +174,97 @@ test("the variant list shows an A/B test's status and share", async ({
   ).toBeVisible();
   await expect(component.getByText("Running · 30% of visitors")).toBeVisible();
   await expect(component.getByText("Off", { exact: true })).toBeVisible();
+});
+
+/**
+ * Stacked "from <date>" rules with no end: every one is inside its own
+ * window, but the runtime serves the first, so only it shows a status.
+ */
+const NOW = Date.parse("2026-12-18T19:00:00Z");
+const NO_NAMED = { campaigns: {}, experiments: {} };
+const FROM_DATE_RULES = [
+  "2026-12-15T22:00:00.000Z",
+  "2026-12-13T14:00:00.000Z",
+  "2026-12-13T02:59:00.000Z",
+].map((start) => ({
+  __resolveType: "website/matchers/date.ts",
+  start,
+  end: "",
+}));
+const FROM_DATE_VARIANTS: PageVariant[] = [
+  ...[
+    "From Dec 15, 2026, 7:00 PM",
+    "From Dec 13, 2026, 11:00 AM",
+    "From Dec 12, 2026",
+  ].map((label, index) => ({
+    label,
+    sections: [],
+    rule: FROM_DATE_RULES[index],
+  })),
+  { label: "Default", sections: [] },
+];
+const FROM_DATE_SCHEDULES = resolveScheduleOverlaps(
+  FROM_DATE_VARIANTS.map((variant) =>
+    variantSchedule(variant.rule, NO_NAMED, false, NOW),
+  ),
+  FROM_DATE_VARIANTS.map((variant) => variant.rule),
+  false,
+);
+
+test("only the first of overlapping running variants shows a status", async ({
+  mount,
+}) => {
+  const component = await mount(
+    <PageVariantTabsHarness
+      variants={FROM_DATE_VARIANTS}
+      schedules={FROM_DATE_SCHEDULES}
+      activeIndex={0}
+    />,
+  );
+  await expect(component.getByText("Live now", { exact: true })).toHaveCount(1);
+  for (const label of ["From Dec 13, 2026, 11:00 AM", "From Dec 12, 2026"]) {
+    await expect(component.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(component.getByText(/Live now|Ended|Scheduled/)).toHaveCount(1);
+});
+
+test("a covered campaign keeps its dates, without a status", async ({
+  mount,
+}) => {
+  const named = {
+    experiments: {},
+    campaigns: {
+      Holidays: { start: "2026-12-01T03:00:00Z" },
+      Sale: { start: "2026-12-10T03:00:00Z", end: "2026-12-20T03:00:00Z" },
+    },
+  };
+  const rules = [
+    { __resolveType: "campaign", name: "Holidays" },
+    { __resolveType: "campaign", name: "Sale" },
+  ];
+  const schedules = resolveScheduleOverlaps(
+    rules.map((rule) => variantSchedule(rule, named, true, NOW)),
+    rules,
+    true,
+  );
+  const sale = schedules[1];
+  const component = await mount(
+    <PageVariantTabsHarness
+      variants={[
+        { label: "Campaign: Holidays", sections: [], rule: rules[0] },
+        { label: "Campaign: Sale", sections: [], rule: rules[1] },
+      ]}
+      schedules={schedules}
+      activeIndex={0}
+    />,
+  );
+  await expect(component.getByText("Sale", { exact: true })).toBeVisible();
+  await expect(component.getByText(/^Live now/)).toHaveCount(1);
+  // The covered one's second line is its dates alone.
+  expect(sale?.kind === "dated" && sale.dates).toBeTruthy();
+  if (sale?.kind === "dated" && sale.dates) {
+    await expect(
+      component.getByText(sale.dates, { exact: true }),
+    ).toBeVisible();
+  }
 });

@@ -2080,6 +2080,19 @@ export interface ChannelSegmentTable {
     Date | string | null
   >;
   delivered_through_id: string | null;
+  /** Migration 320: a turn took through `delivered_through` (from
+   *  `taken_after_*`) and hasn't finished; the next turn takes it again. */
+  taken_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_id: ColumnType<string | null, string | null | undefined>;
   closed_at: ColumnType<
     Date | null,
     Date | string | null | undefined,
@@ -2114,6 +2127,20 @@ export interface ChannelSegmentTurnTable {
   segment_id: string;
   automation_id: string;
   organization_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A message an agent will send to a channel conversation later — see migration 318. */
+export interface ChannelFollowUpTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  connection_id: string;
+  conversation_id: string;
+  fire_at: ColumnType<Date, Date | string, Date | string>;
+  /** A recurring one's schedule (cron, UTC): `fire_at` is its next run. */
+  cron: string | null;
+  fired_at: ColumnType<Date | null, never, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
@@ -3385,6 +3412,7 @@ export interface Database {
   channel_segment_messages: ChannelSegmentMessageTable;
   channel_handovers: ChannelHandoverTable;
   channel_segment_turns: ChannelSegmentTurnTable;
+  channel_follow_ups: ChannelFollowUpTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;
