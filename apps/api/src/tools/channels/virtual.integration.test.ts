@@ -299,6 +299,11 @@ describe("a channel added with a share key", () => {
             ],
           });
         }
+        if (body.params.arguments?.text === "forbid") {
+          return new Response("account +5500000009001 is not yours", {
+            status: 403,
+          });
+        }
         if (body.params.arguments?.text === "break") {
           return new Response("account +5500000009001 is banned", {
             status: 500,
@@ -1418,13 +1423,20 @@ describe("a channel added with a share key", () => {
         expect(calls).toEqual([]);
       });
 
-      it("says nothing of why the worker refused", async () => {
-        await expect(
-          send(sending, "send_message", {
+      it("says only whether a message the worker failed on may have been sent", async () => {
+        for (const [text, told] of [
+          ["forbid", "The channel didn't take this message."],
+          [
+            "break",
+            "The channel failed on this message: it may have been sent.",
+          ],
+        ] as const) {
+          const error = await send(sending, "send_message", {
             group_jid: "client@g.us",
-            text: "break",
-          }),
-        ).rejects.toThrow("The channel didn't take this message.");
+            text,
+          }).catch((e: Error) => e.message);
+          expect(error).toBe(told);
+        }
       });
 
       it("refuses a conversation or a message the key doesn't read", async () => {

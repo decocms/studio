@@ -3,13 +3,26 @@
  * error, a native source's 4xx. Its words can name other accounts (another
  * bot's id, a number's owner email, conversation ids), so `message` is
  * redacted and `detail` keeps the original for the server log only.
+ * `mayHaveRun`: the worker broke (a 5xx) rather than said no, maybe after it
+ * did what was asked.
  */
 export class ChannelRefusal extends Error {
-  constructor(readonly detail: string) {
+  constructor(
+    readonly detail: string,
+    readonly mayHaveRun = false,
+  ) {
     super(redacted(detail));
     this.name = "ChannelRefusal";
   }
 }
+
+/** What another organization's key holder reads of a refusal: the channel
+ *  said no, so the message wasn't sent. */
+export const CHANNEL_REFUSED = "The channel didn't take this message.";
+
+/** The same, when the message may have been sent (`mayHaveRun`). */
+export const CHANNEL_BROKE =
+  "The channel failed on this message: it may have been sent.";
 
 const MAX_REFUSAL = 200;
 

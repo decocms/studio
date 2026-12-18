@@ -140,6 +140,23 @@ describe("segmentTurnParts", () => {
       "New messages in a channel conversation",
     );
   });
+
+  it("says the final text answers only where Studio sends it", () => {
+    const intro = (finalTextAnswers?: boolean) => {
+      const [first] = segmentTurnParts({
+        instruction: [],
+        connectionId: "chan_a",
+        conversationId: "dm-1",
+        segmentKey: "chseg:chan_a:dm-1",
+        messages,
+        finalTextAnswers,
+      });
+      return first?.type === "text" ? first.text : "";
+    };
+    expect(intro(true)).toContain("Your final text answers them");
+    expect(intro(true)).not.toContain("CHANNELS_ACTION_SEND");
+    expect(intro()).toContain("Answer with CHANNELS_ACTION_SEND");
+  });
 });
 
 describe("writtenByOwnAccount", () => {
