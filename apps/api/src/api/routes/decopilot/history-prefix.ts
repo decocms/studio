@@ -6,6 +6,7 @@
  * moves off Decopilot, and otherwise the messages whose turns never ran.
  */
 
+import { readLiveMessageIds } from "@/harnesses/live-message-part";
 import { estimateJsonTokens } from "@/harnesses/lib/decopilot/built-in-tools/read-tool-output";
 
 /** ~32k characters: enough for the recent thread, small next to any context window. */
@@ -93,8 +94,9 @@ function harnessCompleted(message: ThreadHistoryMessage): boolean {
  * The user messages before `requestMessageId` that no harness turn answered: a
  * turn that failed before reaching the harness (a sandbox that never woke), or
  * was cancelled, never entered the Claude Code session, so a resumed session
- * answers the new message without them. `history` is chronological. `null`
- * when every earlier message was answered.
+ * answers the new message without them. One that joined a run did reach it
+ * (`data-live-message`), though it is stored after that run's answer.
+ * `history` is chronological. `null` when every earlier message was answered.
  */
 export function buildUnansweredPrefix(
   history: readonly ThreadHistoryMessage[],
@@ -105,8 +107,13 @@ export function buildUnansweredPrefix(
   if (end === -1) return null;
   const earlier = history.slice(0, end);
   const start = earlier.findLastIndex(harnessCompleted) + 1;
+  const joined = new Set(
+    earlier.flatMap((m) =>
+      m.role === "assistant" ? readLiveMessageIds(m.parts) : [],
+    ),
+  );
   const body = transcript(
-    earlier.slice(start).filter((m) => m.role === "user"),
+    earlier.slice(start).filter((m) => m.role === "user" && !joined.has(m.id)),
     budgetTokens,
   );
   if (!body) return null;

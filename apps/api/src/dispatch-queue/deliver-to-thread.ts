@@ -93,6 +93,11 @@ export interface DeliverToThreadInput<M extends DeliverableMessage> {
     agentId: string;
     harnessId: string | null;
     runBranch: string;
+    /** What goes into the run, for a message with parts only a chat shows;
+     *  without it such a message is queued. */
+    text?: string;
+    /** Whether the run working now may take the message; any may when unset. */
+    canJoin?: () => Promise<boolean>;
   };
   /**
    * What a message already stored under the same id means:
@@ -158,6 +163,8 @@ export async function deliverToThread<M extends DeliverableMessage>(
       userId: live.userId,
       agentId: live.agentId,
       runBranch: live.runBranch,
+      text: live.text,
+      canJoin: live.canJoin,
       message,
       storedLiveRunId: alreadyPersisted
         ? liveRunIdOf(storedRows.find((row) => row.kind === "finish")?.metadata)

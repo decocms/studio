@@ -284,8 +284,10 @@ interface DmRun {
 export function createDmAnswerer(deps: DmNoticeDeps): {
   /** A turn the run goes on from (it waits on background work) ended with
    *  this text: sent now, and not again at the end, as the worker does
-   *  (`early`, apps/whatsapp/src/run-wait.ts). */
-  onRunAnswer: (run: DmRun & { text: string }) => void;
+   *  (`early`, apps/whatsapp/src/run-wait.ts). So is what a turn still
+   *  working answered the founder's message that joined it
+   *  (`liveMessageId`); not its answer to anything else that did. */
+  onRunAnswer: (run: DmRun & { text: string; liveMessageId?: string }) => void;
   onRunEnded: (run: DmRun & { status: RunEndStatus }) => Promise<void>;
 } {
   const messageParts = new SqlThreadMessagePartStorage(deps.db);
@@ -341,6 +343,7 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
   return {
     onRunAnswer: (run) => {
       if (!run.turnId?.startsWith("chmsg-")) return;
+      if (run.liveMessageId && !run.liveMessageId.startsWith("chmsg-")) return;
       const key = runKey(run);
       const before = saying.get(key) ?? Promise.resolve<string[]>([]);
       saying.set(

@@ -133,6 +133,23 @@ describe("live messages", () => {
     }).then((result) => ({ ...result, written }));
   };
 
+  /** A run's answer, showing its model read the message. */
+  async function answerThatRead(messageId: string) {
+    await new PartEmitter({
+      storage: ctx.storage.threads.messageParts(),
+      orgId: env.orgId,
+      threadId: thread.id,
+      runId: thread.id,
+    }).emitFinal({
+      id: `answer_${messageId}`,
+      role: "assistant",
+      parts: [
+        { type: "data-live-message", data: { messageId } },
+        { type: "text", text: "Done." },
+      ],
+    });
+  }
+
   test("a run that cannot be reached falls back to the queue, stored once without a run", async () => {
     const m = message();
     const result = await deliver(m);
@@ -154,6 +171,7 @@ describe("live messages", () => {
     async function deliverTo(
       m: Message,
       answers: Array<() => Response | Promise<Response>>,
+      overrides: Parameters<typeof deliver>[1] = {},
     ) {
       await setThreadSandboxMapEntry(
         ctx,
@@ -163,12 +181,18 @@ describe("live messages", () => {
         { sandboxHandle: "sbx-live-retry", previewUrl: null },
       );
       const posts: string[] = [];
+      const bodies: unknown[] = [];
       const providers = globalThis as Record<symbol, unknown>;
       const key = Symbol.for("decocms.sandbox.lifecycle.agent-sandbox-runner");
       const provider = providers[key];
       providers[key] = {
-        proxyDaemonRequest: async (_handle: string, path: string) => {
+        proxyDaemonRequest: async (
+          _handle: string,
+          path: string,
+          init: { body: string },
+        ) => {
           posts.push(decodeURIComponent(path));
+          bodies.push(JSON.parse(init.body));
           return (answers[posts.length - 1] ?? answers.at(-1))?.();
         },
       };
@@ -180,7 +204,7 @@ describe("live messages", () => {
         ms = 0,
       ) => realSetTimeout(fn, ms / 100)) as typeof setTimeout);
       try {
-        return { ...(await deliver(m)), posts };
+        return { ...(await deliver(m, overrides)), posts, bodies };
       } finally {
         timers.mockRestore();
         setGlobalSettings(settings);
@@ -221,6 +245,59 @@ describe("live messages", () => {
       expect(result.outcome).toBe("queue-persisted");
       expect(result.posts).toHaveLength(1);
     });
+
+    test("took it, though its word was lost: not queued beside the answer", async () => {
+      const m = message();
+      const result = await deliverTo(m, [
+        async () => {
+          await answerThatRead(m.id);
+          await ctx.storage.threads.update(thread.id, { status: "completed" });
+          throw new Error("connection reset");
+        },
+      ]);
+      expect(result.outcome).toBe("delivered");
+      expect(result.posts).toHaveLength(1);
+      expect(result.written).toEqual([daemonRunId(thread.id, "fence-1")]);
+    });
+
+    test("takes the text given for a message with a part only the chat shows", async () => {
+      const m = message({
+        parts: [
+          { type: "data-trigger-event", data: { source: "channels" } },
+          { type: "text", text: "fenced event data" },
+        ],
+      });
+      const taken = [() => Response.json({ delivered: true })];
+      const whole = await deliverTo(m, taken);
+      expect(whole.outcome).toBe("not-attempted");
+      expect(whole.posts).toEqual([]);
+
+      const result = await deliverTo(m, taken, { text: "fenced event data" });
+      expect(result.outcome).toBe("delivered");
+      expect(result.bodies).toEqual([{ id: m.id, text: "fenced event data" }]);
+      expect((await storedRows(thread.id, m.id)).length).toBe(3);
+    });
+  });
+
+  test("a resend after its run is over: delivered if the model read it, queued if not", async () => {
+    for (const read of [true, false]) {
+      const m = message();
+      await deliver(m);
+      if (read) await answerThatRead(m.id);
+      const result = await deliver(m, {
+        thread: { ...thread, status: "completed" },
+        storedLiveRunId: daemonRunId(thread.id, "fence-1"),
+      });
+      expect(result.outcome).toBe(read ? "delivered" : "queue-persisted");
+      expect(result.written.at(-1) ?? null).toBeNull();
+    }
+  });
+
+  test("a run the message may not join takes nothing, and nothing is stored", async () => {
+    const m = message();
+    const result = await deliver(m, { canJoin: async () => false });
+    expect(result.outcome).toBe("not-attempted");
+    expect(await storedRows(thread.id, m.id)).toEqual([]);
   });
 
   test("a resent message that was queued stays queued", async () => {

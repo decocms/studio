@@ -154,6 +154,7 @@ describe("segmentTurnParts", () => {
       return first?.type === "text" ? first.text : "";
     };
     expect(intro(true)).toContain("Your final text answers them");
+    expect(intro(true)).toContain("while you are still working");
     expect(intro(true)).not.toContain("CHANNELS_ACTION_SEND");
     expect(intro()).toContain("Answer with CHANNELS_ACTION_SEND");
   });
