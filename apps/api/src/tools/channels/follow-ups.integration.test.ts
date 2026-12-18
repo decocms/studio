@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { DBOS } from "@dbos-inc/dbos-sdk";
 import { sql } from "kysely";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import {
@@ -15,12 +14,10 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
-import { scheduleNameForTrigger } from "../../automations/dbos-sync";
-import { buildDbosConfig } from "../../dbos/config";
 import { createAutomationsStorage } from "../../storage/automations";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
-import { followUpContext } from "./dbos-follow-ups";
+import { followUpContext, planFire } from "./dbos-follow-ups";
 import { CHANNELS_FOLLOW_UP_SCHEDULE } from "./index";
 
 const ORG_ID = "org_123";
@@ -130,21 +127,9 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
       },
     ]);
     threads = { thrd_dm: { virtual_mcp_id: "vir_dex" } };
-    // A recurring follow-up's cron trigger is a DBOS schedule.
-    DBOS.setConfig(
-      buildDbosConfig({
-        systemDatabaseUrl:
-          process.env.DATABASE_URL ??
-          "postgresql://postgres:postgres@localhost:5432/postgres",
-        poolSize: 4,
-        executorID: undefined,
-      }),
-    );
-    await DBOS.launch();
   });
 
   afterAll(async () => {
-    await DBOS.shutdown();
     await closeTestPgDatabase(database);
   });
 
@@ -170,6 +155,7 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
         connectionId,
         conversationId: CONVERSATION,
         fireAt: at.toISOString(),
+        cron: null,
       },
     ]);
     await channels.markFollowUpFired(out.id);
@@ -241,27 +227,60 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
     await schedule({}, undefined, "AUTOMATION_RUN");
   });
 
-  it("a recurring one is the automation's cron trigger, which the sweep leaves alone", async () => {
+  it("a recurring one is due to the sweep at each run, which moves it on once", async () => {
     await sql`DELETE FROM channel_follow_ups`.execute(database.db);
     const out = await schedule({ every: "0 12 * * *" }, "thrd_dm");
     expect(new Date(out.at).getUTCHours()).toBe(12);
-    const [trigger] = await automations.listTriggers(out.automation_id);
-    expect(trigger).toMatchObject({
-      type: "cron",
-      cron_expression: "0 12 * * *",
-    });
-    const schedules = await DBOS.listSchedules({
-      scheduleNamePrefix: scheduleNameForTrigger(trigger!.id),
-    });
-    expect(schedules).toHaveLength(1);
+    // No cron trigger: the sweep is what runs it, so it can wait for silence.
+    expect(await automations.listTriggers(out.automation_id)).toEqual([]);
     const automation = await automations.findById(out.automation_id, ORG_ID);
     expect(automation?.virtual_mcp_id).toBe("vir_dex");
     expect(JSON.stringify(automation?.messages)).toContain(CONVERSATION);
-    expect(
-      await channels.dueFollowUps(new Date(Date.now() + 40 * 24 * HOUR), 10),
-    ).toEqual([]);
-    // Still pending: it counts toward the conversation's 5.
+    const [due] = await channels.dueFollowUps(
+      new Date(Date.now() + 2 * 24 * HOUR),
+      10,
+    );
+    expect(due).toMatchObject({ id: out.id, cron: "0 12 * * *" });
+    const next = new Date(Date.parse(out.at) + 24 * HOUR);
+    await channels.rescheduleFollowUp(out.id, new Date(out.at), next);
+    // A second tick that read the same run moves nothing.
+    await channels.rescheduleFollowUp(
+      out.id,
+      new Date(out.at),
+      new Date(Date.parse(out.at) + 48 * HOUR),
+    );
+    const [moved] = await channels.dueFollowUps(
+      new Date(Date.now() + 40 * 24 * HOUR),
+      10,
+    );
+    expect(moved?.fireAt).toBe(next.toISOString());
+    // Never fired: it counts toward the conversation's 5.
     expect(await pending()).toBe(1);
+  });
+
+  it("fires a one-off once, and a recurring one at each run unless the person was silent a week", () => {
+    const now = new Date("2026-12-18T12:00:30Z");
+    const fireAt = "2026-12-18T12:00:00.000Z";
+    expect(planFire({ id: "chfu_1", fireAt, cron: null }, null, now)).toEqual({
+      fire: true,
+      key: "chfu_1",
+      next: null,
+    });
+    const daily = { id: "chfu_2", fireAt, cron: "0 12 * * *" };
+    const wrote = (daysAgo: number) => now.getTime() - daysAgo * 24 * HOUR;
+    expect(planFire(daily, wrote(1), now)).toEqual({
+      fire: true,
+      key: `chfu_2:${fireAt}`,
+      next: new Date("2026-12-19T12:00:00Z"),
+    });
+    expect(planFire(daily, wrote(6.9), now).fire).toBe(true);
+    expect(planFire(daily, wrote(7.1), now)).toMatchObject({
+      fire: false,
+      next: new Date("2026-12-19T12:00:00Z"),
+    });
+    // Never wrote: silent. Unread: not known silent, so it runs.
+    expect(planFire(daily, null, now).fire).toBe(false);
+    expect(planFire(daily, undefined, now).fire).toBe(true);
   });
 
   it("refuses a recurring one more often than every 12 hours, or not a cron, leaving nothing", async () => {

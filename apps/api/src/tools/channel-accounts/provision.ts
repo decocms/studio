@@ -28,6 +28,7 @@ import {
   dmConversationId,
   dropEarlierDmAutomation,
   ensureDmAutomation,
+  ensureMorningFollowUp,
   shareDmChannel,
 } from "./dm-channel";
 
@@ -223,14 +224,11 @@ async function addDmChannel(
               chat,
             })
           : 0;
-      return result.status === "added" || earlier > 0
-        ? ensureDmAutomation(trx, {
-            organizationId,
-            dexId,
-            connectionId,
-            account,
-          })
-        : null;
+      if (result.status !== "added" && earlier === 0) return null;
+      const input = { organizationId, dexId, connectionId, account };
+      const added = await ensureDmAutomation(trx, input);
+      await ensureMorningFollowUp(trx, input);
+      return added;
     };
     const automation = channel
       ? await (deps.db.isTransaction

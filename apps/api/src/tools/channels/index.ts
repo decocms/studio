@@ -73,8 +73,8 @@ import {
   eventReadSource,
 } from "./virtual";
 import { Cron } from "croner";
-import { syncTriggerCreated } from "@/automations/dbos-sync";
 import { normalizeMessages } from "../automations/normalize-messages";
+import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
@@ -2336,23 +2336,6 @@ const FOLLOW_UP_MAX_PENDING = 5;
 const FOLLOW_UP_MAX_WEEKLY = 10;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** What the follow-up's run is told, as its automation's message. */
-function followUpInstruction(input: {
-  note: string;
-  scheduledAt: string;
-  when: string;
-  connectionId: string;
-  conversationId: string;
-}): string {
-  return [
-    `You said you would follow up in a channel conversation ${input.when} (scheduled at ${input.scheduledAt}). What you said you'd bring:`,
-    "",
-    input.note,
-    "",
-    `Do it now, in a new message: send it with CHANNELS_ACTION_SEND (send_message to conversation ${input.conversationId} through connection ${input.connectionId}). Read its latest messages first with CHANNELS_MESSAGE_LIST. If they show it is no longer wanted, send nothing.`,
-  ].join("\n");
-}
-
 /** The cron's first run, refused when it has none or runs too often. */
 function recurringStart(every: string): Date {
   let runs: Date[];
@@ -2376,7 +2359,7 @@ function recurringStart(every: string): Date {
 export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
   name: "CHANNELS_FOLLOW_UP_SCHEDULE",
   description:
-    'Schedule a message you will send to a channel conversation later, once (`at`) or on a schedule (`every`). Never tell someone you will write back at a time ("tomorrow at 9 I\'ll send you…", "every day at 9…") without scheduling it here in the same turn. Each time, a new chat of your agent starts with `note` and sends it through the channel; a one-off one also starts with the conversation\'s latest messages. `at` is an ISO time with its offset, from a minute to 30 days ahead. `every` is a cron in UTC (9:00 in Brasília is `0 12 * * *`), at most every 12 hours, and repeats until cancelled. A conversation holds 5 pending, and 10 scheduled in a week, at most. `note` says what you promised, for a run that won\'t see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.',
+    'Schedule a message you will send to a channel conversation later, once (`at`) or on a schedule (`every`). Never tell someone you will write back at a time ("tomorrow at 9 I\'ll send you…", "every day at 9…") without scheduling it here in the same turn. Each time, a new chat of your agent starts with `note` and the conversation\'s latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead. `every` is a cron in UTC (9:00 in Brasília is `0 12 * * *`), at most every 12 hours, and repeats until cancelled; it skips its runs while nobody but you has written in the conversation for 7 days, and AUTOMATION_UPDATE with `active: false` pauses it. A conversation holds 5 pending, and 10 scheduled in a week, at most. `note` says what you promised, for a run that won\'t see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.',
   annotations: {
     title: "Schedule a Channel Follow-up",
     readOnlyHint: false,
@@ -2476,24 +2459,6 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
           ? `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`
           : `This conversation already had ${FOLLOW_UP_MAX_WEEKLY} follow-ups scheduled this week: wait for the person to write back.`,
       );
-    }
-    if (input.every) {
-      // A cron trigger like AUTOMATION_TRIGGER_ADD's, so the schedule shows
-      // and is edited on the automation; the sweep leaves it alone.
-      try {
-        const trigger = await ctx.storage.automations.addTrigger({
-          automation_id: automation.id,
-          type: "cron",
-          cron_expression: input.every,
-          next_run_at: at.toISOString(),
-        });
-        await syncTriggerCreated(trigger, automation);
-      } catch (err) {
-        await ctx.storage.automations.delete(automation.id, org.id);
-        throw new Error(
-          `Couldn't schedule it: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
     }
     return {
       id: followUp.id,

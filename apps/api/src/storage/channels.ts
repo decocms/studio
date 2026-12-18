@@ -744,6 +744,8 @@ export interface DueFollowUp {
   conversationId: string;
   /** ISO time it was due. */
   fireAt: string;
+  /** A recurring one's schedule (cron, UTC); null: once. */
+  cron: string | null;
 }
 
 export class ChannelsStorage {
@@ -3345,7 +3347,8 @@ export class ChannelsStorage {
     return { id };
   }
 
-  /** One-off follow-ups due by `now` and not run yet, oldest first. */
+  /** Follow-ups due by `now` and not run yet, oldest first: a one-off one,
+   *  or a recurring one's next run. */
   async dueFollowUps(now: Date, limit: number): Promise<DueFollowUp[]> {
     const rows = await this.db
       .selectFrom("channel_follow_ups as f")
@@ -3358,9 +3361,9 @@ export class ChannelsStorage {
         "f.connection_id",
         "f.conversation_id",
         "f.fire_at",
+        "f.cron",
       ])
       .where("f.fired_at", "is", null)
-      .where("f.cron", "is", null)
       .where("f.fire_at", "<=", now)
       .orderBy("f.fire_at")
       .limit(limit)
@@ -3373,6 +3376,7 @@ export class ChannelsStorage {
       connectionId: r.connection_id,
       conversationId: r.conversation_id,
       fireAt: new Date(r.fire_at).toISOString(),
+      cron: r.cron,
     }));
   }
 
@@ -3390,6 +3394,17 @@ export class ChannelsStorage {
       )
       .executeTakeFirst();
     return Number(result.numDeletedRows ?? 0n);
+  }
+
+  /** A recurring follow-up's next run, once: a tick that read it at `from`
+   *  moves it. */
+  async rescheduleFollowUp(id: string, from: Date, next: Date): Promise<void> {
+    await this.db
+      .updateTable("channel_follow_ups")
+      .set({ fire_at: next })
+      .where("id", "=", id)
+      .where("fire_at", "=", from)
+      .execute();
   }
 
   async markFollowUpFired(id: string): Promise<void> {

@@ -1114,7 +1114,8 @@ export interface StudioToolIO {
     input: {
       connection_id: string;
       conversation_id: string;
-      at: string;
+      at?: string | undefined;
+      every?: string | undefined;
       note: string;
     };
     output: { id: string; automation_id: string; at: string };

@@ -2,8 +2,11 @@
  * DBOS scheduled workflow that runs the follow-ups agents scheduled with
  * `CHANNELS_FOLLOW_UP_SCHEDULE`. Each minute, one pod reads those due (in a
  * step, so a replay iterates the recorded list) and fires each one's
- * automation once: a new thread whose first turn holds the conversation's
- * latest messages, read as whoever scheduled it.
+ * automation: a new thread whose first turn holds the conversation's latest
+ * messages, read as whoever scheduled it. A one-off one fires once; a
+ * recurring one moves to its next run, and skips this one when nobody but
+ * the agent wrote in the conversation for INACTIVE_DAYS (it comes back once
+ * they write). Its automation paused (`active` false) skips it too.
  *
  * A row, not a workflow sleeping until the time: a follow-up can be weeks
  * away, and a `DBOS_WORKFLOW_VERSION` bump strands a sleeping workflow.
@@ -13,6 +16,7 @@
  */
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
+import { Cron } from "croner";
 import type { Kysely } from "kysely";
 import { triggerEventContext } from "@/automations/automation-event-dispatcher";
 import type { ContextMessage } from "@/automations/dbos-workflow";
@@ -28,6 +32,8 @@ const MAX_PER_TICK = 50;
 const FIRED_KEPT_MS = 24 * 60 * 60 * 1000;
 /** The conversation's latest messages the turn starts with. */
 const RECENT_MESSAGES = 20;
+/** A recurring follow-up waits while the person has been silent this long. */
+const INACTIVE_DAYS = 7;
 
 export interface ChannelFollowUpsRuntime {
   db: Kysely<Database>;
@@ -81,13 +87,17 @@ export function followUpContext(
   });
 }
 
-async function recentMessages(followUp: DueFollowUp): Promise<RecentMessage[]> {
+/** The latest messages, and when a person (not the agent: a message with an
+ *  author) last wrote among them. */
+async function recentMessages(
+  followUp: DueFollowUp,
+): Promise<{ messages: RecentMessage[]; lastFromPerson: number | null }> {
   const ctx = await requireRuntime().contextFactory(
     followUp.organizationId,
     followUp.createdBy,
   );
   // Gone from the org: the fire skips it too (`creator_invalid`).
-  if (!ctx) return [];
+  if (!ctx) return { messages: [], lastFromPerson: null };
   const { messages } = await CHANNELS_MESSAGE_LIST.execute(
     {
       connection_id: followUp.connectionId,
@@ -96,38 +106,81 @@ async function recentMessages(followUp: DueFollowUp): Promise<RecentMessage[]> {
     },
     ctx,
   );
-  return messages.reverse().map((m) => ({
-    id: m.id,
-    ts: m.ts,
-    author: m.author_name ?? m.author_id,
-    text: m.text ?? m.derived_text,
-  }));
+  const fromPerson = messages
+    .filter((m) => m.author_id)
+    .map((m) => Date.parse(m.ts));
+  return {
+    messages: messages.reverse().map((m) => ({
+      id: m.id,
+      ts: m.ts,
+      author: m.author_name ?? m.author_id,
+      text: m.text ?? m.derived_text,
+    })),
+    lastFromPerson: fromPerson.length ? Math.max(...fromPerson) : null,
+  };
+}
+
+/**
+ * What a due follow-up does now: whether its run starts (a recurring one
+ * waits while nobody but the agent wrote for INACTIVE_DAYS; unread, it
+ * isn't known silent), keyed so a repeated tick starts it once, and when it
+ * runs next (null: fired for good).
+ */
+export function planFire(
+  followUp: Pick<DueFollowUp, "id" | "fireAt" | "cron">,
+  lastFromPerson: number | null | undefined,
+  now: Date,
+): { fire: boolean; key: string; next: Date | null } {
+  if (!followUp.cron) return { fire: true, key: followUp.id, next: null };
+  const silent =
+    lastFromPerson !== undefined &&
+    (lastFromPerson === null ||
+      now.getTime() - lastFromPerson > INACTIVE_DAYS * 86_400_000);
+  return {
+    fire: !silent,
+    key: `${followUp.id}:${followUp.fireAt}`,
+    next: new Cron(followUp.cron, { timezone: "UTC" }).nextRun(now),
+  };
 }
 
 /** Fires one follow-up; never throws, so one can't hold the others back. */
 async function fireOne(followUp: DueFollowUp): Promise<string | null> {
   try {
-    const messages = await recentMessages(followUp).catch((err) => {
+    const read = await recentMessages(followUp).catch((err) => {
       // Still due: the run can read the conversation itself.
       console.warn(
         `[channel-follow-ups] ${followUp.id}: messages unread: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return [];
+      return null;
     });
-    // Keyed by the follow-up: a tick that dies before marking it fired
-    // enqueues the same run again, which DBOS keeps once.
-    await enqueueAutomationFire(
-      {
-        automationId: followUp.automationId,
-        organizationId: followUp.organizationId,
-        triggerId: null,
-        contextMessages: followUpContext(followUp, messages),
-      },
-      { idempotencyKey: followUp.id },
+    const { fire, key, next } = planFire(
+      followUp,
+      read?.lastFromPerson,
+      new Date(),
     );
-    await new ChannelsStorage(requireRuntime().db).markFollowUpFired(
-      followUp.id,
-    );
+    if (fire) {
+      // A tick that dies before moving it on enqueues the same run again,
+      // which DBOS keeps once.
+      await enqueueAutomationFire(
+        {
+          automationId: followUp.automationId,
+          organizationId: followUp.organizationId,
+          triggerId: null,
+          contextMessages: followUpContext(followUp, read?.messages ?? []),
+        },
+        { idempotencyKey: key },
+      );
+    }
+    const storage = new ChannelsStorage(requireRuntime().db);
+    if (next) {
+      await storage.rescheduleFollowUp(
+        followUp.id,
+        new Date(followUp.fireAt),
+        next,
+      );
+    } else {
+      await storage.markFollowUpFired(followUp.id);
+    }
     return null;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
