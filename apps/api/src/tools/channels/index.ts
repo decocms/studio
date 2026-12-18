@@ -71,6 +71,7 @@ import {
   virtualFileUrl,
   virtualMessages,
   eventReadSource,
+  isOwnAuthor,
 } from "./virtual";
 import { normalizeMessages } from "../automations/normalize-messages";
 import { displaysOf } from "./conversation-display";
@@ -2326,6 +2327,38 @@ const FOLLOW_UP_MIN_AHEAD_MS = 60_000;
 const FOLLOW_UP_MAX_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
 /** Pending per conversation, so an agent in a loop can't pile up turns. */
 const FOLLOW_UP_MAX_PENDING = 5;
+/** Scheduled per conversation in a week, fired or not: a follow-up's run
+ *  can schedule the next one, and the chain has to end. */
+const FOLLOW_UP_MAX_WEEKLY = 10;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+/** Meta takes free text on a WhatsApp Cloud number only this long after the
+ *  person's last message. */
+const CLOUD_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** When the person last wrote in a Cloud number's conversation, or null for
+ *  another kind of account, where no window applies. */
+async function cloudWindowStart(
+  ctx: StudioContext,
+  origin: { organizationId: string; connectionId: string },
+  conversationId: string,
+): Promise<Date | "none" | null> {
+  const account = await ctx.storage.channels.actionTarget(
+    origin.organizationId,
+    origin.connectionId,
+  );
+  if (account?.kind !== "cloud") return null;
+  const { messages } = await ctx.storage.channels.listMessages(
+    origin.organizationId,
+    { connectionId: origin.connectionId, conversationId, limit: 50 },
+  );
+  // The number's own sends can come without an author.
+  const theirs = messages.find(
+    (m) =>
+      m.author_id !== null &&
+      !isOwnAuthor(account.source, account.externalId, m.author_id),
+  );
+  return theirs ? new Date(theirs.ts) : "none";
+}
 
 /** What the follow-up's run is told, as its automation's message. */
 function followUpInstruction(input: {
@@ -2345,7 +2378,7 @@ function followUpInstruction(input: {
 export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
   name: "CHANNELS_FOLLOW_UP_SCHEDULE",
   description:
-    "Schedule a message you will send to a channel conversation later. Never tell someone you will write back at a time (\"tomorrow at 9 I'll send you…\") without scheduling it here in the same turn. At `at`, a new chat of your agent starts with `note` and the conversation's latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead; a conversation holds 5 pending at most. `note` says what you promised, for a run that won't see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.",
+    "Schedule a message you will send to a channel conversation later. Never tell someone you will write back at a time (\"tomorrow at 9 I'll send you…\") without scheduling it here in the same turn. At `at`, a new chat of your agent starts with `note` and the conversation's latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead; a conversation holds 5 pending, and 10 scheduled in a week, at most. On a WhatsApp Cloud number `at` must fall within 24 hours of the person's last message, when Meta still takes a free message: if it can't, ask them to write you back then instead. `note` says what you promised, for a run that won't see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.",
   annotations: {
     title: "Schedule a Channel Follow-up",
     readOnlyHint: false,
@@ -2382,9 +2415,29 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
       connectionId: input.connection_id,
       conversationId: input.conversation_id,
     };
-    if (!(await eventReadSource(ctx, org.id, target))) {
+    // Scheduled is cancellable: whoever can't delete automations can't make one.
+    if (!(await ctx.access.can("AUTOMATION_DELETE"))) {
+      throw new Error(
+        "Scheduling a follow-up needs permission to delete automations, which is how one is cancelled.",
+      );
+    }
+    const origin = await eventReadSource(ctx, org.id, target);
+    if (!origin) {
       throw new Error(
         "You can't read that conversation through that connection: check both ids with CHANNELS_CONVERSATION_LIST.",
+      );
+    }
+    const windowStart = await cloudWindowStart(
+      ctx,
+      origin,
+      input.conversation_id,
+    );
+    if (
+      windowStart === "none" ||
+      (windowStart && at.getTime() > windowStart.getTime() + CLOUD_WINDOW_MS)
+    ) {
+      throw new Error(
+        `On this WhatsApp Cloud number a message can only be sent within 24 hours of the person's last message${windowStart === "none" ? "" : ` (until ${new Date(windowStart.getTime() + CLOUD_WINDOW_MS).toISOString()})`}: schedule it before then, or ask them to write you back.`,
       );
     }
     // The agent of the chat that promised it; Decopilot outside one.
@@ -2416,12 +2469,16 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
       automationId: automation.id,
       ...target,
       fireAt: at,
-      max: FOLLOW_UP_MAX_PENDING,
+      maxPending: FOLLOW_UP_MAX_PENDING,
+      maxRecent: FOLLOW_UP_MAX_WEEKLY,
+      recentSince: new Date(Date.now() - WEEK_MS),
     });
-    if (!followUp) {
+    if ("full" in followUp) {
       await ctx.storage.automations.delete(automation.id, org.id);
       throw new Error(
-        `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`,
+        followUp.full === "pending"
+          ? `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`
+          : `This conversation already had ${FOLLOW_UP_MAX_WEEKLY} follow-ups scheduled this week: wait for the person to write back.`,
       );
     }
     return {

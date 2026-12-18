@@ -3297,27 +3297,37 @@ export class ChannelsStorage {
   // Follow-ups (`CHANNELS_FOLLOW_UP_SCHEDULE`)
   // -------------------------------------------------------------------------
 
-  /** Stores a follow-up, or null when the conversation already has `max`
-   *  pending. */
+  /** Stores a follow-up, or says which cap the conversation is at: `pending`
+   *  not fired yet, or `recent` scheduled since `recentSince`, fired or not,
+   *  so runs that each schedule the next one come to an end. */
   async createFollowUp(input: {
     organizationId: string;
     automationId: string;
     connectionId: string;
     conversationId: string;
     fireAt: Date;
-    max: number;
-  }): Promise<{ id: string } | null> {
-    // ponytail: count then insert, so concurrent calls can pass `max` by one
+    maxPending: number;
+    maxRecent: number;
+    recentSince: Date;
+  }): Promise<{ id: string } | { full: "pending" | "recent" }> {
+    // ponytail: count then insert, so concurrent calls can pass a cap by one
     // each; a lock per conversation if that ever matters.
-    const { pending } = await this.db
+    const { pending, recent } = await this.db
       .selectFrom("channel_follow_ups")
-      .select(sql<number>`count(*)::int`.as("pending"))
+      .select([
+        sql<number>`count(*) FILTER (WHERE fired_at IS NULL)::int`.as(
+          "pending",
+        ),
+        sql<number>`count(*) FILTER (WHERE created_at >= ${input.recentSince})::int`.as(
+          "recent",
+        ),
+      ])
       .where("organization_id", "=", input.organizationId)
       .where("connection_id", "=", input.connectionId)
       .where("conversation_id", "=", input.conversationId)
-      .where("fired_at", "is", null)
       .executeTakeFirstOrThrow();
-    if (pending >= input.max) return null;
+    if (pending >= input.maxPending) return { full: "pending" };
+    if (recent >= input.maxRecent) return { full: "recent" };
     const id = generatePrefixedId("chfu");
     await this.db
       .insertInto("channel_follow_ups")
@@ -3361,6 +3371,22 @@ export class ChannelsStorage {
       conversationId: r.conversation_id,
       fireAt: new Date(r.fire_at).toISOString(),
     }));
+  }
+
+  /** Deletes the automations of follow-ups fired before `before`, and so
+   *  the follow-ups: what is left would run the old promise again. */
+  async dropFiredFollowUps(before: Date, limit: number): Promise<number> {
+    const result = await this.db
+      .deleteFrom("automations")
+      .where("id", "in", (eb) =>
+        eb
+          .selectFrom("channel_follow_ups")
+          .select("automation_id")
+          .where("fired_at", "<", before)
+          .limit(limit),
+      )
+      .executeTakeFirst();
+    return Number(result.numDeletedRows ?? 0n);
   }
 
   async markFollowUpFired(id: string): Promise<void> {

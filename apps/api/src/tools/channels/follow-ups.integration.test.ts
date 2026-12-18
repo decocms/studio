@@ -32,7 +32,8 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
   let connectionId: string;
   let threads: Record<string, { virtual_mcp_id: string }>;
 
-  const ctx = (threadId?: string): StudioContext =>
+  /** An owner, or with `without`, a custom role holding every tool but it. */
+  const ctx = (threadId?: string, without?: string): StudioContext =>
     ({
       auth: { user: { id: USER_ID, role: "owner" }, boundThreadId: threadId },
       organization: { id: ORG_ID, slug: ORG_ID, name: ORG_ID },
@@ -44,13 +45,15 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
           hasPermission: async (
             p: Parameters<BoundAuthClient["hasPermission"]>[0],
           ) =>
-            resolveBuiltinRolePermission(
-              "owner",
-              p,
-              getCachedBuiltinRoleStatements(),
-            ) === "grant",
+            without
+              ? !Object.values(p).flat().includes(without)
+              : resolveBuiltinRolePermission(
+                  "owner",
+                  p,
+                  getCachedBuiltinRoleStatements(),
+                ) === "grant",
         } as unknown as BoundAuthClient,
-        "owner",
+        without ? "sender" : "owner",
         "self",
         undefined,
         ORG_ID,
@@ -65,8 +68,14 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
     }) as unknown as StudioContext;
 
   const schedule = (
-    input: Partial<{ conversation_id: string; at: string; note: string }> = {},
+    input: Partial<{
+      connection_id: string;
+      conversation_id: string;
+      at: string;
+      note: string;
+    }> = {},
     threadId?: string,
+    without?: string,
   ) =>
     CHANNELS_FOLLOW_UP_SCHEDULE.handler(
       {
@@ -76,7 +85,7 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
         note: "The idea for the launch",
         ...input,
       },
-      ctx(threadId),
+      ctx(threadId, without),
     );
 
   const pending = async () =>
@@ -186,6 +195,98 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
     await expect(schedule()).rejects.toThrow("5 follow-ups pending");
     expect((await automations.list(ORG_ID)).length).toBe(before);
     expect(await pending()).toBe(5);
+  });
+
+  it("ends a chain: 10 scheduled in a week, even all fired, and the next is refused", async () => {
+    await sql`DELETE FROM channel_follow_ups`.execute(database.db);
+    for (let i = 0; i < 10; i++) {
+      await channels.markFollowUpFired((await schedule()).id);
+    }
+    expect(await pending()).toBe(0);
+    await expect(schedule()).rejects.toThrow(
+      "10 follow-ups scheduled this week",
+    );
+    await sql`UPDATE channel_follow_ups SET created_at = now() - interval '8 days'`.execute(
+      database.db,
+    );
+    await schedule();
+  });
+
+  it("refuses a caller who couldn't cancel it, leaving nothing behind", async () => {
+    await sql`DELETE FROM channel_follow_ups`.execute(database.db);
+    const before = (await automations.list(ORG_ID)).length;
+    await expect(schedule({}, undefined, "AUTOMATION_DELETE")).rejects.toThrow(
+      "permission to delete automations",
+    );
+    expect((await automations.list(ORG_ID)).length).toBe(before);
+    expect(await pending()).toBe(0);
+    await schedule({}, undefined, "AUTOMATION_RUN");
+  });
+
+  it("on a WhatsApp Cloud number, stays within 24 hours of the person's last message", async () => {
+    const cloud = await channels.createConnection({
+      organizationId: ORG_ID,
+      source: "whatsapp",
+      externalId: "5511900000000",
+    });
+    if (!cloud) throw new Error("connection not created");
+    const id = cloud.connection.id;
+    await channels.recordSourceAccount(id, {
+      kind: "cloud",
+      ownerEmail: null,
+    });
+    const ago = (h: number) => new Date(Date.now() - h * HOUR);
+    await channels.ingest(ORG_ID, id, [
+      {
+        type: "message.upsert",
+        message: {
+          id: "c-1",
+          conversation_id: CONVERSATION,
+          ts: ago(2),
+          author_id: "5500000000001@s.whatsapp.net",
+          text: "me manda amanhã",
+        },
+      },
+      // The number's own answer, later, doesn't reopen the window.
+      {
+        type: "message.upsert",
+        message: {
+          id: "c-2",
+          conversation_id: CONVERSATION,
+          ts: ago(1),
+          author_id: "5511900000000@s.whatsapp.net",
+          text: "combinado",
+        },
+      },
+    ]);
+    const at = (h: number) => new Date(Date.now() + h * HOUR).toISOString();
+    await schedule({ connection_id: id, at: at(21) });
+    await expect(schedule({ connection_id: id, at: at(22.5) })).rejects.toThrow(
+      "within 24 hours of the person's last message",
+    );
+    // Another kind of account has no window.
+    await schedule({ at: at(30) });
+  });
+
+  it("drops a follow-up and its automation a day after it fired", async () => {
+    await sql`DELETE FROM channel_follow_ups`.execute(database.db);
+    const old = await schedule();
+    const recent = await schedule();
+    await channels.markFollowUpFired(old.id);
+    await channels.markFollowUpFired(recent.id);
+    await sql`UPDATE channel_follow_ups SET fired_at = now() - interval '2 days' WHERE id = ${old.id}`.execute(
+      database.db,
+    );
+    expect(
+      await channels.dropFiredFollowUps(new Date(Date.now() - 24 * HOUR), 50),
+    ).toBe(1);
+    expect(await automations.findById(old.automation_id, ORG_ID)).toBeNull();
+    expect(
+      await automations.findById(recent.automation_id, ORG_ID),
+    ).not.toBeNull();
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM channel_follow_ups`.execute(database.db);
+    expect(rows.map((r) => r.id)).toEqual([recent.id]);
   });
 
   it("is cancelled with its automation", async () => {

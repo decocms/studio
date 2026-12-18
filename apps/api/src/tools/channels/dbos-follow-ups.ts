@@ -24,6 +24,8 @@ import { CHANNELS_MESSAGE_LIST } from "./index";
 
 const FOLLOW_UPS_CRONTAB = "* * * * *";
 const MAX_PER_TICK = 50;
+/** How long a fired follow-up's automation is kept. */
+const FIRED_KEPT_MS = 24 * 60 * 60 * 1000;
 /** The conversation's latest messages the turn starts with. */
 const RECENT_MESSAGES = 20;
 
@@ -152,6 +154,15 @@ async function followUpsWorkflowFn(
       console.warn(`[channel-follow-ups] ${followUp.id} failed: ${error}`);
     }
   }
+  // A day after: a run queued behind a busy org still finds its automation.
+  await DBOS.runStep(
+    () =>
+      new ChannelsStorage(requireRuntime().db).dropFiredFollowUps(
+        new Date(scheduledTime.getTime() - FIRED_KEPT_MS),
+        MAX_PER_TICK,
+      ),
+    { name: "dropFiredFollowUps" },
+  );
 }
 
 let registeredWorkflow: typeof followUpsWorkflowFn | null = null;
