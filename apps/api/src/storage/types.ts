@@ -2176,7 +2176,8 @@ export type AutomationTriggerType =
   | "jira_transition"
   | "github_pull_request"
   | "alert_opened"
-  | "channel_message";
+  | "channel_message"
+  | "channel_event";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks

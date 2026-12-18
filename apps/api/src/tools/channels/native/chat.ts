@@ -28,6 +28,7 @@ import type { StudioContext } from "@/core/studio-context";
 import type { NativeCredential } from "@/storage/channel-credentials";
 import type { ChannelEvent, ChannelMessage } from "@/storage/channels";
 import type { ActionInventory, ActionSpec } from "../action-binding";
+import { MESSAGE_EVENT } from "../events";
 import { ChannelRefusal } from "../refusal";
 import type {
   ChannelProvider,
@@ -1463,6 +1464,7 @@ export const chatProvider: ChannelProvider = {
   runtime: "native",
   credential: "org-integration",
   actions: INVENTORY,
+  events: [MESSAGE_EVENT],
   // Every action checks the part of the credential it needs.
   ready: async () => {},
   listTools: async () => TOOLS,

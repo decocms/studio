@@ -323,3 +323,148 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
     expect(added).toHaveLength(1);
   });
 });
+
+describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
+  /** `channelContext`, with chan_1 a connection of `source`. */
+  const eventContext = (
+    source: string,
+    opts: Parameters<typeof channelContext>[0] = {},
+  ) => {
+    const built = channelContext(opts);
+    const channels = (
+      built.ctx.storage as unknown as {
+        channels: { connectionById: (id: string) => Promise<unknown> };
+      }
+    ).channels;
+    const byId = channels.connectionById;
+    channels.connectionById = async (id) => {
+      const found = await byId(id);
+      return found ? { ...found, source } : null;
+    };
+    return built;
+  };
+  const add = (ctx: StudioContext, extra: Record<string, unknown>) =>
+    AUTOMATION_TRIGGER_ADD.handler(
+      {
+        automation_id: "auto_1",
+        type: "channel_event",
+        connection_id: "chan_1",
+        ...extra,
+      } as Parameters<typeof AUTOMATION_TRIGGER_ADD.handler>[0],
+      ctx,
+    );
+
+  it("stores the connection, the event and its params as written", async () => {
+    const { ctx, added } = eventContext("jira");
+    const params = { to_status: "In Review", from_status: "Doing" };
+    await add(ctx, { event_type: "issue.transitioned", params });
+    await add(ctx, {
+      event_type: "message",
+      params: { addressed: "mention_or_reply", text: { contains: ["deploy"] } },
+    });
+    await add(ctx, { event_type: "issue.created" });
+    expect(added).toEqual([
+      expect.objectContaining({
+        type: "channel_event",
+        connection_id: "chan_1",
+        event_type: "issue.transitioned",
+        params: JSON.stringify(params),
+      }),
+      expect.objectContaining({
+        event_type: "message",
+        params:
+          '{"addressed":"mention_or_reply","text":{"contains":["deploy"]}}',
+      }),
+      expect.objectContaining({ event_type: "issue.created", params: "{}" }),
+    ]);
+  });
+
+  it("refuses an event the connection's provider doesn't declare", async () => {
+    const { ctx, added } = eventContext("whatsapp");
+    await expect(
+      add(ctx, { event_type: "issue.transitioned" }),
+    ).rejects.toThrow(/has no event 'issue.transitioned': it has message/);
+    expect(added).toHaveLength(0);
+  });
+
+  it("refuses params that don't parse under the event's schema", async () => {
+    const { ctx, added } = eventContext("jira");
+    await expect(
+      add(ctx, { event_type: "issue.transitioned", params: { sprint: "9" } }),
+    ).rejects.toThrow(/Invalid params for issue.transitioned/);
+    await expect(
+      add(ctx, {
+        event_type: "message",
+        params: { connection_ids: ["chan_2"] },
+      }),
+    ).rejects.toThrow(/Invalid params for message/);
+    await expect(
+      add(ctx, { event_type: "message", params: { addressed: "any" } }),
+    ).rejects.toThrow(/can't take every message yet/);
+    expect(added).toHaveLength(0);
+  });
+
+  it("needs a connection and an event, and takes no channel_message config", async () => {
+    const { ctx, added } = eventContext("whatsapp");
+    await expect(
+      add(ctx, { connection_id: undefined, event_type: "message" }),
+    ).rejects.toThrow(/needs connection_id and event_type/);
+    await expect(add(ctx, {})).rejects.toThrow(
+      /needs connection_id and event_type/,
+    );
+    await expect(
+      add(ctx, { event_type: "message", channel_message: {} }),
+    ).rejects.toThrow(/takes its event's params in `params`/);
+    expect(added).toHaveLength(0);
+  });
+
+  it("refuses a connection of another org, or a caller who can't read channels", async () => {
+    for (const [opts, error] of [
+      [
+        { connections: { chan_1: "org_other" } },
+        /Channel connection chan_1 not found/,
+      ],
+      [{ connections: {} }, /Channel connection chan_1 not found/],
+      [{ canRead: false }, /can't read channel messages/],
+      [{ channelsEnabled: false }, /Channels are not enabled/],
+    ] as const) {
+      const { ctx, added } = eventContext("whatsapp", opts);
+      await expect(add(ctx, { event_type: "message" })).rejects.toThrow(error);
+      expect(added).toHaveLength(0);
+    }
+  });
+
+  it("under a share key, needs conversations the key reads", async () => {
+    const scope = { labelValueIds: ["lv_1"] };
+    const { ctx, added } = eventContext("jira", { channelsScope: scope });
+    await expect(add(ctx, { event_type: "issue.created" })).rejects.toThrow(
+      /name them/,
+    );
+    await expect(
+      add(ctx, {
+        event_type: "message",
+        params: { conversation_ids: ["group-9"] },
+      }),
+    ).rejects.toThrow(/Channel conversation group-9 not found/);
+    await add(ctx, {
+      event_type: "message",
+      params: { conversation_ids: ["group-1"] },
+    });
+    expect(added).toHaveLength(1);
+  });
+
+  it("other triggers' params stay text", async () => {
+    const { ctx, added } = channelContext();
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        {
+          automation_id: "auto_1",
+          type: "alert_opened",
+          params: { rule: { nested: true } },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/alert_opened trigger params take text values/);
+    expect(added).toHaveLength(0);
+  });
+});

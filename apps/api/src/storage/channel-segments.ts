@@ -23,6 +23,7 @@ import {
   segmentKey,
   segmentMessage,
 } from "@decocms/shared/channels/segment";
+import { CHANNEL_MESSAGE_EVENT } from "@decocms/shared/automations/channel-event";
 import { threadOf, threadRootId } from "@decocms/shared/channels/threads";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
@@ -823,13 +824,21 @@ export class ChannelSegmentsStorage {
     await update.execute();
   }
 
-  /** Every active `channel_message` trigger's params, across orgs. */
+  /** Every active message starter's params, across orgs. */
   async channelMessageTriggerParams(): Promise<(string | null)[]> {
     const rows = await this.db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
       .select("t.params")
-      .where("t.type", "=", "channel_message")
+      .where((eb) =>
+        eb.or([
+          eb("t.type", "=", "channel_message"),
+          eb.and([
+            eb("t.type", "=", "channel_event"),
+            eb("t.event_type", "=", CHANNEL_MESSAGE_EVENT),
+          ]),
+        ]),
+      )
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)
       .execute();
