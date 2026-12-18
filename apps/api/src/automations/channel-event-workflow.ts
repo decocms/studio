@@ -407,6 +407,8 @@ export async function startChannelEvent(
  *  store's retries. */
 const STRANDED_ENQUEUED_MS = 2 * 60_000;
 const STRANDED_PENDING_MS = RETRY_FOR_MS + 15 * 60_000;
+/** Runs started again per sweep; the rest, the next. */
+const STRANDED_LIMIT = 100;
 
 /**
  * Start again, under this version, the runs of an earlier version no pod
@@ -424,19 +426,25 @@ export async function restartStrandedChannelEvents(): Promise<void> {
   const stranded = await DBOS.runStep(
     async () => {
       const now = Date.now();
+      // Earlier versions only: a later one's runs are a later pod's.
+      const earlier = Array.from(
+        { length: Math.max(0, Number(DBOS_WORKFLOW_VERSION) - 1) },
+        (_, i) => String(i + 1),
+      );
+      if (earlier.length === 0) return [];
       const runs = await DBOS.listWorkflows({
         workflowName: "channelEventWorkflow",
         queueName: CHANNEL_EVENTS_QUEUE,
         status: ["ENQUEUED", "PENDING"],
+        applicationVersion: earlier,
         endTime: new Date(now - STRANDED_ENQUEUED_MS).toISOString(),
         loadInput: true,
+        limit: STRANDED_LIMIT,
       });
       return runs
         .filter(
           (w) =>
-            Number(w.applicationVersion) < Number(DBOS_WORKFLOW_VERSION) &&
-            (w.status === "ENQUEUED" ||
-              w.createdAt < now - STRANDED_PENDING_MS),
+            w.status === "ENQUEUED" || w.createdAt < now - STRANDED_PENDING_MS,
         )
         .map((w) => ({
           workflowID: w.workflowID,

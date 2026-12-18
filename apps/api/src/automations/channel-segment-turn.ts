@@ -530,8 +530,23 @@ export async function debounceSegmentTurn(
   if (!debounceWorkflow) {
     throw new Error("The channel segment turn is not registered");
   }
-  await DBOS.startWorkflow(debounceWorkflow)(call);
+  const maxWaitMs = (call.debounce ?? DEFAULT_DEBOUNCE).max_wait_ms;
+  await DBOS.startWorkflow(debounceWorkflow, {
+    timeoutMS: Math.max(DEBOUNCE_TIMEOUT_MIN_MS, maxWaitMs + 30_000),
+  })(call);
 }
+
+/**
+ * The shortest a debounce workflow may run. dbos-sdk 4.21.6's `debounce()`
+ * waits up to 1000s for a debouncer's acknowledgement, which never comes
+ * when the message reached one that had just closed (its turn takes the
+ * message anyway). Such a run would hold `DBOS.shutdown()` past the pod's
+ * grace, and the shutdown's hand-off with it. Its timeout cancels it; the
+ * debouncer it started inherits the deadline (it lives `max_wait_ms`), the
+ * turn doesn't (`timeoutMS: null`). A debounce cut short leaves its
+ * messages placed, for the sweep.
+ */
+const DEBOUNCE_TIMEOUT_MIN_MS = 60_000;
 
 const DEBOUNCE_WORKFLOW_NAME = "channelSegmentDebounceWorkflow";
 let debounceWorkflow: typeof debounceWorkflowFn | null = null;
@@ -550,6 +565,9 @@ async function debounceWorkflowFn(call: SegmentDebounce): Promise<void> {
     startWorkflowParams: {
       queueName: CHANNEL_SEGMENTS_QUEUE,
       enqueueOptions: { queuePartitionKey: input.segmentId },
+      // Not the debounce workflow's deadline: a turn runs as long as it
+      // takes.
+      timeoutMS: null,
     },
   }).debounce(
     `${DBOS_WORKFLOW_VERSION}:${input.segmentId}`,
@@ -630,7 +648,7 @@ async function channelSegmentSweepWorkflowFn(): Promise<void> {
   const { turns: reoffered } = await DBOS.runStep(placingTurns(reofferStep), {
     name: "reoffer",
   });
-  for (const turn of reoffered) await debounceSegmentTurn(turn);
+  for (const turn of reoffered) await debounceOrLog(turn);
   const pending = await DBOS.runStep(
     async () =>
       (await runtime?.segments.pendingSegments(
@@ -640,7 +658,7 @@ async function channelSegmentSweepWorkflowFn(): Promise<void> {
       )) ?? [],
     { name: "pendingSegments" },
   );
-  for (const segment of pending) await debounceSegmentTurn(segment);
+  for (const segment of pending) await debounceOrLog(segment);
   if (pending.length > 0) {
     console.log(
       `[automations] channel sweep debounced ${pending.length} segments left undelivered`,
@@ -653,12 +671,27 @@ async function channelSegmentSweepWorkflowFn(): Promise<void> {
   await restartStrandedChannelEvents();
 }
 
+/** One segment's debounce failing doesn't stop the sweep: the next run
+ *  finds that segment again. */
+async function debounceOrLog(call: SegmentDebounce): Promise<void> {
+  try {
+    await debounceSegmentTurn(call);
+  } catch (err) {
+    console.error(
+      `[automations] channel sweep: segment ${call.segmentId} not debounced`,
+      err,
+    );
+  }
+}
+
 /** Segments the sweep debounces at most per run, most recent first; the
  *  rest, the next runs. Each is a debouncer and a turn. */
 const SWEEP_SEGMENTS_LIMIT = 200;
 
-/** Messages the sweep offers at most per run; the rest, the next. */
+/** Messages the sweep offers at most per run, and of one organization; the
+ *  rest, the next. */
 const REOFFER_LIMIT = 500;
+const REOFFER_PER_ORGANIZATION = 100;
 /** A message stored this recently may still be in its own offer. */
 const REOFFER_AFTER_MS = 5 * 60_000;
 /** How far back the sweep looks for messages never offered, whatever a
@@ -690,6 +723,7 @@ async function reofferStep(): Promise<number> {
     new Date(now - Math.min(maxAgeS * 1000, REOFFER_SINCE_MAX_MS)),
     new Date(now - REOFFER_AFTER_MS),
     REOFFER_LIMIT,
+    REOFFER_PER_ORGANIZATION,
   );
   const batches = new Map<string, typeof messages>();
   for (const m of messages) {

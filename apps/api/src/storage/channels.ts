@@ -1986,13 +1986,16 @@ export class ChannelsStorage {
    * Messages stored but never offered (`offered_at`): their offer failed, or
    * the run stopped before it. Dated since `since`, last stored before
    * `before` (an offer may still be under way), not deleted nor withheld;
-   * oldest first, at most `limit`, with their organization and source. Read
-   * by organization (`messages_org_ts`).
+   * oldest first, at most `limit` and at most `perOrganization` of one
+   * organization (one whose offers keep failing doesn't crowd out the
+   * others), with their organization and source. Read by organization
+   * (`messages_org_ts`).
    */
   async unofferedMessages(
     since: Date,
     before: Date,
     limit: number,
+    perOrganization: number,
   ): Promise<(InsertedMessage & { organizationId: string; source: string })[]> {
     const { rows } = await sql<{
       organization_id: string;
@@ -2016,12 +2019,16 @@ export class ChannelsStorage {
         coalesce(m.text, m.derived_text) AS text, m.reply_to, m.mentions,
         m.addressed, m.addressed_connection_id
       FROM (SELECT DISTINCT organization_id FROM channels.connections) o
-      JOIN channels.messages m ON m.organization_id = o.organization_id
-        AND m.ts >= ${since}
+      CROSS JOIN LATERAL (
+        SELECT * FROM channels.messages m
+        WHERE m.organization_id = o.organization_id AND m.ts >= ${since}
+          AND m.offered_at IS NULL AND m.updated_at < ${before}
+          AND m.deleted_at IS NULL
+          AND NOT coalesce(m.raw @> ${WITHHELD_RAW}, false)
+        ORDER BY m.ts, m.external_id
+        LIMIT ${perOrganization}
+      ) m
       JOIN channels.connections c ON c.id = m.connection_id
-      WHERE m.offered_at IS NULL AND m.updated_at < ${before}
-        AND m.deleted_at IS NULL
-        AND NOT coalesce(m.raw @> ${WITHHELD_RAW}, false)
       ORDER BY m.ts, m.external_id
       LIMIT ${limit}
     `.execute(this.db);
