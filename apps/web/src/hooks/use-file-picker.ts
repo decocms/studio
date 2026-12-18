@@ -177,8 +177,9 @@ async function postUpload(
  * VTEX, its image format is one VTEX resizes; a replace keeps its bytes, since
  * the object it overwrites fixes the type.
  *
- * All of this needs the org's `cms_vtex_media_upload` flag. Without it the
- * file goes as picked to the chosen bucket only, as before the flag existed.
+ * All of this needs the project's VTEX media uploads on
+ * (`metadata.vtexMediaUpload`). Off, the file goes as picked to the chosen
+ * bucket only, as before.
  */
 export function useFilePickerUpload() {
   const { org } = useProjectContext();

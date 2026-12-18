@@ -389,12 +389,6 @@ export const OrgFlagsSchema = z.object({
     .describe(
       "Fast Preview with `cms_auto_commit` on: answer a CMS save once Studio holds it, so the preview shows it without waiting for GitHub, and commit it to the editing branch in the background a few seconds later. Off by default: each save waits for its commit.",
     ),
-  cms_vtex_media_upload: z
-    .boolean()
-    .optional()
-    .describe(
-      "CMS images (up to 4 MB) and MP4 videos (up to 30 MB) of a project with exactly one VTEX connection go straight to that store's VTEX File Manager through the connection (raw upload, authorized as its VTEX_FILE_MANAGER_UPLOAD tool); videos play through the connection's /media route. Other files, and any refusal or failure, save to Studio's storage. Off by default: turn it on only for orgs whose VTEX key has the \"Upload Image\" License Manager resource.",
-    ),
   hide_default_blog_blocks: z
     .boolean()
     .optional()

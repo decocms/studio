@@ -11,7 +11,7 @@
  * vtexassets serves a stored MP4 as application/octet-stream, so for a video
  * the connection returns its own `/media/...mp4` route, which serves it as
  * `video/mp4` with Range support (iOS Safari plays nothing else). Off by
- * default (`cms_vtex_media_upload`); every miss falls back to the configured
+ * default, per project (`metadata.vtexMediaUpload`); every miss falls back to the configured
  * bucket (the client's own or Studio's managed one), so an upload is
  * never lost.
  */

@@ -3,7 +3,7 @@ import type { FileConfigInfo } from "@/hooks/use-file-configs";
 /**
  * Prefer the project’s explicit storage. Otherwise match managed tenancy
  * siteSlug and legacy bucket naming conventions. With `preferOwnBucket` (the
- * `cms_vtex_media_upload` flow, which falls back to the managed bucket), a
+ * VTEX media upload flow, which falls back to the managed bucket), a
  * client's own bucket for the site goes before Studio's managed one; without
  * it the first match wins, as before. A missing explicit config must not
  * silently redirect uploads to a different bucket.

@@ -59,13 +59,13 @@ import {
 } from "@/file-storage/vtex-file-manager";
 import { connectionRequest } from "@/mcp-clients/outbound";
 import type { ConnectionEntity } from "@/tools/connection/schema";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 
 type Variables = { studioContext: StudioContext };
 
 /**
- * The project's one VTEX connection, when the project is this org's and,
- * for a bucket tied to a site, that site's.
+ * The project's one VTEX connection, when the project is this org's, has
+ * VTEX media uploads on (`metadata.vtexMediaUpload`, its Site settings) and,
+ * for a bucket tied to a site, is that site's project.
  */
 async function projectVtexConnection(
   ctx: StudioContext,
@@ -76,6 +76,7 @@ async function projectVtexConnection(
   const project = await ctx.storage.virtualMcps.findById(projectId, orgId);
   if (
     project?.organization_id !== orgId ||
+    project.metadata?.vtexMediaUpload !== true ||
     (siteSlug && project.metadata?.siteSlug?.toLowerCase() !== siteSlug)
   ) {
     return null;
@@ -92,7 +93,7 @@ async function projectVtexConnection(
  * The VTEX connection an upload into `fileCfg` goes to first, whatever kind
  * of bucket it is (managed or the client's own): the bucket is the fallback.
  * Only for the project of the bucket's site, when the bucket names one, and
- * only with the org's flag on.
+ * only with the project's VTEX media uploads on.
  */
 async function vtexConnectionFor(
   ctx: StudioContext,
@@ -101,8 +102,6 @@ async function vtexConnectionFor(
   fileCfg: FileConfigContext,
 ) {
   const siteSlug = fileCfg.info.siteSlug?.toLowerCase() || undefined;
-  const settings = await ctx.storage.organizationSettings.get(orgId);
-  if (!orgFlagEnabled(settings?.flags, "cms_vtex_media_upload")) return null;
   return projectVtexConnection(ctx, orgId, projectId, siteSlug);
 }
 

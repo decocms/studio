@@ -2,7 +2,7 @@ import { displayName } from "@/components/file-picker/asset-utils";
 
 /** Shared filename helpers for ImageField/FileField previews (URL → display name/extension). */
 export function basename(url: string, cleanName = false): string {
-  // With the `cms_vtex_media_upload` flow, drop the upload's uuid prefix and VTEX's hash.
+  // With VTEX media uploads on, drop the upload's uuid prefix and VTEX's hash.
   const clean = (name: string) => (cleanName ? displayName(name) : name);
   try {
     const path = new URL(url).pathname;

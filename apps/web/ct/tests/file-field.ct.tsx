@@ -289,7 +289,7 @@ test("video: without the media flag a YouTube link keeps the old field", async (
   );
 });
 
-// ── cms_vtex_media_upload flow ──────────────────────────────────────────────
+// ── VTEX media upload flow ──────────────────────────────────────────────────
 
 test.describe("with the media flag on", () => {
   test.beforeEach(async ({ page }) => {

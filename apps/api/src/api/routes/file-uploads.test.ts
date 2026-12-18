@@ -68,10 +68,9 @@ function fileConfig(
 /** What the org's storage holds for the VTEX tests; the defaults leave VTEX out. */
 interface Setup {
   config?: FileConfigContext;
-  flags?: Record<string, unknown>;
   project?: {
     organization_id: string;
-    metadata: { siteSlug?: string };
+    metadata: { siteSlug?: string; vtexMediaUpload?: boolean };
     connections: { connection_id: string }[];
   };
   connections?: Record<string, unknown>;
@@ -95,7 +94,6 @@ function createApp(setup: Setup = {}) {
           resolveById: async () => setup.config ?? fileConfig(),
         },
         orgSites: { isOwnedBy: async () => true },
-        organizationSettings: { get: async () => ({ flags: setup.flags }) },
         virtualMcps: { findById: async () => setup.project ?? null },
         connections: {
           findById: async (id: string) => setup.connections?.[id] ?? null,
@@ -274,10 +272,9 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
   // A function: the bucket's endpoint exists once the mock S3 is up.
   const ready = (vtexTool: Setup["vtexTool"]): Setup => ({
     config: fileConfig({ credentialType: "managed", siteSlug: "storefront" }),
-    flags: { cms_vtex_media_upload: true },
     project: {
       organization_id: "org-1",
-      metadata: { siteSlug: "storefront" },
+      metadata: { siteSlug: "storefront", vtexMediaUpload: true },
       connections: [{ connection_id: "conn-vtex" }],
     },
     connections: { "conn-vtex": store },
@@ -417,12 +414,24 @@ describe("POST /file-configs/:id/upload?project= (VTEX store)", () => {
   });
 
   for (const [name, setup] of [
-    ["the flag is off", (r: Setup): Setup => ({ ...r, flags: {} })],
+    [
+      "the project has VTEX media uploads off",
+      (r: Setup): Setup => ({
+        ...r,
+        project: {
+          ...r.project!,
+          metadata: { ...r.project!.metadata, vtexMediaUpload: false },
+        },
+      }),
+    ],
     [
       "the project belongs to another site",
       (r: Setup): Setup => ({
         ...r,
-        project: { ...r.project!, metadata: { siteSlug: "other" } },
+        project: {
+          ...r.project!,
+          metadata: { siteSlug: "other", vtexMediaUpload: true },
+        },
       }),
     ],
     [

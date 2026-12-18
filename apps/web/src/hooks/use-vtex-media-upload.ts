@@ -1,10 +1,13 @@
-import { useOrgFlag } from "@/hooks/use-organization-settings";
+import { useScopeId } from "@/hooks/use-project-scope";
+import { useVirtualMCPNonBlocking } from "@/sdk";
 
 /**
- * Whether the org turned on the new CMS media flow (`cms_vtex_media_upload`):
- * media optimized in the browser, uploads to the store's VTEX, the bucket
- * fallback, video posters and embeds. Off, uploads behave as before it.
+ * Whether the current project turned on VTEX media uploads
+ * (`metadata.vtexMediaUpload`, its Site settings): media optimized in the
+ * browser, uploads to the store's VTEX, the bucket fallback, video posters
+ * and embeds. Off, or with no project in scope, uploads behave as before it.
  */
 export function useVtexMediaUpload(): boolean {
-  return useOrgFlag("cms_vtex_media_upload");
+  const project = useVirtualMCPNonBlocking(useScopeId());
+  return project?.metadata?.vtexMediaUpload === true;
 }
