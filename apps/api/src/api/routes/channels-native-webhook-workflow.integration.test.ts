@@ -122,8 +122,11 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
   let kept: Set<string>;
   /** deco.chat's answer to whether a room is all at the allowed domains. */
   let allMatch: boolean;
-  /** While set, the run's credential reads fail (its database is down). */
-  let credentialsDown: boolean;
+  /**
+   * How the run's credential reads fail, while set: `down` for a while (a
+   * database away, tried again), `bug` for good (no retry passes).
+   */
+  let credentialsFail: { down: number } | "bug" | null;
   /** What each run's connection held when the route started it. */
   let storedAtStart: string[][];
   const run = crypto.randomUUID().slice(0, 8);
@@ -171,9 +174,11 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
       db: database.db,
       credentials: {
         get: (org, connection) =>
-          credentialsDown
-            ? Promise.reject(new Error("credentials unreachable"))
-            : credentials.get(org, connection),
+          credentialsFail === "bug"
+            ? Promise.reject(new TypeError("a bug"))
+            : credentialsFail && credentialsFail.down-- > 0
+              ? Promise.reject(new Error("credentials unreachable"))
+              : credentials.get(org, connection),
         set: (org, connection, value) =>
           credentials.set(org, connection, value),
         delete: (org, connection) => credentials.delete(org, connection),
@@ -216,7 +221,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     sent = [];
     kept = new Set();
     allMatch = true;
-    credentialsDown = false;
+    credentialsFail = null;
     storedAtStart = [];
     recording();
     __setDecoChatForTesting({
@@ -473,11 +478,23 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     expect(kept.size).toBe(1);
   }, 60_000);
 
-  it("a delivery whose run failed is run again on its resend, once", async () => {
+  it("a parse that fails for a while is tried again until it passes", async () => {
     const { connection, deliver } = await setup();
     const room = `room_${run}_e`;
+    credentialsFail = { down: 2 };
+    expect((await deliver(line(room, 20))).status).toBe(200);
+    await settle(connection.id);
+    expect((await runsOf(connection.id)).map((r) => r.status)).toEqual([
+      "SUCCESS",
+    ]);
+    expect(await storedIds(connection.id)).toEqual(["20"]);
+  }, 60_000);
+
+  it("a delivery whose run ended in an error is run again on its resend, once", async () => {
+    const { connection, deliver } = await setup();
+    const room = `room_${run}_e2`;
     const body = line(room, 21);
-    credentialsDown = true;
+    credentialsFail = "bug";
     expect((await deliver(body)).status).toBe(200);
     await settle(connection.id);
     const base = nativeRunId(connection.id, `evt-${room}-21`);
@@ -486,7 +503,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     ]);
     expect(await storedIds(connection.id)).toEqual([]);
 
-    credentialsDown = false;
+    credentialsFail = null;
     expect(await (await deliver(body)).json()).toEqual({ received: true });
     expect(await (await deliver(body)).json()).toEqual({
       received: true,
@@ -496,7 +513,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     const runs = await runsOf(connection.id);
     expect(runs.map((r) => [r.workflowID, r.status])).toEqual([
       [base, "ERROR"],
-      [`${base}:rerun-1`, "SUCCESS"],
+      [`${base}#rerun-1`, "SUCCESS"],
     ]);
     expect(await storedIds(connection.id)).toEqual(["21"]);
   }, 60_000);

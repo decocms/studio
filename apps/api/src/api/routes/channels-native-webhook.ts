@@ -27,7 +27,7 @@
  * the source and post there), then stores, offers and tidies them, as a
  * worker's batch. The run's id is the delivery's (its signed id, else a hash
  * of the signed body and time), so a redelivery joins its run; one after a
- * run that failed starts another (`startNativeChannelEvent`).
+ * run that ended undone starts another (`startNativeChannelEvent`).
  *
  * Before DBOS is up (scripts, tests) the delivery is mapped and ingested in
  * the request, and a redelivery is handled again: the store is idempotent,
@@ -64,11 +64,18 @@ type Env = { Variables: { studioContext: StudioContext } };
 
 /**
  * The key of a delivery the source names no id for: its signed time and
- * body. The same signed request, replayed, is the same delivery.
+ * body, so the same signed request, replayed, is the same delivery. With
+ * no signed time either, two deliveries of the same body may be two
+ * events: each is its own run.
  */
-function signedBodyKey(rawBody: string, timestamp: Date | undefined): string {
+function deliveryKeyOf(
+  rawBody: string,
+  verdict: { deliveryId: string | null; timestamp?: Date },
+): string {
+  if (verdict.deliveryId?.trim()) return deliveryKey(verdict.deliveryId);
+  if (!verdict.timestamp) return `unnamed-${crypto.randomUUID()}`;
   return createHash("sha256")
-    .update(`${timestamp?.getTime() ?? ""}\n${rawBody}`)
+    .update(`${verdict.timestamp.getTime()}\n${rawBody}`)
     .digest("hex");
 }
 
@@ -125,9 +132,7 @@ export function createNativeChannelWebhookRoutes() {
 
       const start = channelEventStarter();
       if (start) {
-        const key = verdict.deliveryId?.trim()
-          ? deliveryKey(verdict.deliveryId)
-          : signedBodyKey(rawBody, verdict.timestamp);
+        const key = deliveryKeyOf(rawBody, verdict);
         // Recorded once this resolves; a failure throws, and the route
         // answers 500 for the source to send it again.
         const { duplicate } = await startNativeChannelEvent(

@@ -40,7 +40,9 @@ import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
+import { isOrgBlocked } from "@/core/org-notice-gate";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
+import type { NativeWebhookScope } from "@/tools/channels/native/webhook";
 import {
   type BatchFiles,
   ChannelEventsBodySchema,
@@ -177,17 +179,17 @@ export async function nativeDeliveryEvents(
     organizationId: connection.organizationId,
     connectionId: connection.id,
   };
+  // Blocked since the request: nothing is posted nor read at the source.
+  if (await isOrgBlocked(deps.db, target.organizationId)) return null;
   const credential = await deps.credentials.get(
     target.organizationId,
     target.connectionId,
   );
+  // The request verified the delivery against one: without it now, the
+  // allowlist it holds can't be applied.
+  if (!credential) return null;
   const events = await provider.handleWebhook(JSON.parse(body), {
-    ctx: {
-      storage: {
-        channels: new ChannelsStorage(deps.db),
-        channelCredentials: deps.credentials,
-      },
-    },
+    ctx: connectionScope(deps, target),
     target,
     credential,
   });
@@ -213,32 +215,100 @@ export async function nativeDeliveryEvents(
 }
 
 /**
- * `parse`: a native delivery's events, tried again on a failure (a
+ * The storage `handleWebhook` gets, bound to the delivery's connection: a
+ * call about any other org or connection throws.
+ */
+function connectionScope(
+  deps: {
+    db: Kysely<Database>;
+    credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+  },
+  target: { organizationId: string; connectionId: string },
+): NativeWebhookScope {
+  const own = (organizationId: string, connectionId: string) => {
+    if (
+      organizationId !== target.organizationId ||
+      connectionId !== target.connectionId
+    ) {
+      throw new Error("Outside the delivery's connection");
+    }
+  };
+  const channels = new ChannelsStorage(deps.db);
+  const { credentials } = deps;
+  return {
+    storage: {
+      channels: {
+        holdsConversation: (organizationId, conversation, viewer) => {
+          own(organizationId, conversation.connectionId);
+          return channels.holdsConversation(
+            organizationId,
+            conversation,
+            viewer,
+          );
+        },
+      },
+      channelCredentials: {
+        get: (organizationId, connectionId) => {
+          own(organizationId, connectionId);
+          return credentials.get(organizationId, connectionId);
+        },
+        set: (organizationId, connectionId, credential) => {
+          own(organizationId, connectionId);
+          return credentials.set(organizationId, connectionId, credential);
+        },
+        delete: (organizationId, connectionId) => {
+          own(organizationId, connectionId);
+          return credentials.delete(organizationId, connectionId);
+        },
+      },
+    },
+  };
+}
+
+/**
+ * `parse`: a native delivery's events, tried again while it fails (a
  * database error; a call to the source never fails it, each is bounded and
- * logged), 3 times over about 6s. Whatever the provider posts carries an
- * id derived from the delivery, so a retry posts nothing twice.
+ * logged) for up to `RETRY_FOR_MS` of waits, as `store` is: the route
+ * answered the source already, so the run is the delivery's only retry.
+ * Ends the run in an error on a failure no retry passes (`neverStores`) or
+ * once that time is spent. Whatever the provider posts carries an id
+ * derived from the delivery, so a try again posts nothing twice.
  */
 async function parse(
   input: ChannelEventInput & { native: { source: string } },
 ): Promise<unknown[] | null> {
   const { db, credentials } = requireRuntime();
   if (!credentials) throw new Error("The channelEvent workflow is not wired");
-  return DBOS.runStep(
-    () =>
-      nativeDeliveryEvents(
-        { db, credentials },
-        input.connectionId,
-        input.native.source,
-        input.body,
-      ),
-    {
-      name: "parse",
-      retriesAllowed: true,
-      maxAttempts: 3,
-      intervalSeconds: 2,
-      backoffRate: 2,
-    },
-  );
+  let waited = 0;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await DBOS.runStep(
+        () =>
+          nativeDeliveryEvents(
+            { db, credentials },
+            input.connectionId,
+            input.native.source,
+            input.body,
+          ),
+        { name: "parse" },
+      );
+    } catch (err) {
+      const wait = backoff(attempt - 1);
+      if (neverStores(err) || waited + wait > RETRY_FOR_MS) {
+        console.error(
+          `[channels] connection ${input.connectionId}: a delivery was not parsed and is dropped (${neverStores(err) ? "a failure no retry passes" : `still failing after ${attempt} tries`}); it is the input of workflow ${DBOS.workflowID}`,
+          err,
+        );
+        throw err;
+      }
+      console.warn(
+        `[channels] connection ${input.connectionId}: parsing a delivery failed (try ${attempt}); trying again`,
+        err,
+      );
+      await pause(wait);
+      waited += wait;
+    }
+  }
 }
 
 type Offered = { handed: number | null; failed: boolean };
@@ -539,6 +609,37 @@ export function nativeRunId(connectionId: string, deliveryKey: string): string {
     : `native:${createHash("sha256").update(id).digest("hex")}`;
 }
 
+/** A run that ended without doing its delivery: the next id may run it. */
+const ENDED_UNDONE = new Set([
+  "ERROR",
+  "MAX_RECOVERY_ATTEMPTS_EXCEEDED",
+  "CANCELLED",
+]);
+
+/**
+ * The id a native delivery's next run takes: its base id (`nativeRunId`),
+ * else the first `#rerun-N` (up to `NATIVE_RERUNS`; `#` is in no delivery
+ * key) past runs that ended undone. Null when a run of the delivery is
+ * queued, running or done, or every id is spent. `replacing` is a run
+ * about to be cancelled, passed over.
+ */
+async function nextNativeRunId(
+  base: string,
+  replacing?: string,
+): Promise<string | null> {
+  for (let rerun = 0; rerun <= NATIVE_RERUNS; rerun++) {
+    const workflowID = rerun === 0 ? base : `${base}#rerun-${rerun}`;
+    if (workflowID === replacing) continue;
+    const status = (await DBOS.getWorkflowStatus(workflowID))?.status;
+    if (!status) return workflowID;
+    if (!ENDED_UNDONE.has(status)) return null;
+  }
+  console.error(
+    `[channels] a native delivery ended undone in ${NATIVE_RERUNS + 1} runs and is not run again (${base})`,
+  );
+  return null;
+}
+
 /**
  * Start a native delivery's run under an id derived from the delivery
  * (`nativeRunId`), with `start` (`startChannelEvent`). DBOS starts nothing
@@ -546,12 +647,11 @@ export function nativeRunId(connectionId: string, deliveryKey: string): string {
  * existing row is left as it is and its handle returned, whatever its
  * status), so a redelivery, or two at once, joins the delivery's run.
  *
- * A run that ended in an error would then hold the id for good, and the
- * source's resend would never be taken in: the resend gets the next id
- * (`…:rerun-1`, up to `NATIVE_RERUNS`), so each failed run lets one more
- * run start, and concurrent resends still share it. A cancelled run (the
- * sweep restarted it under another id, or someone stopped it) counts as
- * taken. `duplicate` when the delivery's run was there already.
+ * A run that ended in an error (or was cancelled) would then hold the id
+ * for good, and a resend would never be taken in: it gets the next id
+ * (`nextNativeRunId`), so each run that ended undone lets one more start,
+ * and concurrent resends still share it. `duplicate` when a run of the
+ * delivery was there already.
  */
 export async function startNativeChannelEvent(
   input: ChannelEventInput & { native: { source: string } },
@@ -559,20 +659,10 @@ export async function startNativeChannelEvent(
   start: ChannelEventStarter,
 ): Promise<{ workflowID: string; duplicate: boolean }> {
   const base = nativeRunId(input.connectionId, deliveryKey);
-  for (let rerun = 0; rerun <= NATIVE_RERUNS; rerun++) {
-    const workflowID = rerun === 0 ? base : `${base}:rerun-${rerun}`;
-    const status = (await DBOS.getWorkflowStatus(workflowID))?.status;
-    if (status === "ERROR" || status === "MAX_RECOVERY_ATTEMPTS_EXCEEDED") {
-      continue;
-    }
-    if (status) return { workflowID, duplicate: true };
-    await start(input, workflowID);
-    return { workflowID, duplicate: false };
-  }
-  console.error(
-    `[channels] connection ${input.connectionId}: a delivery failed ${NATIVE_RERUNS + 1} runs and is not run again (${base})`,
-  );
-  return { workflowID: base, duplicate: true };
+  const workflowID = await nextNativeRunId(base);
+  if (!workflowID) return { workflowID: base, duplicate: true };
+  await start(input, workflowID);
+  return { workflowID, duplicate: false };
 }
 
 /** A run of an earlier version left this long is stranded: a pod of its
@@ -628,10 +718,21 @@ export async function restartStrandedChannelEvents(): Promise<void> {
   );
   for (const { workflowID, input } of stranded) {
     if (!input) continue;
-    await DBOS.startWorkflow(registered, {
-      queueName: CHANNEL_EVENTS_QUEUE,
-      enqueueOptions: { queuePartitionKey: input.connectionId },
-    })(input);
+    // A native delivery's run is started again under its delivery's next
+    // id, so a resend still finds it.
+    const nativeID = input.native
+      ? await nextNativeRunId(
+          workflowID.split("#")[0] ?? workflowID,
+          workflowID,
+        )
+      : undefined;
+    if (nativeID !== null) {
+      await DBOS.startWorkflow(registered, {
+        ...(nativeID ? { workflowID: nativeID } : {}),
+        queueName: CHANNEL_EVENTS_QUEUE,
+        enqueueOptions: { queuePartitionKey: input.connectionId },
+      })(input);
+    }
     await DBOS.runStep(() => DBOS.cancelWorkflow(workflowID), {
       name: "cancelStrandedChannelEvent",
     });
