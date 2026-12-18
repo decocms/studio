@@ -42,9 +42,13 @@ describe("plainQuote", () => {
         "**Open this week**\n- Checkout copy\n- Fix the `invoice_total`",
       ),
     ).toBe("Open this week - Checkout copy - Fix the invoice_total");
+    // Guards against a regex or loop that goes quadratic on a line padded with
+    // blank lines (that froze the tab). The linear version takes a few ms here
+    // and a quadratic one takes seconds even on a fast machine, so the ceiling
+    // is generous: loaded CI runners have taken ~700ms on the linear version.
     const started = performance.now();
     plainQuote(`x${"\n".repeat(100_000)}x`);
-    expect(performance.now() - started).toBeLessThan(200);
+    expect(performance.now() - started).toBeLessThan(3_000);
   });
 });
 
