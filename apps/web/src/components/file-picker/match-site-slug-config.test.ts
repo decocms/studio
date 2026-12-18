@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { FileConfigInfo } from "@/hooks/use-file-configs";
-import { matchSiteSlugConfig } from "./match-site-slug-config";
+import {
+  managedSiteConfig,
+  matchSiteSlugConfig,
+} from "./match-site-slug-config";
 
 function config(
   id: string,
@@ -86,4 +89,48 @@ test("a missing explicit storage does not fall back to a different bucket", () =
   const managed = config("managed", { siteSlug: "storefront" });
   expect(matchSiteSlugConfig([managed], "storefront", "deleted")).toBeNull();
   expect(matchSiteSlugConfig([managed], "storefront", null)).toBe(managed);
+});
+
+test("with preferOwnBucket, a client's own bucket for the site goes before the managed one", () => {
+  const managed = config("managed", {
+    credentialType: "managed",
+    siteSlug: "storefront",
+  });
+  const own = config("own", { bucket: "storefront" });
+  expect(matchSiteSlugConfig([managed, own], "storefront", null, true)).toBe(
+    own,
+  );
+  expect(matchSiteSlugConfig([managed], "storefront", null, true)).toBe(
+    managed,
+  );
+  // Without it (flag off) the first match still wins, as before the flag.
+  expect(matchSiteSlugConfig([managed, own], "storefront")).toBe(managed);
+});
+
+describe("managedSiteConfig", () => {
+  const managed = config("managed", {
+    credentialType: "managed",
+    siteSlug: "StoreFront",
+  });
+
+  test("finds the site's managed bucket", () => {
+    expect(
+      managedSiteConfig(
+        [config("own", { bucket: "storefront" }), managed],
+        "storefront",
+      ),
+    ).toBe(managed);
+  });
+
+  test("never answers another site's or a client's bucket", () => {
+    const otherSite = config("other", {
+      credentialType: "managed",
+      siteSlug: "other",
+    });
+    const ownWithSlug = config("own", { siteSlug: "storefront" });
+    expect(
+      managedSiteConfig([otherSite, ownWithSlug], "storefront"),
+    ).toBeNull();
+    expect(managedSiteConfig([managed], null)).toBeNull();
+  });
 });

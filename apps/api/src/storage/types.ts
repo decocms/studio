@@ -2072,6 +2072,19 @@ export interface ChannelSegmentTable {
     Date | string | null
   >;
   delivered_through_id: string | null;
+  /** Migration 320: a turn took through `delivered_through` (from
+   *  `taken_after_*`) and hasn't finished; the next turn takes it again. */
+  taken_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_id: ColumnType<string | null, string | null | undefined>;
   closed_at: ColumnType<
     Date | null,
     Date | string | null | undefined,

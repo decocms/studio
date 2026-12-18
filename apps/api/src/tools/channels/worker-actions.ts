@@ -171,6 +171,10 @@ export const WORKER_ACTIONS: Record<ChannelWorkerSource, ActionInventory> = {
     ]),
     bot_leave_group: manage("account", ["group", "confirm"]),
     get_bot_stats: manage("account", ["days"]),
+    // A read, but of the number's founders (phones, names, the bot's last
+    // line to each): setup scope, and the worker still runs it only for the
+    // number's owner or a super-admin.
+    get_bot_funnel: manage("account", ["include_team"]),
     forget_bot_chat: manage("account", ["chat", "confirm"]),
     point_cloud_webhook: manage("account", ["confirm"]),
     ...closed("creates", [

@@ -1,5 +1,5 @@
 /**
- * Migration 320 merges the change request tools into the `bot-extras` role
+ * Migration 321 merges the change request tools into the `bot-extras` role
  * of each founder org Dex is a bot member of, keeping what the role held,
  * once: none to an org where Dex is admin or one with no founder's chat.
  */
@@ -14,7 +14,7 @@ import {
 } from "../src/database/test-db-pg";
 import { ChannelsStorage } from "../src/storage/channels";
 import { ensureDmAutomation } from "../src/tools/channel-accounts/dm-channel";
-import { up as up320 } from "./320-founder-dex-pr-tools";
+import { up as up321 } from "./321-founder-dex-pr-tools";
 
 const SOURCE_ORG = "org_1";
 const DEX = "user_dex";
@@ -25,7 +25,7 @@ const TOOLS = [
   "REPOSITORY_READ_FILE",
 ];
 
-describe("migration 320 — Dex's change request tools in founder orgs", () => {
+describe("migration 321 — Dex's change request tools in founder orgs", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
   let source: string;
@@ -116,7 +116,7 @@ describe("migration 320 — Dex's change request tools in founder orgs", () => {
       ).map((row) => [row.organizationId, row.permission]),
     );
 
-  const migrate = () => up320(database.db as unknown as Kysely<unknown>);
+  const migrate = () => up321(database.db as unknown as Kysely<unknown>);
 
   it("merges the tools into each founder org's bot-extras, once, keeping its grants", async () => {
     await org("org_456", { phone: "5511999990001" });

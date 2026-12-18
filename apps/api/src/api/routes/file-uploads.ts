@@ -6,6 +6,9 @@
  * through `@aws-sdk/lib-storage` `Upload` to the configured bucket using
  * the server-side decrypted credentials.
  * `?replace=<key>` overwrites that existing object in place (see `assertReplaceable`).
+ * `?project=<id>` names the CMS project uploading into its site's managed
+ * bucket: an image or an MP4 may then go to the project's VTEX store first
+ * (`vtex-file-manager.ts`), and the answer's `vtex` says what happened.
  * The object is stored with the type its bytes prove, under a key whose
  * extension matches it (see `sniff-content-type.ts`).
  *
@@ -28,6 +31,7 @@ import type { StudioContext } from "@/core/studio-context";
 import {
   buildPublicUrl,
   buildS3Client,
+  type FileConfigContext,
   FileConfigForbiddenError,
   headObjectContentType,
   resolveFileConfig,
@@ -44,10 +48,92 @@ import {
   peekStream,
   resolveContentType,
 } from "@/file-storage/sniff-content-type";
+import {
+  pickProjectVtexConnection,
+  uploadToVtexFileManager,
+  VTEX_UPLOAD_PATH,
+  VTEX_UPLOAD_TOOL,
+  vtexMaxBytes,
+  type VtexUploadOutcome,
+  vtexSkipReason,
+} from "@/file-storage/vtex-file-manager";
+import { connectionRequest } from "@/mcp-clients/outbound";
+import type { ConnectionEntity } from "@/tools/connection/schema";
 
 type Variables = { studioContext: StudioContext };
 
-export const createFileUploadRoutes = () => {
+/**
+ * The project's one VTEX connection, when the project is this org's, has
+ * VTEX media uploads on (`metadata.vtexMediaUpload`, its Site settings) and,
+ * for a bucket tied to a site, is that site's project.
+ */
+async function projectVtexConnection(
+  ctx: StudioContext,
+  orgId: string,
+  projectId: string,
+  siteSlug: string | undefined,
+) {
+  const project = await ctx.storage.virtualMcps.findById(projectId, orgId);
+  if (
+    project?.organization_id !== orgId ||
+    project.metadata?.vtexMediaUpload !== true ||
+    (siteSlug && project.metadata?.siteSlug?.toLowerCase() !== siteSlug)
+  ) {
+    return null;
+  }
+  const connections = await Promise.all(
+    project.connections.map((c) =>
+      ctx.storage.connections.findById(c.connection_id, orgId),
+    ),
+  );
+  return pickProjectVtexConnection(connections.filter((c) => c !== null));
+}
+
+/**
+ * The VTEX connection an upload into `fileCfg` goes to first, whatever kind
+ * of bucket it is (managed or the client's own): the bucket is the fallback.
+ * Only for the project of the bucket's site, when the bucket names one, and
+ * only with the project's VTEX media uploads on.
+ */
+async function vtexConnectionFor(
+  ctx: StudioContext,
+  orgId: string,
+  projectId: string,
+  fileCfg: FileConfigContext,
+) {
+  const siteSlug = fileCfg.info.siteSlug?.toLowerCase() || undefined;
+  return projectVtexConnection(ctx, orgId, projectId, siteSlug);
+}
+
+/** Sends a file's bytes to the project's VTEX connection, as the editor. */
+type SendVtexFile = (
+  connection: ConnectionEntity,
+  ctx: StudioContext,
+  bytes: Uint8Array,
+  filename: string,
+) => Promise<Response>;
+
+const sendVtexFileAsEditor: SendVtexFile = (connection, ctx, bytes, filename) =>
+  // The raw body, not the tool's base64 arguments: a 30 MB video would not
+  // fit a Worker that way. Authorized as a call of the upload tool.
+  connectionRequest(
+    connection,
+    ctx,
+    VTEX_UPLOAD_TOOL,
+    `${VTEX_UPLOAD_PATH}?filename=${encodeURIComponent(filename)}`,
+    {
+      method: "POST",
+      body: bytes,
+      headers: { "content-type": "application/octet-stream" },
+      signal: AbortSignal.timeout(120_000),
+    },
+  );
+
+export const createFileUploadRoutes = ({
+  sendVtexFile = sendVtexFileAsEditor,
+}: {
+  sendVtexFile?: SendVtexFile;
+} = {}) => {
   const app = new Hono<{ Variables: Variables }>();
 
   app.post("/file-configs/:id/upload", async (c) => {
@@ -197,6 +283,47 @@ export const createFileUploadRoutes = () => {
       });
     }
 
+    let s3Body: ReadableStream<Uint8Array> | Uint8Array = peeked.stream;
+    let vtex: VtexUploadOutcome | undefined;
+    const projectId = c.req.query("project");
+    // Only media are VTEX candidates: a document goes to the bucket without a
+    // `vtex` note.
+    const connection =
+      projectId && !replaceKey && /^(image|video)\//i.test(contentType)
+        ? await vtexConnectionFor(ctx, orgId, projectId, fileCfg)
+        : null;
+    if (connection) {
+      vtex = vtexSkipReason(contentType, contentLength) ?? undefined;
+      if (!vtex) {
+        // Holds at most the cap + 1 byte: a body the Content-Length
+        // understated stops there and goes on to the bucket whole. The bytes
+        // stay in memory so a refusal can still save them.
+        const max = vtexMaxBytes(contentType);
+        const whole = await peekStream(peeked.stream, max + 1);
+        s3Body = whole.stream;
+        if (whole.head.byteLength > max) {
+          vtex = "too_large";
+        } else {
+          const bytes = new Uint8Array(whole.head);
+          s3Body = bytes;
+          const result = await uploadToVtexFileManager(
+            (body, name) => sendVtexFile(connection, ctx, body, name),
+            { bytes, filename: key.split("/").pop()! },
+          );
+          if ("url" in result) {
+            return c.json({
+              key: new URL(result.url).pathname.slice(1),
+              publicUrl: result.url,
+              contentType,
+              size: bytes.byteLength,
+              vtex: "uploaded" satisfies VtexUploadOutcome,
+            });
+          }
+          vtex = result.failure;
+        }
+      }
+    }
+
     const client = buildS3Client(fileCfg);
 
     try {
@@ -205,7 +332,7 @@ export const createFileUploadRoutes = () => {
         params: {
           Bucket: fileCfg.info.bucket,
           Key: key,
-          Body: peeked.stream,
+          Body: s3Body,
           ContentType: contentType,
           // Intentionally omit ContentLength: when the client lies in
           // the header, lib-storage doesn't enforce the stream against
@@ -236,6 +363,7 @@ export const createFileUploadRoutes = () => {
       publicUrl: buildPublicUrl(fileCfg.info, key),
       contentType,
       size: bytesRead,
+      ...(vtex ? { vtex } : {}),
     });
   });
 

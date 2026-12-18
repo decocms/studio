@@ -36,5 +36,6 @@ describe("DBOS worker queue selection", () => {
     )?.[1];
     expect(handedOff).toContain("THREAD_GATE_QUEUE");
     expect(handedOff).toContain("CHANNEL_EVENTS_QUEUE");
+    expect(handedOff).toContain("CHANNEL_SEGMENTS_QUEUE");
   });
 });

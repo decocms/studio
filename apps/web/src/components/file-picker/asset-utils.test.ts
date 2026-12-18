@@ -8,6 +8,7 @@ import {
   formatSize,
   isImageKey,
   isVideoKey,
+  isVtexVideoUrl,
   previewUrl,
   sameFormat,
 } from "./asset-utils";
@@ -87,6 +88,14 @@ describe("displayName", () => {
     ).toBe("hero-verao.webp");
   });
 
+  it("drops the hash VTEX's File Manager appends", () => {
+    expect(
+      displayName(
+        "assets/vtex.file-manager-graphql/images/3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90-hero___8f3a1c2d.png",
+      ),
+    ).toBe("hero.png");
+  });
+
   it("keeps names without a uuid prefix", () => {
     expect(displayName("2026/01/hero-verao.webp")).toBe("hero-verao.webp");
     expect(displayName("flat.png")).toBe("flat.png");
@@ -159,5 +168,19 @@ describe("formatSize", () => {
     expect(formatSize(512)).toBe("512 B");
     expect(formatSize(2048)).toBe("2.0 KB");
     expect(formatSize(5 * 1024 * 1024)).toBe("5.0 MB");
+  });
+});
+
+describe("isVtexVideoUrl", () => {
+  const route =
+    "https://vtex.example.workers.dev/media/storea/0b3c7a8e-1f2d-4c5b-9a6e-7d8f9e0a1b2c___0123456789abcdef0123456789abcdef.mp4";
+  it("matches the VTEX tool's video route", () => {
+    expect(isVtexVideoUrl(route)).toBe(true);
+    expect(isVtexVideoUrl(`${route}?v=1`)).toBe(true);
+  });
+  it("leaves other videos alone", () => {
+    expect(isVtexVideoUrl(route.replace(".mp4", ".webm"))).toBe(false);
+    expect(isVtexVideoUrl("https://decoims.com/site/clip.mp4")).toBe(false);
+    expect(isVtexVideoUrl(route.replace("https:", "http:"))).toBe(false);
   });
 });

@@ -52,9 +52,19 @@ interface FilePickerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: FilePickerMode;
-  onSelect: (publicUrl: string) => void;
+  /** `uploaded` is the file the editor just uploaded here, when they did. */
+  onSelect: (publicUrl: string, uploaded?: File) => void;
   lockedConfigId?: string | null;
+  /** The CMS project uploading: an image may go to its VTEX store first. */
+  virtualMcpId?: string | null;
+  /** The site's managed bucket, used when the chosen bucket fails. */
+  fallbackConfigId?: string | null;
 }
+
+type UploadTarget = Pick<
+  FilePickerDialogProps,
+  "virtualMcpId" | "fallbackConfigId"
+>;
 
 export const LAST_CONFIG_KEY = "file-picker:last-config-id";
 
@@ -87,8 +97,12 @@ export function FilePickerDialog(props: FilePickerDialogProps) {
             <PickerBody
               mode={props.mode}
               lockedConfigId={props.lockedConfigId}
-              onSelect={(url) => {
-                props.onSelect(url);
+              target={{
+                virtualMcpId: props.virtualMcpId,
+                fallbackConfigId: props.fallbackConfigId,
+              }}
+              onSelect={(url, uploaded) => {
+                props.onSelect(url, uploaded);
                 props.onOpenChange(false);
               }}
             />
@@ -111,11 +125,13 @@ function PickerError({ error }: { error: Error }) {
 function PickerBody({
   mode,
   lockedConfigId,
+  target,
   onSelect,
 }: {
   mode: FilePickerMode;
   lockedConfigId?: string | null;
-  onSelect: (url: string) => void;
+  target: UploadTarget;
+  onSelect: (url: string, uploaded?: File) => void;
 }) {
   const configs = useFileConfigs();
   const t = useT();
@@ -127,7 +143,14 @@ function PickerBody({
   if (lockedConfigId) {
     const locked = configs.find((config) => config.id === lockedConfigId);
     if (locked) {
-      return <BucketPanel config={locked} mode={mode} onSelect={onSelect} />;
+      return (
+        <BucketPanel
+          config={locked}
+          mode={mode}
+          target={target}
+          onSelect={onSelect}
+        />
+      );
     }
     return (
       <p className="p-6 text-sm text-muted-foreground">
@@ -138,7 +161,14 @@ function PickerBody({
 
   if (configs.length === 1) {
     const cfg = configs[0]!;
-    return <BucketPanel config={cfg} mode={mode} onSelect={onSelect} />;
+    return (
+      <BucketPanel
+        config={cfg}
+        mode={mode}
+        target={target}
+        onSelect={onSelect}
+      />
+    );
   }
 
   const lastSelected =
@@ -171,7 +201,12 @@ function PickerBody({
           value={c.id}
           className="min-h-0 flex-1 overflow-hidden flex flex-col"
         >
-          <BucketPanel config={c} mode={mode} onSelect={onSelect} />
+          <BucketPanel
+            config={c}
+            mode={mode}
+            target={target}
+            onSelect={onSelect}
+          />
         </TabsContent>
       ))}
     </Tabs>
@@ -200,11 +235,13 @@ function NoConfigsEmpty() {
 function BucketPanel({
   config,
   mode,
+  target,
   onSelect,
 }: {
   config: FileConfigInfo;
   mode: FilePickerMode;
-  onSelect: (url: string) => void;
+  target: UploadTarget;
+  onSelect: (url: string, uploaded?: File) => void;
 }) {
   const t = useT();
   const [search, setSearch] = useState("");
@@ -226,15 +263,16 @@ function BucketPanel({
     if (list.length === 0) return;
 
     // Select the first successful upload even when another file fails.
-    let firstUrl: string | null = null;
+    let first: { url: string; file: File } | null = null;
     const failures: string[] = [];
     for (const f of list) {
       try {
         const result = await upload.mutateAsync({
           configId: config.id,
           file: f,
+          ...target,
         });
-        firstUrl ??= result.publicUrl;
+        first ??= { url: result.publicUrl, file: f };
       } catch (err) {
         failures.push(
           `${f.name} (${err instanceof Error ? err.message : "upload failed"})`,
@@ -256,8 +294,8 @@ function BucketPanel({
             }),
       );
     }
-    if (firstUrl) {
-      onSelect(firstUrl);
+    if (first) {
+      onSelect(first.url, first.file);
     }
   }
 

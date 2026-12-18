@@ -45,9 +45,11 @@ export const GITHUB_READS_QUEUE = "task-board-github-reads";
  *  wait spends its time in a durable sleep, and a cap would let a busy board
  *  hold every slot asleep. */
 export const BOARD_TRANSITIONS_QUEUE = "board-transitions";
-/** Pumps of `channel_message` segments, partitioned by segment with
- *  concurrency 1: two pumps of a segment never deliver at once. */
-export const CHANNEL_SEGMENTS_QUEUE = "channel-segments";
+/** Turns of `channel_message` segments (what a segment's debounce starts),
+ *  partitioned by segment with concurrency 1: two turns of a segment never
+ *  deliver at once. Not "channel-segments": a pump of the old version left
+ *  PENDING there holds its segment's partition, whatever the version. */
+export const CHANNEL_SEGMENTS_QUEUE = "channel-segment-turns";
 /** Workers' batches of channel events (`channelEventWorkflow`), each stored
  *  and offered on a worker pod, where a run is recoverable. */
 export const CHANNEL_EVENTS_QUEUE = "channel-events";

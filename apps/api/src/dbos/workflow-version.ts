@@ -137,5 +137,15 @@
  * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
  * file changes too, but only to export the model resolution its prepare step
  * already ran: the same steps, recording the same output.
+ *
+ * Version 21 replaces `channelSegmentPumpWorkflow` (its own debounce wait
+ * loop) with `channelSegmentTurnWorkflow` on a new queue
+ * (`channel-segment-turns`), started by DBOS's `Debouncer` from
+ * `channelSegmentDebounceWorkflow`, and adds `channelSegmentSweepWorkflow`.
+ * The steps that store and offer channel messages now record the turns they
+ * placed, for their workflow to debounce: `channelEventWorkflow`'s `offer`,
+ * the hub forwarder's and Jira's. An in-flight v20 pump strands; a v21 turn
+ * waits while a v20 pump of its segment is still live (`oldPumpLive`), and
+ * the sweep debounces what a v20 pump left undelivered.
  */
-export const DBOS_WORKFLOW_VERSION = "20";
+export const DBOS_WORKFLOW_VERSION = "21";

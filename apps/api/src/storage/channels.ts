@@ -1982,6 +1982,76 @@ export class ChannelsStorage {
       : null;
   }
 
+  /**
+   * Messages stored but never offered (`offered_at`): their offer failed, or
+   * the run stopped before it. Dated since `since`, last stored before
+   * `before` (an offer may still be under way), not deleted nor withheld;
+   * oldest first, at most `limit` and at most `perOrganization` of one
+   * organization (one whose offers keep failing doesn't crowd out the
+   * others), with their organization and source. Read by organization
+   * (`messages_org_ts`).
+   */
+  async unofferedMessages(
+    since: Date,
+    before: Date,
+    limit: number,
+    perOrganization: number,
+  ): Promise<(InsertedMessage & { organizationId: string; source: string })[]> {
+    const { rows } = await sql<{
+      organization_id: string;
+      source: string;
+      connection_id: string;
+      conversation_id: string;
+      external_id: string;
+      ts: Date;
+      thread_id: string | null;
+      author_id: string | null;
+      author_name: string | null;
+      kind: string | null;
+      text: string | null;
+      reply_to: string | null;
+      mentions: unknown;
+      addressed: boolean | null;
+      addressed_connection_id: string | null;
+    }>`
+      SELECT c.source, m.organization_id, m.connection_id, m.conversation_id,
+        m.external_id, m.ts, m.thread_id, m.author_id, m.author_name, m.kind,
+        coalesce(m.text, m.derived_text) AS text, m.reply_to, m.mentions,
+        m.addressed, m.addressed_connection_id
+      FROM (SELECT DISTINCT organization_id FROM channels.connections) o
+      CROSS JOIN LATERAL (
+        SELECT * FROM channels.messages m
+        WHERE m.organization_id = o.organization_id AND m.ts >= ${since}
+          AND m.offered_at IS NULL AND m.updated_at < ${before}
+          AND m.deleted_at IS NULL
+          AND NOT coalesce(m.raw @> ${WITHHELD_RAW}, false)
+        ORDER BY m.ts, m.external_id
+        LIMIT ${perOrganization}
+      ) m
+      JOIN channels.connections c ON c.id = m.connection_id
+      ORDER BY m.ts, m.external_id
+      LIMIT ${limit}
+    `.execute(this.db);
+    return rows.map((m) => ({
+      organizationId: m.organization_id,
+      source: m.source,
+      connectionId: m.connection_id,
+      conversationId: m.conversation_id,
+      externalId: m.external_id,
+      ts: new Date(m.ts),
+      threadId: m.thread_id,
+      authorId: m.author_id,
+      authorName: m.author_name,
+      kind: m.kind,
+      text: m.text,
+      replyTo: m.reply_to,
+      mentions: Array.isArray(m.mentions)
+        ? m.mentions.filter((x): x is string => typeof x === "string")
+        : [],
+      addressedConnectionId: m.addressed ? m.addressed_connection_id : null,
+    }));
+  }
+
   /** Record the messages as offered to the triggers: a later batch with
    *  them doesn't offer them again (`ingest`). */
   async markOffered(

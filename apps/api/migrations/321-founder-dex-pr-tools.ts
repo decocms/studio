@@ -101,7 +101,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     const current = parse(role.permission);
     if (!current) {
       console.warn(
-        `[migration 320] unreadable bot-extras role ${role.id}: left as it is`,
+        `[migration 321] unreadable bot-extras role ${role.id}: left as it is`,
       );
       continue;
     }

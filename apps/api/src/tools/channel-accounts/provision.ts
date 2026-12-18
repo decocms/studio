@@ -347,7 +347,7 @@ function orgBaseName(accountName: string): string {
  * request on the org's repository and merge it (`changes:propose` and
  * `changes:publish`). In the org's `bot-extras`, not in `bot`: Dex is a
  * member of every org. Merging only once the founder approves is Dex's
- * instruction, not a grant. Migration 320 gave the orgs provisioned before.
+ * instruction, not a grant. Migration 321 gave the orgs provisioned before.
  */
 export const FOUNDER_DEX_TOOLS: readonly ToolName[] = [
   "CHANGE_REQUEST_MERGE",
