@@ -2383,6 +2383,32 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
   });
 
+  it("from the cutover's own instant, not a moment before, takes a message, and only its hand-over", async () => {
+    const cutover = Date.now() - 60_000;
+    setDmCutoverForTest(cutover);
+    const { say } = await founderDm("5511999990018");
+    const before = new Date(cutover - 1);
+    const at = new Date(cutover);
+    expect(await say("m-1", {}, before)).toBeUndefined();
+    expect(await say("m-2", { handed_over: true }, before)).toBe(0);
+    expect(await say("m-3", {}, at)).toBeUndefined();
+    expect(pumps).toEqual([]);
+    expect(await say("m-4", { handed_over: true }, at)).toBe(1);
+    expect(pumps).toHaveLength(1);
+  });
+
+  it("one made after the cutover takes nothing when the cutover is put off again: the worker answers", async () => {
+    setDmCutoverForTest(Date.now() - 60_000);
+    const { say } = await founderDm("5511999990017");
+    // A release back to the earlier date, or a pod still on it.
+    setDmCutoverForTest(Date.now() + 60 * 60_000);
+    expect(await say("m-1", {}, new Date(Date.now() + 1000))).toBeUndefined();
+    expect(
+      await say("m-2", { handed_over: true }, new Date(Date.now() + 1000)),
+    ).toBe(0);
+    expect(pumps).toEqual([]);
+  });
+
   it("the pump reads the shared conversation through the key", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);

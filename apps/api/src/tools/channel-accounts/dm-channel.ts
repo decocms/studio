@@ -238,22 +238,23 @@ export function dmThreadId(input: {
 }
 
 /**
- * When Studio starts answering the direct chats (`ensureDmAutomation`) and
- * the channels worker, at the same instant, stops (its `DM_CUTOVER_AT`,
- * apps/whatsapp/src/ask.ts): a trigger takes no message sent before it
- * starts (`triggerStartsAt`), which is never earlier than this, so no
- * message is answered twice, nor by neither.
+ * When Studio starts answering the direct chats (`ensureDmAutomation`): a
+ * trigger takes no message sent before it starts (`triggerStartsAt`), which
+ * is this. From here on Studio takes a direct chat's message only when the
+ * channels worker hands it over (`handed_over`), and the worker answers the
+ * ones it doesn't, so no message is answered twice, nor by neither.
  *
- * ponytail: a placeholder far ahead, so the automations are on but take
- * nothing yet. At the cutover both repos set the same instant; the triggers
- * already made follow it (`DM_CUTOVER_PENDING`), no migration needed.
+ * The worker has a date of its own (`DM_CUTOVER_AT`, apps/whatsapp/src/ask.ts)
+ * and until then hands over only its test phones. A message it hands over
+ * from before this date is taken by no trigger, and the worker answers it. Every
+ * trigger of `ensureDmAutomation` starts at this date (`DM_CUTOVER_PENDING`).
  */
-export const DM_CUTOVER_AT = "2099-01-01T00:00:00.000Z";
+export const DM_CUTOVER_AT = "2026-12-18T21:00:00.000Z";
 
 /**
- * The `created_at` of a direct chat's trigger made before the cutover
- * (migration 309, `ensureDmAutomation`, a pod of an earlier release): read
- * as `DM_CUTOVER_AT`, whatever that is now.
+ * The `created_at` of a direct chat's trigger (migration 309,
+ * `ensureDmAutomation`, before the cutover and after): read as
+ * `DM_CUTOVER_AT`, whatever that is now.
  */
 export const DM_CUTOVER_PENDING = "2099-01-01T00:00:00.000Z";
 
@@ -406,8 +407,8 @@ export async function dropEarlierDmAutomation(
  * already keeps for the chat as Dex (`thread_id`, `dmThreadId`) and never
  * split it (`idle_gap_s: null`).
  *
- * Active, but its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`):
- * until then the worker answers the chat itself.
+ * Active; its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`), and
+ * takes only what the worker hands over: the worker answers the rest itself.
  *
  * Done when any `channel_message` trigger of the org already names the
  * connection, so a repeat call adds nothing. Checked under a lock on the org
@@ -476,10 +477,10 @@ export async function ensureDmAutomation(
         per_conversation_per_minute: 30,
       }),
     });
-    if (Date.parse(trigger.created_at) < dmCutoverAt()) {
-      await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
-        WHERE id = ${trigger.id}`.execute(trx);
-    }
+    // Also after the cutover: were the date put off again, or a pod still on
+    // an earlier one, it takes nothing beside the worker's own answer.
+    await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
+      WHERE id = ${trigger.id}`.execute(trx);
     return "added" as const;
   };
   // A migration already runs in one, and Kysely nests none.
