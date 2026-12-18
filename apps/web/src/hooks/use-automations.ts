@@ -182,6 +182,12 @@ export interface AutomationDetail {
   // Parent agent-loop step cap. null = platform default (PARENT_STEP_LIMIT).
   maxAgentSteps: number | null;
   temperature: number;
+  /** Set when a fire calls this tool instead of running the agent. */
+  tool_call: {
+    connection_id: string;
+    tool: string;
+    arguments: Record<string, unknown>;
+  } | null;
   triggers: AutomationTrigger[];
 }
 

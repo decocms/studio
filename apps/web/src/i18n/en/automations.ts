@@ -96,6 +96,7 @@ export const automations = {
   "automations.automationDetail.improve": "Improve",
   "automations.automationDetail.inactive": "Inactive",
   "automations.automationDetail.instructions": "Instructions",
+  "automations.automationDetail.callsTool": "Calls tool",
   "automations.automationDetail.instructionsPlaceholder":
     "What should this automation do?",
   "automations.automationDetail.invalid": "invalid",

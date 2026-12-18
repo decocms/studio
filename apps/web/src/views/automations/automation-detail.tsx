@@ -291,7 +291,10 @@ export function SettingsTab({
       models,
       tools: formData.tools,
       maxAgentSteps: formData.maxAgentSteps,
-      messages: tiptapDocToMessages(tiptapDoc),
+      // A tool call has no instructions; the API refuses messages for one.
+      ...(automation.tool_call
+        ? {}
+        : { messages: tiptapDocToMessages(tiptapDoc) }),
       temperature: 0,
     };
 
@@ -598,117 +601,134 @@ export function SettingsTab({
           />
         </div>
 
-        {/* Section: Instructions */}
-        <div className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
+        {automation.tool_call ? (
+          // No agent runs: a fire calls this tool, so there are no
+          // instructions, model or tools to edit.
+          <div className="flex flex-col gap-2.5">
             <span className="text-xs font-semibold text-muted-foreground/60">
-              {t("automations.automationDetail.instructions")}
+              {t("automations.automationDetail.callsTool")}
             </span>
-            <Button
-              variant="outline"
-              size="sm"
-              className="gap-1.5"
-              disabled={isImproving || !tiptapDoc}
-              onClick={handleImprovePrompt}
-            >
-              <Stars01 size={13} />
-              {t("automations.automationDetail.improve")}
-            </Button>
+            <code className="w-fit rounded-md border border-border px-2 py-1 text-sm">
+              {automation.tool_call.tool}
+            </code>
           </div>
-          <TiptapProvider
-            tiptapDoc={tiptapDoc}
-            setTiptapDoc={setTiptapDoc}
-            placeholder={t(
-              "automations.automationDetail.instructionsPlaceholder",
-            )}
-          >
-            <div className="rounded-xl border border-border min-h-[120px] flex flex-col">
-              <TiptapInput
-                virtualMcpId={agentId || null}
-                className="max-h-[45vh]"
-              />
-
-              <div className="@container/chat-bottom flex items-center justify-end gap-1.5 p-2.5">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="default"
-                      className="gap-1.5"
-                      onClick={handleRunClick}
-                      disabled={!agentId}
-                    >
-                      <ArrowUp size={16} />
-                      {t("automations.automationDetail.test")}
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("automations.automationDetail.testAutomation")}
-                  </TooltipContent>
-                </Tooltip>
+        ) : (
+          <>
+            {/* Section: Instructions */}
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-muted-foreground/60">
+                  {t("automations.automationDetail.instructions")}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5"
+                  disabled={isImproving || !tiptapDoc}
+                  onClick={handleImprovePrompt}
+                >
+                  <Stars01 size={13} />
+                  {t("automations.automationDetail.improve")}
+                </Button>
               </div>
-            </div>
-          </TiptapProvider>
-        </div>
-
-        {/* Section: Advanced (Model, Tools, Max steps) */}
-        <Collapsible
-          open={advancedOpen}
-          onOpenChange={setAdvancedOpen}
-          className="flex flex-col gap-2.5"
-        >
-          <CollapsibleTrigger className="group flex w-fit cursor-pointer items-center gap-1.5">
-            <span className="text-xs font-semibold text-muted-foreground/60">
-              {t("automations.automationDetail.advanced")}
-            </span>
-            <ChevronDown
-              size={14}
-              className="text-muted-foreground/60 transition-transform group-data-[state=open]:rotate-180"
-            />
-          </CollapsibleTrigger>
-          <CollapsibleContent className="flex flex-col gap-5 pt-0.5">
-            <AutomationModelControl
-              tier={form.watch("tier")}
-              onTierChange={(tier) =>
-                form.setValue("tier", tier, { shouldDirty: true })
-              }
-              override={form.watch("modelOverride")}
-              onOverrideChange={(o) =>
-                form.setValue("modelOverride", o, { shouldDirty: true })
-              }
-            />
-            <AutomationToolsControl
-              agentId={agentId || null}
-              value={form.watch("tools")}
-              onChange={(v) => form.setValue("tools", v, { shouldDirty: true })}
-            />
-            <div className="flex flex-col gap-2">
-              <span className="text-xs font-semibold text-muted-foreground/60">
-                {t("automations.automationDetail.maxSteps")}
-              </span>
-              <Input
-                type="number"
-                min={1}
-                max={100}
-                className="w-40"
+              <TiptapProvider
+                tiptapDoc={tiptapDoc}
+                setTiptapDoc={setTiptapDoc}
                 placeholder={t(
-                  "automations.automationDetail.maxStepsPlaceholder",
-                  { default: DEFAULT_MAX_AGENT_STEPS },
+                  "automations.automationDetail.instructionsPlaceholder",
                 )}
-                value={form.watch("maxAgentSteps") ?? ""}
-                onChange={(e) => {
-                  const raw = e.target.value.trim();
-                  const next = raw === "" ? null : Number(raw);
-                  form.setValue(
-                    "maxAgentSteps",
-                    next === null || Number.isNaN(next) ? null : next,
-                    { shouldDirty: true },
-                  );
-                }}
-              />
+              >
+                <div className="rounded-xl border border-border min-h-[120px] flex flex-col">
+                  <TiptapInput
+                    virtualMcpId={agentId || null}
+                    className="max-h-[45vh]"
+                  />
+
+                  <div className="@container/chat-bottom flex items-center justify-end gap-1.5 p-2.5">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="default"
+                          className="gap-1.5"
+                          onClick={handleRunClick}
+                          disabled={!agentId}
+                        >
+                          <ArrowUp size={16} />
+                          {t("automations.automationDetail.test")}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {t("automations.automationDetail.testAutomation")}
+                      </TooltipContent>
+                    </Tooltip>
+                  </div>
+                </div>
+              </TiptapProvider>
             </div>
-          </CollapsibleContent>
-        </Collapsible>
+
+            {/* Section: Advanced (Model, Tools, Max steps) */}
+            <Collapsible
+              open={advancedOpen}
+              onOpenChange={setAdvancedOpen}
+              className="flex flex-col gap-2.5"
+            >
+              <CollapsibleTrigger className="group flex w-fit cursor-pointer items-center gap-1.5">
+                <span className="text-xs font-semibold text-muted-foreground/60">
+                  {t("automations.automationDetail.advanced")}
+                </span>
+                <ChevronDown
+                  size={14}
+                  className="text-muted-foreground/60 transition-transform group-data-[state=open]:rotate-180"
+                />
+              </CollapsibleTrigger>
+              <CollapsibleContent className="flex flex-col gap-5 pt-0.5">
+                <AutomationModelControl
+                  tier={form.watch("tier")}
+                  onTierChange={(tier) =>
+                    form.setValue("tier", tier, { shouldDirty: true })
+                  }
+                  override={form.watch("modelOverride")}
+                  onOverrideChange={(o) =>
+                    form.setValue("modelOverride", o, { shouldDirty: true })
+                  }
+                />
+                <AutomationToolsControl
+                  agentId={agentId || null}
+                  value={form.watch("tools")}
+                  onChange={(v) =>
+                    form.setValue("tools", v, { shouldDirty: true })
+                  }
+                />
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-semibold text-muted-foreground/60">
+                    {t("automations.automationDetail.maxSteps")}
+                  </span>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={100}
+                    className="w-40"
+                    placeholder={t(
+                      "automations.automationDetail.maxStepsPlaceholder",
+                      { default: DEFAULT_MAX_AGENT_STEPS },
+                    )}
+                    value={form.watch("maxAgentSteps") ?? ""}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      const next = raw === "" ? null : Number(raw);
+                      form.setValue(
+                        "maxAgentSteps",
+                        next === null || Number.isNaN(next) ? null : next,
+                        { shouldDirty: true },
+                      );
+                    }}
+                  />
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+          </>
+        )}
       </div>
     </>
   );

@@ -154,5 +154,10 @@
  * the same steps as in v21, but a v21 pod given a native run would treat
  * its raw body as a batch. A v21 run a v22 pod no longer runs is started
  * again under v22 by the segment sweep (`restartStrandedChannelEvents`).
+ *
+ * Version 23 adds a `runToolCall` branch to `fireAutomationWorkflow` for an
+ * automation with a `tool_call`. A v22 fire in flight recorded only the agent
+ * steps, which replay unchanged; the bump keeps the source guard honest about
+ * the new step sequence.
  */
-export const DBOS_WORKFLOW_VERSION = "22";
+export const DBOS_WORKFLOW_VERSION = "23";
