@@ -187,7 +187,12 @@ describe("selfToolGrantsFor", () => {
 });
 
 describe("cmsKeyGrantsFor", () => {
-  const keys = ["CMS_READ", "CMS_WRITE"];
+  const keys = [
+    "CMS_READ",
+    "CMS_WRITE",
+    "editor:site.read",
+    "editor:draft.write",
+  ];
 
   it("gives an admin's run the keys its surface asks for", () => {
     expect(
@@ -238,6 +243,28 @@ describe("cmsKeyGrantsFor", () => {
         }),
       ).toEqual([]);
     }
+  });
+
+  // Not basic usage: a member's run gets an editor admin permission only
+  // when the role lists it.
+  it("keeps a non-default editor permission to roles that grant it", () => {
+    const asked = [...keys, "editor:site.publish"];
+    expect(
+      cmsKeyGrantsFor({
+        role: "user",
+        roleStatements: [],
+        projectScope: null,
+        keys: asked,
+      }),
+    ).toEqual(keys);
+    expect(
+      cmsKeyGrantsFor({
+        role: "admin",
+        roleStatements: [],
+        projectScope: null,
+        keys: asked,
+      }),
+    ).toEqual(asked);
   });
 
   it("never adds a key the surface did not ask for", () => {
