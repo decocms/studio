@@ -15,6 +15,7 @@ import {
   BOARD_TRANSITIONS_QUEUE,
   CHANNEL_EVENTS_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
+  CHAT_SENDS_QUEUE,
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
@@ -95,6 +96,8 @@ const RUN_QUEUES = [
   CHANNEL_SEGMENTS_QUEUE,
   // A worker's batch of channel events, stored and offered.
   CHANNEL_EVENTS_QUEUE,
+  // The deco.chat bot's lines: outbound posts, paced per room.
+  CHAT_SENDS_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
   // Board→Jira comment pushes are outbound I/O, i.e. worker load.

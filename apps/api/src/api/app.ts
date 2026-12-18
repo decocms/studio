@@ -194,6 +194,13 @@ import {
   JIRA_BACKFILL_QUEUE,
   registerJiraChannelSyncWorkflows,
 } from "@/jira/dbos-jira-channel-sync";
+import { chatBotOf } from "@/tools/channels/native/chat";
+import {
+  registerChatSendQueue,
+  registerChatSendWorkflow,
+  setChatSendRuntime,
+} from "@/tools/channels/native/chat-send";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -1915,6 +1922,20 @@ export async function createApp(options: CreateAppOptions = {}) {
     encryptionKey: getSettings().encryptionKey,
   });
 
+  // The deco.chat bot's lines, paced per room: each reads the bot's token
+  // from the connection's credential when it posts.
+  const chatCredentials = new ChannelCredentialStorage(
+    database.db,
+    new CredentialVault(getSettings().encryptionKey),
+  );
+  setChatSendRuntime({
+    botOf: (target) => chatBotOf(chatCredentials, target),
+    systemDatabaseUrl: withSslmode(
+      getSettings().databaseUrl,
+      getSettings().databasePgSsl,
+    ),
+  });
+
   // Every 5 minutes: email what's still unread, then prune the 30-day window.
   setNotificationDigestRuntime({ db: database.db });
 
@@ -2259,6 +2280,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerBoardTransitionWorkflows();
   registerChannelSegmentPumpWorkflow();
   registerChannelEventWorkflow();
+  registerChatSendWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
@@ -2901,6 +2923,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       concurrency: 4,
     });
     setChannelEventStarter(startChannelEvent);
+    // The deco.chat bot's lines: one at a time and 30 a minute per room.
+    await registerChatSendQueue();
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,

@@ -25,6 +25,13 @@ import {
   decoSignedAt,
   signedEventId,
 } from "./chat-client";
+import {
+  CHAT_SENDS_PER_MINUTE,
+  CHAT_SENDS_QUEUE_PARAMS,
+  chatSendPartition,
+  chatSendWorkflowId,
+  postChatLine,
+} from "./chat-send";
 
 const SECRET = "example-signing-secret-0123456789abcdefghijk";
 const BOT_ID = "0123456789abcdef";
@@ -42,10 +49,15 @@ const signed = (body: string, timestamp: number, secret = SECRET) =>
   });
 
 /**
- * A context with only what the provider reads: the connection's credential
- * and whether Studio holds a room already.
+ * A context with only what the provider reads: the connection's credential,
+ * whether Studio holds a room already, and the thread of each line it
+ * stored (`lines`, `<room>:<line id>` to its `thread_id`).
  */
-function fakeContext(initial: NativeCredential | null, held: string[] = []) {
+function fakeContext(
+  initial: NativeCredential | null,
+  held: string[] = [],
+  lines: Record<string, string | null> = {},
+) {
   const store: { credential: NativeCredential | null } = {
     credential: initial,
   };
@@ -58,6 +70,17 @@ function fakeContext(initial: NativeCredential | null, held: string[] = []) {
           _org: string,
           target: { conversationId: string },
         ) => held.includes(target.conversationId),
+        findMessages: async (
+          _org: string,
+          _conn: string,
+          rooms: string[],
+          by: { id: string },
+        ) => {
+          const key = `${rooms[0]}:${by.id}`;
+          return Object.hasOwn(lines, key)
+            ? [{ conversationId: rooms[0], id: by.id, threadId: lines[key] }]
+            : [];
+        },
       },
       channelCredentials: {
         get: async () => store.credential,
@@ -993,6 +1016,167 @@ describe("the reader", () => {
       reader_access_token: "access-concurrent",
       reader_refresh_token: "refresh-concurrent",
     });
+  });
+});
+
+describe("a reply", () => {
+  const credential = {
+    bot_id: BOT_ID,
+    bot_token: "bot-token-example",
+    signing_secret: SECRET,
+  };
+  const posted = (seen: Seen[]) =>
+    seen.map((r) => JSON.parse(r.body) as Record<string, unknown>);
+
+  test("to a line of a thread goes to that thread, as the bot", async () => {
+    const seen = fakeDecoChat(() => Response.json({ ok: true, id: 43 }));
+    const { ctx } = fakeContext(credential, [ROOM], {
+      [`${ROOM}:42`]: "thread:a1b2c3d4",
+    });
+    expect(
+      await call(ctx, "send_message", {
+        conversation_id: ROOM,
+        text: "on it",
+        reply_to: "42",
+      }),
+    ).toEqual({ ok: true, id: "43" });
+    expect(seen[0]?.url).toBe(
+      `https://chat.example.com/bot/${BOT_ID}/rooms/${ROOM}/post`,
+    );
+    expect(seen[0]?.auth).toBe("Bearer bot-token-example");
+    const [body] = posted(seen);
+    expect(body).toMatchObject({
+      text: "on it",
+      thread: "a1b2c3d4",
+      reply_to: 42,
+    });
+    // Every line carries a client id, so a retried post lands once.
+    expect(body?.client_id).toMatch(/^s-[\w-]{8,62}$/);
+  });
+
+  test("to a line of the main conversation goes to main", async () => {
+    const seen = fakeDecoChat(() => Response.json({ ok: true, id: 44 }));
+    const { ctx } = fakeContext(credential, [ROOM], {
+      [`${ROOM}:42`]: null,
+    });
+    await call(ctx, "send_message", {
+      conversation_id: ROOM,
+      text: "done",
+      reply_to: "42",
+    });
+    expect(posted(seen)[0]).toMatchObject({ thread: "main", reply_to: 42 });
+  });
+
+  test("a thread given wins; a line Studio doesn't hold is placed by deco.chat", async () => {
+    const seen = fakeDecoChat(() => Response.json({ ok: true, id: 45 }));
+    const { ctx } = fakeContext(credential, [ROOM], {
+      [`${ROOM}:42`]: "thread:a1b2c3d4",
+    });
+    await call(ctx, "send_message", {
+      conversation_id: ROOM,
+      text: "here",
+      thread: "main",
+      reply_to: "42",
+    });
+    await call(ctx, "send_message", {
+      conversation_id: ROOM,
+      text: "there",
+      reply_to: "7",
+    });
+    const [first, second] = posted(seen);
+    expect(first).toMatchObject({ thread: "main", reply_to: 42 });
+    expect(second).toMatchObject({ reply_to: 7 });
+    expect(second).not.toHaveProperty("thread");
+  });
+});
+
+describe("the send queue", () => {
+  test("30 lines a minute per room, one at a time", () => {
+    expect(CHAT_SENDS_PER_MINUTE).toBe(30);
+    expect(CHAT_SENDS_QUEUE_PARAMS).toEqual({
+      partitionQueue: true,
+      concurrency: 1,
+      rateLimit: { limitPerPeriod: 30, periodSec: 60 },
+    });
+    // DBOS counts the rate per partition: a room of one bot is one.
+    expect(chatSendPartition("chan_a", ROOM)).toBe(
+      chatSendPartition("chan_a", ROOM),
+    );
+    expect(chatSendPartition("chan_a", ROOM)).not.toBe(
+      chatSendPartition("chan_a", "room_other"),
+    );
+    expect(chatSendPartition("chan_a", ROOM)).not.toBe(
+      chatSendPartition("chan_b", ROOM),
+    );
+  });
+
+  test("a retried line joins the first send", () => {
+    const send = (client_id: string) => ({
+      ...TARGET,
+      room: ROOM,
+      line: { text: "hi", client_id },
+    });
+    expect(chatSendWorkflowId(send("c-12345678"))).toBe(
+      chatSendWorkflowId(send("c-12345678")),
+    );
+    expect(chatSendWorkflowId(send("c-12345678"))).not.toBe(
+      chatSendWorkflowId(send("c-87654321")),
+    );
+  });
+
+  const send = {
+    ...TARGET,
+    room: ROOM,
+    line: { text: "hi", client_id: "c-12345678" },
+  };
+  const bot = async () => ({ id: BOT_ID, token: "bot-token-example" });
+
+  test("a post is posted, a 429 or a 5xx is tried again, any other refusal is final", async () => {
+    fakeDecoChat(() => Response.json({ ok: true, id: 9 }));
+    expect(await postChatLine(bot, send, 1)).toEqual({
+      status: "posted",
+      id: "9",
+      repeat: false,
+    });
+
+    fakeDecoChat(() =>
+      Response.json(
+        { error: "slow down" },
+        { status: 429, headers: { "retry-after": "40" } },
+      ),
+    );
+    const paced = await postChatLine(bot, send, 1);
+    expect(paced.status).toBe("retry");
+    // What deco.chat asked for, at least.
+    expect(paced.status === "retry" && paced.delayMs).toBeGreaterThanOrEqual(
+      40_000,
+    );
+
+    fakeDecoChat(() => new Response("down", { status: 503 }));
+    expect((await postChatLine(bot, send, 2)).status).toBe("retry");
+
+    fakeDecoChat(() =>
+      Response.json({ error: "not in room" }, { status: 403 }),
+    );
+    expect(await postChatLine(bot, send, 1)).toMatchObject({
+      status: "refused",
+      detail: expect.stringContaining("HTTP 403"),
+    });
+
+    __setDecoChatForTesting({
+      origin: "https://chat.example.com",
+      fetch: async () => {
+        throw new Error("connection reset");
+      },
+    });
+    expect((await postChatLine(bot, send, 1)).status).toBe("retry");
+  });
+
+  test("no bot saved is final", async () => {
+    const none = async () => {
+      throw new ChannelRefusal("no bot");
+    };
+    expect((await postChatLine(none, send, 1)).status).toBe("refused");
   });
 });
 

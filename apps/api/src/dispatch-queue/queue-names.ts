@@ -51,6 +51,9 @@ export const CHANNEL_SEGMENTS_QUEUE = "channel-segments";
 /** Workers' batches of channel events (`channelEventWorkflow`), each stored
  *  and offered on a worker pod, where a run is recoverable. */
 export const CHANNEL_EVENTS_QUEUE = "channel-events";
+/** The deco.chat bot's lines (`tools/channels/native/chat-send.ts`),
+ *  partitioned by room: one at a time, 30 a minute per room. */
+export const CHAT_SENDS_QUEUE = "channel-chat-sends";
 /** The order monitor's model forecasts (`monitoring/dbos-order-monitor.ts`):
  *  tens of seconds of the forecasting service's CPU each, one at a time. */
 export const ORDER_FORECAST_QUEUE = "order-forecasts";

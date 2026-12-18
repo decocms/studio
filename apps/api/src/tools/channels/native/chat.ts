@@ -20,6 +20,14 @@
  * two reply settings (`save_settings`, both off until set): a welcome line
  * and an allowlist of the email domains whose lines are answered. The bot's
  * token only posts and acks; the reader's only reads.
+ *
+ * Who answers is the agent of the automation whose `channel_message`
+ * trigger takes the line (the segment pump delivers the turn to its thread);
+ * it answers with `send_message`, which posts as the bot through the room's
+ * queue (`chat-send.ts`), in the thread of the line it replies to.
+ * When the pump becomes DBOS's Debouncer (#8976), only how the turn reaches
+ * the agent changes: the line still arrives stored and addressed here, and
+ * the reply still leaves through `send_message`.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -40,7 +48,6 @@ import type { NativeWebhookContext } from "./webhook";
 import {
   authorizeUrl,
   botAck,
-  botPost,
   type DecoChatMessage,
   type DecoChatPage,
   type DecoChatPeople,
@@ -57,6 +64,7 @@ import {
   signedEventId,
   tokenCall,
 } from "./chat-client";
+import { type ChatBot, sendChatLine } from "./chat-send";
 
 export const CHAT_SOURCE = "chat";
 
@@ -183,7 +191,7 @@ async function updateCredential(
 const removing = (names: readonly string[]) =>
   Object.fromEntries(names.map((name) => [name, null]));
 
-function botOf(credential: NativeCredential): { id: string; token: string } {
+function botOf(credential: NativeCredential): ChatBot {
   const id = credential[KEY.botId];
   const token = credential[KEY.botToken];
   if (!id || !token) {
@@ -192,6 +200,27 @@ function botOf(credential: NativeCredential): { id: string; token: string } {
     );
   }
   return { id, token };
+}
+
+/**
+ * The connection's bot, from its stored credential: what a queued line
+ * posts as. None saved is a refusal, so the line isn't tried again.
+ */
+export async function chatBotOf(
+  credentials: {
+    get(org: string, conn: string): Promise<NativeCredential | null>;
+  },
+  target: ChannelTarget,
+): Promise<ChatBot> {
+  const credential =
+    (await credentials.get(target.organizationId, target.connectionId)) ?? {};
+  try {
+    return botOf(credential);
+  } catch (error) {
+    throw new ChannelRefusal(
+      error instanceof Error ? error.message : "No bot saved.",
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -438,23 +467,24 @@ function welcomeClientId(botId: string, room: string): string {
     : `welcome-${createHash("sha256").update(`${botId}:${room}`).digest("hex").slice(0, 40)}`;
 }
 
-/**
- * How long the webhook waits for the welcome to post: deco.chat counts a
- * delivery not answered in 3 seconds as failed. A slower post goes on.
- */
-const WELCOME_WAIT_MS = 1_000;
-
-/**
- * Says the welcome in the room as the bot, as `send_message` posts. Never
- * fails the delivery: a failure is logged.
- */
+/** Says the welcome in the room, through its queue. Never fails the delivery. */
 async function sayWelcome(
   target: ChannelTarget,
   credential: NativeCredential,
   room: string,
   text: string,
 ): Promise<void> {
-  const logFailure = (error: unknown) =>
+  try {
+    const bot = botOf(credential);
+    await sendChatLine(
+      {
+        ...target,
+        room,
+        line: { text, client_id: welcomeClientId(bot.id, room) },
+      },
+      { bot: async () => bot, waitMs: 0 },
+    );
+  } catch (error) {
     console.warn(
       JSON.stringify({
         event: "channels_chat_welcome_failed",
@@ -467,25 +497,6 @@ async function sayWelcome(
               : "error",
       }),
     );
-  let posted: Promise<unknown>;
-  try {
-    const bot = botOf(credential);
-    posted = botPost(bot, room, {
-      text,
-      client_id: welcomeClientId(bot.id, room),
-    }).catch(logFailure);
-  } catch (error) {
-    logFailure(error);
-    return;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, WELCOME_WAIT_MS);
-  });
-  try {
-    await Promise.race([posted, late]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -1019,6 +1030,27 @@ const Thread = z
     "`main` or a thread: a message's `thread_id` (`thread:<id>`) or the thread's id.",
   );
 
+/**
+ * The deco.chat thread of a line Studio stored (one sent to the bot), so a
+ * reply to it lands in its thread; undefined for a line Studio doesn't hold,
+ * which deco.chat places itself.
+ */
+async function storedThread(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  room: string,
+  lineId: string,
+): Promise<string | undefined> {
+  const [line] = await ctx.storage.channels.findMessages(
+    target.organizationId,
+    target.connectionId,
+    [room],
+    { id: lineId },
+  );
+  if (!line) return undefined;
+  return threadOfId(line.threadId ?? undefined) ?? undefined;
+}
+
 const inRoom = (args: readonly string[], share?: readonly string[]) => ({
   scope: "channels:send" as const,
   conversation: { arg: "conversation_id", shape: ROOM_ID },
@@ -1152,7 +1184,7 @@ const ACTIONS: Record<string, ChatAction> = {
       ["text", "thread", "reply_to", "client_id"],
       ["text", "thread", "reply_to"],
     ),
-    `Post a line in the room as the bot (up to ${MAX_TEXT} characters, markdown). \`thread\`: \`main\` or a thread; with \`reply_to\` and no thread, it goes where that line is. \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry post once. Returns the line's message id. deco.chat takes about 30 lines a minute from a bot.`,
+    `Post a line in the room as the bot (up to ${MAX_TEXT} characters, markdown). \`thread\`: \`main\` or a thread; with \`reply_to\` and no thread, it goes in the thread of the line it replies to. \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry post once. Returns the line's message id, or \`queued: true\` when the room's 30 lines a minute are taken: it is posted as soon as the pace allows.`,
     z
       .object({
         conversation_id: Room,
@@ -1167,17 +1199,29 @@ const ACTIONS: Record<string, ChatAction> = {
       .strict(),
     async (ctx, target, args) => {
       const bot = botOf(await credentialOf(ctx, target));
-      const thread = args.thread?.replace(/^thread:/, "");
-      const posted = await botPost(bot, args.conversation_id, {
-        text: args.text,
-        ...(thread ? { thread } : {}),
-        ...(args.reply_to ? { reply_to: Number(args.reply_to) } : {}),
-        ...(args.client_id ? { client_id: args.client_id } : {}),
-      });
+      const thread =
+        args.thread?.replace(/^thread:/, "") ??
+        (args.reply_to
+          ? await storedThread(ctx, target, args.conversation_id, args.reply_to)
+          : undefined);
+      const sent = await sendChatLine(
+        {
+          ...target,
+          room: args.conversation_id,
+          line: {
+            text: args.text,
+            ...(thread ? { thread } : {}),
+            ...(args.reply_to ? { reply_to: Number(args.reply_to) } : {}),
+            client_id: args.client_id ?? `s-${randomToken(18)}`,
+          },
+        },
+        { bot: async () => bot },
+      );
+      if ("queued" in sent) return { ok: true, queued: true };
       return {
         ok: true,
-        id: posted.id,
-        ...(posted.repeat ? { repeat: true } : {}),
+        id: sent.id,
+        ...(sent.repeat ? { repeat: true } : {}),
       };
     },
   ),

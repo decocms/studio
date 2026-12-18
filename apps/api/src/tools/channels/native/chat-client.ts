@@ -99,17 +99,30 @@ async function call(
   });
 }
 
+/** A refusal with deco.chat's HTTP status, so a send knows what to retry. */
+export class DecoChatRefusal extends ChannelRefusal {
+  constructor(
+    detail: string,
+    readonly status: number,
+    /** Seconds deco.chat asked to wait (`Retry-After`), on a 429. */
+    readonly retryAfterS: number | null,
+  ) {
+    super(detail);
+  }
+}
+
 /** deco.chat's own words for a refusal: its short `error`, never the body. */
-async function refusal(r: Response, what: string): Promise<ChannelRefusal> {
+async function refusal(r: Response, what: string): Promise<DecoChatRefusal> {
   const body = (await r.json().catch(() => null)) as { error?: unknown } | null;
   const error =
     typeof body?.error === "string" ? `: ${body.error.slice(0, 200)}` : "";
-  const wait =
-    r.status === 429
-      ? ` Try again in ${Number(r.headers.get("retry-after")) || 60} s.`
-      : "";
-  return new ChannelRefusal(
+  const retryAfterS =
+    r.status === 429 ? Number(r.headers.get("retry-after")) || 60 : null;
+  const wait = retryAfterS !== null ? ` Try again in ${retryAfterS} s.` : "";
+  return new DecoChatRefusal(
     `deco.chat refused ${what} (HTTP ${r.status}${error}).${wait}`,
+    r.status,
+    retryAfterS,
   );
 }
 
