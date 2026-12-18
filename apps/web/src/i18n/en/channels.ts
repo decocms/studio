@@ -141,7 +141,16 @@ export const channels = {
     "Hi! Mention me or reply to one of my messages and I'll answer in the thread.",
   "channels.chat.allowlistTitle": "Only answer these email domains",
   "channels.chat.allowlistDescription":
-    "The bot answers a line only when its author's email is at one of these domains.",
+    "The bot answers only people whose email is at one of these domains.",
+  "channels.chat.allowlistModeLabel": "Who must be at these domains",
+  "channels.chat.allowlistModeRoom": "Everyone in the room",
+  "channels.chat.allowlistModeRoomDescription":
+    "The bot answers only in rooms where every person is at one of these domains. Bots don't count, and a person's agent counts as that person.",
+  "channels.chat.allowlistModeAuthor": "Whoever wrote the line",
+  "channels.chat.allowlistModeAuthorDescription":
+    "The bot answers a line when its author is at one of these domains, whoever else is in the room.",
+  "channels.chat.allowlistRoomHint":
+    "Studio asks deco.chat with the bot's token (up to 10 domains), or with the reader's login when deco.chat can't say. When neither can tell, the bot doesn't answer and says why in the room, at most once a minute.",
   "channels.chat.allowlistHint":
     "Studio checks each author with the reader's deco.chat login, so the reader must be in the room. When it can't check, the bot doesn't answer.",
   "channels.chat.allowlistNoReader":

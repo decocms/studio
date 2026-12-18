@@ -118,6 +118,7 @@ describe("saveSettingsInput", () => {
     welcome: "",
     allowlistOn: false,
     domains: "",
+    allowlistMode: "room" as const,
   };
 
   test("off sends null for each", () => {
@@ -138,11 +139,21 @@ describe("saveSettingsInput", () => {
         welcome: "  Hi, room!  ",
         allowlistOn: true,
         domains: "Example.com, @example.org\nexample.com",
+        allowlistMode: "room",
       }),
     ).toEqual({
       welcome_message: "Hi, room!",
       allowed_email_domains: ["example.com", "example.org"],
+      allowlist_mode: "room",
     });
+    expect(
+      saveSettingsInput({
+        ...off,
+        allowlistOn: true,
+        domains: "example.com",
+        allowlistMode: "author",
+      }),
+    ).toMatchObject({ allowlist_mode: "author" });
   });
 
   test("waits for a welcome to say and for domains that are domains", () => {
@@ -313,8 +324,12 @@ describe("ChatPanel", () => {
       "Hi, room!",
     );
     fireEvent.click(allowlist);
+    // The whole room is checked unless the author is picked.
     expect(
-      view.getByText(en["channels.chat.allowlistHint"]),
+      view.getByRole("radio", { name: en["channels.chat.allowlistModeRoom"] }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      view.getByText(en["channels.chat.allowlistRoomHint"]),
     ).toBeInTheDocument();
     type(
       view.getByRole("textbox", { name: en["channels.chat.allowlistTitle"] }),
@@ -330,7 +345,44 @@ describe("ChatPanel", () => {
         arguments: {
           welcome_message: "Hi, room!",
           allowed_email_domains: ["example.com"],
+          allowlist_mode: "room",
         },
+      }),
+    );
+  });
+
+  test("the allowlist's mode can be the line's author, which needs a reader", async () => {
+    state.setup = {
+      ...state.setup,
+      bot_saved: true,
+      bot_id: "0123456789abcdef",
+      reader_connected: true,
+      allowed_email_domains: ["example.com"],
+      allowlist_mode: "room",
+    };
+    const view = open();
+    const author = await waitFor(() =>
+      view.getByRole("radio", {
+        name: en["channels.chat.allowlistModeAuthor"],
+      }),
+    );
+    expect(author).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(author);
+    expect(author).toHaveAttribute("aria-checked", "true");
+    expect(
+      view.getByText(en["channels.chat.allowlistHint"]),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      view.getByRole("button", { name: en["channels.chat.saveSettings"] }),
+    );
+    await waitFor(() =>
+      expect(
+        state.calls.find((c) => c.input.tool === "save_settings")?.input
+          .arguments,
+      ).toEqual({
+        welcome_message: null,
+        allowed_email_domains: ["example.com"],
+        allowlist_mode: "author",
       }),
     );
   });
@@ -343,6 +395,7 @@ describe("ChatPanel", () => {
       reader_connected: false,
       welcome_message: "Hi, room!",
       allowed_email_domains: ["example.com", "example.org"],
+      allowlist_mode: "author",
     };
     const view = open();
     const welcome = await waitFor(() =>
@@ -355,7 +408,12 @@ describe("ChatPanel", () => {
     expect(
       view.getByRole("textbox", { name: en["channels.chat.allowlistTitle"] }),
     ).toHaveValue("example.com, example.org");
-    // With no reader, the allowlist can't check anyone.
+    expect(
+      view.getByRole("radio", {
+        name: en["channels.chat.allowlistModeAuthor"],
+      }),
+    ).toHaveAttribute("aria-checked", "true");
+    // With no reader, author mode can't check anyone.
     expect(
       view.getByText(en["channels.chat.allowlistNoReader"]),
     ).toBeInTheDocument();

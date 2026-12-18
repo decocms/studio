@@ -142,7 +142,16 @@ export const channels = {
     "Oi! Me mencione ou responda uma mensagem minha que eu respondo na thread.",
   "channels.chat.allowlistTitle": "Responder só a estes domínios de email",
   "channels.chat.allowlistDescription":
-    "O bot responde uma mensagem só quando o email de quem escreveu é de um destes domínios.",
+    "O bot responde só pessoas cujo email é de um destes domínios.",
+  "channels.chat.allowlistModeLabel": "Quem precisa ser destes domínios",
+  "channels.chat.allowlistModeRoom": "Todos na sala",
+  "channels.chat.allowlistModeRoomDescription":
+    "O bot só responde em salas onde todas as pessoas são de um destes domínios. Bots não contam, e o agente de uma pessoa conta como ela.",
+  "channels.chat.allowlistModeAuthor": "Quem escreveu a mensagem",
+  "channels.chat.allowlistModeAuthorDescription":
+    "O bot responde uma mensagem quando quem escreveu é de um destes domínios, não importa quem mais está na sala.",
+  "channels.chat.allowlistRoomHint":
+    "O Studio pergunta ao deco.chat com o token do bot (até 10 domínios), ou com o login do leitor quando o deco.chat não responde. Quando nenhum dos dois consegue dizer, o bot não responde e explica na sala, no máximo uma vez por minuto.",
   "channels.chat.allowlistHint":
     "O Studio confere cada autor com o login do leitor no deco.chat, então o leitor precisa estar na sala. Quando não consegue conferir, o bot não responde.",
   "channels.chat.allowlistNoReader":

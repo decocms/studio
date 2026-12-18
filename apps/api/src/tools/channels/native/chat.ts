@@ -18,8 +18,9 @@
  * bot's id, token and signing secret (`save_bot`), the reader's tokens
  * (`connect_reader`, finished by the OAuth callback route) and the channel's
  * two reply settings (`save_settings`, both off until set): a welcome line
- * and an allowlist of the email domains whose lines are answered. The bot's
- * token only posts and acks; the reader's only reads.
+ * and an allowlist of email domains, checked on the whole room (every
+ * person in it) or on each line's author. The bot's token only posts, acks
+ * and asks whether a room is all at some domains; the reader's only reads.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -40,16 +41,20 @@ import type { NativeWebhookContext } from "./webhook";
 import {
   authorizeUrl,
   botAck,
+  type BotPost,
   botPost,
+  botRoomAllMatch,
   type DecoChatMessage,
   type DecoChatPage,
   type DecoChatPeople,
   decoSignedAt,
+  MAX_MEMBER_DOMAINS,
   MAX_TEXT,
   ReaderNotInRoom,
   ReaderRefused,
   randomToken,
   readBotIds,
+  readMemberEmails,
   readMessages,
   readPeople,
   readTitle,
@@ -100,6 +105,8 @@ const KEY = {
   /** `save_settings`: present only while each is on. */
   welcome: "welcome_message",
   allowedDomains: "allowed_email_domains",
+  /** Who the allowlist checks: `room` (none saved) or `author`. */
+  allowlistMode: "allowlist_mode",
 } as const;
 
 const READER_TOKENS = [
@@ -205,11 +212,19 @@ const MAX_DOMAINS = 30;
 const DOMAIN =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
+/**
+ * Who must be at the allowed domains: every person in the room (`room`, the
+ * default), or the author of each line (`author`).
+ */
+const ALLOWLIST_MODES = ["room", "author"] as const;
+type AllowlistMode = (typeof ALLOWLIST_MODES)[number];
+
 interface ChatSettings {
   /** The line said in a room the bot joins; null: none. */
   welcome: string | null;
-  /** Only lines from emails at these domains are answered; null: anyone's. */
+  /** Only emails at these domains are answered; null: anyone's. */
   allowedDomains: string[] | null;
+  allowlistMode: AllowlistMode;
 }
 
 export function chatSettingsOf(
@@ -224,6 +239,9 @@ export function chatSettingsOf(
     welcome: welcome ? welcome : null,
     // Stored, the list is never empty: an empty one is off.
     allowedDomains: credential?.[KEY.allowedDomains] ? domains : null,
+    // A credential saved before the mode existed checks the whole room.
+    allowlistMode:
+      credential?.[KEY.allowlistMode] === "author" ? "author" : "room",
   };
 }
 
@@ -374,11 +392,11 @@ async function roomTitle(
   }
 }
 
-/** How long the webhook waits for a line's author when the allowlist is on. */
-const AUTHOR_WAIT_MS = 1_500;
+/** How long the webhook waits for the allowlist's check of a line. */
+const ALLOWLIST_WAIT_MS = 1_500;
 
-/** Why a line's author wasn't found allowed: logged, never the author. */
-type AuthorVerdict =
+/** Why a line wasn't found allowed: logged, never who wrote it or who is in the room. */
+type AllowlistVerdict =
   | "allowed"
   | "not_allowed"
   | "no_reader"
@@ -387,41 +405,13 @@ type AuthorVerdict =
   | "timeout"
   | "error";
 
-/**
- * Whether the line's author has an email at one of `domains`. deco.chat's
- * events carry a display name only, so the line is read back with the
- * reader's token, which works only while the reader is in the room. Anything
- * but an author found allowed in time is a refusal: the allowlist fails
- * closed.
- */
-async function authorVerdict(
-  ctx: StudioContext,
-  target: ChannelTarget,
-  line: { room: string; thread: string; id: number },
-  domains: readonly string[],
-): Promise<AuthorVerdict> {
-  const lookup = asReader(ctx, target, async (token) => {
-    const page = await readMessages(token, line.room, {
-      thread: line.thread,
-      before: line.id + 1,
-      limit: 1,
-    });
-    return { author: page.messages.find((m) => m.id === line.id)?.author };
-  }).then(
-    (read): AuthorVerdict =>
-      !read
-        ? "no_reader"
-        : read.author === undefined
-          ? "not_found"
-          : emailAllowed(read.author, domains)
-            ? "allowed"
-            : "not_allowed",
-    (error: unknown): AuthorVerdict =>
-      error instanceof ReaderNotInRoom ? "reader_not_in_room" : "error",
-  );
+/** `lookup`, or `timeout` when it doesn't answer within `ALLOWLIST_WAIT_MS`. */
+async function inTime(
+  lookup: Promise<AllowlistVerdict>,
+): Promise<AllowlistVerdict> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<AuthorVerdict>((resolve) => {
-    timer = setTimeout(resolve, AUTHOR_WAIT_MS, "timeout");
+  const late = new Promise<AllowlistVerdict>((resolve) => {
+    timer = setTimeout(resolve, ALLOWLIST_WAIT_MS, "timeout");
   });
   try {
     return await Promise.race([lookup, late]);
@@ -430,34 +420,174 @@ async function authorVerdict(
   }
 }
 
-/** The welcome's `client_id`: deco.chat posts it once per bot and room. */
-function welcomeClientId(botId: string, room: string): string {
-  const id = `welcome-${botId}-${room}`;
-  return id.length <= 64
-    ? id
-    : `welcome-${createHash("sha256").update(`${botId}:${room}`).digest("hex").slice(0, 40)}`;
+/**
+ * `author` mode: whether the line's author has an email at one of
+ * `domains`. deco.chat's events carry a display name only, so the line is
+ * read back with the reader's token, which works only while the reader is in
+ * the room. Anything but an author found allowed in time is a refusal: the
+ * allowlist fails closed.
+ */
+function authorVerdict(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  line: { room: string; thread: string; id: number },
+  domains: readonly string[],
+): Promise<AllowlistVerdict> {
+  return inTime(
+    asReader(ctx, target, async (token) => {
+      const page = await readMessages(token, line.room, {
+        thread: line.thread,
+        before: line.id + 1,
+        limit: 1,
+      });
+      return { author: page.messages.find((m) => m.id === line.id)?.author };
+    }).then(
+      (read): AllowlistVerdict =>
+        !read
+          ? "no_reader"
+          : read.author === undefined
+            ? "not_found"
+            : emailAllowed(read.author, domains)
+              ? "allowed"
+              : "not_allowed",
+      (error: unknown): AllowlistVerdict =>
+        error instanceof ReaderNotInRoom ? "reader_not_in_room" : "error",
+    ),
+  );
 }
 
 /**
- * How long the webhook waits for the welcome to post: deco.chat counts a
- * delivery not answered in 3 seconds as failed. A slower post goes on.
+ * How long a room's answer is kept, and how often the bot says in a room
+ * that it doesn't answer there.
  */
-const WELCOME_WAIT_MS = 1_000;
+const ROOM_CHECK_TTL_MS = 60_000;
+/** Whether every person in the room is at the allowed domains, per domain list. */
+const roomChecks = roomCache<boolean>(ROOM_CHECK_TTL_MS);
+/** The rooms told, this minute, that the bot doesn't answer there. */
+const roomNotices = roomCache<true>(ROOM_CHECK_TTL_MS);
 
 /**
- * Says the welcome in the room as the bot, as `send_message` posts. Never
- * fails the delivery: a failure is logged.
+ * deco.chat's yes or no for the room, asked with the bot's token; null when
+ * it can't say (more domains than the route takes, no seat, a rate limit, an
+ * error), and the reader is asked instead.
  */
-async function sayWelcome(
+async function roomAllMatchAsBot(
   target: ChannelTarget,
   credential: NativeCredential,
   room: string,
-  text: string,
+  domains: readonly string[],
+): Promise<boolean | null> {
+  const id = credential[KEY.botId];
+  const token = credential[KEY.botToken];
+  if (!id || !token || domains.length > MAX_MEMBER_DOMAINS) return null;
+  try {
+    return await botRoomAllMatch(
+      { id, token },
+      room,
+      domains,
+      ALLOWLIST_WAIT_MS,
+    );
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: "channels_chat_members_check_failed",
+        connection_id: target.connectionId,
+        detail:
+          error instanceof ChannelRefusal
+            ? error.detail.slice(0, 300)
+            : error instanceof Error
+              ? error.message.slice(0, 300)
+              : "error",
+      }),
+    );
+    return null;
+  }
+}
+
+/**
+ * `room` mode: whether the room has at least one person and every person has
+ * an email at one of `domains`. Bots and webhooks (deco.chat's `.invalid`
+ * addresses) aren't people; a person's agent is in the room through that
+ * person. deco.chat is asked with the bot's token first, which answers only
+ * yes or no; when it can't say, the members are read with the reader's
+ * token. A yes or a no is kept a minute per room, also when it comes after
+ * the webhook stopped waiting. Anything else is a refusal: the allowlist
+ * fails closed.
+ */
+function roomVerdict(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  credential: NativeCredential,
+  room: string,
+  domains: readonly string[],
+): Promise<AllowlistVerdict> {
+  const key = `${roomKey(target, room)}:${[...domains].sort().join(",")}`;
+  const kept = roomChecks.get(key);
+  if (kept !== undefined) {
+    return Promise.resolve(kept ? "allowed" : "not_allowed");
+  }
+  const lookup = (async (): Promise<AllowlistVerdict> => {
+    let allMatch = await roomAllMatchAsBot(target, credential, room, domains);
+    if (allMatch === null) {
+      const members = await asReader(ctx, target, (token) =>
+        readMemberEmails(token, room, ALLOWLIST_WAIT_MS),
+      );
+      if (!members) return "no_reader";
+      const people = members.filter(
+        (email) => !email.trim().toLowerCase().endsWith(".invalid"),
+      );
+      allMatch =
+        people.length > 0 &&
+        people.every((email) => emailAllowed(email, domains));
+    }
+    roomChecks.set(key, allMatch);
+    return allMatch ? "allowed" : "not_allowed";
+  })().catch(
+    (error: unknown): AllowlistVerdict =>
+      error instanceof ReaderNotInRoom ? "reader_not_in_room" : "error",
+  );
+  return inTime(lookup);
+}
+
+/** What the bot says in a room where `room` mode keeps it from answering. */
+export const ROOM_NOT_ALLOWED_NOTICE =
+  "I don't answer in this room: someone in it isn't at one of the email domains this bot answers.";
+export const ROOM_UNCHECKED_NOTICE =
+  "I can't check who is in this room, so I don't answer here. Whoever set up this bot in Studio can connect a deco.chat reader who is a member of this room.";
+
+/** A `client_id` for a bot's line: `prefix` and a hash of `parts`, at most 64 characters. */
+function botClientId(prefix: string, ...parts: string[]): string {
+  return `${prefix}-${createHash("sha256").update(parts.join(":")).digest("hex").slice(0, 40)}`;
+}
+
+/** The welcome's `client_id`: deco.chat posts it once per bot and room. */
+function welcomeClientId(botId: string, room: string): string {
+  const id = `welcome-${botId}-${room}`;
+  return id.length <= 64 ? id : botClientId("welcome", botId, room);
+}
+
+/**
+ * How long the webhook waits for a line the bot says on its own (the
+ * welcome, a room's notice): deco.chat counts a delivery not answered in 3
+ * seconds as failed. A slower post goes on.
+ */
+const BOT_LINE_WAIT_MS = 1_000;
+
+/**
+ * Posts a line as the bot, as `send_message` posts. Never fails the
+ * delivery: a failure is logged as `failureEvent`.
+ */
+async function sayAsBot(
+  target: ChannelTarget,
+  credential: NativeCredential,
+  room: string,
+  post: (botId: string) => BotPost,
+  failureEvent: string,
 ): Promise<void> {
   const logFailure = (error: unknown) =>
     console.warn(
       JSON.stringify({
-        event: "channels_chat_welcome_failed",
+        event: failureEvent,
         connection_id: target.connectionId,
         detail:
           error instanceof ChannelRefusal
@@ -470,17 +600,14 @@ async function sayWelcome(
   let posted: Promise<unknown>;
   try {
     const bot = botOf(credential);
-    posted = botPost(bot, room, {
-      text,
-      client_id: welcomeClientId(bot.id, room),
-    }).catch(logFailure);
+    posted = botPost(bot, room, post(bot.id)).catch(logFailure);
   } catch (error) {
     logFailure(error);
     return;
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, WELCOME_WAIT_MS);
+    timer = setTimeout(resolve, BOT_LINE_WAIT_MS);
   });
   try {
     await Promise.race([posted, late]);
@@ -489,13 +616,62 @@ async function sayWelcome(
   }
 }
 
+/** Says the welcome in the room as the bot. */
+function sayWelcome(
+  target: ChannelTarget,
+  credential: NativeCredential,
+  room: string,
+  text: string,
+): Promise<void> {
+  return sayAsBot(
+    target,
+    credential,
+    room,
+    (botId) => ({ text, client_id: welcomeClientId(botId, room) }),
+    "channels_chat_welcome_failed",
+  );
+}
+
+/**
+ * Says, under the line, why the bot doesn't answer in this room: once a
+ * minute per room, so a busy room isn't flooded. A retry of the same line
+ * posts once (its `client_id`).
+ */
+async function sayNotAnswered(
+  target: ChannelTarget,
+  credential: NativeCredential,
+  line: { room: string; thread: string; id: number },
+  verdict: AllowlistVerdict,
+): Promise<void> {
+  const key = roomKey(target, line.room);
+  if (roomNotices.get(key)) return;
+  roomNotices.set(key, true);
+  await sayAsBot(
+    target,
+    credential,
+    line.room,
+    (botId) => ({
+      text:
+        verdict === "not_allowed"
+          ? ROOM_NOT_ALLOWED_NOTICE
+          : ROOM_UNCHECKED_NOTICE,
+      thread: line.thread,
+      reply_to: line.id,
+      client_id: botClientId("notice", botId, line.room, String(line.id)),
+    }),
+    "channels_chat_notice_failed",
+  );
+}
+
 /**
  * `chatEvents`, with the room's title on its row when the room is new to
  * Studio (an install, or the first line from a room Studio doesn't hold),
- * and the channel's reply settings applied: with an allowlist, a line whose
- * author isn't found allowed is dropped (the room's row stays), so no
- * trigger starts on it; with a welcome, a new room gets it, on an install
- * or on a first line that is answered.
+ * and the channel's reply settings applied: with an allowlist, a line that
+ * isn't found allowed (in `room` mode, a room with someone outside it; in
+ * `author` mode, a line from someone outside it) is dropped (the room's row
+ * stays), so no trigger starts on it, and in `room` mode the bot says why in
+ * the room; with a welcome, a new room gets it, on an install or on a first
+ * line that is answered.
  */
 async function handleDelivery(
   payload: unknown,
@@ -526,20 +702,27 @@ async function handleDelivery(
           id: Number(message.data.message.id),
         }
       : null;
+  const domains = settings.allowedDomains;
   const [title, verdict] = await Promise.all([
     isNew ? roomTitle(ctx, target, room, botId) : undefined,
-    line && settings.allowedDomains
-      ? authorVerdict(ctx, target, line, settings.allowedDomains)
-      : ("allowed" as const),
+    !line || !domains
+      ? ("allowed" as const)
+      : settings.allowlistMode === "room"
+        ? roomVerdict(ctx, target, credential, room, domains)
+        : authorVerdict(ctx, target, line, domains),
   ]);
   if (verdict !== "allowed") {
     console.warn(
       JSON.stringify({
         event: "channels_chat_line_not_answered",
         connection_id: target.connectionId,
+        mode: settings.allowlistMode,
         reason: verdict,
       }),
     );
+    if (line && settings.allowlistMode === "room") {
+      await sayNotAnswered(target, credential, line, verdict);
+    }
   }
   const answered = verdict === "allowed";
   if (settings.welcome && isNew && (installed || (line && answered))) {
@@ -1051,6 +1234,7 @@ const ACTIONS: Record<string, ChatAction> = {
           : null,
         welcome_message: settings.welcome,
         allowed_email_domains: settings.allowedDomains,
+        allowlist_mode: settings.allowlistMode,
       };
     },
   ),
@@ -1100,9 +1284,9 @@ const ACTIONS: Record<string, ChatAction> = {
   save_settings: action(
     {
       scope: "channels:manage",
-      args: ["welcome_message", "allowed_email_domains"],
+      args: ["welcome_message", "allowed_email_domains", "allowlist_mode"],
     },
-    `How the bot replies; each is off when null. \`welcome_message\`: a line (up to ${MAX_WELCOME} characters) the bot says in a room when it is added there, or on the room's first line it answers. \`allowed_email_domains\`: the bot answers only lines whose author's email is at one of these domains (exact, no subdomains). deco.chat's events carry no email, so each line is read back with the reader's login: with no reader, a reader outside the room, or any failure, the line isn't answered. Each argument left out keeps what is saved.`,
+    `How the bot replies; each is off when null. \`welcome_message\`: a line (up to ${MAX_WELCOME} characters) the bot says in a room when it is added there, or on the room's first line it answers. \`allowed_email_domains\`: the bot answers only emails at one of these domains (exact, no subdomains). \`allowlist_mode\` says whose: \`room\` (the default) answers only in a room where every person is at one of the domains (bots don't count; a person's agent counts as that person), asking deco.chat with the bot's token (up to ${MAX_MEMBER_DOMAINS} domains) and else with the reader's login, and the bot says in the room, at most once a minute, why it doesn't answer; \`author\` answers a line whose author is at one of them, read back with the reader's login. Either way, with no answer (no reader, a reader outside the room, any failure) the line isn't answered. Each argument left out keeps what is saved.`,
     z
       .object({
         welcome_message: z
@@ -1118,6 +1302,7 @@ const ACTIONS: Record<string, ChatAction> = {
           .max(MAX_DOMAINS)
           .nullable()
           .optional(),
+        allowlist_mode: z.enum(ALLOWLIST_MODES).optional(),
       })
       .strict(),
     async (ctx, target, args) => {
@@ -1137,6 +1322,9 @@ const ACTIONS: Record<string, ChatAction> = {
           ? [...new Set(domains)].join(",")
           : null;
       }
+      if (args.allowlist_mode !== undefined) {
+        changes[KEY.allowlistMode] = args.allowlist_mode;
+      }
       const settings = chatSettingsOf(
         await updateCredential(ctx, target, changes),
       );
@@ -1144,6 +1332,7 @@ const ACTIONS: Record<string, ChatAction> = {
         saved: true,
         welcome_message: settings.welcome,
         allowed_email_domains: settings.allowedDomains,
+        allowlist_mode: settings.allowlistMode,
       };
     },
   ),
