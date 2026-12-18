@@ -3306,6 +3306,7 @@ export class ChannelsStorage {
     connectionId: string;
     conversationId: string;
     fireAt: Date;
+    cron: string | null;
     maxPending: number;
     maxRecent: number;
     recentSince: Date;
@@ -3338,12 +3339,13 @@ export class ChannelsStorage {
         connection_id: input.connectionId,
         conversation_id: input.conversationId,
         fire_at: input.fireAt,
+        cron: input.cron,
       })
       .execute();
     return { id };
   }
 
-  /** Follow-ups due by `now` and not run yet, oldest first. */
+  /** One-off follow-ups due by `now` and not run yet, oldest first. */
   async dueFollowUps(now: Date, limit: number): Promise<DueFollowUp[]> {
     const rows = await this.db
       .selectFrom("channel_follow_ups as f")
@@ -3358,6 +3360,7 @@ export class ChannelsStorage {
         "f.fire_at",
       ])
       .where("f.fired_at", "is", null)
+      .where("f.cron", "is", null)
       .where("f.fire_at", "<=", now)
       .orderBy("f.fire_at")
       .limit(limit)

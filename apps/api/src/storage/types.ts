@@ -2117,6 +2117,8 @@ export interface ChannelFollowUpTable {
   connection_id: string;
   conversation_id: string;
   fire_at: ColumnType<Date, Date | string, never>;
+  /** A recurring one's schedule: it runs on its automation's cron trigger. */
+  cron: string | null;
   fired_at: ColumnType<Date | null, never, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }

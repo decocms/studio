@@ -71,8 +71,9 @@ import {
   virtualFileUrl,
   virtualMessages,
   eventReadSource,
-  isOwnAuthor,
 } from "./virtual";
+import { Cron } from "croner";
+import { syncTriggerCreated } from "@/automations/dbos-sync";
 import { normalizeMessages } from "../automations/normalize-messages";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
@@ -2325,60 +2326,57 @@ export const CHANNELS_ACTION_SEND = defineTool({
 /** At least this far ahead: a follow-up is not a way to send now. */
 const FOLLOW_UP_MIN_AHEAD_MS = 60_000;
 const FOLLOW_UP_MAX_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
-/** Pending per conversation, so an agent in a loop can't pile up turns. */
+/** A recurring follow-up's runs are at least this far apart. */
+const FOLLOW_UP_MIN_EVERY_MS = 12 * 60 * 60 * 1000;
+/** Pending per conversation, recurring ones included, so an agent in a loop
+ *  can't pile up turns. */
 const FOLLOW_UP_MAX_PENDING = 5;
 /** Scheduled per conversation in a week, fired or not: a follow-up's run
  *  can schedule the next one, and the chain has to end. */
 const FOLLOW_UP_MAX_WEEKLY = 10;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-/** Meta takes free text on a WhatsApp Cloud number only this long after the
- *  person's last message. */
-const CLOUD_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-/** When the person last wrote in a Cloud number's conversation, or null for
- *  another kind of account, where no window applies. */
-async function cloudWindowStart(
-  ctx: StudioContext,
-  origin: { organizationId: string; connectionId: string },
-  conversationId: string,
-): Promise<Date | "none" | null> {
-  const account = await ctx.storage.channels.actionTarget(
-    origin.organizationId,
-    origin.connectionId,
-  );
-  if (account?.kind !== "cloud") return null;
-  const { messages } = await ctx.storage.channels.listMessages(
-    origin.organizationId,
-    { connectionId: origin.connectionId, conversationId, limit: 50 },
-  );
-  // The number's own sends can come without an author.
-  const theirs = messages.find(
-    (m) =>
-      m.author_id !== null &&
-      !isOwnAuthor(account.source, account.externalId, m.author_id),
-  );
-  return theirs ? new Date(theirs.ts) : "none";
-}
 
 /** What the follow-up's run is told, as its automation's message. */
 function followUpInstruction(input: {
   note: string;
   scheduledAt: string;
-  at: string;
+  when: string;
+  connectionId: string;
+  conversationId: string;
 }): string {
   return [
-    `You said you would follow up in this channel conversation at ${input.at} (scheduled at ${input.scheduledAt}). What you said you'd bring:`,
+    `You said you would follow up in a channel conversation ${input.when} (scheduled at ${input.scheduledAt}). What you said you'd bring:`,
     "",
     input.note,
     "",
-    "Do it now, in a new message: send it with CHANNELS_ACTION_SEND (send_message to the conversation in the event data). Its latest messages are in the event data; read more with CHANNELS_MESSAGE_LIST. If the conversation shows it is no longer wanted, send nothing.",
+    `Do it now, in a new message: send it with CHANNELS_ACTION_SEND (send_message to conversation ${input.conversationId} through connection ${input.connectionId}). Read its latest messages first with CHANNELS_MESSAGE_LIST. If they show it is no longer wanted, send nothing.`,
   ].join("\n");
+}
+
+/** The cron's first run, refused when it has none or runs too often. */
+function recurringStart(every: string): Date {
+  let runs: Date[];
+  try {
+    runs = new Cron(every, { timezone: "UTC" }).nextRuns(4);
+  } catch {
+    throw new Error("`every` isn't a cron expression (5 fields, in UTC).");
+  }
+  const [first] = runs;
+  if (!first) throw new Error("`every` has no future runs.");
+  for (let i = 1; i < runs.length; i++) {
+    if (runs[i]!.getTime() - runs[i - 1]!.getTime() < FOLLOW_UP_MIN_EVERY_MS) {
+      throw new Error(
+        "A recurring follow-up runs at most every 12 hours: widen `every`.",
+      );
+    }
+  }
+  return first;
 }
 
 export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
   name: "CHANNELS_FOLLOW_UP_SCHEDULE",
   description:
-    "Schedule a message you will send to a channel conversation later. Never tell someone you will write back at a time (\"tomorrow at 9 I'll send you…\") without scheduling it here in the same turn. At `at`, a new chat of your agent starts with `note` and the conversation's latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead; a conversation holds 5 pending, and 10 scheduled in a week, at most. On a WhatsApp Cloud number `at` must fall within 24 hours of the person's last message, when Meta still takes a free message: if it can't, ask them to write you back then instead. `note` says what you promised, for a run that won't see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.",
+    'Schedule a message you will send to a channel conversation later, once (`at`) or on a schedule (`every`). Never tell someone you will write back at a time ("tomorrow at 9 I\'ll send you…", "every day at 9…") without scheduling it here in the same turn. Each time, a new chat of your agent starts with `note` and sends it through the channel; a one-off one also starts with the conversation\'s latest messages. `at` is an ISO time with its offset, from a minute to 30 days ahead. `every` is a cron in UTC (9:00 in Brasília is `0 12 * * *`), at most every 12 hours, and repeats until cancelled. A conversation holds 5 pending, and 10 scheduled in a week, at most. `note` says what you promised, for a run that won\'t see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.',
   annotations: {
     title: "Schedule a Channel Follow-up",
     readOnlyHint: false,
@@ -2386,16 +2384,21 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
     idempotentHint: false,
     openWorldHint: true,
   },
-  inputSchema: z.object({
-    connection_id: z.string().min(1).max(100),
-    conversation_id: z.string().min(1).max(512),
-    at: z.iso.datetime({ offset: true }),
-    note: z.string().trim().min(1).max(2000),
-  }),
+  inputSchema: z
+    .object({
+      connection_id: z.string().min(1).max(100),
+      conversation_id: z.string().min(1).max(512),
+      at: z.iso.datetime({ offset: true }).optional(),
+      every: z.string().trim().min(1).max(100).optional(),
+      note: z.string().trim().min(1).max(2000),
+    })
+    .refine((i) => (i.at === undefined) !== (i.every === undefined), {
+      message: "Give `at` for once or `every` for a schedule, not both.",
+    }),
   outputSchema: z.object({
     id: z.string(),
     automation_id: z.string(),
-    at: z.string(),
+    at: z.string().describe("When it first runs."),
   }),
   handler: async (input, ctx) => {
     const { org, scope } = await channelsRead(ctx);
@@ -2404,40 +2407,28 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
     }
     const userId = getUserId(ctx);
     if (!userId) throw new Error("Unable to determine user identity");
-    const at = new Date(input.at);
-    const ahead = at.getTime() - Date.now();
-    if (ahead < FOLLOW_UP_MIN_AHEAD_MS || ahead > FOLLOW_UP_MAX_AHEAD_MS) {
-      throw new Error(
-        "`at` must be between a minute and 30 days from now. To write now, use CHANNELS_ACTION_SEND.",
-      );
+    const at = input.every ? recurringStart(input.every) : new Date(input.at!);
+    if (!input.every) {
+      const ahead = at.getTime() - Date.now();
+      if (ahead < FOLLOW_UP_MIN_AHEAD_MS || ahead > FOLLOW_UP_MAX_AHEAD_MS) {
+        throw new Error(
+          "`at` must be between a minute and 30 days from now. To write now, use CHANNELS_ACTION_SEND.",
+        );
+      }
     }
-    const target = {
-      connectionId: input.connection_id,
-      conversationId: input.conversation_id,
-    };
     // Scheduled is cancellable: whoever can't delete automations can't make one.
     if (!(await ctx.access.can("AUTOMATION_DELETE"))) {
       throw new Error(
         "Scheduling a follow-up needs permission to delete automations, which is how one is cancelled.",
       );
     }
-    const origin = await eventReadSource(ctx, org.id, target);
-    if (!origin) {
+    const target = {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+    };
+    if (!(await eventReadSource(ctx, org.id, target))) {
       throw new Error(
         "You can't read that conversation through that connection: check both ids with CHANNELS_CONVERSATION_LIST.",
-      );
-    }
-    const windowStart = await cloudWindowStart(
-      ctx,
-      origin,
-      input.conversation_id,
-    );
-    if (
-      windowStart === "none" ||
-      (windowStart && at.getTime() > windowStart.getTime() + CLOUD_WINDOW_MS)
-    ) {
-      throw new Error(
-        `On this WhatsApp Cloud number a message can only be sent within 24 hours of the person's last message${windowStart === "none" ? "" : ` (until ${new Date(windowStart.getTime() + CLOUD_WINDOW_MS).toISOString()})`}: schedule it before then, or ask them to write you back.`,
       );
     }
     // The agent of the chat that promised it; Decopilot outside one.
@@ -2453,7 +2444,11 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
           followUpInstruction({
             note,
             scheduledAt: new Date().toISOString(),
-            at: at.toISOString(),
+            when: input.every
+              ? `on the schedule \`${input.every}\` (cron, UTC)`
+              : `at ${at.toISOString()}`,
+            connectionId: input.connection_id,
+            conversationId: input.conversation_id,
           }),
         ),
       ),
@@ -2469,6 +2464,7 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
       automationId: automation.id,
       ...target,
       fireAt: at,
+      cron: input.every ?? null,
       maxPending: FOLLOW_UP_MAX_PENDING,
       maxRecent: FOLLOW_UP_MAX_WEEKLY,
       recentSince: new Date(Date.now() - WEEK_MS),
@@ -2480,6 +2476,24 @@ export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
           ? `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`
           : `This conversation already had ${FOLLOW_UP_MAX_WEEKLY} follow-ups scheduled this week: wait for the person to write back.`,
       );
+    }
+    if (input.every) {
+      // A cron trigger like AUTOMATION_TRIGGER_ADD's, so the schedule shows
+      // and is edited on the automation; the sweep leaves it alone.
+      try {
+        const trigger = await ctx.storage.automations.addTrigger({
+          automation_id: automation.id,
+          type: "cron",
+          cron_expression: input.every,
+          next_run_at: at.toISOString(),
+        });
+        await syncTriggerCreated(trigger, automation);
+      } catch (err) {
+        await ctx.storage.automations.delete(automation.id, org.id);
+        throw new Error(
+          `Couldn't schedule it: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     return {
       id: followUp.id,

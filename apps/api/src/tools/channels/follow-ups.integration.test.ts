@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { sql } from "kysely";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import {
@@ -14,6 +15,8 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
+import { scheduleNameForTrigger } from "../../automations/dbos-sync";
+import { buildDbosConfig } from "../../dbos/config";
 import { createAutomationsStorage } from "../../storage/automations";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
@@ -72,6 +75,7 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
       connection_id: string;
       conversation_id: string;
       at: string;
+      every: string;
       note: string;
     }> = {},
     threadId?: string,
@@ -81,7 +85,9 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
       {
         connection_id: connectionId,
         conversation_id: CONVERSATION,
-        at: new Date(Date.now() + 9 * HOUR).toISOString(),
+        ...(input.every
+          ? {}
+          : { at: new Date(Date.now() + 9 * HOUR).toISOString() }),
         note: "The idea for the launch",
         ...input,
       },
@@ -124,9 +130,21 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
       },
     ]);
     threads = { thrd_dm: { virtual_mcp_id: "vir_dex" } };
+    // A recurring follow-up's cron trigger is a DBOS schedule.
+    DBOS.setConfig(
+      buildDbosConfig({
+        systemDatabaseUrl:
+          process.env.DATABASE_URL ??
+          "postgresql://postgres:postgres@localhost:5432/postgres",
+        poolSize: 4,
+        executorID: undefined,
+      }),
+    );
+    await DBOS.launch();
   });
 
   afterAll(async () => {
+    await DBOS.shutdown();
     await closeTestPgDatabase(database);
   });
 
@@ -223,49 +241,50 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
     await schedule({}, undefined, "AUTOMATION_RUN");
   });
 
-  it("on a WhatsApp Cloud number, stays within 24 hours of the person's last message", async () => {
-    const cloud = await channels.createConnection({
-      organizationId: ORG_ID,
-      source: "whatsapp",
-      externalId: "5511900000000",
+  it("a recurring one is the automation's cron trigger, which the sweep leaves alone", async () => {
+    await sql`DELETE FROM channel_follow_ups`.execute(database.db);
+    const out = await schedule({ every: "0 12 * * *" }, "thrd_dm");
+    expect(new Date(out.at).getUTCHours()).toBe(12);
+    const [trigger] = await automations.listTriggers(out.automation_id);
+    expect(trigger).toMatchObject({
+      type: "cron",
+      cron_expression: "0 12 * * *",
     });
-    if (!cloud) throw new Error("connection not created");
-    const id = cloud.connection.id;
-    await channels.recordSourceAccount(id, {
-      kind: "cloud",
-      ownerEmail: null,
+    const schedules = await DBOS.listSchedules({
+      scheduleNamePrefix: scheduleNameForTrigger(trigger!.id),
     });
-    const ago = (h: number) => new Date(Date.now() - h * HOUR);
-    await channels.ingest(ORG_ID, id, [
-      {
-        type: "message.upsert",
-        message: {
-          id: "c-1",
-          conversation_id: CONVERSATION,
-          ts: ago(2),
-          author_id: "5500000000001@s.whatsapp.net",
-          text: "me manda amanhã",
-        },
-      },
-      // The number's own answer, later, doesn't reopen the window.
-      {
-        type: "message.upsert",
-        message: {
-          id: "c-2",
-          conversation_id: CONVERSATION,
-          ts: ago(1),
-          author_id: "5511900000000@s.whatsapp.net",
-          text: "combinado",
-        },
-      },
-    ]);
-    const at = (h: number) => new Date(Date.now() + h * HOUR).toISOString();
-    await schedule({ connection_id: id, at: at(21) });
-    await expect(schedule({ connection_id: id, at: at(22.5) })).rejects.toThrow(
-      "within 24 hours of the person's last message",
+    expect(schedules).toHaveLength(1);
+    const automation = await automations.findById(out.automation_id, ORG_ID);
+    expect(automation?.virtual_mcp_id).toBe("vir_dex");
+    expect(JSON.stringify(automation?.messages)).toContain(CONVERSATION);
+    expect(
+      await channels.dueFollowUps(new Date(Date.now() + 40 * 24 * HOUR), 10),
+    ).toEqual([]);
+    // Still pending: it counts toward the conversation's 5.
+    expect(await pending()).toBe(1);
+  });
+
+  it("refuses a recurring one more often than every 12 hours, or not a cron, leaving nothing", async () => {
+    await sql`DELETE FROM channel_follow_ups`.execute(database.db);
+    const before = (await automations.list(ORG_ID)).length;
+    await expect(schedule({ every: "0 */6 * * *" })).rejects.toThrow(
+      "at most every 12 hours",
     );
-    // Another kind of account has no window.
-    await schedule({ at: at(30) });
+    await expect(schedule({ every: "every day at 9" })).rejects.toThrow(
+      "isn't a cron expression",
+    );
+    expect((await automations.list(ORG_ID)).length).toBe(before);
+    const parse = (extra: object) =>
+      CHANNELS_FOLLOW_UP_SCHEDULE.inputSchema.safeParse({
+        connection_id: connectionId,
+        conversation_id: CONVERSATION,
+        note: "x",
+        ...extra,
+      }).success;
+    expect(parse({})).toBe(false);
+    expect(
+      parse({ at: "2026-12-19T09:00:00-03:00", every: "0 12 * * *" }),
+    ).toBe(false);
   });
 
   it("drops a follow-up and its automation a day after it fired", async () => {
