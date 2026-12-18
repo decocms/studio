@@ -24,12 +24,11 @@ import type { Database } from "@/storage/types";
 import { buildOrgContext } from "@/tools/task-board/org-context";
 import { JiraClient } from "./client";
 import { settleWindowMs } from "./settle";
+import { type TriggerOutcome, triggerRunForSettledMove } from "./trigger";
 import {
   type IssueTransition,
   parseWebhookTransition,
-  type TriggerOutcome,
-  triggerRunForSettledMove,
-} from "./trigger";
+} from "./webhook-transition";
 
 /** Every five minutes. */
 const SWEEP_CRONTAB = "*/5 * * * *";

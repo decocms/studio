@@ -17,7 +17,7 @@ import {
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
 import { setJiraChannelRuntime } from "../../jira/dbos-jira-channel";
-import type { IssueTransition } from "../../jira/trigger";
+import type { IssueTransition } from "../../jira/webhook-transition";
 import { createAutomationsStorage } from "../../storage/automations";
 import { JiraIntegrationStorage } from "../../storage/jira-integrations";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
