@@ -2259,7 +2259,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_EVENT_LIST = defineTool({
   name: "CHANNELS_EVENT_LIST",
   description:
-    "List the events a channel connection emits, which a channel_event trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, and the JSON schema of the `params` that narrow it. On an `exclusive` event, each occurrence starts one automation: the one whose params match it most closely.",
+    "List the events a channel connection emits, which a channel_event trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, and the JSON schema of the `params` that narrow it. An event with `emitted: false` is declared but not emitted yet, and takes no trigger. On an `exclusive` event, each occurrence starts one automation: the one whose params match it most closely.",
   annotations: {
     title: "List Channel Events",
     readOnlyHint: true,
@@ -2275,6 +2275,9 @@ export const CHANNELS_EVENT_LIST = defineTool({
         label: z.string(),
         description: z.string(),
         exclusive: z.boolean(),
+        /** False while it is declared but not emitted yet: no trigger
+         *  can start on it. */
+        emitted: z.boolean(),
         params_schema: z.unknown(),
       }),
     ),
@@ -2291,6 +2294,7 @@ export const CHANNELS_EVENT_LIST = defineTool({
         label: e.label,
         description: e.description,
         exclusive: e.exclusive === true,
+        emitted: e.emitted !== false,
         params_schema: z.toJSONSchema(e.paramsSchema, { io: "input" }),
       })),
     };

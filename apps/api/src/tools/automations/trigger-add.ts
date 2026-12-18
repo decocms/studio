@@ -204,6 +204,11 @@ async function checkChannelEvent(
       } (CHANNELS_EVENT_LIST)`,
     );
   }
+  if (event.emitted === false) {
+    throw new Error(
+      `Channel connection ${input.connection_id} doesn't emit '${input.event_type}' yet`,
+    );
+  }
   const written = input.params ?? {};
   const parsed = event.paramsSchema.safeParse(written);
   if (!parsed.success) {
@@ -220,6 +225,11 @@ async function checkChannelEvent(
     );
   }
   const conversations = parsed.data.conversation_ids;
+  if (readScopeOf(ctx) && !Array.isArray(conversations)) {
+    throw new Error(
+      "This key reads only some conversations: name them in params.conversation_ids",
+    );
+  }
   await assertKeyReads(ctx, organizationId, {
     connection_ids: [input.connection_id],
     conversation_ids: Array.isArray(conversations)
@@ -341,14 +351,19 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       throw new Error(`This starter belongs to the built-in ${owner} for now.`);
     }
 
-    // A channel_event trigger's params are its event's; every other
+    // A channel_event trigger's params are its event's; a channel_message
+    // trigger takes none (its config is `channel_message`); every other
     // trigger's are text.
     const channelEventParams =
       input.type === "channel_event"
         ? await checkChannelEvent(ctx, organization.id, input)
         : null;
     let params: Record<string, string> | undefined;
-    if (input.params && input.type !== "channel_event") {
+    if (
+      input.params &&
+      input.type !== "channel_event" &&
+      input.type !== "channel_message"
+    ) {
       const text = TextParamsSchema.safeParse(input.params);
       if (!text.success) {
         throw new Error(`${input.type} trigger params take text values`);
