@@ -426,6 +426,7 @@ export const ANALYTICS_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
   "hmElements",
   "hmGrid",
   "hmScroll",
+  "hmScrollPx",
   "hmAttention",
   "hmSections",
   "hmValueSummary",

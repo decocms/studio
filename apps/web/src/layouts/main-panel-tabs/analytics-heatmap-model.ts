@@ -197,6 +197,9 @@ export interface HeatmapModel {
   grid: { fixed: boolean; xb: number; yb: number; clicks: number }[];
   /** hmScroll: views by max depth and the share that reached it (percent). */
   scroll: { depth: number; views: number; reachPct: number }[];
+  /** hmScrollPx: views by max depth in document px, in 100 px steps. Empty
+   *  until the site's tag sends pixels; the page then paints from `scroll`. */
+  scrollPx: { px: number; views: number }[];
   attention: { band: number; ds: number }[];
   sections: HeatSection[];
   /** Per element, keyed by `HeatElement.key`. Empty when the site sells nothing. */
@@ -297,6 +300,10 @@ export function parseHeatmap(data: Row): HeatmapModel {
       depth: num(r.depth),
       views: num(r.views),
       reachPct: num(r.reach_pct),
+    })),
+    scrollPx: rows(data.hmScrollPx).map((r) => ({
+      px: num(r.px),
+      views: num(r.views),
     })),
     attention: rows(data.hmAttention).map((r) => ({
       band: num(r.band),
@@ -545,6 +552,8 @@ type ViewMessage =
       x?: number;
       y?: number;
       pct?: number;
+      /** Share of views that scrolled this far, when the page has it in pixels. */
+      reach?: number;
     }
   | { t: "select"; key: string };
 
@@ -585,6 +594,7 @@ export function readViewMessage(
         x: typeof d.x === "number" ? d.x : undefined,
         y: typeof d.y === "number" ? d.y : undefined,
         pct: typeof d.pct === "number" ? d.pct : undefined,
+        reach: typeof d.reach === "number" ? d.reach : undefined,
       };
     case "select":
       return typeof d.key === "string" ? { t: "select", key: d.key } : null;
@@ -615,6 +625,7 @@ export function viewData(
     // The coordinate grid holds every click, not one type: only the "all" map uses it.
     grid: o.type === "all" ? m.grid : [],
     depth: m.scroll.map((r) => ({ depth: r.depth, views: r.views })),
+    depthPx: m.scrollPx,
     attention: m.attention,
     sections: m.sections.map((s) => ({
       root: s.root,
