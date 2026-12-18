@@ -288,7 +288,7 @@ func expandUntrackedDirs(repoDir string, paths []string) []string {
 	return out
 }
 
-// transientPushErrors mirrors setup.transientErrors: the network failures a
+// transientPushErrors mirrors transientNetworkErrors: the network failures a
 // retry can plausibly outlive, as opposed to an auth/permission/protected-branch
 // rejection where retrying wastes the shutdown-sync window for nothing.
 var transientPushErrors = []string{

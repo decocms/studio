@@ -130,5 +130,12 @@
  * widens what `evaluateStore:*` and `evaluateOrgTraffic:*` record with the
  * alerts that step starts the `alert_opened` automations of. An in-flight v18
  * tick strands; the next tick reads the same lake.
+ *
+ * Version 20 adds `channelSegmentPumpWorkflow`, the debounced delivery of a
+ * `channel_message` segment's turns to its thread. Like 14, 16 and 18, a new
+ * workflow needs the bump only because the source guard keys on the fileset;
+ * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
+ * file changes too, but only to export the model resolution its prepare step
+ * already ran: the same steps, recording the same output.
  */
-export const DBOS_WORKFLOW_VERSION = "19";
+export const DBOS_WORKFLOW_VERSION = "20";

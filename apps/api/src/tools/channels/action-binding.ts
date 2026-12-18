@@ -15,7 +15,13 @@ import {
 } from "@decocms/shared/organization/home-mount";
 import { CHANNEL_SOURCES, providerOf } from "./provider";
 
-export type ActionScope = "channels:send" | "channels:manage";
+/**
+ * What running an action takes. `channels:read` is a live read at the
+ * source (a Jira issue's transitions, a search); it runs for whoever runs
+ * `channels:send` actions, so it opens nothing new. Unrelated to the
+ * `channels:read` tool capability, whose name it only shares.
+ */
+export type ActionScope = "channels:send" | "channels:read" | "channels:manage";
 
 /**
  * A file the caller names by its path in its own organization's files:
@@ -47,6 +53,8 @@ export interface ActionSpec {
    * names the message of it the action is about, and must be given. `shape`
    * leaves out ids the worker would send through some other account;
    * `shapeOn` lets more through on an account of the hub's kind it names.
+   * `root` is the shape of a thread's root message id: the message named
+   * must be one.
    */
   conversation?: {
     arg: string;
@@ -54,6 +62,7 @@ export interface ActionSpec {
     message?: string;
     shape?: RegExp;
     shapeOn?: Record<string, RegExp>;
+    root?: RegExp;
   };
   /**
    * The argument naming a queued message, which must be one the account
@@ -74,6 +83,13 @@ export interface ActionSpec {
   };
   /** A file the caller may name by path; its worker arguments stay Studio's. */
   file?: FileArg;
+  /**
+   * Run only from a virtual connection (a channel added with a key), never
+   * by a member nor with the key alone. The key's scope is the whole
+   * authorization: the conversation must be one the key reads, and the
+   * worker takes who acts from it. No organization is sent.
+   */
+  virtualOnly?: true;
   /** What else a caller may set. */
   args: readonly string[];
   /**
@@ -262,6 +278,11 @@ export function bindAction(
     );
   }
   const spec = actionOf(source, tool);
+  if (spec.virtualOnly && !share) {
+    throw new Error(
+      `'${tool}' runs only from a channel added in the organization whose conversation it is.`,
+    );
+  }
   const file = spec.file;
   if (
     file &&
@@ -310,6 +331,7 @@ export function bindAction(
       message: messageArg,
       shape,
       shapeOn,
+      root,
     } = spec.conversation;
     const named = forward[arg];
     if (typeof named !== "string" || named.length === 0) {
@@ -327,6 +349,9 @@ export function bindAction(
     if (id !== undefined || messageArg) {
       if (typeof id !== "string" || !id) {
         throw new Error(`'${idArg}' must be a message id.`);
+      }
+      if (root && !root.test(id)) {
+        throw new Error(`'${idArg}' must name a thread's root message.`);
       }
       messageId = id;
     }
@@ -532,12 +557,19 @@ export function listedActions(
   {
     share = false,
     kind = null,
-  }: { share?: boolean; kind?: string | null } = {},
+    virtual = false,
+  }: {
+    share?: boolean;
+    kind?: string | null;
+    /** A virtual connection's list: the only one with `virtualOnly` tools. */
+    virtual?: boolean;
+  } = {},
 ) {
   return tools.flatMap((tool) => {
     const spec = entryOf(source, tool.name);
     if (typeof spec !== "object") return [];
     if (share && !spec.share) return [];
+    if (spec.virtualOnly && !virtual) return [];
     return [
       {
         name: tool.name,
@@ -557,14 +589,25 @@ export function listedActions(
 /** What a share key learns of a send: its outcome, never the sending account. */
 export function shareSendResult(result: unknown): Record<string, unknown> {
   if (typeof result !== "object" || result === null) return {};
-  const { id, status, eta_seconds, ok }: Record<string, unknown> = {
-    ...result,
-  };
+  const {
+    id,
+    status,
+    eta_seconds,
+    ok,
+    invites_left,
+    link,
+  }: Record<string, unknown> = { ...result };
   return {
     ...(typeof id === "number" || typeof id === "string" ? { id } : {}),
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
     ...(typeof ok === "boolean" ? { ok } : {}),
+    // How many invites the founder has left (`invite`); null: no limit.
+    ...(typeof invites_left === "number" || invites_left === null
+      ? { invites_left }
+      : {}),
+    // A preview's short link (`preview_link`), the worker's public /p/ page.
+    ...(typeof link === "string" ? { link } : {}),
   };
 }
 

@@ -22,10 +22,32 @@ import type {
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { z } from "zod";
+import {
+  MCP_OAUTH_CALLBACK_PATH,
+  MCP_OAUTH_CLIENT_NAME,
+  OAUTH_CLIENT_METADATA_PATH,
+} from "@decocms/shared/oauth-client-metadata";
 import { resolveStudioUrl } from "./studio-url";
 
 function getOAuthRedirectOrigin(): string {
   return window.location.origin;
+}
+
+/**
+ * The URL client_id to offer authorization servers that support client ID
+ * metadata documents. The document this origin serves lists only the default
+ * callback, the SDK takes only HTTPS URLs, and an authorization server cannot
+ * fetch a local host, so any other setup (a custom callback, local dev)
+ * registers dynamically instead. Deployments that do not publish the document
+ * hide CIMD support in the proxied metadata, which also leads to registration.
+ */
+function clientMetadataUrlFor(redirectUrl: string): string | undefined {
+  const origin = getOAuthRedirectOrigin();
+  return origin.startsWith("https://") &&
+    !isLocalDev() &&
+    redirectUrl === `${origin}${MCP_OAUTH_CALLBACK_PATH}`
+    ? `${origin}${OAUTH_CLIENT_METADATA_PATH}`
+    : undefined;
 }
 
 /**
@@ -171,6 +193,7 @@ class McpOAuthProvider implements OAuthClientProvider {
   private _windowMode: OAuthWindowMode;
   private _serverUrl: string;
   private _returnTo: string | undefined;
+  readonly clientMetadataUrl: string | undefined;
 
   // In-memory storage for OAuth flow data
   private _state: string | null = null;
@@ -180,7 +203,9 @@ class McpOAuthProvider implements OAuthClientProvider {
 
   constructor(options: McpOAuthProviderOptions) {
     this._redirectUrl =
-      options.callbackUrl ?? `${getOAuthRedirectOrigin()}/oauth/callback`;
+      options.callbackUrl ??
+      `${getOAuthRedirectOrigin()}${MCP_OAUTH_CALLBACK_PATH}`;
+    this.clientMetadataUrl = clientMetadataUrlFor(this._redirectUrl);
     this._windowMode = options.windowMode ?? "popup";
     this._serverUrl = options.serverUrl;
     this._returnTo = options.returnTo;
@@ -197,7 +222,7 @@ class McpOAuthProvider implements OAuthClientProvider {
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
-      client_name: options.clientName ?? "@decocms/studio MCP client",
+      client_name: options.clientName ?? MCP_OAUTH_CLIENT_NAME,
       // Only include scope if explicitly provided - some servers have their own scope requirements
       ...(scopeStr && { scope: scopeStr }),
     };

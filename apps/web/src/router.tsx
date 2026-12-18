@@ -71,7 +71,7 @@ const loginRoute = createRoute({
     z.object({
       // Regular login redirect
       next: z.string().optional(),
-      // OAuth flow params (passed by Better Auth MCP plugin)
+      // OAuth flow params (passed by Better Auth's OAuth provider or the CLI)
       client_id: z.string().optional(),
       redirect_uri: z.string().optional(),
       response_type: z.string().optional(),

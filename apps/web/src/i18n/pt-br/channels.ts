@@ -45,6 +45,93 @@ export const channels = {
   "channels.form.name": "Nome (opcional)",
   "channels.form.submit": "Conectar",
   "channels.form.submitting": "Conectando…",
+  "channels.jira.formDescription":
+    "O Studio lê o site do Jira por conta própria, com o API token de uma conta Atlassian. Nenhum worker ou token para configurar.",
+  "channels.jira.siteUrl": "Site do Jira",
+  "channels.jira.email": "E-mail da conta Atlassian",
+  "channels.jira.apiToken": "API token",
+  "channels.jira.apiTokenHint":
+    "O Studio lê os boards e as issues que essa conta enxerga.",
+  "channels.jira.createToken": "Criar um API token",
+  "channels.jira.boardsTitle": "{name} está conectado",
+  "channels.jira.boardsDescription":
+    "Escolha os boards a trazer. Cada board vira uma conversa, e cada issue uma thread com seus comentários, anexos e mudanças.",
+  "channels.jira.backfillTitle": "Backfill",
+  "channels.jira.backfillDescription":
+    "Leia de novo as issues de um board, até onde você escolher. Um board recém-escolhido já recebe seus últimos 90 dias.",
+  "channels.jira.noBoards": "Nenhum board escolhido ainda.",
+  "channels.jira.backfillDays": "Até quando",
+  "channels.jira.lastDays": "Últimos {days} dias",
+  "channels.jira.backfill": "Backfill",
+  "channels.jira.backfillStarted":
+    "Backfill de {name} iniciado: os últimos {days} dias",
+  "channels.jira.webhook.title": "Atualizações instantâneas (webhook)",
+  "channels.jira.webhook.description":
+    "Opcional. Sem ele, o Studio pega as mudanças na próxima varredura; com ele, elas chegam em segundos.",
+  "channels.jira.webhook.url": "URL do webhook",
+  "channels.jira.webhook.secret": "Secret",
+  "channels.jira.webhook.noIntegration":
+    "Este site do Jira não tem mais credencial: conecte-o de novo.",
+  "channels.jira.webhook.secretAdmins":
+    "Só um owner ou admin desta organização vê o secret.",
+  "channels.jira.webhook.step1":
+    "No Jira, abra Settings (ícone de engrenagem) → System → WebHooks. Requer um admin do Jira.",
+  "channels.jira.webhook.step2":
+    "Clique em “Create a WebHook” e cole a URL acima.",
+  "channels.jira.webhook.step3": "Cole o secret acima no campo “Secret”.",
+  "channels.jira.webhook.step4": "Em Events, marque:",
+  "channels.jira.webhook.eventsIssue": "Issue: created, updated, deleted",
+  "channels.jira.webhook.eventsComment": "Comment: created, updated, deleted",
+  "channels.jira.webhook.eventsAttachment": "Attachment: created, deleted",
+  "channels.jira.webhook.step5":
+    "Salve. Depois da primeira entrega assinada, o Studio recusa as que vierem sem assinatura.",
+  "channels.chat.formDescription":
+    "O Studio recebe o que é enviado a um bot do deco.chat e lê as salas dele. Em seguida você recebe a URL de webhook para instalar o bot.",
+  "channels.chat.setupTitle": "Bot do deco.chat",
+  "channels.chat.setupDescription":
+    "Este canal é um bot. Cada sala em que ele está instalado vira uma conversa aqui.",
+  "channels.chat.botLabel": "Bot",
+  "channels.chat.botSaved": "Salvo · {id}",
+  "channels.chat.botNotSaved": "Ainda não salvo",
+  "channels.chat.readerLabel": "Leitor",
+  "channels.chat.readerOn": "Conectado",
+  "channels.chat.readerOff": "Não conectado",
+  "channels.chat.webhookUrl": "URL de webhook",
+  "channels.chat.step1":
+    "No deco.chat, adicione um bot a uma sala e cole a URL de webhook acima.",
+  "channels.chat.step2":
+    "O deco.chat mostra o id, o token e o segredo de assinatura do bot uma única vez. Cole-os abaixo.",
+  "channels.chat.step3":
+    "Mencione o bot na sala: a sala aparece aqui com essa mensagem.",
+  "channels.chat.replaceTitle": "Trocar as credenciais do bot",
+  "channels.chat.replaceDescription":
+    "Quando o deco.chat der ao bot um novo token ou segredo de assinatura, salve-os aqui.",
+  "channels.chat.botId": "Id do bot",
+  "channels.chat.botToken": "Token do bot",
+  "channels.chat.signingSecret": "Segredo de assinatura",
+  "channels.chat.secretHint":
+    "Guardado criptografado e nunca mais mostrado. O segredo tem pelo menos 32 caracteres.",
+  "channels.chat.saveBot": "Salvar bot",
+  "channels.chat.replaceBot": "Trocar",
+  "channels.chat.saving": "Salvando…",
+  "channels.chat.botSavedToast": "Bot salvo",
+  "channels.chat.readerTitle": "Leitor",
+  "channels.chat.readerDescription":
+    "O Studio lê cada sala ao vivo, como o leitor a vê no deco.chat. Sem leitor, uma sala mostra só as mensagens enviadas ao bot.",
+  "channels.chat.readerConnectedBy": "Conectado por {name} {time}",
+  "channels.chat.readerConnectedByName": "Conectado por {name}",
+  "channels.chat.readerConnectedAt": "Conectado {time}",
+  "channels.chat.readerNone": "Nenhum leitor conectado",
+  "channels.chat.readerLinkHint":
+    "Entre no deco.chat como a pessoa cujas salas o Studio lê. O link vale por 10 minutos.",
+  "channels.chat.readerOpenLink": "Abrir o link de login",
+  "channels.chat.connectReader": "Conectar leitor",
+  "channels.chat.reconnectReader": "Conectar outro leitor",
+  "channels.chat.disconnectReader": "Desconectar leitor",
+  "channels.chat.disconnectTitle": "Desconectar o leitor?",
+  "channels.chat.disconnectDescription":
+    "O Studio esquece o login do leitor no deco.chat. As salas mostram só as mensagens enviadas ao bot até alguém conectar de novo.",
+  "channels.chat.readerDisconnected": "Leitor desconectado",
   "channels.token.title": "{name} está conectado",
   "channels.token.rotatedTitle": "Novo token para {name}",
   "channels.token.description":

@@ -108,7 +108,8 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T | null> {
  * Service-to-service routes for the channels service (bots in Slack,
  * Discord…). It can open a link for a channel account to be connected (or
  * pass the claim `id` as `?claim=` on a connect-app or connect-repo link), ask
- * for a token that acts as the person behind a connected account, and
+ * for a token that acts as the person behind a connected account, mint the
+ * ingestion token of a connection of this organization linked in the hub, and
  * disconnect accounts of this organization. It can never connect an account
  * to a user: only that user does, signed in (CHANNEL_ACCOUNT_CONNECT).
  */
@@ -187,6 +188,25 @@ export const createChannelAccountServiceRoutes = () => {
       user: { id: user.id, email: user.email, name: user.name },
       orgs,
     });
+  });
+
+  // Here `account_id` is the channel's own account (a WhatsApp number), not a
+  // person's. The token it had stops working at once.
+  app.post("/internal/channel-accounts/ingestion-token", async (c) => {
+    const ctx = c.get("studioContext");
+    const org = ctx.organization;
+    if (!org?.id) {
+      return c.json({ error: "Organization context required" }, 403);
+    }
+    const input = await body(c, channelAccountTokenBodySchema);
+    if (!input) return c.json({ error: "Invalid request" }, 400);
+    const token = await ctx.storage.channels.rotateLinkedToken(
+      org.id,
+      input.channel,
+      input.account_id,
+    );
+    // The same answer for an unknown, unlinked, virtual or native connection.
+    return token ? c.json({ token }) : c.json({ error: "not_found" }, 404);
   });
 
   app.delete("/internal/channel-accounts", async (c) => {

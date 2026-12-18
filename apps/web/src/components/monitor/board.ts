@@ -73,21 +73,46 @@ export interface MonitoredStore {
   day?: OrderMonitorDay;
 }
 
-export type ImpactMetric = "orders" | "errors" | "latency";
-export interface Impact {
-  metric: ImpactMetric;
-  /** Relative change, the hour after vs the hour before. */
-  change: number;
+export interface UnreadStore {
+  store: OrderMonitorStore;
+  /** Why its day couldn't be read. */
+  message: string;
 }
 
-export type DeployVerdict =
-  | "regression"
-  | "improvement"
-  | "neutral"
-  | "settling"
-  /** Nothing to measure it against: no store behind it, or not on the day shown. */
-  | "unmeasured";
+/**
+ * Splits stores by whether their day is missing because its read failed. Such a
+ * store leaves the totals and gets its own notice, so one broken store never
+ * blanks the others; one still loading stays readable. A failed refresh keeps
+ * the day already read, unless midnight passed: that day isn't today's anymore.
+ */
+export function splitUnreadStores(
+  stores: readonly OrderMonitorStore[],
+  reads: readonly (
+    | {
+        error: Error | null;
+        data?: Pick<OrderMonitorDay, "date" | "timezone">;
+      }
+    | undefined
+  )[],
+  /** The instant "today" is read at; null on a past day, which doesn't move. */
+  now: Date | null,
+): { readable: OrderMonitorStore[]; unread: UnreadStore[] } {
+  const readable: OrderMonitorStore[] = [];
+  const unread: UnreadStore[] = [];
+  stores.forEach((store, i) => {
+    const { error, data } = reads[i] ?? {};
+    const kept =
+      data &&
+      (!now ||
+        data.date ===
+          now.toLocaleDateString("en-CA", { timeZone: data.timezone }));
+    if (error && !kept) unread.push({ store, message: error.message });
+    else readable.push(store);
+  });
+  return { readable, unread };
+}
 
+export type ImpactMetric = "orders" | "errors" | "latency";
 /** A deploy ships a version; a rollout moves traffic between versions. */
 export type ChangeKind = "deploy" | "rollout";
 
@@ -100,13 +125,7 @@ export interface Deploy {
   at: string;
   message: string;
   author: string;
-  impact: Impact[];
-  verdict: DeployVerdict;
   task: { keySeq: number } | null;
-  /** Orders per 5 minutes from an hour before to an hour after. */
-  around: number[] | null;
-  /** When a settling deploy's hour after is in, when that isn't an hour after `at`. */
-  settlesAt?: string;
 }
 
 export type Signal =
@@ -433,6 +452,8 @@ export interface MonitorBoard {
   /** Today's purchases by device, from the sites' analytics. */
   devices: SiteTrafficDay["devices"] | null;
   stores: MonitoredStore[];
+  /** Stores whose day failed to load, kept out of the totals. */
+  unreadStores: UnreadStore[];
   deploys: Deploy[] | null;
   /** Every deploy and rollout of the last two weeks, oldest first. */
   deployHistory: Deploy[] | null;
@@ -485,72 +506,3 @@ export const storeTimezone = (store: OrderMonitorStore) =>
 
 export const sum = (values: readonly (number | null)[]) =>
   values.reduce<number>((total, value) => total + (value ?? 0), 0);
-
-const HOUR_MS = 3_600_000;
-/** Fewer orders than this in an hour and a change in the next is noise. */
-const MIN_ORDERS = 10;
-/** How far orders move, against the same hours a week earlier, to count. */
-const VERDICT_THRESHOLD = 0.2;
-
-/** One store's day of hourly orders, as the order monitor gives it. */
-export interface StoreHours {
-  /** The store's local midnight, epoch ms. */
-  start: number;
-  /** Fully elapsed 15-minute buckets. */
-  done: number;
-  today: readonly (number | null)[];
-  w1: readonly number[];
-}
-
-/**
- * What a deploy did to orders: the full hour after it against the full hour
- * before, over the same two hours a week earlier, so the day's own curve
- * doesn't read as the deploy's doing.
- */
-// ponytail: hourly buckets and one reference week; 15-minute buckets and more reference days if verdicts read noisy.
-export function measureDeploy(
-  at: number,
-  stores: readonly StoreHours[],
-): Pick<Deploy, "verdict" | "impact" | "settlesAt"> {
-  const unmeasured: Pick<Deploy, "verdict" | "impact"> = {
-    verdict: "unmeasured",
-    impact: [],
-  };
-  if (stores.length === 0) return unmeasured;
-  let before = 0;
-  let after = 0;
-  let weekBefore = 0;
-  let weekAfter = 0;
-  let settlesAt = 0;
-  for (const s of stores) {
-    const h = Math.floor((at - s.start) / HOUR_MS);
-    if (h < 1 || h > 22) return unmeasured;
-    if (h + 1 >= Math.floor(s.done / 4)) {
-      settlesAt = Math.max(settlesAt, s.start + (h + 2) * HOUR_MS);
-    }
-    before += s.today[h - 1] ?? 0;
-    after += s.today[h + 1] ?? 0;
-    weekBefore += s.w1[h - 1] ?? 0;
-    weekAfter += s.w1[h + 1] ?? 0;
-  }
-  if (settlesAt > 0) {
-    return {
-      verdict: "settling",
-      impact: [],
-      settlesAt: new Date(settlesAt).toISOString(),
-    };
-  }
-  if (before < MIN_ORDERS || weekBefore < MIN_ORDERS || weekAfter === 0) {
-    return unmeasured;
-  }
-  const change = after / before / (weekAfter / weekBefore) - 1;
-  return {
-    verdict:
-      change <= -VERDICT_THRESHOLD
-        ? "regression"
-        : change >= VERDICT_THRESHOLD
-          ? "improvement"
-          : "neutral",
-    impact: [{ metric: "orders", change }],
-  };
-}

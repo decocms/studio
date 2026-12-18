@@ -170,6 +170,18 @@ export const PlanObjectiveSchema = z.object({
 
 export type PlanObjective = z.infer<typeof PlanObjectiveSchema>;
 
+/** Whether the org lets Studio ingest its stores' data, and who decided. */
+export const IngestionConsentSchema = z.object({
+  granted: z.boolean(),
+  by: z
+    .string()
+    .nullable()
+    .describe("User id; null for an org ingesting before consent was asked."),
+  at: z.string().datetime(),
+});
+
+export type IngestionConsent = z.infer<typeof IngestionConsentSchema>;
+
 /**
  * Org-level boolean toggles, stored in the `organization_settings.flags`
  * jsonb bag. THE single source of truth: adding a flag is one line here —

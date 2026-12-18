@@ -1303,9 +1303,6 @@ export const sandbox = {
     "Mostrar o salvamento antes do commit",
   "sandbox.cmsSettings.backgroundCommit.description":
     "O preview mostra cada edição assim que o Studio a recebe, e ela chega à branch alguns segundos depois. Vale para todos os projetos desta organização.",
-  "sandbox.cmsSettings.pullRequestDrafts.label": "Drafts de pull request",
-  "sandbox.cmsSettings.pullRequestDrafts.description":
-    "Abrir um pull request pelo seletor de versões edita o conteúdo dele no preview do próprio pull request, sem iniciar um sandbox.",
   "sandbox.cmsSettings.fastPreviewInPlace.description":
     "Atualiza as edições no lugar, sem esperar o salvamento — bem mais rápido, mas só funciona em sites que têm a rota /live/previews.",
   "sandbox.cmsSettings.mobileApp.label": "App mobile (Eitri)",

@@ -147,6 +147,11 @@ const NOT_MOVED = new Set([
  */
 const REVOKED = new Set([
   "public.session",
+  "public.oauthClient",
+  "public.oauth2AccessToken",
+  "public.oauthRefreshToken",
+  "public.oauth2Consent",
+  // Tables of the OAuth plugin Better Auth 1.7 removed; kept until dropped.
   "public.oauthAccessToken",
   "public.oauthConsent",
   "public.oauthApplication",

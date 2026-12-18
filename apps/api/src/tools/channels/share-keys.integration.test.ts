@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { organization } from "@decocms/better-auth/plugins";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey } from "better-auth/plugins";
+import { apiKey } from "@better-auth/api-key";
+import { organization } from "better-auth/plugins";
 import { sql } from "kysely";
 import {
   apiKeyForSessionCall,
@@ -42,6 +42,7 @@ import {
   CHANNELS_SHARE_KEY_LIST,
   CHANNELS_SHARE_KEY_REVOKE,
 } from "./index";
+import { API_KEY_SCHEMA_OPTIONS } from "../../auth/schema-options";
 
 /**
  * Share keys through the tools: a key with `metadata.channelsScope` reads
@@ -425,6 +426,34 @@ describe("channels share keys", () => {
       channelsScope: { labelValueIds: [acmeValueId], visibility: "external" },
     });
     expect(data?.metadata).not.toHaveProperty("channelsScope.canSend");
+    expect(data?.metadata).not.toHaveProperty("channelsScope.events");
+  });
+
+  it("creates a key that starts automations only when asked to", async () => {
+    await CHANNELS_SHARE_KEY_CREATE.handler(
+      { name: "acme events", label_value_ids: [acmeValueId], events: true },
+      makeCtx("CHANNELS_SHARE_KEY_CREATE", owner),
+    );
+    const data = created.at(-1);
+    expect(data?.metadata).toMatchObject({
+      channelsScope: {
+        labelValueIds: [acmeValueId],
+        visibility: "external",
+        events: true,
+      },
+    });
+    expect(data?.metadata).not.toHaveProperty("channelsScope.canSend");
+    expect(data?.permissions).toEqual({
+      self: [
+        "CHANNELS_CONNECTION_LIST",
+        "CHANNELS_CONNECTION_GET",
+        "CHANNELS_CONVERSATION_LIST",
+        "CHANNELS_MESSAGE_LIST",
+        "CHANNELS_MESSAGE_SEARCH",
+        "CHANNELS_LABEL_LIST",
+        "CHANNELS_MESSAGE_FEED",
+      ],
+    });
   });
 
   it("creates a key that also sends only when asked to", async () => {
@@ -743,6 +772,7 @@ describe("channels share keys", () => {
       plugins: [
         organization(),
         apiKey({
+          ...API_KEY_SCHEMA_OPTIONS,
           enableMetadata: true,
           enableSessionForAPIKeys: true,
           customAPIKeyGetter: apiKeyForSessionCall,

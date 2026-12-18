@@ -10,7 +10,10 @@ import {
   errorFinishChunks,
   interactiveToolHook,
   planModeStudioCliHook,
+  backgroundWaitsHook,
+  waitsInForeground,
   isTransientProviderRejection,
+  linkedPlanAuthRetryError,
   mcpServersFor,
   memorySettings,
   skillOverrides,
@@ -613,6 +616,59 @@ describe("mcpServersFor", () => {
   });
 });
 
+describe("linkedPlanAuthRetryError", () => {
+  const retry = (error_status: number | null, error = "unknown") =>
+    ({
+      type: "system",
+      subtype: "api_retry",
+      attempt: 1,
+      max_retries: 10,
+      retry_delay_ms: 500,
+      error_status,
+      error,
+    }) as unknown as Parameters<typeof linkedPlanAuthRetryError>[0];
+  const copilot = { ANTHROPIC_BASE_URL: "https://api.githubcopilot.com" };
+  const claudePlan = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-example" };
+
+  test("stops at the first 401 retry on a linked Copilot or Claude plan", () => {
+    const text = linkedPlanAuthRetryError(retry(401), copilot);
+    // Studio's isPlanAuthRejection keys on both of these.
+    expect(text).toContain("401");
+    expect(text).toContain("authentication_error");
+    expect(text).toContain("GitHub Copilot");
+    expect(
+      linkedPlanAuthRetryError(
+        retry(null, "authentication_failed"),
+        claudePlan,
+      ),
+    ).toContain("(Claude)");
+  });
+
+  test("lets the CLI retry anything else", () => {
+    expect(linkedPlanAuthRetryError(retry(429), copilot)).toBeNull();
+    expect(linkedPlanAuthRetryError(retry(529), claudePlan)).toBeNull();
+    expect(linkedPlanAuthRetryError(retry(null), copilot)).toBeNull();
+  });
+
+  test("leaves the org's own key alone", () => {
+    expect(
+      linkedPlanAuthRetryError(retry(401), {
+        ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
+        ANTHROPIC_AUTH_TOKEN: "sk-or-example",
+      }),
+    ).toBeNull();
+    expect(linkedPlanAuthRetryError(retry(401), {})).toBeNull();
+  });
+
+  test("ignores other SDK messages", () => {
+    const init = {
+      type: "system",
+      subtype: "init",
+    } as unknown as Parameters<typeof linkedPlanAuthRetryError>[0];
+    expect(linkedPlanAuthRetryError(init, copilot)).toBeNull();
+  });
+});
+
 describe("isTransientProviderRejection", () => {
   test("matches OpenRouter's upstream relay on a server-side status", () => {
     expect(
@@ -856,6 +912,82 @@ describe("interactiveToolHook", () => {
     });
     expect(output).not.toHaveProperty("continue");
     expect(parked).toEqual([]);
+  });
+});
+
+describe("backgroundWaitsHook", () => {
+  test("a command that waits is one; a quick one, or one in the background already, is not", () => {
+    for (const command of [
+      "sleep 30 && gh pr checks 1",
+      "for i in $(seq 1 24); do gh api x; sleep 10; done",
+      "until curl -sf https://x; do sleep 1m; done",
+      "gh run watch 123",
+      "gh pr checks 1113 --watch",
+      "watch -n 5 kubectl get pods",
+      "tail -f /tmp/build.log",
+    ]) {
+      expect(waitsInForeground({ command })).toBe(true);
+    }
+    expect(waitsInForeground({ command: "bun test", timeout: 300_000 })).toBe(
+      true,
+    );
+    for (const command of [
+      "ls -la",
+      "sleep 2; curl -s https://x",
+      "git log --oneline -5",
+      "tail -n 50 /tmp/build.log",
+      "grep -n sleeping notes.md",
+    ]) {
+      expect(waitsInForeground({ command })).toBe(false);
+    }
+    expect(
+      waitsInForeground({ command: "sleep 60", run_in_background: true }),
+    ).toBe(false);
+  });
+
+  const decide = (input: Record<string, unknown>, agentId?: string) =>
+    backgroundWaitsHook.hooks[0]!(
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: input,
+        tool_use_id: "call-1",
+        session_id: "s",
+        transcript_path: "/t",
+        cwd: "/",
+        ...(agentId ? { agent_id: agentId } : {}),
+      } as never,
+      "call-1",
+      { signal: new AbortController().signal },
+    );
+
+  test("runs a wait in the background and tells the model why; leaves the rest alone", async () => {
+    expect(
+      await decide({ command: "sleep 120; gh pr view 1", description: "d" }),
+    ).toMatchObject({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "allow",
+        updatedInput: {
+          command: "sleep 120; gh pr view 1",
+          description: "d",
+          run_in_background: true,
+        },
+      },
+    });
+    expect(await decide({ command: "git status" })).toEqual({});
+    // A subagent's wait holds only the subagent.
+    expect(await decide({ command: "sleep 120" }, "agent-1")).toEqual({});
+  });
+
+  test("is mounted only for a run that takes live messages, outside plan mode", () => {
+    const hooks = (overrides: Partial<HarnessStreamInputWire>) =>
+      options(overrides).hooks?.PreToolUse ?? [];
+    expect(hooks({ liveMessages: true })).toContain(backgroundWaitsHook);
+    expect(hooks({})).not.toContain(backgroundWaitsHook);
+    expect(hooks({ liveMessages: true, mode: "plan" })).not.toContain(
+      backgroundWaitsHook,
+    );
   });
 });
 

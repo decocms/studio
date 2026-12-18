@@ -178,6 +178,7 @@ function ChannelsBrowser() {
           setConnecting(false);
           setSecret(created);
         }}
+        onDone={(c) => go({ connection: c.id })}
       />
       <AddWithKeyDialog open={addingKey} onOpenChange={setAddingKey} />
       <TokenOnceDialog secret={secret} onClose={() => setSecret(null)} />
@@ -210,7 +211,7 @@ function ChannelsBrowser() {
           <Page.Actions>
             <ConnectionMenu
               onRotate={
-                current.virtual ? undefined : () => ask(current, "rotate")
+                rotatable(current) ? () => ask(current, "rotate") : undefined
               }
               onDelete={() => ask(current, "delete")}
             />
@@ -318,6 +319,13 @@ function ChannelsBrowser() {
   );
 }
 
+/**
+ * Whether a connection has an ingestion token to rotate: not one added with
+ * a key, nor one Studio reads with the organization's own integration.
+ */
+const rotatable = (c: Connection) =>
+  !c.virtual && c.credential === "connection-token";
+
 function ConnectionMenu({
   onRotate,
   onDelete,
@@ -422,7 +430,7 @@ function ConnectionList({
           </ListRow>
           {onAsk && (
             <ConnectionMenu
-              onRotate={c.virtual ? undefined : () => onAsk(c, "rotate")}
+              onRotate={rotatable(c) ? () => onAsk(c, "rotate") : undefined}
               onDelete={() => onAsk(c, "delete")}
             />
           )}

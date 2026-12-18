@@ -39,6 +39,12 @@ from the run's memory without being written again; `409` (no such run, no
 runner reading yet, or a turn already finishing) tells Studio to queue it as
 the next turn instead.
 
+A client that is going away calls `POST /_sandbox/runs/{runId}/detach`
+(bearer-authenticated). Its dispatch body ends with a `done` frame whose error
+code is `detached`, the run keeps going, and the next dispatch of the same run id
+reattaches and gets every frame after that one. A detached run nobody comes back
+for is cancelled after three minutes. `409` means no client was attached.
+
 Two properties the consumer depends on, both asserted in `daemon-e2e/`:
 
 - **Every run ends with a `done` frame** — clean finish, crash, or cancel. A body

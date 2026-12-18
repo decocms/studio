@@ -1,5 +1,14 @@
 import { describe, expect, it } from "bun:test";
-import { canAssignRole, hasAdminRole, hasBotRole, rolesOf } from "./roles.ts";
+import {
+  canAssignRole,
+  hasAdminRole,
+  hasBotRole,
+  isRoleList,
+  isSingleRole,
+  isValidRoleName,
+  roleNameFromLabel,
+  rolesOf,
+} from "./roles.ts";
 
 describe("canAssignRole", () => {
   it("owner can assign any role", () => {
@@ -51,6 +60,33 @@ describe("canAssignRole", () => {
     expect(canAssignRole("admin", ["user", "admin"])).toBe(true);
   });
 
+  // Better Auth joins the array with "," before storing it, so an entry that
+  // itself holds a comma becomes several roles once stored.
+  it("refuses a role entry that holds a comma", () => {
+    expect(canAssignRole("admin", ["user,owner"])).toBe(false);
+    expect(canAssignRole("admin", ["admin,owner"])).toBe(false);
+    expect(canAssignRole("admin", ["user", "admin,owner"])).toBe(false);
+    expect(canAssignRole("admin", "user,owner")).toBe(false);
+    expect(canAssignRole("admin", ["support, owner"])).toBe(false);
+    expect(canAssignRole("admin", "support, owner")).toBe(false);
+    expect(canAssignRole("admin", ["user,admin"])).toBe(false);
+    expect(canAssignRole("owner", ["admin,owner"])).toBe(false);
+  });
+
+  it("refuses empty or padded role entries", () => {
+    expect(canAssignRole("admin", [" owner"])).toBe(false);
+    expect(canAssignRole("admin", ["owner "])).toBe(false);
+    expect(canAssignRole("admin", ["user", ""])).toBe(false);
+    expect(canAssignRole("admin", [" "])).toBe(false);
+    expect(canAssignRole("admin", ",")).toBe(false);
+    expect(canAssignRole("owner", [" admin"])).toBe(false);
+  });
+
+  it("still allows a normal multi-role assignment", () => {
+    expect(canAssignRole("admin", ["user", "billing-manager"])).toBe(true);
+    expect(canAssignRole("owner", ["owner", "billing-manager"])).toBe(true);
+  });
+
   it("owner can assign a multi-role array, empty array is denied", () => {
     expect(canAssignRole("owner", ["admin", "owner"])).toBe(true);
     expect(canAssignRole("admin", [])).toBe(false);
@@ -67,6 +103,37 @@ describe("canAssignRole", () => {
     expect(canAssignRole("admin,billing-manager", "user")).toBe(true);
     expect(canAssignRole("admin,billing-manager", "owner")).toBe(false);
     expect(canAssignRole("billing-manager,user", "admin")).toBe(false);
+  });
+});
+
+describe("isSingleRole", () => {
+  it("accepts one role name", () => {
+    expect(isSingleRole("owner")).toBe(true);
+    expect(isSingleRole("billing-manager")).toBe(true);
+  });
+
+  it("rejects commas, padding, and empty names", () => {
+    expect(isSingleRole("user,owner")).toBe(false);
+    expect(isSingleRole("support, owner")).toBe(false);
+    expect(isSingleRole(" owner")).toBe(false);
+    expect(isSingleRole("owner ")).toBe(false);
+    expect(isSingleRole("")).toBe(false);
+    expect(isSingleRole(",")).toBe(false);
+  });
+});
+
+describe("isRoleList", () => {
+  it("accepts one role or several joined by commas", () => {
+    expect(isRoleList("owner")).toBe(true);
+    expect(isRoleList("bot,bot-extras")).toBe(true);
+  });
+
+  it("rejects empty or padded entries", () => {
+    expect(isRoleList("")).toBe(false);
+    expect(isRoleList(" owner")).toBe(false);
+    expect(isRoleList("user, owner")).toBe(false);
+    expect(isRoleList("user,,owner")).toBe(false);
+    expect(isRoleList("user,")).toBe(false);
   });
 });
 
@@ -116,5 +183,67 @@ describe("hasBotRole", () => {
     for (const role of ["bot-extras", "robot", "user", "", null, undefined]) {
       expect(hasBotRole(role)).toBe(false);
     }
+  });
+});
+
+describe("isValidRoleName", () => {
+  it("accepts lower-case letters, digits, hyphens and underscores", () => {
+    for (const name of ["support", "support-agents", "tier_2", "7days"]) {
+      expect(isValidRoleName(name)).toBe(true);
+    }
+    expect(isValidRoleName("a".repeat(100))).toBe(true);
+  });
+
+  it("refuses a comma, which would join several roles in member.role", () => {
+    expect(isValidRoleName("x,owner")).toBe(false);
+    expect(isValidRoleName("support,admin")).toBe(false);
+  });
+
+  it("refuses spaces, upper case, a leading separator and long names", () => {
+    for (const name of [
+      "",
+      "support agents",
+      "Support",
+      "-support",
+      "_support",
+      " support",
+      "a".repeat(101),
+      "suporte-técnico",
+    ]) {
+      expect(isValidRoleName(name)).toBe(false);
+    }
+  });
+
+  it("refuses Object.prototype member names", () => {
+    for (const name of ["constructor", "__proto__", "toString", "valueOf"]) {
+      expect(isValidRoleName(name)).toBe(false);
+    }
+  });
+});
+
+describe("roleNameFromLabel", () => {
+  it("turns a typed label into a valid role name", () => {
+    expect(roleNameFromLabel("Support Agents")).toBe("support-agents");
+    expect(roleNameFromLabel("  Suporte Técnico ")).toBe("suporte-tecnico");
+    expect(roleNameFromLabel("x,owner")).toBe("x-owner");
+    expect(roleNameFromLabel("Tier_2 / Ops!")).toBe("tier_2-ops");
+    expect(roleNameFromLabel("-- Lead --")).toBe("lead");
+  });
+
+  it("keeps a name that is already valid", () => {
+    for (const name of ["support-agents", "bot-extras", "tier_2"]) {
+      expect(roleNameFromLabel(name)).toBe(name);
+    }
+  });
+
+  it("is empty when nothing in the label can be kept", () => {
+    expect(roleNameFromLabel("")).toBe("");
+    expect(roleNameFromLabel("!!!")).toBe("");
+  });
+
+  it("never produces more than 100 characters or a trailing hyphen", () => {
+    const name = roleNameFromLabel(`${"a".repeat(99)} b`);
+    expect(name).toBe("a".repeat(99));
+    expect(isValidRoleName(roleNameFromLabel("A ".repeat(80)))).toBe(true);
   });
 });

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { organization } from "@decocms/better-auth/plugins";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import { apiKey } from "better-auth/plugins";
+import { apiKey } from "@better-auth/api-key";
+import { organization } from "better-auth/plugins";
 import { apiKeyForSessionCall } from "../auth/api-key-permissions";
 import { API_KEY_DELETE } from "../tools/apiKeys/delete";
 import { API_KEY_LIST } from "../tools/apiKeys/list";
@@ -20,6 +20,7 @@ import type {
   BetterAuthInstance,
   StudioContext,
 } from "./studio-context";
+import { API_KEY_SCHEMA_OPTIONS } from "../auth/schema-options";
 
 /**
  * API key list and delete for callers Better Auth holds no session for, against
@@ -53,6 +54,7 @@ async function setup() {
     plugins: [
       organization(),
       apiKey({
+        ...API_KEY_SCHEMA_OPTIONS,
         enableMetadata: true,
         enableSessionForAPIKeys: true,
         customAPIKeyGetter: apiKeyForSessionCall,
@@ -90,7 +92,7 @@ const remaining = async (auth: BetterAuthInstance, userId: string) =>
       await auth.$context
     ).adapter.findMany<{ id: string }>({
       model: "apikey",
-      where: [{ field: "userId", value: userId }],
+      where: [{ field: "referenceId", value: userId }],
     })
   ).map((row) => row.id);
 

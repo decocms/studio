@@ -34,6 +34,8 @@ export interface Sandbox {
   provider: SandboxProviderKind;
   /** Why it runs there, when `SandboxProviderRouter` had a choice to make. */
   placement?: SandboxPlacement;
+  /** What an ensure with `recover` did. Absent on a provider that ignores it. */
+  recovered?: "restarted" | "replaced";
 }
 
 export const SANDBOX_PLACEMENT_REASONS = [
@@ -169,6 +171,12 @@ export interface EnsureOptions {
    * being recreated there again. Not on the wire and never persisted.
    */
   onStuckClaim?: "recreate" | "fail";
+  /**
+   * The sandbox's daemon has sent nothing since `silentSince` (epoch ms), so it
+   * may be frozen: `restart` it from outside, keeping disk and memory, or
+   * `replace` it with a new one cloned from the last push. Freestyle only.
+   */
+  recover?: { step: "restart" | "replace"; silentSince: number };
   /**
    * Defaults to `interactive` when absent. AgentSandboxProvider uses this to
    * decide the SandboxTemplate (memory ceiling) and the warm pool, so it has

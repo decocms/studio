@@ -48,6 +48,15 @@ export const channelsIngest = {
   "channelsIngest.save": "Save",
   "channelsIngest.saving": "Saving…",
   "channelsIngest.saved": "Saved: {count} ticked",
+  "channelsIngest.backfillStartedOne":
+    "Reading the last 90 days of the new board",
+  "channelsIngest.backfillStarted":
+    "Reading the last 90 days of {count} new boards",
+  "channelsIngest.jira.title": "Boards",
+  "channelsIngest.jira.description":
+    "The boards this site's account can see. Ticked ones are brought into this organization.",
+  "channelsIngest.jira.search": "Search boards",
+  "channelsIngest.jira.empty": "This account can't see any board.",
   "channelsIngest.privateNote":
     "Ticked DMs and group chats are stored in this organization, where everyone who can read channels can read them.",
   "channelsIngest.owner.locked":

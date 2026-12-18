@@ -299,7 +299,10 @@ export function TriggerCard({
               Object.keys(trigger.params).length > 0 && (
                 <span className="text-xs text-muted-foreground/60 truncate">
                   {Object.entries(trigger.params)
-                    .map(([k, v]) => `${k}: ${v}`)
+                    .map(
+                      ([k, v]) =>
+                        `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`,
+                    )
                     .join(", ")}
                 </span>
               )}

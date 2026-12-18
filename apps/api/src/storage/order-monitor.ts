@@ -3,7 +3,7 @@ import {
   type OrderMonitorPlatform,
 } from "@decocms/shared/order-monitor";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { z } from "zod";
 import {
   ingestPlatform,
@@ -188,10 +188,17 @@ export class OrderMonitorStorage {
     );
   }
 
+  /** Only orgs that consent to the ingestion: a paused store would alert on the orders it stopped getting. */
   async listIngestInstalls(urls: OrderIngestUrls): Promise<MonitoredStore[]> {
     const rows = await this.db
       .selectFrom("connections as c")
       .innerJoin("organization as o", "o.id", "c.organization_id")
+      .innerJoin(
+        "organization_settings as s",
+        "s.organizationId",
+        "c.organization_id",
+      )
+      .where(sql<boolean>`(s.ingestion_consent->>'granted')::boolean`)
       .select([
         "c.id",
         "c.organization_id",

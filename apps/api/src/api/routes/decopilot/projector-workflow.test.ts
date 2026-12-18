@@ -479,7 +479,7 @@ describe("runProjectorWorkflowBody", () => {
     expect(calls.filter((c) => c.kind === "record-fail")).toHaveLength(0);
   });
 
-  test("onRunEnded fires with the run's own fence and status on every terminal path, flipped or not", async () => {
+  test("onRunEnded fires with the run's own fence, turn and status on every terminal path, flipped or not", async () => {
     const outcomes: Array<{
       name: string;
       expected: "completed" | "requires_action" | "failed";
@@ -561,10 +561,21 @@ describe("runProjectorWorkflowBody", () => {
         rt.completeRunIfNotCompleted = async () => null;
         rt.markRunFailed = async () => null;
       }
-      await runProjectorWorkflowBody(input, rt, o.projectFn).catch(() => {});
+      await runProjectorWorkflowBody(
+        { ...input, turnId: "chmsg-1" },
+        rt,
+        o.projectFn,
+      ).catch(() => {});
       expect({ name: o.name, ended }).toEqual({
         name: o.name,
-        ended: [{ runId: "run_1", fenceToken: "fence_a", status: o.expected }],
+        ended: [
+          {
+            runId: "run_1",
+            fenceToken: "fence_a",
+            turnId: "chmsg-1",
+            status: o.expected,
+          },
+        ],
       });
     }
   });

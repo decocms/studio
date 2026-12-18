@@ -283,3 +283,61 @@ export function getArrayItemImageSrc(
   const candidate = extractUrl(rendered) || rendered;
   return safeImageUrl(candidate);
 }
+
+/**
+ * Where an array item's `@options` picker value lives: the item itself (a
+ * `string[]` of picker values) or the picker field of an object item — the
+ * field `titleBy` names, or the item's only field. The item stores only the
+ * value, so the list row borrows the option's label and image from the loader.
+ */
+export interface ArrayItemOptionSource {
+  loaderPath: string;
+  /** Field of an object item; absent when the item is the value itself. */
+  key?: string;
+}
+
+function isOptionsPicker(schema: SchemaProperty | undefined): boolean {
+  return (
+    schema?.format === "dynamic-options" &&
+    typeof schema.options === "string" &&
+    schema.options.length > 0
+  );
+}
+
+export function getArrayItemOptionSource(
+  itemSchema?: SchemaProperty,
+): ArrayItemOptionSource | undefined {
+  if (!itemSchema) return undefined;
+  if (isOptionsPicker(itemSchema)) {
+    return { loaderPath: itemSchema.options as string };
+  }
+  const properties = itemSchema.properties;
+  if (itemSchema.type !== "object" || !properties) return undefined;
+  const keys = Object.keys(properties);
+  const titleBy = itemSchema.titleBy;
+  const key =
+    titleBy && !titleBy.includes("{")
+      ? titleBy
+      : keys.length === 1
+        ? keys[0]
+        : undefined;
+  if (!key || !isOptionsPicker(properties[key])) return undefined;
+  return { loaderPath: properties[key]?.options as string, key };
+}
+
+/** The stored picker value of an item, as the option `value` it matches. */
+export function getArrayItemOptionValue(
+  item: unknown,
+  source: ArrayItemOptionSource,
+): string | undefined {
+  let raw: unknown = item;
+  if (source.key !== undefined) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return undefined;
+    }
+    raw = (item as Record<string, unknown>)[source.key];
+  }
+  if (typeof raw === "number") return String(raw);
+  if (typeof raw === "string" && raw.trim()) return raw;
+  return undefined;
+}

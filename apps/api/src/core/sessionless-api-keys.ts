@@ -164,7 +164,7 @@ export function listApiKeysForUser(
   userId: string,
   options: ListApiKeysOptions = {},
 ): Promise<ApiKeyPage> {
-  return listApiKeys(auth, [{ field: "userId", value: userId }], options);
+  return listApiKeys(auth, [{ field: "referenceId", value: userId }], options);
 }
 
 /**
@@ -206,7 +206,7 @@ export async function getApiKeyForUser(
     model: "apikey",
     where: [
       { field: "id", value: keyId },
-      { field: "userId", value: userId },
+      { field: "referenceId", value: userId },
     ],
   });
   return row ? toRecord(row) : null;
@@ -221,7 +221,7 @@ export async function deleteApiKeyForUser(
   const { adapter } = await auth.$context;
   const where = [
     { field: "id", value: keyId },
-    { field: "userId", value: userId },
+    { field: "referenceId", value: userId },
   ];
   const own = await adapter.findOne({ model: "apikey", where });
   if (!own) {

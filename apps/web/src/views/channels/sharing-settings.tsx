@@ -457,6 +457,11 @@ function ShareKeyList({
                         ? t("channelsSharing.readAndSend")
                         : t("channelsSharing.readOnly")}
                     </Badge>
+                    {k.events && (
+                      <Badge variant="info">
+                        {t("channelsSharing.events")}
+                      </Badge>
+                    )}
                     {expired && (
                       <Badge variant="destructive">
                         {t("channelsSharing.expired", {

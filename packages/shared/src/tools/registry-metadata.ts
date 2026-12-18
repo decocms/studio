@@ -63,6 +63,8 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_BLOCKS_EDITOR_SET",
   "ORGANIZATION_PLAN_OBJECTIVE_SET",
   "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+  "ORGANIZATION_INGESTION_CONSENT_GET",
+  "ORGANIZATION_INGESTION_CONSENT_SET",
   "PLAN_CASE_NEXT_QUESTION",
   "PLAN_GOAL_LIST",
   "PLAN_GOAL_CREATE",
@@ -100,6 +102,7 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_MEMBER_LIST",
   "ORGANIZATION_MEMBER_UPDATE_ROLE",
   "ORGANIZATION_ROLE_GET",
+  "ORGANIZATION_ROLE_CREATE",
   "ORGANIZATION_ROLE_UPDATE",
   "ORGANIZATION_BILLING_CHECKOUT_START",
   "ORGANIZATION_BILLING_GET",
@@ -519,6 +522,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Organizations",
   },
   {
+    name: "ORGANIZATION_INGESTION_CONSENT_GET",
+    description: "See whether store data may be ingested, and who decided",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INGESTION_CONSENT_SET",
+    description: "Allow or stop the ingestion of store data",
+    category: "Organizations",
+  },
+  {
     name: "PLAN_CASE_NEXT_QUESTION",
     description: "Pick the next question of the Plan page's guided intro",
     category: "Organizations",
@@ -704,6 +717,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "ORGANIZATION_ROLE_GET",
     description: "Read a custom role's permissions",
     category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_ROLE_CREATE",
+    description: "Create a custom role",
+    category: "Organizations",
+    dangerous: true,
   },
   {
     name: "ORGANIZATION_ROLE_UPDATE",
@@ -2404,6 +2423,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_PLAN_OBJECTIVE_SET",
       // Any member asks the AI for the store goal; proposes, never saves.
       "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+      // Any member decides for the org; who did is kept and shown.
+      "ORGANIZATION_INGESTION_CONSENT_GET",
+      "ORGANIZATION_INGESTION_CONSENT_SET",
       // Any member starts a business case; asks the fast tier, saves nothing.
       "PLAN_CASE_NEXT_QUESTION",
       // Any member reads, adds and picks Plan goals; rewording or archiving
@@ -2567,6 +2589,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_MEMBER_UPDATE_ROLE",
       // Editing a custom role also needs owner or admin, as in Settings → Roles.
       "ORGANIZATION_ROLE_GET",
+      "ORGANIZATION_ROLE_CREATE",
       "ORGANIZATION_ROLE_UPDATE",
       // The org's plan subscription and billing — the same trust tier as
       // adding/removing a member.
@@ -3045,35 +3068,6 @@ export function getCapabilitySections(): Array<{
     }),
   );
   return cachedCapabilitySections;
-}
-
-/**
- * Check whether all tools in a capability are granted.
- */
-export function isCapabilityEnabled(
-  cap: PermissionCapability,
-  enabledTools: string[],
-  allowAll: boolean,
-): boolean {
-  if (allowAll) return true;
-  const enabledSet = new Set(enabledTools);
-  return cap.tools.every((tool) => enabledSet.has(tool));
-}
-
-/**
- * Enable or disable all tools in a capability within a tool set.
- */
-export function toggleCapabilityInTools(
-  cap: PermissionCapability,
-  currentTools: string[],
-  enable: boolean,
-): string[] {
-  const toolSet = new Set(currentTools);
-  for (const tool of cap.tools) {
-    if (enable) toolSet.add(tool);
-    else toolSet.delete(tool);
-  }
-  return Array.from(toolSet);
 }
 
 /**

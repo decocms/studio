@@ -36,13 +36,13 @@ describe("the inventory", () => {
       expect(typeof decision, `${source}.${tool}`).toBe("object");
       if (typeof decision === "object") {
         expect(decision.account, `${source}.${tool}`).toBeUndefined();
-        expect(decision.scope, `${source}.${tool}`).toBe("channels:manage");
       }
     }
   });
 
   test("every open worker tool names the account, or a queued message checked against it", () => {
     for (const { source, tool, decision } of inventory()) {
+      // A native provider acts with the connection's own credential.
       if (typeof decision === "string" || isNativeSource(source)) continue;
       expect(
         Boolean(decision.account) || Boolean(decision.outbox),
@@ -242,6 +242,72 @@ describe("bindAction", () => {
         { kind: "cloud" },
       ),
     ).toThrow("doesn't reach");
+  });
+
+  test("runs a founder's DM tools only in a Cloud API number's DM, as that number", () => {
+    const dm = "5500000000000@s.whatsapp.net";
+    const cases = [
+      ["invite", { phone: "+55 21 99999-9999" }],
+      [
+        "daily_ready",
+        { image_url: "https://i", preview_url: "https://p", summary: "s" },
+      ],
+      ["daily_mute", { muted: true }],
+      ["preview_link", { preview_url: "https://p" }],
+    ] as const;
+    for (const [tool, args] of cases) {
+      expect(
+        bindAction("whatsapp", tool, { chat: dm, ...args }, ACCOUNT, {
+          share: true,
+          kind: "cloud",
+        }),
+      ).toMatchObject({
+        conversationId: dm,
+        // No organization: the key's DM is the whole scope.
+        arguments: { chat: dm, ...args, bot: ACCOUNT },
+      });
+      // A member of the number's own organization doesn't run them.
+      expect(() =>
+        bindAction("whatsapp", tool, { chat: dm, ...args }, ACCOUNT, {
+          kind: "cloud",
+        }),
+      ).toThrow("runs only from a channel added in the organization");
+      // Never a group, nor a DM on a number that isn't a Cloud API one.
+      expect(() =>
+        bindAction("whatsapp", tool, { chat: "g@g.us", ...args }, ACCOUNT, {
+          share: true,
+          kind: "cloud",
+        }),
+      ).toThrow("doesn't reach");
+      for (const kind of [null, "bot", "indexer"]) {
+        expect(() =>
+          bindAction("whatsapp", tool, { chat: dm, ...args }, ACCOUNT, {
+            share: true,
+            kind,
+          }),
+        ).toThrow("doesn't reach");
+      }
+      // Who is invited or acts is the worker's to say, never the caller's.
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          tool,
+          { chat: dm, ...args, inviter: "5511" },
+          ACCOUNT,
+          { share: true, kind: "cloud" },
+        ),
+      ).toThrow("can't set 'inviter'");
+      // Nor which organization asks: a caller's `_org` never reaches the worker.
+      expect(() =>
+        bindAction(
+          "whatsapp",
+          tool,
+          { chat: dm, ...args, _org: "another-org" },
+          ACCOUNT,
+          { share: true, kind: "cloud" },
+        ),
+      ).toThrow("can't set '_org'");
+    }
   });
 
   test("sends to a Cloud API number's customer chat on that number's connection", () => {
@@ -645,6 +711,7 @@ describe("listedActions", () => {
           },
         },
         { name: "restart_number" },
+        { name: "invite", description: "from a founder's DM channel only" },
         { name: "start_pairing", description: "closed: creates an account" },
         { name: "list_numbers", description: "closed: every account" },
         { name: "open_whatsapp", description: "a view" },
@@ -699,14 +766,22 @@ describe("listedActions", () => {
           { name: "list_outbox" },
           { name: "wait_for" },
           { name: "restart_number" },
+          { name: "invite", inputSchema: schema("chat", "bot", "phone") },
         ],
-        { share: true },
+        { share: true, virtual: true },
       ).map((a) => [a.name, a.input_schema]),
     ).toEqual([
       ["send_message", schema("group_jid", "text")],
       ["react_message", schema("chat", "message_id", "emoji")],
       ["bot_say", null],
+      ["invite", schema("chat", "phone")],
     ]);
+    // A share key used directly says no organization: no founder's tool.
+    expect(
+      listedActions("whatsapp", [{ name: "invite" }, { name: "bot_say" }], {
+        share: true,
+      }).map((a) => a.name),
+    ).toEqual(["bot_say"]);
   });
 });
 
@@ -935,6 +1010,15 @@ describe("shareSendResult", () => {
     expect(shareSendResult({ ok: true, bot: "account-1" })).toEqual({
       ok: true,
     });
+    expect(
+      shareSendResult({ invitee: "5521999999999", invites_left: 2 }),
+    ).toEqual({ invites_left: 2 });
+    expect(shareSendResult({ invitee: "5521", invites_left: null })).toEqual({
+      invites_left: null,
+    });
+    expect(
+      shareSendResult({ link: "https://w.example/p/abc", bot: "account-1" }),
+    ).toEqual({ link: "https://w.example/p/abc" });
     expect(shareSendResult("done")).toEqual({});
     expect(shareSendResult(null)).toEqual({});
   });
@@ -946,13 +1030,20 @@ describe("conversationsNamed", () => {
       { source: "whatsapp", arg: "group_jid" },
       { source: "discord", arg: "channel_id" },
       { source: "slack", arg: "conversation_id" },
+      { source: "jira", arg: "conversation_id" },
+      { source: "chat", arg: "conversation_id" },
     ]);
     expect(
       conversationsNamed("send_message", { group_jid: "g@g.us", text: "hi" }),
     ).toEqual([{ source: "whatsapp", conversationId: "g@g.us" }]);
+    // Each source's connections are then searched for its own id.
     expect(
       conversationsNamed("send_message", { conversation_id: "C0CLIENT" }),
-    ).toEqual([{ source: "slack", conversationId: "C0CLIENT" }]);
+    ).toEqual([
+      { source: "slack", conversationId: "C0CLIENT" },
+      { source: "jira", conversationId: "C0CLIENT" },
+      { source: "chat", conversationId: "C0CLIENT" },
+    ]);
     expect(conversationsNamed("bot_say", { chat: "g@g.us" })).toEqual([
       { source: "whatsapp", conversationId: "g@g.us" },
     ]);
@@ -966,5 +1057,135 @@ describe("conversationsNamed", () => {
     expect(conversationsNamed("send_message", { group_jid: "" })).toEqual([]);
     expect(conversationsNamed("send_message", { group_jid: 7 })).toEqual([]);
     expect(conversationsNamed("bot_say", { group_jid: "g@g.us" })).toEqual([]);
+  });
+});
+
+describe("the jira inventory", () => {
+  const BOARD = "board:42";
+  const ISSUE = "issue:10001";
+
+  test("setup needs channels:manage, sends and writes channels:send, live reads channels:read", () => {
+    const scopes = Object.fromEntries(
+      inventory()
+        .filter(({ source }) => source === "jira")
+        .map(({ tool, decision }) => [
+          tool,
+          typeof decision === "object" ? decision.scope : decision,
+        ]),
+    );
+    expect(scopes).toEqual({
+      list_boards: "channels:manage",
+      save_board_selection: "channels:manage",
+      backfill_board: "channels:manage",
+      disconnect: "channels:manage",
+      send_message: "channels:send",
+      transition_issue: "channels:send",
+      assign_issue: "channels:send",
+      edit_labels: "channels:send",
+      add_remote_link: "channels:send",
+      create_issue: "channels:send",
+      list_transitions: "channels:read",
+      search_issues: "channels:read",
+    });
+  });
+
+  test("binds the board and the issue's root message, with no account", () => {
+    expect(
+      bindAction(
+        "jira",
+        "transition_issue",
+        { conversation_id: BOARD, message_id: ISSUE, to: "Done", _viewer: "x" },
+        "example.atlassian.net",
+      ),
+    ).toMatchObject({
+      arguments: { conversation_id: BOARD, message_id: ISSUE, to: "Done" },
+      conversationId: BOARD,
+      messageId: ISSUE,
+    });
+    expect(
+      bindAction(
+        "jira",
+        "send_message",
+        { conversation_id: BOARD, thread: ISSUE, text: "hi" },
+        "example.atlassian.net",
+      ),
+    ).toMatchObject({
+      arguments: { conversation_id: BOARD, thread: ISSUE, text: "hi" },
+      messageId: ISSUE,
+    });
+    expect(
+      bindAction(
+        "jira",
+        "search_issues",
+        { conversation_id: BOARD, jql: "status = Done" },
+        "example.atlassian.net",
+      ),
+    ).toMatchObject({ conversationId: BOARD, messageId: null });
+  });
+
+  test("refuses an argument outside the list, a non-root message and a conversation that isn't a board", () => {
+    const bind = (tool: string, args: Record<string, unknown>) => () =>
+      bindAction("jira", tool, args, "example.atlassian.net");
+    expect(
+      bind("edit_labels", {
+        conversation_id: BOARD,
+        message_id: ISSUE,
+        add: ["x"],
+        project: "OTHER",
+      }),
+    ).toThrow("doesn't take 'project'");
+    expect(
+      bind("transition_issue", {
+        conversation_id: BOARD,
+        message_id: "comment:40001",
+        to: "Done",
+      }),
+    ).toThrow("'message_id' must name a thread's root message");
+    expect(
+      bind("send_message", {
+        conversation_id: BOARD,
+        thread: "change:7",
+        text: "hi",
+      }),
+    ).toThrow("'thread' must name a thread's root message");
+    expect(
+      bind("send_message", { conversation_id: BOARD, text: "hi" }),
+    ).toThrow("'thread' must be a message id");
+    expect(
+      bind("list_transitions", {
+        conversation_id: "C0CLIENT",
+        message_id: ISSUE,
+      }),
+    ).toThrow("of that kind");
+  });
+
+  test("a share key sends a comment and runs nothing else", () => {
+    expect(
+      bindAction(
+        "jira",
+        "send_message",
+        { conversation_id: BOARD, thread: ISSUE, text: "hi" },
+        "example.atlassian.net",
+        { share: true },
+      ).arguments,
+    ).toEqual({ conversation_id: BOARD, thread: ISSUE, text: "hi" });
+    for (const tool of ["list_transitions", "search_issues", "edit_labels"]) {
+      expect(() =>
+        bindAction(
+          "jira",
+          tool,
+          { conversation_id: BOARD, message_id: ISSUE },
+          "example.atlassian.net",
+          { share: true },
+        ),
+      ).toThrow(`not run '${tool}'`);
+    }
+    expect(
+      listedActions(
+        "jira",
+        [{ name: "send_message" }, { name: "list_transitions" }],
+        { share: true },
+      ).map((a) => a.name),
+    ).toEqual(["send_message"]);
   });
 });

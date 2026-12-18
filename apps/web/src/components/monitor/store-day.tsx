@@ -46,6 +46,7 @@ import {
 import { AXIS_TICK, MetricCard } from "@/layouts/task-board/analytics-sections";
 import { type MonitoredStore, sum } from "./board";
 import { MonitorStatusMark, Trend } from "./parts";
+import { RetryButton } from "./notice-actions";
 import { SalesStatus } from "./sales-status";
 import { Sparkline } from "./sparkline";
 
@@ -479,30 +480,40 @@ function Body({
           />
         </MetricCard>
       </div>
-      <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        {orderMonitorRules(day.platform).map((rule) => {
-          const verdict = day.verdicts[rule];
-          return (
-            <MetricCard
-              key={rule}
-              title={ruleLabel(rule, t)}
-              aside={<MonitorStatusMark status={verdict.status} />}
-              caption={
-                <span className="text-meta tnum">
-                  {rule === "card_failures"
-                    ? t("monitor.store.cardsVerdict", {
-                        observed: verdict.observed,
-                        tried: verdict.expected,
-                      })
-                    : t("monitor.store.verdict", {
-                        observed: verdict.observed,
-                        expected: Math.round(verdict.expected),
-                      })}
-                </span>
-              }
-            />
-          );
-        })}
+      {/* The panel's width, not the window's: the chat beside it narrows it. */}
+      <div className="@container mt-6">
+        <div className="grid grid-cols-2 gap-3 @xl:grid-cols-3 @xl:gap-4 @[52rem]:grid-cols-5">
+          {orderMonitorRules(day.platform).map((rule) => {
+            const verdict = day.verdicts[rule];
+            return (
+              <MetricCard
+                key={rule}
+                title={ruleLabel(rule, t)}
+                // Five to a row leave no room for the status beside the title.
+                caption={
+                  <span className="flex flex-col items-start gap-2 pt-1">
+                    <MonitorStatusMark status={verdict.status} />
+                    <span className="text-meta tnum">
+                      {verdict.status === "low-volume"
+                        ? t("monitor.store.tooFew", {
+                            observed: verdict.observed,
+                          })
+                        : rule === "card_failures"
+                          ? t("monitor.store.cardsVerdict", {
+                              observed: verdict.observed,
+                              tried: verdict.expected,
+                            })
+                          : t("monitor.store.verdict", {
+                              observed: verdict.observed,
+                              expected: Math.round(verdict.expected),
+                            })}
+                    </span>
+                  </span>
+                }
+              />
+            );
+          })}
+        </div>
       </div>
     </div>
   );
@@ -544,7 +555,9 @@ function LiveBody({
       <EmptyState
         title={t("orderMonitor.dayErrorTitle")}
         description={day.error?.message ?? t("orderMonitor.dayErrorBody")}
-      />
+      >
+        <RetryButton onRetry={() => void day.refetch()} />
+      </EmptyState>
     );
   }
   return <Body day={day.data} pushes={pushes.data} />;

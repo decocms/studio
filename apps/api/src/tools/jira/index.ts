@@ -8,6 +8,7 @@
  */
 
 import { z } from "zod";
+import { hasAdminRole } from "@decocms/shared/auth/roles";
 import { defineTool } from "@/core/define-tool";
 import {
   requireAuth,
@@ -73,9 +74,14 @@ export const JIRA_INTEGRATION_GET = defineTool({
   name: "JIRA_INTEGRATION_GET",
   description:
     "Get this organization's Jira integration config. Null when Jira is not " +
-    "connected. Never returns the API token.",
+    "connected. Never returns the API token. For an owner or admin, also the " +
+    "secret to paste in the Jira webhook's Secret field.",
   inputSchema: z.object({}),
-  outputSchema: z.object({ integration: integrationSchema.nullable() }),
+  outputSchema: z.object({
+    integration: integrationSchema.nullable(),
+    /** Null without an integration, and for anyone but an owner or admin. */
+    webhookSigningSecret: z.string().nullable(),
+  }),
   handler: async (_input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check();
@@ -83,7 +89,19 @@ export const JIRA_INTEGRATION_GET = defineTool({
     const integration = await ctx.storage.jiraIntegrations.getByOrg(
       organization.id,
     );
-    return { integration: integration ? toOutput(integration) : null };
+    // Unlike the path secret it lets a caller sign deliveries, so only the
+    // people who set the webhook up see it. Made here for an integration
+    // connected before webhooks could sign.
+    const webhookSigningSecret =
+      integration && hasAdminRole(ctx.access.getRole())
+        ? await ctx.storage.jiraIntegrations.ensureWebhookSigningSecret(
+            organization.id,
+          )
+        : null;
+    return {
+      integration: integration ? toOutput(integration) : null,
+      webhookSigningSecret,
+    };
   },
 });
 

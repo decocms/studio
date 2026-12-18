@@ -17,6 +17,10 @@ export const KEYS = {
   mcpOAuthConsent: (authorizeQuery: string) =>
     ["mcp-oauth-consent", authorizeQuery] as const,
 
+  // Invitations addressed to the signed-in user (sidebar inbox)
+  userInvitations: (userId: string | undefined) =>
+    ["user-invitations", userId] as const,
+
   // Polled separately from publicConfig (which is cached forever) to detect
   // a deployed version newer than the client's own build.
   appVersionCheck: () => ["appVersionCheck"] as const,
@@ -651,6 +655,10 @@ export const KEYS = {
 
   // Jira integration (Settings → Jira)
   jiraIntegration: (orgId: string) => ["jira-integration", orgId] as const,
+  // The whole JIRA_INTEGRATION_GET answer (the webhook's secrets); under the
+  // integration, so refreshing it refreshes this.
+  jiraWebhook: (orgId: string) =>
+    ["jira-integration", orgId, "webhook"] as const,
   jiraBoards: (orgId: string) => ["jira-boards", orgId] as const,
   jiraBoardColumns: (orgId: string, boardId: string | null) =>
     ["jira-board-columns", orgId, boardId] as const,
@@ -748,6 +756,12 @@ export const KEYS = {
   // Every list of a connection's conversations, whatever its search and filters.
   channelsConversationLists: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId] as const,
+  // A deco.chat connection's setup (`setup_status`): under its connection's key.
+  channelsChatSetup: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "connection", connectionId, "chat-setup"] as const,
+  // A Jira connection's boards (its `board:` conversations), for backfills.
+  channelsJiraBoards: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,
   channelsConversations: (
     orgId: string,
     connectionId: string,
@@ -1000,9 +1014,12 @@ export const KEYS = {
     ["monitor", org, "source-icons"] as const,
   /** Every alerts read of the org, so one event refreshes them all. */
   alertsAll: (org: string) => ["alerts", org] as const,
-  /** The org's open or acked alerts (`ALERTS_LIST`). */
-  alerts: (org: string, status: "open" | "acked") =>
+  /** The org's open, acked or latest alerts (`ALERTS_LIST`). */
+  alerts: (org: string, status: "open" | "recent") =>
     ["alerts", org, status] as const,
+  /** Acked alerts created between two local days (empty = no bound). */
+  alertsHistory: (org: string, from: string, to: string) =>
+    ["alerts", org, "acked", from, to] as const,
   alertRules: (org: string) => ["alert-rules", org] as const,
   alertEmails: (org: string, userId: string) =>
     ["alert-emails", org, userId] as const,

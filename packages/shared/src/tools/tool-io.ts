@@ -392,6 +392,22 @@ export interface StudioToolIO {
       reason?: "not_found" | "not_clear" | "unavailable" | undefined;
     };
   };
+  ORGANIZATION_INGESTION_CONSENT_GET: {
+    input: { [x: string]: never };
+    output: {
+      consent: { granted: boolean; by: string | null; at: string } | null;
+      decided_by: string | null;
+      store_connected: boolean;
+    };
+  };
+  ORGANIZATION_INGESTION_CONSENT_SET: {
+    input: { granted: boolean };
+    output: {
+      consent: { granted: boolean; by: string | null; at: string } | null;
+      decided_by: string | null;
+      store_connected: boolean;
+    };
+  };
   PLAN_CASE_NEXT_QUESTION: {
     input: {
       idea: string;
@@ -522,6 +538,8 @@ export interface StudioToolIO {
       status?: "open" | "acked" | "all" | undefined;
       limit?: number | undefined;
       cursor?: string | undefined;
+      since?: string | undefined;
+      until?: string | undefined;
     };
     output: {
       alerts: {
@@ -768,7 +786,8 @@ export interface StudioToolIO {
         | "whatsapp"
         | "grain"
         | "gchat"
-        | "jira";
+        | "jira"
+        | "chat";
       external_id?: string | undefined;
       credentials?:
         | { site_url: string; email: string; api_token: string }
@@ -927,8 +946,18 @@ export interface StudioToolIO {
         withheld: boolean;
         author_avatar_path: string | null;
         author_avatar_url: string | null;
+        issue: {
+          key: string;
+          url: string | null;
+          status: string | null;
+          status_category: string | null;
+          assignee: { id: string; name: string | null } | null;
+          issue_type: string | null;
+          priority: string | null;
+        } | null;
       }[];
       next_before: string | null;
+      notice?: string | undefined;
     };
   };
   CHANNELS_MESSAGE_SEARCH: {
@@ -959,6 +988,15 @@ export interface StudioToolIO {
         withheld: boolean;
         author_avatar_path: string | null;
         author_avatar_url: string | null;
+        issue: {
+          key: string;
+          url: string | null;
+          status: string | null;
+          status_category: string | null;
+          assignee: { id: string; name: string | null } | null;
+          issue_type: string | null;
+          priority: string | null;
+        } | null;
       }[];
     };
   };
@@ -1049,7 +1087,7 @@ export interface StudioToolIO {
       actions: {
         name: string;
         description: string | null;
-        scope: "channels:send" | "channels:manage";
+        scope: "channels:send" | "channels:read" | "channels:manage";
         owner_only: boolean;
         input_schema: unknown;
       }[];
@@ -1121,6 +1159,7 @@ export interface StudioToolIO {
       name: string;
       label_value_ids: string[];
       can_send?: boolean | undefined;
+      events?: boolean | undefined;
       expires_in_days?: number | undefined;
     };
     output: {
@@ -1138,6 +1177,7 @@ export interface StudioToolIO {
         name: string;
         label_value_ids: string[];
         can_send: boolean;
+        events: boolean;
         expires_at: string | null;
         created_at: string | null;
         created_by: {
@@ -3732,6 +3772,17 @@ export interface StudioToolIO {
       };
     };
   };
+  ORGANIZATION_ROLE_CREATE: {
+    input: { role: string; permission: Record<string, string[]> };
+    output: {
+      role: {
+        id: string;
+        role: string;
+        permission: Record<string, string[]>;
+        capabilities: string[];
+      };
+    };
+  };
   ORGANIZATION_ROLE_UPDATE: {
     input: {
       role: string;
@@ -3739,6 +3790,8 @@ export interface StudioToolIO {
       remove_capabilities?: string[] | undefined;
       add_tools?: Record<string, string[]> | undefined;
       remove_tools?: Record<string, string[]> | undefined;
+      permission?: Record<string, string[]> | undefined;
+      rename_to?: string | undefined;
     };
     output: {
       role: {
@@ -3747,6 +3800,7 @@ export interface StudioToolIO {
         permission: Record<string, string[]>;
         capabilities: string[];
       };
+      removed_unknown_tools: string[];
     };
   };
   ORGANIZATION_BILLING_CHECKOUT_START: {
@@ -4835,7 +4889,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -5435,7 +5488,6 @@ export interface StudioToolIO {
                 | null
                 | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
-              pullRequestDrafts?: boolean | null | undefined;
             }
           | null
           | undefined;
@@ -5663,7 +5715,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -5937,7 +5988,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -6202,7 +6252,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -6475,7 +6524,6 @@ export interface StudioToolIO {
                 | null
                 | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
-              pullRequestDrafts?: boolean | null | undefined;
             }
           | null
           | undefined;
@@ -6711,7 +6759,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -6974,7 +7021,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -8277,7 +8323,8 @@ export interface StudioToolIO {
             | "card_mention"
             | "jira_transition"
             | "github_pull_request"
-            | "alert_opened";
+            | "alert_opened"
+            | "channel_message";
           cron_expression: string | null;
           connection_id: string | null;
           event_type: string | null;
@@ -8364,7 +8411,8 @@ export interface StudioToolIO {
         | "card_mention"
         | "jira_transition"
         | "github_pull_request"
-        | "alert_opened";
+        | "alert_opened"
+        | "channel_message";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
       event_type?: string | undefined;
@@ -8388,6 +8436,7 @@ export interface StudioToolIO {
         | { kind: "later" }
         | { kind: "statuses"; statuses: string[] }
         | undefined;
+      channel_message?: Record<string, unknown> | undefined;
     };
     output: {
       id: string;
@@ -8404,7 +8453,8 @@ export interface StudioToolIO {
         | "card_mention"
         | "jira_transition"
         | "github_pull_request"
-        | "alert_opened";
+        | "alert_opened"
+        | "channel_message";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
     };
@@ -8691,7 +8741,6 @@ export interface StudioToolIO {
             | null
             | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
-          pullRequestDrafts?: boolean | null | undefined;
           sandboxMap?:
             | Record<
                 string,
@@ -9417,6 +9466,7 @@ export interface StudioToolIO {
         enabled: boolean;
         createdAt: string;
       } | null;
+      webhookSigningSecret: string | null;
     };
   };
   JIRA_INTEGRATION_UPSERT: {

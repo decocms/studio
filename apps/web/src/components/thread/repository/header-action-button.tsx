@@ -16,9 +16,9 @@ import {
   Eye,
   GitMerge,
   GitPullRequest,
+  MessageCheckSquare,
   MessageCircle01,
   RefreshCw01,
-  Rocket02,
 } from "@untitledui/icons";
 import type { HeaderAction, HeaderButton } from "./panel-state.ts";
 
@@ -26,7 +26,7 @@ import type { HeaderAction, HeaderButton } from "./panel-state.ts";
 function actionIcon(action: HeaderAction): React.ReactNode {
   switch (action) {
     case "publish":
-      return <Rocket02 className="size-4" />;
+      return <Eye className="size-4" />;
     case "create-pr":
     case "reopen":
       return <GitPullRequest className="size-4" />;
@@ -42,7 +42,7 @@ function actionIcon(action: HeaderAction): React.ReactNode {
     case "merge":
       return <GitMerge className="size-4" />;
     case "review":
-      return <Eye className="size-4" />;
+      return <MessageCheckSquare className="size-4" />;
     case "open-pr-page":
       return <GitHubIcon size={16} />;
   }

@@ -23,7 +23,13 @@ import {
   ChannelAccountStorage,
 } from "@/storage/channel-accounts";
 import type { Database } from "@/storage/types";
-import { type DmChannelDeps, shareDmChannel } from "./dm-channel";
+import {
+  type DmChannelDeps,
+  dmConversationId,
+  dropEarlierDmAutomation,
+  ensureDmAutomation,
+  shareDmChannel,
+} from "./dm-channel";
 
 export interface ProvisionChannelAccountInput extends ChannelAccountRef {
   accountName: string;
@@ -67,8 +73,9 @@ export class ChannelAccountEmailTakenError extends Error {
  *
  * With `dm` given, a provisional user's org also gets the account's direct
  * chat with the deployment's number as a channel (`shareDmChannel`), on the
- * first call and on any later one while it has none. A real user's org
- * doesn't: their chat with the number may be about any of their orgs.
+ * first call and on any later one while it has none, with the automation
+ * that answers it there (`ensureDmAutomation`). A real user's org doesn't:
+ * their chat with the number may be about any of their orgs.
  *
  * The provisional user is recorded in `channel_account_provisional_users`.
  * When the person signs in through a connect link and types the code Studio
@@ -92,7 +99,9 @@ export async function provisionChannelAccount(
   const dexId = await dexUserId(db);
   if (!dexId) throw new DexUserMissingError();
   const shareDm = async (organizationId: string) => {
-    if (dm) await addDmChannel({ ...dm, db }, input, organizationId, dexId);
+    if (dm) {
+      await addDmChannel({ ...dm, db }, input, organizationId, dexId);
+    }
   };
   const email = channelAccountEmail(input.channel, input.accountId);
 
@@ -165,9 +174,10 @@ async function emailOf(
 }
 
 /**
- * The direct chat's channel is extra to the org: whatever stops it is
- * logged, and the account still gets its org now and the channel on a later
- * call.
+ * The direct chat's channel, and the automation that answers it there
+ * (`ensureDmAutomation`, Dex's), are extra to the org:
+ * whatever stops them is logged, and the account still gets its org now and
+ * the channel on a later call.
  */
 async function addDmChannel(
   deps: DmChannelDeps,
@@ -190,6 +200,49 @@ async function addDmChannel(
           ...(result.status === "added"
             ? { connectionId: result.connectionId }
             : { reason: result.reason }),
+        }),
+      );
+    }
+    // Only with the channel: a person's later choice (the automation
+    // removed) stands. Orgs that had it before are migration 308's. One an
+    // earlier release made on a channel already there is made Dex's now.
+    const channel =
+      result.status === "added" || result.status === "present"
+        ? result.connectionId
+        : undefined;
+    const chat = dmConversationId(account);
+    // One transaction: an earlier one is never taken out without Dex's
+    // added in its place.
+    const replace = async (trx: Kysely<Database>, connectionId: string) => {
+      const earlier =
+        result.status === "present" && chat
+          ? await dropEarlierDmAutomation(trx, {
+              organizationId,
+              dexId,
+              connectionId,
+              chat,
+            })
+          : 0;
+      return result.status === "added" || earlier > 0
+        ? ensureDmAutomation(trx, {
+            organizationId,
+            dexId,
+            connectionId,
+            account,
+          })
+        : null;
+    };
+    const automation = channel
+      ? await (deps.db.isTransaction
+          ? replace(deps.db, channel)
+          : deps.db.transaction().execute((trx) => replace(trx, channel)))
+      : null;
+    if (automation === "added") {
+      console.info(
+        JSON.stringify({
+          event: "channel_account_dm_automation_added",
+          channel: account.channel,
+          organizationId,
         }),
       );
     }

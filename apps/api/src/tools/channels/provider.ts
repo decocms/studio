@@ -4,13 +4,26 @@
  * (`native/`). Each provider declares its actions (`action-binding.ts`
  * binds a caller's arguments to them), says whether it can act now, and runs
  * an action already bound. Messages come in outside it: a worker pushes
- * them with its connection's token, a native source through its own route.
+ * them with its connection's token, a native source through its own route
+ * or through the native webhook route (`verifyWebhook`, `handleWebhook`).
+ * A native source that keeps its messages at the source is read there
+ * (`readMessages`).
  */
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
-import { NATIVE_SOURCES } from "@/storage/channels";
+import type { NativeCredential } from "@/storage/channel-credentials";
+import {
+  type ChannelEvent,
+  type ChannelMessage,
+  NATIVE_SOURCES,
+} from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
 import { nativeProviderOf } from "./native";
+import type {
+  NativeWebhookContext,
+  WebhookDelivery,
+  WebhookVerdict,
+} from "./native/webhook";
 import { ChannelRefusal } from "./refusal";
 import {
   callWorkerTool,
@@ -41,7 +54,9 @@ export interface ChannelProvider {
    * How the connection authenticates: a worker posts events with the
    * connection's own token (`connection-token`, which can be rotated); a
    * native source is read with a credential the org saved
-   * (`org-integration`), and has no token.
+   * (`org-integration`), and has no token: in its own table (Jira's
+   * integration) or as the connection's credential
+   * (`ctx.storage.channelCredentials`).
    */
   credential: "connection-token" | "org-integration";
   /** Every tool the source has, with what Studio does with it. */
@@ -64,6 +79,56 @@ export interface ChannelProvider {
     connectionId: string,
     app?: string,
   ): Promise<void>;
+  /**
+   * A native source that receives webhooks
+   * (`POST /api/_channels/native/:source/:connectionId/webhook`) has both
+   * hooks; with only one it receives none. `verifyWebhook` checks the
+   * delivery against the connection's credential (null when it has none),
+   * over the exact bytes, before anything is parsed, and names the
+   * delivery's id for dedupe. The id must come from signed content, never
+   * from an unsigned header; a source that signs a send time returns it as
+   * `timestamp`, and the route refuses a delivery more than 5 minutes from
+   * now (`WebhookVerdict`). `handleWebhook` maps the verified payload to
+   * the events to ingest; it may run again for a delivery that failed.
+   */
+  verifyWebhook?(
+    delivery: WebhookDelivery,
+    credential: NativeCredential | null,
+  ): Promise<WebhookVerdict>;
+  handleWebhook?(
+    payload: unknown,
+    webhook: NativeWebhookContext,
+  ): Promise<ChannelEvent[]>;
+  /**
+   * A conversation's messages read at the source, newest first, for a
+   * source Studio doesn't copy (CHANNELS_MESSAGE_LIST). The caller has
+   * checked the conversation is the connection's and one it may read. Null
+   * when it can't read there now, or a notice that says why: Studio shows
+   * what it stored.
+   */
+  readMessages?(read: LiveRead): Promise<LiveMessages | LiveUnavailable | null>;
+}
+
+/** One page of a conversation to read at its source. */
+export interface LiveRead {
+  ctx: StudioContext;
+  target: ChannelTarget;
+  conversationId: string;
+  limit: number;
+  /** The `nextBefore` of the page before, as this provider wrote it. */
+  before?: string;
+  /** Only that thread (a message's `thread_id`). */
+  threadId?: string;
+}
+
+export interface LiveMessages {
+  messages: ChannelMessage[];
+  nextBefore: string | null;
+}
+
+/** The source refused the read for a reason the person can act on. */
+export interface LiveUnavailable {
+  notice: string;
 }
 
 export interface ProviderCall {

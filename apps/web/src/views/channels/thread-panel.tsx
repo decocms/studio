@@ -95,7 +95,15 @@ export function ThreadPanel({
           skin={skin}
           messages={toChat(rows, t, (path) => homeFileUrl(org.slug, path))}
           onOpen={onOpenLink}
-          renderText={(m) => <ChatText text={m.text ?? ""} open={onOpenLink} />}
+          renderText={(m) => (
+            <ChatText
+              text={m.text ?? ""}
+              open={onOpenLink}
+              // Jira's text is markdown already (`**x**`), never mrkdwn.
+              markdown={skin === "jira" || skin === "chat" || undefined}
+              handles={skin === "chat" || undefined}
+            />
+          )}
           header={
             <>
               {thread.hasNextPage ? (

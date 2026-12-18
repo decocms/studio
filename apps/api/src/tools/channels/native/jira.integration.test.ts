@@ -41,6 +41,7 @@ import {
   CHANNELS_CONNECTION_CREATE,
   NOT_ITS_CONVERSATION,
 } from "../index";
+import { JIRA_INTEGRATION_GET } from "../../jira";
 import { ChannelRefusal } from "../refusal";
 import { __setJiraBackfillStarterForTesting } from "./jira";
 
@@ -156,15 +157,15 @@ describe("Jira as a channel connection (real Postgres)", () => {
   let backfills: Array<Record<string, unknown>>;
   const originalFetch = globalThis.fetch;
 
-  const ctx = (tool: string): StudioContext =>
+  const ctx = (tool: string, role = "owner"): StudioContext =>
     ({
-      auth: { user: { id: USER, email: "member@example.com", role: "owner" } },
+      auth: { user: { id: USER, email: "member@example.com", role } },
       organization: { id: ORG, slug: ORG, name: ORG },
       access: new AccessControl(
         USER,
         tool,
         boundAuth(),
-        "owner",
+        role,
         "self",
         undefined,
         ORG,
@@ -331,6 +332,39 @@ describe("Jira as a channel connection (real Postgres)", () => {
       expect((await jiraConnections()).map((c) => c.id)).toEqual([
         connection.id,
       ]);
+    });
+  });
+
+  describe("the webhook's signing secret", () => {
+    const get = (role: string) =>
+      JIRA_INTEGRATION_GET.handler({}, ctx("JIRA_INTEGRATION_GET", role));
+
+    it("goes to an owner or admin, the same each time, and is what deliveries are checked against", async () => {
+      await connect();
+      const owner = await get("owner");
+      const integration = await jiraIntegrations.getByOrg(ORG);
+      expect(owner.webhookSigningSecret).toMatch(/^[0-9a-f]{64}$/);
+      expect((await get("admin")).webhookSigningSecret).toBe(
+        owner.webhookSigningSecret,
+      );
+      expect(
+        (await jiraIntegrations.getWebhookSigning(integration?.id ?? ""))
+          .secret,
+      ).toBe(owner.webhookSigningSecret);
+    });
+
+    it("is never given to anyone else", async () => {
+      await connect();
+      const member = await get("user");
+      expect(member.integration).not.toBeNull();
+      expect(member.webhookSigningSecret).toBeNull();
+    });
+
+    it("is null without a Jira site", async () => {
+      expect(await get("owner")).toEqual({
+        integration: null,
+        webhookSigningSecret: null,
+      });
     });
   });
 

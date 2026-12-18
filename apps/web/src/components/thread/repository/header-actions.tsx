@@ -76,7 +76,7 @@ function makeBranchLoadingButton(t: TFunction): HeaderButton {
 
 /**
  * One split button for the current branch + PR state — the same shape AND
- * language as Fast Preview's `CmsHeaderActions`: "Review & Publish" is the
+ * language as Fast Preview's `CmsHeaderActions`: "Review changes" is the
  * primary happy path (publish dialog → PR → squash-merge), with
  * "Submit for review", "Get latest" and "View on provider" in the dropdown.
  * The sandbox surface adds its agent states ("Fix checks", "Mark ready",

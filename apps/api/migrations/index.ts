@@ -42,6 +42,17 @@ import * as migration299dexeveryorg from "./299-dex-every-org";
 import * as migration300wordpressconnectstates from "./300-wordpress-connect-states";
 import * as migration301jirachannelconnections from "./301-jira-channel-connections";
 import * as migration302jirawebhooksigning from "./302-jira-webhook-signing";
+import * as migration305channelmessagetrigger from "./305-channel-message-trigger";
+import * as migration306sharekeyevents from "./306-share-key-events";
+import * as migration308dmautomations from "./308-dm-automations";
+import * as migration309dmautomationsdex from "./309-dm-automations-dex";
+import * as migration310dmautomationsagain from "./310-dm-automations-again";
+import * as migration311channelhandovers from "./311-channel-handovers";
+import * as migration312channelsnativewebhooks from "./312-channels-native-webhooks";
+import * as migration313channelsegmentturns from "./313-channel-segment-turns";
+import * as migration314orgingestionconsent from "./314-org-ingestion-consent";
+import * as migration316alertemailfilters from "./316-alert-email-filters";
+import * as migration317mcpoauthprovider from "./317-mcp-oauth-provider";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -299,6 +310,7 @@ import * as migration202redactbase64threadparts from "./202-redact-base64-thread
 import * as migration203taskboardpreviewroutes from "./203-task-board-preview-routes.ts";
 import * as migration204gitprovideraccountsandrepositories from "./204-git-provider-accounts-and-repositories.ts";
 import * as migration205repositoryreferences from "./205-repository-references.ts";
+import * as migration315channelofferedat from "./315-channel-offered-at";
 
 /**
  * Core migrations for the Studio application.
@@ -645,6 +657,18 @@ const migrations: Record<string, Migration> = {
   "300-wordpress-connect-states": migration300wordpressconnectstates,
   "301-jira-channel-connections": migration301jirachannelconnections,
   "302-jira-webhook-signing": migration302jirawebhooksigning,
+  "305-channel-message-trigger": migration305channelmessagetrigger,
+  "306-share-key-events": migration306sharekeyevents,
+  "308-dm-automations": migration308dmautomations,
+  "309-dm-automations-dex": migration309dmautomationsdex,
+  "310-dm-automations-again": migration310dmautomationsagain,
+  "311-channel-handovers": migration311channelhandovers,
+  "312-channels-native-webhooks": migration312channelsnativewebhooks,
+  "313-channel-segment-turns": migration313channelsegmentturns,
+  "314-org-ingestion-consent": migration314orgingestionconsent,
+  "315-channel-offered-at": migration315channelofferedat,
+  "316-alert-email-filters": migration316alertemailfilters,
+  "317-mcp-oauth-provider": migration317mcpoauthprovider,
 };
 
 export default migrations;

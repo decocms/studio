@@ -519,6 +519,7 @@ function LiveDetail({
       <Page.Content>
         <div
           className={cn("flex max-w-2xl flex-col gap-6", SITE_DRAFT_VIEW_INSET)}
+          data-slot="experiment-live-detail"
           data-testid="experiment-live-detail"
         >
           <div className="flex min-w-0 items-center gap-2">
