@@ -303,7 +303,14 @@ describe("readViewMessage", () => {
         frame,
         origins,
       ),
-    ).toMatchObject({ t: "ready", anchors: 3 });
+    ).toMatchObject({ t: "ready", anchors: 3, features: [] });
+    expect(
+      readViewMessage(
+        msg({ dq: "hm", v: 1, t: "ready", features: ["interact", 7, null] }),
+        frame,
+        origins,
+      ),
+    ).toMatchObject({ features: ["interact"] });
   });
 
   it("refuses another window, another origin, another protocol or a malformed body", () => {

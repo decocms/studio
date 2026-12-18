@@ -505,6 +505,7 @@ function Viewer({
     let popup: Window | null = null;
     let timer = 0;
     let watch = 0;
+    let loads = 0;
     // Pinned by `ready`; until then only `init` goes out, to every registered origin.
     let peer: string | null = null;
     const target = () => popup ?? frame?.contentWindow;
@@ -592,9 +593,18 @@ function Viewer({
       }, 1000);
     };
     const focusWindow = () => popup?.focus();
+    // A load after the first is the frame on another document: a script in
+    // the page navigated, which interact cannot block. Ask again, so a page
+    // without the runtime ends in "timeout" instead of passing for the old one.
+    const frameLoaded = () => {
+      if (loads++ === 0) return;
+      setInteract(false);
+      handshake();
+    };
     // React 19 ref callbacks: the returned function runs on detach.
     const frameRef = (el: HTMLIFrameElement) => {
       frame = el;
+      loads = 0;
       handshake();
       return () => {
         frame = null;
@@ -618,15 +628,34 @@ function Viewer({
         closeWindow();
       };
     };
-    return { frameRef, stageRef, post, openWindow, focusWindow, closeWindow };
+    return {
+      frameRef,
+      frameLoaded,
+      stageRef,
+      post,
+      openWindow,
+      focusWindow,
+      closeWindow,
+    };
   });
-  const { frameRef, stageRef, post, openWindow, focusWindow, closeWindow } =
-    bridge;
+  const {
+    frameRef,
+    frameLoaded,
+    stageRef,
+    post,
+    openWindow,
+    focusWindow,
+    closeWindow,
+  } = bridge;
+  // A page that moves between the frame and a window starts with clicks
+  // blocked: in a window it runs on the reader's own store session.
   const toWindow = (url: string) => {
+    setInteract(false);
     onInWindow(true);
     openWindow(url, width);
   };
   const toFrame = () => {
+    setInteract(false);
     closeWindow();
     setWin("none");
     onInWindow(false);
@@ -848,6 +877,7 @@ function Viewer({
                 <iframe
                   key={attempt}
                   ref={frameRef}
+                  onLoad={frameLoaded}
                   title={t(k("frameTitle"))}
                   src={src}
                   // oxlint-disable-next-line react/iframe-missing-sandbox -- the site is cross-origin to Studio and keeps its own origin: its runtime draws the overlay and answers from it; the sandbox still blocks top navigation, popups and forms
