@@ -528,6 +528,18 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
     ]);
   });
 
+  it("two messages that joined get the same answer each, and the final text stays whole", async () => {
+    const { turn } = await chat();
+    const run = await turn("chmsg-a", says("Publiquei. Sim. Está no ar."));
+    for (const answerer of [pod(), pod()]) {
+      for (const liveMessageId of ["chmsg-b", "chmsg-c"]) {
+        answerer.onRunAnswer({ ...run, text: "Sim.", liveMessageId });
+      }
+      await answerer.onRunEnded({ ...run, ...completed });
+    }
+    expect(sent).toEqual(["Sim.", "Sim.", "Publiquei. Sim. Está no ar."]);
+  });
+
   it("a long answer goes in order, each piece once", async () => {
     const { turn } = await chat();
     const long = Array.from({ length: 900 }, (_, i) => `palavra${i}`).join(" ");

@@ -215,6 +215,21 @@ describe("dmAnswerOf", () => {
     expect(dmAnswerOf([before], CHAT, said)).toBeNull();
     expect(dmAnswerOf([before, work], CHAT, said)).toBeNull();
   });
+
+  test("an answer to a message that joined is left out only when it is the whole text again", () => {
+    const joined = ["Sim."];
+    const sim = text("Sim.");
+    const read = { type: "data-live-message", data: { messageId: "chmsg-c" } };
+    const of = (...parts: Parameters<typeof dmAnswerOf>[0]) =>
+      dmAnswerOf(parts, CHAT, [], joined);
+    expect(of(sim, work, text("Publiquei. Sim. Está no ar."))).toBe(
+      "Publiquei. Sim. Está no ar.",
+    );
+    expect(of(sim, work)).toBeNull();
+    expect(of(sim, work, sim)).toBeNull();
+    // Another message joined since, and this is its answer.
+    expect(of(sim, work, read, sim)).toBe("Sim.");
+  });
 });
 
 describe("turnParts", () => {

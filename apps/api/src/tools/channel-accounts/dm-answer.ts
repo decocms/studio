@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { synthesizedErrorMessageId } from "@/api/routes/decopilot/message-ids";
 import type { RunEndStatus } from "@/api/routes/decopilot/run-notify";
 import { dexUserId } from "@/auth/bot-role";
+import { readLiveMessageIds } from "@/harnesses/live-message-part";
 import { liveRunIdOf } from "@/harnesses/live-messages";
 import { createAutomationsStorage } from "@/storage/automations";
 import { SqlThreadMessagePartStorage } from "@/storage/thread-message-parts";
@@ -115,12 +116,16 @@ const spaced = (text: string) => text.replace(/\s+/g, " ").trim();
  * `[sem-dados]`.
  *
  * `said`: what Studio sent already while the run went on (`onRunAnswer`),
- * taken out of the text as the worker does.
+ * taken out of the text as the worker does. `joined`: its answers to messages
+ * that joined the run, left out only when one is the whole text again. Not
+ * even then when the text came after another message that joined: it answers
+ * that one.
  */
 export function dmAnswerOf(
   parts: readonly AnswerPart[],
   chat: string,
   said: readonly string[] = [],
+  joined: readonly string[] = [],
 ): string | null {
   const texts = (from: number) =>
     parts
@@ -135,13 +140,16 @@ export function dmAnswerOf(
     (p) => p.type === "text" && p.text?.trim(),
   );
   const saidAfter = acted.slice(lastText + 1).some((a) => a && SAYS.test(a));
+  const final = texts(lastTool + 1).join("\n");
   const written =
-    texts(lastTool + 1).join("\n") ||
-    (question || saidAfter ? "" : (texts(0).at(-1) ?? ""));
-  const unsaid = said.reduce(
-    (text, t) => text.replace(t, ""),
-    cutQuiet(written),
-  );
+    final || (question || saidAfter ? "" : (texts(0).at(-1) ?? ""));
+  const left = said.reduce((text, t) => text.replace(t, ""), cutQuiet(written));
+  const answersAnother =
+    final && readLiveMessageIds(parts.slice(lastTool + 1)).length > 0;
+  const unsaid =
+    !answersAnother && joined.some((t) => spaced(t) === spaced(left))
+      ? ""
+      : left;
 
   const repeated = new Set(
     parts.flatMap((p) => {
@@ -280,6 +288,12 @@ interface DmRun {
   turnId?: string;
 }
 
+/** A text sent while the run went on; `toJoined`: to a message that joined it. */
+interface Said {
+  text: string;
+  toJoined: boolean;
+}
+
 /** The projector's two hooks for Dex's DM automation. Neither throws. */
 export function createDmAnswerer(deps: DmNoticeDeps): {
   /** A turn the run goes on from (it waits on background work) ended with
@@ -292,7 +306,7 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
 } {
   const messageParts = new SqlThreadMessagePartStorage(deps.db);
   /** Per run, what `onRunAnswer` sent; the end waits for it. */
-  const saying = new Map<string, Promise<string[]>>();
+  const saying = new Map<string, Promise<Said[]>>();
   const runKey = (run: DmRun) => `${run.runId}\u0000${run.fenceToken}`;
 
   const chatOf = async (run: DmRun) => {
@@ -314,7 +328,7 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
     return !!thread;
   };
 
-  const answer = async (run: DmRun, said: string[]) => {
+  const answer = async (run: DmRun, said: Said[]) => {
     const chat = await chatOf(run);
     if (!chat || !run.turnId) return;
     const { messages } = await messageParts.loadWindow(run.runId, {
@@ -328,7 +342,12 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
       synthesizedErrorMessageId(run.runId, run.fenceToken),
     );
     if (!parts) throw new Error("the turn's message is not in its thread");
-    const text = dmAnswerOf(parts, chat.to.conversationId, said);
+    const text = dmAnswerOf(
+      parts,
+      chat.to.conversationId,
+      said.filter((s) => !s.toJoined).map((s) => s.text),
+      said.filter((s) => s.toJoined).map((s) => s.text),
+    );
     if (!text) return;
     const key = dmAnswerKey(run.turnId);
     for (const [i, send] of channelSends(text).entries()) {
@@ -345,7 +364,7 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
       if (!run.turnId?.startsWith("chmsg-")) return;
       if (run.liveMessageId && !run.liveMessageId.startsWith("chmsg-")) return;
       const key = runKey(run);
-      const before = saying.get(key) ?? Promise.resolve<string[]>([]);
+      const before = saying.get(key) ?? Promise.resolve<Said[]>([]);
       saying.set(
         key,
         before.then(async (said) => {
@@ -353,15 +372,15 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
             const text = cutQuiet(run.text);
             const chat = text ? await chatOf(run) : null;
             if (!chat) return said;
-            const id = createHash("sha256")
-              .update(text)
-              .digest("hex")
-              .slice(0, 16);
+            // Two messages can have the same answer: each gets its own.
+            const id =
+              run.liveMessageId ??
+              createHash("sha256").update(text).digest("hex").slice(0, 16);
             for (const [i, send] of channelSends(text).entries()) {
               const sendKey = `${dmAnswerKey(run.turnId!)}:said:${id}:${i}`;
               if (!(await sendOnce(deps, chat, sendKey, send))) return said;
             }
-            return [...said, text];
+            return [...said, { text, toJoined: !!run.liveMessageId }];
           } catch (err) {
             console.error("[channels] direct chat turn answer not sent", err);
             return said;

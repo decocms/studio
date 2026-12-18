@@ -94,8 +94,8 @@ function harnessCompleted(message: ThreadHistoryMessage): boolean {
  * The user messages before `requestMessageId` that no harness turn answered: a
  * turn that failed before reaching the harness (a sandbox that never woke), or
  * was cancelled, never entered the Claude Code session, so a resumed session
- * answers the new message without them. One that joined a run did reach it
- * (`data-live-message`), though it is stored after that run's answer.
+ * answers the new message without them. One read by a run that completed did
+ * reach it (`data-live-message`), though it is stored after that run's answer.
  * `history` is chronological. `null` when every earlier message was answered.
  */
 export function buildUnansweredPrefix(
@@ -109,7 +109,7 @@ export function buildUnansweredPrefix(
   const start = earlier.findLastIndex(harnessCompleted) + 1;
   const joined = new Set(
     earlier.flatMap((m) =>
-      m.role === "assistant" ? readLiveMessageIds(m.parts) : [],
+      harnessCompleted(m) ? readLiveMessageIds(m.parts) : [],
     ),
   );
   const body = transcript(
