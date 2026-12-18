@@ -27,7 +27,7 @@ import {
 } from "freestyle";
 import { appHostLabel } from "@decocms/shared/app-preview-host";
 import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
-import type { VmSize } from "@decocms/shared/runtime-defaults";
+import { VM_SIZES, type VmSize } from "@decocms/shared/runtime-defaults";
 import { retry, sleep } from "@decocms/shared/std";
 import pkg from "../../package.json" with { type: "json" };
 import {
@@ -1043,15 +1043,14 @@ export class FreestyleSandboxProvider implements SandboxProvider {
    * this image's (another image, sidecar or signing key). Only once that base
    * exists, so a failed build never costs the VM its replacement.
    */
-  private async pausedOnOldBase(
-    found: Found,
-    size: VmSize | undefined,
-  ): Promise<boolean> {
+  private async pausedOnOldBase(found: Found, size?: VmSize): Promise<boolean> {
     const { state, sourceSnapshotSlugAtCreate, metadata } =
       await found.vm.data();
     const from = metadata?.[BASE_KEY] ?? sourceSnapshotSlugAtCreate;
+    // Any size's: a size change alone never replaces a VM.
+    const current = VM_SIZES.some((s) => this.baseSlug(s) === from);
+    if (state === "running" || !from || current) return false;
     const base = this.baseSlug(size);
-    if (state === "running" || !from || from === base) return false;
     return (
       this.knownSnapshots.has(base) ||
       (await this.snapshotExists(base).catch(() => false))
@@ -1541,6 +1540,15 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   /** A paused VM is alive: the next request resumes it. */
   async alive(handle: string): Promise<boolean> {
     return (await this.find(handle, { refresh: true })) !== null;
+  }
+
+  /**
+   * A paused VM on an old base: reused, traffic would wake it on its old
+   * daemon, so its caller should `ensure` it, which replaces it.
+   */
+  async stale(handle: string): Promise<boolean> {
+    const found = await this.find(handle, { refresh: true });
+    return found !== null && (await this.pausedOnOldBase(found));
   }
 
   /** `ensure` only returns once the daemon answers, so this only has to see that. */

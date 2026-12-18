@@ -36,6 +36,11 @@ interface Wakeable {
   wake?(handle: string): Promise<void>;
 }
 
+/** Only providers that keep a sandbox across image releases (Freestyle) have it. */
+interface Stalable {
+  stale?(handle: string): Promise<boolean>;
+}
+
 /** A provider that can answer whether a handle is its own without a claim. */
 export type OwningSandboxProvider = SandboxProvider &
   Partial<Pick<HostMethods, "daemonEndpoint" | "listSandboxes">> &
@@ -352,6 +357,11 @@ export class SandboxProviderRouter implements SandboxProvider {
 
   async alive(handle: string): Promise<boolean> {
     return (await this.owner(handle)).alive(handle);
+  }
+
+  async stale(handle: string): Promise<boolean> {
+    const owner: SandboxProvider & Stalable = await this.owner(handle);
+    return (await owner.stale?.(handle)) ?? false;
   }
 
   async *watchClaimLifecycle(

@@ -23,7 +23,10 @@ export type SandboxProvider = Pick<
   | "releaseAfter"
   | "renewTtl"
   | "close"
->;
+> & {
+  /** Exists but should be `ensure`d, not reused. Absent: never. */
+  stale?(handle: string): Promise<boolean>;
+};
 export {
   allocationsMatchingPush,
   normalizeRepoUrl,

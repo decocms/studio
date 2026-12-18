@@ -68,6 +68,10 @@ const fake = {
     return { url: daemonUrl, token: "d-tok" };
   },
   wake: async () => void calls.push("wake"),
+  stale: async () => {
+    calls.push("stale");
+    return true;
+  },
   delete: async () => void calls.push("delete"),
   alive: async () => {
     calls.push("alive");
@@ -266,6 +270,16 @@ describe("RemoteSandboxProvider against the host tools", () => {
     await provider.renewTtl(HANDLE);
     await provider.releaseAfter(HANDLE, 1500.4);
     expect(calls).toEqual(["renew", "release:1500"]);
+  });
+
+  it("asks the host for staleness over the status tool", async () => {
+    await provider.ensure(ID);
+    calls.length = 0;
+    expect(await provider.stale(HANDLE)).toBe(true);
+    expect(calls).toContain("stale");
+    calls.length = 0;
+    await provider.alive(HANDLE);
+    expect(calls).not.toContain("stale");
   });
 
   it("retries a call the host turned away with 503", async () => {
@@ -621,5 +635,18 @@ describe("the status tool", () => {
     calls.length = 0;
     await tool().execute({ handle: HANDLE, resurrect: false } as never);
     expect(calls).not.toContain("wake");
+    expect(calls).not.toContain("stale");
+  });
+
+  it("asks the provider for staleness only when the caller does", async () => {
+    calls.length = 0;
+    const out = (await tool().execute({
+      handle: HANDLE,
+      stale: true,
+    } as never)) as {
+      stale: boolean;
+    };
+    expect(out.stale).toBe(true);
+    expect(calls).toContain("stale");
   });
 });
