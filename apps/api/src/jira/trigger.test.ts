@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parseWebhookTransition } from "./trigger";
+import { boardsForMove, parseWebhookTransition } from "./trigger";
 
 describe("parseWebhookTransition", () => {
   const updated = (items: Array<{ field: string; toString?: string }>) => ({
@@ -57,5 +57,63 @@ describe("parseWebhookTransition", () => {
     ]) {
       expect(parseWebhookTransition(bad)).toBeNull();
     }
+  });
+});
+
+describe("boardsForMove", () => {
+  const integration = { connectionId: "chan_site", boardId: "42" };
+  const trigger = (
+    id: string,
+    connection: string | null,
+    conversation: string | null,
+  ) => ({
+    id,
+    channel_connection_id: connection,
+    channel_conversation_id: conversation,
+  });
+  const onA = trigger("a", "chan_site", "board:42");
+  const onB = trigger("b", "chan_site", "board:7");
+  const ids = (boards: ReturnType<typeof boardsForMove<typeof onA>>) =>
+    boards.map((b) => ({
+      board: b.board,
+      triggers: b.triggers.map((t) => t.id),
+      checkIssue: b.checkIssue,
+    }));
+
+  it("sweeping board A evaluates A's trigger and not B's", () => {
+    expect(ids(boardsForMove([onA, onB], integration, "42"))).toEqual([
+      { board: "42", triggers: ["a"], checkIssue: false },
+    ]);
+    expect(ids(boardsForMove([onA, onB], integration, "7"))).toEqual([
+      { board: "7", triggers: ["b"], checkIssue: false },
+    ]);
+  });
+
+  it("checks each board for the issue when the webhook does not say where it moved", () => {
+    expect(ids(boardsForMove([onA, onB], integration))).toEqual([
+      { board: "42", triggers: ["a"], checkIssue: true },
+      { board: "7", triggers: ["b"], checkIssue: true },
+    ]);
+  });
+
+  it("fires a trigger with no channel on the integration's board, unchecked, as before", () => {
+    const legacy = trigger("legacy", null, null);
+    expect(ids(boardsForMove([legacy], integration))).toEqual([
+      { board: "42", triggers: ["legacy"], checkIssue: false },
+    ]);
+    expect(ids(boardsForMove([legacy], integration, "42"))).toEqual([
+      { board: "42", triggers: ["legacy"], checkIssue: false },
+    ]);
+    // An integration with no board: still evaluated, nowhere to check.
+    expect(
+      ids(boardsForMove([legacy], { connectionId: null, boardId: null })),
+    ).toEqual([{ board: null, triggers: ["legacy"], checkIssue: false }]);
+  });
+
+  it("leaves out triggers of another connection", () => {
+    const elsewhere = trigger("elsewhere", "chan_other", "board:42");
+    expect(ids(boardsForMove([onA, elsewhere], integration))).toEqual([
+      { board: "42", triggers: ["a"], checkIssue: true },
+    ]);
   });
 });

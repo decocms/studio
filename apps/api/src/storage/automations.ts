@@ -65,6 +65,13 @@ export interface RunThreadOptions {
   title?: string;
 }
 
+/** One board's `jira_transition` triggers: those bound to this channel
+ *  connection and board conversation. A null matches the column unset. */
+export interface JiraTriggerBoard {
+  connectionId: string | null;
+  conversationId: string | null;
+}
+
 export interface CreateTriggerInput {
   automation_id: string;
   type: AutomationTriggerType;
@@ -77,6 +84,8 @@ export interface CreateTriggerInput {
   column_key?: string | null;
   from_kind?: BoardTransitionFromKind | null;
   from_statuses?: string[];
+  channel_connection_id?: string | null;
+  channel_conversation_id?: string | null;
 }
 
 // ============================================================================
@@ -160,7 +169,11 @@ export interface AutomationsStorage {
   ): Promise<boolean>;
   listJiraTransitionTriggers(
     organizationId: string,
-    opts?: { jiraStatus?: string; activeOnly?: boolean },
+    opts?: {
+      jiraStatus?: string;
+      activeOnly?: boolean;
+      board?: JiraTriggerBoard;
+    },
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   claimTriggerFire(triggerId: string, eventKey: string): Promise<boolean>;
   /** Whether `claimTriggerFire` took this key for the trigger already. */
@@ -277,6 +290,8 @@ function triggerFromDbRow(row: {
   from_kind?: string | null;
   from_statuses?: string[] | null;
   created_at: Date | string;
+  channel_connection_id?: string | null;
+  channel_conversation_id?: string | null;
 }): AutomationTrigger {
   return {
     id: row.id,
@@ -293,6 +308,8 @@ function triggerFromDbRow(row: {
     from_kind: (row.from_kind as BoardTransitionFromKind | null) ?? null,
     from_statuses: row.from_statuses ?? [],
     created_at: toIsoString(row.created_at),
+    channel_connection_id: row.channel_connection_id ?? null,
+    channel_conversation_id: row.channel_conversation_id ?? null,
   };
 }
 
@@ -548,6 +565,8 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       from_kind: input.from_kind ?? null,
       from_statuses: input.from_statuses ?? [],
       created_at: now,
+      channel_connection_id: input.channel_connection_id ?? null,
+      channel_conversation_id: input.channel_conversation_id ?? null,
     };
 
     const result = await this.db
@@ -864,11 +883,16 @@ class KyselyAutomationsStorage implements AutomationsStorage {
 
   /**
    * The org's `jira_transition` triggers with their automations, oldest
-   * first; on one status when `jiraStatus` is given (`column_key` holds it).
+   * first; on one status when `jiraStatus` is given (`column_key` holds it),
+   * on one board when `board` is.
    */
   async listJiraTransitionTriggers(
     organizationId: string,
-    opts?: { jiraStatus?: string; activeOnly?: boolean },
+    opts?: {
+      jiraStatus?: string;
+      activeOnly?: boolean;
+      board?: JiraTriggerBoard;
+    },
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
     let query = this.db
       .selectFrom("automation_triggers as t")
@@ -887,12 +911,28 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "t.from_kind",
         "t.from_statuses",
         "t.created_at",
+        "t.channel_connection_id",
+        "t.channel_conversation_id",
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
       .where("t.type", "=", "jira_transition")
       .where("a.organization_id", "=", organizationId);
     if (opts?.jiraStatus !== undefined) {
       query = query.where("t.column_key", "=", opts.jiraStatus);
+    }
+    if (opts?.board) {
+      const { connectionId, conversationId } = opts.board;
+      query = query
+        .where(
+          "t.channel_connection_id",
+          connectionId === null ? "is" : "=",
+          connectionId,
+        )
+        .where(
+          "t.channel_conversation_id",
+          conversationId === null ? "is" : "=",
+          conversationId,
+        );
     }
     if (opts?.activeOnly) query = query.where("a.active", "=", true);
     const rows = await query

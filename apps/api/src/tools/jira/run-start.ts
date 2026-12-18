@@ -22,6 +22,7 @@ import {
 import { parseIssueKeys } from "@decocms/shared/jira/issue-key";
 import { JiraClient } from "@/jira/client";
 import { issueUrl } from "@/jira/issue-prompt";
+import { integrationForTrigger } from "@/jira/trigger-board";
 
 /** Generous — the input accepts a pasted column of issue URLs. */
 const MAX_ISSUE_INPUT_LENGTH = 8_000;
@@ -111,9 +112,15 @@ export const JIRA_RUN_START = defineTool({
         "A built-in automation runs on the board's cards and can't be run on Jira issues by hand.",
       );
     }
-    const integration = await ctx.storage.jiraIntegrations.getByOrg(
-      organization.id,
-    );
+    // A manual fire is listed under the automation's Jira trigger when it
+    // has one, and reads that trigger's connection, as its run will.
+    const trigger =
+      (await ctx.storage.automations.listTriggers(automation.id)).find(
+        (t) => t.type === "jira_transition",
+      ) ?? null;
+    const integration = (
+      await integrationForTrigger(ctx, organization.id, trigger)
+    )?.integration;
     if (!integration) {
       throw new Error(
         "Jira is not connected — save credentials with JIRA_INTEGRATION_UPSERT first",
@@ -140,11 +147,7 @@ export const JIRA_RUN_START = defineTool({
       }
     }
 
-    // A manual fire is listed under the automation's Jira trigger when it has one.
-    const triggerId =
-      (await ctx.storage.automations.listTriggers(automation.id)).find(
-        (trigger) => trigger.type === "jira_transition",
-      )?.id ?? null;
+    const triggerId = trigger?.id ?? null;
     const runs = input.together ? [readable] : readable.map((key) => [key]);
     const started: Array<{ issueKey: string; issueUrl: string }> = [];
     // Run off the queue and waited on, like a card's Run: a refusal (the

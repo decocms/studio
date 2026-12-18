@@ -50,7 +50,8 @@ export function AddStarterPopover({
   const [jiraDialogOpen, setJiraDialogOpen] = useState(false);
   const [githubDialogOpen, setGithubDialogOpen] = useState(false);
   // Offered once the org's Jira integration watches a board.
-  const jiraBoardId = useJiraIntegration().data?.boardId ?? null;
+  const jira = useJiraIntegration().data;
+  const jiraBoardId = jira?.boardId ?? null;
 
   const isOpen = open ?? internalOpen;
 
@@ -214,6 +215,7 @@ export function AddStarterPopover({
         <JiraTransitionDialog
           automationId={automationId}
           boardId={jiraBoardId}
+          connectionId={jira?.connectionId ?? null}
           open={jiraDialogOpen}
           onOpenChange={setJiraDialogOpen}
         />

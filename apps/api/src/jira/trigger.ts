@@ -11,14 +11,17 @@
  * fires nothing there and does not supersede the run it was waiting on.
  *
  * Idempotency is per TRANSITION, not per issue: `jira_trigger_claims` holds
- * one row per changelog entry, so a redelivered webhook or the poll finding
- * the same entry fires nothing, while the issue entering the column again
- * later is a new fire.
+ * one row per changelog entry and board, so a redelivered webhook or the poll
+ * finding the same entry fires nothing, while the issue entering the column
+ * again later is a new fire.
+ *
+ * A trigger watches one board (`trigger-board.ts`): a move counts for the
+ * triggers of the boards the issue is on.
  */
 
 import { enqueueAutomationFire } from "@/automations/dbos-sync";
 import type { StudioContext } from "@/core/studio-context";
-import type { OrgJiraIntegration } from "@/storage/types";
+import type { AutomationTrigger, OrgJiraIntegration } from "@/storage/types";
 import { JiraClient } from "./client";
 import {
   directionOf,
@@ -27,6 +30,12 @@ import {
   ruleFromColumns,
 } from "./rule-from";
 import { type Settled, settle, settleWindowMs } from "./settle";
+import { isBound, triggersByBoard } from "./trigger-board";
+
+type ChannelColumns = Pick<
+  AutomationTrigger,
+  "channel_connection_id" | "channel_conversation_id"
+>;
 
 /** A status change the webhook reported. Only its identity: what the change
  *  amounts to is read back from the issue's history once it has settled. */
@@ -86,18 +95,47 @@ export type TriggerOutcome =
   | Exclude<Settled["kind"], "moved">;
 
 /**
+ * The boards a settled move is checked on, each with the triggers watching
+ * it. `onlyBoard` is the board the caller found the issue on (the poll);
+ * without it (the webhook) every board is a candidate, and one a bound
+ * trigger watches is checked for the issue first. A trigger bound to nothing
+ * is never checked: it fires the way it did before boards were per trigger.
+ */
+export function boardsForMove<T extends ChannelColumns>(
+  triggers: readonly T[],
+  integration: Pick<OrgJiraIntegration, "connectionId" | "boardId">,
+  onlyBoard?: string,
+): Array<{ board: string | null; triggers: T[]; checkIssue: boolean }> {
+  return [...triggersByBoard(triggers, integration)]
+    .filter(([board]) => onlyBoard === undefined || board === onlyBoard)
+    .map(([board, onBoard]) => ({
+      board,
+      triggers: onBoard,
+      checkIssue:
+        onlyBoard === undefined && board !== null && onBoard.some(isBound),
+    }));
+}
+
+/**
  * Fire the automation for where an issue came to rest, if a trigger on that
  * status answers where it came from and nothing fired for this move already.
  *
  * `changelogId` is the move the webhook reported, and the caller has waited
  * the settle window since; the poll omits it and passes `now`, asking about the
- * issue's latest move. Either way the claim is on the move that settled, so
- * the two never both fire it.
+ * issue's latest move, and `boardId`, the board it found the issue on. Either
+ * way the claim is on the move that settled, so the two never both fire it.
+ * Each watched board holding the issue fires its own trigger once.
  */
 export async function triggerRunForSettledMove(
   ctx: StudioContext,
   integration: OrgJiraIntegration,
-  target: { issueId: string; changelogId?: string; now?: number },
+  target: {
+    issueId: string;
+    issueKey: string;
+    changelogId?: string;
+    now?: number;
+    boardId?: string;
+  },
 ): Promise<TriggerOutcome> {
   if (!integration.enabled) return "disabled";
   const orgId = integration.organizationId;
@@ -120,42 +158,74 @@ export async function triggerRunForSettledMove(
       activeOnly: true,
     })
   ).map((trigger) => ({ ...trigger, from: ruleFromColumns(trigger) }));
-  const direction =
-    needsDirection(triggers) && integration.boardId
-      ? directionOf(
-          await client.getBoardColumnStatusIds(integration.boardId),
-          from.id,
-          change.toId,
-        )
-      : null;
-  const trigger = pickRule(triggers, from.name, direction);
-  if (!trigger) return "no_rule";
 
-  // Shared with the release before triggers, which claimed here too.
-  const claimed = await ctx.storage.jiraIntegrations.claimTrigger(
-    orgId,
-    target.issueId,
-    change.id,
-  );
-  if (!claimed) return "duplicate";
-  await enqueueAutomationFire(
-    {
-      automationId: trigger.automation_id,
-      organizationId: orgId,
-      triggerId: trigger.id,
-      target: {
-        kind: "jira",
-        issues: [target.issueId],
-        move: {
-          toStatus: change.to,
-          fromStatus: from.name,
-          movedBy: change.by,
-          movedAt: new Date(change.at).toISOString(),
+  const picked: Array<{
+    trigger: (typeof triggers)[number];
+    board: string | null;
+  }> = [];
+  for (const candidate of boardsForMove(
+    triggers,
+    integration,
+    target.boardId,
+  )) {
+    const { board } = candidate;
+    let watching = candidate.triggers;
+    if (candidate.checkIssue && board) {
+      // A board whose scope can't be read fires nothing; the others still do.
+      const onBoard = await client
+        .isOnBoard(board, target.issueKey)
+        .catch((err: unknown) => {
+          console.warn(
+            `[jira-trigger] could not check board ${board} for ${target.issueKey}:`,
+            err instanceof Error ? err.message : err,
+          );
+          return false;
+        });
+      if (!onBoard) watching = watching.filter((t) => !isBound(t));
+    }
+    const direction =
+      needsDirection(watching) && board
+        ? directionOf(
+            await client.getBoardColumnStatusIds(board),
+            from.id,
+            change.toId,
+          )
+        : null;
+    const trigger = pickRule(watching, from.name, direction);
+    if (trigger) picked.push({ trigger, board });
+  }
+  if (picked.length === 0) return "no_rule";
+
+  let fired = false;
+  for (const { trigger, board } of picked) {
+    // Per board, so two boards holding the issue each fire once. The bare
+    // changelog id is what the release before boards claimed.
+    const claimed = await ctx.storage.jiraIntegrations.claimTrigger(
+      orgId,
+      target.issueId,
+      board ? `${change.id}:board:${board}` : change.id,
+    );
+    if (!claimed) continue;
+    await enqueueAutomationFire(
+      {
+        automationId: trigger.automation_id,
+        organizationId: orgId,
+        triggerId: trigger.id,
+        target: {
+          kind: "jira",
+          issues: [target.issueId],
+          move: {
+            toStatus: change.to,
+            fromStatus: from.name,
+            movedBy: change.by,
+            movedAt: new Date(change.at).toISOString(),
+          },
+          eventKey: change.id,
         },
-        eventKey: change.id,
       },
-    },
-    { idempotencyKey: `jira:${trigger.id}:${change.id}` },
-  );
-  return "fired";
+      { idempotencyKey: `jira:${trigger.id}:${change.id}` },
+    );
+    fired = true;
+  }
+  return fired ? "fired" : "duplicate";
 }

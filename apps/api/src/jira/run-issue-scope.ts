@@ -5,9 +5,9 @@
  * per-issue manual run; several, for a manual run started on a batch — and
  * the set is stamped in the run thread's metadata by Studio at dispatch. The
  * tools take an optional `issueKey`: left out, it is the run's issue when the
- * run has one. Named, it may be any issue on the integration's board — a
- * spike opens the issues it spawns, a card's body points at another — and
- * the tools check the board, not the set (`run-tools.ts`).
+ * run has one. Named, it may be any issue on the run's board — a spike
+ * opens the issues it spawns, a card's body points at another — and the
+ * tools check the board, not the set (`run-tools.ts`).
  */
 
 import type { ThreadMetadata } from "@decocms/shared/entities";
@@ -41,6 +41,26 @@ export function runCreatedIssueKeys(
   return Array.isArray(keys)
     ? keys.filter((k): k is string => typeof k === "string")
     : [];
+}
+
+/**
+ * The Jira channel connection and board a run reaches, stamped from the
+ * trigger that fired it. Null fields mean the org's integration and its
+ * board, which is all a run from before triggers named a board knows.
+ */
+export function runJiraReach(metadata: ThreadMetadata | null | undefined): {
+  connectionId: string | null;
+  boardId: string | null;
+} {
+  if (metadata?.source !== "jira") {
+    return { connectionId: null, boardId: null };
+  }
+  const { jira_connection_id: connectionId, jira_board_id: boardId } = metadata;
+  return {
+    connectionId:
+      typeof connectionId === "string" && connectionId ? connectionId : null,
+    boardId: typeof boardId === "string" && boardId ? boardId : null,
+  };
 }
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;

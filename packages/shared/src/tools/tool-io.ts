@@ -7424,6 +7424,8 @@ export interface StudioToolIO {
               jira_issue_key?: string | undefined;
               jira_issue_keys?: string[] | undefined;
               jira_created_issue_keys?: string[] | undefined;
+              jira_connection_id?: string | undefined;
+              jira_board_id?: string | undefined;
             }
           | undefined;
         run_config?: Record<string, unknown> | null | undefined;
@@ -7496,6 +7498,8 @@ export interface StudioToolIO {
               jira_issue_key?: string | undefined;
               jira_issue_keys?: string[] | undefined;
               jira_created_issue_keys?: string[] | undefined;
+              jira_connection_id?: string | undefined;
+              jira_board_id?: string | undefined;
             }
           | undefined;
         run_config?: Record<string, unknown> | null | undefined;
@@ -7544,6 +7548,8 @@ export interface StudioToolIO {
               jira_issue_key?: string | undefined;
               jira_issue_keys?: string[] | undefined;
               jira_created_issue_keys?: string[] | undefined;
+              jira_connection_id?: string | undefined;
+              jira_board_id?: string | undefined;
             }
           | undefined;
         run_config?: Record<string, unknown> | null | undefined;
@@ -7580,6 +7586,8 @@ export interface StudioToolIO {
               jira_issue_key?: string | undefined;
               jira_issue_keys?: string[] | undefined;
               jira_created_issue_keys?: string[] | undefined;
+              jira_connection_id?: string | undefined;
+              jira_board_id?: string | undefined;
             }
           | undefined;
         branch?: string | null | undefined;
@@ -7624,6 +7632,8 @@ export interface StudioToolIO {
               jira_issue_key?: string | undefined;
               jira_issue_keys?: string[] | undefined;
               jira_created_issue_keys?: string[] | undefined;
+              jira_connection_id?: string | undefined;
+              jira_board_id?: string | undefined;
             }
           | undefined;
         run_config?: Record<string, unknown> | null | undefined;
@@ -7670,6 +7680,8 @@ export interface StudioToolIO {
               jira_issue_key?: string | undefined;
               jira_issue_keys?: string[] | undefined;
               jira_created_issue_keys?: string[] | undefined;
+              jira_connection_id?: string | undefined;
+              jira_board_id?: string | undefined;
             }
           | undefined;
         run_config?: Record<string, unknown> | null | undefined;
@@ -8437,6 +8449,8 @@ export interface StudioToolIO {
         | { kind: "statuses"; statuses: string[] }
         | undefined;
       channel_message?: Record<string, unknown> | undefined;
+      channel_connection_id?: string | undefined;
+      channel_conversation_id?: string | undefined;
     };
     output: {
       id: string;
@@ -9465,6 +9479,7 @@ export interface StudioToolIO {
         webhookSecret: string;
         enabled: boolean;
         createdAt: string;
+        connectionId: string | null;
       } | null;
       webhookSigningSecret: string | null;
     };
@@ -9488,6 +9503,7 @@ export interface StudioToolIO {
         webhookSecret: string;
         enabled: boolean;
         createdAt: string;
+        connectionId: string | null;
       };
     };
   };
@@ -9525,6 +9541,8 @@ export interface StudioToolIO {
           | { kind: "statuses"; statuses: string[] };
         prompt: string | null;
         active: boolean;
+        connection_id: string | null;
+        conversation_id: string | null;
       }[];
     };
   };
@@ -9538,6 +9556,8 @@ export interface StudioToolIO {
         | { kind: "statuses"; statuses: string[] }
         | undefined;
       prompt?: string | null | undefined;
+      connection_id?: string | undefined;
+      conversation_id?: string | undefined;
     };
     output: {
       automation: {
@@ -9550,6 +9570,8 @@ export interface StudioToolIO {
           | { kind: "statuses"; statuses: string[] };
         prompt: string | null;
         active: boolean;
+        connection_id: string | null;
+        conversation_id: string | null;
       };
     };
   };
