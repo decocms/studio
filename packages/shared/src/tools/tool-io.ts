@@ -1102,6 +1102,7 @@ export interface StudioToolIO {
         label: string;
         description: string;
         exclusive: boolean;
+        emitted: boolean;
         params_schema: unknown;
       }[];
     };

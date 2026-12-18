@@ -21,6 +21,11 @@ export interface ChannelEventSpec {
    * most specific (`matchChannelEvent`).
    */
   exclusive?: boolean;
+  /**
+   * False while the provider declares the event but doesn't emit it yet:
+   * listed, but no trigger can start on it.
+   */
+  emitted?: boolean;
 }
 
 /**
@@ -37,8 +42,8 @@ export const MESSAGE_EVENT: ChannelEventSpec = {
 
 const BoardIdSchema = z.string().trim().min(1).max(100);
 
-/** What a Jira connection emits. Declared only: Jira doesn't emit the
- *  issue events yet. */
+/** What a Jira connection emits. The issue events are declared only: Jira
+ *  doesn't emit them yet. */
 export const JIRA_EVENTS: readonly ChannelEventSpec[] = [
   {
     ...MESSAGE_EVENT,
@@ -52,6 +57,7 @@ export const JIRA_EVENTS: readonly ChannelEventSpec[] = [
     paramsSchema: z
       .object({ board: BoardIdSchema.optional().describe("A board's id.") })
       .strict(),
+    emitted: false,
   },
   {
     type: "issue.transitioned",
@@ -70,5 +76,6 @@ export const JIRA_EVENTS: readonly ChannelEventSpec[] = [
       })
       .strict(),
     exclusive: true,
+    emitted: false,
   },
 ];

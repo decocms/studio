@@ -104,10 +104,10 @@ describe("CHANNELS_EVENT_LIST", () => {
       { connection_id: "chan_jira" },
       ctx,
     );
-    expect(events.map((e) => [e.type, e.exclusive])).toEqual([
-      ["message", false],
-      ["issue.created", false],
-      ["issue.transitioned", true],
+    expect(events.map((e) => [e.type, e.exclusive, e.emitted])).toEqual([
+      ["message", false, true],
+      ["issue.created", false, false],
+      ["issue.transitioned", true, false],
     ]);
     const transitioned = events[2]?.params_schema as {
       properties: Record<string, unknown>;

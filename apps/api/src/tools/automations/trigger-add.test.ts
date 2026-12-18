@@ -356,27 +356,31 @@ describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
 
   it("stores the connection, the event and its params as written", async () => {
     const { ctx, added } = eventContext("jira");
-    const params = { to_status: "In Review", from_status: "Doing" };
-    await add(ctx, { event_type: "issue.transitioned", params });
     await add(ctx, {
       event_type: "message",
       params: { addressed: "mention_or_reply", text: { contains: ["deploy"] } },
     });
-    await add(ctx, { event_type: "issue.created" });
+    await add(ctx, { event_type: "message" });
     expect(added).toEqual([
       expect.objectContaining({
         type: "channel_event",
         connection_id: "chan_1",
-        event_type: "issue.transitioned",
-        params: JSON.stringify(params),
-      }),
-      expect.objectContaining({
         event_type: "message",
         params:
           '{"addressed":"mention_or_reply","text":{"contains":["deploy"]}}',
       }),
-      expect.objectContaining({ event_type: "issue.created", params: "{}" }),
+      expect.objectContaining({ event_type: "message", params: "{}" }),
     ]);
+  });
+
+  it("refuses an event the provider declares but doesn't emit yet", async () => {
+    const { ctx, added } = eventContext("jira");
+    for (const event_type of ["issue.created", "issue.transitioned"]) {
+      await expect(
+        add(ctx, { event_type, params: { to_status: "Done" } }),
+      ).rejects.toThrow(/doesn't emit '.+' yet/);
+    }
+    expect(added).toHaveLength(0);
   });
 
   it("refuses an event the connection's provider doesn't declare", async () => {
@@ -390,8 +394,8 @@ describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
   it("refuses params that don't parse under the event's schema", async () => {
     const { ctx, added } = eventContext("jira");
     await expect(
-      add(ctx, { event_type: "issue.transitioned", params: { sprint: "9" } }),
-    ).rejects.toThrow(/Invalid params for issue.transitioned/);
+      add(ctx, { event_type: "message", params: { sprint: "9" } }),
+    ).rejects.toThrow(/Invalid params for message/);
     await expect(
       add(ctx, {
         event_type: "message",
@@ -437,8 +441,8 @@ describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
   it("under a share key, needs conversations the key reads", async () => {
     const scope = { labelValueIds: ["lv_1"] };
     const { ctx, added } = eventContext("jira", { channelsScope: scope });
-    await expect(add(ctx, { event_type: "issue.created" })).rejects.toThrow(
-      /name them/,
+    await expect(add(ctx, { event_type: "message" })).rejects.toThrow(
+      /name them in params.conversation_ids/,
     );
     await expect(
       add(ctx, {
@@ -465,6 +469,16 @@ describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
         ctx,
       ),
     ).rejects.toThrow(/alert_opened trigger params take text values/);
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        {
+          automation_id: "auto_1",
+          type: "channel_message",
+          params: { segmentation: { idle_gap_s: null } },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/takes its config in `channel_message`/);
     expect(added).toHaveLength(0);
   });
 });
