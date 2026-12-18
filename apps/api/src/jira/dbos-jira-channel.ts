@@ -10,6 +10,7 @@
  */
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
+import { debounceTurns, placingTurns } from "@/automations/channel-step-turns";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
@@ -240,10 +241,13 @@ async function jiraChannelWorkflowFn(
 ): Promise<void> {
   const rt = requireJiraChannelRuntime();
   for (let attempt = 1; ; attempt++) {
-    const outcome = await DBOS.runStep(
-      () => runJiraChannelEvent(rt, integrationId, event, { avatars: true }),
+    const { result: outcome, turns } = await DBOS.runStep(
+      placingTurns(() =>
+        runJiraChannelEvent(rt, integrationId, event, { avatars: true }),
+      ),
       { name: "ingestJiraChannelEvent" },
     );
+    await debounceTurns(turns);
     if (outcome.status === "retry" && attempt < MAX_ATTEMPTS) {
       const backoff = MIN_RETRY_MS * 2 ** (attempt - 1);
       await DBOS.sleep(

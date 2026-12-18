@@ -15,6 +15,7 @@
  */
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
+import { debounceTurns, placingTurns } from "@/automations/channel-step-turns";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import type { Board } from "./channel-ingest";
@@ -219,7 +220,11 @@ export async function runJiraBackfill(
 }
 
 const dbosIO: JiraSyncIO = {
-  runStep: (name, fn) => DBOS.runStep(fn, { name }),
+  runStep: async (name, fn) => {
+    const { result, turns } = await DBOS.runStep(placingTurns(fn), { name });
+    await debounceTurns(turns);
+    return result;
+  },
   sleep: (ms) => DBOS.sleep(ms),
 };
 
@@ -352,14 +357,17 @@ async function jiraChannelSweepWorkflowFn(
   const ids = await DBOS.runStep(() => storage(rt).listChannelIds(), {
     name: "loadJiraChannels",
   });
-  const results = await Promise.all(
+  const swept = await Promise.all(
     ids.map((id) =>
-      DBOS.runStep(() => sweepJiraChannel(rt, id, { avatars: true }), {
-        name: `sweepJiraChannel:${id}`,
-      }),
+      DBOS.runStep(
+        placingTurns(() => sweepJiraChannel(rt, id, { avatars: true })),
+        { name: `sweepJiraChannel:${id}` },
+      ),
     ),
   );
-  for (const result of results) {
+  // After every step, in order: a replay starts them the same way.
+  await debounceTurns(swept.flatMap((s) => s.turns));
+  for (const { result } of swept) {
     if (result.error) {
       console.warn(
         `[jira-channel] sweep of integration ${result.integrationId}: ${result.error}`,

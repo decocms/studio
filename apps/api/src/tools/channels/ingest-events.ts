@@ -189,8 +189,8 @@ export async function ingestChannelEvents(
     if (!batch.handsOver) throw err;
     console.error("[channels] after a hand-over, files not tidied", err);
   }
-  // Not settled (its pump didn't start): an error, so the source asks
-  // again, and the retry starts it.
+  // Not settled (its turn wasn't debounced): an error, so the source asks
+  // again, and the retry debounces it.
   if (batch.handsOver && handed === null) {
     throw new Error("A hand-over's outcome is not settled; send it again.");
   }
