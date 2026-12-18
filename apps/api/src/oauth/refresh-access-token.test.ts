@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterAll } from "bun:test";
-import { refreshAccessToken } from "./refresh-access-token";
+import { describe, it, expect, beforeEach, afterAll, mock } from "bun:test";
+import { guardTokenEndpoint, refreshAccessToken } from "./refresh-access-token";
 import type { DownstreamToken } from "../storage/types";
 
 const baseToken: DownstreamToken = {
@@ -17,6 +17,9 @@ const baseToken: DownstreamToken = {
 };
 
 const originalFetch = globalThis.fetch;
+
+/** example.com is public; skip the DNS lookup so the suite runs offline. */
+const publicHost = { guard: async () => null };
 
 const installFetch = (responder: () => Response | Promise<Response>): void => {
   globalThis.fetch = (async () =>
@@ -44,7 +47,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(true);
@@ -64,7 +67,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(true);
@@ -79,7 +82,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(false);
@@ -99,7 +102,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(false);
@@ -117,7 +120,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(false);
@@ -128,7 +131,7 @@ describe("refreshAccessToken", () => {
       throw new Error("network down");
     });
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(false);
@@ -136,7 +139,7 @@ describe("refreshAccessToken", () => {
 
   it("flags missing prerequisites as transient (config bug, not a bad refresh_token)", async () => {
     const noRefreshToken = { ...baseToken, refreshToken: null };
-    const result = await refreshAccessToken(noRefreshToken);
+    const result = await refreshAccessToken(noRefreshToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(false);
@@ -155,7 +158,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(true);
     expect(result.permanent).toBeUndefined();
@@ -175,7 +178,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(true);
     expect(result.expiresIn).toBeUndefined();
@@ -194,7 +197,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(true);
     expect(result.expiresIn).toBe(0);
@@ -213,7 +216,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(true);
     expect(result.expiresIn).toBeUndefined();
@@ -232,7 +235,7 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(true);
     expect(result.expiresIn).toBeUndefined();
@@ -247,7 +250,7 @@ describe("refreshAccessToken", () => {
         }),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(false);
@@ -263,7 +266,7 @@ describe("refreshAccessToken", () => {
         }),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(false);
     expect(result.permanent).toBe(false);
@@ -279,9 +282,58 @@ describe("refreshAccessToken", () => {
         ),
     );
 
-    const result = await refreshAccessToken(baseToken);
+    const result = await refreshAccessToken(baseToken, publicHost);
 
     expect(result.success).toBe(true);
     expect(result.refreshToken).toBe("rt");
   });
 });
+
+describe("refreshAccessToken token endpoint guard", () => {
+  const okToken = () =>
+    new Response(JSON.stringify({ access_token: "fresh" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("does not call a token endpoint on a private address", async () => {
+    const fetch = mock(async () => okToken());
+    const result = await refreshAccessToken(
+      { ...baseToken, tokenEndpoint: "http://169.254.169.254/latest" },
+      { fetch },
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.permanent).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("does not follow a redirect to a private address", async () => {
+    const fetch = mock(
+      async (_url: string | URL, _init?: RequestInit) =>
+        new Response(null, {
+          status: 307,
+          headers: { location: "http://10.0.0.5/token" },
+        }),
+    );
+    const result = await refreshAccessToken(baseToken, {
+      guard: guardTokenEndpointFor("example.com"),
+      fetch,
+    });
+
+    expect(result.success).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses private IP literals without a DNS lookup", async () => {
+    expect(await guardTokenEndpoint("http://127.0.0.1:8080/token")).not.toBe(
+      null,
+    );
+  });
+});
+
+/** The real guard, with `allowedHost` treated as resolving to a public address. */
+function guardTokenEndpointFor(allowedHost: string) {
+  return async (url: string) =>
+    new URL(url).hostname === allowedHost ? null : guardTokenEndpoint(url);
+}
