@@ -11,6 +11,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ForbiddenError } from "@/core/access-control";
 import { TASK_RUN_INSTRUCTIONS_KEY } from "@/harnesses/claude-code-env";
+import { APP_DEFAULT_MEMBER_PERMISSIONS } from "@decocms/shared/app-catalog";
 import {
   CMS_PERMISSIONS,
   MANAGEMENT_TOOLS,
@@ -168,13 +169,19 @@ export function resolveRunScopedToolNames(
 /**
  * The hosted CMS resource keys a run's key asks for: read and write on the
  * chat surface, so a chat saves drafts through `/api/cms` as its dispatcher
- * would. Not tools, so never served by the endpoint. Publish, rollback and
- * site-token issue are left out: a run asks for them with a permission
- * request. Reviewer and Jira runs get none.
+ * would, plus the app permissions every member holds (`editor:site.read`,
+ * `editor:draft.write`), so the `deco` CLI's editor token exchange names the
+ * site. Not tools, so never served by the endpoint. Publish, rollback,
+ * settings and site-token issue are left out: a run asks for them with a
+ * permission request. Reviewer and Jira runs get none.
  */
 export function resolveRunCmsKeys(thread: SurfaceThread): readonly string[] {
   return resolveThreadToolNames(thread) === THREAD_TOOL_NAMES
-    ? [CMS_PERMISSIONS.read, CMS_PERMISSIONS.write]
+    ? [
+        CMS_PERMISSIONS.read,
+        CMS_PERMISSIONS.write,
+        ...APP_DEFAULT_MEMBER_PERMISSIONS,
+      ]
     : [];
 }
 
