@@ -153,6 +153,8 @@ export const statusInputSchema = z.object({
   handle: z.string().min(1),
   /** Re-provision an evicted claim before answering. */
   resurrect: z.boolean().optional(),
+  /** Also answer `stale`; it costs the provider a lookup. */
+  stale: z.boolean().optional(),
 });
 
 const podTerminationSchema: z.ZodType<PodTermination> = z.object({
@@ -169,6 +171,8 @@ export const statusOutputSchema = z.object({
   daemon: daemonSchema.nullable(),
   lastTermination: podTerminationSchema.nullable(),
   provider: providerKindSchema.default("kubernetes"),
+  /** Only when asked; a host that predates it answers nothing. */
+  stale: z.boolean().default(false),
 });
 
 /** `graceMs` releases the sandbox after it; without it, the idle TTL is renewed. */

@@ -1538,13 +1538,17 @@ export class FreestyleSandboxProvider implements SandboxProvider {
   }
 
   /** A paused VM is alive: the next request resumes it. */
-  /**
-   * A paused VM on an old base answers no: a caller that trusted it would wake
-   * it with traffic, on its old daemon, and `ensure` would never replace it.
-   */
   async alive(handle: string): Promise<boolean> {
+    return (await this.find(handle, { refresh: true })) !== null;
+  }
+
+  /**
+   * A paused VM on an old base: reused, traffic would wake it on its old
+   * daemon, so its caller should `ensure` it, which replaces it.
+   */
+  async stale(handle: string): Promise<boolean> {
     const found = await this.find(handle, { refresh: true });
-    return found !== null && !(await this.pausedOnOldBase(found));
+    return found !== null && (await this.pausedOnOldBase(found));
   }
 
   /** `ensure` only returns once the daemon answers, so this only has to see that. */

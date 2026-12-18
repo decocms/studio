@@ -994,13 +994,14 @@ describe("a VM booted from another image's base", () => {
     provider.close();
   });
 
-  test("is not alive while paused, so the next run ensures it", async () => {
+  test("is stale, not gone, while paused, so the next run ensures it", async () => {
     const paused = vmFrom({
       from: "studio-sandbox-old",
       state: "paused",
       base: true,
     });
-    expect(await paused.provider.alive("h")).toBe(false);
+    expect(await paused.provider.alive("h")).toBe(true);
+    expect(await paused.provider.stale("h")).toBe(true);
     expect(paused.log).toEqual([]);
     paused.provider.close();
     const running = vmFrom({
@@ -1008,14 +1009,14 @@ describe("a VM booted from another image's base", () => {
       state: "running",
       base: true,
     });
-    expect(await running.provider.alive("h")).toBe(true);
+    expect(await running.provider.stale("h")).toBe(false);
     running.provider.close();
     const unbuilt = vmFrom({
       from: "studio-sandbox-old",
       state: "paused",
       base: false,
     });
-    expect(await unbuilt.provider.alive("h")).toBe(true);
+    expect(await unbuilt.provider.stale("h")).toBe(false);
     unbuilt.provider.close();
   });
 
