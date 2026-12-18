@@ -25,6 +25,14 @@ describe("withoutUrlSecrets", () => {
         "https://s.example/api/acme/wordpress/callback?state=s&site_url=https%3A%2F%2Fwp.example&user_login=ed&password=%3Apassword",
       ],
       [
+        "https://s.example/api/_jira/webhook/jw_secret",
+        "https://s.example/api/_jira/webhook/:secret",
+      ],
+      [
+        "https://s.example/api/_jira/attachments/tok.en?x=1",
+        "https://s.example/api/_jira/attachments/:secret?x=1",
+      ],
+      [
         "https://s.example/api/acme/tools/X?y=1",
         "https://s.example/api/acme/tools/X?y=1",
       ],
