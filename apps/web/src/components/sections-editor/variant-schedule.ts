@@ -5,8 +5,12 @@ import {
   type NamedRuleValues,
 } from "./named-rules";
 
-/** Where a dated variant stands against the current time. */
-export type ScheduleStatus = "live" | "upcoming" | "ended";
+/**
+ * Where a dated variant stands against the current time. `overridden`: its
+ * dates are running, but an earlier variant that is also running wins, so
+ * visitors don't see it; the editor shows it no status.
+ */
+export type ScheduleStatus = "live" | "upcoming" | "ended" | "overridden";
 
 /** A variant that shows only between dates: a campaign, or a date rule. */
 export interface DatedVariantSchedule {
@@ -103,6 +107,29 @@ export function variantSchedule(
   }
 
   return null;
+}
+
+/**
+ * The schedules as visitors see them: the runtime takes the first variant
+ * that matches, so once a dated variant is running every later dated one
+ * that is also running (e.g. a stack of "from <date>" rules with no end) is
+ * `overridden`, not live. Only a dated variant overrides: a test or a rule
+ * without a schedule (device, location…) may not match everyone.
+ */
+export function resolveScheduleOverlaps(
+  schedules: ReadonlyArray<VariantSchedule | null>,
+): Array<VariantSchedule | null> {
+  let liveSeen = false;
+  return schedules.map((schedule) => {
+    if (schedule?.kind !== "dated" || schedule.status !== "live") {
+      return schedule;
+    }
+    if (!liveSeen) {
+      liveSeen = true;
+      return schedule;
+    }
+    return { ...schedule, status: "overridden" };
+  });
 }
 
 /**

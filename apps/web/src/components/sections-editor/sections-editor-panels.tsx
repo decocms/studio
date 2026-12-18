@@ -686,7 +686,9 @@ export function VariantSelect({
         }
         title={
           activeSchedule
-            ? [active.label, statusLabel(activeSchedule)].join(" · ")
+            ? [active.label, statusLabel(activeSchedule)]
+                .filter(Boolean)
+                .join(" · ")
             : active.label
         }
         wide={anyScheduled}

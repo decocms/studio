@@ -5,7 +5,10 @@ import {
 } from "../harness/variant-harnesses";
 import { readEvents } from "../harness/ct-utils";
 import type { PageVariant } from "@/components/sections-editor/page-variants";
-import type { VariantSchedule } from "@/components/sections-editor/variant-schedule";
+import {
+  resolveScheduleOverlaps,
+  type VariantSchedule,
+} from "@/components/sections-editor/variant-schedule";
 
 /**
  * Dated variants (campaigns) show whether they are running and their whole
@@ -158,4 +161,49 @@ test("the variant list shows an A/B test's status and share", async ({
   ).toBeVisible();
   await expect(component.getByText("Running · 30% of visitors")).toBeVisible();
   await expect(component.getByText("Off", { exact: true })).toBeVisible();
+});
+
+/**
+ * Stacked "from <date>" rules with no end: every one is inside
+ * its own window, but the runtime serves the first, so only it reads live.
+ */
+const FROM_DATE_VARIANTS: PageVariant[] = [
+  "From Dec 15, 2026, 7:00 PM",
+  "From Dec 13, 2026, 11:00 AM",
+  "From Dec 12, 2026",
+].map((label) => ({
+  label,
+  sections: [],
+  rule: { __resolveType: "website/matchers/date.ts" },
+}));
+FROM_DATE_VARIANTS.push({ label: "Default", sections: [] });
+
+const FROM_DATE_SCHEDULES = resolveScheduleOverlaps([
+  ...FROM_DATE_VARIANTS.slice(0, 3).map(
+    (): VariantSchedule => ({
+      kind: "dated",
+      name: null,
+      dates: null,
+      status: "live",
+    }),
+  ),
+  null,
+]);
+
+test("only the first of overlapping running variants reads live", async ({
+  mount,
+}) => {
+  const component = await mount(
+    <PageVariantTabsHarness
+      variants={FROM_DATE_VARIANTS}
+      schedules={FROM_DATE_SCHEDULES}
+      activeIndex={0}
+    />,
+  );
+  await expect(component.getByText("Live now", { exact: true })).toHaveCount(1);
+  // The covered ones show no status line at all.
+  for (const label of ["From Dec 13, 2026, 11:00 AM", "From Dec 12, 2026"]) {
+    await expect(component.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(component.getByText(/Live now|Ended|Scheduled/)).toHaveCount(1);
 });

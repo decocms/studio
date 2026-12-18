@@ -10,7 +10,12 @@ const DOT_CLASS: Record<ScheduleStatus, string> = {
   live: "bg-success",
   upcoming: "bg-warning",
   ended: "bg-muted-foreground",
+  overridden: "",
 };
+
+/** Covered by a running variant above: it shows no status of its own. */
+const isOverridden = (schedule: VariantSchedule): boolean =>
+  schedule.kind === "dated" && schedule.status === "overridden";
 
 /** A test's dot is the Experiments app's, so the two read the same. */
 const dotClass = (schedule: VariantSchedule): string =>
@@ -25,6 +30,7 @@ const isLive = (schedule: VariantSchedule): boolean =>
     : schedule.status === "live";
 
 export function ScheduleStatusDot({ schedule }: { schedule: VariantSchedule }) {
+  if (isOverridden(schedule)) return null;
   return (
     <span
       aria-hidden
@@ -48,7 +54,9 @@ export function useScheduleStatusLabel(): (
       ? t("sectionsEditor.variantSchedule.live")
       : schedule.status === "upcoming"
         ? t("sectionsEditor.variantSchedule.upcoming")
-        : t("sectionsEditor.variantSchedule.ended");
+        : schedule.status === "overridden"
+          ? ""
+          : t("sectionsEditor.variantSchedule.ended");
   };
 }
 
@@ -103,6 +111,19 @@ export function VariantScheduleDetails({
   const t = useT();
   const statusLabel = useScheduleStatusLabel();
   const detail = scheduleDetail(schedule, t);
+  if (isOverridden(schedule)) {
+    // No status: only a campaign's dates, as a plain second line.
+    return detail ? (
+      <span
+        className={cn(
+          "min-w-0 break-words text-xs leading-4 font-normal text-muted-foreground",
+          className,
+        )}
+      >
+        {detail}
+      </span>
+    ) : null;
+  }
   return (
     <span
       className={cn(

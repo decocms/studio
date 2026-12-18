@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   liveScheduledVariantIndex,
+  resolveScheduleOverlaps,
   variantSchedule,
   type VariantSchedule,
 } from "./variant-schedule";
@@ -147,5 +148,63 @@ describe("liveScheduledVariantIndex", () => {
     expect(
       liveScheduledVariantIndex([null, at("ended"), at("upcoming")]),
     ).toBeNull();
+  });
+});
+
+describe("resolveScheduleOverlaps", () => {
+  const at = (status: "live" | "upcoming" | "ended"): VariantSchedule => ({
+    kind: "dated",
+    name: null,
+    dates: null,
+    status,
+  });
+  const statuses = (list: Array<VariantSchedule | null>) =>
+    resolveScheduleOverlaps(list).map((s) => s?.status ?? null);
+
+  test("only the first running dated variant is live", () => {
+    // Three "from <date>" rules with no end, then Default.
+    const fromDate = (start: string) =>
+      variantSchedule(
+        { __resolveType: "website/matchers/date.ts", start, end: "" },
+        named,
+        false,
+        NOW,
+      );
+    expect(
+      statuses([
+        fromDate("2026-12-09T22:00:00Z"),
+        fromDate("2026-12-08T14:00:00Z"),
+        fromDate("2026-12-07T02:59:00Z"),
+        null,
+      ]),
+    ).toEqual(["live", "overridden", "overridden", null]);
+  });
+
+  test("ended and scheduled variants don't override", () => {
+    expect(
+      statuses([at("ended"), at("upcoming"), at("live"), at("live")]),
+    ).toEqual(["ended", "upcoming", "live", "overridden"]);
+  });
+
+  test("a test or an unscheduled rule above doesn't override", () => {
+    const test: VariantSchedule = {
+      kind: "experiment",
+      name: "Hero",
+      share: 50,
+      status: "running",
+    };
+    expect(statuses([test, null, at("live")])).toEqual([
+      "running",
+      null,
+      "live",
+    ]);
+  });
+
+  test("the page still opens on the live variant", () => {
+    expect(
+      liveScheduledVariantIndex(
+        resolveScheduleOverlaps([at("ended"), at("live"), at("live")]),
+      ),
+    ).toBe(1);
   });
 });
