@@ -221,6 +221,30 @@ export async function callWorkerTool(
   );
 }
 
+/** How long a worker seen taking `idempotency_key` is trusted to: past it, a
+ *  worker rolled back to a release that ignores the key is noticed. */
+const TAKES_KEY_MS = 5 * 60_000;
+const takesKeyUntil = new Map<string, number>();
+
+/**
+ * Whether `source`'s worker sends a message once per `idempotency_key`: its
+ * `send_message` declares it. A worker that doesn't know the key ignores it
+ * and sends again. Throws when the worker can't be asked.
+ */
+export async function takesIdempotencyKey(source: string): Promise<boolean> {
+  const { origin } = workerOf(source);
+  if ((takesKeyUntil.get(origin) ?? 0) > Date.now()) return true;
+  const send = (await listWorkerTools(source)).find(
+    (tool) => tool.name === "send_message",
+  );
+  const takes = z
+    .object({ properties: z.object({ idempotency_key: z.unknown() }) })
+    .refine((s) => s.properties.idempotency_key !== undefined)
+    .safeParse(send?.inputSchema).success;
+  if (takes) takesKeyUntil.set(origin, Date.now() + TAKES_KEY_MS);
+  return takes;
+}
+
 const NOTIFY_TIMEOUT_MS = 5_000;
 const MAX_NOTICE_NAME = 200;
 

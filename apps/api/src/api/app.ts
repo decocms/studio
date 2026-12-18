@@ -305,6 +305,7 @@ import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
 import { CHANNELS_ACTION_SEND } from "@/tools/channels";
+import { takesIdempotencyKey } from "@/tools/channels/worker";
 import {
   type DmNoticeDeps,
   noticeDmRunFailed,
@@ -1948,6 +1949,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     db: database.db,
     contextOf: automationContextFactory,
     send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
+    takesKey: () => takesIdempotencyKey("whatsapp"),
   };
   const dmAnswerer = createDmAnswerer(dmNotice);
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():

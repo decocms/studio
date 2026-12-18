@@ -12,14 +12,12 @@
  */
 
 import { createHash } from "node:crypto";
-import { retry, sleep } from "@decocms/shared/std";
 import { synthesizedErrorMessageId } from "@/api/routes/decopilot/message-ids";
 import type { RunEndStatus } from "@/api/routes/decopilot/run-notify";
 import { dexUserId } from "@/auth/bot-role";
 import { liveRunIdOf } from "@/harnesses/live-messages";
 import { createAutomationsStorage } from "@/storage/automations";
 import { SqlThreadMessagePartStorage } from "@/storage/thread-message-parts";
-import { CHANNEL_REFUSED } from "@/tools/channels/refusal";
 import {
   dexDmChat,
   DM_RUN_FAILED_TEXT,
@@ -28,6 +26,8 @@ import {
   type DmTurnTarget,
   noticeDmRunFailed,
   refusedKey,
+  RETRY_FOR_MS,
+  sendToDm,
 } from "./dm-channel";
 
 /** "Nothing more to say" (the worker's `noDataOf`, apps/whatsapp/src/ask.ts).
@@ -200,91 +200,69 @@ export function channelSends(text: string, max = MAX_SEND_CHARS): string[] {
   return rest ? [...sends, rest] : sends;
 }
 
-/** For how long what the channel refused is tried again, at most 10 s apart. */
-const RETRY_FOR_MS = 60_000;
-
-interface DmAnswerDeps extends DmNoticeDeps {
-  /** How long a claimed message with no outcome may still be going out: past
-   *  its last try, a wait (10 s) after `RETRY_FOR_MS`, and that send's own
-   *  timeout (30 s). */
-  settleMs?: number;
-  /** First wait before sending again what the channel refused. */
-  retryMs?: number;
-}
+/** The claim of the `place`-th pod (from 0) to send the message `key`. */
+const placeKey = (key: string, place: number) =>
+  place === 0 ? key : `${key}:again${place === 1 ? "" : place}`;
 
 /**
- * Sends `text` once for `key`: claimed before it goes out, marked after. An
- * attempt that finds the claim without the mark was started again after a pod
- * died in between: it waits out a send that may still be going, then sends in
- * its place, once. Only a refusal is tried again: after a timeout, a 5xx or a
- * broken connection the message may have gone out.
+ * Sends `text` once for `key`, the worker's idempotency key (`sendToDm`). A
+ * pod that finds it claimed was started again after another died: it sends
+ * with the same key, and the worker tells what went already.
  *
- * False only for a message refused every time, marked so (`refusedKey`) by a
- * pod none can send in place of anymore: it took `:again` itself, or sends on
- * it. True when it went, may have, or is another pod's.
- *
- * ponytail: a pod that dies between the channel taking the message and the
- * mark leaves one that is sent twice; an idempotency key at the channels
- * worker would close that.
+ * False only for a message that didn't go in all the time it was tried, and
+ * that no pod is still sending: each claims its place in line, and only the
+ * last one gives up, marking it so (`refusedKey`). True when it went, may
+ * have, or a later pod has it.
  */
 async function sendOnce(
-  deps: DmAnswerDeps,
+  deps: DmNoticeDeps,
   chat: { triggerId: string; to: DmTurnTarget },
   key: string,
   text: string,
 ): Promise<boolean> {
   const fires = createAutomationsStorage(deps.db);
   const sentKey = `${key}:sent`;
-  const againKey = `${key}:again`;
-  /** Whether it went or was refused for good; null while neither is known. */
+  /** Whether it went or was given up; null while neither is known. */
   const outcome = async () => {
     if (await fires.triggerFired(chat.triggerId, sentKey)) return true;
     return (await fires.triggerFired(chat.triggerId, refusedKey(key)))
       ? false
       : null;
   };
+  const before = await outcome();
+  if (before !== null) return before;
   // Before the claim: a failure here leaves the message to be sent.
   const ctx = await deps.contextOf(chat.to.organizationId, chat.to.userId);
   if (!ctx) throw new Error("no context for the chat's user");
-  const first = await fires.claimTriggerFire(chat.triggerId, key);
-  if (!first) {
-    const before = await outcome();
-    if (before !== null) return before;
-    await sleep(deps.settleMs ?? 120_000);
-    const after = await outcome();
-    if (after !== null) return after;
-    if (!(await fires.claimTriggerFire(chat.triggerId, againKey))) return true;
+  let place = 0;
+  while (
+    !(await fires.claimTriggerFire(chat.triggerId, placeKey(key, place)))
+  ) {
+    place++;
   }
-  const refused = (err: unknown) =>
-    err instanceof Error && err.message === CHANNEL_REFUSED;
-  const retryUntil = Date.now() + RETRY_FOR_MS;
+  if (place > 0) {
+    // Given up just before this pod took its place.
+    const now = await outcome();
+    if (now !== null) return now;
+  }
   try {
-    await retry(
-      () =>
-        deps.send(ctx, {
-          connection_id: chat.to.connectionId,
-          tool: "send_message",
-          arguments: { group_jid: chat.to.conversationId, text },
-        }),
-      {
-        // 1, 2, 4, 8, then 10 s apart: 55 s of waits.
-        maxAttempts: 9,
-        minTimeout: deps.retryMs ?? 1_000,
-        maxTimeout: 10_000,
-        jitter: 0,
-        isRetriable: (err) => refused(err) && Date.now() < retryUntil,
-      },
-    );
+    await sendToDm(deps, ctx, chat.to, key, text, {
+      again: place > 0,
+      // Longer than the pod before, by its last try: the last in line ends last.
+      forMs: (deps.retryForMs ?? RETRY_FOR_MS) * (1 + place / 2),
+    });
   } catch (err) {
-    const cause = err instanceof Error && err.cause ? err.cause : err;
-    console.error("[channels] direct chat answer not sent", cause);
-    if (refused(cause)) {
-      if (first && !(await fires.claimTriggerFire(chat.triggerId, againKey))) {
-        return true;
-      }
-      await fires.claimTriggerFire(chat.triggerId, refusedKey(key));
-      return false;
-    }
+    console.error("[channels] direct chat answer not sent", err);
+    if ((await outcome()) === true) return true;
+    // In one go: a pod that comes next sees both, or neither.
+    const last = await deps.db.transaction().execute(async (trx) => {
+      const marks = createAutomationsStorage(trx);
+      const next = placeKey(key, place + 1);
+      if (!(await marks.claimTriggerFire(chat.triggerId, next))) return false;
+      await marks.claimTriggerFire(chat.triggerId, refusedKey(key));
+      return true;
+    });
+    return !last;
   }
   await fires
     .claimTriggerFire(chat.triggerId, sentKey)
@@ -303,7 +281,7 @@ interface DmRun {
 }
 
 /** The projector's two hooks for Dex's DM automation. Neither throws. */
-export function createDmAnswerer(deps: DmAnswerDeps): {
+export function createDmAnswerer(deps: DmNoticeDeps): {
   /** A turn the run goes on from (it waits on background work) ended with
    *  this text: sent now, and not again at the end, as the worker does
    *  (`early`, apps/whatsapp/src/run-wait.ts). */
@@ -353,7 +331,7 @@ export function createDmAnswerer(deps: DmAnswerDeps): {
     const key = dmAnswerKey(run.turnId);
     for (const [i, send] of channelSends(text).entries()) {
       if (await sendOnce(deps, chat, i ? `${key}:${i}` : key, send)) continue;
-      // In order: what the channel refused keeps the rest from being sent.
+      // In order: a piece that didn't go keeps the rest from being sent.
       // With none of it there, the founder hears it failed.
       if (i === 0) await noticeDmRunFailed(deps, run);
       return;
