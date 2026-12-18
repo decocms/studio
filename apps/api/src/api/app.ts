@@ -189,11 +189,7 @@ import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
 } from "@/jira/dbos-jira-trigger-sweep";
-import {
-  JIRA_CHANNEL_QUEUE,
-  registerJiraChannelWorkflow,
-  setJiraChannelRuntime,
-} from "@/jira/dbos-jira-channel";
+import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
 import {
   JIRA_BACKFILL_QUEUE,
   registerJiraChannelSyncWorkflows,
@@ -2284,7 +2280,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
-  registerJiraChannelWorkflow();
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
@@ -2941,11 +2936,6 @@ export async function createApp(options: CreateAppOptions = {}) {
     void sweepChannelSegments({ atBoot: true }).catch((err) =>
       console.error("[automations] channel segment sweep failed", err),
     );
-    // One run per Jira issue at a time: an older read never lands last.
-    await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
-      partitionQueue: true,
-      concurrency: 1,
-    });
     // One board backfill per Jira site at a time: they share its rate limit.
     await DBOS.registerQueue(JIRA_BACKFILL_QUEUE, {
       partitionQueue: true,

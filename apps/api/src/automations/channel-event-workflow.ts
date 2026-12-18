@@ -8,13 +8,16 @@
  *   0. `parse`, for a native source's delivery only (the native webhook
  *      route, `channels-native-webhook.ts`, which checked its signature):
  *      its provider maps the body to events (`handleWebhook`), which may
- *      ask the source (deco.chat's allowlist and room title) and post there
- *      (its welcome and refusal notice, idempotent by `client_id`). Such a
- *      run's id is the delivery's (`startNativeChannelEvent`), so a
- *      redelivery finds it instead of starting another.
+ *      ask the source (deco.chat's allowlist and room title, Jira's issue)
+ *      and post there (its welcome and refusal notice, idempotent by
+ *      `client_id`). Such a run's id is the delivery's
+ *      (`startNativeChannelEvent`), so a redelivery finds it instead of
+ *      starting another. Before it, a Jira delivery's status change starts
+ *      its `jira_transition` settle wait (`jiraTransition`).
  *   1. `store`: the events into the connection (`storeChannelEvents`); it
  *      returns the messages never offered (`offered_at`) and hand-overs.
- *      Tried again while it fails in a way that passes (`store`).
+ *      Tried again while it fails in a way that passes (`store`). A native
+ *      delivery's events keep `restore` (`NativeChannelEventsSchema`).
  *   2. `offer`: those to the `channel_message` triggers, each claim and
  *      placement in one transaction (`offerIngestedMessages`); marked
  *      offered once every trigger decided them. The step records the turns
@@ -23,7 +26,9 @@
  *      offered again after a durable sleep; a claimed message isn't placed
  *      twice.
  *   3. `tidy`: people's pictures and the folders of deleted messages, also
- *      after an offer that never settles.
+ *      after an offer that never settles; for a native delivery, what its
+ *      provider fetches once the events are stored (`afterWebhookStored`:
+ *      Jira's attachment files and people's pictures).
  *
  * A batch that hands a founder's DM over sets `handed` (`HandedAnswer`)
  * right after each offer, for the route to answer the worker with.
@@ -46,6 +51,7 @@ import type { NativeWebhookScope } from "@/tools/channels/native/webhook";
 import {
   type BatchFiles,
   ChannelEventsBodySchema,
+  NativeChannelEventsSchema,
   handsOver,
   storeChannelEvents,
   tidyChannelFiles,
@@ -116,12 +122,15 @@ type Stored =
 async function storeStep(
   connectionId: string,
   raw: unknown[],
+  native: boolean,
 ): Promise<Stored> {
   const { db } = requireRuntime();
   const channels = new ChannelsStorage(db);
   const connection = await channels.connectionById(connectionId);
   if (!connection) return { refused: "gone" };
-  const { events } = ChannelEventsBodySchema.parse({ events: raw });
+  const { events } = (
+    native ? NativeChannelEventsSchema : ChannelEventsBodySchema
+  ).parse({ events: raw });
   const batch = await storeChannelEvents(
     { db, channels, orgFs: channelOrgFs(db, connection.organizationId) },
     connection,
@@ -186,8 +195,10 @@ export async function nativeDeliveryEvents(
     target.connectionId,
   );
   // The request verified the delivery against one: without it now, the
-  // allowlist it holds can't be applied.
-  if (!credential) return null;
+  // allowlist it holds can't be applied. A provider whose webhook
+  // credential is kept elsewhere (`webhookCredential`) checks its own:
+  // Jira maps nothing once the site's integration is gone.
+  if (!credential && !provider.webhookCredential) return null;
   const events = await provider.handleWebhook(JSON.parse(body), {
     ctx: connectionScope(deps, target),
     target,
@@ -196,7 +207,7 @@ export async function nativeDeliveryEvents(
   if (events.length === 0) return null;
   const json = (JSON.parse(JSON.stringify({ events })) as { events: unknown[] })
     .events;
-  const checked = ChannelEventsBodySchema.safeParse({ events: json });
+  const checked = NativeChannelEventsSchema.safeParse({ events: json });
   if (!checked.success) {
     console.error(
       JSON.stringify({
@@ -328,21 +339,48 @@ async function offerStep(
   );
 }
 
-async function tidyStep(connectionId: string, files: BatchFiles) {
+/** A native delivery's mapped events, for its provider after the store. */
+interface NativeStored {
+  source: string;
+  events: unknown[];
+}
+
+async function tidyStep(
+  connectionId: string,
+  files: BatchFiles,
+  native: NativeStored | null,
+) {
   const { db } = requireRuntime();
   const channels = new ChannelsStorage(db);
   const connection = await channels.connectionById(connectionId);
   if (!connection) return;
-  await tidyChannelFiles(
-    { channels, orgFs: channelOrgFs(db, connection.organizationId) },
-    connectionId,
-    files,
-  );
+  try {
+    await tidyChannelFiles(
+      { channels, orgFs: channelOrgFs(db, connection.organizationId) },
+      connectionId,
+      files,
+    );
+  } finally {
+    if (native) {
+      const { nativeProviderOf } = await import("@/tools/channels/native");
+      const { events } = NativeChannelEventsSchema.parse({
+        events: native.events,
+      });
+      await nativeProviderOf(native.source)?.afterWebhookStored?.(
+        { organizationId: connection.organizationId, connectionId },
+        events,
+      );
+    }
+  }
 }
 
 async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   let events: unknown[];
   if (input.native) {
+    // Jira's status change starts its `jira_transition` settle wait here,
+    // before `parse`: a re-read that fails doesn't cost the automation.
+    // A generic `channel_event` trigger would plug in at this point.
+    if (input.native.source === "jira") await jiraTransition(input);
     const parsed = await parse({ ...input, native: input.native });
     if (!parsed) return;
     events = parsed;
@@ -352,7 +390,7 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   }
   let stored: Stored;
   try {
-    stored = await store(input.connectionId, events);
+    stored = await store(input.connectionId, events, !!input.native);
   } catch (err) {
     // It can never be stored, so Studio never answers it: the worker does.
     // Not after a failure that passes: a 503 and the worker's resend.
@@ -375,12 +413,36 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   else if (stored.handsOver) {
     await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
   }
-  await tidy(input.connectionId, stored.files);
+  await tidy(
+    input.connectionId,
+    stored.files,
+    input.native ? { source: input.native.source, events } : null,
+  );
 }
 
-async function tidy(connectionId: string, files: BatchFiles) {
+/** A Jira delivery's status change (`settleDeliveredTransition`); a
+ *  failure is logged and the run goes on to its events. */
+async function jiraTransition(input: ChannelEventInput): Promise<void> {
   try {
-    await DBOS.runStep(() => tidyStep(connectionId, files), {
+    const { settleDeliveredTransition } = await import(
+      "@/jira/dbos-jira-trigger-sweep"
+    );
+    await settleDeliveredTransition(input.connectionId, input.body);
+  } catch (err) {
+    console.error(
+      `[jira-trigger] connection ${input.connectionId}: a status change was not settled (workflow ${DBOS.workflowID})`,
+      err,
+    );
+  }
+}
+
+async function tidy(
+  connectionId: string,
+  files: BatchFiles,
+  native: NativeStored | null,
+) {
+  try {
+    await DBOS.runStep(() => tidyStep(connectionId, files, native), {
       name: "tidy",
       retriesAllowed: true,
       maxAttempts: 3,
@@ -402,11 +464,15 @@ async function tidy(connectionId: string, files: BatchFiles) {
  * is the body), on a failure no retry passes (`neverStores`) or once that
  * time is spent.
  */
-async function store(connectionId: string, events: unknown[]): Promise<Stored> {
+async function store(
+  connectionId: string,
+  events: unknown[],
+  native: boolean,
+): Promise<Stored> {
   let waited = 0;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await DBOS.runStep(() => storeStep(connectionId, events), {
+      return await DBOS.runStep(() => storeStep(connectionId, events, native), {
         name: "store",
       });
     } catch (err) {
