@@ -37,6 +37,13 @@ import {
   eventReadSource,
   forgetOpenedShareKeys,
 } from "../../tools/channels/virtual";
+import { ensureBotExtrasRole, FOUNDER_DEX_TOOLS } from "../../auth/bot-role";
+import { selfToolGrantsFor } from "../../harnesses/org-mcp-grants";
+import { dispatcherAuthority } from "../../harnesses/sandbox-dispatch-client";
+import {
+  resolveRunScopedToolNames,
+  resolveThreadToolNames,
+} from "../../tools/task-board/task-run-context";
 import { createApp } from "../app";
 
 const DEX_ID = "user_dex";
@@ -161,7 +168,12 @@ describe("provisioning a channel account with no Studio user", () => {
       .select(["role", "permission"])
       .where("organizationId", "=", body.org_id)
       .execute();
-    expect(botRole).toEqual([{ role: BOT_EXTRAS_ROLE, permission: "{}" }]);
+    expect(botRole).toEqual([
+      {
+        role: BOT_EXTRAS_ROLE,
+        permission: JSON.stringify({ self: [...FOUNDER_DEX_TOOLS].sort() }),
+      },
+    ]);
     const alerts = await database.db
       .selectFrom("automations")
       .select("active")
@@ -207,6 +219,100 @@ describe("provisioning a channel account with no Studio user", () => {
     ]);
     expect(await count("organization")).toBe(1);
     expect(await count("user")).toBe(2);
+  });
+
+  describe("Dex's bot-extras tools", () => {
+    const extras = (orgId: string) =>
+      database.db
+        .selectFrom("organizationRole")
+        .select("permission")
+        .where("organizationId", "=", orgId)
+        .where("role", "=", BOT_EXTRAS_ROLE)
+        .execute();
+    const granted = [
+      { permission: JSON.stringify({ self: [...FOUNDER_DEX_TOOLS] }) },
+    ];
+
+    it("stay removed on later calls, with the org's other grants kept", async () => {
+      const first = (await (await provision()).json()) as Provisioned;
+      expect(await extras(first.org_id)).toEqual(granted);
+
+      for (const edited of [
+        {
+          conn_granted: ["*"],
+          self: ["CHANGE_REQUEST_OPEN", "MONITORING_STATS"],
+        },
+        { conn_granted: ["*"] },
+        {},
+      ]) {
+        const permission = JSON.stringify(edited);
+        await database.db
+          .updateTable("organizationRole")
+          .set({ permission })
+          .where("organizationId", "=", first.org_id)
+          .where("role", "=", BOT_EXTRAS_ROLE)
+          .execute();
+        await provision();
+        expect(await extras(first.org_id)).toEqual([{ permission }]);
+
+        // Nor when the account was disconnected and is mapped again.
+        await database.db.deleteFrom("channel_accounts").execute();
+        const again = (await (await provision()).json()) as Provisioned;
+        expect(again).toEqual({ ...first, created: true });
+        expect(await extras(first.org_id)).toEqual([{ permission }]);
+      }
+    });
+
+    it("come with the role when an interrupted call left the org without it", async () => {
+      const first = (await (await provision()).json()) as Provisioned;
+      // As if the call died before Dex joined the org it had just made.
+      await database.db.deleteFrom("channel_accounts").execute();
+      await database.db
+        .deleteFrom("member")
+        .where("organizationId", "=", first.org_id)
+        .where("userId", "=", DEX_ID)
+        .execute();
+      await database.db
+        .deleteFrom("organizationRole")
+        .where("organizationId", "=", first.org_id)
+        .execute();
+
+      await provision();
+      expect(await extras(first.org_id)).toEqual(granted);
+      expect(await membersOf(first.org_id)).toContainEqual({
+        userId: DEX_ID,
+        role: BOT_MEMBER_ROLE,
+      });
+    });
+  });
+
+  it("gives a run Dex dispatches in the founder's org the tools to open a pull request, not to merge it", async () => {
+    const { org_id } = (await (await provision()).json()) as Provisioned;
+    const runKeyTools = async (organizationId: string) =>
+      selfToolGrantsFor({
+        ...(await dispatcherAuthority(database.db, organizationId, DEX_ID)),
+        toolNames: resolveThreadToolNames(null),
+        runScoped: resolveRunScopedToolNames(null),
+      });
+    const founders = await runKeyTools(org_id);
+    expect(founders).toEqual(expect.arrayContaining([...FOUNDER_DEX_TOOLS]));
+    // Nothing checks that the founder approved a merge, so Dex can't make one.
+    expect(founders).not.toContain("CHANGE_REQUEST_MERGE");
+
+    // Any other org Dex joins as `bot,bot-extras` gets none of them.
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "organization" (id, name, slug, "createdAt")
+      VALUES ('org_other', 'Other', 'org_other', ${now})
+    `.execute(database.db);
+    await ensureBotExtrasRole(database.db, "org_other");
+    await sql`
+      INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
+      VALUES ('mem_other', 'org_other', ${DEX_ID}, ${BOT_MEMBER_ROLE}, ${now})
+    `.execute(database.db);
+    const other = await runKeyTools("org_other");
+    expect(other).toContain("MONITORING_STATS");
+    for (const tool of FOUNDER_DEX_TOOLS) expect(other).not.toContain(tool);
   });
 
   it("makes one org when two calls for the same account race", async () => {

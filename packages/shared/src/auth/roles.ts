@@ -26,7 +26,9 @@ export const BOT_ROLE = "bot";
 
 /**
  * The org's own additions to `BOT_ROLE`: an ordinary custom role, created
- * empty when the bot joins the org and edited in Settings → Roles.
+ * when the bot joins the org and edited in Settings → Roles. It starts empty,
+ * except in a founder org (one made for a channel account), where it starts
+ * with `FOUNDER_DEX_TOOLS` (`apps/api/src/auth/bot-role.ts`).
  */
 export const BOT_EXTRAS_ROLE = "bot-extras";
 
