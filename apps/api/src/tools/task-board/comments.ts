@@ -6,6 +6,7 @@
 
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { runScopeFromApiKey } from "@/core/run-scope";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import type { StudioContext } from "@/core/studio-context";
 import { orgRelativePath } from "@decocms/shared/organization/home-mount";
@@ -17,6 +18,7 @@ import {
   commentUploadsAsSandboxPaths,
   sandboxPathsAsUploads,
 } from "./description-uploads";
+import { assertVisibleToRunScope, hiddenByRunScope } from "./run-scope-filter";
 import { taskRunContextStore } from "./task-run-context";
 import { planMention, runCommentParent, runMention } from "./mention-runs";
 import { emitTaskBoardUpdated } from "./run-reactions";
@@ -33,6 +35,27 @@ async function pushCard(
     .catch(() => null);
   if (card && card.source !== "jira")
     emitTaskBoardUpdated(organizationId, card);
+}
+
+/** Whether a run's scope hides the card a comment is on. */
+async function commentHiddenByRunScope(
+  ctx: StudioContext,
+  organizationId: string,
+  commentId: string,
+): Promise<boolean> {
+  // Only a scoped key pays for the extra read.
+  if (!runScopeFromApiKey(ctx.auth.apiKey?.metadata, ctx.organization?.id)) {
+    return false;
+  }
+  const comment = await ctx.storage.taskBoard.getComment(
+    commentId,
+    organizationId,
+  );
+  if (!comment) return false;
+  const hidden = await hiddenByRunScope(ctx, organizationId, [
+    comment.taskBoardItemId,
+  ]);
+  return hidden.size > 0;
 }
 
 /** No real comment is this long — caps the row a single POST can write. */
@@ -81,9 +104,17 @@ export const TASK_BOARD_COMMENT_LIST = defineTool({
   handler: async (input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check();
+    const organizationId = requireOrg(ctx);
+    // A card out of a run's scope answers as one that isn't there.
+    if (
+      (await hiddenByRunScope(ctx, organizationId, [input.taskBoardItemId]))
+        .size > 0
+    ) {
+      return { comments: [] };
+    }
     const comments = await ctx.storage.taskBoard.listComments(
       input.taskBoardItemId,
-      requireOrg(ctx),
+      organizationId,
     );
     // A run's endpoint is sandbox-hosted (thread-mcp.ts): there an upload's `/api/…` URL can't be fetched, its mounted path can.
     const orgSlug = ctx.organization?.slug;
@@ -169,6 +200,12 @@ export const TASK_BOARD_COMMENT_CREATE = defineTool({
     requireAuth(ctx);
     await ctx.access.check();
     const organizationId = requireOrg(ctx);
+    await assertVisibleToRunScope(
+      ctx,
+      organizationId,
+      [input.taskBoardItemId],
+      () => new Error("Task board item not found"),
+    );
     // A comment from a task run is the Super Agent's, not the user's whose
     // credential the run acts under (the assigner) — see authorId below. The
     // store also carries the run's thread id, which is what turns the agent's
@@ -281,6 +318,11 @@ export const TASK_BOARD_COMMENT_UPDATE = defineTool({
     requireAuth(ctx);
     await ctx.access.check();
     const organizationId = requireOrg(ctx);
+    if (await commentHiddenByRunScope(ctx, organizationId, input.id)) {
+      throw new Error(
+        "Comment not found, or you can only edit your own comments",
+      );
+    }
     const existing =
       input.body !== undefined
         ? await ctx.storage.taskBoard.getComment(input.id, organizationId)
@@ -339,9 +381,14 @@ export const TASK_BOARD_COMMENT_DELETE = defineTool({
   handler: async (input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check();
+    const organizationId = requireOrg(ctx);
+    // Same answer as a comment that isn't there.
+    if (await commentHiddenByRunScope(ctx, organizationId, input.id)) {
+      return { success: false };
+    }
     const deleted = await ctx.storage.taskBoard.deleteComment(
       input.id,
-      requireOrg(ctx),
+      organizationId,
       getUserId(ctx)!,
     );
     return { success: deleted };

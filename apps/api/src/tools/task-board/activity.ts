@@ -10,6 +10,7 @@ import { defineTool } from "@/core/define-tool";
 import { requireAuth } from "@/core/studio-context";
 import type { StudioContext } from "@/core/studio-context";
 import type { TaskBoardActivityAction } from "@/storage/types";
+import { hiddenByRunScope } from "./run-scope-filter";
 import { TaskBoardActivitySchema } from "./schema";
 import { withOrgOverride } from "./with-org-override";
 
@@ -76,6 +77,13 @@ const TASK_BOARD_ACTIVITY_LIST_TOOL = defineTool({
       throw new Error(
         "Organization ID required (no active organization in context)",
       );
+    }
+    // A card out of a run's scope answers as one that isn't there.
+    if (
+      (await hiddenByRunScope(ctx, organizationId, [input.taskBoardItemId]))
+        .size > 0
+    ) {
+      return { activity: [] };
     }
     const activity = await ctx.storage.taskBoard.listActivity(
       input.taskBoardItemId,
