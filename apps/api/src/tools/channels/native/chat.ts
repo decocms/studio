@@ -316,6 +316,9 @@ const label = (text: string | null | undefined) => {
  * room, and the line itself when it is a message to the bot (`test` and
  * anything unknown store nothing).
  */
+/** 9999-12-31T23:59:59.999Z, the last instant with a four-digit year. */
+const LAST_ISO_MS = 253_402_300_799_999;
+
 export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
   const installed = InstalledEvent.safeParse(payload);
   if (installed.success) return [roomRow(installed.data.room)];
@@ -323,8 +326,11 @@ export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
   if (!parsed.success) return [];
   const { room, thread, message } = parsed.data;
   if (!ANSWERED.has(message.from.kind) || !message.text.trim()) return [];
+  // Past year 9999 a date has no ISO form the stored batch takes.
   const ts =
-    message.ts !== undefined && Number.isFinite(message.ts)
+    message.ts !== undefined &&
+    Number.isFinite(message.ts) &&
+    message.ts <= LAST_ISO_MS
       ? new Date(message.ts)
       : now;
   const threadId = threadIdOf(thread);
