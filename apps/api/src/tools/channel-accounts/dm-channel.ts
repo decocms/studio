@@ -244,8 +244,9 @@ export function dmThreadId(input: {
  * channels worker hands it over (`handed_over`), and the worker answers the
  * ones it doesn't, so no message is answered twice, nor by neither.
  *
- * The worker has a date of its own (`DM_CUTOVER_AT`, apps/whatsapp/src/ask.ts),
- * later than this: until then it hands over only its test phones. Every
+ * The worker has a date of its own (`DM_CUTOVER_AT`, apps/whatsapp/src/ask.ts)
+ * and until then hands over only its test phones. A message it hands over
+ * from before this date is taken by no trigger, and the worker answers it. Every
  * trigger of `ensureDmAutomation` starts at this date (`DM_CUTOVER_PENDING`).
  */
 export const DM_CUTOVER_AT = "2026-12-18T21:00:00.000Z";
