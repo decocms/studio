@@ -107,6 +107,19 @@ export interface ChannelProvider {
     webhook: NativeWebhookContext,
   ): Promise<ChannelEvent[]>;
   /**
+   * Whether a verified delivery is one the provider maps or reacts to, read
+   * off the payload alone; one it doesn't is answered without a run. Jira
+   * sends every event its webhook subscribes to (sprints, worklogs, field
+   * edits on issues no board shows).
+   */
+  acceptsWebhook?(payload: unknown): boolean;
+  /**
+   * The item at the source a delivery is about, when its `parse` reads that
+   * item whole (a Jira issue): its runs then go one at a time per item, so
+   * a read never stores over a later one. Null for a delivery about none.
+   */
+  webhookSerial?(payload: unknown): string | null;
+  /**
    * The credential `verifyWebhook` checks a delivery against, for a source
    * that doesn't keep it as the connection's own
    * (`channels.connection_credentials`): Jira's signing secret is its

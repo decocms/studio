@@ -332,6 +332,7 @@ import {
 import {
   BOARD_TRANSITIONS_QUEUE,
   CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
@@ -2918,6 +2919,12 @@ export async function createApp(options: CreateAppOptions = {}) {
     await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, {
       partitionQueue: true,
       concurrency: 4,
+    });
+    // A native delivery about one item at its source (a Jira issue): one
+    // run per item at a time, so an older read never lands last.
+    await DBOS.registerQueue(CHANNEL_EVENTS_SERIAL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
     });
     setChannelEventStarter(startChannelEvent);
     // What a dead process left (a debouncer holding its segment, messages

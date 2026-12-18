@@ -4,8 +4,8 @@
  * Jira provider (`tools/channels/native/jira.ts`) serves from here: its
  * `parse` step re-reads the issue the delivery names and works out the
  * events that bring the boards in line (`jiraDeliveryEvents`); the run
- * stores and offers them, and its `tidy` step copies the files and people's
- * pictures they name (`afterJiraEventsStored`). Also the job the channel's
+ * stores and offers them, and its `afterStore` step copies the files and
+ * people's pictures they name (`afterJiraEventsStored`). Also the job the channel's
  * sweeps and backfill run with (`dbos-jira-channel-sync.ts`).
  *
  * The workflow this file had (`jiraChannelWorkflow`, one run per delivery
@@ -34,12 +34,7 @@ import {
 } from "./channel-ingest";
 import { copyJiraMedia, type JiraMediaDeps } from "./channel-media";
 import { attachmentMessageId, commentMessageId } from "./channel-mapper";
-import {
-  JiraClient,
-  jiraRefusalOf,
-  jiraRetryDelayMs,
-  normalizeSiteUrl,
-} from "./client";
+import { JiraClient, jiraRetryDelayMs, normalizeSiteUrl } from "./client";
 
 /** What a webhook delivery asks the channel to do. */
 export type JiraChannelEvent =
@@ -237,8 +232,9 @@ async function planEvent(
  * the `channelEvent` run's `parse` step. None for an event the channel
  * doesn't handle, a connection with no integration, or an org without
  * `channels_enabled`. Only ids are taken from the payload: the content is
- * read from Jira with the integration's credential. Jira refusing or
- * failing the read is logged, as is a board skipped.
+ * read from Jira with the integration's credential. A read that fails is
+ * logged and maps to nothing (the sweep reads the issue again), as is a
+ * board skipped.
  */
 export async function jiraDeliveryEvents(
   rt: JiraChannelRuntime,
@@ -253,13 +249,10 @@ export async function jiraDeliveryEvents(
   try {
     plan = await planEvent(job, event);
   } catch (err) {
-    // Jira's own answer (a refusal, a rate limit, an outage) is not waited
-    // out in the run, whose `parse` would try again every few seconds: the
-    // channel's 5-minute sweep reads the issue again. Anything else (the
-    // database) throws, for `parse` to try again.
-    if (jiraRetryDelayMs(err) === null && jiraRefusalOf(err) === null) {
-      throw err;
-    }
+    // Not waited out in the run, whose `parse` would try again every few
+    // seconds for hours: Jira refusing, rate-limiting or unreachable, or
+    // the database failing a read here, leaves it to the channel's
+    // 5-minute sweep, which reads the issue again.
     console.warn(
       `[jira-channel] connection ${target.connectionId}: ${event.kind} not read: ${err instanceof Error ? err.message : String(err)}`,
     );
@@ -274,7 +267,8 @@ export async function jiraDeliveryEvents(
 }
 
 /**
- * After a delivery's events are stored (the `channelEvent` run's `tidy`):
+ * After a delivery's events are stored (the `channelEvent` run's
+ * `afterStore`):
  * the files of its attachment messages, and people's pictures when it
  * stored people. Never throws.
  */
@@ -282,18 +276,25 @@ export async function afterJiraEventsStored(
   target: { organizationId: string; connectionId: string },
   events: ChannelEvent[],
 ): Promise<void> {
-  try {
-    const rt = requireJiraChannelRuntime();
-    const job = await jiraChannelJob(rt, target, { avatars: true });
-    if ("skipped" in job) return;
-    await copyAttachedMedia(job.deps, events);
-    if (events.some((e) => e.type === "person.upsert")) {
-      await job.deps.afterPeople?.();
-    }
-  } catch (err) {
+  const failed = (what: string) => (err: unknown) => {
     console.warn(
-      `[jira-channel] connection ${target.connectionId}: files and pictures not copied: ${err instanceof Error ? err.message : String(err)}`,
+      `[jira-channel] connection ${target.connectionId}: ${what} not copied: ${err instanceof Error ? err.message : String(err)}`,
     );
+  };
+  let job: Awaited<ReturnType<typeof jiraChannelJob>>;
+  try {
+    job = await jiraChannelJob(requireJiraChannelRuntime(), target, {
+      avatars: true,
+    });
+  } catch (err) {
+    failed("files and pictures")(err);
+    return;
+  }
+  if ("skipped" in job) return;
+  const { deps } = job;
+  await copyAttachedMedia(deps, events).catch(failed("files"));
+  if (events.some((e) => e.type === "person.upsert")) {
+    await deps.afterPeople?.().catch(failed("pictures"));
   }
 }
 

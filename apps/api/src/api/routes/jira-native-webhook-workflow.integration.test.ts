@@ -47,6 +47,7 @@ import {
 import { buildDbosConfig } from "@/dbos/config";
 import {
   CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
 } from "@/dispatch-queue/queue-names";
 import { CredentialVault } from "@/encryption/credential-vault";
@@ -210,6 +211,10 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       partitionQueue: true,
       concurrency: 4,
     });
+    await DBOS.registerQueue(CHANNEL_EVENTS_SERIAL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
     setChannelEventStarter(startChannelEvent);
     setChannelEventRuntime({ db: database.db, credentials });
     setJiraChannelRuntime({ db: database.db, encryptionKey });
@@ -324,7 +329,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       (w) => w.workflowID,
     );
 
-  it("records a signed delivery as a run on the channel-events queue; the run re-reads the issue, stores and offers its thread", async () => {
+  it("records a signed delivery as a run, one per issue at a time; the run re-reads the issue, stores and offers its thread", async () => {
     const body = commentUpdated(1);
     const res = await toNative(body, signed(body));
     expect(res.status).toBe(200);
@@ -333,8 +338,9 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     const [run, ...more] = await runsFor(body);
     expect(more).toEqual([]);
     expect(run!.workflowID.startsWith(`native:${connectionId}:`)).toBe(true);
-    expect(run!.queueName).toBe(CHANNEL_EVENTS_QUEUE);
-    expect(run!.queuePartitionKey).toBe(connectionId);
+    // One run per issue at a time: an older read never stores last.
+    expect(run!.queueName).toBe(CHANNEL_EVENTS_SERIAL_QUEUE);
+    expect(run!.queuePartitionKey).toBe(`${connectionId}:issue:${ISSUE}`);
     expect((run!.input as [unknown])[0]).toMatchObject({
       connectionId,
       native: { source: "jira" },
@@ -342,7 +348,14 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     await finish(run!.workflowID);
     const steps = (await DBOS.listWorkflowSteps(run!.workflowID)) ?? [];
     expect(steps.map((s) => s.name)).toEqual(
-      expect.arrayContaining(["parse", "store", "offer", "tidy"]),
+      expect.arrayContaining([
+        "jiraTransition",
+        "parse",
+        "store",
+        "offer",
+        "tidy",
+        "afterStore",
+      ]),
     );
 
     const stored = await thread();
@@ -417,6 +430,18 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     expect((await toOldUrl(body, forged)).status).toBe(401);
     expect(await runsFor(body)).toEqual([]);
     expect(await runsFor(`${body} `)).toEqual([]);
+  }, 60_000);
+
+  it("answers an event Jira's channel and trigger have no use for without a run", async () => {
+    const body = JSON.stringify({
+      timestamp: 1_765_200_000_000,
+      webhookEvent: "sprint_started",
+      sprint: { id: 7 },
+    });
+    const res = await toNative(body, signed(body));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true, ignored: true });
+    expect(await runsFor(body)).toEqual([]);
   }, 60_000);
 
   it("a status change starts its settle wait once, from inside the run, and a run started again for it starts none", async () => {

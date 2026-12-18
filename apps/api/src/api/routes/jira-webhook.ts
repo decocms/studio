@@ -26,8 +26,9 @@
  * path secret alone is accepted, as it was before webhooks could sign. The
  * native URL names no secret, so it takes signed deliveries only.
  *
- * The payload is never trusted for anything the run does not re-read from
- * Jira with the integration's own credential.
+ * The payload is trusted for ids only: what an issue holds is re-read from
+ * Jira with the integration's own credential (a delete removes what the
+ * ids name, as before).
  *
  * Instance-level (underscore namespace, mounted before the /api/:org
  * catch-all) and outside session auth, like the GitHub/Stripe intakes.
@@ -118,7 +119,10 @@ export function createJiraWebhookRoutes(deps: {
         ? await webhooks.connection(integration.connectionId)
         : null;
       if (connection?.source === "jira") {
-        if (isOrgArchived(connection.organization)) {
+        if (
+          connection.organizationId !== integration.organizationId ||
+          isOrgArchived(connection.organization)
+        ) {
           return c.json({ error: "Unknown webhook" }, 404);
         }
         // Named by the body, as on the native route: a delivery sent to

@@ -104,8 +104,9 @@ interface VerifiedDelivery {
 
 /**
  * Record a verified delivery and answer for it: its signed time is checked,
- * the body must be JSON and the org not blocked, then it becomes the
- * connection's `channelEvent` run, named by the delivery. Both this route
+ * the body must be JSON and the org not blocked, then, unless its provider
+ * has no use for it (`acceptsWebhook`), it becomes the connection's
+ * `channelEvent` run, named by the delivery. Both this route
  * and Jira's per-org URL (`jira-webhook.ts`), which verifies its own way,
  * end here.
  */
@@ -118,18 +119,24 @@ export async function receiveNativeDelivery(
   if (!isFreshDelivery(verdict.timestamp)) {
     return c.json({ error: "Stale delivery" }, 401);
   }
+  let payload: unknown;
   try {
-    JSON.parse(rawBody);
+    payload = JSON.parse(rawBody);
   } catch {
     return c.json({ error: "Body must be JSON" }, 400);
   }
   if (await isOrgBlocked(deps.db, connection.organizationId)) {
     return c.json(ORG_BLOCKED_BODY, 403);
   }
+  const provider = nativeProviderOf(source);
+  if (provider?.acceptsWebhook && !provider.acceptsWebhook(payload)) {
+    return c.json({ received: true, ignored: true });
+  }
 
   const start = channelEventStarter();
   if (start) {
     const key = deliveryKeyOf(rawBody, verdict);
+    const serial = provider?.webhookSerial?.(payload);
     // Recorded once this resolves; a failure throws, and the route
     // answers 500 for the source to send it again.
     const { duplicate } = await startNativeChannelEvent(
@@ -137,7 +144,10 @@ export async function receiveNativeDelivery(
         connectionId: connection.id,
         body: rawBody,
         receivedAt,
-        native: { source },
+        native: {
+          source,
+          ...(serial ? { serial } : {}),
+        },
       },
       key,
       start,
@@ -177,7 +187,7 @@ export async function receiveNativeDelivery(
     );
     return c.json({ error: "The delivery could not be ingested" }, 500);
   }
-  await nativeProviderOf(source)?.afterWebhookStored?.(
+  await provider?.afterWebhookStored?.(
     { organizationId: connection.organizationId, connectionId: connection.id },
     batch.events,
   );

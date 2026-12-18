@@ -223,13 +223,23 @@ export async function enqueueJiraSettle(
 }
 
 /**
- * The integration behind a Jira channel connection when it may answer a
- * move: enabled, in an org with an active `jira_transition` trigger (any
- * status's: the card may settle somewhere else). Null otherwise.
+ * The move a Jira delivery reports, with the integration behind its channel
+ * connection, when the move may be answered: a status change, the
+ * integration enabled, in an org with an active `jira_transition` trigger
+ * (any status's: the card may settle somewhere else). Null otherwise.
  */
-async function watchingIntegration(
+async function deliveredMove(
   connectionId: string,
-): Promise<string | null> {
+  body: string,
+): Promise<{ integrationId: string; transition: IssueTransition } | null> {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const transition = parseWebhookTransition(payload);
+  if (!transition) return null;
   const { db } = requireRuntime();
   const connection = await new ChannelWebhookStorage(db).connection(
     connectionId,
@@ -245,15 +255,17 @@ async function watchingIntegration(
   ).listJiraTransitionTriggers(integration.organizationId, {
     activeOnly: true,
   });
-  return triggers.length > 0 ? integration.id : null;
+  return triggers.length > 0
+    ? { integrationId: integration.id, transition }
+    : null;
 }
 
 /**
  * The status change a Jira webhook delivery reports, from the body of its
  * `channelEvent` run (`channelEventWorkflow`, before `parse`): a step reads
- * whether the org's `jira_transition` triggers may answer it, and the run
- * starts its settle wait, which fires at most one rule for the move once
- * the card rests (`settleReportedMove`). Nothing else is fired.
+ * whether it is one the org's `jira_transition` triggers may answer, and
+ * the run starts its settle wait, which fires at most one rule for the move
+ * once the card rests (`settleReportedMove`). Nothing else is fired.
  *
  * Idempotent on retries: DBOS records the step and the start once per run,
  * and the wait's id is the move's (`jira-settle:<integration>:<changelog>`),
@@ -264,25 +276,14 @@ export async function settleDeliveredTransition(
   connectionId: string,
   body: string,
 ): Promise<void> {
-  let payload: unknown;
-  try {
-    payload = JSON.parse(body);
-  } catch {
-    return;
-  }
-  const transition = parseWebhookTransition(payload);
-  if (!transition) return;
-  const integrationId = await DBOS.runStep(
-    () => watchingIntegration(connectionId),
-    {
-      name: "jiraTransition",
-      retriesAllowed: true,
-      maxAttempts: 3,
-      intervalSeconds: 1,
-      backoffRate: 2,
-    },
-  );
-  if (integrationId) await enqueueJiraSettle(integrationId, transition);
+  const move = await DBOS.runStep(() => deliveredMove(connectionId, body), {
+    name: "jiraTransition",
+    retriesAllowed: true,
+    maxAttempts: 3,
+    intervalSeconds: 1,
+    backoffRate: 2,
+  });
+  if (move) await enqueueJiraSettle(move.integrationId, move.transition);
 }
 
 let registeredWorkflow: typeof jiraTriggerSweepWorkflowFn | null = null;
