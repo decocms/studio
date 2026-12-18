@@ -417,7 +417,6 @@ describe("the room's title", () => {
       ctx,
       target: TARGET,
       credential,
-      headers: new Headers(),
     });
   const bare = (room: string) => ({
     type: "conversation.upsert" as const,
@@ -1042,7 +1041,6 @@ describe("the reply settings", () => {
       ctx,
       target: TARGET,
       credential,
-      headers: new Headers(),
     });
   /** A room where the line is `author`'s; posts answer an id. */
   const roomWith = (

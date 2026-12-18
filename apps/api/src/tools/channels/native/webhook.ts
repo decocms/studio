@@ -4,8 +4,11 @@
  * given. The route is `api/routes/channels-native-webhook.ts`.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { StudioContext } from "@/core/studio-context";
-import type { NativeCredential } from "@/storage/channel-credentials";
+import type {
+  ChannelCredentialStorage,
+  NativeCredential,
+} from "@/storage/channel-credentials";
+import type { ChannelsStorage } from "@/storage/channels";
 import type { ChannelTarget } from "../provider";
 
 /** One delivery as it arrived: the exact bytes, before anything is parsed. */
@@ -50,12 +53,27 @@ export function isFreshDelivery(
   );
 }
 
-/** What `handleWebhook` runs with, the organization already bound on `ctx`. */
+/**
+ * All `handleWebhook` may reach: whether Studio holds a conversation, and
+ * the connection's credential (read, and rewritten when a token is
+ * refreshed). No caller, no access control, no tools: it runs in the
+ * `channelEvent` workflow, on a worker, for a delivery nobody signed in for.
+ */
+export interface NativeWebhookScope {
+  storage: {
+    channels: Pick<ChannelsStorage, "holdsConversation">;
+    channelCredentials: Pick<
+      ChannelCredentialStorage,
+      "get" | "set" | "delete"
+    >;
+  };
+}
+
+/** What `handleWebhook` runs with: the connection's org is `target`'s. */
 export interface NativeWebhookContext {
-  ctx: StudioContext;
+  ctx: NativeWebhookScope;
   target: ChannelTarget;
   credential: NativeCredential | null;
-  headers: Headers;
 }
 
 /**

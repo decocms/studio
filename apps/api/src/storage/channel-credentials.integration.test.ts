@@ -1,5 +1,4 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { sql } from "kysely";
 import type { StudioDatabase } from "../database";
 import {
   closeTestPgDatabase,
@@ -19,7 +18,7 @@ const FIRST = "first-secret-0123456789abcdef01234";
 const SECOND = "second-secret-0123456789abcdef0123";
 const OTHER = "other-secret-0123456789abcdef01234";
 
-describe("a native connection's credential and its webhook deliveries", () => {
+describe("a native connection's credential and its webhook's connection", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
   let credentials: ChannelCredentialStorage;
@@ -100,38 +99,11 @@ describe("a native connection's credential and its webhook deliveries", () => {
     expect(await credentials.delete(ORG, foreign)).toBe(false);
   });
 
-  it("goes with its connection, and so do the delivery ids", async () => {
+  it("goes with its connection", async () => {
     const id = await connect(ORG);
     await credentials.set(ORG, id, { webhook_secret: OTHER });
-    expect(await webhooks.claimDelivery(id, "d-1")).toBe(true);
     await channels.deleteConnection(ORG, id);
     expect(await stored()).toEqual([]);
-    expect(
-      await database.db
-        .selectFrom("channels.webhook_deliveries")
-        .selectAll()
-        .execute(),
-    ).toEqual([]);
-  });
-
-  it("takes a delivery in once per connection until it is released or ages out", async () => {
-    const id = await connect(ORG);
-    const sibling = await connect(ORG, "bot-2");
-    expect(await webhooks.claimDelivery(id, "d-1")).toBe(true);
-    expect(await webhooks.claimDelivery(id, "d-1")).toBe(false);
-    expect(await webhooks.claimDelivery(sibling, "d-1")).toBe(true);
-
-    await webhooks.releaseDelivery(id, "d-1");
-    expect(await webhooks.claimDelivery(id, "d-1")).toBe(true);
-
-    await database.db
-      .updateTable("channels.webhook_deliveries")
-      .set({ received_at: sql`now() - interval '8 days'` })
-      .where("connection_id", "=", id)
-      .execute();
-    expect(await webhooks.claimDelivery(id, "d-2")).toBe(true);
-    // d-1 aged out with the claim of d-2.
-    expect(await webhooks.claimDelivery(id, "d-1")).toBe(true);
   });
 
   it("finds a webhook's connection with its organization, never a virtual one", async () => {
