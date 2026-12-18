@@ -1,4 +1,5 @@
 /** Throwaway: the deco.chat setup panel over the real hooks, for PR screenshots. */
+import "@decocms/ui/styles/global.css";
 import { Suspense } from "react";
 import {
   createMemoryHistory,
