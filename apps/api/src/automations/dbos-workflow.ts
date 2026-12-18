@@ -76,6 +76,8 @@ import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { DEX_ALERTS_SYSTEM_KEY } from "./builtin";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
 import { agentSandboxEnabled } from "@/settings";
+import { parseToolCall } from "@/tools/automations/trigger-schema";
+import { runAutomationToolCall } from "./tool-call-run";
 
 /**
  * Automation fires run on ONE partitioned queue, partitioned by orgId.
@@ -249,6 +251,7 @@ export type FireAutomationOutcome =
         | "creator_invalid"
         | "org_unavailable"
         | "agent_not_found"
+        | "connection_not_found"
         | "dex_not_member"
         | CardRunSkip
         | JiraRunSkip;
@@ -274,9 +277,12 @@ type PrepareOutcome =
         | "creator_invalid"
         | "org_unavailable"
         | "agent_not_found"
+        | "connection_not_found"
         | "dex_not_member";
     }
   /** A card run resolves its own model (`enqueueAgentRunForTask`). */
+  /** Calls its tool itself: no agent, no model. */
+  | { automation: Automation; toolCall: true }
   | { automation: Automation; onCard: CardTarget }
   | { automation: Automation; onJira: JiraTarget }
   | {
@@ -383,7 +389,7 @@ export async function resolveAutomationModel(
   return resolvedModel;
 }
 
-async function prepareFireStep(
+export async function prepareFireStep(
   ctx: FireAutomationContext,
 ): Promise<PrepareOutcome> {
   const rt = requireRuntime();
@@ -404,6 +410,26 @@ async function prepareFireStep(
     );
     await rt.storage.deactivateAutomation(automation.id);
     return { skip: "creator_invalid" };
+  }
+  // A tool call needs no agent, so a deleted one doesn't retire it.
+  if (automation.tool_call) {
+    // Like a deleted agent, a deleted connection never comes back: retire the
+    // automation rather than record a failed run on every fire.
+    const connectionId = parseToolCall(automation.tool_call)?.connection_id;
+    const connection = connectionId
+      ? await studioCtx.storage.connections.findById(
+          connectionId,
+          automation.organization_id,
+        )
+      : null;
+    if (!connection) {
+      console.warn(
+        `[fireAutomationWorkflow] deactivating "${automation.name}" (${automation.id}) — connection ${connectionId} no longer exists`,
+      );
+      await rt.storage.deactivateAutomation(automation.id);
+      return { skip: "connection_not_found" };
+    }
+    return { automation, toolCall: true };
   }
   // Hosted runs report a missing agent as a stream error, not a PermanentRunError.
   const agent = await studioCtx.storage.virtualMcps.findById(
@@ -434,6 +460,28 @@ async function createRunThreadStep(
     triggerId,
     agentSandboxEnabled() ? "claude-code" : "decopilot",
   );
+}
+
+export async function runToolCallStep(
+  automation: Automation,
+  taskId: string,
+  openClient?: Parameters<typeof runAutomationToolCall>[2],
+): Promise<string | null> {
+  const rt = requireRuntime();
+  const studioCtx = await fireContext(rt, automation);
+  const outcome = studioCtx
+    ? await runAutomationToolCall(studioCtx, automation, openClient)
+    : { ok: false as const, error: "creator membership lost mid-fire" };
+  if (outcome.ok) {
+    await rt.storage.markRunCompleted(taskId);
+    return null;
+  }
+  console.error(
+    `[fireAutomationWorkflow] ERROR "${automation.name}" taskId=${taskId}:`,
+    outcome.error,
+  );
+  await rt.storage.markRunFailed(taskId, outcome.error, "tool_call");
+  return outcome.error;
 }
 
 async function updateTriggerTimingStep(triggerId: string): Promise<void> {
@@ -646,6 +694,33 @@ export async function fireAutomationWorkflowFn(
     return "threadId" in outcome
       ? { taskId: outcome.threadId }
       : { skipped: outcome.skipped, error: outcome.error };
+  }
+
+  // The run is a thread with no messages, so the run history and stats
+  // count it like any other; the tool's outcome is its status.
+  if ("toolCall" in prep) {
+    const toolName = parseToolCall(prep.automation.tool_call)?.tool;
+    const taskId = await DBOS.runStep(
+      () =>
+        requireRuntime().storage.createAutomationRunThread(
+          prep.automation,
+          ctx.triggerId,
+          "decopilot",
+          { title: `Tool call: ${toolName}` },
+        ),
+      { name: "createRunThread" },
+    );
+    if (ctx.triggerId) {
+      const triggerId = ctx.triggerId;
+      await DBOS.runStep(() => updateTriggerTimingStep(triggerId), {
+        name: "updateTriggerTiming",
+      });
+    }
+    const error = await DBOS.runStep(
+      () => runToolCallStep(prep.automation, taskId),
+      { name: "runToolCall" },
+    );
+    return error ? { taskId, error } : { taskId };
   }
 
   const taskId = await DBOS.runStep(

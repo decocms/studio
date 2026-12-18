@@ -226,6 +226,11 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     }
 
     if (input.type === "channel_message") {
+      if (automation.tool_call) {
+        throw new Error(
+          "A tool-call automation can't answer channel messages; they need an agent.",
+        );
+      }
       const parsed = ChannelMessageTriggerConfigSchema.safeParse(
         input.channel_message ?? {},
       );

@@ -65,6 +65,13 @@ and `codex`, driven by `codex app-server`. Other identifiers get an
   a `{"liveMessageAck":…}` stdout
   line, `accepted: false` once the turn has decided to finish, so the daemon
   answers Studio only with what is true.
+- Finish a Claude Code run only on its own turn's result. The CLI also runs turns
+  nobody sent, such as the empty one that reports a background task left by a
+  resumed session. Every message is sent with a `uuid`, and a result that names
+  another message or a non-human `origin` before this one was read is passed
+  over. When the CLI then starts nothing for two minutes, the run fails and the
+  session ends. A session that ran a background task is not kept for the next
+  turn, because the CLI can still report the task in a turn nobody reads.
 - Reach Studio through the `decocms` CLI when the input sets `studioCli`:
   the run's minted key becomes a CLI session (`session.<host>.json`, mode
   0600) in a private directory named by `DECOCMS_HOME`, rewritten every turn

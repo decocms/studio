@@ -9,13 +9,15 @@ const SETTLED = new Set(["completed", "failed", "killed"]);
  */
 export class BackgroundTasks {
   private readonly running = new Set<string>();
+  /** Whether any task ran, settled or not. */
+  any = false;
 
   observe(message: SDKMessage): void {
     if (message.type !== "system") return;
     switch (message.subtype) {
       case "task_started":
         if (message.is_backgrounded && !message.ambient) {
-          this.running.add(message.task_id);
+          this.add(message.task_id);
         }
         return;
       case "task_updated": {
@@ -23,7 +25,7 @@ export class BackgroundTasks {
         if (patch.status && SETTLED.has(patch.status)) {
           this.running.delete(message.task_id);
         } else if (patch.is_backgrounded) {
-          this.running.add(message.task_id);
+          this.add(message.task_id);
         }
         return;
       }
@@ -31,6 +33,11 @@ export class BackgroundTasks {
         this.running.delete(message.task_id);
         return;
     }
+  }
+
+  private add(taskId: string): void {
+    this.running.add(taskId);
+    this.any = true;
   }
 
   get size(): number {
