@@ -168,7 +168,8 @@ export function providerOf(source: string): ChannelProvider {
 
 /**
  * Tells every source that waits for it that an org's MCP connection was just
- * authorized. Never throws.
+ * authorized. Never throws (some callers don't await it): a source that fails is
+ * logged, and the others still hear.
  */
 export async function announceConnected(
   organizationId: string,
@@ -177,9 +178,20 @@ export async function announceConnected(
   name?: string,
 ): Promise<void> {
   await Promise.all(
-    CHANNEL_SOURCES.map((source) =>
-      providerOf(source).onConnected?.(organizationId, connectionId, app, name),
-    ),
+    CHANNEL_SOURCES.map(async (source) => {
+      try {
+        await providerOf(source).onConnected?.(
+          organizationId,
+          connectionId,
+          app,
+          name,
+        );
+      } catch (error) {
+        console.warn(
+          `[channels] connected notice failed at ${source}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }),
   );
 }
 

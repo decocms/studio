@@ -447,7 +447,10 @@ export const REPOSITORY_LINK = defineTool({
 
 /**
  * A linked repository is what a bot's connect-repo link waits for: the
- * conversation that sent it goes on (`announceConnected`, never throws).
+ * conversation that sent it goes on (`announceConnected`, never throws). The
+ * wait belongs to the org, not to the link or the person who opened it: any
+ * successful link in the org, by any member and also of a repository already
+ * linked, continues it, and a call with no wait left does nothing.
  */
 function linked(repository: RepositoryRecord) {
   void announceConnected(

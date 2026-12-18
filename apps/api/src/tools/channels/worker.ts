@@ -218,6 +218,20 @@ export async function callWorkerTool(
 }
 
 const NOTIFY_TIMEOUT_MS = 5_000;
+const MAX_NOTICE_NAME = 200;
+
+/**
+ * What a notice calls the thing connected, without control or invisible
+ * characters, at most 200 characters; undefined when nothing is left. A
+ * repository linked without an account has whatever path was typed.
+ */
+function noticeName(name: string | undefined): string | undefined {
+  return (
+    name
+      ?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, "")
+      .slice(0, MAX_NOTICE_NAME) || undefined
+  );
+}
 
 /**
  * Tells the WhatsApp worker a connection was just authorized (its OAuth
@@ -252,7 +266,7 @@ export async function notifyConnected(
         connection_id: connectionId,
         token_at: new Date().toISOString(),
         app,
-        name,
+        name: noticeName(name),
       }),
       redirect: "error",
       signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
