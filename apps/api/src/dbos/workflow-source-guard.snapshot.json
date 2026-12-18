@@ -1,7 +1,7 @@
 {
   "auth/install-studio-pack-workflow.ts": "2d29e13a9ada45c4dca448391957c75323e1a9d5e5b76d9b79c60a31171dbe29",
   "automations/board-column-transition-workflows.ts": "58aa3b56b8acb3b89823df7784ed8967a17179377d2437f49b97f1d104e21df6",
-  "automations/channel-event-workflow.ts": "471b411c1e80d7436396152ea032bb9a6db33d0b84268f0f4c92001409acbaeb",
+  "automations/channel-event-workflow.ts": "fd4b5cbd0dbc193eb75d7eb4fd120ad3fa7ea870adf20bbb7a2e5b9d4eb3de14",
   "automations/channel-segment-turn.ts": "a979cb2de32abe7d885a9a58d5c0732a5a4421148ffaf08350c88ba09c661f31",
   "automations/dbos-workflow.ts": "2c5091bc59509231dfd1b9de3615d3bf65d717fd5bb754125a5967efcadf7f16",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",

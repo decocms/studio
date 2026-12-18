@@ -301,6 +301,7 @@ import {
   stopChannelEventRetries,
 } from "@/automations/channel-event-workflow";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
 import { CHANNELS_ACTION_SEND } from "@/tools/channels";
@@ -2319,7 +2320,15 @@ export async function createApp(options: CreateAppOptions = {}) {
   // `channel_message` starters: ingestion places matched messages in their
   // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
-  setChannelEventRuntime({ db: database.db });
+  setChannelEventRuntime({
+    db: database.db,
+    // A native webhook's `parse` step reads (and refreshes) the connection's
+    // credential.
+    credentials: new ChannelCredentialStorage(
+      database.db,
+      new CredentialVault(getSettings().encryptionKey),
+    ),
+  });
   setChannelSegmentTurnRuntime({
     segments: channelSegments,
     channels: new ChannelsStorage(database.db),

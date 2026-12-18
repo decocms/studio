@@ -10,36 +10,74 @@
  *       5 minutes from now
  *   400 { "error": "Body must be JSON" }
  *   403 org_blocked
- *   200 { "accepted": n }                its events were ingested
- *   200 { "accepted": 0, "duplicate": true } the connection already took
- *       in a delivery with this id
+ *   200 { "received": true }             its run is recorded
+ *   200 { "received": true, "duplicate": true } the delivery's run was
+ *       there already
+ *   500                                  the run could not be recorded: the
+ *       source sends it again
  *
  * The connection id in the path is not a secret: the provider checks the
  * delivery (a signature over the exact bytes) against the connection's
  * credential (`channels.connection_credentials`) before the body is parsed.
- * A delivery id is claimed before `handleWebhook` runs and released when
- * anything after fails (a 5xx), so the source's retry is taken in.
+ *
+ * The request only checks the delivery: its signature and age, that it is
+ * JSON, and the org's block. It then records it, as it came, as a durable
+ * `channelEvent` run (`automations/channel-event-workflow.ts`) and answers.
+ * The run's `parse` step maps it to events (`handleWebhook`, which may ask
+ * the source and post there), then stores, offers and tidies them, as a
+ * worker's batch. The run's id is the delivery's (its signed id, else a hash
+ * of the signed body and time), so a redelivery joins its run; one after a
+ * run that ended undone starts another (`startNativeChannelEvent`).
+ *
+ * Before DBOS is up (scripts, tests) the delivery is mapped and ingested in
+ * the request, and a redelivery is handled again: the store is idempotent,
+ * and what the provider posts carries an id derived from the delivery.
  *
  * Instance-level (underscore namespace, before the `/api/:org` catch-all),
  * outside session auth: the organization comes from the connection, and
- * `handleWebhook` runs with no caller identity, whatever cookie or key the
- * request carried.
+ * `handleWebhook` runs with no caller identity (`NativeWebhookScope`),
+ * whatever cookie or key the request carried.
  */
+import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
-import { AccessControl } from "@/core/access-control";
+import {
+  channelEventStarter,
+  nativeDeliveryEvents,
+  startNativeChannelEvent,
+} from "@/automations/channel-event-workflow";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import type { StudioContext } from "@/core/studio-context";
-import { ingestChannelEvents } from "@/tools/channels/ingest-events";
+import { channelOrgFs } from "@/tools/channels/channel-org-fs";
+import {
+  ChannelEventsBodySchema,
+  ingestChannelEvents,
+} from "@/tools/channels/ingest-events";
 import { nativeProviderOf } from "@/tools/channels/native";
 import { deliveryKey, isFreshDelivery } from "@/tools/channels/native/webhook";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
-import { bindOrganization } from "../middleware/resolve-org-from-path";
 
 const MAX_BODY_SIZE = 1_048_576; // 1MB
 
 type Env = { Variables: { studioContext: StudioContext } };
+
+/**
+ * The key of a delivery the source names no id for: its signed time and
+ * body, so the same signed request, replayed, is the same delivery. With
+ * no signed time either, two deliveries of the same body may be two
+ * events: each is its own run.
+ */
+function deliveryKeyOf(
+  rawBody: string,
+  verdict: { deliveryId: string | null; timestamp?: Date },
+): string {
+  if (verdict.deliveryId?.trim()) return deliveryKey(verdict.deliveryId);
+  if (!verdict.timestamp) return `unnamed-${crypto.randomUUID()}`;
+  return createHash("sha256")
+    .update(`${verdict.timestamp.getTime()}\n${rawBody}`)
+    .digest("hex");
+}
 
 export function createNativeChannelWebhookRoutes() {
   const app = new Hono<Env>();
@@ -50,6 +88,8 @@ export function createNativeChannelWebhookRoutes() {
       onError: (c) => c.json({ error: "Payload too large" }, 413),
     }),
     async (c) => {
+      // Each trigger judges `max_age_s` against it, however late it is stored.
+      const receivedAt = Date.now();
       const ctx = c.get("studioContext");
       const source = c.req.param("source");
       const unknown = () => c.json({ error: "Unknown webhook" }, 404);
@@ -66,84 +106,80 @@ export function createNativeChannelWebhookRoutes() {
       ) {
         return unknown();
       }
-      const target = {
-        organizationId: connection.organizationId,
-        connectionId: connection.id,
-      };
 
       // Raw body first: the signature covers the exact bytes.
-      const delivery = {
-        rawBody: await c.req.text(),
-        headers: c.req.raw.headers,
-      };
+      const rawBody = await c.req.text();
       const credential = await ctx.storage.channelCredentials.get(
-        target.organizationId,
-        target.connectionId,
+        connection.organizationId,
+        connection.id,
       );
-      const verdict = await provider.verifyWebhook(delivery, credential);
+      const verdict = await provider.verifyWebhook(
+        { rawBody, headers: c.req.raw.headers },
+        credential,
+      );
       if (!verdict.ok) return c.json({ error: "Invalid signature" }, 401);
       if (!isFreshDelivery(verdict.timestamp)) {
         return c.json({ error: "Stale delivery" }, 401);
       }
-      let payload: unknown;
       try {
-        payload = JSON.parse(delivery.rawBody);
+        JSON.parse(rawBody);
       } catch {
         return c.json({ error: "Body must be JSON" }, 400);
       }
-      if (await isOrgBlocked(ctx.db, target.organizationId)) {
+      if (await isOrgBlocked(ctx.db, connection.organizationId)) {
         return c.json(ORG_BLOCKED_BODY, 403);
       }
 
-      const deliveryId = verdict.deliveryId?.trim()
-        ? deliveryKey(verdict.deliveryId)
-        : null;
-      const { channelWebhooks } = ctx.storage;
-      if (
-        deliveryId !== null &&
-        !(await channelWebhooks.claimDelivery(connection.id, deliveryId))
-      ) {
-        return c.json({ accepted: 0, duplicate: true });
+      const start = channelEventStarter();
+      if (start) {
+        const key = deliveryKeyOf(rawBody, verdict);
+        // Recorded once this resolves; a failure throws, and the route
+        // answers 500 for the source to send it again.
+        const { duplicate } = await startNativeChannelEvent(
+          {
+            connectionId: connection.id,
+            body: rawBody,
+            receivedAt,
+            native: { source },
+          },
+          key,
+          start,
+        );
+        return c.json(
+          duplicate ? { received: true, duplicate: true } : { received: true },
+        );
       }
-      let taken = false;
-      try {
-        // The delivery is the source's, not the caller's: drop whatever
-        // session or API key the request carried before the connection's
-        // org is bound, so nothing runs as that caller in this org.
-        ctx.auth = {};
-        ctx.access = new AccessControl();
-        bindOrganization(ctx, connection.organization, undefined);
-        const events = await provider.handleWebhook(payload, {
-          ctx,
-          target,
-          credential,
-          headers: delivery.headers,
-        });
-        if (events.length > 0) {
-          const result = await ingestChannelEvents(
-            { db: ctx.db, channels: ctx.storage.channels, orgFs: ctx.orgFs },
-            connection,
-            events,
-          );
-          if (!result.ok) {
-            if (result.blocked) return c.json(ORG_BLOCKED_BODY, 403);
-            console.error(
-              JSON.stringify({
-                event: "channels_native_webhook_refused",
-                source,
-                issues: result.issues,
-              }),
-            );
-            return c.json({ error: "The delivery could not be ingested" }, 500);
-          }
-        }
-        taken = true;
-        return c.json({ accepted: events.length });
-      } finally {
-        if (!taken && deliveryId !== null) {
-          await channelWebhooks.releaseDelivery(connection.id, deliveryId);
-        }
+
+      // Before DBOS is up: in the request, as the run would.
+      const events = await nativeDeliveryEvents(
+        { db: ctx.db, credentials: ctx.storage.channelCredentials },
+        connection.id,
+        source,
+        rawBody,
+      );
+      if (!events) return c.json({ accepted: 0 });
+      const batch = ChannelEventsBodySchema.parse({ events });
+      const result = await ingestChannelEvents(
+        {
+          db: ctx.db,
+          channels: ctx.storage.channels,
+          orgFs: channelOrgFs(ctx.db, connection.organizationId),
+        },
+        connection,
+        batch.events,
+      );
+      if (!result.ok) {
+        if (result.blocked) return c.json(ORG_BLOCKED_BODY, 403);
+        console.error(
+          JSON.stringify({
+            event: "channels_native_webhook_refused",
+            source,
+            issues: result.issues,
+          }),
+        );
+        return c.json({ error: "The delivery could not be ingested" }, 500);
       }
+      return c.json({ accepted: batch.events.length });
     },
   );
   return app;

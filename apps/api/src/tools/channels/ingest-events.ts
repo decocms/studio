@@ -1,8 +1,9 @@
 /**
  * Events into one connection, the same way for every source: a worker posts
  * them (`POST …/events`, `channels-events.ts`, through the `channelEvent`
- * workflow) and a native source writes them itself (Jira,
- * `jira/channel-ingest.ts`). A blocked organization's writes are refused;
+ * workflow), a native source's webhook delivers them (the native webhook
+ * route, through the same workflow), and Jira writes them itself
+ * (`jira/channel-ingest.ts`). A blocked organization's writes are refused;
  * every file path an event names is checked against the one Studio builds
  * (`resolveEventFiles`); people's pictures are noted and the folders of
  * messages that keep no file removed, after the messages. The messages a
@@ -165,7 +166,7 @@ export async function tidyChannelFiles(
 }
 
 /** Store a batch, offer what it stored first and tidy its files, all in
- *  place: Jira, the native webhooks, and the worker's route before DBOS is
+ *  place: Jira, and the worker's and native webhook routes before DBOS is
  *  up. */
 export async function ingestChannelEvents(
   deps: ChannelIngestDeps,

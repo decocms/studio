@@ -1,13 +1,12 @@
 /**
  * What the native webhook route (`api/routes/channels-native-webhook.ts`)
- * reads and writes outside a provider: the connection a delivery names, and
- * the deliveries it already took in (`channels.webhook_deliveries`).
+ * and its run's `parse` step read outside a provider: the connection a
+ * delivery names. A delivery is taken in once by its run's id
+ * (`startNativeChannelEvent`); `channels.webhook_deliveries`, where its id
+ * was claimed before, is no longer written.
  */
-import { type Kysely, sql } from "kysely";
+import type { Kysely } from "kysely";
 import type { Database } from "./types";
-
-/** How long a delivery's id is remembered. */
-const DELIVERY_RETENTION = "7 days";
 
 export interface WebhookConnection {
   id: string;
@@ -53,45 +52,5 @@ export class ChannelWebhookStorage {
           },
         }
       : null;
-  }
-
-  /**
-   * Takes a delivery in: false when the connection already took it. Drops
-   * the connection's ids older than the retention first.
-   */
-  async claimDelivery(
-    connectionId: string,
-    deliveryId: string,
-  ): Promise<boolean> {
-    await this.db
-      .deleteFrom("channels.webhook_deliveries")
-      .where("connection_id", "=", connectionId)
-      .where(
-        "received_at",
-        "<",
-        sql<Date>`now() - ${sql.lit(DELIVERY_RETENTION)}::interval`,
-      )
-      .execute();
-    const claimed = await this.db
-      .insertInto("channels.webhook_deliveries")
-      .values({ connection_id: connectionId, delivery_id: deliveryId })
-      .onConflict((oc) =>
-        oc.columns(["connection_id", "delivery_id"]).doNothing(),
-      )
-      .returning("delivery_id")
-      .executeTakeFirst();
-    return claimed !== undefined;
-  }
-
-  /** Forgets a delivery that failed, so its redelivery is taken in. */
-  async releaseDelivery(
-    connectionId: string,
-    deliveryId: string,
-  ): Promise<void> {
-    await this.db
-      .deleteFrom("channels.webhook_deliveries")
-      .where("connection_id", "=", connectionId)
-      .where("delivery_id", "=", deliveryId)
-      .execute();
   }
 }

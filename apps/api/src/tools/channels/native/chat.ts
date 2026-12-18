@@ -37,7 +37,7 @@ import type {
   LiveUnavailable,
 } from "../provider";
 import type { WorkerTool } from "../worker";
-import type { NativeWebhookContext } from "./webhook";
+import type { NativeWebhookContext, NativeWebhookScope } from "./webhook";
 import {
   authorizeUrl,
   botAck,
@@ -146,7 +146,7 @@ export function threadOfId(threadId: string | undefined): string | null {
 // ---------------------------------------------------------------------------
 
 async function credentialOf(
-  ctx: StudioContext,
+  ctx: NativeWebhookScope,
   target: ChannelTarget,
 ): Promise<NativeCredential> {
   return (
@@ -159,7 +159,7 @@ async function credentialOf(
 
 /** Writes `changes` over the credential; `null` removes a name. */
 async function updateCredential(
-  ctx: StudioContext,
+  ctx: NativeWebhookScope,
   target: ChannelTarget,
   changes: Record<string, string | null>,
 ): Promise<NativeCredential> {
@@ -316,6 +316,9 @@ const label = (text: string | null | undefined) => {
  * room, and the line itself when it is a message to the bot (`test` and
  * anything unknown store nothing).
  */
+/** 9999-12-31T23:59:59.999Z, the last instant with a four-digit year. */
+const LAST_ISO_MS = 253_402_300_799_999;
+
 export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
   const installed = InstalledEvent.safeParse(payload);
   if (installed.success) return [roomRow(installed.data.room)];
@@ -323,8 +326,11 @@ export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
   if (!parsed.success) return [];
   const { room, thread, message } = parsed.data;
   if (!ANSWERED.has(message.from.kind) || !message.text.trim()) return [];
+  // Past year 9999 a date has no ISO form the stored batch takes.
   const ts =
-    message.ts !== undefined && Number.isFinite(message.ts)
+    message.ts !== undefined &&
+    Number.isFinite(message.ts) &&
+    message.ts <= LAST_ISO_MS
       ? new Date(message.ts)
       : now;
   const threadId = threadIdOf(thread);
@@ -353,9 +359,9 @@ export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
 }
 
 /**
- * How long the webhook waits for the room's title: deco.chat counts a
- * delivery not answered in 3 seconds as failed. A token refresh started
- * meanwhile is not cut short; it finishes and is kept.
+ * How long a delivery's `parse` waits for the room's title, so each try of
+ * the step stays short. A token refresh started meanwhile is not cut short;
+ * it finishes and is kept.
  */
 const TITLE_WAIT_MS = 1_500;
 
@@ -366,7 +372,7 @@ const TITLE_WAIT_MS = 1_500;
  * delivery.
  */
 async function roomTitle(
-  ctx: StudioContext,
+  ctx: NativeWebhookScope,
   target: ChannelTarget,
   room: string,
   botId: string,
@@ -399,7 +405,7 @@ async function roomTitle(
   }
 }
 
-/** How long the webhook waits for the allowlist's check of a line. */
+/** How long a delivery's `parse` waits for the allowlist's check of a line. */
 const ALLOWLIST_WAIT_MS = 1_500;
 
 /** Why a line wasn't found allowed: logged, never who wrote it or who is in the room. */
@@ -435,7 +441,7 @@ async function inTime(
  * allowlist fails closed.
  */
 function authorVerdict(
-  ctx: StudioContext,
+  ctx: NativeWebhookScope,
   target: ChannelTarget,
   line: { room: string; thread: string; id: number },
   domains: readonly string[],
@@ -529,7 +535,7 @@ async function roomAllMatchAsBot(
  * the one check. Anything else is a refusal: the allowlist fails closed.
  */
 function roomVerdict(
-  ctx: StudioContext,
+  ctx: NativeWebhookScope,
   target: ChannelTarget,
   credential: NativeCredential,
   room: string,
@@ -600,8 +606,9 @@ function welcomeClientId(botId: string, room: string): string {
 }
 
 /**
- * How long the webhook waits for the welcome: deco.chat counts a delivery
- * not answered in 3 seconds as failed. A slower post goes on.
+ * How long a delivery's `parse` waits for the welcome. A slower post goes
+ * on; a retry of the step posts it again under the same `client_id`, which
+ * deco.chat posts once.
  */
 const WELCOME_WAIT_MS = 1_000;
 
@@ -867,7 +874,7 @@ export function messageOf(
 
 /** The reader's access token, refreshed when it expired; null without one. */
 async function readerToken(
-  ctx: StudioContext,
+  ctx: NativeWebhookScope,
   target: ChannelTarget,
   credential: NativeCredential,
   force = false,
@@ -916,7 +923,7 @@ const refreshing = new Map<string, Promise<string>>();
  * (`ReaderNotInRoom`) keeps their tokens: the error is the caller's.
  */
 async function asReader<T>(
-  ctx: StudioContext,
+  ctx: NativeWebhookScope,
   target: ChannelTarget,
   run: (token: string) => Promise<T>,
 ): Promise<T | null> {

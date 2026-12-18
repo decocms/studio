@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import type { StudioContext } from "@/core/studio-context";
 import type { NativeCredential } from "@/storage/channel-credentials";
 import { bindAction, inventory } from "../action-binding";
+import { ChannelEventsBodySchema } from "../ingest-events";
 import { ChannelRefusal } from "../refusal";
 import {
   authorNameOf,
@@ -267,6 +268,19 @@ describe("what a delivery stores", () => {
     ).toBeUndefined();
   });
 
+  test("a send time past year 9999 is taken as now, so the batch stays storable", () => {
+    const now = new Date("2026-12-02T00:00:00.000Z");
+    const events = chatEvents(
+      message({ kind: "person", name: "Ana" }, { ts: 253_402_300_800_000 }),
+      now,
+    );
+    expect(events[1]).toMatchObject({ message: { ts: now } });
+    expect(
+      ChannelEventsBodySchema.safeParse(JSON.parse(JSON.stringify({ events })))
+        .success,
+    ).toBe(true);
+  });
+
   test("a bot's line, an empty one, a test and anything unknown store nothing", () => {
     expect(chatEvents(message({ kind: "bot", name: "other bot" }))).toEqual([]);
     expect(chatEvents(message({ kind: "person" }, { text: "  " }))).toEqual([]);
@@ -403,7 +417,6 @@ describe("the room's title", () => {
       ctx,
       target: TARGET,
       credential,
-      headers: new Headers(),
     });
   const bare = (room: string) => ({
     type: "conversation.upsert" as const,
@@ -1028,7 +1041,6 @@ describe("the reply settings", () => {
       ctx,
       target: TARGET,
       credential,
-      headers: new Headers(),
     });
   /** A room where the line is `author`'s; posts answer an id. */
   const roomWith = (
