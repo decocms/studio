@@ -9,7 +9,11 @@ import { setFlagBackedActive } from "../../automations/builtin";
 import { z } from "zod";
 import { syncAutomationActiveChanged } from "../../automations/dbos-sync";
 import { defineTool } from "../../core/define-tool";
-import { requireAuth, requireOrganization } from "../../core/studio-context";
+import {
+  getUserId,
+  requireAuth,
+  requireOrganization,
+} from "../../core/studio-context";
 import { ChatTierSchema } from "@decocms/shared/organization/schema";
 import { configureTriggerOnMcp } from "./configure-trigger";
 import { normalizeMessages } from "./normalize-messages";
@@ -97,6 +101,14 @@ export const AUTOMATION_UPDATE = defineTool({
       throw new Error(
         "An automation either calls a tool (tool_call) or runs an agent (messages); create a new one to switch.",
       );
+    }
+
+    // The tool runs as the creator: only they may point it elsewhere.
+    if (
+      input.tool_call !== undefined &&
+      getUserId(ctx) !== existing.created_by
+    ) {
+      throw new Error("Only the creator can change an automation's tool_call.");
     }
 
     // The Reviewer's switch is still the org's review flag.

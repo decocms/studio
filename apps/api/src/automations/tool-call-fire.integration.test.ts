@@ -17,7 +17,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createBridgeTransportPair } from "@decocms/mcp-utils";
 import { z } from "zod";
-import type { StudioContext } from "../core/studio-context";
+import type { BoundAuthClient, StudioContext } from "../core/studio-context";
 import type { StudioDatabase } from "../database";
 import {
   closeTestPgDatabase,
@@ -28,6 +28,9 @@ import {
 import { CredentialVault } from "../encryption/credential-vault";
 import { ConnectionStorage } from "../storage/connection";
 import { createAutomationsStorage } from "../storage/automations";
+import "@/tools";
+import { AccessControl } from "../core/access-control";
+import { AUTOMATION_UPDATE } from "../tools/automations/update";
 import { serializeToolCall } from "../tools/automations/tool-call";
 import { parseToolCall } from "../tools/automations/trigger-schema";
 import {
@@ -106,6 +109,35 @@ describe("automation tool_call fire (real Postgres)", () => {
     await closeTestPgDatabase(database);
   });
 
+  /** A caller whose role grants exactly `grants` (resource -> tools). */
+  const callerWith = (
+    userId: string,
+    role: string,
+    grants: Record<string, string[]>,
+  ) => {
+    const boundAuth = {
+      isApiKeyPrincipal: false,
+      hasPermission: async (requested: Record<string, string[]>) =>
+        Object.entries(requested).every(([resource, tools]) =>
+          tools.every((tool) => grants[resource]?.includes(tool)),
+        ),
+    } as unknown as BoundAuthClient;
+    return {
+      ...member!,
+      auth: { user: { id: userId, role } },
+      boundAuth,
+      access: new AccessControl(
+        userId,
+        "AUTOMATION_UPDATE",
+        boundAuth,
+        role,
+        "self",
+        undefined,
+        ORG,
+      ),
+    } as unknown as StudioContext;
+  };
+
   const createToolCallAutomation = () =>
     automations.create({
       organization_id: ORG,
@@ -174,13 +206,23 @@ describe("automation tool_call fire (real Postgres)", () => {
     expect((await automations.findById(automation.id, ORG))?.active).toBe(true);
   });
 
-  it("fails the run when the connection is gone", async () => {
-    const { automation, taskId } = await fire();
+  it("retires the automation when its connection is deleted: no run, tool not called", async () => {
+    const automation = await createToolCallAutomation();
     await database.db.deleteFrom("connections").execute();
 
-    expect(await runToolCallStep(automation, taskId, openClient)).toBe(
-      "Connection not found",
+    expect(
+      await prepareFireStep({
+        automationId: automation.id,
+        organizationId: ORG,
+        triggerId: null,
+      }),
+    ).toEqual({ skip: "connection_not_found" });
+    expect((await automations.findById(automation.id, ORG))?.active).toBe(
+      false,
     );
+    expect(await automations.getRunStats(automation.id, ORG)).toMatchObject({
+      total: 0,
+    });
     expect(calls).toEqual([]);
   });
 
@@ -201,7 +243,11 @@ describe("automation tool_call fire (real Postgres)", () => {
       tool: "send_report",
       arguments: { id: "r1" },
     };
-    const stored = await serializeToolCall(member!, ORG, toolCall);
+    const stored = await serializeToolCall(
+      callerWith(USER, "admin", {}),
+      ORG,
+      toolCall,
+    );
     const automation = await automations.create({
       organization_id: ORG,
       created_by: USER,
@@ -213,8 +259,61 @@ describe("automation tool_call fire (real Postgres)", () => {
     });
     expect(parseToolCall(automation.tool_call)).toEqual(toolCall);
 
-    await expect(serializeToolCall(member!, "org_1", toolCall)).rejects.toThrow(
-      "not a connection of this organization",
+    await expect(
+      serializeToolCall(callerWith(USER, "admin", {}), "org_1", toolCall),
+    ).rejects.toThrow("not a connection of this organization");
+  });
+
+  it("refuses to save a tool_call the caller can't call on that connection", async () => {
+    const toolCall = {
+      connection_id: connectionId,
+      tool: "send_report",
+      arguments: {},
+    };
+    const nobody = callerWith("user_1", "user", {});
+    await expect(serializeToolCall(nobody, ORG, toolCall)).rejects.toThrow(
+      "You can't call send_report",
     );
+
+    const granted = callerWith("user_1", "user", {
+      [connectionId]: ["send_report"],
+    });
+    expect(await serializeToolCall(granted, ORG, toolCall)).toContain(
+      "send_report",
+    );
+    const admin = callerWith("user_test", "admin", {});
+    expect(await serializeToolCall(admin, ORG, toolCall)).toContain(
+      "send_report",
+    );
+  });
+
+  it("refuses a member retargeting an admin's tool_call, and lets the creator", async () => {
+    const automation = await createToolCallAutomation();
+    const retarget = {
+      id: automation.id,
+      tool_call: {
+        connection_id: connectionId,
+        tool: "send_report",
+        arguments: { id: "other" },
+      },
+    };
+    const member_ = callerWith("user_1", "user", {
+      self: ["AUTOMATION_UPDATE"],
+      [connectionId]: ["send_report"],
+    });
+    await expect(AUTOMATION_UPDATE.handler(retarget, member_)).rejects.toThrow(
+      "Only the creator can change",
+    );
+    expect(
+      parseToolCall((await automations.findById(automation.id, ORG))!.tool_call)
+        ?.arguments,
+    ).toEqual({ id: "r1" });
+
+    const creator = callerWith(USER, "admin", {});
+    await AUTOMATION_UPDATE.handler(retarget, creator);
+    expect(
+      parseToolCall((await automations.findById(automation.id, ORG))!.tool_call)
+        ?.arguments,
+    ).toEqual({ id: "other" });
   });
 });

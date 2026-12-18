@@ -3,7 +3,7 @@
   "automations/board-column-transition-workflows.ts": "58aa3b56b8acb3b89823df7784ed8967a17179377d2437f49b97f1d104e21df6",
   "automations/channel-event-workflow.ts": "62b84f0c26a7a03d6811ba3b6bd0ff0eadf0fc99aea5bade6884a5a479aaa426",
   "automations/channel-segment-pump.ts": "0c9bf93b97a6e591187e30fe1efce7d0fe553429d43f96b6bbba67dff37030bc",
-  "automations/dbos-workflow.ts": "8d79a30b090b5178b2eab13e4f28212f69f032ac4baeab9a3393b3770ecc311c",
+  "automations/dbos-workflow.ts": "375efeaabafcb4c1dc283c37cbddcc148e13ee4ba6672d020f74a2637168b9c2",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
   "dispatch-queue/hosted-harness-workflow.ts": "4418a7194bd5c79900878fb7fe9d75c38656d959f4ffcb4b374054d75a68fe40",
   "dispatch-queue/thread-gate-workflow.ts": "2fa5c590fe6249bac848c439c300a7126ea9e9e0a9df48c59f269b3e93dce861",

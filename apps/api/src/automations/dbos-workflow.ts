@@ -251,6 +251,7 @@ export type FireAutomationOutcome =
         | "creator_invalid"
         | "org_unavailable"
         | "agent_not_found"
+        | "connection_not_found"
         | "dex_not_member"
         | CardRunSkip
         | JiraRunSkip;
@@ -276,6 +277,7 @@ type PrepareOutcome =
         | "creator_invalid"
         | "org_unavailable"
         | "agent_not_found"
+        | "connection_not_found"
         | "dex_not_member";
     }
   /** A card run resolves its own model (`enqueueAgentRunForTask`). */
@@ -410,7 +412,25 @@ export async function prepareFireStep(
     return { skip: "creator_invalid" };
   }
   // A tool call needs no agent, so a deleted one doesn't retire it.
-  if (automation.tool_call) return { automation, toolCall: true };
+  if (automation.tool_call) {
+    // Like a deleted agent, a deleted connection never comes back: retire the
+    // automation rather than record a failed run on every fire.
+    const connectionId = parseToolCall(automation.tool_call)?.connection_id;
+    const connection = connectionId
+      ? await studioCtx.storage.connections.findById(
+          connectionId,
+          automation.organization_id,
+        )
+      : null;
+    if (!connection) {
+      console.warn(
+        `[fireAutomationWorkflow] deactivating "${automation.name}" (${automation.id}) — connection ${connectionId} no longer exists`,
+      );
+      await rt.storage.deactivateAutomation(automation.id);
+      return { skip: "connection_not_found" };
+    }
+    return { automation, toolCall: true };
+  }
   // Hosted runs report a missing agent as a stream error, not a PermanentRunError.
   const agent = await studioCtx.storage.virtualMcps.findById(
     automation.virtual_mcp_id,
