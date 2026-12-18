@@ -155,6 +155,7 @@ describe("liveScheduledVariantIndex", () => {
     kind: "dated",
     name: status,
     dates: null,
+    end: null,
     status,
   });
 

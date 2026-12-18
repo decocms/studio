@@ -34,8 +34,20 @@ const VARIANTS: PageVariant[] = [
 ];
 
 const SCHEDULES: Array<VariantSchedule | null> = [
-  { kind: "dated", name: LONG_NAME, dates: LONG_DATES, status: "ended" },
-  { kind: "dated", name: "Holidays", dates: "Dec 2 – Dec 16", status: "live" },
+  {
+    kind: "dated",
+    name: LONG_NAME,
+    dates: LONG_DATES,
+    end: Date.parse("2026-12-02T12:00:00Z"),
+    status: "ended",
+  },
+  {
+    kind: "dated",
+    name: "Holidays",
+    dates: "Dec 2 – Dec 16",
+    end: Date.parse("2026-12-16T03:00:00Z"),
+    status: "live",
+  },
   null,
 ];
 
