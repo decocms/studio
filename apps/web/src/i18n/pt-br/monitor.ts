@@ -1,15 +1,11 @@
 import type { monitor as monitorEn } from "../en/monitor.ts";
 
 export const monitor = {
-  "monitor.statusOk": "OK",
-  "monitor.signals.allClear": "Nada precisa de atenção",
-  "monitor.signals.watching":
-    "Vigiando pedidos, cancelamentos e pagamentos negados",
+  "monitor.statusOk": "Normal",
+  "monitor.statusLowVolume": "Pouco movimento",
   "monitor.connect.more": "Conecte mais fontes",
   "monitor.connect.ordersAlerts":
     "Alertas quando pedidos caem ou cancelamentos sobem",
-  "monitor.performance.external":
-    "Este site não está na CDN da deco, então não tem performance de CDN",
   "monitor.signal.ack": "Ciente",
   "monitor.signals.title": "Precisa de atenção",
   "monitor.signal.deploy": "{metric} {pct} depois de um deploy",
@@ -51,7 +47,67 @@ export const monitor = {
   "monitor.logs.col.message": "Mensagem",
   "monitor.logs.empty": "Nenhum evento neste período",
   "monitor.logs.noMatch": "Nenhum evento com esses filtros",
-  "monitor.logs.unavailable": "Este site ainda não envia logs",
+  "monitor.logs.external.title": "Este site não fica na deco",
+  "monitor.logs.external.description":
+    "Os logs só aparecem aqui para sites que ficam na deco.",
+  "monitor.siteToken.title": "Este site ainda não está conectado ao Monitor",
+  "monitor.siteToken.description":
+    "Falta o token do site: sem ele, o site não manda logs nem métricas para a deco. Configurar é rápido:",
+  "monitor.siteToken.step1":
+    "Em Configurações › CMS, clique em Emitir token e copie.",
+  "monitor.siteToken.step2":
+    "Quem cuida do código do site guarda o token como segredo e o passa em createCMS({ site, token }).",
+  "monitor.siteToken.step3":
+    "Depois do próximo deploy, os dados aparecem aqui em minutos.",
+  "monitor.siteToken.open": "Abrir configurações do site",
+  "monitor.noVisits.title": "Nenhuma visita chegou neste período",
+  "monitor.noVisits.description":
+    "O site está no Analytics, mas o contador de visitas não registrou ninguém. Quase sempre é porque o contador não está no código do site, ou o site está no ar em outro domínio.",
+  "monitor.noVisits.step1":
+    "O contador vai no <head> do site. O agente instala para você e abre um PR com a mudança.",
+  "monitor.noVisits.step2":
+    "Depois do deploy, confira se o domínio em que o site está no ar é o mesmo das configurações.",
+  "monitor.noVisits.step3":
+    "As visitas começam a aparecer aqui em poucos minutos.",
+  "monitor.noVisits.install": "Instalar com o agente",
+  "monitor.noVisits.configure": "Ver configurações",
+  "monitor.noVisits.prompt":
+    "Instale o Deco Analytics no site {site}: o contador não está registrando visitas.",
+  "monitor.logs.notV8.title": "Este site ainda não manda logs",
+  "monitor.logs.notV8.description":
+    "Ele está numa versão mais antiga da deco. Quando for atualizado, os logs começam a aparecer aqui.",
+  "monitor.read.plan.title": "Seu plano não inclui o monitoramento",
+  "monitor.read.plan.description":
+    "Quando o plano incluir, você vai ver aqui como o site está indo e os logs dele.",
+  "monitor.read.plan.short": "Fora do plano",
+  "monitor.read.noSite.description":
+    "Este projeto ainda não tem um site ligado a ele, então não há nada para mostrar.",
+  "monitor.read.noSite.short": "Sem site nesta organização",
+  "monitor.read.notConfigured.title": "O monitoramento ainda não está ligado",
+  "monitor.read.notConfigured.description":
+    "Falta um ajuste no Studio para ele funcionar. Peça para a equipe que cuida do Studio ligar. Depois disso, os dados aparecem aqui sozinhos.",
+  "monitor.off.org.title": "O Monitor ainda não está liberado para vocês",
+  "monitor.off.org.description":
+    "Peça para a deco liberar. Depois disso, os dados aparecem aqui sozinhos.",
+  "monitor.read.failed.description":
+    "Algo deu errado do nosso lado. Tente de novo em alguns minutos.",
+  "monitor.notice.linkSite": "Ligar o site",
+  "monitor.notice.contactDeco": "Falar com a deco",
+  "monitor.read.retry": "Tentar de novo",
+  "monitor.alerts.unread.title": "Não conseguimos ler os alertas agora",
+  "monitor.alerts.unread.description":
+    "Isso não quer dizer que está tudo bem, nem que tem algo errado. Tente de novo em alguns minutos.",
+  "monitor.alerts.outdated.title": "Não conseguimos atualizar os alertas agora",
+  "monitor.alerts.outdated.description":
+    "Esta é a última lista que carregou. Pode faltar um alerta novo.",
+  "monitor.alerts.nothing.title": "Ainda não há nada sendo monitorado",
+  "monitor.alerts.nothing.description":
+    "Conecte uma loja ou um site para os alertas começarem.",
+  "monitor.alerts.email.notInPlan":
+    "Seu plano não inclui o monitoramento, então os alertas por e-mail ficam desligados.",
+  "monitor.read.failed.short": "Não deu para ler agora",
+  "monitor.performance.org.unread":
+    "Não conseguimos ler {count} projetos: {projects}. Os totais não contam esses projetos.",
   "monitor.logs.loadError": "Não deu pra carregar os logs do site",
   "monitor.logs.detail.duration": "Duração",
   "monitor.logs.detail.trace": "Trace ID",
@@ -66,23 +122,150 @@ export const monitor = {
   "monitor.logs.overTime": "Eventos ao longo do tempo",
   "monitor.logs.level.all": "Todos",
   "monitor.pickProject.open": "Abrir",
-  "monitor.logs.blocks": "Site deco",
-  "monitor.logs.blocksMeta": "Sites no Blocks 8 mandam os logs pra cá",
   "monitor.logs.rangeLabel": "Período",
   "monitor.logs.range.1h": "Última hora",
   "monitor.logs.range.24h": "Últimas 24 horas",
   "monitor.logs.range.7d": "Últimos 7 dias",
   "monitor.audience.rightNow": "Agora",
   "monitor.performance.offCdn":
-    "Este site não passa pelo CDN da deco, então requisições e banda não são medidas aqui.",
+    "Este site chega aos visitantes por outro caminho, fora da rede da deco. Por isso, aqui só aparecem as notas de velocidade das páginas.",
+  "monitor.performance.offCdnNotice.title":
+    "Não dá para medir este site por aqui",
+  "monitor.performance.offCdnNotice.description":
+    "As visitas e a velocidade só aparecem para sites que passam pela rede da deco (a CDN). Este site chega aos visitantes por outro caminho.",
   "monitor.view.metrics": "Visão geral",
   "monitor.view.performance": "Desempenho",
   "monitor.view.audience": "Analytics",
   "monitor.view.alerts": "Alertas",
   "monitor.alerts.open": "Abertos",
-  "monitor.alerts.openEmpty": "Nenhum alerta aberto.",
   "monitor.alerts.opened": "Aberto {ago}",
-  "monitor.alerts.ackedTitle": "Reconhecidos",
+  "monitor.alerts.see": "Ver",
+  "monitor.alerts.showAll": "Mostrar tudo",
+  "monitor.alerts.showLess": "Mostrar menos",
+  "monitor.alerts.history": "Histórico",
+  "monitor.alerts.openEmptyCalm":
+    "Nenhum alerta aberto. As lojas estão dentro do esperado.",
+  "monitor.alerts.seeChart": "Ver no gráfico",
+  "monitor.alerts.investigate": "Investigar com o agente",
+  "monitor.alerts.investigatePrompt":
+    "Investigue este alerta do Monitor. {what} em {place}: {numbers}. Aberto em {when}. Veja o que mudou perto desse horário (deploys, pagamentos, tráfego, outras lojas), diga a causa provável e o que fazer agora.",
+  "monitor.alerts.ofExpected": "de {expected} {unit} esperados",
+  "monitor.alerts.window": "das {from} às {to}",
+  "monitor.alerts.numbers":
+    "{observed} de {expected} {unit} esperados, desde {from}",
+  "monitor.alerts.numbersWindow":
+    "{observed} de {expected} {unit} esperados, das {from} às {to}",
+  "monitor.alerts.what.ordersDrop": "Pedidos {pct}% abaixo do esperado",
+  "monitor.alerts.what.visitorsDrop": "Visitantes {pct}% abaixo do esperado",
+  "monitor.alerts.what.pageviewsDrop": "Pageviews {pct}% abaixo do esperado",
+  "monitor.alerts.what.deniedSpike": "Pagamentos negados acima do normal",
+  "monitor.alerts.what.cancelSpike": "Cancelamentos acima do normal",
+  "monitor.alerts.what.checkoutFailures": "Checkouts com falha acima do normal",
+  "monitor.alerts.what.cardFailures": "Pagamentos no cartão falhando",
+  "monitor.alerts.kind.orders_drop": "Queda de pedidos",
+  "monitor.alerts.kind.visitors_drop": "Queda de visitantes",
+  "monitor.alerts.kind.pageviews_drop": "Queda de pageviews",
+  "monitor.alerts.kind.denied_spike": "Pagamentos negados",
+  "monitor.alerts.kind.cancel_spike": "Cancelamentos",
+  "monitor.alerts.kind.checkout_failures": "Checkouts com falha",
+  "monitor.alerts.kind.card_failures": "Falhas no cartão",
+  "monitor.alerts.severity.critical": "Crítico",
+  "monitor.alerts.severity.warning": "Atenção",
+  "monitor.alerts.live.ongoing": "Ainda acontecendo",
+  "monitor.alerts.live.recovered": "Já normalizou",
+  "monitor.alerts.spark.label":
+    "Pedidos por hora hoje, comparados com o mesmo dia da semana passada",
+  "monitor.alerts.spark.today": "Hoje",
+  "monitor.alerts.spark.lastWeek": "Semana passada",
+  "monitor.alerts.context.deploy": "Deploy às {time} em {project}: {message}",
+  "monitor.alerts.context.also": "Na mesma hora também em: {places}",
+  "monitor.alerts.ack.seen": "Já vi",
+  "monitor.alerts.ack.why": "Ou diga o motivo",
+  "monitor.alerts.ack.falseAlarm": "Falso alarme",
+  "monitor.alerts.ack.solved": "Já foi resolvido",
+  "monitor.alerts.ack.expected": "Era esperado (promoção, manutenção)",
+  "monitor.alerts.ack.done": "Marcado como ciente: {what}",
+  "monitor.alerts.ack.failed": "Não deu para marcar como ciente: {what}",
+  "monitor.alerts.ack.undo": "Desfazer",
+  "monitor.alerts.status.calm": "Tudo normal agora",
+  "monitor.alerts.blind.title":
+    "Nenhum alerta aberto, mas nem tudo está sendo vigiado:",
+  "monitor.alerts.blind.orders":
+    "Vendas: nenhuma loja conectada. Conecte a VTEX ou a Shopify para receber alertas quando os pedidos caírem.",
+  "monitor.alerts.blind.traffic":
+    "Visitas: o Deco Analytics não está registrando visitas nos sites, então uma queda de tráfego não gera alerta.",
+  "monitor.alerts.blind.connectVtex": "Conectar VTEX",
+  "monitor.alerts.blind.connectShopify": "Conectar Shopify",
+  "monitor.alerts.blind.analytics": "Instalar com o agente",
+  "monitor.alerts.blind.analyticsPrompt":
+    "Instale o Deco Analytics nos sites deste Monitor que ainda não contam visitas, para que quedas de tráfego gerem alerta.",
+  "monitor.alerts.status.blind": "Nada aberto, mas nem tudo é vigiado",
+  "monitor.alerts.status.stores": "{count} lojas monitoradas",
+  "monitor.alerts.status.rules": "{count} regras ativas",
+  "monitor.alerts.status.checked": "verificado {ago}",
+  "monitor.alerts.settings.open": "Configurar",
+  "monitor.alerts.settings.title": "Configurar alertas",
+  "monitor.alerts.settings.hint":
+    "Escolha o que chega por e-mail e ajuste quando cada regra dispara.",
+  "monitor.alerts.settings.email": "E-mail",
+  "monitor.alerts.email.onlyCritical": "Só alertas críticos",
+  "monitor.alerts.email.onlyCriticalHint":
+    "Queda de pedidos e falhas de pagamento ou checkout. Tráfego e cancelamentos ficam só aqui.",
+  "monitor.alerts.email.olderServer":
+    "Só críticos chega com a próxima versão do servidor.",
+  "monitor.alerts.rules.fired": "Disparou {count} vezes nos últimos 30 dias",
+  "monitor.alerts.incident": "{kind} em {count} lugares",
+  "monitor.alerts.showEach": "Ver cada um",
+  "monitor.alerts.day.today": "Hoje",
+  "monitor.alerts.day.yesterday": "Ontem",
+  "monitor.alerts.filter.allPlaces": "Todas as lojas e sites",
+  "monitor.alerts.filter.allKinds": "Todos os tipos",
+  "monitor.alerts.filter.place": "Loja ou site",
+  "monitor.alerts.filter.kind": "Tipo",
+  "monitor.alerts.filter.level": "Nível",
+  "monitor.alerts.filter.allLevels": "Todos os níveis",
+  "monitor.alerts.filter.date": "Período",
+  "monitor.alerts.filter.anyDate": "Qualquer data",
+  "monitor.alerts.filter.button": "Filtros",
+  "monitor.alerts.filter.clear": "Limpar filtros",
+  "monitor.alerts.filter.done": "Ver alertas",
+  "monitor.alerts.filter.noneRecent":
+    "Nenhum alerta com esses filtros nos mais recentes.",
+  "monitor.alerts.filter.prevMonth": "Mês anterior",
+  "monitor.alerts.filter.nextMonth": "Próximo mês",
+  "monitor.alerts.filter.none": "Nenhum alerta com esses filtros.",
+  "monitor.alerts.ofNormal": "{unit} em uma hora; o normal seria {expected}",
+  "monitor.alerts.numbersSpike":
+    "{observed} {unit} em uma hora desde {from}; o normal seria {expected}",
+  "monitor.alerts.numbersSpikeWindow":
+    "{observed} {unit} das {from} às {to}; o normal seria {expected}",
+  "monitor.alerts.rules.firedOne": "Disparou 1 vez nos últimos 30 dias",
+  "monitor.alerts.kpi.title": "Resumo",
+  "monitor.alerts.kpi.openNow": "Abertos agora",
+  "monitor.alerts.kpi.criticalOne": "1 crítico",
+  "monitor.alerts.kpi.criticalMany": "{count} críticos",
+  "monitor.alerts.kpi.noneCritical": "Nenhum crítico",
+  "monitor.alerts.kpi.week": "Alertas em 7 dias",
+  "monitor.alerts.kpi.vsBefore": "{diff} que a semana anterior",
+  "monitor.alerts.kpi.sameAsBefore": "Igual à semana anterior",
+  "monitor.alerts.kpi.toAck": "Tempo até ciente",
+  "monitor.alerts.kpi.toAckNote": "Mediana dos últimos 30 dias",
+  "monitor.alerts.kpi.top": "Onde mais dispara",
+  "monitor.alerts.kpi.topNote": "{count} alertas em 30 dias",
+  "monitor.alerts.kpi.topNoteOne": "1 alerta em 30 dias",
+  "monitor.alerts.kpi.topNone": "Nenhum alerta em 30 dias",
+  "monitor.alerts.kpi.lessThanMinute": "< 1 min",
+  "monitor.alerts.kpi.minutes": "{n} min",
+  "monitor.alerts.kpi.hours": "{n} h",
+  "monitor.alerts.kpi.days": "{n} d",
+  "monitor.alerts.settings.what": "E-mail e limites de cada regra",
+  "monitor.alerts.placesCount": "{count} lugares",
+  "monitor.alerts.note": "Nota",
+  "monitor.alerts.noteBy": "Nota de {name}",
+  "monitor.alerts.tookToAck": "ciente em {time}",
+  "monitor.alerts.openMore": "Mostrar mais {count} abertos",
+  "monitor.alerts.historyEnd": "Fim do histórico",
+  "monitor.alerts.loadOlder": "Buscar mais antigos",
   "monitor.alerts.loadMore": "Carregar mais",
   "monitor.alerts.ackedEmpty": "Nenhum alerta foi reconhecido ainda.",
   "monitor.alerts.acked": "Reconhecido {ago}",
@@ -104,11 +287,14 @@ export const monitor = {
   "monitor.alerts.rules.unitDenials": "negados",
   "monitor.alerts.rules.unitCancellations": "cancelamentos",
   "monitor.alerts.rules.unitCheckoutFailures": "checkouts com falha",
+  "monitor.alerts.rules.unitCardCustomers": "clientes no cartão",
+  "monitor.alerts.rules.cardFailuresHelp":
+    "Últimos 45 minutos com menos que esta parcela de clientes aprovados no cartão",
   "monitor.alerts.rules.note":
     "Vale a partir da próxima verificação, em até 5 minutos.",
+  "monitor.alerts.rules.folded":
+    "Os padrões servem para a maioria das lojas. Mude só se você conhece o movimento de cada hora.",
   "monitor.alerts.rules.reset": "Voltar aos padrões",
-  "monitor.alerts.rules.hint":
-    "A última hora de cada loja, verificada a cada 5 minutos contra o que essa hora costuma trazer.",
   "monitor.alerts.rules.visitors": "Visitantes",
   "monitor.alerts.rules.pageviews": "Pageviews",
   "monitor.alerts.rules.visitorsHelp":
@@ -181,9 +367,6 @@ export const monitor = {
   "monitor.audience.devices": "Dispositivos",
   "monitor.audience.noRows": "Nada neste período.",
   "monitor.audience.error": "Não deu para carregar a audiência",
-  "monitor.analyticsSoon.title": "O Deco Analytics chega em breve",
-  "monitor.analyticsSoon.powers": "Visitantes, vendas e web vitals",
-  "monitor.analyticsSoon.badge": "Em breve",
   "monitor.audience.org.site": "Site",
   "monitor.audience.org.source": "Fonte",
   "monitor.audience.org.noSource": "Sem fonte",
@@ -191,43 +374,68 @@ export const monitor = {
   "monitor.chart.today": "Hoje",
   "monitor.chart.deploy": "Deploy",
   "monitor.filter.project": "Projeto",
+  "monitor.sales.summary.today.up":
+    "As vendas de hoje estão {pct} acima do mesmo dia e horário da semana passada",
+  "monitor.sales.summary.today.down":
+    "As vendas de hoje estão {pct} abaixo do mesmo dia e horário da semana passada",
+  "monitor.sales.summary.today.same":
+    "As vendas de hoje estão iguais às do mesmo dia e horário da semana passada",
+  "monitor.sales.summary.past.up":
+    "As vendas do dia fecharam {pct} acima do mesmo dia da semana anterior",
+  "monitor.sales.summary.past.down":
+    "As vendas do dia fecharam {pct} abaixo do mesmo dia da semana anterior",
+  "monitor.sales.summary.past.same":
+    "As vendas do dia fecharam iguais às do mesmo dia da semana anterior",
+  "monitor.sales.summary.missing.one": "Falta somar 1 loja que não carregou.",
+  "monitor.sales.summary.missing.many":
+    "Falta somar {count} lojas que não carregaram.",
+  "monitor.sales.summary.orders": "{count} pedidos",
+  "monitor.sales.summary.closes": "e devem fechar em {amount}.",
+  "monitor.sales.summary.onlyCloses":
+    "As vendas de hoje devem fechar em {amount}.",
   "monitor.sales.title": "Vendas hoje",
   "monitor.sales.titleOn": "Vendas em {date}",
   "monitor.sales.live": "ao vivo · {time}",
-  "monitor.sales.source": "Pedidos {platform} · todo pedido feito conta",
-  "monitor.sales.captured": "Captado {from} → {to}",
-  "monitor.sales.capturedShort": "Captado",
+  "monitor.sales.source":
+    "Pedidos {platform} · conta cada pedido assim que é feito",
+  "monitor.sales.captured": "Vendido de {from} às {to}",
+  "monitor.sales.capturedShort": "Vendido",
   "monitor.sales.vsLast": "vs Sem-1 nesta hora",
   "monitor.sales.w1": "Sem-1",
   "monitor.sales.m1": "Mês-1",
   "monitor.sales.y1": "Ano-1",
   "monitor.sales.projection": "Projeção para {to}",
-  "monitor.sales.opened": "abriu em {amount}",
+  "monitor.sales.salesUntil": "com vendas até {time}",
+  "monitor.sales.openedLabel": "Antes do dia começar:",
+  "monitor.sales.likely": "Provável:",
+  "monitor.sales.projectedAtOpen": "Previsto antes do dia começar",
+  "monitor.sales.projectionHint":
+    "Estimativa feita com o histórico da loja. Não são vendas.",
+  "monitor.sales.vsProjection": "vendido vs. previsto",
   "monitor.sales.chart": "Vendas até agora, hoje contra Sem-1, e a projeção",
   "monitor.sales.stackedChart":
-    "Vendas por hora por loja: captado, depois projetado, contra Sem-1",
+    "Vendas por hora por loja: vendido, depois projetado, contra Sem-1",
   "monitor.sales.bars": "Vendas por hora, hoje contra Sem-1",
   "monitor.sales.today": "hoje",
   "monitor.sales.projected": "projeção",
   "monitor.sales.hour": "Hora",
   "monitor.sales.soFar": "parcial",
-  "monitor.sales.ahead":
-    "O dia deve trazer mais {amount} até {until} para seguir a projeção.",
+  "monitor.sales.aheadLabel": "Falta vender até {until} para seguir a projeção",
   "monitor.sales.orders": "Pedidos",
   "monitor.sales.ticket": "Ticket médio",
   "monitor.sales.items": "Itens",
   "monitor.sales.perOrder": "{n}/pedido",
   "monitor.sales.conversion": "Conversão",
-  "monitor.sales.between": "50% de chance {low} – {high}",
-  "monitor.sales.inner": "50% de chance",
-  "monitor.sales.outer": "80% de chance",
+  "monitor.sales.inner": "faixa provável",
+  "monitor.sales.outer": "faixa possível",
   "monitor.sales.best": "melhor caso",
   "monitor.sales.worst": "pior caso",
   "monitor.sales.others": "Outras",
   "monitor.sales.allStores": "Todas as lojas",
   "monitor.sales.storeSearch": "Buscar lojas",
   "monitor.sales.soFarNote": "hora em andamento, vs Sem-1 até o mesmo minuto",
-  "monitor.sales.expectedNote": "cinza: projetado",
+  "monitor.sales.liveHour": "hora em andamento",
+  "monitor.sales.expectedNote": "projetado",
   "monitor.customer.own": "Esta organização",
   "monitor.customer.all": "Todos os clientes",
   "monitor.customer.placeholder": "Cliente",
@@ -242,7 +450,10 @@ export const monitor = {
   "monitor.store.channels": "Por canal de venda",
   "monitor.store.expected": "Esperado",
   "monitor.store.yesterday": "Ontem",
+  "monitor.store.tooFew": "{observed} na última hora",
   "monitor.store.verdict": "{observed} de {expected} esperados na última hora",
+  "monitor.store.cardsVerdict":
+    "{observed} de {tried} clientes no cartão aprovados em 45 minutos",
   "monitor.compare.w1": "Semana passada",
   "monitor.compare.d1": "Ontem",
   "monitor.compare.y1": "Ano passado",
@@ -257,7 +468,6 @@ export const monitor = {
   "monitor.chart.normal": "Faixa normal",
   "monitor.chart.target": "Meta",
   "monitor.chart.spike": "Pico",
-  "monitor.chart.hourAfter": "Na hora seguinte",
   "monitor.chart.changesAt": "{count} mudanças por volta de {time}",
   "monitor.compare.vs": "vs {ref}",
   "monitor.chart.historyLoading":
@@ -270,6 +480,17 @@ export const monitor = {
   "monitor.orgAnalytics.noTag":
     "Nenhum site aqui tem a tag de analytics ainda.",
   "monitor.connect.orders": "Conectar VTEX",
+  "monitor.locked.performance.title": "Veja a velocidade dos seus sites",
+  "monitor.locked.performance.description":
+    "Tempo de resposta, erros e cache de cada site da deco. Adicione o seu para começar.",
+  "monitor.locked.logs.title": "Veja os logs dos seus sites",
+  "monitor.locked.logs.description":
+    "Cada requisição e erro do site, em tempo real. Adicione o seu para começar.",
+  "monitor.locked.heatmap.title": "Veja onde clicam no seu site",
+  "monitor.analyticsGuide.noRepository":
+    "O contador entra no código do site. Conecte o repositório do GitHub para instalar com um clique.",
+  "monitor.analyticsGuide.connectRepository": "Conectar repositório",
+  "monitor.alerts.nothing.action": "Conectar fontes",
   "monitor.locked.analytics.title": "Veja o tráfego dos seus sites",
   "monitor.locked.metrics.title": "Conecte suas fontes",
   "monitor.connect.short": "Conectar",
@@ -281,7 +502,7 @@ export const monitor = {
   "monitor.analyticsGuide.intro":
     "O agente adiciona uma tag ao código do site e abre um pull request para você revisar. Visitantes e conversões aparecem aqui depois do merge.",
   "monitor.analyticsGuide.introEmpty":
-    "O analytics entra no código do site, então precisa de um site com o repositório do GitHub conectado. Adicione um a partir do repositório e instale com um clique.",
+    "O contador entra no código do site. Adicione um site com o repositório do GitHub e instale com um clique.",
   "monitor.analyticsGuide.install": "Instalar",
   "monitor.analyticsGuide.installing": "Iniciando…",
   "monitor.analyticsGuide.domain":
@@ -300,6 +521,9 @@ export const monitor = {
   "monitor.powers.analytics": "Conversão e o funil",
   "monitor.powers.search": "Cliques e buscas no Google",
   "monitor.loadError": "Não deu para ler os monitores",
+  "monitor.unreadStores.title": "Não deu para ler {count} das suas lojas",
+  "monitor.unreadStores.description":
+    "Os totais e os gráficos deixam essas lojas de fora até elas voltarem a carregar.",
   "monitor.vtex.description":
     "Sua conta VTEX e uma app key com leitura de OMS e Feed v3 and Hook Admin. Use uma key só deste monitor.",
   "monitor.vtex.existing":
@@ -318,31 +542,42 @@ export const monitor = {
   "monitor.shopify.unavailable": "Não é possível conectar a Shopify aqui",
   "monitor.shopify.notMonitored":
     "A loja foi salva, mas os pedidos dela ainda não estão sendo acompanhados. Confira o domínio da loja e as credenciais e salve de novo.",
-  "monitor.action.revert": "Reverter",
   "monitor.chart.rollout": "Rollout",
-  "monitor.deploys.caption": "O que mudou, e o que isso fez na hora seguinte.",
+  "monitor.deploys.caption":
+    "O que mudou e quem mandou. Ainda não dá para dizer o que cada deploy fez com as vendas.",
   "monitor.deploys.change": "Mudança",
-  "monitor.deploys.effect": "Efeito",
   "monitor.deploys.empty": "Nenhum deploy hoje.",
+  "monitor.deploys.openDay": "Clique para ver todos do dia",
+  "monitor.deploys.more": "+{count} deploys nesse dia",
+  "monitor.deploys.latest": "Último deploy",
+  "monitor.deploys.group": "{count} deploys",
+  "monitor.deploys.rollouts": "{count} rollouts",
   "monitor.deploys.history": "Deploys, últimas 2 semanas",
-  "monitor.deploys.historyCaption": "{count} regressões, {pct} do total",
-  "monitor.deploys.measuring": "Medindo, volta em {minutes} min",
-  "monitor.deploys.measuringCount": "Ainda medindo",
   "monitor.deploys.project": "Projeto",
-  "monitor.deploys.regressions": "Regressões",
-  "monitor.deploys.regressionsHint": "Reverta ou abra uma task",
   "monitor.deploys.title": "Deploys de hoje",
-  "monitor.deploys.verdict": "Veredito",
   "monitor.deploys.when": "Quando",
-  "monitor.locked.deploys.title": "Veja o que cada deploy fez",
+  "monitor.locked.deploys.title": "Veja os deploys dos seus sites",
   "monitor.repos.toggle": "Acompanhar deploys de {repo}",
-  "monitor.verdict.improvement": "Melhorou",
-  "monitor.verdict.neutral": "Sem efeito",
-  "monitor.verdict.regression": "Regressão",
-  "monitor.verdict.settling": "Medindo",
-  "monitor.verdict.unmeasured": "Não medido",
   "monitor.view.deploys": "Deploys",
   "monitor.connect.firstExperiment": "Criar experimento",
+  "monitor.experiments.earlier.title": "Testes anteriores",
+  "monitor.experiments.earlier.description":
+    "Criados antes de os testes A/B deste site passarem para o conteúdo. Os resultados continuam aqui.",
+  "monitor.experiments.earlier.unreadable":
+    "Não deu para carregar os testes anteriores deste site.",
+  "monitor.experiments.external.title":
+    "Testes A/B só funcionam em sites na deco",
+  "monitor.experiments.external.description":
+    "Este site roda fora da deco. Se quiser trazer ele para cá, a gente ajuda na migração, e você passa a testar versões do site com visitas reais.",
+  "monitor.experiments.external.orgDescription":
+    "Os sites desta organização rodam fora da deco. Se quiser trazer um deles para cá, a gente ajuda na migração, e você passa a testar versões do site com visitas reais.",
+  "monitor.experiments.external.cta": "Conversar com a deco",
+  "monitor.experiments.off.title":
+    "Os testes A/B ainda não estão liberados para vocês",
+  "monitor.experiments.off.description":
+    "O site já está aqui, só falta liberar os testes. Fale com a deco para ativar.",
+  "monitor.locked.experiments.description":
+    "Compare duas versões do site com visitas reais. Adicione o seu para começar.",
   "monitor.locked.experiments.title": "Rode experimentos nos seus sites",
   "monitor.locked.firstExperiment.title": "Nenhum experimento ainda",
   "monitor.org.unreadable": "Não deu para ler {names}",

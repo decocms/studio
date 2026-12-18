@@ -14,24 +14,17 @@ import {
   PROJECT_ROUTE,
 } from "@/hooks/use-destination-route";
 import { type SiteValue, spread } from "./aggregate";
-import { useT, type TFunction } from "@/i18n/use-t.ts";
+import { useT } from "@/i18n/use-t.ts";
 import { changeTone } from "@/layouts/main-panel-tabs/monitor-v8";
-import type { DeployVerdict, MonitorStatus } from "./board";
+import type { MonitorStatus } from "./board";
 
 export function MonitorStatusMark({ status }: { status: MonitorStatus }) {
   const t = useT();
   switch (status) {
     case "ok":
-      return (
-        <span className="flex items-center gap-1.5 text-meta">
-          <span className="size-1.5 rounded-full bg-success" />
-          {t("monitor.statusOk")}
-        </span>
-      );
+      return <Badge variant="success">{t("monitor.statusOk")}</Badge>;
     case "low-volume":
-      return (
-        <Badge variant="muted">{t("orderMonitor.status.lowVolume")}</Badge>
-      );
+      return <Badge variant="muted">{t("monitor.statusLowVolume")}</Badge>;
     case "warning":
       return (
         <Badge variant="warning">{t("orderMonitor.status.warning")}</Badge>
@@ -115,18 +108,22 @@ export function projectLink(
   }
 }
 
-/** Sources connect from the project's connect flow, or from Context at org scope. */
 /** Local `YYYY-MM-DD` of a moment. */
 export const localDay = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+/** Sources connect from the project's connect flow, or from Context › Connections at org scope. */
 export function connectLink(
   orgSlug: string,
   scopeId: string | null,
 ): LinkProps {
   return scopeId
     ? projectLink(orgSlug, scopeId, "connectSources")
-    : { to: DESTINATION_ROUTE.library, params: { org: orgSlug } };
+    : {
+        to: DESTINATION_ROUTE.library,
+        params: { org: orgSlug },
+        search: { section: "connections", tab: "all" },
+      };
 }
 
 /**
@@ -190,33 +187,8 @@ export function Spread({
   );
 }
 
-export function verdictName(verdict: DeployVerdict, t: TFunction): string {
-  switch (verdict) {
-    case "improvement":
-      return t("monitor.verdict.improvement");
-    case "neutral":
-      return t("monitor.verdict.neutral");
-    case "regression":
-      return t("monitor.verdict.regression");
-    case "settling":
-      return t("monitor.verdict.settling");
-    case "unmeasured":
-      return t("monitor.verdict.unmeasured");
-    default: {
-      const unhandled: never = verdict;
-      return unhandled;
-    }
-  }
-}
-
 export const fmtTime = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, {
     hour: "2-digit",
     minute: "2-digit",
   });
-
-export const minutesSince = (iso: string) =>
-  Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
-
-export const minutesUntil = (iso: string) =>
-  Math.round((Date.parse(iso) - Date.now()) / 60_000);

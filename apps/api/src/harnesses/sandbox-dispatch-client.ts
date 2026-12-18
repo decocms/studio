@@ -42,11 +42,16 @@ import {
   type HarnessStreamInputWire,
 } from "@decocms/sandbox/dispatch/schemas";
 import {
+  DETACHED_TERMINAL_CODE,
   SANDBOX_GONE_TERMINAL_CODE,
   SANDBOX_UNREACHABLE_PREFIX,
   SUPERSEDED_TERMINAL_CODE,
 } from "@decocms/sandbox/dispatch/error-codes";
-import type { PodTermination } from "@decocms/sandbox/provider";
+import type {
+  EnsureOptions,
+  PodTermination,
+  Sandbox,
+} from "@decocms/sandbox/provider";
 import type { SandboxProvider } from "@decocms/sandbox/provider/agent-sandbox";
 import { isTransientStreamError } from "@/harnesses/decopilot/built-in-tools/subtask";
 import type { HarnessId, HarnessStreamInput } from "@/harnesses/lib/types";
@@ -70,10 +75,12 @@ import { withRunContext } from "@/harnesses/with-run-context";
 import { daemonRunId } from "@/harnesses/live-messages";
 import type { StudioContext } from "../core/studio-context";
 import {
+  type McpEndpointTarget,
   mintMcpEndpoint,
   orgMcpServers,
   runKeyPermissions,
 } from "@/mcp-clients/virtual-mcp/mint-endpoint";
+import { type RunAccess, runAccessFor } from "@/harnesses/run-access";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import {
   getDecopilotId,
@@ -85,13 +92,20 @@ import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
 import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
+import {
+  getProjectScope,
+  unionProjectScopes,
+} from "@decocms/shared/auth/project-scope";
 import { fetchRolePermissions } from "@/core/context-factory";
 import type { OrganizationSettings, Permission, Thread } from "@/storage/types";
 import {
+  cmsKeyGrantsFor,
   connectionGrantsFor,
   selfToolGrantsFor,
 } from "@/harnesses/org-mcp-grants";
 import {
+  resolveRunCmsKeys,
+  resolveRunOrgFsKeys,
   resolveRunScopedToolNames,
   resolveThreadToolNames,
 } from "@/tools/task-board/task-run-context";
@@ -186,7 +200,12 @@ export class SandboxUnreachableError extends Error {
    */
   readonly reason: string;
 
-  constructor(reason: string, infra?: string) {
+  constructor(
+    reason: string,
+    infra?: string,
+    /** Set when an open stream went silent: since when, epoch ms. */
+    readonly silentSince?: number,
+  ) {
     // Prefixed in the CONSTRUCTOR, so the marker `isTransientRunFailure` reads
     // downstream cannot be forgotten by a new throw site. See
     // SANDBOX_UNREACHABLE_PREFIX.
@@ -237,6 +256,44 @@ export function isRunSuperseded(err: unknown): boolean {
     err instanceof Error &&
     (err as Error & { superseded?: boolean }).superseded === true
   );
+}
+
+/**
+ * This pod is shutting down and left the run going in its sandbox (see
+ * `detachLiveRuns`). Everything the run produced so far has been yielded; the
+ * next dispatch of the same runId continues from there. Never crosses a DBOS
+ * step, so `instanceof` is enough.
+ */
+export class RunDetachedError extends Error {
+  constructor() {
+    super("this pod left the run going in its sandbox");
+    this.name = "RunDetachedError";
+  }
+}
+
+/** Runs streaming into this process, each with how to leave it. */
+const liveRuns = new Map<string, () => Promise<boolean>>();
+
+/** Set at shutdown: a run that starts streaming after the sweep leaves too. */
+let leaving = false;
+
+/** Tests play the leaving pod and the next one in one process. */
+export function __resetLeavingForTesting(): void {
+  leaving = false;
+}
+
+/**
+ * Leave every sandbox run streaming into this process without stopping it: each
+ * stream ends in a `RunDetachedError` once it has delivered what the daemon
+ * already sent. Returns how many daemons agreed. One that did not (a version
+ * without the route) keeps streaming here as if nothing had been asked.
+ */
+export async function detachLiveRuns(): Promise<number> {
+  leaving = true;
+  const agreed = await Promise.all(
+    [...liveRuns.values()].map((leave) => leave()),
+  );
+  return agreed.filter(Boolean).length;
 }
 
 /**
@@ -384,7 +441,7 @@ export class SandboxDispatchClient {
    * harness treats a broken org server as a missing toolset, not a failed run.
    */
   private async mcpForRun(
-    organization: { id: string; slug?: string; name?: string },
+    access: RunAccess,
     threadId: string,
     dispatcherUserId: string,
     agent: Promise<VirtualMCPEntity | null>,
@@ -396,6 +453,7 @@ export class SandboxDispatchClient {
       identity: string | null;
     }
   > {
+    const organization = access.host;
     const [{ candidates, homeChat }, authority, thread, ownAgent, settings] =
       await Promise.all([
         this.orgMcpConnections(organization, agent, settingsRead, threadRead),
@@ -419,35 +477,56 @@ export class SandboxDispatchClient {
       ],
       runScoped: resolveRunScopedToolNames(thread),
     });
-    const mcp = await mintMcpEndpoint(
-      this.ctx,
-      this.virtualMcpId,
-      organization,
-      `${SANDBOX_HOSTED_HARNESS}-run`,
-      "thread",
+    const cmsKeys = cmsKeyGrantsFor({
+      ...authority,
+      keys: resolveRunCmsKeys(thread),
+    });
+    const orgFsKeys = selfToolGrantsFor({
+      ...authority,
+      toolNames: resolveRunOrgFsKeys(thread),
+      runScoped: new Set(),
+    });
+    const key = runKeyRequest({
+      access,
       threadId,
       /**
        * Exactly what this run mounts, never a wildcard. `self` (the resource
        * key management tools are checked under) comes from the same resolver
        * the endpoint uses, so key and server never name different surfaces —
        * a Jira run once served `JIRA_COMMENT_ADD` its key did not authorize —
-       * then narrowed to what the dispatcher may call themselves.
+       * then narrowed to what the dispatcher may call themselves. The CMS
+       * and org-fs keys are HTTP resource keys, not tools, so they go on the
+       * key only.
        */
-      runKeyPermissions({ toolNames: selfTools, grants }),
-      orgFlagEnabled(settings?.flags, "sandbox_run_metadata")
+      toolNames: [...selfTools, ...cmsKeys, ...orgFsKeys],
+      grants,
+      runMetadata: orgFlagEnabled(settings?.flags, "sandbox_run_metadata")
         ? this.ctx.metadata?.runMetadata
         : undefined,
+    });
+    const mcp = await mintMcpEndpoint(
+      this.ctx,
+      this.virtualMcpId,
+      key.organization,
+      key.apiKeyName,
+      key.target,
+      key.threadId,
+      key.permissions,
+      key.runMetadata,
     );
     const ownIds = new Set(
       (ownAgent?.connections ?? []).map(
         (aggregation) => aggregation.connection_id,
       ),
     );
-    const { mounted, studioCli } = runStudioSurface({
-      organizationSlug: organization.slug,
+    const { mounted, studioCli, servers } = runSurfaceFor({
+      access,
+      key: mcp,
+      publicUrl: getPublicUrl(),
       selfTools,
       connections,
       ownIds,
+      projectMetadata: ownAgent?.metadata,
     });
     const who = resolveRunIdentity({
       organization,
@@ -462,18 +541,10 @@ export class SandboxDispatchClient {
       selfTools,
     });
     const identity = who ? runIdentityParagraph(who) : null;
-    const cli = studioCli
-      ? { studioCli: studioCliForRun(studioCli, ownAgent?.metadata) }
-      : {};
-    if (mounted.length === 0 || !organization.slug) {
+    const cli = studioCli ? { studioCli } : {};
+    if (servers.length === 0) {
       return { mcp, ...cli, identity };
     }
-    const servers = orgMcpServers({
-      publicUrl: getPublicUrl(),
-      organizationSlug: organization.slug,
-      headers: mcp.headers,
-      connections: mounted,
-    });
     const orgMcps = (
       await Promise.all(
         servers.map((server, i) => this.directMount(server, mounted[i]!)),
@@ -554,7 +625,11 @@ export class SandboxDispatchClient {
   private async dispatcherAuthority(
     organizationId: string,
     dispatcherUserId: string,
-  ): Promise<{ role: string | undefined; roleStatements: Permission[] }> {
+  ): Promise<{
+    role: string | undefined;
+    roleStatements: Permission[];
+    projectScope: string[] | null;
+  }> {
     const member = await this.ctx.db
       .selectFrom("member")
       .select(["role"])
@@ -562,16 +637,23 @@ export class SandboxDispatchClient {
       .where("userId", "=", dispatcherUserId)
       .executeTakeFirst();
     const role = member?.role;
-    const roleStatements = hasAdminRole(role ?? undefined)
-      ? []
-      : (
-          await Promise.all(
-            rolesOf(role).map((one) =>
-              fetchRolePermissions(this.ctx.db, organizationId, one),
-            ),
-          )
-        ).filter((statement): statement is Permission => Boolean(statement));
-    return { role, roleStatements };
+    if (hasAdminRole(role ?? undefined)) {
+      return { role, roleStatements: [], projectScope: null };
+    }
+    const statements = await Promise.all(
+      rolesOf(role).map((one) =>
+        fetchRolePermissions(this.ctx.db, organizationId, one),
+      ),
+    );
+    return {
+      role,
+      roleStatements: statements.filter((statement): statement is Permission =>
+        Boolean(statement),
+      ),
+      // As `resolveCallerProjectScope` reads it: a built-in role (no stored
+      // statement) is unrestricted.
+      projectScope: unionProjectScopes(statements.map(getProjectScope)),
+    };
   }
 
   /** This run's {@link runConnectionCandidates}, read from storage. */
@@ -626,13 +708,17 @@ export class SandboxDispatchClient {
         CODEX_MODEL: null,
       });
     }
-    const organization = this.ctx.organization;
-    if (!organization) {
+    if (!this.ctx.organization) {
       throw new Error(
         `the ${SANDBOX_HOSTED_HARNESS} harness needs an organization on the context ` +
           `to mint its MCP endpoint; this run has none`,
       );
     }
+    const access = runAccessFor({
+      organization: this.ctx.organization,
+      runClass: this.ctx.metadata?.runMetadata?.[RUN_CLASS_METADATA_KEY],
+      threadId: input.threadId,
+    });
 
     // Resolved before the pod exists; model credential wins — see `mergeRunEnv`.
     const runEnv = mergeRunEnv(await resolveOrgRunEnv(this.ctx), modelEnv);
@@ -647,10 +733,10 @@ export class SandboxDispatchClient {
     // Read once: the thread and the org's flags shape both the MCP surface and the memory.
     const threadRead = this.ctx.storage.threads.get(input.threadId);
     const settingsRead = this.ctx.storage.organizationSettings.get(
-      organization.id,
+      access.host.id,
     );
     const { identity, ...studioSurface } = await this.mcpForRun(
-      organization,
+      access,
       input.threadId,
       input.user.id,
       agent,
@@ -713,15 +799,19 @@ export class SandboxDispatchClient {
     // targets the pod that survived the continuation rather than one already
     // replaced. Written per attempt; read once, after the run settles.
     let lastHandle: string | null = null;
+    let recovered: Sandbox["recovered"];
     // Which kind of pod this attempt bound, known only once `ensureSandbox`
     // returns — see `sandboxStateInstruction`. Re-read per attempt: a
     // continuation lands on a replacement pod, which may be the other kind.
     let warmPoolAdopted = false;
+    let detached = false;
     const dispatchOnce = (
       resume: { reason: string } | null,
       revalidate: boolean,
+      recover: EnsureOptions["recover"],
     ): AsyncIterable<UIMessageChunk> =>
       (async function* () {
+        recovered = undefined;
         const sandbox = await ensureSandbox(
           {
             virtualMcpId,
@@ -730,6 +820,7 @@ export class SandboxDispatchClient {
             purpose: interactive ? "interactive" : "harness-run",
             // A continuation lost this sandbox; its claim surviving proves nothing.
             revalidate,
+            recover,
             // The longest silence in the run: pod boot, clone, and
             // (interactive) install. The chat has no per-thread stream here, so
             // this rides the org `/watch`. Only on a cold start — an
@@ -737,6 +828,7 @@ export class SandboxDispatchClient {
             // boot on every message made a warm resume look like a re-boot.
             onBound: (info) => {
               warmPoolAdopted = info.warmPoolAdopted;
+              recovered = info.recovered;
             },
             onColdStart: () => {
               markTurn(runId, "cold-start");
@@ -770,6 +862,7 @@ export class SandboxDispatchClient {
               identity,
               wireInput.agent.instructions,
               sandboxStateInstruction(warmPoolAdopted, wireInput.workspace),
+              recovered === "replaced" && REPLACED_SANDBOX_INSTRUCTION,
               orgOutputFallbackInstruction(input.threadId),
             ]
               .filter(Boolean)
@@ -815,11 +908,15 @@ export class SandboxDispatchClient {
         aborted: () => input.signal?.aborted === true,
         dispatchOnce,
         lastHandle: () => lastHandle,
+        recovered: () => recovered,
         describeTermination: async (handle) =>
           handle === null
             ? null
             : describeTermination(await provider.lastTermination(handle)),
       });
+    } catch (err) {
+      detached = err instanceof RunDetachedError;
+      throw err;
     } finally {
       // Losing the client only detaches the daemon's run, so a stop has to be said.
       if (
@@ -840,6 +937,7 @@ export class SandboxDispatchClient {
       // short a sandbox another turn just extended.
       if (
         lastHandle &&
+        !detached &&
         !this.interactive &&
         getSettings().sandboxReleaseOnRunEndEnabled
       ) {
@@ -881,6 +979,7 @@ export async function* dispatchWithContinuation(args: {
   dispatchOnce: (
     resume: { reason: string } | null,
     revalidate: boolean,
+    recover: EnsureOptions["recover"],
   ) => AsyncIterable<UIMessageChunk>;
   /**
    * Ask the infrastructure why the sandbox went away, once it has. Answers the
@@ -894,6 +993,8 @@ export async function* dispatchWithContinuation(args: {
   describeTermination?: (handle: string | null) => Promise<string | null>;
   /** The handle the failed attempt ran on, for `describeTermination`. */
   lastHandle?: () => string | null;
+  /** What the failed attempt's ensure did about the silence before it. */
+  recovered?: () => Sandbox["recovered"];
   /** Consecutive no-progress dispatches allowed. */
   maxAttempts?: number;
   /** Dispatches allowed in total, progress or not. */
@@ -905,6 +1006,7 @@ export async function* dispatchWithContinuation(args: {
   let forwardedStart = resume !== null;
   /** Consecutive failures whose dispatch streamed nothing. */
   let stalled = 0;
+  let recover: EnsureOptions["recover"];
 
   for (let attempt = 1; ; attempt++) {
     let progressed = false;
@@ -912,6 +1014,7 @@ export async function* dispatchWithContinuation(args: {
       for await (const chunk of args.dispatchOnce(
         resume,
         attempt > 1 || args.resume !== null,
+        recover,
       )) {
         progressed = true;
         if ((chunk as { type?: string }).type === "start") {
@@ -924,6 +1027,18 @@ export async function* dispatchWithContinuation(args: {
     } catch (err) {
       if (args.aborted()) throw err;
       stalled = progressed ? 0 : stalled + 1;
+      const silentSince =
+        err instanceof SandboxUnreachableError ? err.silentSince : undefined;
+      // Restarting the sandbox did not help, so a new one gets an attempt of
+      // its own. Only a provider that restarts reports it.
+      const replace =
+        silentSince !== undefined &&
+        !progressed &&
+        args.recovered?.() === "restarted";
+      recover =
+        silentSince === undefined
+          ? undefined
+          : { step: replace ? "replace" : "restart", silentSince };
       const infra =
         err instanceof SandboxUnreachableError
           ? ((await args
@@ -933,7 +1048,7 @@ export async function* dispatchWithContinuation(args: {
       if (
         isRunSuperseded(err) ||
         !(err instanceof SandboxUnreachableError) ||
-        stalled >= maxAttempts ||
+        (stalled >= maxAttempts && !replace) ||
         attempt >= maxTotalAttempts
       ) {
         // Out of attempts — this message is the run's error terminal, what the user reads.
@@ -957,6 +1072,13 @@ export async function* dispatchWithContinuation(args: {
     }
   }
 }
+
+/** Whatever the turn had done: an earlier turn's unpushed work is gone too. */
+const REPLACED_SANDBOX_INSTRUCTION =
+  "Your previous sandbox stopped responding and was REPLACED by a new one, " +
+  "which has only what had been pushed to git. Files and edits that were not " +
+  "pushed, yours or the user's, may be missing. Check the checkout rather than " +
+  "trusting your memory of them, and tell the user this happened.";
 
 /**
  * What the harness is told about the pod it is running in — the one fact about
@@ -1254,6 +1376,34 @@ export async function cancelDaemonRun(
   }
 }
 
+/** Ask the daemon to end this pod's stream of `runId` and keep the run going. */
+async function detachDaemonRun(
+  provider: Pick<SandboxProvider, "proxyDaemonRequest">,
+  handle: string,
+  runId: string,
+): Promise<boolean> {
+  try {
+    const res = await provider.proxyDaemonRequest(
+      handle,
+      `/_sandbox/runs/${encodeURIComponent(runId)}/detach`,
+      {
+        method: "POST",
+        headers: new Headers(),
+        body: null,
+        signal: AbortSignal.timeout(CANCEL_RUN_TIMEOUT_MS),
+      },
+    );
+    console.log("[sandbox-dispatch] detach run", { runId, status: res.status });
+    return res.ok;
+  } catch (err) {
+    console.warn("[sandbox-dispatch] detach run failed", {
+      runId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
 /**
  * `signal` is an AbortSignal and the run context is attached out-of-band; both
  * are dropped here. The runner only consumes the workspace directory and branch;
@@ -1305,7 +1455,7 @@ function renewWhileStreaming(
   return () => clearInterval(timer);
 }
 
-async function* dispatchToDaemon(args: {
+export async function* dispatchToDaemon(args: {
   provider: Pick<SandboxProvider, "proxyDaemonRequest" | "renewTtl">;
   handle: string;
   harnessId: HarnessId;
@@ -1313,6 +1463,9 @@ async function* dispatchToDaemon(args: {
   input: HarnessStreamInput;
   signal?: AbortSignal;
 }): AsyncIterable<UIMessageChunk> {
+  // Another worker may have recovered this run already. Dispatching would take
+  // it over from that healthy worker only to leave it right after.
+  if (leaving) throw new RunDetachedError();
   // Attribute the outcome. A transport-level failure here arrives as a bare
   // "operation timed out" with no run, no handle and no duration on it, which is
   // indistinguishable from a model error until you go read pod logs.
@@ -1379,6 +1532,14 @@ async function* dispatchToDaemon(args: {
   // it. The claim's own deadline is a separate clock and this is the only thing
   // that moves it.
   const stopTtlRenew = renewWhileStreaming(args.provider, args.handle);
+  // Only once the harness's `start` is out: the next attempt drops the one it
+  // sees, and a reply without any gets a new id on every projection.
+  const allowLeaving = () => {
+    const leave = () => detachDaemonRun(args.provider, args.handle, args.runId);
+    liveRuns.set(args.runId, leave);
+    if (leaving) void leave();
+  };
+  if (args.input.resume) allowLeaving();
   let total = 0;
   // Sticky, and only acted on after every frame's chunks are yielded: partial
   // work first, THEN the throw, because the consumer's error path is what
@@ -1425,6 +1586,9 @@ async function* dispatchToDaemon(args: {
           ? { ...chunk, errorText: sanitizeStreamError(chunk.errorText) }
           : chunk;
       }
+      if (parsed.data.chunks.length > 0 && !liveRuns.has(args.runId)) {
+        allowLeaving();
+      }
       error ??= parsed.data.error;
       if (parsed.data.done) done = true;
     }
@@ -1433,6 +1597,7 @@ async function* dispatchToDaemon(args: {
     // leaked interval would keep a dead sandbox's claim alive for the rest of
     // the process's life.
     stopTtlRenew();
+    liveRuns.delete(args.runId);
   }
   console.log("[sandbox-dispatch] run ended", {
     runId: args.runId,
@@ -1455,12 +1620,13 @@ async function* dispatchToDaemon(args: {
 }
 
 /**
- * What a daemon terminal frame means to this side. Three outcomes, and which
+ * What a daemon terminal frame means to this side. Four outcomes, and which
  * one a code gets decides whether the turn is continued, dropped quietly, or
  * failed — so it is pure and unit-tested rather than buried in the stream loop.
  *
  * - `superseded`: another dispatch owns this run now. Whatever this attempt
  *   streamed is already yielded; the successor publishes the terminal.
+ * - `detached`: this pod asked to leave the run, which is still going.
  * - `sandbox_gone`: the pod could not finish — it was shutting down (eviction,
  *   scale-in) or our connection to it dropped. Nobody cancelled anything, so it
  *   continues on a replacement pod exactly like a broken stream does. The
@@ -1472,6 +1638,7 @@ async function* dispatchToDaemon(args: {
  */
 export function errorForTerminal(code: string, message: string): Error {
   if (code === SUPERSEDED_TERMINAL_CODE) return new RunSupersededError(message);
+  if (code === DETACHED_TERMINAL_CODE) return new RunDetachedError();
   if (code === SANDBOX_GONE_TERMINAL_CODE) {
     return new SandboxUnreachableError(message);
   }
@@ -1497,7 +1664,7 @@ export function errorForTerminal(code: string, message: string): Error {
  */
 export function harnessSessionKey(
   input: HarnessStreamInput &
-    Partial<Pick<HarnessStreamInputWire, "orgMcps" | "memory">>,
+    Partial<Pick<HarnessStreamInputWire, "orgMcps" | "memory" | "studioCli">>,
 ): string {
   const {
     signal: _signal,
@@ -1509,6 +1676,12 @@ export function harnessSessionKey(
     workspace,
     ...session
   } = input;
+  // The org credentials are rewritten into the CLI session every turn, like
+  // `mcp`'s bearer. Replaced in place, so a key without them hashes as before.
+  if (session.studioCli?.orgs) {
+    const { orgs: _orgs, ...studioCli } = session.studioCli;
+    session.studioCli = studioCli;
+  }
   return createHash("sha256")
     .update(
       JSON.stringify({
@@ -1558,13 +1731,12 @@ export async function* ndjsonLines(
       }
     }
   };
-  const reader = (body as unknown as AsyncIterable<Uint8Array>)[
-    Symbol.asyncIterator
-  ]();
+  const reader = body.getReader();
   try {
     for (;;) {
+      const lastRead = Date.now();
       const idle = new AbortController();
-      const next = reader.next().then((r) => {
+      const next = reader.read().then((r) => {
         idle.abort();
         return r;
       });
@@ -1590,6 +1762,8 @@ export async function* ndjsonLines(
         throw new SandboxUnreachableError(
           `no output from the sandbox for ${DAEMON_SILENCE_TIMEOUT_MS / 1000}s ` +
             `(its keepalive is every 15s, so the pod is gone)`,
+          undefined,
+          lastRead,
         );
       }
       // The read resolved first and aborted the timer; loop for the next one.
@@ -1608,8 +1782,9 @@ export async function* ndjsonLines(
     yield* drain(false);
   } finally {
     // Close the socket on every exit path — a thrown silence timeout otherwise
-    // leaves the request (and the daemon's run) hanging behind us.
-    await reader.return?.().catch(() => {});
+    // leaves the request (and the daemon's run) hanging behind us. `cancel`, not
+    // an iterator's `return`: that one waits for the read that never settles.
+    await reader.cancel().catch(() => {});
   }
 }
 
@@ -1792,24 +1967,102 @@ export async function runConnectionCandidates<
 }
 
 /**
+ * What a run's key is minted with. The key's org is the run's host
+ * ({@link RunAccess}), never read off the context here. Pure, so the key a
+ * run gets stays pinned by the unit test.
+ */
+export function runKeyRequest(args: {
+  access: RunAccess;
+  threadId: string;
+  /** The `self` tools and resource keys the run may use. */
+  toolNames: readonly string[];
+  /** Per-connection grants, see `runKeyPermissions`. */
+  grants: Record<string, string[]>;
+  runMetadata: Record<string, string> | undefined;
+}): {
+  organization: { id: string; slug?: string; name?: string };
+  apiKeyName: string;
+  target: McpEndpointTarget;
+  threadId: string;
+  permissions: Record<string, string[]>;
+  runMetadata: Record<string, string> | undefined;
+} {
+  const { id, slug, name } = args.access.host;
+  return {
+    organization: { id, slug, name },
+    apiKeyName: `${SANDBOX_HOSTED_HARNESS}-run`,
+    target: "thread",
+    threadId: args.threadId,
+    permissions: runKeyPermissions({
+      toolNames: args.toolNames,
+      grants: args.grants,
+    }),
+    runMetadata: args.runMetadata,
+  };
+}
+
+/** The run's CLI surface, plus the connections it mounts and their servers. */
+export function runSurfaceFor<
+  T extends {
+    id: string;
+    title?: string | null;
+    slug?: string | null;
+    connection_url?: string | null;
+  },
+>(args: {
+  access: RunAccess;
+  /** The run's minted key, as `mintMcpEndpoint` returns it. */
+  key: { headers: Record<string, string>; expiresAt: number };
+  publicUrl: string;
+  selfTools: readonly string[];
+  connections: readonly T[];
+  ownIds: ReadonlySet<string>;
+  projectMetadata: object | null | undefined;
+}): {
+  mounted: T[];
+  servers: { name: string; url: string; headers: Record<string, string> }[];
+  studioCli?: HarnessStreamInputWire["studioCli"];
+} {
+  const { mounted, studioCli } = runStudioSurface(args);
+  const slug = args.access.host.slug;
+  const servers =
+    mounted.length > 0 && slug
+      ? orgMcpServers({
+          publicUrl: args.publicUrl,
+          organizationSlug: slug,
+          headers: args.key.headers,
+          connections: mounted,
+        })
+      : [];
+  if (!studioCli) return { mounted, servers };
+  return {
+    mounted,
+    servers,
+    studioCli: {
+      ...studioCliForRun(studioCli, args.projectMetadata),
+      orgs: studioCliOrgs(args.access, args.key),
+    },
+  };
+}
+
+/**
  * How a run reaches Studio and which of its granted connections it mounts as
  * MCP servers of their own. A sandbox sign-in server always is: the proxy
  * can't reach it. The agent's own aggregations are too, unless the run uses
- * the `decocms` CLI (every run in an org with a slug) and its key may call
+ * the `decocms` CLI (every run whose host org has a slug) and its key may call
  * them through Studio (`CONNECTION_TOOL_CALL`).
  */
 export function runStudioSurface<
   T extends { id: string; connection_url?: string | null },
 >(args: {
-  organizationSlug: string | undefined;
+  access: RunAccess;
   /** The `self` tools the run's key carries. */
   selfTools: readonly string[];
   connections: readonly T[];
   ownIds: ReadonlySet<string>;
 }): { mounted: T[]; studioCli?: { org: string } } {
-  const studioCli = args.organizationSlug
-    ? { org: args.organizationSlug }
-    : undefined;
+  const slug = args.access.host.slug;
+  const studioCli = slug ? { org: slug } : undefined;
   const ownViaStudio =
     studioCli !== undefined && args.selfTools.includes("CONNECTION_TOOL_CALL");
   const mounted = args.connections.filter(
@@ -1818,6 +2071,25 @@ export function runStudioSurface<
       signsInFromSandbox(connection.connection_url),
   );
   return studioCli ? { mounted, studioCli } : { mounted };
+}
+
+/**
+ * The CLI's credential per org slug. The run's key is minted in its host org
+ * only, so the host is the one org it can stand for; an org without a slug
+ * cannot be named by `--org`.
+ */
+function studioCliOrgs(
+  access: RunAccess,
+  key: { headers: Record<string, string>; expiresAt: number },
+): Record<string, { headers: Record<string, string>; expiresAt: number }> {
+  return Object.fromEntries(
+    access.orgs
+      .filter((org) => org.id === access.host.id && org.slug)
+      .map((org) => [
+        org.slug,
+        { headers: key.headers, expiresAt: key.expiresAt },
+      ]),
+  );
 }
 
 /**

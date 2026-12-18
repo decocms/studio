@@ -11,14 +11,20 @@ import {
 import { Button } from "@decocms/ui/components/button.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { taskKey } from "@decocms/shared/task-key";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { useAlerts } from "@/hooks/use-alerts";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import { formatTimeAgo } from "@/lib/format-time";
 import { formatCount } from "@/layouts/main-panel-tabs/monitor-v8";
-import type { ImpactMetric, Signal, SignalSeverity } from "./board";
+import type {
+  ImpactMetric,
+  Signal,
+  SignalSeverity,
+  UnreadStore,
+} from "./board";
 import { connectLink, formatPct, projectLink } from "./parts";
 
-export function metricLabel(metric: ImpactMetric, t: TFunction): string {
+function metricLabel(metric: ImpactMetric, t: TFunction): string {
   switch (metric) {
     case "orders":
       return t("monitor.metric.orders");
@@ -150,7 +156,8 @@ function rowOf(
  * A store as people name it: its title without the platform, which the icon
  * beside it already shows ("Outlet · VTEX" is "Outlet").
  */
-const storeName = (title: string) => title.replace(/\s·\s(VTEX|Shopify)$/i, "");
+const storeName = (title: string) =>
+  title.replace(/\s·\s(VTEX|Shopify|Wake)$/i, "");
 
 /** Signals shown before "show more": the worst ones, the rest a click away. */
 const VISIBLE = 5;
@@ -268,19 +275,29 @@ export function SignalsPanel({
   );
 }
 
-/** The same place when every rule is quiet: what is watched, so an empty Overview still says the stores are covered. */
-export function AllClear() {
+/** Stores whose day failed to load: named here, kept out of the totals. */
+export function UnreadStores({ stores }: { stores: readonly UnreadStore[] }) {
   const t = useT();
   return (
-    <div className="surface flex items-center gap-4 px-5 py-4">
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/10 text-success">
-        <CheckCircle size={18} />
-      </span>
-      <span className="flex min-w-0 flex-col gap-0.5">
+    <div role="status" className="surface flex items-start gap-4 px-5 py-4">
+      <FeedbackIllustration
+        kind="storesUnread"
+        className="w-28 shrink-0 rounded-lg"
+      />
+      <span className="flex min-w-0 flex-col gap-1">
         <span className="text-sm font-medium text-foreground">
-          {t("monitor.signals.allClear")}
+          {t("monitor.unreadStores.title", { count: String(stores.length) })}
         </span>
-        <span className="text-meta">{t("monitor.signals.watching")}</span>
+        <span className="text-meta">
+          {t("monitor.unreadStores.description")}
+        </span>
+        <ul className="flex flex-col gap-0.5 text-meta">
+          {stores.map(({ store, message }) => (
+            <li key={store.connectionId} className="truncate">
+              <span className="text-foreground">{store.title}</span>: {message}
+            </li>
+          ))}
+        </ul>
       </span>
     </div>
   );

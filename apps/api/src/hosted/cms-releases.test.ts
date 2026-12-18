@@ -223,6 +223,36 @@ describe("listCmsReleases", () => {
     });
   });
 
+  it('reads a meta.json written with via "editor"; an unknown via is unreadable', async () => {
+    const delivery = memoryDeliveryStore();
+    const [r1, r2] = [newRevisionId(clock++), newRevisionId(clock++)] as [
+      string,
+      string,
+    ];
+    await seedRelease(delivery.store, SITE, r1, { n: {} });
+    await seedRelease(delivery.store, SITE, r2, { n: {} });
+    const setVia = (id: string, via: string) => {
+      const key = deliveryKeys.revisionMeta(SITE, id);
+      const meta = JSON.parse(delivery.objects.get(key)!.text);
+      delivery.objects.set(key, {
+        text: JSON.stringify({ ...meta, via }),
+        etag: '"x"',
+        cacheControl: "",
+      });
+    };
+    setVia(r1, "editor");
+    setVia(r2, "nope");
+    clearRevisionCache();
+    const page = await listCmsReleases(delivery.store, SITE, null);
+    expect(page.revisions).toEqual([
+      { id: r2, status: "unreadable" },
+      expect.objectContaining({
+        id: r1,
+        meta: expect.objectContaining({ via: "editor" }),
+      }),
+    ]);
+  });
+
   it("is empty before the first publish", async () => {
     const delivery = memoryDeliveryStore();
     expect(await listCmsReleases(delivery.store, SITE, null)).toEqual({

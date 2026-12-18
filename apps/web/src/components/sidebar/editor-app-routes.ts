@@ -13,6 +13,7 @@ import {
   getEditorConnectionId,
 } from "@decocms/shared/sdk";
 import { formatPinnedViewTabId } from "@/layouts/main-panel-tabs/tab-id";
+import type { TranslationKey } from "@/i18n/use-t.ts";
 
 /** The Editor's app tool: it opens the project's v8 site. */
 const EDITOR_APP_TOOL = "open_site_editor";
@@ -36,6 +37,43 @@ export const EDITOR_VIEW_BY_SIDEBAR_ROW: Readonly<Record<string, string>> = {
   hosting: "hosting",
   monitor: "monitoring",
 };
+
+/**
+ * The sidebar label of each row the Editor covers. The sidebar renders its
+ * rows with these, and the page header names the Editor app the same way, so
+ * the breadcrumb reads "Site Editor" (or the row's name) rather than "App".
+ */
+export const EDITOR_SIDEBAR_ROW_LABEL_KEY = {
+  "site-editor": "sidebar.projectNav.siteEditor",
+  content: "common.mainPanelTabs.content",
+  calendar: "common.mainPanelTabs.calendar",
+  experiments: "common.mainPanelTabs.experiments",
+  blog: "sidebar.projectNav.blog",
+  assets: "common.mainPanelTabs.assets",
+  releases: "common.mainPanelTabs.releases",
+  hosting: "common.mainPanelTabs.hosting",
+  monitor: "sidebar.navDestinations.monitor",
+} as const satisfies Record<string, TranslationKey>;
+
+/**
+ * The sidebar label of the row that opened the Editor app on `view`, or null
+ * when the app is not the Editor's. No `view` is the Site Editor row.
+ */
+export function editorAppTitleKey(
+  toolName: unknown,
+  view: unknown,
+): TranslationKey | null {
+  if (toolName !== EDITOR_APP_TOOL) return null;
+  const section = typeof view === "string" ? view : "editor";
+  for (const [row, rowView] of Object.entries(EDITOR_VIEW_BY_SIDEBAR_ROW)) {
+    if (rowView === section && row in EDITOR_SIDEBAR_ROW_LABEL_KEY) {
+      return EDITOR_SIDEBAR_ROW_LABEL_KEY[
+        row as keyof typeof EDITOR_SIDEBAR_ROW_LABEL_KEY
+      ];
+    }
+  }
+  return EDITOR_SIDEBAR_ROW_LABEL_KEY["site-editor"];
+}
 
 /** The project destination rows the Editor covers. Settings is not one: it
  *  always stays Studio's own project settings page. */
@@ -132,4 +170,18 @@ export function editorDestinationRoute(
 ): EditorAppRoute | null {
   if (!EDITOR_DESTINATION_ROWS.has(rowKey)) return null;
   return editorAppRoute(rowKey, true, editorConnectionId);
+}
+
+/**
+ * Where the Site Editor route (`/site-editor`, `/content`, `/code`) goes with
+ * editor v8: the Editor app on the matching section, as its sidebar row opens
+ * it. Code has no Editor section, so it opens the editor like Preview. Null
+ * keeps Studio's built-in editor (no Editor connection).
+ */
+export function siteEditorAppRoute(
+  siteEditorView: "preview" | "content" | "code" | undefined,
+  editorConnectionId: string | null | undefined,
+): EditorAppRoute | null {
+  const row = siteEditorView === "content" ? "content" : "site-editor";
+  return editorAppRoute(row, true, editorConnectionId);
 }

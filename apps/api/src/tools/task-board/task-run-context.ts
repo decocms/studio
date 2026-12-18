@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { ForbiddenError } from "@/core/access-control";
 import { TASK_RUN_INSTRUCTIONS_KEY } from "@/harnesses/claude-code-env";
 import {
+  CMS_PERMISSIONS,
   MANAGEMENT_TOOLS,
   type ToolName,
 } from "@decocms/shared/tools/registry-metadata";
@@ -162,6 +163,33 @@ export function resolveRunScopedToolNames(
 ): ReadonlySet<string> {
   const served = resolveThreadToolNames(thread);
   return new Set(served === THREAD_TOOL_NAMES ? TASK_RUN_TOOL_NAMES : served);
+}
+
+/**
+ * The hosted CMS resource keys a run's key asks for: read and write on the
+ * chat surface, so a chat saves drafts through `/api/cms` as its dispatcher
+ * would. Not tools, so never served by the endpoint. Publish, rollback and
+ * site-token issue are left out: a run asks for them with a permission
+ * request. Reviewer and Jira runs get none.
+ */
+export function resolveRunCmsKeys(thread: SurfaceThread): readonly string[] {
+  return resolveThreadToolNames(thread) === THREAD_TOOL_NAMES
+    ? [CMS_PERMISSIONS.read, CMS_PERMISSIONS.write]
+    : [];
+}
+
+/**
+ * The org filesystem resource keys a run's key asks for: read and write on
+ * the chat surface, so the `decocms` CLI reaches `/api/<org>/fs` and a file
+ * the run names by its home path (a channel send's `image_path`) as its
+ * dispatcher would. The run's sandbox already mounts the home folder with a
+ * key that holds both. Not tools, so never served by the endpoint. Reviewer
+ * and Jira runs get none.
+ */
+export function resolveRunOrgFsKeys(thread: SurfaceThread): readonly string[] {
+  return resolveThreadToolNames(thread) === THREAD_TOOL_NAMES
+    ? ["ORG_FS_READ", "ORG_FS_WRITE"]
+    : [];
 }
 
 /**

@@ -192,6 +192,22 @@ export const harnessStreamInputSchema = z
         org: z.string().min(1),
         /** Editor v8 (org flag `editor_v8`): render `CONNECTION_TOOL_CALL` as the connection's tool. Sent only when on. */
         connectionApps: z.literal(true).optional(),
+        /**
+         * The credential the CLI uses for each org slug, in `mcp`'s shape.
+         * Absent, or no entry for an org: the CLI uses `mcp`'s bearer, which
+         * is what a Studio that predates this field sends.
+         */
+        orgs: z
+          .record(
+            z.string().min(1),
+            z
+              .object({
+                headers: z.record(z.string(), z.string()),
+                expiresAt: z.number().int().positive(),
+              })
+              .strict(),
+          )
+          .optional(),
       })
       .strict()
       .optional(),

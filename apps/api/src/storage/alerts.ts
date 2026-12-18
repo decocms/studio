@@ -30,6 +30,12 @@ export interface AlertRuleSetting {
   updatedBy: string | null;
 }
 
+/** Which of the org's alerts a user gets by email. */
+export interface AlertEmailSettings {
+  subscribed: boolean;
+  onlyCritical: boolean;
+}
+
 export interface NewAlert {
   organizationId: string;
   source: string;
@@ -119,6 +125,42 @@ export class AlertStorage {
   }
 
   /**
+   * The alert for the same source, subject and rule created at exactly
+   * `input.createdAt`, acked or not: what an opener that already ran for that
+   * time opened, so a re-run can still return it.
+   */
+  async openedAt(input: NewAlert & { createdAt: Date }): Promise<Alert | null> {
+    const row = await this.db
+      .selectFrom("alerts")
+      .select("id")
+      .where("organization_id", "=", input.organizationId)
+      .where("source", "=", input.source)
+      .where("subject_id", "=", input.subjectId ?? "")
+      .where("rule", "=", input.rule)
+      .where("created_at", "=", input.createdAt)
+      .orderBy("id")
+      .executeTakeFirst();
+    return row ? this.byId(input.organizationId, row.id) : null;
+  }
+
+  /** The alerts `source` opened on `subjectId` after `since`, still unacked. */
+  async openSince(
+    organizationId: string,
+    source: string,
+    subjectId: string,
+    since: Date,
+  ): Promise<Alert[]> {
+    const rows = await this.select(organizationId)
+      .where("a.source", "=", source)
+      .where("a.subject_id", "=", subjectId)
+      .where("a.created_at", ">", since)
+      .where("a.acked_at", "is", null)
+      .orderBy("a.id")
+      .execute();
+    return rows.map(toAlert);
+  }
+
+  /**
    * Newest first, `limit` at a time; `cursor` is the previous page's
    * `nextCursor`, null on the last page.
    */
@@ -128,6 +170,9 @@ export class AlertStorage {
       status?: "open" | "acked" | "all";
       limit?: number;
       cursor?: string;
+      /** ISO instants: created at or after `since`, before `until`. */
+      since?: string;
+      until?: string;
     } = {},
   ): Promise<{ alerts: Alert[]; nextCursor: string | null }> {
     const limit = opts.limit ?? 50;
@@ -138,6 +183,10 @@ export class AlertStorage {
     const status = opts.status ?? "open";
     if (status === "open") query = query.where("a.acked_at", "is", null);
     if (status === "acked") query = query.where("a.acked_at", "is not", null);
+    if (opts.since)
+      query = query.where("a.created_at", ">=", new Date(opts.since));
+    if (opts.until)
+      query = query.where("a.created_at", "<", new Date(opts.until));
     const after = opts.cursor ? parseCursor(opts.cursor) : null;
     if (after) {
       query = query.where((eb) =>
@@ -241,25 +290,29 @@ export class AlertStorage {
       .execute();
   }
 
-  async isEmailSubscribed(
+  /** The user's alert email settings in this org; no row = not subscribed. */
+  async getEmailSettings(
     organizationId: string,
     userId: string,
-  ): Promise<boolean> {
+  ): Promise<AlertEmailSettings> {
     const row = await this.db
       .selectFrom("alert_email_subscriptions")
-      .select("user_id")
+      .select(["only_critical"])
       .where("organization_id", "=", organizationId)
       .where("user_id", "=", userId)
       .executeTakeFirst();
-    return !!row;
+    return row
+      ? { subscribed: true, onlyCritical: row.only_critical }
+      : { subscribed: false, onlyCritical: false };
   }
 
-  async setEmailSubscribed(
+  /** Not subscribed deletes the row, so filters reset on unsubscribe. */
+  async setEmailSettings(
     organizationId: string,
     userId: string,
-    subscribed: boolean,
+    settings: AlertEmailSettings,
   ): Promise<void> {
-    if (!subscribed) {
+    if (!settings.subscribed) {
       await this.db
         .deleteFrom("alert_email_subscriptions")
         .where("organization_id", "=", organizationId)
@@ -267,11 +320,12 @@ export class AlertStorage {
         .execute();
       return;
     }
+    const filters = { only_critical: settings.onlyCritical };
     await this.db
       .insertInto("alert_email_subscriptions")
-      .values({ organization_id: organizationId, user_id: userId })
+      .values({ organization_id: organizationId, user_id: userId, ...filters })
       .onConflict((oc) =>
-        oc.columns(["organization_id", "user_id"]).doNothing(),
+        oc.columns(["organization_id", "user_id"]).doUpdateSet(filters),
       )
       .execute();
   }
@@ -286,6 +340,7 @@ export class AlertStorage {
     {
       organizationId: string;
       orgName: string;
+      rule: string;
       title: string;
       body: string;
       link: string | null;
@@ -302,7 +357,7 @@ export class AlertStorage {
       .updateTable("alerts")
       .set({ emailed_at: now })
       .where("emailed_at", "is", null)
-      .returning(["organization_id", "title", "body", "link"])
+      .returning(["organization_id", "rule", "title", "body", "link"])
       .execute();
     if (claimed.length === 0) return [];
     const names = new Map(
@@ -319,16 +374,21 @@ export class AlertStorage {
     return claimed.map((a) => ({
       organizationId: a.organization_id,
       orgName: names.get(a.organization_id) ?? "",
+      rule: a.rule,
       title: a.title,
       body: a.body,
       link: a.link,
     }));
   }
 
-  /** Who gets these orgs' alerts by email, while still a member. */
-  async listEmailSubscribers(
-    organizationIds: string[],
-  ): Promise<{ organizationId: string; email: string }[]> {
+  /** Who gets these orgs' alerts by email, while still a member, and which. */
+  async listEmailSubscribers(organizationIds: string[]): Promise<
+    {
+      organizationId: string;
+      email: string;
+      onlyCritical: boolean;
+    }[]
+  > {
     if (organizationIds.length === 0) return [];
     return this.db
       .selectFrom("alert_email_subscriptions as s")
@@ -338,7 +398,11 @@ export class AlertStorage {
           .onRef("m.userId", "=", "s.user_id")
           .onRef("m.organizationId", "=", "s.organization_id"),
       )
-      .select(["s.organization_id as organizationId", "u.email"])
+      .select([
+        "s.organization_id as organizationId",
+        "u.email",
+        "s.only_critical as onlyCritical",
+      ])
       .where("s.organization_id", "in", organizationIds)
       .execute();
   }

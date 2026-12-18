@@ -64,7 +64,7 @@ export const API_KEY_LIST = defineTool({
     const items: ApiKeyEntity[] = keys.map((key) => ({
       id: key.id,
       name: key.name ?? "Unnamed Key", // Fallback if name is null
-      userId: key.userId,
+      userId: key.referenceId,
       permissions: key.permissions ?? {},
       expiresAt: key.expiresAt
         ? key.expiresAt instanceof Date

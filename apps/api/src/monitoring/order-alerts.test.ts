@@ -37,6 +37,16 @@ describe("alert text", () => {
     );
   });
 
+  it("says how many card customers got through, and since when", () => {
+    const v = verdict({ from: 86, to: 89, observed: 0, expected: 12 });
+    expect(alertTitle("card_failures", "Store", v)).toBe(
+      "Card payments at Store are failing: 0 of 12 customers got through since 21:30",
+    );
+    expect(alertBody("card_failures", v)).toBe(
+      "Card payments: 0 of 12 customers who paid by card between 21:30 and 22:15 had an order not declined.",
+    );
+  });
+
   it("states the window's numbers", () => {
     expect(alertBody("cancel_spike", verdict({ observed: 1234 }))).toBe(
       "Cancellations: 1,234 between 14:15 and 15:15 vs 40 expected.",

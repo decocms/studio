@@ -27,7 +27,7 @@ import {
 } from "recharts";
 import { ChartContainer, ChartTooltip } from "@decocms/ui/components/chart.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { useT } from "@/i18n/use-t.ts";
+import { type TFunction, useT } from "@/i18n/use-t.ts";
 import { AXIS_TICK } from "@/layouts/task-board/analytics-sections";
 import { relativeChange } from "@/layouts/main-panel-tabs/monitor-v8";
 import type { Kpi } from "./board";
@@ -161,6 +161,21 @@ function addProjection(
   };
 }
 
+/**
+ * What a day that is over had been forecast to sell before its first order,
+ * across its stores: null while the live projection still stands, or when any
+ * store has no forecast.
+ */
+export function closedDayForecast(
+  projections: readonly (OrderMonitorForecast | null)[],
+  upTo: number,
+): OrderMonitorForecast["initial"] | null {
+  if (upTo < 95) return null;
+  const held = projections.filter((p) => p !== null);
+  if (held.length !== projections.length) return null;
+  return addProjection(held)?.initial ?? null;
+}
+
 /** Stores past this many share "Others" in the stacked bars. */
 const STACKED_STORES = 5;
 const STACK_COLORS = [
@@ -210,6 +225,7 @@ export function SalesStatus({
   const projections = days.map((d) => d.forecast.projection);
   const held = projections.every((p) => p !== null) ? projections : null;
   const projection = upTo < 95 && held ? addProjection(held) : null;
+  const opening = closedDayForecast(projections, upTo);
 
   // Stores in different currencies don't add up: orders stand in for revenue.
   const currencies = new Set(days.map((d) => d.forecast.currency));
@@ -489,7 +505,7 @@ export function SalesStatus({
               const reference =
                 r === "w1"
                   ? t("monitor.sales.vsLast", { weekday })
-                  : refLabel[r];
+                  : t("monitor.compare.vs", { ref: refLabel[r] });
               return (
                 <li key={r}>
                   {change === null ? (
@@ -503,28 +519,32 @@ export function SalesStatus({
           </ul>
         </div>
         {projection && (
-          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-t border-border/50 p-4 sm:border-t-0 sm:border-l">
+          <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-t border-border/50 p-4 sm:border-t-0 sm:border-l">
             <div className="flex flex-col gap-1">
+              {/* The sales every store has in, not when the projection was made: stores sync at their own pace. */}
               <span className="text-meta">
-                {t("monitor.sales.projection", { to: "23:59" })}
+                {t("monitor.sales.projection", { to: "23:59" })} ·{" "}
+                {t("monitor.sales.salesUntil", { time: until })}
               </span>
               <span className="tnum text-3xl font-medium text-success">
                 {show(pick(projection.close))}
               </span>
             </div>
-            <ul className="text-meta tnum flex flex-col gap-1 pt-1">
+            <ul className="text-meta tnum flex flex-col gap-1 pb-1">
               {band && (
                 <li>
-                  {t("monitor.sales.between", {
-                    low: show(pick(today) + band.inner.low[23]!),
-                    high: show(pick(today) + band.inner.high[23]!),
-                  })}
+                  {t("monitor.sales.likely")}{" "}
+                  <span className="text-foreground">
+                    {show(pick(today) + band.inner.low[23]!)} –{" "}
+                    {show(pick(today) + band.inner.high[23]!)}
+                  </span>
                 </li>
               )}
-              <li className="inline-flex items-center gap-1.5">
-                {t("monitor.sales.opened", {
-                  amount: show(pick(projection.initial)),
-                })}
+              <li className="inline-flex flex-wrap items-center gap-x-1.5">
+                {t("monitor.sales.openedLabel")}
+                <span className="text-foreground">
+                  {show(pick(projection.initial))}
+                </span>
                 <Trend
                   change={relativeChange(
                     pick(projection.close),
@@ -535,6 +555,28 @@ export function SalesStatus({
                 />
               </li>
             </ul>
+          </div>
+        )}
+        {opening && (
+          <div className="border-t border-border/50 p-4 sm:border-t-0 sm:border-l">
+            <div className="flex flex-col gap-1 rounded-xl border border-dashed border-border px-3 py-2.5">
+              <span className="text-meta">
+                {t("monitor.sales.projectedAtOpen")}
+              </span>
+              <span className="tnum text-xl text-muted-foreground">
+                ≈ {show(pick(opening))}
+              </span>
+              <span className="text-meta">
+                {t("monitor.sales.projectionHint")}
+              </span>
+              <span className="text-meta tnum pt-1">
+                <Trend
+                  change={relativeChange(pick(today), pick(opening))}
+                  better="up"
+                  reference={t("monitor.sales.vsProjection")}
+                />
+              </span>
+            </div>
           </div>
         )}
       </div>
@@ -989,11 +1031,13 @@ export function SalesStatus({
                 <th className="py-2 text-left font-normal">
                   {t("monitor.sales.hour")}
                 </th>
-                <th className="py-2 text-right font-normal">
+                <th className="py-2 pl-4 text-right font-normal">
                   {t("monitor.sales.capturedShort")}
                 </th>
                 {hasW1 && (
-                  <th className="py-2 text-right font-normal">{refLabel.w1}</th>
+                  <th className="py-2 pl-4 text-right leading-tight font-normal">
+                    {refLabel.w1}
+                  </th>
                 )}
                 {hasW1 && <th />}
               </tr>
@@ -1025,14 +1069,14 @@ export function SalesStatus({
                     </td>
                     <td
                       className={cn(
-                        "py-2 text-right",
+                        "py-2 pl-4 text-right",
                         future ? "text-muted-foreground" : "text-foreground",
                       )}
                     >
                       {amount === null ? "—" : show(amount)}
                     </td>
                     {hasW1 && (
-                      <td className="py-2 text-right text-muted-foreground">
+                      <td className="py-2 pl-4 text-right text-muted-foreground">
                         {row.w1 === null ? "—" : show(row.w1)}
                       </td>
                     )}
@@ -1054,23 +1098,34 @@ export function SalesStatus({
               })}
             </tbody>
           </table>
-          {live && (
-            <p className="text-meta flex flex-wrap items-center gap-x-1.5">
-              <span className="size-1.5 rounded-full bg-success" />
-              {t("monitor.sales.soFarNote")}
-              {ahead && <span aria-hidden>·</span>}
-              {ahead && t("monitor.sales.expectedNote")}
-            </p>
-          )}
           {ahead && (
-            <p className="text-meta">
-              {t("monitor.sales.ahead", {
-                amount: show(
-                  total(ahead, Math.min(24, hour + HOURS_AFTER + 1)),
-                ),
-                until: clock(Math.min(96, (hour + HOURS_AFTER + 1) * 4)),
-              })}
-            </p>
+            <div className="flex items-baseline justify-between gap-3 border-t border-border/50 pt-3">
+              <span className="text-meta">
+                {t("monitor.sales.aheadLabel", {
+                  until: clock(Math.min(96, (hour + HOURS_AFTER + 1) * 4)),
+                })}
+              </span>
+              <span className="tnum text-base font-medium text-foreground">
+                +{show(total(ahead, Math.min(24, hour + HOURS_AFTER + 1)))}
+              </span>
+            </div>
+          )}
+          {live && (
+            <ul className="text-meta flex flex-wrap items-center gap-x-4 gap-y-1">
+              <li
+                className="inline-flex items-center gap-1.5"
+                title={t("monitor.sales.soFarNote")}
+              >
+                <span className="size-1.5 rounded-full bg-success" />
+                {t("monitor.sales.liveHour")}
+              </li>
+              {ahead && (
+                <li className="inline-flex items-center gap-1.5">
+                  <span className="size-1.5 rounded-full bg-muted-foreground/50" />
+                  {t("monitor.sales.expectedNote")}
+                </li>
+              )}
+            </ul>
           )}
         </div>
       </div>
@@ -1127,3 +1182,95 @@ function Legend({
     </span>
   );
 }
+
+/** A piece of what Dex says; figures carry a tone so they stand apart. */
+export interface Said {
+  text: string;
+  tone?: "up" | "down" | "figure";
+}
+
+/**
+ * The Overview's answer in one sentence, for Dex to say: how the day compares
+ * with last week at this hour, and where it should close. Reads every store,
+ * like the sales card's default, and says how many it had to leave out. Null
+ * when the day's numbers aren't in.
+ */
+export function salesHeadline(
+  days: readonly OrderMonitorDay[],
+  /** Stores whose read failed, so `days` doesn't have them. */
+  unread: number,
+  t: TFunction,
+): Said[] | null {
+  if (days.length === 0 || days.some((d) => !d.forecast?.orders)) return null;
+  const first = days[0]!;
+  const upTo = Math.min(...days.map((d) => d.now));
+  if (!Number.isFinite(upTo)) return null;
+  const live =
+    upTo < 96 &&
+    new Date().toLocaleDateString("en-CA", { timeZone: first.timezone }) ===
+      first.date;
+  const currencies = new Set(days.map((d) => d.forecast.currency));
+  const [only] = currencies;
+  const currency = currencies.size === 1 && only ? only : null;
+  const pick = (x: Pair) => (currency ? x.revenue : x.orders);
+  const show = (n: number) =>
+    currency
+      ? new Intl.NumberFormat(undefined, {
+          style: "currency",
+          currency,
+          maximumFractionDigits: 0,
+        }).format(n)
+      : t("monitor.sales.summary.orders", {
+          count: Math.round(n).toLocaleString(),
+        });
+  const w1 = addRef(days, "w1");
+  const change = w1
+    ? capturedChange(w1.today.orders, pick(w1.today), pick(w1.ref))
+    : null;
+  const projections = days.map((d) => d.forecast.projection);
+  const held = projections.every((p) => p !== null) ? projections : null;
+  const projection = upTo < 95 && held ? addProjection(held) : null;
+  const close = live && projection ? show(pick(projection.close)) : null;
+
+  const pct = change === null ? 0 : Math.abs(Math.round(change * 100));
+  const trend =
+    change === null ? null : pct === 0 ? "same" : change > 0 ? "up" : "down";
+  const when = live ? "today" : "past";
+  const lead = trend
+    ? t(`monitor.sales.summary.${when}.${trend}`, { pct: MARK_PCT })
+    : null;
+  const text =
+    lead && close
+      ? `${lead} ${t("monitor.sales.summary.closes", { amount: MARK_AMOUNT })}`
+      : lead
+        ? `${lead}.`
+        : close
+          ? t("monitor.sales.summary.onlyCloses", { amount: MARK_AMOUNT })
+          : null;
+  if (!text) return null;
+  const missing =
+    unread === 0
+      ? ""
+      : unread === 1
+        ? ` ${t("monitor.sales.summary.missing.one")}`
+        : ` ${t("monitor.sales.summary.missing.many", { count: String(unread) })}`;
+  return `${text}${missing}`
+    .split(/(§pct§|§amount§)/)
+    .filter(Boolean)
+    .map(
+      (part): Said =>
+        part === MARK_PCT
+          ? {
+              text: `${pct}%`,
+              tone:
+                trend === "up" ? "up" : trend === "down" ? "down" : "figure",
+            }
+          : part === MARK_AMOUNT
+            ? { text: close!, tone: "figure" }
+            : { text: part },
+    );
+}
+
+// Stand-ins for the figures in the translated sentence, so they can be set apart.
+const MARK_PCT = "§pct§";
+const MARK_AMOUNT = "§amount§";

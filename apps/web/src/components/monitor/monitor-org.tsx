@@ -1,14 +1,15 @@
 /**
  * Another org the Monitor looks into: `all` or one org's slug, from an admin
  * org only (`?customer=`). The order-monitor reads pass it as `?org=`; the
- * API refuses it to anyone else.
+ * API refuses it to anyone else. An admin org opens on `all`, so its own
+ * board needs a value of its own: `own`.
  */
 
 import { Combobox } from "@decocms/ui/components/combobox.tsx";
 import { useOrderMonitorAdminOrgs } from "@/hooks/use-order-monitor";
 import { useT } from "@/i18n/use-t.ts";
 
-const OWN = "";
+export const OWN_ORG = "own";
 
 export function MonitorOrgPicker({
   orgSlug,
@@ -17,13 +18,13 @@ export function MonitorOrgPicker({
 }: {
   orgSlug: string;
   value: string | undefined;
-  onChange: (customer: string | undefined) => void;
+  onChange: (customer: string) => void;
 }) {
   const t = useT();
   const { data } = useOrderMonitorAdminOrgs(orgSlug);
   if (!data?.isAdmin) return null;
   const options = [
-    { value: OWN, label: t("monitor.customer.own") },
+    { value: OWN_ORG, label: t("monitor.customer.own") },
     { value: "all", label: t("monitor.customer.all") },
     ...data.orgs
       .filter((o) => o.slug !== orgSlug)
@@ -32,8 +33,8 @@ export function MonitorOrgPicker({
   return (
     <Combobox
       options={options}
-      value={value ?? OWN}
-      onChange={(next) => onChange(next === OWN ? undefined : next)}
+      value={value ?? OWN_ORG}
+      onChange={onChange}
       width="w-[220px]"
       placeholder={t("monitor.customer.placeholder")}
       searchPlaceholder={t("monitor.customer.search")}

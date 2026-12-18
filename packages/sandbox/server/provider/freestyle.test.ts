@@ -431,6 +431,108 @@ describe("pauseIdle", () => {
   });
 });
 
+describe("a VM started from a long pause", () => {
+  const TOKEN = "vm-token";
+  /** Its daemon reports idle since the last bearer call, 2h ago before this. */
+  function longPausedVm({ running = false, edge502s = 0 } = {}) {
+    let lastUse = Date.now() - 2 * 60 * 60_000;
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        if (pathname === "/_sandbox/idle") {
+          return Response.json({ idleMs: Date.now() - lastUse });
+        }
+        if (pathname.startsWith("/_sandbox") && edge502s > 0) {
+          edge502s--;
+          return new Response("bad gateway", { status: 502 });
+        }
+        const auth = new Headers(init?.headers).get("authorization");
+        if (pathname.startsWith("/_sandbox") && auth === `Bearer ${TOKEN}`) {
+          lastUse = Date.now();
+        }
+        return Response.json({});
+      },
+      { preconnect: realFetch.preconnect },
+    );
+    const pauses: string[] = [];
+    const client = {
+      vms: {
+        get: async (slug: string) => ({
+          id: `id-${slug}`,
+          metadata: { "studio-daemon-token": TOKEN },
+        }),
+        ref: (id: string) => ({
+          data: async () => ({
+            state: running ? "running" : "paused",
+            metadata: {},
+          }),
+          start: async () => {
+            running = true;
+            return {};
+          },
+          pause: async () => {
+            pauses.push(id);
+            running = false;
+          },
+        }),
+        list: async () => ({
+          vms: running
+            ? [
+                {
+                  id: "id-feature-x",
+                  slug: "feature-x",
+                  state: "running",
+                  metadata: { "studio-daemon-token": TOKEN },
+                  createdAt: new Date(
+                    Date.now() - 24 * 60 * 60_000,
+                  ).toISOString(),
+                },
+              ]
+            : [],
+        }),
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client,
+      idlePauseMs: 10 * 60_000,
+    });
+    return { provider, pauses };
+  }
+
+  test("is not paused by the idle sweep before ensure's caller uses it", async () => {
+    const { provider, pauses } = longPausedVm();
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("is not paused by the idle sweep right after a wake", async () => {
+    const { provider, pauses } = longPausedVm();
+    await provider.wake("feature-x");
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("still restarts the clock when the edge first answers 502", async () => {
+    const { provider, pauses } = longPausedVm({ edge502s: 1 });
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+
+  test("restarts the clock of one domain traffic already resumed", async () => {
+    const { provider, pauses } = longPausedVm({ running: true });
+    await provider.ensure(ID);
+    expect(await provider.pauseIdle()).toEqual([]);
+    expect(pauses).toEqual([]);
+    provider.close();
+  });
+});
+
 describe("releaseAfter", () => {
   test("pauses only a daemon that stayed unused through the grace", async () => {
     const idle: Record<string, number> = { quiet: 60_000, busy: 10 };
@@ -619,6 +721,8 @@ describe("delete", () => {
       exec: async () => ({ statusCode, stdout: "" }),
       delete: async () => void log.push("delete"),
       update: async (o: { slug: string }) => void log.push(`slug=${o.slug}`),
+      firewallRules: async () => ({ rules: [{ id: "f1" }] }),
+      pause: async () => void log.push("pause"),
     };
     const client = {
       vms: {
@@ -634,6 +738,9 @@ describe("delete", () => {
           delete: async (id: string) => void log.push(`rule ${id}`),
         },
       },
+      firewall: {
+        rules: { delete: async (id: string) => void log.push(`cut ${id}`) },
+      },
     } as unknown as Freestyle;
     return { client, log };
   }
@@ -646,11 +753,242 @@ describe("delete", () => {
     provider.close();
   });
 
-  test("detaches a VM whose shutdown sync is not confirmed", async () => {
+  test("detaches a VM whose shutdown sync is not confirmed, off the network and paused", async () => {
     const { client, log } = vmWithShutdown(1);
     const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
     await provider.delete("h");
-    expect(log).toEqual(["rule r1", "slug="]);
+    expect(log).toEqual(["cut f1", "rule r1", "slug=", "pause"]);
+    provider.close();
+  });
+});
+
+describe("ensure with recover", () => {
+  const silentSince = Date.now() - 90_000;
+  /** One VM under the handle, whose daemon answers /health only if `healthy`. */
+  function silentVm(opts: { createdAt: number; healthy?: boolean }) {
+    const log: string[] = [];
+    let held = true;
+    let state = "running";
+    let createdAt = opts.createdAt;
+    globalThis.fetch = Object.assign(
+      async () =>
+        new Response("{}", {
+          status: opts.healthy || createdAt !== opts.createdAt ? 200 : 502,
+        }),
+      { preconnect: realFetch.preconnect },
+    );
+    const vm = {
+      data: async () => ({
+        state,
+        metadata: {},
+        createdAt: new Date(createdAt).toISOString(),
+      }),
+      pause: async () => {
+        log.push("pause");
+        state = "paused";
+      },
+      start: async () => {
+        log.push("start");
+        state = "running";
+      },
+      exec: async ({ command }: { command: string }) => {
+        log.push(command === "reboot -f" ? "reboot" : "sync");
+        return { statusCode: 0, stdout: "" };
+      },
+      delete: async () => void log.push("delete"),
+      firewallRules: async () => ({ rules: [{ id: "f1" }] }),
+      update: async () => {
+        log.push("detach");
+        held = false;
+      },
+    };
+    const client = {
+      tls: { rules: { list: async () => ({ rules: [] }) } },
+      firewall: { rules: { delete: async () => void log.push("cut") } },
+      vms: {
+        snapshots: { get: async () => ({}) },
+        get: async () => {
+          if (held) {
+            return { id: "vm-1", metadata: { "studio-daemon-token": "t" } };
+          }
+          throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+        },
+        ref: () => vm,
+        create: async () => {
+          log.push("create");
+          held = true;
+          createdAt = Date.now();
+          return { vm };
+        },
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({
+      apiKey: "k",
+      client,
+      daemonBootTimeoutMs: 50,
+    });
+    return { provider, log };
+  }
+
+  test("a VM that does not come back from its restart is replaced at once", async () => {
+    const { provider, log } = silentVm({ createdAt: silentSince - 1 });
+    const sandbox = await provider.ensure(ID, {
+      recover: { step: "restart", silentSince },
+    });
+    expect(sandbox.recovered).toBe("replaced");
+    expect(log).toEqual([
+      "pause",
+      "start",
+      "reboot",
+      // Exit 0 does not prove the unsaved work was pushed, so it is kept.
+      "sync",
+      "cut",
+      "detach",
+      "pause",
+      "create",
+    ]);
+    provider.close();
+  });
+
+  test.each(["restart", "replace"] as const)(
+    "a VM another run restarted since is not cut off again: %s",
+    async (step) => {
+      const { provider, log } = silentVm({
+        createdAt: silentSince - 1,
+        healthy: true,
+      });
+      await provider.ensure(ID, { recover: { step: "restart", silentSince } });
+      const sandbox = await provider.ensure(ID, {
+        recover: { step, silentSince: silentSince + 1 },
+      });
+      expect(sandbox.recovered).toBe("restarted");
+      expect(log).toEqual(["pause", "start"]);
+      provider.close();
+    },
+  );
+
+  test("only a silence soon after the restart replaces the VM", async () => {
+    const { provider, log } = silentVm({
+      createdAt: silentSince - 1,
+      healthy: true,
+    });
+    const recover = async (step: "restart" | "replace", since: number) =>
+      (await provider.ensure(ID, { recover: { step, silentSince: since } }))
+        .recovered;
+    await recover("restart", silentSince);
+    // The stream lived on for two minutes, so that restart had worked.
+    expect(await recover("replace", Date.now() + 120_000)).toBe("restarted");
+    expect(log).toEqual(["pause", "start", "pause", "start"]);
+    expect(await recover("replace", Date.now() + 1_000)).toBe("replaced");
+    expect(log.slice(4)).toEqual(["sync", "cut", "detach", "pause", "create"]);
+    provider.close();
+  });
+
+  test("a VM another run already put there is left alone", async () => {
+    const { provider, log } = silentVm({
+      createdAt: silentSince + 1,
+      healthy: true,
+    });
+    const sandbox = await provider.ensure(ID, {
+      recover: { step: "replace", silentSince },
+    });
+    expect(sandbox.recovered).toBe("replaced");
+    expect(log).toEqual([]);
+    provider.close();
+  });
+});
+
+describe("a VM booted from another image's base", () => {
+  /** One VM under the handle, booted from `from`; `base` says whether this image's base is built. */
+  function vmFrom(opts: { from: string | null; state: string; base: boolean }) {
+    const log: string[] = [];
+    let held = true;
+    let state = opts.state;
+    const vm = {
+      data: async () => ({
+        state,
+        sourceSnapshotSlugAtCreate: held ? opts.from : null,
+        metadata: {},
+      }),
+      start: async () => {
+        log.push("start");
+        state = "running";
+      },
+      exec: async () => {
+        log.push("sync");
+        return { statusCode: 0, stdout: "" };
+      },
+      delete: async () => {
+        log.push("delete");
+        held = false;
+      },
+    };
+    const client = {
+      vms: {
+        snapshots: {
+          get: async () => {
+            if (opts.base) return {};
+            throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+          },
+        },
+        get: async () => {
+          if (held) {
+            return { id: "vm-1", metadata: { "studio-daemon-token": "t" } };
+          }
+          throw new FreestyleApiError(404, { code: "NOT_FOUND" });
+        },
+        ref: () => vm,
+        create: async () => {
+          log.push("create");
+          held = true;
+          return { vm };
+        },
+      },
+    } as unknown as Freestyle;
+    const provider = new FreestyleSandboxProvider({ apiKey: "k", client });
+    const base = (provider as unknown as { baseSlug(): string }).baseSlug();
+    return { provider, log, base };
+  }
+
+  test("is replaced when paused, after its unsaved work is pushed", async () => {
+    const { provider, log } = vmFrom({
+      from: "studio-sandbox-old",
+      state: "paused",
+      base: true,
+    });
+    await provider.ensure(ID);
+    expect(log).toEqual(["start", "sync", "delete", "create"]);
+    provider.close();
+  });
+
+  test("is resumed while this image's base is not built yet", async () => {
+    const { provider, log } = vmFrom({
+      from: "studio-sandbox-old",
+      state: "paused",
+      base: false,
+    });
+    await provider.ensure(ID);
+    expect(log).toEqual(["start"]);
+    provider.close();
+  });
+
+  test("is left alone while it runs", async () => {
+    const { provider, log } = vmFrom({
+      from: "studio-sandbox-old",
+      state: "running",
+      base: true,
+    });
+    await provider.ensure(ID);
+    expect(log).toEqual([]);
+    provider.close();
+  });
+
+  test("a paused VM on this image's base is resumed", async () => {
+    const opts = { from: "", state: "paused", base: true };
+    const { provider, log, base } = vmFrom(opts);
+    opts.from = base;
+    await provider.ensure(ID);
+    expect(log).toEqual(["start"]);
     provider.close();
   });
 });
@@ -1744,9 +2082,10 @@ describe("retireIdle", () => {
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = new URL(String(input));
           if (url.pathname.endsWith("/idle")) {
-            return Response.json({
-              idleMs: opts.idleMs ?? Date.now() - lastRequestAt,
-            });
+            const idleMs = opts.idleMs ?? Date.now() - lastRequestAt;
+            // The answer takes time to arrive; that must not read as use.
+            await sleep(5);
+            return Response.json({ idleMs });
           }
           lastRequestAt = Date.now();
           log.push(`config ${url.hostname.split(".")[0]}`);

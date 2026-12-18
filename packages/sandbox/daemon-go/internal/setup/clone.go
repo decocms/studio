@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -8,10 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/decocms/studio/sandbox-daemon/internal/config"
 	"github.com/decocms/studio/sandbox-daemon/internal/gitx"
+	"github.com/decocms/studio/sandbox-daemon/internal/redact"
 )
 
 // gitBaseArgv is the argv prefix for every daemon-owned git step. argv, not a
@@ -48,23 +51,7 @@ func formatArgv(argv []string) string {
 	return strings.Join(parts, " ")
 }
 
-var transientErrors = []string{
-	"Could not resolve host",
-	"early EOF",
-	"unexpected disconnect",
-	"Connection reset by peer",
-	"Connection timed out",
-	"Operation too slow",
-	"transfer closed with",
-	"RPC failed",
-	"the remote end hung up",
-}
-
-const (
-	cloneMaxRetries   = 3
-	cloneRetryDelayMs = 3000
-	lsRemoteNoMatch   = 2
-)
+const lsRemoteNoMatch = 2
 
 type CloneDeps struct {
 	RepoDir  string
@@ -79,6 +66,18 @@ type CloneDeps struct {
 	// back to the shared /tmp.
 	TmpDir  string
 	OnChunk func(data string)
+	// Ctx stops the clone (the daemon is shutting down): the running step is
+	// killed, a backoff wait ends at once and no later step starts. Safe
+	// because a clone in progress is not the user's tree yet. Nil means
+	// context.Background().
+	Ctx context.Context
+}
+
+func (d CloneDeps) ctx() context.Context {
+	if d.Ctx == nil {
+		return context.Background()
+	}
+	return d.Ctx
 }
 
 // crNormalizeRe: bare \r (git progress) → \r\n so log lines stay readable.
@@ -89,19 +88,33 @@ func normalizeCarriageReturns(data string) string {
 }
 
 func runStep(argv []string, deps CloneDeps) int {
-	deps.OnChunk("$ " + formatArgv(argv) + "\r\n")
-	return SpawnStepArgv(argv, func(data string) {
-		deps.OnChunk(normalizeCarriageReturns(data))
+	return runRedactedStep(deps.ctx(), argv, deps.OnChunk, normalizeCarriageReturns)
+}
+
+// runRedactedStep runs one daemon-owned git step and streams its `$ …` echo
+// and output to onChunk with credentials removed. The argv can hold the
+// credentialed clone URL, and git can repeat the remote URL on stderr; both
+// reach the setup log, which /_sandbox/events serves without auth. Output is
+// redacted per line so a token split across two pipe reads is still caught.
+// ctx kills the step (see SpawnStepArgvContext); pass Background for a step
+// that must not be cut off.
+func runRedactedStep(ctx context.Context, argv []string, onChunk func(string), transform func(string) string) int {
+	if ctx.Err() != nil {
+		return -1
+	}
+	onChunk(redact.Credentials("$ " + formatArgv(argv) + "\r\n"))
+	w := redact.NewLineWriter(onChunk)
+	defer w.Flush()
+	return SpawnStepArgvContext(ctx, argv, func(data string) {
+		if transform != nil {
+			data = transform(data)
+		}
+		w.Write(data)
 	}, gitStepEnv)
 }
 
 func isTransient(output string) bool {
-	for _, e := range transientErrors {
-		if strings.Contains(output, e) {
-			return true
-		}
-	}
-	return false
+	return gitx.IsTransientNetworkError(output)
 }
 
 func runNetworkStep(argv []string, deps CloneDeps) int {
@@ -113,29 +126,34 @@ type stepResult struct {
 	output string
 }
 
+// runNetworkStepCapture runs a clone-path network step (ls-remote, clone,
+// fetch) under the same retry policy as the checkout probe
+// (gitx.RetryNetwork): network failures retry with backoff for about a minute,
+// anything else (auth, not found) returns at once. A DNS blip at pod boot used
+// to exhaust four attempts 3s apart and end setup in clone-failed.
 func runNetworkStepCapture(argv []string, deps CloneDeps) stepResult {
-	var output string
-	for attempt := 0; attempt <= cloneMaxRetries; attempt++ {
-		if attempt > 0 {
-			deps.OnChunk(fmt.Sprintf("\r\n[clone] transient network error, retrying in %ds (attempt %d/%d)...\r\n",
-				cloneRetryDelayMs/1000, attempt+1, cloneMaxRetries+1))
-			time.Sleep(cloneRetryDelayMs * time.Millisecond)
-		}
-		output = ""
+	code, output, err := gitx.RetryNetwork(deps.ctx(), func() (int, string) {
+		var mu sync.Mutex
+		var out strings.Builder
 		tee := deps
 		tee.OnChunk = func(data string) {
-			output += data
+			mu.Lock()
+			out.WriteString(data)
+			mu.Unlock()
 			deps.OnChunk(data)
 		}
 		code := runStep(argv, tee)
-		if code == 0 {
-			return stepResult{code: 0, output: output}
-		}
-		if !isTransient(output) || attempt >= cloneMaxRetries {
-			return stepResult{code: code, output: output}
-		}
+		mu.Lock()
+		defer mu.Unlock()
+		return code, out.String()
+	}, func(delay time.Duration, attempt, attempts int) {
+		deps.OnChunk(fmt.Sprintf("\r\n[clone] transient network error, retrying in %s (attempt %d/%d)...\r\n",
+			delay, attempt, attempts))
+	})
+	if err != nil {
+		deps.OnChunk("\r\n[clone] stopped: the daemon is shutting down\r\n")
 	}
-	return stepResult{code: 1, output: output}
+	return stepResult{code: code, output: output}
 }
 
 var lsRemoteHeadRe = regexp.MustCompile(`ref:\s+refs/heads/(\S+)\s+HEAD`)

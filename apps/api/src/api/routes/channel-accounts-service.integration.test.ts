@@ -12,6 +12,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { ChannelAccountStorage } from "../../storage/channel-accounts";
+import { ChannelsStorage } from "../../storage/channels";
 import { createApp } from "../app";
 
 describe("the channels service's routes", () => {
@@ -102,8 +103,13 @@ describe("the channels service's routes", () => {
   it("opens a link to Studio's connect page, back only to the service", async () => {
     const res = await call("org_1/internal/channel-accounts/claims", claim());
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { url: string; expires_in: number };
+    const body = (await res.json()) as {
+      id: string;
+      url: string;
+      expires_in: number;
+    };
     expect(body.url).toMatch(/\/connect-channel\/org_1\/chc_[\w-]+$/);
+    expect(body.url.endsWith(`/${body.id}`)).toBe(true);
     expect(body.expires_in).toBe(900);
 
     const elsewhere = await call(
@@ -221,5 +227,101 @@ describe("the channels service's routes", () => {
     expect(await res.json()).toEqual({ disconnected: 1 });
     const token = await call("org_1/internal/channel-accounts/token", ana);
     expect(token.status).toBe(404);
+  });
+
+  describe("an ingestion token", () => {
+    const number = { channel: "whatsapp", account_id: "main" };
+    const mint = (
+      org: string,
+      body: unknown = number,
+      init: { bearer?: string } = {},
+    ) => call(`${org}/internal/channel-accounts/ingestion-token`, body, init);
+    const hashes = async () =>
+      (
+        await database.db
+          .selectFrom("channels.connections")
+          .select(["id", "token_hash"])
+          .orderBy("id")
+          .execute()
+      ).map((r) => ({ ...r }));
+    let channels: ChannelsStorage;
+    let linked: { id: string; token: string };
+
+    const connect = async (org: string, source: string, externalId: string) => {
+      const made = await channels.createConnection({
+        organizationId: org,
+        source,
+        externalId,
+      });
+      if (!made) throw new Error("not created");
+      return { id: made.connection.id, token: made.token };
+    };
+
+    beforeEach(async () => {
+      channels = new ChannelsStorage(database.db);
+      linked = await connect("org_1", "whatsapp", "main");
+      await channels.setSourceLink("org_1", linked.id, "user_1");
+    });
+
+    it("is minted for the org's linked connection, and ends the one before", async () => {
+      const res = await mint("org_1");
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { token: string };
+      expect(Object.keys(body)).toEqual(["token"]);
+      expect((await channels.connectionForToken(body.token))?.id).toBe(
+        linked.id,
+      );
+      expect(await channels.connectionForToken(linked.token)).toBeNull();
+    });
+
+    it("needs the service's own secret", async () => {
+      const before = await hashes();
+      // The connection's own token is no service token either.
+      for (const bearer of ["", "other-secret", linked.token]) {
+        expect((await mint("org_1", number, { bearer })).status).toBe(401);
+      }
+      expect(await hashes()).toEqual(before);
+    });
+
+    it("is refused for every other connection, which keeps its token", async () => {
+      await connect("org_1", "whatsapp", "unlinked");
+      await channels.createVirtualConnection({
+        organizationId: "org_1",
+        source: "whatsapp",
+        externalId: "origin_1",
+        originId: linked.id,
+        encryptedKey: "sealed",
+      });
+      // Linked by mistake: still no token.
+      await database.db
+        .updateTable("channels.connections")
+        .set({ source_linked_at: new Date() })
+        .where("external_id", "=", "origin_1")
+        .execute();
+      await channels.createNativeConnection("org_1", {
+        source: "jira",
+        externalId: "site",
+        name: "site",
+        kind: "api_token",
+        createdBy: null,
+      });
+      const before = await hashes();
+      expect(before).toHaveLength(4);
+      for (const [org, channel, account_id] of [
+        ["org_1", "whatsapp", "unlinked"],
+        ["org_1", "whatsapp", "origin_1"],
+        ["org_1", "jira", "site"],
+        ["org_1", "whatsapp", "unknown"],
+        // Another channel's, and another organization asking.
+        ["org_1", "discord", "main"],
+        ["org_456", "whatsapp", "main"],
+      ] as const) {
+        const res = await mint(org, { channel, account_id });
+        expect(res.status, `${org} ${channel} ${account_id}`).toBe(404);
+        expect(await res.json()).toEqual({ error: "not_found" });
+      }
+      expect((await mint("org_1", { channel: "whatsapp" })).status).toBe(400);
+      expect(await hashes()).toEqual(before);
+    });
   });
 });

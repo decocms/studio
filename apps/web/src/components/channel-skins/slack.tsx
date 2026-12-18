@@ -11,7 +11,16 @@
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { useSkinFormat } from "./format.ts";
-import { Avatar, Body, layout, Media, Reactions, Skinned } from "./parts.tsx";
+import {
+  Avatar,
+  Body,
+  layout,
+  Media,
+  Reactions,
+  Skinned,
+  ThreadLine,
+  ThreadStub,
+} from "./parts.tsx";
 import type { SkinProps } from "./types.ts";
 
 /** Slack keeps a run going for a few minutes. */
@@ -42,6 +51,16 @@ export function Slack({
             </div>
           );
         const { m, first } = it;
+        if (m.stub)
+          return (
+            <ThreadStub
+              key={it.key}
+              m={m}
+              onThread={onThread}
+              square
+              className="py-1 pr-4 pl-[60px] text-[13px]"
+            />
+          );
         if (m.system && !m.author)
           return (
             <div key={it.key} className="sk-muted py-1 pr-4 pl-[60px]">
@@ -129,19 +148,12 @@ export function Slack({
               className="mt-1"
               chip="flex items-center gap-1 rounded-full border border-[var(--sk-line)] bg-[var(--sk-chip)] px-2 py-0.5 text-[13px]"
             />
-            {m.thread && onThread ? (
-              <button
-                type="button"
-                onClick={() => onThread(m)}
-                className="sk-link focus-ring mt-1 block rounded text-[13px] font-bold hover:underline"
-              >
-                {m.thread.count
-                  ? m.thread.count === 1
-                    ? t("channelSkins.repliesOne")
-                    : t("channelSkins.replies", { count: m.thread.count })
-                  : (m.thread.title ?? t("channelSkins.viewThread"))}
-              </button>
-            ) : null}
+            <ThreadLine
+              m={m}
+              onThread={onThread}
+              square
+              className="mt-1 text-[13px]"
+            />
           </div>
         );
       })}

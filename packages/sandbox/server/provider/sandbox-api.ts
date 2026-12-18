@@ -102,6 +102,9 @@ export const ensureOptionsSchema: z.ZodType<Omit<EnsureOptions, "image">> =
     repoSnapshot: z.boolean().optional(),
     repoSnapshotFallback: z.boolean().optional(),
     vmSize: z.enum(VM_SIZES).optional(),
+    recover: z
+      .object({ step: z.enum(["restart", "replace"]), silentSince: z.number() })
+      .optional(),
     env: z.record(z.string(), z.string()).optional(),
     tenant: tenantSchema.optional(),
     orgFsConfigJson: z.string().max(ORG_FS_CONFIG_MAX).optional(),
@@ -140,6 +143,7 @@ export const ensureOutputSchema = z.object({
     })
     .optional()
     .catch(undefined),
+  recovered: z.enum(["restarted", "replaced"]).optional(),
   daemon: daemonSchema,
 }) satisfies z.ZodType<Sandbox & { daemon: Daemon }>;
 

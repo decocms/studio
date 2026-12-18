@@ -1,11 +1,9 @@
 /**
  * Claims for the MCP OAuth server's UserInfo endpoint (OIDC Core 5.3).
  *
- * Better Auth's `mcp()` plugin advertises `/api/auth/mcp/userinfo` in its
- * discovery metadata but never serves it, and it signs id_tokens with a
- * per-request key no client can verify. Clients that sign people in with
- * Studio need a verifiable way to read the identity behind an access token;
- * this is it.
+ * Served at `/api/auth/mcp/userinfo`, the path the removed `mcp()` plugin
+ * advertised without serving. Clients that sign people in with Studio read
+ * the identity behind an access token here.
  */
 
 /** Longest `picture` URL returned; avatars stored inline would blow up the response. */

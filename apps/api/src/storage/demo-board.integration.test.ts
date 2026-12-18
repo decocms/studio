@@ -228,6 +228,29 @@ describe("DemoBoardStorage", () => {
     expect(await demo.frozenPrCards(ORG, inReview.id)).toEqual([]);
   });
 
+  it("leaves a channel origin set after the capture in place", async () => {
+    const card = await board.create({
+      organizationId: ORG,
+      title: "Opened from a channel",
+      by: "user_1",
+    });
+    const snapshot = await demo.capture(ORG, {
+      liveItemIds: [],
+      capturedBy: "user_1",
+      readPrCards: async () => [],
+    });
+    const origin = {
+      conn: "conn_1",
+      conv: "1203@g.us",
+      msg: "msg_1",
+      author: null,
+      thread: null,
+    };
+    await board.setChannelOrigin(ORG, card.id, origin);
+    await demo.restore(ORG, new Date(Date.parse(snapshot.capturedAt) + DAY_MS));
+    expect(await board.getChannelOrigin(ORG, card.id)).toEqual(origin);
+  });
+
   it("refuses to freeze a run that is still going", async () => {
     const card = await board.create({
       organizationId: ORG,

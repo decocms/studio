@@ -125,6 +125,7 @@ describe("channels permissions", () => {
       "CHANNELS_ACTION_CALL",
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",
+      "CHANNELS_CONVERSATION_DISPATCHER_SET",
     ];
     for (const tool of manage) {
       expect(USER_ROLE_TOOLS.has(tool), tool).toBe(false);
@@ -160,6 +161,9 @@ describe("permission requests", () => {
       "PERMISSION_REQUEST_LIST",
       "PERMISSION_REQUEST_DECIDE",
       "PERMISSION_REQUEST_CLAIM_KEY",
+      "PERMISSION_REQUEST_GRANT_CONNECTION",
+      "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+      "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
     ]) {
       expect(BASIC_USAGE_TOOLS.has(tool)).toBe(true);
     }

@@ -68,6 +68,34 @@ describe("storePlatform", () => {
     expect(storePlatform(shopify(null, "token"))).toBeNull();
   });
 
+  test("a Wake connection counts once it has its admin API token", () => {
+    const wake = (configuration_state: Record<string, unknown> | null) => ({
+      app_id: "deco/wake",
+      app_name: "wake",
+      configuration_state,
+      connection_token: null,
+    });
+    expect(storePlatform(wake({ apiToken: "token" }))).toBe("wake");
+    expect(
+      storePlatform({ ...wake({ apiToken: "token" }), app_id: null }),
+    ).toBe("wake");
+    expect(storePlatform(wake({ apiToken: " ", account: "store" }))).toBeNull();
+    expect(storePlatform(wake({ storefrontToken: "token" }))).toBeNull();
+    expect(storePlatform(wake(null))).toBeNull();
+  });
+
+  test("a Google Analytics connection counts once it has its property", () => {
+    const ga = (configuration_state: Record<string, unknown> | null) => ({
+      app_id: "deco/google-analytics",
+      app_name: "google-analytics",
+      configuration_state,
+      connection_token: null,
+    });
+    expect(storePlatform(ga({ propertyId: "123456" }))).toBe("ga4");
+    expect(storePlatform(ga({ propertyId: " " }))).toBeNull();
+    expect(storePlatform(ga(null))).toBeNull();
+  });
+
   test("no other connection is a store, whatever it holds", () => {
     expect(
       storePlatform({

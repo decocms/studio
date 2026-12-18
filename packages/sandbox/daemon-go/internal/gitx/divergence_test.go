@@ -47,7 +47,7 @@ func shallowCloneOfMain(t *testing.T, origin string) string {
 // Every sandbox checkout is `--depth 1`, which grafts each tip with no parents.
 // Without a common ancestor, `origin/main...origin/feature` counts BOTH sides,
 // so a fully-merged branch reported 1 ahead — and the header offered
-// "Review & Publish" on a branch with nothing to publish.
+// "Review changes" on a branch with nothing to publish.
 func TestDivergenceDoesNotFabricateAheadInAShallowClone(t *testing.T) {
 	origin := originWithMergedFeature(t)
 	repo := shallowCloneOfMain(t, origin)

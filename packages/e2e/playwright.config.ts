@@ -100,6 +100,7 @@ export default defineConfig({
     "**/github-connect.spec.ts",
     "**/create-site.spec.ts",
     "**/github-cli.spec.ts",
+    "**/connect-repo-link.spec.ts",
   ],
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

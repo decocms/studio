@@ -11,10 +11,12 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import type { StudioContext } from "@/core/studio-context";
 import { PartEmitter } from "@/api/routes/decopilot/part-emitter";
+import { getSettings, setGlobalSettings } from "@/settings";
 import type { Thread } from "@/storage/types";
 import {
   setThreadSandboxMapEntry,
@@ -142,6 +144,83 @@ describe("live messages", () => {
     const finish = rows.find((row) => row.kind === "finish");
     expect(liveRunIdOf(finish?.metadata)).toBeNull();
     expect(liveRunIdOf(result.message.metadata)).toBeNull();
+  });
+
+  describe("a run that refuses", () => {
+    /**
+     * Deliver with the thread's daemon giving `answers` in order, the last one
+     * repeating. The waits between attempts run 100 times faster.
+     */
+    async function deliverTo(
+      m: Message,
+      answers: Array<() => Response | Promise<Response>>,
+    ) {
+      await setThreadSandboxMapEntry(
+        ctx,
+        thread.id,
+        env.userId,
+        threadBranch(thread.id),
+        { sandboxHandle: "sbx-live-retry", previewUrl: null },
+      );
+      const posts: string[] = [];
+      const providers = globalThis as Record<symbol, unknown>;
+      const key = Symbol.for("decocms.sandbox.lifecycle.agent-sandbox-runner");
+      const provider = providers[key];
+      providers[key] = {
+        proxyDaemonRequest: async (_handle: string, path: string) => {
+          posts.push(decodeURIComponent(path));
+          return (answers[posts.length - 1] ?? answers.at(-1))?.();
+        },
+      };
+      const settings = getSettings();
+      setGlobalSettings({ ...settings, agentSandboxEnabled: true });
+      const realSetTimeout = globalThis.setTimeout;
+      const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+        fn: () => void,
+        ms = 0,
+      ) => realSetTimeout(fn, ms / 100)) as typeof setTimeout);
+      try {
+        return { ...(await deliver(m)), posts };
+      } finally {
+        timers.mockRestore();
+        setGlobalSettings(settings);
+        providers[key] = provider;
+      }
+    }
+
+    const refused = () =>
+      Response.json({ error: "no_live_session" }, { status: 409 });
+    const route = () =>
+      `/_sandbox/runs/${daemonRunId(thread.id, "fence-1")}/messages`;
+
+    test("is asked again while it starts, and takes the message once ready", async () => {
+      const result = await deliverTo(message(), [
+        refused,
+        refused,
+        () => Response.json({ delivered: true }),
+      ]);
+      expect(result.outcome).toBe("delivered");
+      expect(result.posts).toEqual([route(), route(), route()]);
+      expect(result.written).toEqual([daemonRunId(thread.id, "fence-1")]);
+    });
+
+    test("gets three attempts, then the message is queued", async () => {
+      const result = await deliverTo(message(), [refused]);
+      expect(result.outcome).toBe("queue-persisted");
+      expect(result.posts).toHaveLength(3);
+      expect(result.written).toEqual([daemonRunId(thread.id, "fence-1"), null]);
+    });
+
+    test("is not asked again once it ended", async () => {
+      const result = await deliverTo(message(), [
+        async () => {
+          await ctx.storage.threads.update(thread.id, { status: "completed" });
+          return refused();
+        },
+      ]);
+      expect(result.outcome).toBe("queue-persisted");
+      expect(result.posts).toHaveLength(1);
+    });
   });
 
   test("a resent message that was queued stays queued", async () => {

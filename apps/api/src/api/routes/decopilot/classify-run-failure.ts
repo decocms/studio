@@ -20,6 +20,17 @@ const FAILURE_PATTERNS: ReadonlyArray<{
   match: RegExp;
 }> = [
   {
+    // A member's own linked plan (or one shared with the org) whose token the
+    // provider refused. Dispatch adds the marker only when the run used a plan
+    // credential and the error is a 401 token rejection
+    // (`withPlanAuthRejection`), so this never claims an org-key 401. First,
+    // because the quoted provider error also reads as `model_error`.
+    kind: "plan_auth",
+    reason:
+      "Run stopped: the linked GitHub Copilot or Claude plan was rejected (expired or revoked token); re-link it in Settings",
+    match: /\[PLAN_AUTH\]/,
+  },
+  {
     kind: "credits",
     reason: "Run stopped: the organization is out of AI credits",
     match: /\[CREDITS\]|requires more credits|\b402\b/i,

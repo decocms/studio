@@ -13,6 +13,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckSquare,
   ChevronLeft,
   MessageChatSquare,
@@ -46,6 +47,7 @@ import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
+import { ChatPanel } from "./chat-panel.tsx";
 import {
   type Connection,
   connectionLabel,
@@ -73,6 +75,9 @@ import {
 } from "./sharing.tsx";
 import { IngestPanel } from "./ingest-panel.tsx";
 import { PICKER_SOURCES } from "./ingest-picker.ts";
+import { JiraPanel } from "./jira-panel.tsx";
+import { ThreadPanel } from "./thread-panel.tsx";
+import { threadedChat } from "./threads.ts";
 import { homeFileUrl, toChat } from "./to-chat.ts";
 
 /** How many labels a list row names before it counts the rest. */
@@ -529,7 +534,17 @@ function Overview({ connection }: { connection: Connection }) {
           <IngestPanel connection={connection} />
         )}
 
-      {!connection.virtual && (
+      {connection.source === "jira" && !connection.virtual && canManage && (
+        <JiraPanel connection={connection} />
+      )}
+
+      {connection.source === "chat" && !connection.virtual && canManage && (
+        <ChatPanel connection={connection} />
+      )}
+
+      {/* Where a worker posts with the connection's token; a source read
+          with the organization's own integration has none. */}
+      {!connection.virtual && connection.credential === "connection-token" && (
         <section className="flex flex-col gap-2">
           <h3 className="text-sm font-medium text-foreground">
             {t("channels.ingest.title")}
@@ -566,10 +581,14 @@ function Fact({
   );
 }
 
+/** The skins that draw threads: a thread's replies fold under its first message. */
+const THREADED = new Set(["gchat", "slack", "discord", "jira", "chat"]);
+
 /**
  * The open conversation in its channel's skin, newest at the bottom. The
  * scroller runs bottom-up (`flex-col-reverse`), so it opens on the newest
  * message and loading older ones above keeps what was on screen in place.
+ * Where the channel has threads, their replies open in a panel beside it.
  */
 function Reader({
   connection,
@@ -592,6 +611,8 @@ function Reader({
     useConversation(connection.id, conversationId, fromList).data ?? fromList;
   // Until asked for, the panel shows where there is room beside the messages.
   const [panel, setPanel] = useState<boolean | null>(null);
+  // The thread open beside the messages, by its id; it takes the panel's place.
+  const [openThread, setOpenThread] = useState<string | null>(null);
 
   const messages = useInfiniteQuery({
     queryKey: KEYS.channelsMessages(org.id, connection.id, conversationId),
@@ -606,9 +627,17 @@ function Reader({
     getNextPageParam: (last) => last.next_before ?? undefined,
   });
   const rows = messages.data?.pages.flatMap((p) => p.messages) ?? [];
+  // Why the source couldn't be read live (a deco.chat room its reader isn't
+  // in): what is shown is only what Studio stored.
+  const notice = messages.data?.pages[0]?.notice;
   const skin = skinOf(connection.source);
   const title = conversationTitle(conversation, conversationId);
   const openLink = (url: string) => window.open(url, "_blank", "noopener");
+  const fileUrl = (path: string) => homeFileUrl(org.slug, path);
+  const chat = THREADED.has(skin)
+    ? threadedChat(rows, t, fileUrl)
+    : { messages: toChat(rows, t, fileUrl), threads: null };
+  const thread = openThread ? chat.threads?.get(openThread) : undefined;
 
   return (
     <>
@@ -648,6 +677,12 @@ function Reader({
           />
         )}
       </header>
+      {notice && (
+        <Alert variant="warning" className="m-3 mb-0 w-auto shrink-0">
+          <AlertTriangle />
+          <AlertDescription className="break-words">{notice}</AlertDescription>
+        </Alert>
+      )}
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col-reverse overflow-y-auto">
           <div className="flex flex-1 flex-col *:flex-1">
@@ -681,14 +716,26 @@ function Reader({
             ) : (
               <ChatView
                 skin={skin}
-                messages={toChat(rows, t, (path) =>
-                  homeFileUrl(org.slug, path),
-                )}
+                messages={chat.messages}
+                onThread={
+                  chat.threads
+                    ? (m) => setOpenThread(m.thread?.id ?? null)
+                    : undefined
+                }
                 onOpen={openLink}
                 renderText={
                   skin === "transcript"
                     ? undefined
-                    : (m) => <ChatText text={m.text ?? ""} open={openLink} />
+                    : (m) => (
+                        <ChatText
+                          text={m.text ?? ""}
+                          open={openLink}
+                          markdown={
+                            skin === "jira" || skin === "chat" || undefined
+                          }
+                          handles={skin === "chat" || undefined}
+                        />
+                      )
                 }
                 header={
                   messages.hasNextPage ? (
@@ -708,18 +755,41 @@ function Reader({
             )}
           </div>
         </div>
-        {conversation && !connection.virtual && panel !== false && (
-          <ConversationSharing
+        {openThread ? (
+          <ThreadPanel
+            key={openThread}
             connectionId={connection.id}
-            conversation={conversation}
-            onClose={() => setPanel(false)}
-            onManageLabels={onManageLabels}
-            className={cn(
+            conversationId={conversationId}
+            threadId={openThread}
+            skin={skin}
+            loaded={
+              thread
+                ? [...(thread.root ? [thread.root] : []), ...thread.replies]
+                : []
+            }
+            onClose={() => setOpenThread(null)}
+            onOpenLink={openLink}
+            className={
               // Narrow, it lies over the messages; wide, beside them.
-              "absolute inset-y-0 right-0 z-10 w-full max-w-xs @5xl:static @5xl:w-72 @5xl:shrink-0",
-              panel === null && "hidden @5xl:flex",
-            )}
+              "absolute inset-y-0 right-0 z-10 w-full max-w-md @4xl:static @4xl:w-96 @4xl:shrink-0"
+            }
           />
+        ) : (
+          conversation &&
+          !connection.virtual &&
+          panel !== false && (
+            <ConversationSharing
+              connectionId={connection.id}
+              conversation={conversation}
+              onClose={() => setPanel(false)}
+              onManageLabels={onManageLabels}
+              className={cn(
+                // Narrow, it lies over the messages; wide, beside them.
+                "absolute inset-y-0 right-0 z-10 w-full max-w-xs @5xl:static @5xl:w-72 @5xl:shrink-0",
+                panel === null && "hidden @5xl:flex",
+              )}
+            />
+          )
         )}
       </div>
     </>

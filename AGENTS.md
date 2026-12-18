@@ -68,8 +68,6 @@ what failed, and what was not run.
 - Keep cache and list keys distinct across tenants and entity shapes. Bound
   caches with a TTL and size cap, invalidate bad entries, and publish only
   after a health signal.
-- Changes on boot, install, or dispatch hot paths need their own default-off
-  flag. Keep rollout separate from deployment; do not reuse an unrelated flag.
 - Include relevant verification and migration notes in PRs. For UI changes,
   upload screenshots or videos as GitHub attachments and embed their asset
   URLs in the PR body. Never commit PR-only evidence to the repository,

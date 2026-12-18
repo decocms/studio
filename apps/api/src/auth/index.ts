@@ -2,7 +2,7 @@
  * Better Auth Configuration for deco Studio
  *
  * Provides:
- * - MCP OAuth 2.1 server (via MCP plugin)
+ * - MCP OAuth 2.1 server (via the OAuth provider plugin, see mcp-oauth.ts)
  * - API Key management (via API Key plugin)
  * - Role-based access control (via Admin plugin)
  *
@@ -13,43 +13,62 @@ import { JWT_PLUGIN_OPTIONS } from "./jwt-plugin-options";
 import { randomBytes } from "crypto";
 import { getSettings } from "../settings";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
+import { apiKey } from "@better-auth/api-key";
+import { oauthProvider } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
 import { sso } from "@better-auth/sso";
-import { organization } from "@decocms/better-auth/plugins";
+import { organization } from "better-auth/plugins";
 import { betterAuth, BetterAuthOptions } from "better-auth";
 import {
   admin as adminPlugin,
-  apiKey,
   jwt,
   magicLink,
-  mcp,
   openAPI,
   OrganizationOptions,
 } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
 import { APIError } from "better-auth/api";
+import { AUTH_IP_ADDRESS_OPTIONS } from "./client-ip";
 import { mcpOAuthBeforeHook } from "./mcp-consent";
+import { mcpOAuthProviderOptions } from "./mcp-oauth";
+import { mcpSession } from "./mcp-session";
+import {
+  API_KEY_SCHEMA_OPTIONS,
+  ORGANIZATION_SCHEMA_OPTIONS,
+} from "./schema-options";
 import {
   adminAc as systemAdminAc,
   defaultRoles as systemDefaultRoles,
 } from "better-auth/plugins/admin/access";
-import { defaultStatements } from "@decocms/better-auth/plugins/organization/access";
+import { defaultStatements } from "better-auth/plugins/organization/access";
 
 import { getConfig } from "@/core/config";
 import { posthog } from "@/posthog";
 import { getBaseUrl } from "@/core/server-constants";
-import { createAccessControl, Role } from "@decocms/better-auth/plugins/access";
+import { createAccessControl, Role } from "better-auth/plugins/access";
 import { getDb, getDatabaseUrl, getDbDialect } from "../database";
+import { MAX_ROLES_PER_ORGANIZATION } from "../storage/organization-roles";
 import { findOrgByPreviousSlug } from "../core/org-previous-slug";
 import { createEmailOtpConfig } from "./email-otp";
 import { createEmailSender, findEmailProvider } from "./email-providers";
 import { emailButton, emailParagraph, emailTemplate } from "./email-template";
 import { createMagicLinkConfig } from "./magic-link";
 import { createPasskeyConfig } from "./passkey";
+import {
+  CHANNEL_CLAIM_SIGN_IN_PATH,
+  channelClaimSignIn,
+} from "./channel-claim-sign-in";
 import { seedOrgDb } from "./org";
+import { assertRoleList, roleEntryGuard } from "./role-entries";
 import { hoistOrgLogo } from "./hoist-org-logo";
 import { identifyAuthenticatedUser } from "./posthog-identify";
-import { ADMIN_ROLES, type BuiltinRole } from "@decocms/shared/auth/roles";
+import {
+  BOT_ROLE,
+  type BuiltinRole,
+  hasBotRole,
+} from "@decocms/shared/auth/roles";
+import { isReservedBotEmail } from "@decocms/shared/auth/bot-account";
+import { addDexToNewOrg } from "./bot-role";
 import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
@@ -85,10 +104,11 @@ const builtinRoleStatements = getBuiltinRoleStatements(allTools);
 // tool, not just `["*"]`. Better Auth's access-control `authorize()` matches
 // actions literally — `["*"]` authorizes only a request for the literal action
 // "*", NOT specific tools. Runtime checks bypass this for owner/admin, but
-// `create-role` gates the *creator* on whether they hold each permission they
-// grant; with `self: ["*"]` an owner is reported as "missing self:SOME_TOOL"
-// and can't create a capability-scoped custom role at all. Enumerating the full
-// tool list fixes that.
+// Better Auth's own `create-role`/`update-role` endpoints gate the *creator* on
+// whether they hold each permission they grant; with `self: ["*"]` an owner is
+// reported as "missing self:SOME_TOOL". Settings → Roles saves through
+// ORGANIZATION_ROLE_CREATE/UPDATE instead, since those endpoints also reject
+// any resource outside `ac` (a connection id, `models`, `projects`).
 //
 // `user`'s `self` is exactly USER_ROLE_TOOLS — the gated tools granted to every
 // member beyond basic-usage (empty by default; see registry-metadata). It is
@@ -98,7 +118,7 @@ const builtinRoleStatements = getBuiltinRoleStatements(allTools);
 // here would satisfy it and hand every member full access (the bypass we removed).
 // Specific tool names match only via the exact check. A member otherwise gets
 // only basic-usage (granted out-of-band in AccessControl) plus connection-scoped
-// grants, and can't create roles (allowedRolesToCreateResources = ADMIN_ROLES).
+// grants, and can't create roles (the role tools are owner/admin-only).
 // `user` spreads `memberAc` (the org plugin's member role), NOT `adminAc`. These
 // org statements (organization/member/invitation/team/ac) gate Better Auth's
 // native org-plugin endpoints — not MCP tools, which our AccessControl checks on
@@ -106,7 +126,7 @@ const builtinRoleStatements = getBuiltinRoleStatements(allTools);
 // management; spreading it here would let a plain member manage the org via those
 // endpoints. `memberAc` grants only `ac: ["read"]` (read roles for the UI).
 //
-// All three statements come from `getBuiltinRoleStatements` so the runtime
+// All four statements come from `getBuiltinRoleStatements` so the runtime
 // org-plugin roles and the in-memory Flow 2 matcher share one definition.
 // `getBuiltinRoleStatements` returns the loose `Permission` shape
 // (Record<string,string[]>); `newRole` wants the statement's literal `Subset`
@@ -121,6 +141,24 @@ const admin = ac.newRole(builtinRoleStatements.admin as NewRoleArg) as Role;
 
 const owner = ac.newRole(builtinRoleStatements.owner as NewRoleArg) as Role;
 
+// Static so every org's bot gets the same grant from code; listing it here also
+// makes Better Auth refuse a custom role named `bot` and ignore a stale row.
+const bot = ac.newRole(builtinRoleStatements[BOT_ROLE] as NewRoleArg) as Role;
+
+/**
+ * The base URL's origin. It is the `iss` the JWT plugin signs with by default
+ * and the issuer the removed mcp() plugin advertised, so MCP clients keep
+ * finding the authorization server at `/.well-known/oauth-authorization-server`.
+ */
+function oauthIssuer(): string | undefined {
+  try {
+    return new URL(getBaseUrl()).origin;
+  } catch {
+    // An invalid base URL (tests without PORT) keeps the plugin's default.
+    return undefined;
+  }
+}
+
 const scopes = Object.values(getToolsByCategory())
   .map((tool) => tool.map((t) => `self:${t.name}`))
   .flat();
@@ -130,7 +168,7 @@ const scopes = Object.values(getToolsByCategory())
  * the `/api/_admin/*` middleware (apps/api/src/api/routes/admin.ts) on each
  * verified admin's first request. Better Auth's admin plugin shallow-spreads
  * the options object it's given at plugin-init time, so `adminUserIds` below
- * keeps a reference to THIS array — `hasPermission` (better-auth 1.4.22,
+ * keeps a reference to THIS array — `hasPermission` (better-auth 1.7.30,
  * plugins/admin/has-permission.mjs) reads `options.adminUserIds.includes(id)`
  * at call time, so pushing here is visible immediately. Push-only and
  * per-process: it rebuilds empty on every restart, so revocation (removing an
@@ -152,6 +190,14 @@ const deploymentAdminUserIds: string[] = [];
  * request; the grant logic and the shallow-spread caveat live here in one place
  * rather than the route poking the module array directly. Push-only + deduped.
  */
+/** Whether `userId` holds the admin-plugin privilege granted above. */
+export function isGrantedDeploymentAdmin(userId: string): boolean {
+  return deploymentAdminUserIds.includes(userId);
+}
+
+/** The admin plugin's `adminRoles`. */
+export const ADMIN_PLUGIN_ROLES = ["admin", "owner"];
+
 export function grantDeploymentAdmin(userId: string): void {
   if (!deploymentAdminUserIds.includes(userId)) {
     deploymentAdminUserIds.push(userId);
@@ -241,7 +287,41 @@ if (
   }
 }
 
-const plugins = [
+/**
+ * A channel account's provisional user belongs to the one org Studio made
+ * for it: a second would stop a person from taking that org over
+ * (`ChannelTakeoverBlockedError`, `member_elsewhere`).
+ */
+async function refuseSecondOrg(
+  user: { id: string; email?: string | null },
+  organizationId?: string,
+): Promise<void> {
+  if (!isReservedBotEmail(user.email)) return;
+  const other = await getDb()
+    .db.selectFrom("member")
+    .select("organizationId")
+    .where("userId", "=", user.id)
+    .$if(!!organizationId, (q) =>
+      q.where("organizationId", "!=", organizationId ?? ""),
+    )
+    .executeTakeFirst();
+  if (other) {
+    throw new APIError("FORBIDDEN", {
+      message: "This account can't join another organization.",
+    });
+  }
+}
+
+/**
+ * Keeps the plugin list a tuple. Better Auth 1.7 infers plugin types (the
+ * organization fields on the session, its server API) only from a tuple; an
+ * array variable widens to a union of plugins and loses them.
+ */
+function pluginTuple<T extends unknown[]>(...items: T): T {
+  return items;
+}
+
+const plugins = pluginTuple(
   // Organization plugin for multi-tenant organization management
   // https://www.better-auth.com/docs/plugins/organization
   organization({
@@ -251,16 +331,52 @@ const plugins = [
     ...(getSettings().plansEnabled && {
       membershipLimit: Number.MAX_SAFE_INTEGER,
     }),
-    organizationCreation: {
-      afterCreate: async (data) => {
-        await seedOrgDb(data.organization.id, data.member.userId);
-      },
-    },
     organizationHooks: {
+      // `organizationCreation.afterCreate` before Better Auth 1.7, which
+      // dropped that option.
+      afterCreateOrganization: async (data) => {
+        await seedOrgDb(data.organization.id, data.member.userId);
+        await addDexToNewOrg(
+          getDb().db,
+          authOrganizationApi,
+          data.organization.id,
+          data.member.userId,
+        );
+      },
+      // However it's added (a tool, an invitation, a join request).
+      beforeAddMember: async ({ member, user }) => {
+        assertRoleList(member.role);
+        await refuseSecondOrg(user, member.organizationId);
+      },
+      // Setting a role replaces all of a member's roles; a bot's are Studio's
+      // to set, and losing `bot` would quietly strip its grants.
+      beforeUpdateMemberRole: async ({ member, newRole }) => {
+        assertRoleList(newRole);
+        if (hasBotRole(member.role) && !hasBotRole(newRole)) {
+          throw new APIError("BAD_REQUEST", {
+            message: "A bot member keeps its bot role; Studio manages it.",
+          });
+        }
+      },
+      // Studio adds a bot to every org and keeps it there.
+      beforeRemoveMember: async ({ member }) => {
+        if (hasBotRole(member.role)) {
+          throw new APIError("BAD_REQUEST", {
+            message: "Bot members can't be removed; Studio manages them.",
+          });
+        }
+      },
+      beforeCreateInvitation: async ({ invitation }) => {
+        assertRoleList(invitation.role);
+      },
+      beforeAcceptInvitation: async ({ invitation, user }) => {
+        await refuseSecondOrg(user, invitation.organizationId);
+      },
       // This is the canonical creation boundary: it also covers direct calls
       // to Better Auth's /organization/create endpoint, not only Studio's UI
       // and MCP tool wrappers.
-      beforeCreateOrganization: async ({ organization }) => {
+      beforeCreateOrganization: async ({ organization, user }) => {
+        await refuseSecondOrg(user);
         rejectReservedOrganizationSlug(organization.slug);
         // A renamed org's old slug still routes to it; a new org must not take it over.
         if (
@@ -306,42 +422,32 @@ const plugins = [
     creatorRole: "owner",
     allowUserToCreateOrganization: true, // Users can create organizations by default
     dynamicAccessControl: {
-      enabled: true,
-      maximumRolesPerOrganization: 500,
-      enableCustomResources: true,
-      allowedRolesToCreateResources: ADMIN_ROLES,
-      resourceNameValidation: (name: string) => {
-        // allow only alphanumeric characters, hyphens and underscores
-        return {
-          valid: /^[a-zA-Z0-9-_]+$/.test(name),
-        };
-      },
+      ...ORGANIZATION_SCHEMA_OPTIONS.dynamicAccessControl,
+      maximumRolesPerOrganization: MAX_ROLES_PER_ORGANIZATION,
     },
     roles: {
       user,
       admin,
       owner,
+      [BOT_ROLE]: bot,
     },
     sendInvitationEmail,
     invitationExpiresIn: 7 * 24 * 60 * 60, // 7 days (Better Auth default is 48h)
   }),
 
-  // MCP plugin for OAuth 2.1 server
-  // https://www.better-auth.com/docs/plugins/mcp
-  mcp({
-    loginPage: "/login",
-    // Note: Authorization page (/authorize) is served as static HTML
-    // Better Auth will redirect there based on loginPage flow
-    // Tool scopes stay unadvertised: clients request them all, and the URL overflows the proxy (502).
-    oidcConfig: {
-      scopes: scopes,
-      loginPage: "/login",
-    },
-  }),
+  // OAuth 2.1 authorization server for MCP clients and the CLI
+  // https://www.better-auth.com/docs/plugins/oauth-provider
+  // Endpoints live under /api/auth/oauth2/*; the old /api/auth/mcp/* paths
+  // are rewritten to them in api/routes/mcp-oauth-compat.ts.
+  oauthProvider(mcpOAuthProviderOptions(scopes)),
+
+  // `auth.api.getMcpSession`, which the removed mcp() plugin provided.
+  mcpSession(),
 
   // API Key plugin for direct tool access
   // https://www.better-auth.com/docs/plugins/api-key
   apiKey({
+    ...API_KEY_SCHEMA_OPTIONS,
     enableMetadata: true,
     maximumNameLength: 64,
     keyExpiration: {
@@ -365,7 +471,7 @@ const plugins = [
   // https://www.better-auth.com/docs/plugins/admin
   adminPlugin({
     defaultRole: "user",
-    adminRoles: ["admin", "owner"],
+    adminRoles: ADMIN_PLUGIN_ROLES,
     roles: {
       ...systemDefaultRoles,
       owner: systemAdminAc,
@@ -380,7 +486,12 @@ const plugins = [
   // JWT plugin for issuing tokens with custom payloads
   // https://www.better-auth.com/docs/plugins/jwt
   // Used by proxy routes to issue short-lived tokens with connection metadata
-  jwt(JWT_PLUGIN_OPTIONS),
+  // The OAuth provider takes its issuer from here; without it the issuer would
+  // be `<base>/api/auth`. The JWT plugin's own default is this same origin.
+  jwt({
+    ...JWT_PLUGIN_OPTIONS,
+    jwt: { ...JWT_PLUGIN_OPTIONS.jwt, issuer: oauthIssuer() },
+  }),
 
   sso({
     ...(authConfig.ssoConfig ? createSSOConfig(authConfig.ssoConfig) : {}),
@@ -417,7 +528,13 @@ const plugins = [
   ...(authConfig.passkey.enabled
     ? [passkey(createPasskeyConfig(getBaseUrl()))]
     : []),
-];
+
+  // A provisional user's one way in: a connect link sent to its account.
+  channelClaimSignIn(),
+
+  // Role entries on Better Auth's own role routes name one role each.
+  roleEntryGuard(),
+);
 
 const databaseUrl = getDatabaseUrl();
 
@@ -499,9 +616,20 @@ export const auth = betterAuth({
   // Better Auth can use the dialect directly
   database,
 
-  // The default of 100 truncated `organization.list` for large memberships.
   advanced: {
-    database: { defaultFindManyLimit: 500 },
+    database: {
+      // The default of 100 truncated `organization.list` for large memberships.
+      defaultFindManyLimit: 500,
+      // Better Auth 1.7 checks on first use that every table and column its
+      // config expects exists, and fails all auth requests if one is missing.
+      // Off for the release that moves to 1.7, so a mismatch the migration
+      // didn't catch degrades one feature instead of all logins. Turn it back
+      // on once that release has run in production
+      // (the 1.7 upgrade PR's deploy plan has the follow-up).
+      validateSchema: false,
+    },
+    // Client IP for rate-limit keys and session.ipAddress. See client-ip.ts.
+    ipAddress: AUTH_IP_ADDRESS_OPTIONS,
   },
 
   // Auth providers from AUTH_* env vars
@@ -541,6 +669,7 @@ export const auth = betterAuth({
       "/sign-in/magic-link": { window: 60, max: 5 },
       "/passkey/verify-authentication": { window: 60, max: 10 },
       "/two-factor/send-otp": { window: 60, max: 5 },
+      [CHANNEL_CLAIM_SIGN_IN_PATH]: { window: 60, max: 10 },
     },
   },
 
@@ -558,6 +687,14 @@ export const auth = betterAuth({
         // "Unknown" with a "?" avatar. Social/SSO logins already carry a
         // provider name and are left untouched.
         before: async (user) => {
+          // Provisional users of channel accounts are written by Studio
+          // itself; no sign-up method may create one, or a user it would
+          // take for one.
+          if (isReservedBotEmail(user.email)) {
+            throw new APIError("FORBIDDEN", {
+              message: "This address can't be used to sign up.",
+            });
+          }
           const name = (user as { name?: unknown }).name;
           if (typeof name === "string" && name.trim().length > 0) {
             return;
@@ -691,6 +828,25 @@ export const auth = betterAuth({
     },
     session: {
       create: {
+        // A provisional user signs in only by following a connect link sent
+        // to its account (`channel-claim-sign-in.ts`); no other method
+        // (password, email OTP, magic link, SSO, impersonation) gets it a
+        // session.
+        before: async (session, context) => {
+          const row = await getDb()
+            .db.selectFrom("user")
+            .select("email")
+            .where("id", "=", session.userId)
+            .executeTakeFirst();
+          if (
+            isReservedBotEmail(row?.email) &&
+            context?.path !== CHANNEL_CLAIM_SIGN_IN_PATH
+          ) {
+            throw new APIError("FORBIDDEN", {
+              message: "This account can't sign in.",
+            });
+          }
+        },
         // Re-identify on every successful login (email/password, OTP,
         // magic link, SSO). PostHog merges person properties server-side,
         // so this is idempotent and provides automatic backfill for

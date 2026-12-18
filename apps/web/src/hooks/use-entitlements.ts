@@ -252,6 +252,6 @@ export function modelDisclosureAllowed({
 export function useAiBudgetExhausted(): boolean {
   const { data } = useEntitlements();
   if (data?.usage?.state !== "exhausted") return false;
-  const credits = data.credits?.remainingUsd ?? null;
-  return !(credits !== null && credits > 0);
+  // `available`, not the amount: a contract org's amount is withheld.
+  return data.credits?.available !== true;
 }

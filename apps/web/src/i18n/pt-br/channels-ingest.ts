@@ -50,6 +50,14 @@ export const channelsIngest = {
   "channelsIngest.save": "Salvar",
   "channelsIngest.saving": "Salvando…",
   "channelsIngest.saved": "Salvo: {count} marcadas",
+  "channelsIngest.backfillStartedOne": "Lendo os últimos 90 dias do novo board",
+  "channelsIngest.backfillStarted":
+    "Lendo os últimos 90 dias de {count} novos boards",
+  "channelsIngest.jira.title": "Boards",
+  "channelsIngest.jira.description":
+    "Os boards que a conta deste site enxerga. Os marcados são trazidos para esta organização.",
+  "channelsIngest.jira.search": "Buscar boards",
+  "channelsIngest.jira.empty": "Esta conta não enxerga nenhum board.",
   "channelsIngest.privateNote":
     "DMs e conversas em grupo marcadas ficam guardadas nesta organização, onde todos que podem ler canais conseguem lê-las.",
   "channelsIngest.owner.locked":

@@ -1,6 +1,6 @@
 {
   "name": "@decocms/harness-runner",
-  "version": "0.19.0",
+  "version": "0.21.0",
   "private": true,
   "type": "module",
   "description": "In-sandbox harness runner: drives Claude Code and Codex for Studio",
@@ -25,7 +25,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.280"
+    "@anthropic-ai/claude-agent-sdk": "0.3.339"
   },
   "devDependencies": {
     "@decocms/sandbox": "workspace:*",

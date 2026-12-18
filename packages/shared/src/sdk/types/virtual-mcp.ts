@@ -821,21 +821,6 @@ const fastPreviewInPlaceMetadataField = z
   );
 
 /**
- * Reusable `metadata.pullRequestDrafts` field — per-project opt-in layered on
- * Fast Preview. When on, picking an open pull request in the version switcher
- * opens it as a CMS draft on its branch, rendered on the pull request's deploy
- * preview (its code, the branch's content through `?__draft=`), instead of
- * starting a coding sandbox. Requires `fastPreview`; inert on its own.
- */
-const pullRequestDraftsMetadataField = z
-  .boolean()
-  .nullable()
-  .optional()
-  .describe(
-    "With Fast Preview on, open a pull request from the version switcher as a CMS draft rendered on its deploy preview, instead of a coding sandbox. Requires fastPreview.",
-  );
-
-/**
  * Reusable `metadata.previewServerUrl` field — the deployment the CMS preview
  * renders against. Usually the live production site, but any deco-runtime
  * deployment works (a local `https://localhost:3100` during development, a
@@ -984,7 +969,6 @@ const VirtualMcpMetadataFields = {
   fastPreview: fastPreviewMetadataField,
   releases: releasesMetadataField,
   fastPreviewInPlace: fastPreviewInPlaceMetadataField,
-  pullRequestDrafts: pullRequestDraftsMetadataField,
 } as const satisfies z.ZodRawShape;
 
 /**

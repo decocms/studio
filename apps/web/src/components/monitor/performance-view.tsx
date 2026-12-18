@@ -26,6 +26,7 @@ import {
 import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { Page } from "@/components/page";
 import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
 import {
@@ -42,7 +43,6 @@ import {
   type BreakdownRow,
   type CdnSummary,
   cacheColor,
-  fetchJson,
   formatBytes,
   formatCountry,
   formatNumber,
@@ -50,7 +50,10 @@ import {
   statusName,
   type TimelinePoint,
 } from "@/layouts/main-panel-tabs/cdn-tab";
-import { isNotConfigured } from "@/layouts/main-panel-tabs/analytics-tab";
+import {
+  fetchJson,
+  isNotConfigured,
+} from "@/layouts/main-panel-tabs/analytics-tab";
 import { relativeChange } from "@/layouts/main-panel-tabs/monitor-v8";
 import {
   SiteTelemetryMonitor,
@@ -72,6 +75,18 @@ import { DecoStack } from "./deco-stack";
 import { TopbarSelect } from "./topbar-select";
 import type { SiteProject } from "./org-insights";
 import { Spread, Trend } from "./parts";
+import {
+  ReadProblemState,
+  readProblem,
+  readProblemShort,
+} from "./read-problem";
+import {
+  ContactDecoButton,
+  LinkSiteButton,
+  RetryButton,
+} from "./notice-actions";
+import { SiteTokenNotice } from "./site-token-notice";
+import { SkeletonNotice } from "./skeleton-notice";
 import { ViewSwitch } from "./view-switch";
 
 const RANGES = ["today", "yesterday", "7d", "30d", "90d"] as const;
@@ -460,10 +475,19 @@ function UsageChart({ points }: { points: TimelinePoint[] }) {
 
 /** One v7 site's CDN performance, inside the Monitor. */
 function CdnPerformance({
+  projectId,
   base,
+  analyticsSite,
+  offCdnNotice,
   after,
 }: {
+  /** The project whose site this is, when there is one. */
+  projectId?: string;
   base: string;
+  /** Shown in place of the off-CDN screen when the cause is known to be another. */
+  offCdnNotice?: ReactNode;
+  /** The site in Deco Analytics, whose Web Vitals still show off deco's CDN. */
+  analyticsSite?: string;
   /** Drawn under the CDN, read over the same period. */
   after?: (range: Range) => ReactNode;
 }) {
@@ -492,14 +516,17 @@ function CdnPerformance({
   const countries = useCdnView<BreakdownRow[]>(base, "top-countries", range);
   const action = <RangeAction value={range} onChange={setRange} />;
 
-  if (summary.isError) {
+  if (summary.error) {
     return (
       <>
         {action}
-        <EmptyState
+        <ReadProblemState
+          error={summary.error}
           icon={<Globe01 className="size-5" />}
-          title={t("mainPanelTabs.cdnTab.errorTitle")}
-          description={(summary.error as Error).message}
+          shape="performance"
+          failedTitle={t("mainPanelTabs.cdnTab.errorTitle")}
+          projectId={projectId}
+          onRetry={() => void summary.refetch()}
         />
       </>
     );
@@ -511,11 +538,11 @@ function CdnPerformance({
       summary.data.total_requests === 0 &&
       !timeline.data?.some((p) => p.requests > 0));
   if (offCdn) {
+    if (offCdnNotice) return offCdnNotice;
     return (
       <>
         {action}
-        <p className="text-meta">{t("monitor.performance.offCdn")}</p>
-        {after?.(range)}
+        <OffCdn analyticsSite={analyticsSite}>{after?.(range)}</OffCdn>
       </>
     );
   }
@@ -661,10 +688,12 @@ function SitePerformance({
     if (!v8Site) {
       return (
         <Frame>
-          <EmptyState
-            icon={<Globe01 className="size-5" />}
+          <SkeletonNotice
+            shape="performance"
+            illustration={<FeedbackIllustration kind="noSite" />}
             title={t("mainPanelTabs.cdnTab.noSiteTitle")}
             description={t("mainPanelTabs.monitorV8.noSiteBody")}
+            action={<LinkSiteButton projectId={projectId} />}
           />
         </Frame>
       );
@@ -679,7 +708,13 @@ function SitePerformance({
         key={v8Site}
         base={base}
         telemetry={telemetry}
-        cdn={<CdnSitePerformance projectId={projectId} project={project} />}
+        cdn={
+          <CdnSitePerformance
+            projectId={projectId}
+            project={project}
+            noTelemetry
+          />
+        }
       />
     );
   }
@@ -705,12 +740,51 @@ function ExternalSitePerformance({ site }: { site: string | null }) {
 }
 
 function ExternalEmpty() {
+  return <OffCdnNotice />;
+}
+
+/** Nothing reaches deco's CDN, so nothing is counted; say so over the screen's shape. */
+function OffCdnNotice() {
   const t = useT();
   return (
-    <EmptyState
-      icon={<Globe01 className="size-5" />}
-      title={t("monitor.performance.external")}
+    <SkeletonNotice
+      shape="performance"
+      illustration={<FeedbackIllustration kind="offCdn" />}
+      title={t("monitor.performance.offCdnNotice.title")}
+      description={t("monitor.performance.offCdnNotice.description")}
+      action={<ContactDecoButton />}
     />
+  );
+}
+
+/**
+ * Off deco's CDN the only numbers left are the Web Vitals from Deco Analytics.
+ * A site registered there keeps them under a one-line note; any other would
+ * get a blank screen, so it gets the notice instead.
+ */
+function OffCdn({
+  analyticsSite,
+  children,
+}: {
+  analyticsSite?: string;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const status = useAnalyticsStatus(
+    org.slug,
+    { analyticsSite: analyticsSite ?? "" },
+    analyticsSite !== undefined,
+  );
+  if (analyticsSite !== undefined && status.isLoading) {
+    return <Skeleton className="h-64" />;
+  }
+  if (status.data?.registered !== true) return <OffCdnNotice />;
+  return (
+    <>
+      <p className="text-meta">{t("monitor.performance.offCdn")}</p>
+      {children}
+    </>
   );
 }
 
@@ -737,7 +811,9 @@ function ExternalVitals({ site }: { site: string }) {
       <EmptyState
         icon={<Globe01 className="size-5" />}
         title={t("mainPanelTabs.analyticsTab.statusError")}
-      />
+      >
+        <RetryButton onRetry={() => void status.refetch()} />
+      </EmptyState>
     );
   } else if (!status.data?.registered) {
     body = <ExternalEmpty />;
@@ -795,9 +871,12 @@ function TelemetryOrCdn({
 function CdnSitePerformance({
   projectId,
   project,
+  noTelemetry = false,
 }: {
   projectId: string;
   project: SiteProject | undefined;
+  /** A v8 site that sent nothing: off the CDN too, it is missing its token. */
+  noTelemetry?: boolean;
 }) {
   const t = useT();
   const { org } = useProjectContext();
@@ -806,10 +885,12 @@ function CdnSitePerformance({
   if (!site) {
     return (
       <Frame>
-        <EmptyState
-          icon={<Globe01 className="size-5" />}
+        <SkeletonNotice
+          shape="performance"
+          illustration={<FeedbackIllustration kind="noSite" />}
           title={t("mainPanelTabs.cdnTab.noSiteTitle")}
           description={t("mainPanelTabs.cdnTab.noSiteBody")}
+          action={<LinkSiteButton projectId={projectId} />}
         />
       </Frame>
     );
@@ -818,7 +899,14 @@ function CdnSitePerformance({
     <Frame>
       <CdnPerformance
         key={site}
+        projectId={projectId}
         base={`/api/${org.slug}/monitor/${encodeURIComponent(site)}`}
+        analyticsSite={project?.analyticsSite}
+        offCdnNotice={
+          noTelemetry ? (
+            <SiteTokenNotice shape="performance" projectId={projectId} />
+          ) : undefined
+        }
         after={(range) =>
           project && (
             <>
@@ -1019,29 +1107,42 @@ function OrgPerformance({
       (a, b) =>
         (b.summary?.total_requests ?? -1) - (a.summary?.total_requests ?? -1),
     );
-  // A project whose CDN read failed is left out; the error shows only when
-  // every read failed (the warehouse is down, not one project unreadable).
-  const rows = all.filter((r) => !r.error);
-  const serving = rows.filter((r) => (r.summary?.total_requests ?? 0) > 0);
+  // A project whose CDN read failed stays listed with the reason, and the
+  // totals leave it out; the whole screen is the error only when every read failed.
+  const unread = all.filter((r) => r.error);
+  const serving = all.filter(
+    (r) => !r.error && (r.summary?.total_requests ?? 0) > 0,
+  );
+  const unreadNote = unread.length > 0 && (
+    <p className="text-meta">
+      {t("monitor.performance.org.unread", {
+        count: unread.length,
+        projects: unread.map((r) => r.project.title).join(", "),
+      })}
+    </p>
+  );
 
   if (!loading && serving.length === 0) {
-    const failed = rows.length === 0 ? all.find((r) => r.error)?.error : null;
+    const failed = unread.length === all.length ? unread[0]?.error : null;
     return (
       <>
         {action}
         {failed ? (
-          <EmptyState
+          <ReadProblemState
+            error={failed}
             icon={<Globe01 className="size-5" />}
-            tone="error"
-            title={t("mainPanelTabs.cdnTab.errorTitle")}
-            description={failed.message}
+            shape="performance"
+            failedTitle={t("mainPanelTabs.cdnTab.errorTitle")}
           />
         ) : (
-          <EmptyState
-            icon={<Globe01 className="size-5" />}
-            title={t("monitor.performance.org.emptyTitle")}
-            description={t("monitor.performance.org.emptyDesc")}
-          />
+          <>
+            {unreadNote}
+            <EmptyState
+              icon={<Globe01 className="size-5" />}
+              title={t("monitor.performance.org.emptyTitle")}
+              description={t("monitor.performance.org.emptyDesc")}
+            />
+          </>
         )}
       </>
     );
@@ -1127,6 +1228,7 @@ function OrgPerformance({
           </div>
         </div>
       )}
+      {unreadNote}
       {sites.length > 0 && <StackedRequests sites={sites} />}
       <section className="surface shrink-0 overflow-hidden">
         <table className="w-full text-sm">
@@ -1150,7 +1252,7 @@ function OrgPerformance({
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => {
+            {all.map((row) => {
               const s = row.summary;
               const live = s && s.total_requests > 0;
               return (
@@ -1172,6 +1274,14 @@ function OrgPerformance({
                   {row.loading ? (
                     <td colSpan={4} className="px-4 py-2.5">
                       <Skeleton className="ml-auto h-5 w-48" />
+                    </td>
+                  ) : row.error ? (
+                    <td
+                      colSpan={4}
+                      className="text-meta px-4 py-2.5 text-right"
+                      title={row.error.message}
+                    >
+                      {readProblemShort(readProblem(row.error), t)}
                     </td>
                   ) : live ? (
                     <>

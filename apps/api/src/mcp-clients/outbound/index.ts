@@ -8,7 +8,7 @@
 import { getSettings } from "../../settings";
 import { getBaseUrl, getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
-import { shopifyIngestUrl } from "@/monitoring/order-platforms";
+import { platformIngestUrl } from "@/monitoring/order-platforms";
 import { resolveReportsMcpUrl } from "@/tools/reports/auth-client";
 import {
   type ConnectionEntity,
@@ -20,6 +20,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { buildRequestHeaders, sanitizeCustomHeaders } from "./headers";
 import { createClientPool } from "./client-pool";
+import { outboundFetchLimiter } from "./concurrency";
+import { withFetchDeadlines } from "./fetch-deadlines";
 import { internalizeMcpUrl } from "./internalize-url";
 import { createStdioTransport } from "./transport-stdio";
 import {
@@ -70,7 +72,8 @@ function isTrustedMcpTarget(url: string): boolean {
       resolveReportsMcpUrl(),
       settings.planDiagnosisMcpUrl,
       ingestUrl,
-      ingestUrl && shopifyIngestUrl(ingestUrl),
+      ingestUrl && platformIngestUrl(ingestUrl, "shopify"),
+      ingestUrl && platformIngestUrl(ingestUrl, "wake"),
     ].some((operator) => sameUrl(operator, "href", target))
   );
 }
@@ -221,10 +224,20 @@ export async function createOutboundClient(
           if (blocked) throw new Error(blocked);
           vettedOrigin = storedUrl.origin;
         }
-        const fetch = createGuardedRedirectFetch((url) =>
-          new URL(url).origin === vettedOrigin
-            ? Promise.resolve(null)
-            : guardRedirectTarget(url),
+        // Deadlines wrap the whole redirect chain; see fetch-deadlines.ts.
+        // Inside them, every fetch of the transport (tool calls, pings, SSE
+        // streams) takes a slot per connection, org and process (concurrency.ts).
+        // The limiter sees the deadline/cancel signal, so an aborted request
+        // frees its slot, and its deadline also bounds the time spent queued.
+        const fetch = withFetchDeadlines(
+          outboundFetchLimiter.wrap(
+            createGuardedRedirectFetch((url) =>
+              new URL(url).origin === vettedOrigin
+                ? Promise.resolve(null)
+                : guardRedirectTarget(url),
+            ),
+            { connectionId, organizationId: connection.organization_id },
+          ),
         );
 
         const headers = await buildRequestHeaders(connection, ctx, superUser);

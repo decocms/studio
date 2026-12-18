@@ -62,6 +62,11 @@ export interface MarkdownToAdfOptions {
    */
   header?: string;
   /**
+   * A paragraph appended verbatim, in italics, never parsed: the
+   * `via deco Studio, by <name>` line, whose name is tenant-supplied.
+   */
+  footer?: string;
+  /**
    * Image target, exactly as written in the markdown, → the attachment it was
    * uploaded as. A target that is absent from the map keeps today's behaviour:
    * a link, or its alt text when the target is not a usable URL.
@@ -101,6 +106,14 @@ export function markdownToAdf(
     { media: options.media ?? NO_MEDIA, allowMedia: true },
   );
   if (options.header) content.unshift(textParagraph(options.header));
+  if (options.footer) {
+    content.push({
+      type: "paragraph",
+      content: [
+        { type: "text", text: options.footer, marks: [{ type: "em" }] },
+      ],
+    });
+  }
   return {
     type: "doc",
     version: 1,

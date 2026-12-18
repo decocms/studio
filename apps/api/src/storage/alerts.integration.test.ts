@@ -216,6 +216,35 @@ describe("AlertStorage", () => {
     ).toBe(acked.alerts[0]?.id);
   });
 
+  test("bounds a list by when alerts were created, since included", async () => {
+    const ackedOn = async (i: number, day: string) => {
+      const a = await alerts.open({
+        ...drop(orgId, `conn_range_${i}`),
+        createdAt: new Date(`${day}T00:00:00Z`),
+      });
+      await alerts.ack(orgId, a!.id, userId);
+      return a!.id;
+    };
+    const first = await ackedOn(0, "2025-03-01");
+    const second = await ackedOn(1, "2025-03-02");
+    const third = await ackedOn(2, "2025-03-03");
+    const ours = [first, second, third];
+    const between = (since?: string, until?: string) =>
+      alerts
+        .list(orgId, { status: "acked", limit: 100, since, until })
+        .then((r) =>
+          r.alerts.map((a) => a.id).filter((id) => ours.includes(id)),
+        );
+    expect(
+      await between("2025-03-02T00:00:00Z", "2025-03-03T00:00:00Z"),
+    ).toEqual([second]);
+    expect(await between("2025-03-02T00:00:00Z")).toEqual([third, second]);
+    expect(await between(undefined, "2025-03-02T00:00:00Z")).toEqual([first]);
+    expect(
+      await between("2025-03-04T00:00:00Z", "2025-03-02T00:00:00Z"),
+    ).toEqual([]);
+  });
+
   test("opens a crossing once, whether re-judged or acked in between", async () => {
     const hour = new Date("2026-11-18T16:00:00Z");
     const crossing = {
@@ -238,6 +267,86 @@ describe("AlertStorage", () => {
     });
     expect(next).not.toBeNull();
     expect(next?.id).not.toBe(first!.id);
+  });
+
+  test("finds what an opener opened for the same time, acked or not", async () => {
+    const hour = new Date("2026-11-19T16:00:00Z");
+    const crossing = {
+      organizationId: orgId,
+      source: "site_traffic",
+      subjectId: "s2",
+      rule: "pageviews_drop",
+      title: "Pageviews on site are 70 % below expected since 13:00",
+      createdAt: hour,
+    };
+    expect(await alerts.openedAt(crossing)).toBeNull();
+    const opened = await alerts.openOnce(crossing);
+    expect((await alerts.openedAt(crossing))?.id).toBe(opened!.id);
+    await alerts.ack(orgId, opened!.id, userId);
+    expect((await alerts.openedAt(crossing))?.id).toBe(opened!.id);
+    for (const other of [
+      { createdAt: new Date("2026-11-19T17:00:00Z") },
+      { subjectId: "s3" },
+      { rule: "sessions_drop" },
+      { organizationId: otherOrg },
+    ]) {
+      expect(await alerts.openedAt({ ...crossing, ...other })).toBeNull();
+    }
+  });
+
+  test("keeps a subscriber's email filters and resets them on unsubscribe", async () => {
+    await sql`
+      INSERT INTO "member" (id, "organizationId", "userId", role, "createdAt")
+      VALUES ('mem_alerts_test', ${orgId}, ${userId}, 'member', ${new Date().toISOString()})
+    `.execute(database.db);
+    const none = { subscribed: false, onlyCritical: false };
+    expect(await alerts.getEmailSettings(orgId, userId)).toEqual(none);
+
+    await sql`
+      INSERT INTO alert_email_subscriptions (organization_id, user_id)
+      VALUES (${orgId}, ${userId})
+    `.execute(database.db);
+    // A row the previous release wrote gets every alert.
+    expect(await alerts.getEmailSettings(orgId, userId)).toEqual({
+      subscribed: true,
+      onlyCritical: false,
+    });
+
+    const filtered = { subscribed: true, onlyCritical: true };
+    await alerts.setEmailSettings(orgId, userId, filtered);
+    expect(await alerts.getEmailSettings(orgId, userId)).toEqual(filtered);
+    expect(await alerts.listEmailSubscribers([orgId])).toEqual([
+      {
+        organizationId: orgId,
+        email: `${userId}@example.com`,
+        onlyCritical: true,
+      },
+    ]);
+
+    await alerts.setEmailSettings(orgId, userId, {
+      subscribed: true,
+      onlyCritical: false,
+    });
+    expect(await alerts.getEmailSettings(orgId, userId)).toEqual({
+      subscribed: true,
+      onlyCritical: false,
+    });
+
+    await alerts.setEmailSettings(orgId, userId, filtered);
+    await alerts.setEmailSettings(orgId, userId, none);
+    expect(await alerts.getEmailSettings(orgId, userId)).toEqual(none);
+    expect(await alerts.listEmailSubscribers([orgId])).toEqual([]);
+  });
+
+  test("claims an unmailed alert with the rule email filters match on", async () => {
+    await alerts.open({ ...drop(orgId, "conn_claim"), rule: "card_failures" });
+    const claimed = await alerts.claimUnemailed(new Date(Date.now() - 60_000));
+    expect(
+      claimed.find(
+        (a) => a.organizationId === orgId && a.rule === "card_failures",
+      ),
+    ).toMatchObject({ orgName: orgId });
+    expect(await alerts.claimUnemailed(new Date(0))).toEqual([]);
   });
 
   test("goes with its organization", async () => {

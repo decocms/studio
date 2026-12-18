@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { buildAlertEmail } from "./alert-email";
+import { buildAlertEmail, subscriberWantsAlert } from "./alert-email";
 
 const opts = {
   orgName: "Animale",
@@ -42,5 +42,22 @@ describe("buildAlertEmail", () => {
     expect(html).toContain("&lt;b&gt;A&amp;B&lt;/b&gt;");
     expect(html).not.toContain("<b>A&B</b>");
     expect(html).not.toContain("Open the chart");
+  });
+});
+
+describe("subscriberWantsAlert", () => {
+  const critical = { rule: "orders_drop" };
+  const warning = { rule: "visitors_drop" };
+
+  it("lets every alert through without the filter", () => {
+    const all = { onlyCritical: false };
+    expect(subscriberWantsAlert(all, critical)).toBe(true);
+    expect(subscriberWantsAlert(all, warning)).toBe(true);
+  });
+
+  it("keeps only critical alerts when asked", () => {
+    const onlyCritical = { onlyCritical: true };
+    expect(subscriberWantsAlert(onlyCritical, critical)).toBe(true);
+    expect(subscriberWantsAlert(onlyCritical, warning)).toBe(false);
   });
 });

@@ -13,7 +13,7 @@ export const projects = {
 
   "projects.card.updated": "Atualizado {time}",
 
-  "projects.empty.title": "Seu comércio, um projeto por vez",
+  "projects.empty.title": "Seu negócio, um projeto por vez",
   "projects.empty.description":
     "Um site, um app, uma loja. Cada um com suas conexões, seu relatório e seu quadro.",
   "projects.empty.readOnly": "Peça a um admin para criar o primeiro projeto.",
