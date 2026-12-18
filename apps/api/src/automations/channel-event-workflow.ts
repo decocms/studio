@@ -9,10 +9,12 @@
  *      returns the messages never offered (`offered_at`) and hand-overs.
  *      Tried again while it fails in a way that passes (`store`).
  *   2. `offer`: those to the `channel_message` triggers, each claim and
- *      placement in one transaction, then each segment's pump started, as
- *      the in-place ingestion does (`offerIngestedMessages`); marked
- *      offered once every trigger decided them. Failures are offered again
- *      after a durable sleep; a claimed message isn't placed twice.
+ *      placement in one transaction (`offerIngestedMessages`); marked
+ *      offered once every trigger decided them. The step records the turns
+ *      it placed (`placingTurns`), and the run debounces each segment's turn
+ *      in a workflow of its own (`debounceSegmentTurn`). Failures are
+ *      offered again after a durable sleep; a claimed message isn't placed
+ *      twice.
  *   3. `tidy`: people's pictures and the folders of deleted messages, also
  *      after an offer that never settles.
  *
@@ -23,6 +25,7 @@
 import { DBOS, Error as DBOSError } from "@dbos-inc/dbos-sdk";
 import { exponentialBackoffWithJitter } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
+import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import { CHANNEL_EVENTS_QUEUE } from "@/dispatch-queue/queue-names";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
@@ -38,7 +41,10 @@ import type { InsertedMessage } from "@/storage/channels";
 import {
   channelMessageDispatch,
   offerIngestedMessages,
+  type SegmentDebounce,
 } from "./channel-message";
+import { debounceSegmentTurn } from "./channel-segment-turn";
+import { placingTurns } from "./channel-step-turns";
 
 export interface ChannelEventInput {
   connectionId: string;
@@ -306,11 +312,14 @@ export function neverStores(err: unknown): boolean {
  *  waited out like a store's. */
 const OFFER_ROUNDS = 3;
 
-/** Offer the stored messages and start their segments' pumps, again while
- *  some of it fails, for `OFFER_ROUNDS`. A hand-over's answer is set after
- *  each offer: null while one is not settled (a failure on it, in this
- *  round, leaves it so), never "none took it" beside a take a later round
- *  makes. One still unsettled after the last round is logged and left
+/** Offer the stored messages and debounce their segments' turns, again
+ *  while some of it fails, for `OFFER_ROUNDS`. A hand-over's answer is set
+ *  after each offer, before any debounce: null while one is not settled (a
+ *  failure on it, in this round, leaves it so), never "none took it" beside
+ *  a take a later round makes. Every round's turns are debounced: one
+ *  placed in a later round joins (or reopens) its segment's debouncer. One
+ *  whose debounce fails stays placed, for the sweep
+ *  (`channelSegmentSweepWorkflow`). One still unsettled after the last round is logged and left
  *  unoffered, for the next batch, resend or hub copy that carries it; a
  *  hand-over's answer stays null, so the worker gets a 503 and resends. */
 async function offer(
@@ -319,18 +328,31 @@ async function offer(
 ): Promise<void> {
   for (let round = 1; ; round++) {
     let offered: Offered;
+    let turns: SegmentDebounce[];
     try {
-      offered = await DBOS.runStep(() => offerStep(stored, receivedAt), {
-        name: "offer",
-      });
+      ({ result: offered, turns } = await DBOS.runStep(
+        placingTurns(() => offerStep(stored, receivedAt)),
+        { name: "offer" },
+      ));
     } catch (err) {
       console.error("[automations] channel_message offer failed", err);
       offered = { handed: null, failed: true };
+      turns = [];
     }
     if (stored.handsOver) {
       await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, {
         handed: offered.handed,
       });
+    }
+    for (const turn of turns) {
+      try {
+        await debounceSegmentTurn(turn);
+      } catch (err) {
+        console.error(
+          `[automations] channel segment ${turn.segmentId} turn not debounced; the sweep debounces it`,
+          err,
+        );
+      }
     }
     if (!offered.failed) return;
     if (round >= OFFER_ROUNDS) {
@@ -378,6 +400,66 @@ export async function startChannelEvent(
     enqueueOptions: { queuePartitionKey: input.connectionId },
   })(input);
   return handle.workflowID;
+}
+
+/** A run of an earlier version left this long is stranded: a pod of its
+ *  version dequeues one in about a second, or runs it for at most the
+ *  store's retries. */
+const STRANDED_ENQUEUED_MS = 2 * 60_000;
+const STRANDED_PENDING_MS = RETRY_FOR_MS + 15 * 60_000;
+
+/**
+ * Start again, under this version, the runs of an earlier version no pod
+ * will run, then cancel them. A pod dequeues only its own version's runs,
+ * so in a rollout that changes `DBOS_WORKFLOW_VERSION` a run enqueued by a
+ * pod of the old version after the last old worker left (or handed off by
+ * it at shutdown) would stay ENQUEUED: its batch was answered 200, and the
+ * run's input is its only copy. Every step is idempotent, so a run started
+ * again while the old one still runs stores and offers nothing twice; a
+ * hand-over's route stopped waiting long ago (503, and the worker resent
+ * it). Called from the sweep's workflow body (`channelSegmentSweepWorkflow`).
+ */
+export async function restartStrandedChannelEvents(): Promise<void> {
+  if (!registered) return;
+  const stranded = await DBOS.runStep(
+    async () => {
+      const now = Date.now();
+      const runs = await DBOS.listWorkflows({
+        workflowName: "channelEventWorkflow",
+        queueName: CHANNEL_EVENTS_QUEUE,
+        status: ["ENQUEUED", "PENDING"],
+        endTime: new Date(now - STRANDED_ENQUEUED_MS).toISOString(),
+        loadInput: true,
+      });
+      return runs
+        .filter(
+          (w) =>
+            Number(w.applicationVersion) < Number(DBOS_WORKFLOW_VERSION) &&
+            (w.status === "ENQUEUED" ||
+              w.createdAt < now - STRANDED_PENDING_MS),
+        )
+        .map((w) => ({
+          workflowID: w.workflowID,
+          input: (w.input as [ChannelEventInput] | undefined)?.[0],
+        }));
+    },
+    { name: "strandedChannelEvents" },
+  );
+  for (const { workflowID, input } of stranded) {
+    if (!input) continue;
+    await DBOS.startWorkflow(registered, {
+      queueName: CHANNEL_EVENTS_QUEUE,
+      enqueueOptions: { queuePartitionKey: input.connectionId },
+    })(input);
+    await DBOS.runStep(() => DBOS.cancelWorkflow(workflowID), {
+      name: "cancelStrandedChannelEvent",
+    });
+  }
+  if (stranded.length > 0) {
+    console.warn(
+      `[channels] started again ${stranded.length} channel event runs of an earlier version that no pod would run`,
+    );
+  }
 }
 
 /** A hand-over's answer, or null when none came within `timeoutMs`. */

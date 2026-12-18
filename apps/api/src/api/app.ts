@@ -288,10 +288,11 @@ import {
   setChannelMessageDispatcher,
 } from "@/automations/channel-message";
 import {
-  registerChannelSegmentPumpWorkflow,
-  setChannelSegmentPumpRuntime,
-  startChannelSegmentPump,
-} from "@/automations/channel-segment-pump";
+  debounceSegmentTurn,
+  registerChannelSegmentTurnWorkflow,
+  setChannelSegmentTurnRuntime,
+  sweepChannelSegments,
+} from "@/automations/channel-segment-turn";
 import {
   registerChannelEventWorkflow,
   setChannelEventRuntime,
@@ -2267,7 +2268,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerJiraChannelWorkflow();
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
-  registerChannelSegmentPumpWorkflow();
+  registerChannelSegmentTurnWorkflow();
   registerChannelEventWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
@@ -2311,26 +2312,23 @@ export async function createApp(options: CreateAppOptions = {}) {
     automationEventDispatcher.dispatchAlertOpened(alert),
   );
   // `channel_message` starters: ingestion places matched messages in their
-  // segments, and each segment's pump delivers a debounced turn to its thread.
+  // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
   setChannelEventRuntime({ db: database.db });
-  setChannelSegmentPumpRuntime({
+  setChannelSegmentTurnRuntime({
     segments: channelSegments,
+    channels: new ChannelsStorage(database.db),
     automations: automationsStorage,
     studioContextFactory: automationContextFactory,
     dexId: () => dexUserId(database.db),
     noticeDropped: (segmentId, turnId, taken) =>
       noticeDmTurn(dmNotice, { segmentId }, turnId, taken),
-    systemDatabaseUrl: withSslmode(
-      getSettings().databaseUrl,
-      getSettings().databasePgSsl,
-    ),
   });
   const channelsForShares = new ChannelsStorage(database.db);
   setChannelMessageDispatcher({
     automations: automationsStorage,
     segments: channelSegments,
-    startPump: startChannelSegmentPump,
+    debounceTurn: debounceSegmentTurn,
     markOffered: (messages) => channelsForShares.markOffered(messages),
     dexId: () => dexUserId(database.db),
     transaction: (fn) =>
@@ -2891,11 +2889,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     // the one thing an in-process token bucket could never be.
     await DBOS.registerQueue(GITHUB_READS_QUEUE, GITHUB_READS_QUEUE_PARAMS);
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
-    // One pump per channel segment at a time; none waits on another segment.
+    // One turn per channel segment at a time; none waits on another segment.
     // Partitioned by segment, not by org: an org partition would let two
-    // pumps of one segment deliver at once. What one org can put here is
+    // turns of one segment deliver at once. What one org can put here is
     // bounded before the enqueue instead: no new segment or turn past its
-    // hourly caps (`storage/channel-segments.ts`), so no pump starts.
+    // hourly caps (`storage/channel-segments.ts`).
     await DBOS.registerQueue(CHANNEL_SEGMENTS_QUEUE, {
       partitionQueue: true,
       concurrency: 1,
@@ -2911,6 +2909,11 @@ export async function createApp(options: CreateAppOptions = {}) {
       concurrency: 4,
     });
     setChannelEventStarter(startChannelEvent);
+    // What a dead process left (a debouncer holding its segment, messages
+    // placed but not debounced) goes now, not at the sweep's next run.
+    void sweepChannelSegments({ atBoot: true }).catch((err) =>
+      console.error("[automations] channel segment sweep failed", err),
+    );
     // One run per Jira issue at a time: an older read never lands last.
     await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
       partitionQueue: true,

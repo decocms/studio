@@ -33,6 +33,7 @@ import {
 import {
   CHANNEL_SEGMENT_CAPS,
   ChannelSegmentsStorage,
+  type TurnRange,
 } from "../storage/channel-segments";
 import {
   type ChannelEvent,
@@ -63,28 +64,45 @@ import { defaultKeyHasher } from "@better-auth/api-key";
 import {
   deliverTurn,
   dropStep,
-  setChannelSegmentPumpRuntime,
+  setChannelSegmentTurnRuntime,
   turnMessages,
-} from "./channel-segment-pump";
+} from "./channel-segment-turn";
 import {
   type ChannelMessageDeps,
   channelMessageConfig,
+  channelMessageEventKey,
   dispatchChannelMessages,
   listeningConnections,
-  type PumpInput,
-  pumpWorkflowId,
+  type SegmentDebounce,
   setChannelMessageDispatcher,
 } from "./channel-message";
 
 const ORG = "org_1";
+
+/** What a turn's `take` hands it: what it took, or (nothing left) a range
+ *  of nothing. */
+async function took(
+  segments: ChannelSegmentsStorage,
+  segmentId: string,
+): Promise<TurnRange> {
+  const taken = await segments.take(segmentId, 50, LONG_AGO);
+  return taken?.through
+    ? { after: taken.after, through: taken.through }
+    : { after: null, through: { at: new Date(0).toISOString(), id: "" } };
+}
+/** A debounced turn: its segment and the first message it had pending. */
+const turnKey = (t: SegmentDebounce) => `${t.segmentId}:${t.firstMessageId}`;
 const MINUTE = 60_000;
+
+/** Nothing placed in these tests is too old to take. */
+const LONG_AGO = new Date(0);
 
 describe("channel_message triggers (real Postgres)", () => {
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
-  let pumps: PumpInput[];
+  let pumps: SegmentDebounce[];
   let deps: ChannelMessageDeps;
   let n = 0;
 
@@ -102,7 +120,7 @@ describe("channel_message triggers (real Postgres)", () => {
     deps = {
       automations,
       segments,
-      startPump: async (pump) => {
+      debounceTurn: async (pump) => {
         pumps.push(pump);
       },
       markOffered: (messages) => channels.markOffered(messages),
@@ -170,7 +188,7 @@ describe("channel_message triggers (real Postgres)", () => {
   const dispatch = (messages: InsertedMessage[], now: number) =>
     dispatchChannelMessages(deps, ORG, "whatsapp", messages, now);
 
-  const distinctPumps = () => new Set(pumps.map(pumpWorkflowId));
+  const distinctPumps = () => new Set(pumps.map(turnKey));
 
   it("a burst in one conversation opens one segment and one pump", async () => {
     const connection = await connect();
@@ -223,10 +241,7 @@ describe("channel_message triggers (real Postgres)", () => {
       );
     }
     expect(distinctPumps()).toEqual(
-      new Set([
-        pumpWorkflowId(first!),
-        pumpWorkflowId({ ...first!, firstMessageId: "m-2" }),
-      ]),
+      new Set([turnKey(first!), turnKey({ ...first!, firstMessageId: "m-2" })]),
     );
     expect(
       (await segments.undelivered(first!.segmentId, 50)).map((m) => m.id),
@@ -261,10 +276,14 @@ describe("channel_message triggers (real Postgres)", () => {
     const base = Date.now();
     const message = inserted(connection.id, "m-1", base, 0);
     await dispatch([message], base);
-    // The forwarder's copy, or a replay of the batch: placed once, its
-    // pump (the same one) started again while it is undelivered.
+    // The forwarder's copy, or a replay of the batch: placed once; before a
+    // turn delivers it, it debounces the same segment (one debouncer).
     await dispatch([message], base + 1000);
-    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    expect(pumps).toHaveLength(2);
+    expect(pumps[1]).toEqual(pumps[0]!);
+    expect(
+      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-1"]);
     expect(
       await database.db
         .selectFrom("channel_segment_messages")
@@ -272,6 +291,62 @@ describe("channel_message triggers (real Postgres)", () => {
         .where("message_id", "=", "m-1")
         .execute(),
     ).toHaveLength(1);
+  });
+
+  it("claims and places a message in one transaction: a placement that fails leaves no claim, and the next offer takes it", async () => {
+    const connection = await connect();
+    const { id: triggerId } = await trigger();
+    let fail = true;
+    class PlaceFails extends ChannelSegmentsStorage {
+      override async place(
+        ...args: Parameters<ChannelSegmentsStorage["place"]>
+      ) {
+        if (fail) throw new Error("placement failed");
+        return super.place(...args);
+      }
+    }
+    const atomic: ChannelMessageDeps = {
+      ...deps,
+      transaction: (fn) =>
+        database.db.transaction().execute((trx) =>
+          fn({
+            automations: createAutomationsStorage(trx),
+            segments: new PlaceFails(trx),
+          }),
+        ),
+    };
+    const base = Date.now();
+    const message = inserted(connection.id, "m-1", base, 0);
+    const key = channelMessageEventKey(message);
+
+    expect(
+      await dispatchChannelMessages(atomic, ORG, "whatsapp", [message], base),
+    ).toEqual([]);
+    expect(await automations.triggerFired(triggerId, key)).toBe(false);
+
+    fail = false;
+    const [turn, ...others] = await dispatchChannelMessages(
+      atomic,
+      ORG,
+      "whatsapp",
+      [message],
+      base,
+    );
+    expect(others).toEqual([]);
+    expect(turn?.firstMessageId).toBe("m-1");
+    expect(await automations.triggerFired(triggerId, key)).toBe(true);
+    // Offered again before a turn delivered it (a retried offer that ended
+    // before it debounced): placed once, its turn debounced again.
+    expect(
+      await dispatchChannelMessages(atomic, ORG, "whatsapp", [message], base),
+    ).toEqual([turn!]);
+    const pending = await segments.undelivered(turn!.segmentId, 50);
+    expect(pending.map((m) => m.id)).toEqual(["m-1"]);
+    // Once delivered, a copy is nothing.
+    await segments.markDelivered(turn!.segmentId, pending[0]!.cursor);
+    expect(
+      await dispatchChannelMessages(atomic, ORG, "whatsapp", [message], base),
+    ).toEqual([]);
   });
 
   it("skips old messages, unaddressed ones, and those past the rate", async () => {
@@ -345,11 +420,10 @@ describe("channel_message triggers (real Postgres)", () => {
       { id: "m-1", text: "hello there (edited)", authorId: "u-1" },
       { id: "m-2", text: "hello there" },
     ]);
-    expect(await segments.pumpSegment(pump!.segmentId)).toMatchObject({
+    expect(await segments.turnSegment(pump!.segmentId)).toMatchObject({
       connectionId: connection.id,
       conversationId: "group-1",
       threadId: null,
-      firstPendingAt: expect.any(Date),
     });
   });
 
@@ -446,7 +520,7 @@ describe("channel_message triggers (real Postgres)", () => {
     expect(pumps).toHaveLength(cases.length);
     const bound = await Promise.all(
       pumps.map(async (p) => {
-        const segment = await segments.pumpSegment(p.segmentId);
+        const segment = await segments.turnSegment(p.segmentId);
         const config = await automations.findTriggerById(segment!.triggerId!);
         return [JSON.parse(config!.params!).thread_id, segment!.threadId];
       }),
@@ -463,7 +537,7 @@ describe("channel_message triggers (real Postgres)", () => {
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
     const segmentId = pumps[0]!.segmentId;
-    expect((await segments.pumpSegment(segmentId))?.threadId).toBeNull();
+    expect((await segments.turnSegment(segmentId))?.threadId).toBeNull();
 
     const now = new Date().toISOString();
     await database.db
@@ -484,7 +558,7 @@ describe("channel_message triggers (real Postgres)", () => {
       .execute();
     await dispatch([inserted(connection.id, "m-2", base, 1000)], base + 1000);
     expect(pumps.at(-1)?.segmentId).toBe(segmentId);
-    expect((await segments.pumpSegment(segmentId))?.threadId).toBe("thrd_late");
+    expect((await segments.turnSegment(segmentId))?.threadId).toBe("thrd_late");
 
     // A thread bound to the segment is never replaced.
     await database.db
@@ -493,7 +567,7 @@ describe("channel_message triggers (real Postgres)", () => {
       .where("id", "=", segmentId)
       .execute();
     const automation = await automations.findById(
-      (await segments.pumpSegment(segmentId))!.automationId,
+      (await segments.turnSegment(segmentId))!.automationId,
       ORG,
     );
     const own = await automations.createAutomationRunThread(
@@ -503,7 +577,7 @@ describe("channel_message triggers (real Postgres)", () => {
     );
     await segments.bindThread(segmentId, own);
     await dispatch([inserted(connection.id, "m-3", base, 2000)], base + 2000);
-    expect((await segments.pumpSegment(segmentId))?.threadId).toBe(own);
+    expect((await segments.turnSegment(segmentId))?.threadId).toBe(own);
   });
 
   it("a segment keeps the first thread bound to it, and moves its delivery forward only", async () => {
@@ -684,19 +758,18 @@ describe("channel_message triggers (real Postgres)", () => {
 
   describe("a turn the pump drops", () => {
     const runtime = (contextOf: () => Promise<StudioContext | null>) =>
-      setChannelSegmentPumpRuntime({
+      setChannelSegmentTurnRuntime({
         segments,
+        channels,
         automations,
         studioContextFactory: contextOf as never,
-        systemDatabaseUrl: "",
         noticeDropped: (segmentId, turnId, taken) =>
           noticeDmTurn(noticeDeps, { segmentId }, turnId, taken),
       });
-    const pump = (segmentId: string, dm?: PumpInput["dm"]) => ({
+    const pump = (segmentId: string) => ({
       organizationId: ORG,
       segmentId,
       firstMessageId: "m-1",
-      ...(dm ? { dm } : {}),
     });
     /** What the dispatch carries when Dex's DM automation takes a hand-over. */
     const taken = {
@@ -709,7 +782,9 @@ describe("channel_message triggers (real Postgres)", () => {
       const { automation, segmentId } = await dexDm();
       await automations.update(automation.id, ORG, { active: false });
       runtime(async () => null);
-      expect(await deliverTurn(pump(segmentId))).toEqual({
+      expect(
+        await deliverTurn(pump(segmentId), await took(segments, segmentId)),
+      ).toEqual({
         skipped: "automation_off",
       });
       expect(noticed).toEqual([notice]);
@@ -719,7 +794,9 @@ describe("channel_message triggers (real Postgres)", () => {
     it("tells the founder when the chat can't be read as Dex", async () => {
       const { segmentId } = await dexDm();
       runtime(async () => null);
-      expect(await deliverTurn(pump(segmentId))).toEqual({
+      expect(
+        await deliverTurn(pump(segmentId), await took(segments, segmentId)),
+      ).toEqual({
         skipped: "channel_unreadable",
       });
       expect(noticed).toEqual([notice]);
@@ -728,10 +805,7 @@ describe("channel_message triggers (real Postgres)", () => {
     it("tells the founder when its delivery failed for good", async () => {
       const { segmentId } = await dexDm();
       runtime(async () => null);
-      expect(await dropStep(pump(segmentId))).toEqual({
-        skipped: "failed",
-        next: null,
-      });
+      await dropStep(pump(segmentId), await took(segments, segmentId));
       expect(noticed).toEqual([notice]);
       expect(await segments.undelivered(segmentId, 50)).toEqual([]);
     });
@@ -739,34 +813,60 @@ describe("channel_message triggers (real Postgres)", () => {
     it("tells nothing for an automation that is not Dex's DM one", async () => {
       const { segmentId } = await dexDm({ createdBy: "user_1" });
       runtime(async () => null);
-      await deliverTurn(pump(segmentId));
+      await deliverTurn(pump(segmentId), await took(segments, segmentId));
       expect(noticed).toEqual([]);
     });
 
-    it("tells the founder when Dex's DM automation or its trigger was deleted meanwhile, where it took the message", async () => {
+    it("tells the founder when Dex's DM automation or its trigger was deleted meanwhile, where its hand-over said", async () => {
+      /** Dex's DM automation took a hand-over into the segment. */
+      const handedOver = (segmentId: string, dm: typeof taken) =>
+        segments.markHandedOver(`test:${segmentId}`, {
+          triggerId: "trigger-dm",
+          pump: { organizationId: ORG, segmentId, firstMessageId: "m-1", dm },
+        });
       const { automation, segmentId } = await dexDm();
+      await handedOver(segmentId, taken);
       runtime(async () => null);
       await database.db
         .deleteFrom("automation_triggers")
         .where("automation_id", "=", automation.id)
         .execute();
-      expect(await deliverTurn(pump(segmentId, taken))).toEqual({
+      expect(
+        await deliverTurn(pump(segmentId), await took(segments, segmentId)),
+      ).toEqual({
         skipped: "automation_off",
       });
       expect(noticed).toEqual([notice]);
 
       const other = await dexDm();
+      await handedOver(other.segmentId, taken);
       await automations.delete(other.automation.id, ORG);
       noticed.length = 0;
-      expect(await deliverTurn(pump(other.segmentId, taken))).toEqual({
+      expect(
+        await deliverTurn(
+          pump(other.segmentId),
+          await took(segments, other.segmentId),
+        ),
+      ).toEqual({
         skipped: "segment_gone",
       });
       expect(noticed).toEqual([notice]);
-      // Without what the dispatch carried (a pump of an earlier release, or
-      // not Dex's), nothing is told.
+      // Without a hand-over into the segment (an earlier release's take),
+      // or one not Dex's, nothing is told.
       noticed.length = 0;
-      await deliverTurn(pump(other.segmentId));
-      await deliverTurn(pump(other.segmentId, { ...taken, userId: "user_1" }));
+      const bare = await dexDm();
+      await automations.delete(bare.automation.id, ORG);
+      await deliverTurn(
+        pump(bare.segmentId),
+        await took(segments, bare.segmentId),
+      );
+      const notDex = await dexDm();
+      await handedOver(notDex.segmentId, { ...taken, userId: "user_1" });
+      await automations.delete(notDex.automation.id, ORG);
+      await deliverTurn(
+        pump(notDex.segmentId),
+        await took(segments, notDex.segmentId),
+      );
       expect(noticed).toEqual([]);
     });
   });
@@ -978,7 +1078,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
   let organizationSettings: OrganizationSettingsStorage;
-  let pumps: PumpInput[];
+  let pumps: SegmentDebounce[];
   let pumpFails = false;
   let dexFails = false;
   let dexMissing = false;
@@ -1044,7 +1144,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
             ? Promise.reject(new Error("db hiccup"))
             : segments.handedOver(...a),
       }) as ChannelSegmentsStorage,
-      startPump: async (pump) => {
+      debounceTurn: async (pump) => {
         if (pumpFails) throw new Error("queue down");
         pumps.push(pump);
       },
@@ -1241,7 +1341,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     const [pump] = pumps;
     expect(pump?.organizationId).toBe(SHARED_ORG);
     expect(pump?.firstMessageId).toBe("m-in");
-    expect(await segments.pumpSegment(pump!.segmentId)).toMatchObject({
+    expect(await segments.turnSegment(pump!.segmentId)).toMatchObject({
       organizationId: SHARED_ORG,
       connectionId: shared.connectionId,
       conversationId: "group-1",
@@ -1396,7 +1496,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
         } as ChannelEvent,
       ],
     );
-    expect(new Set(pumps.map(pumpWorkflowId)).size).toBe(1);
+    expect(new Set(pumps.map(turnKey)).size).toBe(1);
     expect(
       (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
     ).toEqual(["m-said"]);
@@ -1503,7 +1603,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(pumps).toHaveLength(1);
     const [pump] = pumps;
     expect(pump?.organizationId).toBe(SHARED_ORG);
-    expect(await segments.pumpSegment(pump!.segmentId)).toMatchObject({
+    expect(await segments.turnSegment(pump!.segmentId)).toMatchObject({
       connectionId: shared.connectionId,
       conversationId: DM,
       threadId,
@@ -1674,7 +1774,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(await say("m-1", handed)).toBe(1);
     expect(await say("m-1", {})).toBeUndefined();
     // The retry starts the same pump again: one, in the mapped org.
-    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
     expect(pumps.map((p) => p.organizationId)).toEqual([
       SHARED_ORG,
       SHARED_ORG,
@@ -1686,7 +1786,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       userId: "user_dex",
     });
     const segmentId = pumps[0]!.segmentId;
-    expect(await segments.pumpSegment(segmentId)).toMatchObject({
+    expect(await segments.turnSegment(segmentId)).toMatchObject({
       connectionId: mapped.connectionId,
       threadId: kept,
     });
@@ -1708,13 +1808,13 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(
       await say("m-2", { agent_thread_id: fresh, handed_over: true }),
     ).toBe(1);
-    expect(await segments.pumpSegment(segmentId)).toMatchObject({
+    expect(await segments.turnSegment(segmentId)).toMatchObject({
       threadId: fresh,
     });
     // A late retry of the first, still naming the old thread, doesn't move
     // it back.
     expect(await say("m-1", handed)).toBe(1);
-    expect(await segments.pumpSegment(segmentId)).toMatchObject({
+    expect(await segments.turnSegment(segmentId)).toMatchObject({
       threadId: fresh,
     });
 
@@ -1736,7 +1836,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       await say("m-3", { agent_thread_id: fresh, handed_over: true }),
     ).toBe(1);
     expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
-    expect(await segments.pumpSegment(pumps[0]!.segmentId)).toMatchObject({
+    expect(await segments.turnSegment(pumps[0]!.segmentId)).toMatchObject({
       connectionId: left.connectionId,
       threadId: own,
     });
@@ -1840,7 +1940,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(await say("m-1", { handed_over: true })).toBe(1);
     expect(await say("m-1", { handed_over: true })).toBe(1);
     // One take, one pump (started again by the retry), one segment.
-    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
     const takes = await database.db
       .selectFrom("channel_handovers")
       .select("trigger_id")
@@ -1896,7 +1996,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     // second decides afresh and takes it.
     await expect(first).rejects.toThrow("not settled");
     expect(await second).toBe(1);
-    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
   });
 
   it("a hand-over whose trigger throws inside its transaction is never answered 'none took it'; the retry takes it, once", async () => {
@@ -1938,7 +2038,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     await mapTo(OTHER_ORG);
     pumps.length = 0;
     expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps.map(pumpWorkflowId)).toEqual([pumpWorkflowId(first!)]);
+    expect(pumps.map(turnKey)).toEqual([turnKey(first!)]);
     // The other org's Dex takes what is new.
     expect(await say("m-2", { handed_over: true })).toBe(1);
     expect(pumps.at(-1)?.dm?.connectionId).toBe(left.connectionId);
@@ -1959,18 +2059,21 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   });
 
   /** The pump run for real, recording what it would tell the founder. */
-  const runPump = async (pump: PumpInput) => {
+  const runPump = async (pump: SegmentDebounce) => {
     const told: unknown[] = [];
-    setChannelSegmentPumpRuntime({
+    setChannelSegmentTurnRuntime({
       segments,
+      channels,
       automations,
       studioContextFactory: (async () => null) as never,
-      systemDatabaseUrl: "",
       noticeDropped: async (_segment, _turn, taken) => {
         told.push(taken);
       },
     });
-    return { outcome: await deliverTurn(pump), told };
+    return {
+      outcome: await deliverTurn(pump, await took(segments, pump.segmentId)),
+      told,
+    };
   };
 
   it("a hand-over taken stays taken once Dex's trigger is deleted, and the founder is told its turn won't run", async () => {
@@ -2166,7 +2269,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     // Past the rate: not taken, nor on a retry.
     expect(await say("m-2", { handed_over: true })).toBe(0);
     expect(await say("m-2", { handed_over: true })).toBe(0);
-    expect([...new Set(pumps.map(pumpWorkflowId))]).toHaveLength(1);
+    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
   });
 
   it("what fails after a hand-over is dispatched doesn't fail its answer", async () => {
@@ -2266,7 +2369,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       THIRD_ORG,
       THIRD_ORG,
     ]);
-    expect(await segments.pumpSegment(pumps[0]!.segmentId)).toMatchObject({
+    expect(await segments.turnSegment(pumps[0]!.segmentId)).toMatchObject({
       threadId: own,
     });
   });
