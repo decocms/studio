@@ -149,6 +149,8 @@ export const channels = {
   "channels.chat.allowlistModeAuthor": "Whoever wrote the line",
   "channels.chat.allowlistModeAuthorDescription":
     "The bot answers a line when its author is at one of these domains, whoever else is in the room.",
+  "channels.chat.allowlistRoomNoReader":
+    "With more than 10 domains, Studio checks the room with the reader's login. Connect a reader first: without one, the bot answers no one.",
   "channels.chat.allowlistRoomHint":
     "Studio asks deco.chat with the bot's token (up to 10 domains), or with the reader's login when deco.chat can't say. When neither can tell, the bot doesn't answer and says why in the room, at most once a minute.",
   "channels.chat.allowlistHint":

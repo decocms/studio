@@ -22,6 +22,7 @@
  * deco.chat's short error and the HTTP status only.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
 import { ChannelRefusal } from "../refusal";
 import { hmacSha256Matches } from "./webhook";
 
@@ -172,6 +173,10 @@ export async function botAck(
 /** The most domains deco.chat's members route takes in one call. */
 export const MAX_MEMBER_DOMAINS = 10;
 
+const MembersAnswer = z.object({ all_match: z.boolean() });
+/** Every member must be an email: anything else makes the room unreadable. */
+const RoomMembers = z.object({ members: z.array(z.string()) });
+
 /**
  * Whether the room has at least one person and every person has an email at
  * one of `domains` (`GET /bot/:id/rooms/:room/members?domains=`). deco.chat
@@ -193,13 +198,11 @@ export async function botRoomAllMatch(
     timeoutMs,
   });
   if (!r.ok) throw await refusal(r, "the members check");
-  const body = (await r.json().catch(() => null)) as {
-    all_match?: unknown;
-  } | null;
-  if (typeof body?.all_match !== "boolean") {
+  const body = MembersAnswer.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
     throw new Error("deco.chat's members check gave no answer.");
   }
-  return body.all_match;
+  return body.data.all_match;
 }
 
 /** A message as `GET /api/books/:room/messages` returns it (what is read of it). */
@@ -331,7 +334,7 @@ export async function readPeople(
 /**
  * The emails of the room's members, from its snapshot
  * (`GET /api/books/:room/room`), as the reader reads it. Throws when the
- * snapshot has no member list.
+ * snapshot has no member list, or one with anything but emails in it.
  */
 export async function readMemberEmails(
   accessToken: string,
@@ -346,13 +349,11 @@ export async function readMemberEmails(
     }),
     "the room",
   );
-  const body = (await r.json().catch(() => null)) as {
-    members?: unknown;
-  } | null;
-  if (!Array.isArray(body?.members)) {
+  const body = RoomMembers.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
     throw new Error("deco.chat's room snapshot has no member list.");
   }
-  return body.members.filter((e): e is string => typeof e === "string");
+  return body.data.members;
 }
 
 /** The ids of the bots installed in the room (`GET /api/books/:room/bots`). */
