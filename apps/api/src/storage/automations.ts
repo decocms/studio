@@ -11,6 +11,7 @@
  */
 
 import { type Kysely, sql } from "kysely";
+import { CHANNEL_MESSAGE_EVENT } from "@decocms/shared/automations/channel-event";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
 import type {
@@ -146,9 +147,9 @@ export interface AutomationsStorage {
   findActiveAlertOpenedTriggers(
     organizationId: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
-  /** Active `channel_message` triggers of the org's automations; never a
-   *  built-in's. */
-  /** One organization's, or several organizations' in one query. */
+  /** Active message starters of the org's automations: `channel_message`
+   *  triggers and `channel_event` ones on `message`; never a built-in's.
+   *  One organization's, or several organizations' in one query. */
   findActiveChannelMessageTriggers(
     organizationId: string | string[],
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
@@ -762,7 +763,15 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "t.created_at",
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
-      .where("t.type", "=", "channel_message")
+      .where((eb) =>
+        eb.or([
+          eb("t.type", "=", "channel_message"),
+          eb.and([
+            eb("t.type", "=", "channel_event"),
+            eb("t.event_type", "=", CHANNEL_MESSAGE_EVENT),
+          ]),
+        ]),
+      )
       .where("a.organization_id", "in", orgs)
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)

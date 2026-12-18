@@ -18,6 +18,7 @@ import {
   NATIVE_SOURCES,
 } from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
+import { type ChannelEventSpec, MESSAGE_EVENT } from "./events";
 import { nativeProviderOf } from "./native";
 import type {
   NativeWebhookContext,
@@ -61,6 +62,8 @@ export interface ChannelProvider {
   credential: "connection-token" | "org-integration";
   /** Every tool the source has, with what Studio does with it. */
   actions: ActionInventory;
+  /** What a `channel_event` trigger on its connections may start on. */
+  events: readonly ChannelEventSpec[];
   /** Throws, before any argument is checked, when it can't act now. */
   ready(ctx: StudioContext, target: ChannelTarget): Promise<void>;
   /** The tools it has now; `actions` picks the ones that run. */
@@ -156,6 +159,7 @@ export function workerProvider(source: string): ChannelProvider {
     actions: Object.hasOwn(WORKER_ACTIONS, source)
       ? WORKER_ACTIONS[source as keyof typeof WORKER_ACTIONS]
       : {},
+    events: [MESSAGE_EVENT],
     ready: async () => {
       workerOf(source);
     },
@@ -169,6 +173,20 @@ export function workerProvider(source: string): ChannelProvider {
 /** `source`'s provider: Studio's own for a native source, else its worker's. */
 export function providerOf(source: string): ChannelProvider {
   return nativeProviderOf(source) ?? workerProvider(source);
+}
+
+/**
+ * The events a connection emits: its provider's. A connection added with a
+ * share key receives only the messages the key shares.
+ */
+export function connectionEvents(connection: {
+  source: string;
+  virtual: boolean;
+}): readonly ChannelEventSpec[] {
+  const events = providerOf(connection.source).events;
+  return connection.virtual
+    ? events.filter((e) => e.type === MESSAGE_EVENT.type)
+    : events;
 }
 
 /**

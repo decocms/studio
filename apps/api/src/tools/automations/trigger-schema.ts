@@ -14,6 +14,7 @@ export const AutomationTriggerTypeSchema = z.enum([
   "github_pull_request",
   "alert_opened",
   "channel_message",
+  "channel_event",
 ]);
 
 // tools is an allowlist of tool names, stored as JSON text; bound it.
