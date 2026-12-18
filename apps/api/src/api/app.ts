@@ -189,11 +189,7 @@ import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
 } from "@/jira/dbos-jira-trigger-sweep";
-import {
-  JIRA_CHANNEL_QUEUE,
-  registerJiraChannelWorkflow,
-  setJiraChannelRuntime,
-} from "@/jira/dbos-jira-channel";
+import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
 import {
   JIRA_BACKFILL_QUEUE,
   registerJiraChannelSyncWorkflows,
@@ -336,6 +332,7 @@ import {
 import {
   BOARD_TRANSITIONS_QUEUE,
   CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
@@ -2273,7 +2270,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
-  registerJiraChannelWorkflow();
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
@@ -2924,17 +2920,18 @@ export async function createApp(options: CreateAppOptions = {}) {
       partitionQueue: true,
       concurrency: 4,
     });
+    // A native delivery about one item at its source (a Jira issue): one
+    // run per item at a time, so an older read never lands last.
+    await DBOS.registerQueue(CHANNEL_EVENTS_SERIAL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
     setChannelEventStarter(startChannelEvent);
     // What a dead process left (a debouncer holding its segment, messages
     // placed but not debounced) goes now, not at the sweep's next run.
     void sweepChannelSegments({ atBoot: true }).catch((err) =>
       console.error("[automations] channel segment sweep failed", err),
     );
-    // One run per Jira issue at a time: an older read never lands last.
-    await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
-      partitionQueue: true,
-      concurrency: 1,
-    });
     // One board backfill per Jira site at a time: they share its rate limit.
     await DBOS.registerQueue(JIRA_BACKFILL_QUEUE, {
       partitionQueue: true,

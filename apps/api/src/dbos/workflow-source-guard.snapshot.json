@@ -1,7 +1,7 @@
 {
   "auth/install-studio-pack-workflow.ts": "2d29e13a9ada45c4dca448391957c75323e1a9d5e5b76d9b79c60a31171dbe29",
   "automations/board-column-transition-workflows.ts": "58aa3b56b8acb3b89823df7784ed8967a17179377d2437f49b97f1d104e21df6",
-  "automations/channel-event-workflow.ts": "fd4b5cbd0dbc193eb75d7eb4fd120ad3fa7ea870adf20bbb7a2e5b9d4eb3de14",
+  "automations/channel-event-workflow.ts": "150b6bedfc8040d3c2ad88507619b9bdedc11c25cadedd04a02b1524f0ae0462",
   "automations/channel-segment-turn.ts": "a979cb2de32abe7d885a9a58d5c0732a5a4421148ffaf08350c88ba09c661f31",
   "automations/dbos-workflow.ts": "375efeaabafcb4c1dc283c37cbddcc148e13ee4ba6672d020f74a2637168b9c2",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
@@ -11,8 +11,7 @@
   "file-storage/dbos-public-sets-sync.ts": "816e1ae7d1d3a12f9e1213f1a1e5efdcc5e46efbcc203ce42a91c15ed0b59760",
   "harnesses/decopilot/background-tool-workflow.ts": "0bd9c7e8a0f07b6a8dfad7b9d93eb24574994ff308139a3d0f581df0e1fc6711",
   "jira/dbos-jira-channel-sync.ts": "28f0d7501c8fca6f72cbe92b84ddb3ba67a75706439b778dc063031196cd1af9",
-  "jira/dbos-jira-channel.ts": "24b071de51a8d1285f764bfe030bd7d7a68bab13a267c8295b4fdea0ece39ffa",
-  "jira/dbos-jira-trigger-sweep.ts": "649651ee57fde683050a71158bf0248162323875ffb705b39d7a549bddd8f20a",
+  "jira/dbos-jira-trigger-sweep.ts": "eb9f62f79da31b916a762377f871b5f31088fb745cef34b3c7217c9f4220121f",
   "monitoring/dbos-alert-emails.ts": "95ddf77513315a7b11cc577126780be58d8d321057f6d9209a64146b1581a81d",
   "monitoring/dbos-order-ingest-backfill.ts": "d0f42eaeed0728a259415985d7bfec5616e77459da3d2c2a091d2afbd1aa6b04",
   "monitoring/dbos-order-monitor.ts": "8a7361c8e5c824f3931d60ae3409dc61d27206a76f174151a5b7ff786757ea58",

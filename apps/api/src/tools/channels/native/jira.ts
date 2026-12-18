@@ -14,6 +14,7 @@
  * follows is the same upsert. The operations are exported for the `JIRA_*`
  * run tools, so each Jira operation has one implementation.
  */
+import { createHash } from "node:crypto";
 import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { StudioContext } from "@/core/studio-context";
@@ -34,8 +35,15 @@ import {
   normalizeSiteUrl,
 } from "@/jira/client";
 import { uploadCommentImages } from "@/jira/comment-images";
+import {
+  afterJiraEventsStored,
+  jiraDeliveryEvents,
+  parseChannelWebhook,
+  requireJiraChannelRuntime,
+} from "@/jira/dbos-jira-channel";
 import { enqueueJiraBackfill } from "@/jira/dbos-jira-channel-sync";
 import { issueUrl } from "@/jira/issue-prompt";
+import { parseWebhookTransition } from "@/jira/webhook-transition";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { Database, OrgJiraIntegration } from "@/storage/types";
 import { taskRunContextStore } from "@/tools/task-board/task-run-context";
@@ -47,6 +55,7 @@ import type {
 import type { ChannelProvider, ChannelTarget } from "../provider";
 import { ChannelRefusal } from "../refusal";
 import type { WorkerActor, WorkerTool } from "../worker";
+import { hmacSha256Matches } from "./webhook";
 
 const BOARD_ID = /^board:(\d+)$/;
 
@@ -932,6 +941,32 @@ async function runAction(
   return run.run(ctx, site, parse(run.input, tool, args), actor);
 }
 
+/**
+ * A Jira delivery's id: the hash of its signed body. Jira signs no id of
+ * its own (its `X-Atlassian-Webhook-Identifier` header is unsigned), and
+ * the body carries the event's time and ids, so the same bytes are the
+ * same event: a redelivery joins its run.
+ */
+export function jiraDeliveryId(rawBody: string): string {
+  return createHash("sha256").update(rawBody).digest("hex");
+}
+
+/**
+ * Whether `header` is Jira's `X-Hub-Signature` of the exact bytes under
+ * `secret`: `sha256=<hex HMAC-SHA256>`, compared in constant time. Jira
+ * sends it when the webhook was given the integration's signing secret.
+ */
+export function verifyJiraSignature(
+  rawBody: string,
+  header: string,
+  secret: string,
+): boolean {
+  return (
+    header.startsWith("sha256=") &&
+    hmacSha256Matches(secret, rawBody, header.slice("sha256=".length))
+  );
+}
+
 export const jiraProvider: ChannelProvider = {
   source: "jira",
   runtime: "native",
@@ -943,6 +978,48 @@ export const jiraProvider: ChannelProvider = {
   listTools: async () => TOOLS,
   callTool: ({ ctx, target, tool, args, actor }) =>
     refusing(() => runAction(ctx, target, tool, args, actor)),
+  // The webhook at `/api/_channels/native/jira/<connection>/webhook`, and
+  // the old per-org URL (`/api/_jira/webhook/:secret`, an alias that hands
+  // the same delivery over). Jira signs no send time: a delivery is named
+  // by its signed body (`jiraDeliveryId`).
+  webhookCredential: async (ctx, target) => {
+    const integration = await ctx.storage.jiraIntegrations.getByConnection(
+      target.organizationId,
+      target.connectionId,
+    );
+    if (!integration) return null;
+    const { secret } = await ctx.storage.jiraIntegrations.getWebhookSigning(
+      integration.id,
+    );
+    return secret ? { webhook_secret: secret } : null;
+  },
+  // Here the path names no secret, so only a signed delivery is taken in.
+  verifyWebhook: async ({ rawBody, headers }, credential) => {
+    const secret = credential?.webhook_secret;
+    const signature = headers.get("x-hub-signature");
+    return secret &&
+      signature &&
+      verifyJiraSignature(rawBody, signature, secret)
+      ? { ok: true, deliveryId: jiraDeliveryId(rawBody) }
+      : { ok: false };
+  },
+  // An issue, comment or attachment event, or a status change: the rest
+  // (sprints, worklogs, ...) starts no run.
+  acceptsWebhook: (payload) =>
+    parseChannelWebhook(payload) !== null ||
+    parseWebhookTransition(payload) !== null,
+  // Each run re-reads its issue whole: one at a time per issue.
+  webhookSerial: (payload) => {
+    const event = parseChannelWebhook(payload);
+    const issueId =
+      event && "issueId" in event
+        ? event.issueId
+        : (parseWebhookTransition(payload)?.issueId ?? null);
+    return issueId ? `issue:${issueId}` : null;
+  },
+  handleWebhook: (payload, { target }) =>
+    jiraDeliveryEvents(requireJiraChannelRuntime(), target, payload),
+  afterWebhookStored: afterJiraEventsStored,
 };
 
 /**
