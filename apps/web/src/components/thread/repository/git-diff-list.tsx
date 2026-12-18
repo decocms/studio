@@ -68,13 +68,18 @@ function DiffLoadingGhost({ height }: { height: string }) {
   );
 }
 
-/** Shared by both editors so the embedded one can't drift from the dialog's. */
+/**
+ * Shared by both editors so the embedded one can't drift from the dialog's.
+ * Unchanged regions collapse because a block is one JSON file thousands of
+ * lines long: a one-field edit otherwise sits below a full screen of context.
+ */
 const DIFF_EDITOR_OPTIONS = {
   readOnly: true,
   renderSideBySide: false,
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   fontSize: 12,
+  hideUnchangedRegions: { enabled: true },
 } as const;
 
 /**

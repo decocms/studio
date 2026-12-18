@@ -13,6 +13,8 @@ import {
   AUTOMATIONS_QUEUE,
   BACKGROUND_TOOLS_QUEUE,
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
@@ -89,6 +91,10 @@ const RUN_QUEUES = [
   GITHUB_READS_QUEUE,
   // A board settle wait ends by dispatching an automation run.
   BOARD_TRANSITIONS_QUEUE,
+  // A channel segment's pump ends by delivering a turn to its thread.
+  CHANNEL_SEGMENTS_QUEUE,
+  // A worker's batch of channel events, stored and offered.
+  CHANNEL_EVENTS_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
   // Board→Jira comment pushes are outbound I/O, i.e. worker load.
@@ -401,7 +407,16 @@ let shuttingDown = false;
  * it after shutdown would filter on the wrong id. Filtering on the wrong id
  * silently matches zero gates and the handoff no-ops (the original bug).
  */
-async function handOffInFlightThreadGates(executorId: string) {
+/** The queues whose in-flight runs are handed off: thread gates, channel
+ *  events a shutdown stopped mid-retry (`stopChannelEventRetries`), and sandbox
+ *  runs that left after `handOffSandboxRuns` had looked. */
+const HANDED_OFF_QUEUES = [
+  THREAD_GATE_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
+  HOSTED_HARNESS_SANDBOXED_QUEUE,
+];
+
+async function handOffInFlightWorkflows(executorId: string) {
   let client: Awaited<ReturnType<typeof DBOSClient.create>> | undefined;
   try {
     client = await DBOSClient.create({
@@ -411,31 +426,53 @@ async function handOffInFlightThreadGates(executorId: string) {
       ),
       systemDatabaseSchemaName: "dbos",
     });
-    const orphaned = await client.listWorkflows({
-      status: "PENDING",
-      queueName: THREAD_GATE_QUEUE,
-      executorId,
-      loadInput: false,
-      loadOutput: false,
-    });
-    // Always log the count (even 0) so the handoff is observable — a silent
-    // early-return is exactly what hid the executor-id filter bug the first time.
-    if (orphaned.length === 0) {
+    for (const queueName of HANDED_OFF_QUEUES) {
+      const orphaned = await client.listWorkflows({
+        status: "PENDING",
+        queueName,
+        executorId,
+        loadInput: false,
+        loadOutput: false,
+      });
+      // Always log the count (even 0) so the handoff is observable — a silent
+      // early-return is exactly what hid the executor-id filter bug the first time.
+      if (orphaned.length === 0) {
+        console.log(
+          `[shutdown] no in-flight ${queueName} runs to hand off (executor ${executorId})`,
+        );
+        continue;
+      }
+      const ids = orphaned.map((w) => w.workflowID);
+      await client.resumeWorkflows(ids, { queueName });
       console.log(
-        `[shutdown] no in-flight thread-gate gates to hand off (executor ${executorId})`,
+        `[shutdown] re-enqueued ${ids.length} in-flight ${queueName} run(s) for re-adoption by a live executor (from ${executorId}):`,
+        ids,
       );
-      return;
     }
-    const ids = orphaned.map((w) => w.workflowID);
-    await client.resumeWorkflows(ids, { queueName: THREAD_GATE_QUEUE });
-    console.log(
-      `[shutdown] re-enqueued ${ids.length} in-flight thread-gate gate(s) for re-adoption by a live executor (from ${executorId}):`,
-      ids,
-    );
   } catch (err) {
-    console.error("[shutdown] thread-gate handoff failed:", err);
+    console.error("[shutdown] handoff failed:", err);
   } finally {
     await client?.destroy().catch(() => {});
+  }
+}
+
+/**
+ * Leave sandbox runs going and queue them for a live pod, which reattaches to
+ * them (see `leaveSandboxRuns`). Best-effort: a run left but not queued is
+ * still recovered by the Conductor, within the daemon's detach grace.
+ */
+async function handOffSandboxRuns() {
+  try {
+    // The queue poller stops first, so this pod can't take them back.
+    await DBOS.deactivateEventReceivers();
+    const { leaveSandboxRuns, requeueLeftRuns } = await import(
+      "./dispatch-queue/hosted-harness-workflow"
+    );
+    const left = await leaveSandboxRuns();
+    await requeueLeftRuns(left);
+    console.log(`[shutdown] left ${left.length} sandbox run(s) going:`, left);
+  } catch (err) {
+    console.error("[shutdown] handing off sandbox runs failed:", err);
   }
 }
 
@@ -482,18 +519,20 @@ async function gracefulShutdown(signal: string) {
     //    graceful drain indefinitely).
     await server.stop(true);
 
+    await handOffSandboxRuns();
+
     // Capture the REAL executor id before DBOS.shutdown() resets it to 'local'.
     // With a Conductor configured this is a random UUID (NOT settings.podName),
     // and it's what our workflow rows are stamped with. See
-    // handOffInFlightThreadGates for why this matters.
+    // handOffInFlightWorkflows for why this matters.
     const executorId = DBOS.executorID;
     // Drain DBOS before app.shutdown closes studio's pg pool — in-flight steps use it.
     await DBOS.shutdown();
-    // Re-enqueue our own in-flight thread-gate gates so a live pod adopts them
-    // instead of stranding them PENDING on this dead executor (which bricks the
-    // thread). Runs after DBOS.shutdown() so our stopped poller can't re-grab
-    // them. See handOffInFlightThreadGates for the full rationale.
-    await handOffInFlightThreadGates(executorId);
+    // Re-enqueue our own in-flight thread-gate gates (and channel events left
+    // mid-retry) so a live pod adopts them instead of stranding them PENDING
+    // on this dead executor (which bricks the thread). Runs after DBOS.shutdown() so our stopped poller can't re-grab
+    // them. See handOffInFlightWorkflows for the full rationale.
+    await handOffInFlightWorkflows(executorId);
     await app.shutdown();
   } catch (err) {
     console.error("[shutdown] Error during shutdown:", err);

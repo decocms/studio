@@ -1285,16 +1285,14 @@ export class SqlThreadStorage implements ThreadStoragePort {
    * Monotonically advance `run_acked_seq` for a run.
    *
    * Uses a conditional UPDATE so the value only ever increases — concurrent
-   * calls from multiple replays are safe. `fenceToken` is accepted for
-   * interface parity; the fence-epoch reset is performed atomically by
-   * `setRunFence` at turn-start (which also nulls `run_acked_seq`), so any
-   * subsequent `bumpAckedSeq` call within the same fence epoch is always
-   * advancing from the correct (zero) baseline.
+   * calls from multiple replays are safe. Only the thread's current turn can
+   * write: the row is shared by every turn, and a late write from the previous
+   * one would make the next start in the middle of its own log.
    */
   async bumpAckedSeq(
     id: string,
     organizationId: string,
-    _fenceToken: string,
+    fenceToken: string,
     ackSeq: number,
   ): Promise<void> {
     await this.db
@@ -1302,6 +1300,7 @@ export class SqlThreadStorage implements ThreadStoragePort {
       .set({ run_acked_seq: ackSeq })
       .where("id", "=", id)
       .where("organization_id", "=", organizationId)
+      .where("run_fence_token", "=", fenceToken)
       .where((eb) =>
         eb.or([
           eb("run_acked_seq", "is", null),

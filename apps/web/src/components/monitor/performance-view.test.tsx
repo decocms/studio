@@ -155,6 +155,16 @@ describe("Monitor › Performance of a v7 project", () => {
     expect(await body().findByTestId("deco-analytics")).toBeTruthy();
     expect(body().queryByTestId("telemetry")).toBeNull();
   });
+
+  test("off deco's CDN and without Deco Analytics, says it can't be measured here", async () => {
+    state.v8 = false;
+    state.status = { code: 200, body: { registered: false } };
+    await renderScreen();
+    expect(
+      await body().findByText("We can't measure this site here"),
+    ).toBeTruthy();
+    expect(body().queryByTestId("deco-analytics")).toBeNull();
+  });
 });
 
 describe("Monitor › Performance of a site deco doesn't host", () => {
@@ -170,7 +180,7 @@ describe("Monitor › Performance of a site deco doesn't host", () => {
       "vitals",
     );
     expect(
-      body().getByText(/requests and bandwidth aren't measured/),
+      body().getByText(/only the page speed scores show up here/),
     ).toBeTruthy();
     expect(body().queryByTestId("telemetry")).toBeNull();
   });
@@ -191,13 +201,11 @@ describe("Monitor › Performance of a site deco doesn't host", () => {
     expect(body().queryByTestId("deco-analytics")).toBeNull();
   });
 
-  test("without a site slug, says it isn't on deco's CDN", async () => {
+  test("without a site slug, says it can't be measured here", async () => {
     state.metadata = { decoAnalytics: external.decoAnalytics };
     await renderScreen();
     expect(
-      await body().findByText(
-        "This site isn't on deco's CDN, so it has no CDN performance",
-      ),
+      await body().findByText("We can't measure this site here"),
     ).toBeTruthy();
     expect(body().queryByTestId("deco-analytics")).toBeNull();
   });

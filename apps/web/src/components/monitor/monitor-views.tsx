@@ -2,19 +2,21 @@
 
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BarChart10 } from "@untitledui/icons";
-import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
 import {
   isValidSiteSlug,
   resolveAgentSiteSlug,
   resolveAnalyticsSiteSlug,
 } from "@decocms/shared/site-slug";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { Page } from "@/components/page";
 import { Panel } from "@/components/panel";
 import { useControlPlaneViews } from "@/hooks/use-organization-settings";
 import { usePublicConfig } from "@/hooks/use-public-config";
-import { useT, type TFunction } from "@/i18n/use-t.ts";
+import { type TFunction, type TranslationKey, useT } from "@/i18n/use-t.ts";
+import { Plus } from "@untitledui/icons";
+import { Button } from "@decocms/ui/components/button.tsx";
+import { openNewProjectDialog } from "@/components/projects/new-project-store";
 import { fetchJson } from "@/layouts/main-panel-tabs/cdn-tab";
 import { KEYS } from "@/lib/query-keys";
 import {
@@ -28,6 +30,8 @@ import { PerformanceScreen } from "./performance-view";
 import { AnalyticsGuide, AnalyticsPreview, Locked } from "./locked";
 import type { SiteProject } from "./org-insights";
 import { connectLink } from "./parts";
+import { ContactDecoButton, NoSite } from "./notice-actions";
+import { SkeletonNotice } from "./skeleton-notice";
 
 export type MonitorView =
   | "metrics"
@@ -162,27 +166,119 @@ export function useSiteProjects(): SiteProject[] {
   );
 }
 
+/** Why a Monitor screen is off: the org isn't let in, or this Studio has no warehouse. */
+export type MonitorOff = "org" | "deployment";
+
+/**
+ * The org gate comes first: an org without Monitor gets nothing from a wired
+ * warehouse. Only screens that read the warehouse pass `needsWarehouse`.
+ */
+export function useMonitorOff(needsWarehouse = false): MonitorOff | null {
+  const views = useControlPlaneViews();
+  const config = usePublicConfig();
+  if (!views.monitor) return "org";
+  if (
+    needsWarehouse &&
+    config.monitorEnabled !== true &&
+    config.auth.localMode !== true
+  ) {
+    return "deployment";
+  }
+  return null;
+}
+
+/** The tabs read from a site, each with its own empty card. */
+type SiteScreen = "performance" | "logs" | "analytics" | "heatmap";
+
+const SITE_SCREEN_TITLE = {
+  performance: "monitor.locked.performance.title",
+  logs: "monitor.locked.logs.title",
+  analytics: "monitor.locked.analytics.title",
+  heatmap: "monitor.locked.heatmap.title",
+} as const satisfies Record<SiteScreen, TranslationKey>;
+
+const ADD_SITE_DESCRIPTION = {
+  performance: "monitor.locked.performance.description",
+  logs: "monitor.locked.logs.description",
+  experiments: "monitor.locked.experiments.description",
+} as const satisfies Record<string, TranslationKey>;
+
+/** Performance, Logs and Experiments need a deco site: with none yet, add one. */
+export function AddSiteGuide({
+  screen,
+}: {
+  screen: keyof typeof ADD_SITE_DESCRIPTION;
+}) {
+  const t = useT();
+  return (
+    <div className="flex flex-col gap-4">
+      <p className="text-sm text-muted-foreground">
+        {t(ADD_SITE_DESCRIPTION[screen])}
+      </p>
+      <Button
+        size="sm"
+        className="gap-1 self-center shadow-sm"
+        onClick={() => openNewProjectDialog("monitor")}
+      >
+        <Plus size={14} />
+        {t("monitor.analyticsGuide.add")}
+      </Button>
+    </div>
+  );
+}
+
 /** One project's screen, or every site project's across the org; the connect card when none. */
 export function ProjectScreen({
+  screen,
   scopeId,
-  enabled,
+  off,
   children,
 }: {
+  /** The tab, for its own capybara, title and way in. */
+  screen: SiteScreen;
   scopeId: string | null;
-  /** The org has this screen on at all. */
-  enabled: boolean;
+  /** Why this screen is off, or null when it's on. */
+  off: MonitorOff | null;
   children: ReactNode;
 }) {
   const t = useT();
   const { org } = useProjectContext();
   const projects = useSiteProjects();
-  if (!enabled || (!scopeId && projects.length === 0)) {
+  // Off for this org or deployment: no install would turn it on, so no install card.
+  if (off) {
+    return (
+      <div className="px-4 pt-6 pb-10 md:px-10">
+        <SkeletonNotice
+          shape="page"
+          illustration={<FeedbackIllustration kind="monitoringNotConfigured" />}
+          title={
+            off === "org"
+              ? t("monitor.off.org.title")
+              : t("monitor.read.notConfigured.title")
+          }
+          description={
+            off === "org"
+              ? t("monitor.off.org.description")
+              : t("monitor.read.notConfigured.description")
+          }
+          action={off === "org" ? <ContactDecoButton /> : undefined}
+        />
+      </div>
+    );
+  }
+  if (!scopeId && projects.length === 0) {
     return (
       <div className="px-4 pt-6 pb-10 md:px-10">
         <Locked
-          kind="analytics"
-          title={t("monitor.locked.analytics.title")}
-          guide={<AnalyticsGuide />}
+          illustration={screen}
+          title={t(SITE_SCREEN_TITLE[screen])}
+          guide={
+            screen === "analytics" || screen === "heatmap" ? (
+              <AnalyticsGuide />
+            ) : (
+              <AddSiteGuide screen={screen} />
+            )
+          }
           link={connectLink(org.slug, scopeId)}
         >
           <AnalyticsPreview />
@@ -199,16 +295,6 @@ export function ProjectScreen({
 }
 
 /** A project route on an agent without a site: nothing to read, and no other project to pick. */
-export function NoSite() {
-  const t = useT();
-  return (
-    <EmptyState
-      icon={<BarChart10 size={20} />}
-      title={t("mainPanelTabs.cdnTab.noSiteTitle")}
-    />
-  );
-}
-
 /** Requests, cache and errors: the CDN on v7 sites, the site's own telemetry on v8. */
 export function PerformanceView({
   scopeId,
@@ -217,17 +303,10 @@ export function PerformanceView({
   scopeId: string | null;
   onProject: (projectId: string) => void;
 }) {
-  const views = useControlPlaneViews();
-  const config = usePublicConfig();
+  const off = useMonitorOff(true);
   const projects = useSiteProjects();
   return (
-    <ProjectScreen
-      scopeId={scopeId}
-      enabled={
-        views.monitor &&
-        (config.monitorEnabled === true || config.auth.localMode === true)
-      }
-    >
+    <ProjectScreen screen="performance" scopeId={scopeId} off={off}>
       <PerformanceScreen
         projects={projects}
         scopeId={scopeId}
@@ -245,14 +324,14 @@ export function MonitorHeatmap({
   scopeId: string | null;
   onProject: (projectId: string) => void;
 }) {
-  const views = useControlPlaneViews();
+  const off = useMonitorOff();
   const projects = useSiteProjects();
   const project = projects.find((p) => p.id === scopeId);
   return (
-    <ProjectScreen scopeId={scopeId} enabled={views.monitor}>
+    <ProjectScreen screen="heatmap" scopeId={scopeId} off={off}>
       {scopeId && !project ? (
         <div className="mx-auto w-full max-w-[1200px] px-4 pt-6 pb-10 md:px-10">
-          <NoSite />
+          <NoSite projectId={scopeId} />
         </div>
       ) : (
         <HeatmapScreen
@@ -273,10 +352,10 @@ export function AudienceView({
   scopeId: string | null;
   onOpen: (next: AnalyticsTarget) => void;
 }) {
-  const views = useControlPlaneViews();
+  const off = useMonitorOff();
   const projects = useSiteProjects();
   return (
-    <ProjectScreen scopeId={scopeId} enabled={views.monitor}>
+    <ProjectScreen screen="analytics" scopeId={scopeId} off={off}>
       <AudienceScreen projects={projects} scopeId={scopeId} onOpen={onOpen} />
     </ProjectScreen>
   );

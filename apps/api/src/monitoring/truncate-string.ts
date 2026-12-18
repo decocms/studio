@@ -23,7 +23,51 @@ export function truncateString(value: string, maxBytes = 65_536): string {
   ) {
     return value;
   }
+  return cutWithMarker(value, maxBytes);
+}
 
+/**
+ * JSON.stringify that stops adding to its output once it has about maxBytes,
+ * then truncates like truncateString. Serializing a tool result of hundreds
+ * of MB whole, only to keep 64 KB of it, ran the API container out of memory.
+ */
+export function stringifyTruncated(
+  value: unknown,
+  replacer?: (key: string, value: unknown) => unknown,
+  maxBytes = 65_536,
+): string {
+  let remaining = maxBytes;
+  let cut = false;
+  const json =
+    JSON.stringify(value, (key, raw) => {
+      const v = replacer ? replacer(key, raw) : raw;
+      if (remaining <= 0) {
+        cut = true;
+        return undefined;
+      }
+      remaining -= key.length;
+      if (typeof v === "string") {
+        if (v.length > remaining) {
+          cut = true;
+          const kept = v.slice(0, Math.max(remaining, 0));
+          remaining = 0;
+          return kept;
+        }
+        remaining -= v.length;
+        return v;
+      }
+      if (Array.isArray(v) && v.length > remaining) {
+        cut = true;
+        return v.slice(0, Math.max(remaining, 0));
+      }
+      remaining -=
+        typeof v === "number" || typeof v === "boolean" ? String(v).length : 4;
+      return v;
+    }) ?? "";
+  return cut ? cutWithMarker(json, maxBytes) : truncateString(json, maxBytes);
+}
+
+function cutWithMarker(value: string, maxBytes: number): string {
   const budget = maxBytes - MARKER_BYTES;
   if (budget <= 0) {
     return TRUNCATION_MARKER.slice(0, maxBytes);

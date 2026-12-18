@@ -1,6 +1,8 @@
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
 import { z } from "zod";
+import { MCP_OAUTH_TABLES } from "../auth/mcp-oauth";
+import { hashOAuthToken } from "../auth/mcp-session";
 import type {
   Database,
   Permission,
@@ -200,6 +202,61 @@ export class PermissionRequestStorage {
       .where("expires_at", ">", new Date())
       .executeTakeFirst();
     return Number(res.numUpdatedRows) > 0;
+  }
+
+  /**
+   * What granting a connection's creator on connect checks: who made it and
+   * their role in the org, and its type and status.
+   */
+  async connectionForGrant(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<{
+    createdBy: string;
+    creatorName: string | null;
+    creatorRole: string | null;
+    type: string;
+    status: string;
+  } | null> {
+    const row = await this.db
+      .selectFrom("connections as c")
+      .leftJoin("member as m", (join) =>
+        join
+          .onRef("m.userId", "=", "c.created_by")
+          .on("m.organizationId", "=", organizationId),
+      )
+      .leftJoin("user as u", "u.id", "c.created_by")
+      .select([
+        "c.created_by",
+        "c.connection_type",
+        "c.status",
+        "m.role",
+        "u.name",
+      ])
+      .where("c.organization_id", "=", organizationId)
+      .where("c.id", "=", connectionId)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      createdBy: row.created_by,
+      creatorName: row.name ?? null,
+      creatorRole: row.role ?? null,
+      type: row.connection_type,
+      status: row.status,
+    };
+  }
+
+  /**
+   * Whether this Studio issued the OAuth access token: a connection to
+   * Studio itself would carry the person's own Studio access.
+   */
+  async isStudioAccessToken(accessToken: string): Promise<boolean> {
+    // The OAuth provider stores a hash of each token (auth/mcp-session.ts).
+    const { rows } = await sql`
+      SELECT 1 FROM ${sql.table(MCP_OAUTH_TABLES.accessToken)}
+        WHERE "token" = ${hashOAuthToken(accessToken)}
+    `.execute(this.db);
+    return rows.length > 0;
   }
 
   /** Undo an approval whose grant failed, so it can be decided again. */

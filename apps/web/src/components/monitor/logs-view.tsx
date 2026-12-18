@@ -21,6 +21,7 @@ import {
   ChartTooltipContent,
 } from "@decocms/ui/components/chart.tsx";
 import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { IconButton } from "@decocms/ui/components/icon-button.tsx";
 import { SearchInput } from "@decocms/ui/components/search-input.tsx";
 import {
@@ -32,24 +33,27 @@ import {
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Switch } from "@decocms/ui/components/switch.tsx";
-import { ListRow } from "@decocms/ui/components/list-row.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { IntegrationIcon } from "@/components/integration-icon";
 import { Page } from "@/components/page";
-import { useControlPlaneViews } from "@/hooks/use-organization-settings";
+import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
+import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 import { useIdSelection } from "@/hooks/use-id-selection.ts";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { LOCALE_TAG } from "@/i18n/locale.ts";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import { CopyButton, fetchJson } from "@/layouts/main-panel-tabs/analytics-tab";
+import { useSiteSendsTelemetry } from "@/layouts/main-panel-tabs/monitor-v8-tab";
 import { AXIS_TICK, MetricCard } from "@/layouts/task-board/analytics-sections";
 import { KEYS } from "@/lib/query-keys";
-import { useProjectContext } from "@/sdk";
+import { useProjectContext, useVirtualMCP } from "@/sdk";
 import { Panel } from "./analytics/panels";
-import { Locked, PickProject } from "./locked";
-import { NoSite, ProjectScreen, useSiteProjects } from "./monitor-views";
-import { connectLink } from "./parts";
+import { PickProject } from "./locked";
+import { ProjectScreen, useMonitorOff, useSiteProjects } from "./monitor-views";
+import { ContactDecoButton, NoSite } from "./notice-actions";
+import { ReadProblemState } from "./read-problem";
+import { SiteTokenNotice } from "./site-token-notice";
+import { SkeletonNotice } from "./skeleton-notice";
 import {
   SITE_EVENT_KINDS,
   SITE_EVENT_LEVELS,
@@ -232,27 +236,32 @@ export function LogsView({
   scopeId: string | null;
   onProject: (projectId: string) => void;
 }) {
-  const views = useControlPlaneViews();
+  const off = useMonitorOff();
   const projects = useSiteProjects();
   const project = projects.find((p) => p.id === scopeId);
   const scroller = useRef<HTMLDivElement>(null);
   return (
-    <ProjectScreen scopeId={scopeId} enabled={views.monitor}>
+    <ProjectScreen screen="logs" scopeId={scopeId} off={off}>
       <div
         ref={scroller}
         className="flex h-full min-h-0 flex-col overflow-auto"
       >
         <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-4 pt-6 pb-10 md:px-10">
           {project ? (
-            <Explorer
+            <ProjectLogs
               key={project.site}
+              projectId={project.id}
               site={project.site}
               scroller={scroller}
             />
           ) : scopeId ? (
-            <NoSite />
+            <NoSite projectId={scopeId} />
           ) : (
-            <PickProject projects={projects} onProject={onProject}>
+            <PickProject
+              illustration="logs"
+              projects={projects}
+              onProject={onProject}
+            >
               <LogsPreview />
             </PickProject>
           )}
@@ -262,15 +271,56 @@ export function LogsView({
   );
 }
 
-function Explorer({
+/** Logs come only from sites deco runs: one it doesn't host has none to read. */
+function ProjectLogs({
+  projectId,
   site,
   scroller,
 }: {
+  projectId: string;
   site: string;
   scroller: RefObject<HTMLElement | null>;
 }) {
   const t = useT();
   const { org } = useProjectContext();
+  const entity = useVirtualMCP(projectId);
+  const v8 = useBlocksV8Project(projectId);
+  const sends = useSiteSendsTelemetry(
+    `/api/${org.slug}/monitor/${encodeURIComponent(site)}`,
+  );
+  if (storedExternalRegistration(entity?.metadata)) {
+    return (
+      <SkeletonNotice
+        shape="logs"
+        illustration={<FeedbackIllustration kind="logsOutsideDeco" />}
+        title={t("monitor.logs.external.title")}
+        description={t("monitor.logs.external.description")}
+        action={<ContactDecoButton />}
+      />
+    );
+  }
+  // A v8 site with no token sends nothing: zeros would read as a quiet site.
+  if (v8 && sends === false) {
+    return <SiteTokenNotice shape="logs" projectId={projectId} />;
+  }
+  return (
+    <Explorer projectId={projectId} site={site} v8={v8} scroller={scroller} />
+  );
+}
+
+function Explorer({
+  projectId,
+  site,
+  v8,
+  scroller,
+}: {
+  projectId: string;
+  site: string;
+  /** Only Blocks v8 sites send their logs. */
+  v8: boolean;
+  scroller: RefObject<HTMLElement | null>;
+}) {
+  const t = useT();
   const [range, setRange] = useState<SiteEventRange>("1h");
   const [live, setLive] = useState(false);
   const [search, setSearch] = useState("");
@@ -341,41 +391,26 @@ function Explorer({
     return (
       <>
         {actions}
-        <EmptyState
+        <ReadProblemState
+          error={events.error}
           icon={<File06 size={20} />}
-          tone="error"
-          title={t("monitor.logs.loadError")}
-          description={events.error.message}
+          shape="logs"
+          failedTitle={t("monitor.logs.loadError")}
+          projectId={projectId}
+          onRetry={() => void events.refetch()}
         />
       </>
     );
   }
+  // The warehouse isn't wired in this deployment: nothing any site could fix.
   if (!first) {
     return (
-      <Locked
-        kind="analytics"
-        title={t("monitor.logs.unavailable")}
-        link={connectLink(org.slug, null)}
-        guide={
-          <div>
-            <ListRow
-              variant="divided"
-              lead={
-                <IntegrationIcon
-                  icon="/logos/deco%20logo.svg"
-                  name={t("monitor.logs.blocks")}
-                  size="xs"
-                  fit="contain"
-                />
-              }
-              title={t("monitor.logs.blocks")}
-              meta={t("monitor.logs.blocksMeta")}
-            />
-          </div>
-        }
-      >
-        <LogsPreview />
-      </Locked>
+      <SkeletonNotice
+        shape="logs"
+        illustration={<FeedbackIllustration kind="monitoringNotConfigured" />}
+        title={t("monitor.read.notConfigured.title")}
+        description={t("monitor.read.notConfigured.description")}
+      />
     );
   }
 
@@ -397,6 +432,19 @@ function Explorer({
     filters.level !== ALL ||
     filters.kind !== ALL ||
     filters.service !== ALL;
+
+  // "No events in this period" would read as a quiet site; a pre-v8 one never sends any.
+  if (!v8 && !filtered && all === 0) {
+    return (
+      <SkeletonNotice
+        shape="logs"
+        illustration={<FeedbackIllustration kind="logsEarlierVersion" />}
+        title={t("monitor.logs.notV8.title")}
+        description={t("monitor.logs.notV8.description")}
+        action={<ContactDecoButton />}
+      />
+    );
+  }
 
   return (
     <>

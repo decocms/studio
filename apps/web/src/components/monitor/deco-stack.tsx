@@ -17,7 +17,8 @@ import {
 } from "./deco-analytics";
 import type { SectionRange } from "./audience-view";
 import type { SiteProject } from "./org-insights";
-import { AnalyticsPreview, AnalyticsSoon, PickProject } from "./locked";
+import { RetryButton } from "./notice-actions";
+import { AnalyticsInstall, AnalyticsPreview, PickProject } from "./locked";
 
 /** One of a site's sections. Nothing when the site isn't on Deco Analytics. */
 export function DecoStack({
@@ -72,7 +73,11 @@ export function HeatmapScreen({
   let body;
   if (!project) {
     body = (
-      <PickProject projects={projects} onProject={onProject}>
+      <PickProject
+        illustration="heatmap"
+        projects={projects}
+        onProject={onProject}
+      >
         <AnalyticsPreview />
       </PickProject>
     );
@@ -91,10 +96,12 @@ export function HeatmapScreen({
       <EmptyState
         icon={<BarChart10 size={20} />}
         title={t("mainPanelTabs.analyticsTab.statusError")}
-      />
+      >
+        <RetryButton onRetry={() => void status.refetch()} />
+      </EmptyState>
     );
   } else if (!status.data?.registered) {
-    body = <AnalyticsSoon />;
+    body = <AnalyticsInstall illustration="heatmap" projects={[project]} />;
   } else {
     body = (
       <>

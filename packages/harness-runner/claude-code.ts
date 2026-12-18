@@ -658,6 +658,70 @@ function systemPromptAppend(input: HarnessStreamInputWire): string {
     .join("\n\n");
 }
 
+/** A Bash `timeout` past this is a command meant to wait. */
+const WAIT_TIMEOUT_MS = 60_000;
+/** A `sleep` this long or longer is waiting, not pacing. */
+const WAIT_SLEEP_S = 5;
+const SLEEP_UNIT_S: Record<string, number> = {
+  "": 1,
+  s: 1,
+  m: 60,
+  h: 3600,
+  d: 86400,
+};
+
+/**
+ * Whether a Bash call would hold the turn waiting on something else: a
+ * sleep, a poll loop with one, a watch, a long timeout. Exported for the test.
+ * ponytail: words, not a shell parser; a wait it misses blocks as before.
+ */
+export function waitsInForeground(input: Record<string, unknown>): boolean {
+  if (input.run_in_background === true) return false;
+  if (typeof input.timeout === "number" && input.timeout > WAIT_TIMEOUT_MS) {
+    return true;
+  }
+  const command = typeof input.command === "string" ? input.command : "";
+  for (const m of command.matchAll(/\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)\b/g)) {
+    if (Number(m[1]) * (SLEEP_UNIT_S[m[2] ?? ""] ?? 1) >= WAIT_SLEEP_S) {
+      return true;
+    }
+  }
+  return /(^|[\s;&|(])(watch\s|tail\s+-\w*[fF])|\s--watch\b|\bgh\s+run\s+watch\b/.test(
+    command,
+  );
+}
+
+/**
+ * Never block the run's turn on a wait: a Bash call that would
+ * (`waitsInForeground`) runs in the background. The turn then ends, a message
+ * sent meanwhile is answered at once (live messages), and Claude Code starts
+ * a turn of this same run when the command settles. Only where live messages
+ * reach the run; a subagent's calls are its own.
+ */
+export const backgroundWaitsHook: HookCallbackMatcher = {
+  matcher: "Bash",
+  hooks: [
+    async (hookInput) => {
+      if (hookInput.hook_event_name !== "PreToolUse" || hookInput.agent_id) {
+        return {};
+      }
+      const input = isPlainObject(hookInput.tool_input)
+        ? hookInput.tool_input
+        : {};
+      if (!waitsInForeground(input)) return {};
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "allow" as const,
+          updatedInput: { ...input, run_in_background: true },
+          additionalContext:
+            "This command waits, so it runs in the background: you are told when it finishes. Meanwhile, say in a line what you are waiting for and end your turn, so a message sent meanwhile is answered at once.",
+        },
+      };
+    },
+  ],
+};
+
 /** SDK options for one run. Exported for the unit test — it is the whole policy. */
 export function buildOptions(args: {
   input: HarnessStreamInputWire;
@@ -672,6 +736,9 @@ export function buildOptions(args: {
     ...(onAwaitUser ? [interactiveToolHook(onAwaitUser)] : []),
     ...(input.mode === "plan" && input.studioCli
       ? [planModeStudioCliHook]
+      : []),
+    ...(input.liveMessages && input.mode !== "plan"
+      ? [backgroundWaitsHook]
       : []),
   ];
   const cwd = input.workspace.cwd ?? undefined;
@@ -911,6 +978,54 @@ export function isTransientProviderRejection(message: string): boolean {
 }
 
 /**
+ * The error to end a run with when the CLI starts retrying a 401 on a member's
+ * linked plan, or null.
+ *
+ * The CLI retries a refused token with backoff for about three minutes before
+ * it gives up, and a linked plan's token never recovers within a run: it
+ * expired or was revoked. Studio reads this error's `401` and
+ * `authentication_error`, stops using the plan and tells the member to re-link
+ * it, so ending at the first retry turns three silent minutes into an
+ * immediate answer. Limited to linked plans (a Claude OAuth token, or a GitHub
+ * token on Copilot's endpoint), where nothing else would fix it mid-run.
+ *
+ * Exported for the unit test. Pure.
+ */
+export function linkedPlanAuthRetryError(
+  message: SDKMessage,
+  env: Record<string, string | undefined>,
+): string | null {
+  const retry = message as {
+    type: string;
+    subtype?: unknown;
+    error_status?: unknown;
+    error?: unknown;
+  };
+  if (retry.type !== "system" || retry.subtype !== "api_retry") return null;
+  if (retry.error_status !== 401 && retry.error !== "authentication_failed") {
+    return null;
+  }
+  const copilot = /(^|\.)githubcopilot\.com$/.test(
+    hostOf(env.ANTHROPIC_BASE_URL) ?? "",
+  );
+  if (!env.CLAUDE_CODE_OAUTH_TOKEN && !copilot) return null;
+  return (
+    `Failed to authenticate. API Error: 401 authentication_error: the ` +
+    `linked plan's token was refused (${copilot ? "GitHub Copilot" : "Claude"}); ` +
+    `stopped at the CLI's first retry`
+  );
+}
+
+function hostOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Equal-jitter exponential backoff for {@link PROVIDER_RETRIES}.
  *
  * Hand-rolled rather than `exponentialBackoffWithJitter` from
@@ -1120,6 +1235,13 @@ export async function runClaudeCode(
     }
   }
 }
+
+/**
+ * A turn ended and the run goes on (a live message to read, a background
+ * task to wait for): what the turn wrote is its answer, said now
+ * (`createTurnAnswerTap`). Transient: never a part of the message.
+ */
+const TURN_END = { type: "data-turn-end", data: {}, transient: true };
 
 /** How long a run waits for the CLI turn a live message starts. */
 const LIVE_MESSAGE_TURN_WAIT_MS = 120_000;
@@ -1572,6 +1694,8 @@ async function runTurn(
           "subtype" in message && message.subtype ? `/${message.subtype}` : ""
         } +${Math.round((Date.now() - startedAt) / 1000)}s`,
       );
+      const planAuth = linkedPlanAuthRetryError(message, process.env);
+      if (planAuth) throw new Error(planAuth);
       // A failed MCP connection is not an error the SDK raises — the tools just
       // aren't in the model's list, and the run reads as "the agent ignored its
       // instructions". The init message is the only place that distinguishes
@@ -1698,13 +1822,17 @@ async function runTurn(
         !translator.isAwaitingUser()
       ) {
         awaitingQueuedTurn = true;
+        push([TURN_END]);
         continue;
       }
       awaitingBackground =
         background.size > 0 &&
         !message.is_error &&
         !translator.isAwaitingUser();
-      if (awaitingBackground) continue;
+      if (awaitingBackground) {
+        push([TURN_END]);
+        continue;
+      }
       // Decided: this run finishes. Close BEFORE emitting, so a message that
       // arrives from here on is refused and queued as the next turn instead.
       if (liveMessages && liveMessages.close().length > 0) {

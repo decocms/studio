@@ -1,5 +1,9 @@
 import { Outlet } from "@tanstack/react-router";
 import { Layout } from "@/components/layout";
+import {
+  IngestionConsentNotice,
+  IngestionConsentPrompt,
+} from "@/components/ingestion-consent";
 import { OrgNoticeBanner } from "@/components/org-notice-banner";
 import { StudioSidebar, StudioSidebarMobile } from "@/components/sidebar";
 import { useStatusSounds } from "@/hooks/use-status-sounds";
@@ -16,7 +20,15 @@ export default function OrgRoute() {
   useCheckoutReturn(org.id);
 
   return (
-    <Layout notice={<OrgNoticeBanner />}>
+    <Layout
+      notice={
+        <>
+          <OrgNoticeBanner />
+          <IngestionConsentNotice />
+        </>
+      }
+    >
+      <IngestionConsentPrompt />
       <Layout.Sidebar
         renderMobile={({ onClose }) => (
           <StudioSidebarMobile onClose={onClose} />

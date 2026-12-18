@@ -82,7 +82,7 @@ const parseDate = (iso: string): Date | null => {
  * matchers that don't share resolveType with the website package). Returns
  * null when the rule has no readable date fields so callers can fall back.
  */
-function formatDateRange(rule: Record<string, unknown>): string | null {
+export function formatDateRange(rule: Record<string, unknown>): string | null {
   const { start, end } = rule as { start?: unknown; end?: unknown };
   const startDate = parseDate(typeof start === "string" ? start : "");
   const endDate = parseDate(typeof end === "string" ? end : "");

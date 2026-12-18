@@ -42,6 +42,7 @@ const RULE_LABEL: Record<OrderIncidentNotice["rule"], string> = {
   denied_spike: "Payment denials",
   cancel_spike: "Cancellations",
   checkout_failures: "Failed checkouts",
+  card_failures: "Card payments",
 };
 
 function escapeHtml(value: string): string {
@@ -83,7 +84,11 @@ function incidentLine(
       ? "recovered"
       : `${incident.status} since ${since}`;
   const chart = `${baseUrl}${orderMonitorChartPath(orgSlug, incident.connectionId, incident.at)}`;
-  return `<p style="margin:0 0 12px 0;font-size:14px;color:#141413;line-height:1.6;font-family:Inter,system-ui,sans-serif;"><strong>${escapeHtml(incident.store)}</strong> · ${RULE_LABEL[incident.rule]} ${state}: ${Math.round(incident.observed)} in the last hour vs ${Math.round(incident.expected)} expected. <a href="${escapeHtml(chart)}" style="color:#141413;">Open the chart</a> · ${task}</p>`;
+  const numbers =
+    incident.rule === "card_failures"
+      ? `${Math.round(incident.observed)} of ${Math.round(incident.expected)} card customers got through in 45 minutes`
+      : `${Math.round(incident.observed)} in the last hour vs ${Math.round(incident.expected)} expected`;
+  return `<p style="margin:0 0 12px 0;font-size:14px;color:#141413;line-height:1.6;font-family:Inter,system-ui,sans-serif;"><strong>${escapeHtml(incident.store)}</strong> · ${RULE_LABEL[incident.rule]} ${state}: ${numbers}. <a href="${escapeHtml(chart)}" style="color:#141413;">Open the chart</a> · ${task}</p>`;
 }
 
 export function buildDigestEmail(

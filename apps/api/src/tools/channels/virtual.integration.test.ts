@@ -291,6 +291,14 @@ describe("a channel added with a share key", () => {
             ],
           });
         }
+        if (body.params.arguments?.phone === "taken") {
+          return answer({
+            isError: true,
+            content: [
+              { type: "text", text: "Esse número já tem acesso ao Dex." },
+            ],
+          });
+        }
         if (body.params.arguments?.text === "break") {
           return new Response("account +5500000009001 is banned", {
             status: 500,
@@ -300,6 +308,11 @@ describe("a channel added with a share key", () => {
           name: body.params.name ?? "",
           arguments: body.params.arguments,
         });
+        if (body.params.name === "preview_link") {
+          return answer({
+            structuredContent: { link: "https://w.example/p/abc" },
+          });
+        }
         return answer({
           structuredContent: { id: 7, status: "queued", account: "hidden" },
         });
@@ -1156,8 +1169,7 @@ describe("a channel added with a share key", () => {
       await expect(
         send(whatsapp, "send_message", {
           group_jid: "client@g.us",
-          image: Buffer.from(JPEG).toString("base64"),
-          mimetype: "image/jpeg",
+          image_path: "/app/org/home/shots/plan.png",
         }),
       ).rejects.toThrow("This channel can't send messages.");
       await expect(
@@ -1322,31 +1334,16 @@ describe("a channel added with a share key", () => {
         ]);
       });
 
-      it("sends an image to a WhatsApp group the key reads", async () => {
-        const image = Buffer.from(JPEG).toString("base64");
-        expect(
-          await send(sending, "send_message", {
+      it("refuses an image sent in base64", async () => {
+        await expect(
+          send(sending, "send_message", {
             group_jid: "client@g.us",
-            image,
+            image: Buffer.from(JPEG).toString("base64"),
             mimetype: "image/jpeg",
             text: "the plan",
           }),
-        ).toEqual({ result: { id: 7, status: "queued" } });
-        expect(calls).toEqual([
-          {
-            name: "send_message",
-            arguments: {
-              group_jid: "client@g.us",
-              image,
-              mimetype: "image/jpeg",
-              text: "the plan",
-              bot: "+5500000009001",
-              source: `share:${SEND_KEY_ID}`,
-              _viewer: `${OWNER_USER}@test.com`,
-              _on_behalf_of: ASKED_BY,
-            },
-          },
-        ]);
+        ).rejects.toThrow("Studio doesn't take 'image' in base64");
+        expect(calls).toEqual([]);
       });
 
       it("sends an image by its path in the receiving org's files, never the issuer's", async () => {
@@ -1393,14 +1390,14 @@ describe("a channel added with a share key", () => {
           }),
         ).rejects.toThrow("must be a file in the organization's home folder");
         expect(calls).toEqual([]);
-      });
+        // The missing file is waited for, in case the sandbox is still writing it.
+      }, 15_000);
 
       it("refuses an image to a conversation the key doesn't read", async () => {
         await expect(
           send(sending, "send_message", {
             group_jid: "internal@g.us",
-            image: Buffer.from(JPEG).toString("base64"),
-            mimetype: "image/jpeg",
+            image_path: "/app/org/home/shots/plan.png",
           }),
         ).rejects.toThrow("That conversation isn't in this channel.");
         expect(calls).toEqual([]);
@@ -1595,6 +1592,114 @@ describe("a channel added with a share key", () => {
           }
         });
       });
+
+      describe("in a Cloud API number's customer DM", () => {
+        const DM = "5500000000001@s.whatsapp.net";
+
+        beforeAll(async () => {
+          await channels.recordSourceAccount(whatsappOrigin, {
+            kind: "cloud",
+            ownerEmail: null,
+          });
+          await channels.ingest(OWNER, whatsappOrigin, [
+            {
+              type: "conversation.upsert",
+              conversation: {
+                id: DM,
+                visibility: "external",
+                labels: [{ key: "account", value: "acme" }],
+              },
+            },
+          ]);
+        });
+
+        afterAll(async () => {
+          await channels.recordSourceAccount(whatsappOrigin, {
+            kind: null,
+            ownerEmail: null,
+          });
+        });
+
+        it("sends the founder's tools with no organization: the key's DM is the scope", async () => {
+          expect(
+            await send(sending, "invite", { chat: DM, phone: "+55 21 9999" }),
+          ).toEqual({ result: { id: 7, status: "queued" } });
+          await send(sending, "send_message", { group_jid: DM, text: "oi" });
+          expect(calls.map((c) => [c.name, c.arguments?._org])).toEqual([
+            ["invite", undefined],
+            ["send_message", undefined],
+          ]);
+          expect(calls[0]?.arguments).toEqual({
+            chat: DM,
+            phone: "+55 21 9999",
+            bot: "+5500000009001",
+            _viewer: `${OWNER_USER}@test.com`,
+            _on_behalf_of: ASKED_BY,
+          });
+        });
+
+        it("refuses an organization the caller names", async () => {
+          for (const [tool, args] of [
+            ["invite", { phone: "+55 21 9999" }],
+            ["preview_link", { preview_url: "https://p" }],
+          ] as const) {
+            await expect(
+              send(sending, tool, { chat: DM, ...args, _org: "another-org" }),
+            ).rejects.toThrow("can't set '_org'");
+          }
+          expect(calls).toEqual([]);
+        });
+
+        it("links a preview in the key's DM with no organization, and hands back the link", async () => {
+          expect(
+            await send(sending, "preview_link", {
+              chat: DM,
+              preview_url: "https://p",
+            }),
+          ).toEqual({ result: { link: "https://w.example/p/abc" } });
+          expect(calls.map((c) => c.arguments)).toEqual([
+            {
+              chat: DM,
+              preview_url: "https://p",
+              bot: "+5500000009001",
+              _viewer: `${OWNER_USER}@test.com`,
+              _on_behalf_of: ASKED_BY,
+            },
+          ]);
+        });
+
+        it("says why the worker refused a founder's tool", async () => {
+          await expect(
+            send(sending, "invite", { chat: DM, phone: "taken" }),
+          ).rejects.toThrow("Esse número já tem acesso ao Dex.");
+        });
+
+        it("runs the founder's tools only in a DM the key reads: never as another founder", async () => {
+          // Another founder's DM, which this key doesn't read.
+          const other = "5500000000002@s.whatsapp.net";
+          for (const [tool, args] of [
+            ["invite", { phone: "+55 21 9999" }],
+            [
+              "daily_ready",
+              {
+                image_url: "https://i",
+                preview_url: "https://p",
+                summary: "s",
+              },
+            ],
+            ["daily_mute", { muted: true }],
+            ["preview_link", { preview_url: "https://p" }],
+          ] as const) {
+            await expect(
+              send(sending, tool, { chat: other, ...args }),
+            ).rejects.toThrow("That conversation isn't in this channel.");
+          }
+          await expect(
+            send(sending, "daily_mute", { chat: "client@g.us", muted: true }),
+          ).rejects.toThrow("doesn't reach");
+          expect(calls).toEqual([]);
+        });
+      });
     });
   });
 
@@ -1605,7 +1710,7 @@ describe("a channel added with a share key", () => {
       valid: true,
       key: {
         id: KEY_ID,
-        userId: OWNER_USER,
+        referenceId: OWNER_USER,
         permissions: { self: READ_TOOLS },
         metadata: { organization: { id: OWNER } },
       },

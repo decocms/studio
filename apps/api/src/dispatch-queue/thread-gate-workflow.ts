@@ -35,6 +35,8 @@ import {
 } from "@/api/routes/decopilot/run-status-stage";
 import { mintRunFenceToken } from "@/api/routes/decopilot/dispatch-fence";
 import { consumeRunProjection } from "@/api/routes/decopilot/consume-run-projection";
+import type { ArmedRunNotify } from "@/api/routes/decopilot/run-notify";
+import { RunNotifyStorage } from "@/storage/run-notify";
 
 export { THREAD_GATE_QUEUE } from "./queue-names";
 import { THREAD_GATE_QUEUE } from "./queue-names";
@@ -89,6 +91,12 @@ export interface ThreadGateContext {
    * message-send analytics.
    */
   source: "user-message" | "automation" | "background-tool";
+  /**
+   * Where to signal this run's end (the messages POST's `notify`), secret
+   * encrypted. Armed when the run claims its fence; fired by the run's
+   * projector, by that fence (`createRunEndNotifier`).
+   */
+  notify?: ArmedRunNotify;
 }
 
 export type ThreadGateOutcome = { taskId: string };
@@ -106,6 +114,9 @@ export interface ThreadGateRuntime {
     DispatchRunDeps,
     "runRegistry" | "cancelBroadcast" | "streamBuffer" | "sseHub"
   >;
+  /** A run that failed before it started (`trackMessageFailedStep`): no
+   *  projector ever ends it, so its turn is told here (`noticeDmRunFailed`). */
+  onSetupFailed?: (run: { runId: string; turnId?: string }) => Promise<unknown>;
 }
 
 let runtime: ThreadGateRuntime | null = null;
@@ -140,6 +151,16 @@ type DispatchStepResult = {
   runFenceToken: string;
   hostedEnqueue: HostedEnqueueDescriptor;
 };
+
+/** The user message a run answers, whatever the request's form: the
+ *  durable one names it; a legacy one (an automation's) carries it. */
+export function runTurnId(
+  request: SerializableDispatchRunInput,
+): string | undefined {
+  return "messages" in request
+    ? request.messages.find((m) => m.role !== "system")?.id
+    : request.messageId;
+}
 
 export function claimRunFenceForDispatch(
   request: SerializableDispatchRunInput,
@@ -210,6 +231,16 @@ async function dispatchRunAndWaitStep(
   if (shouldPersistFence) {
     await studioCtx.storage.threads.setRunFence(fenceThreadId, runFenceToken);
   }
+  if (ctx.notify && "messageId" in request) {
+    await new RunNotifyStorage(studioCtx.db).arm({
+      threadId: fenceThreadId,
+      organizationId: request.organizationId,
+      messageId: request.messageId,
+      fenceToken: runFenceToken,
+      url: ctx.notify.url,
+      encryptedSecret: ctx.notify.encryptedSecret,
+    });
+  }
 
   // Hosted dispatch. Every run takes this path.
   // RETURN a descriptor to the workflow BODY instead of enqueuing here.
@@ -263,6 +294,9 @@ async function trackMessageStartedStep(ctx: ThreadGateContext): Promise<void> {
   });
 }
 
+/** How long a failed run's notice may hold the gate's step. */
+const SETUP_NOTICE_TIMEOUT_MS = 15_000;
+
 /**
  * Balances `chat_message_started` when the dispatch step throws *before*
  * `streamText` is set up (model-permission failure, agent not found,
@@ -276,11 +310,33 @@ async function trackMessageStartedStep(ctx: ThreadGateContext): Promise<void> {
  *
  * `error_category: "setup"` keeps these distinguishable from the projector's
  * `kind: "harness" | "projection"` categorization of stream-time failures.
+ * For the same reason, a channel turn's founder hears of it here
+ * (`onSetupFailed`), not from the projector.
  */
-async function trackMessageFailedStep(
+export async function trackMessageFailedStep(
   ctx: ThreadGateContext,
   errorMessage: string,
 ): Promise<void> {
+  // Whatever the source: a channel turn's run is an automation's. Inside
+  // this step, so a replay doesn't tell it again; the notice is claimed
+  // once per turn anyway. Never holds the thread's slot for long.
+  const told = runtime?.onSetupFailed?.({
+    runId: ctx.request.taskId ?? ctx.threadId,
+    turnId: runTurnId(ctx.request),
+  });
+  if (told) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      told,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, SETUP_NOTICE_TIMEOUT_MS);
+      }),
+    ])
+      .catch((err) =>
+        console.error("[threadGate] failed run notice not sent", err),
+      )
+      .finally(() => clearTimeout(timer));
+  }
   if (ctx.source !== "user-message") return;
   const { request } = ctx;
   posthog.capture({
@@ -415,6 +471,7 @@ export async function runDispatchSteps(
           runId,
           fenceToken: dispatchResult.runFenceToken,
           messageId: requestMessageId,
+          turnId: runTurnId(ctx.request),
         }),
       { name: "consumeRunProjection" },
     );

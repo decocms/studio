@@ -109,6 +109,8 @@ export function useAiProviderModels(keyId: string | undefined) {
  */
 export function useAutoSimpleModeDefaults(
   keys: AiProviderKey[],
+  /** Narrows each catalog first, as the server's `acceptModel` does. */
+  acceptModel?: (providerId: string, modelId: string) => boolean,
 ): SimpleModeDefaults {
   const key0 = keys[0];
   const key1 = keys[1];
@@ -117,9 +119,13 @@ export function useAutoSimpleModeDefaults(
   const { models: models1 } = useAiProviderModels(key1?.id);
   const { models: models2 } = useAiProviderModels(key2?.id);
   const modelsByKeyId: Record<string, AiProviderModel[]> = {};
-  if (key0?.id) modelsByKeyId[key0.id] = models0;
-  if (key1?.id) modelsByKeyId[key1.id] = models1;
-  if (key2?.id) modelsByKeyId[key2.id] = models2;
+  const accepted = (key: AiProviderKey, models: AiProviderModel[]) =>
+    acceptModel
+      ? models.filter((model) => acceptModel(key.providerId, model.modelId))
+      : models;
+  if (key0?.id) modelsByKeyId[key0.id] = accepted(key0, models0);
+  if (key1?.id) modelsByKeyId[key1.id] = accepted(key1, models1);
+  if (key2?.id) modelsByKeyId[key2.id] = accepted(key2, models2);
   return pickSimpleModeDefaults(keys, modelsByKeyId);
 }
 

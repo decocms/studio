@@ -137,9 +137,11 @@ export function IngestPanel({ connection }: { connection: Connection }) {
 function Frame({
   children,
   actions,
+  copy,
 }: {
   children: React.ReactNode;
   actions?: React.ReactNode;
+  copy?: Picker["copy"];
 }) {
   const t = useT();
   return (
@@ -153,10 +155,10 @@ function Frame({
             id="channels-ingest-title"
             className="text-sm font-medium text-foreground"
           >
-            {t("channelsIngest.title")}
+            {t(copy?.title ?? "channelsIngest.title")}
           </h3>
           <p className="text-sm text-muted-foreground">
-            {t("channelsIngest.description")}
+            {t(copy?.description ?? "channelsIngest.description")}
           </p>
         </div>
         {actions}
@@ -271,8 +273,16 @@ function PickerPanel({
 
   const save = useMutation({
     mutationFn: (ids: string[]) => run(picker.save, picker.saveArguments(ids)),
-    onSuccess: async (_, ids) => {
+    onSuccess: async ({ result }, ids) => {
       toast.success(t("channelsIngest.saved", { count: ids.length }));
+      const backfills = picker.backfills?.(result) ?? 0;
+      if (backfills > 0) {
+        toast.info(
+          backfills === 1
+            ? t("channelsIngest.backfillStartedOne")
+            : t("channelsIngest.backfillStarted", { count: backfills }),
+        );
+      }
       // Show the saved set at once; the refetch below confirms it.
       const saved = new Set(ids);
       queryClient.setQueryData(
@@ -285,6 +295,10 @@ function PickerPanel({
         queryClient.invalidateQueries({
           queryKey: KEYS.channelsConnection(org.id, connection.id),
         }),
+        // A native source makes the picked rows its conversations at once.
+        queryClient.invalidateQueries({
+          queryKey: KEYS.channelsConversationLists(org.id, connection.id),
+        }),
       ]);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -292,6 +306,7 @@ function PickerPanel({
 
   return (
     <Frame
+      copy={picker.copy}
       actions={
         <Button
           variant="outline"
@@ -355,9 +370,10 @@ function PickerPanel({
       ) : rows.length === 0 ? (
         <p className="rounded-xl border px-4 py-8 text-center text-sm text-muted-foreground">
           {t(
-            picker.source === "slack"
-              ? "channelsIngest.emptySlack"
-              : "channelsIngest.empty",
+            picker.copy?.empty ??
+              (picker.source === "slack"
+                ? "channelsIngest.emptySlack"
+                : "channelsIngest.empty"),
           )}
         </p>
       ) : (
@@ -369,7 +385,7 @@ function PickerPanel({
                 setSearch(value);
                 setLimit(PAGE);
               }}
-              placeholder={t("channelsIngest.search")}
+              placeholder={t(picker.copy?.search ?? "channelsIngest.search")}
               className="min-w-40 flex-1"
             />
             <ToggleGroup

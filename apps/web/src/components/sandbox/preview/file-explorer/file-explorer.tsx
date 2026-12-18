@@ -11,9 +11,8 @@ import {
   TooltipTrigger,
 } from "@decocms/ui/components/tooltip.tsx";
 import { toast } from "sonner";
-import { useChatStream } from "@/components/chat/context";
+import { useAskInChat } from "@/hooks/use-ask-in-chat";
 import { Editor, type OnMount } from "@/components/monaco/editor";
-import { usePanelActions } from "@/layouts/shell-layout";
 import { useT } from "@/i18n/use-t.ts";
 import { KEYS } from "@/lib/query-keys";
 import { saveChangesDebug } from "../../../thread/repository/save-changes-debug.ts";
@@ -198,8 +197,7 @@ export function FileExplorer({
     lineEnd: number;
     selectedCode: string;
   } | null>(null);
-  const { sendMessage } = useChatStream();
-  const { openSidePanel } = usePanelActions();
+  const ask = useAskInChat();
   const queryClient = useQueryClient();
 
   const [nameDialog, setNameDialog] = useState<{
@@ -1006,9 +1004,7 @@ export function FileExplorer({
       "",
       "Please read the source file, locate the code, and apply the requested change.",
     );
-    openSidePanel();
-    sendMessage({ parts: [{ type: "text", text: lines.join("\n") }] });
-    setAskAi(null);
+    if (ask(lines.join("\n"))) setAskAi(null);
   }
 
   if (loading && !treeLoaded) {

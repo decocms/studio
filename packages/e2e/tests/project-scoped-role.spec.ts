@@ -41,16 +41,23 @@ async function memberOnCustomRoles(
   orgId: string,
   permissions: Record<string, string[]>[],
 ): Promise<ApiContext> {
+  const orgRow = await db.query<{ slug: string }>(
+    `SELECT slug FROM "organization" WHERE id = $1`,
+    [orgId],
+  );
+  const orgSlug = orgRow.rows[0]?.slug;
+  if (!orgSlug) throw new Error(`org not found for id ${orgId}`);
   const roleSlugs: string[] = [];
   for (const permission of permissions) {
     const roleSlug = `scoped-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    // Better Auth's create-role refuses the `projects` resource; the tool takes it.
     const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      { data: { organizationId: orgId, role: roleSlug, permission } },
+      `/api/${orgSlug}/tools/ORGANIZATION_ROLE_CREATE`,
+      { data: { role: roleSlug, permission } },
     );
     expect(
       createRole.ok(),
-      `create-role failed: ${await createRole.text().catch(() => "")}`,
+      `ORGANIZATION_ROLE_CREATE failed: ${await createRole.text().catch(() => "")}`,
     ).toBe(true);
     roleSlugs.push(roleSlug);
   }

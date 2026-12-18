@@ -16,6 +16,8 @@ import { z } from "zod";
 import type { SandboxRecord } from "@decocms/shared/sdk";
 import {
   composeSandboxRef,
+  type EnsureOptions,
+  type Sandbox,
   type SandboxProviderKind,
   type SandboxPurpose,
   type Workload,
@@ -315,7 +317,7 @@ export async function ensureSandbox(
      * not about the sandbox. Not fired on the resume fast path — no pod was
      * bound there, so a caller keeps whatever it already assumed.
      */
-    onBound?: (info: { warmPoolAdopted: boolean }) => void;
+    onBound?: (info: Pick<Sandbox, "warmPoolAdopted" | "recovered">) => void;
     /**
      * Skip the resume fast path, for a caller that just lost this sandbox
      * mid-turn. A claim or VM that still exists says nothing about the daemon
@@ -324,6 +326,8 @@ export async function ensureSandbox(
      * it.
      */
     revalidate?: boolean;
+    /** See `EnsureOptions.recover`. Needs `revalidate`. */
+    recover?: EnsureOptions["recover"];
   },
   ctx: StudioContext,
 ): Promise<SandboxRecord> {
@@ -419,6 +423,7 @@ export async function ensureSandbox(
       existing: revalidate ? existing : null,
       runner,
       ...(input.purpose ? { purpose: input.purpose } : {}),
+      recover: input.recover,
     });
   let provisioned: Awaited<ReturnType<typeof provision>>;
   try {
@@ -440,7 +445,7 @@ export async function ensureSandbox(
     });
     provisioned = await provision(null);
   }
-  input.onBound?.({ warmPoolAdopted: provisioned.warmPoolAdopted });
+  input.onBound?.(provisioned);
   return provisioned.entry;
 }
 
@@ -466,6 +471,7 @@ type StartParams = {
   purpose?: SandboxPurpose;
   /** See SANDBOX_START's `provider`. */
   provider?: SandboxProviderKind;
+  recover?: EnsureOptions["recover"];
 };
 
 /**
@@ -572,6 +578,7 @@ async function provisionSandbox(params: StartParams): Promise<{
   entry: SandboxRecord;
   isNewVm: boolean;
   warmPoolAdopted: boolean;
+  recovered?: Sandbox["recovered"];
 }> {
   const {
     ctx,
@@ -909,6 +916,7 @@ async function provisionSandbox(params: StartParams): Promise<{
             : {}),
           ...(purpose ? { purpose } : {}),
           ...(provider ? { provider } : {}),
+          ...(params.recover ? { recover: params.recover } : {}),
           // Absent is `medium`; the metadata column is JSON, so only `small` is trusted.
           ...((metadata as RuntimeConfigMeta).runtime?.vmSize === "small"
             ? { vmSize: "small" as const }
@@ -995,7 +1003,8 @@ async function provisionSandbox(params: StartParams): Promise<{
   mark("map-writes");
   // Different handle = new sandbox (stale entry / orphan recovery / state miss).
   const isNewVm = !existing || existing.sandboxHandle !== sandbox.handle;
-  return { entry, isNewVm, warmPoolAdopted: sandbox.warmPoolAdopted };
+  const { warmPoolAdopted, recovered } = sandbox;
+  return { entry, isNewVm, warmPoolAdopted, recovered };
 }
 
 /**

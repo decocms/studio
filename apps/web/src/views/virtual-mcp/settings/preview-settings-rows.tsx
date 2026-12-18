@@ -5,7 +5,6 @@ import { FastPreviewField } from "@/components/sandbox/runtime-card/fast-preview
 import { InPlaceRenderField } from "@/components/sandbox/runtime-card/in-place-render-field";
 import { MobileAppField } from "@/components/sandbox/runtime-card/mobile-app-field";
 import { PreviewServerUrlField } from "@/components/sandbox/runtime-card/preview-server-url-field";
-import { PullRequestDraftsField } from "@/components/sandbox/runtime-card/pull-request-drafts-field";
 import { sanitizeSiteUrl } from "@decocms/shared/deco-site-production-url";
 import { useT } from "@/i18n/use-t.ts";
 import { LinkExternal01 } from "@untitledui/icons";
@@ -116,11 +115,6 @@ export function PreviewSettingsRows<T extends FieldValues>({
         </SettingsCardRow>
       )}
       {fastPreviewOn && !isBlocksV8 && backgroundCommit}
-      {fastPreviewOn && !isBlocksV8 && (
-        <SettingsCardRow>
-          <PullRequestDraftsField control={control} />
-        </SettingsCardRow>
-      )}
       {isBlocksV8 && (
         <SettingsCardRow>
           <MobileAppField control={control} />

@@ -973,6 +973,60 @@ describe("Task Board Import Route", () => {
     );
   });
 
+  it("never lands a finding on a conversation epic, by title or by meaning", async () => {
+    const storage = new TaskBoardStorage(database.db);
+    const epic = await storage.create({
+      organizationId: "org_board",
+      title: "LCP alto na home",
+      isEpic: true,
+      externalKey: "channel:conn_1:1203@g.us",
+      assigneeId: "user_1",
+      by: "user_1",
+    });
+
+    const byTitle = await app.fetch(
+      post("org_board", "svc-secret", {
+        items: [{ title: "LCP alto na home", tags: ["Report"] }],
+      }),
+    );
+    const titleReply = (await byTitle.json()) as {
+      items: { outcome: string; id: string }[];
+    };
+    expect(titleReply.items[0]?.outcome).toBe("created");
+    expect(titleReply.items[0]?.id).not.toBe(epic.id);
+
+    const bySense = await withFastModel(
+      JSON.stringify({
+        matches: [
+          {
+            draft: 0,
+            duplicateOf: epic.id,
+            confidence: "high",
+            reason: "Same change.",
+          },
+        ],
+      }),
+      () =>
+        app.fetch(
+          post("org_board", "svc-secret", {
+            items: [{ title: "Home demora para carregar", tags: ["Report"] }],
+          }),
+        ),
+    );
+    const senseReply = (await bySense.json()) as {
+      items: { outcome: string; id: string }[];
+    };
+    expect(senseReply.items[0]?.outcome).toBe("created");
+    expect(senseReply.items[0]?.id).not.toBe(epic.id);
+
+    const epicTags = await database.db
+      .selectFrom("task_board_item_tags")
+      .select("id")
+      .where("task_board_item_id", "=", epic.id)
+      .execute();
+    expect(epicTags).toHaveLength(0);
+  });
+
   /** The fake model's answer: item 1 repeats item 0. */
   const REPEATS_FIRST = JSON.stringify({
     matches: [

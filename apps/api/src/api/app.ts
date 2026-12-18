@@ -72,14 +72,14 @@ import {
 } from "@/tools/task-board/dbos-github-read";
 import { getPublicUrl } from "@/core/server-constants";
 import { usesLocalObjectStorage } from "../tools/connection/dev-assets";
-import { isDecoHostedMcp } from "@/core/deco-constants";
+import { isDecoHostedMcp, isDecoOwnedHost } from "@/core/deco-constants";
 import { createDecopilotThreadStatusEvent } from "@decocms/shared/sdk";
 import { PrometheusSerializer } from "@opentelemetry/exporter-prometheus";
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { endTime, startTime, timing } from "hono/timing";
-import { auth } from "../auth";
+import { auth, authOrganizationApi } from "../auth";
 import { deleteExpiredApiKeys } from "../auth/expired-api-keys";
 import { createMemberRoleCache } from "../auth/member-role-cache";
 import {
@@ -107,7 +107,10 @@ import mcpConsentRoutes from "./routes/mcp-consent";
 import mcpUserinfoRoutes from "./routes/mcp-userinfo";
 import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
 import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
+import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
 import { createChannelIngestRoutes } from "./routes/channels-events";
+import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
+import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
 import {
@@ -131,6 +134,7 @@ import {
   createLogDeprecatedRoute,
   logDeprecatedRoute,
 } from "./middleware/log-deprecated-route";
+import { createNativeChannelRateLimit } from "./middleware/native-channel-rate-limit";
 import { handleApiError } from "./error-handler";
 import {
   memberRole,
@@ -165,6 +169,7 @@ import {
   createOrganizationNoticeSiteResolutionRoutes,
 } from "./routes/organization-notices-service";
 import publicConfigRoutes from "./routes/public-config";
+import { createOAuthClientMetadataRoutes } from "./routes/oauth-client-metadata";
 import { createReportPagesRoutes } from "./routes/report-pages";
 import { createFileLinkRoutes } from "./routes/file-links";
 import { createShortLinkResolveRoutes } from "./routes/short-links";
@@ -180,6 +185,15 @@ import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
 } from "@/jira/dbos-jira-trigger-sweep";
+import {
+  JIRA_CHANNEL_QUEUE,
+  registerJiraChannelWorkflow,
+  setJiraChannelRuntime,
+} from "@/jira/dbos-jira-channel";
+import {
+  JIRA_BACKFILL_QUEUE,
+  registerJiraChannelSyncWorkflows,
+} from "@/jira/dbos-jira-channel-sync";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -242,6 +256,12 @@ import { NatsStreamBuffer } from "./routes/decopilot/nats-stream-buffer";
 import { RunRegistry } from "./routes/decopilot/run-registry";
 import type { RunReactorDeps } from "./routes/decopilot/run-reactor";
 import { emitTerminalThreadStatus } from "./routes/decopilot/thread-status-events";
+import {
+  createRunAnswerNotifier,
+  createRunEndNotifier,
+  createRunProgressNotifier,
+} from "./routes/decopilot/run-notify";
+import { CredentialVault } from "../encryption/credential-vault";
 import { SqlThreadStorage } from "../storage/threads";
 import { setBoardMoveListener, TaskBoardStorage } from "../storage/task-board";
 import { advanceTasksToReviewOnThreadFinish } from "../tools/task-board/run-reactions";
@@ -258,6 +278,33 @@ import { buildOrgContext } from "../tools/task-board/org-context";
 import { registerMonitoringRetentionWorkflow } from "../monitoring/dbos-retention-workflow";
 import "../auth/install-studio-pack-workflow";
 import { cleanupOldMonitoringFiles } from "../monitoring/ndjson-retention";
+import { setAlertOpenedDispatcher } from "@/tools/alerts/events";
+import {
+  listeningConnections,
+  setChannelMessageDispatcher,
+} from "@/automations/channel-message";
+import {
+  registerChannelSegmentPumpWorkflow,
+  setChannelSegmentPumpRuntime,
+  startChannelSegmentPump,
+} from "@/automations/channel-segment-pump";
+import {
+  registerChannelEventWorkflow,
+  setChannelEventRuntime,
+  setChannelEventStarter,
+  startChannelEvent,
+  stopChannelEventRetries,
+} from "@/automations/channel-event-workflow";
+import { ChannelSegmentsStorage } from "@/storage/channel-segments";
+import { ChannelsStorage } from "@/storage/channels";
+import { eventShares } from "@/tools/channels/virtual";
+import { CHANNELS_ACTION_SEND } from "@/tools/channels";
+import {
+  type DmNoticeDeps,
+  noticeDmRunFailed,
+  noticeDmTurn,
+} from "@/tools/channel-accounts/dm-channel";
+import { dexUserId } from "@/auth/bot-role";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -280,6 +327,8 @@ import {
 } from "../dispatch-queue";
 import {
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
@@ -447,6 +496,37 @@ export function isAllowedOAuthRedirectUri(
   );
 }
 
+/** Keys the OAuth proxy writes into a DCR body's `metadata`. */
+const ORG_METADATA_KEYS = [
+  "organization_id",
+  "organization_slug",
+  "organization_name",
+] as const;
+
+/**
+ * Whether a DCR body sent to `target` should carry the connection's org.
+ * Only deco-owned MCP servers read it: third-party servers must not see the
+ * tenant's id/slug/name, and strict ones reject unknown fields (400 "unknown
+ * field 'metadata'"). Keyed on the registration endpoint because that is the
+ * server receiving the body. Studio's own origins are excluded: this proxy is
+ * reachable there and would relay the body to wherever its connection points.
+ */
+function shouldInjectOrgMetadata(target: URL, requestUrl: string): boolean {
+  if (!isDecoOwnedHost(target)) return false;
+  const host = target.hostname.toLowerCase().replace(/\.$/, "");
+  for (const own of [getSettings().baseUrl, getPublicUrl(), requestUrl]) {
+    if (!own) continue;
+    try {
+      if (new URL(own).hostname.toLowerCase().replace(/\.$/, "") === host) {
+        return false;
+      }
+    } catch {
+      // Unparseable setting — nothing to compare against.
+    }
+  }
+  return true;
+}
+
 /**
  * Handle OAuth-proxy requests for an MCP connection.
  *
@@ -500,6 +580,18 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   // answer DCR from the connection's hand-registered client so the authorize
   // and token legs below need no special case.
   if (endpoint === "register" && connection.oauth_config?.clientId) {
+    // Both oauth-proxy mounts accept anonymous callers (the legacy one only
+    // checks membership above when a session exists), so the hand-registered
+    // client, secret included, goes only to a signed-in member of the
+    // connection's org.
+    const callerId = ctx.auth?.user?.id;
+    if (!callerId) return c.json({ error: "Unauthorized" }, 401);
+    if (
+      (await memberRole(c, ctx.db, callerId, connection.organization_id)) ===
+      undefined
+    ) {
+      return c.json({ error: "forbidden: not a member of organization" }, 403);
+    }
     // The client metadata is echoed back because RFC 7591 §3.2.1 says the
     // response is the request plus the credentials, and clients validate it.
     const requested = await c.req.json().catch(() => ({}));
@@ -652,6 +744,9 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   // so the body of /token is the only place we can read them on the proxy.
   let capturedClientId: string | null = null;
   let capturedClientSecret: string | null = null;
+  // Set only when org metadata was injected into a DCR body: the client's
+  // original body, used for a single retry if origin rejects the injected one.
+  let uninjectedRegisterBody: string | undefined;
   if (c.req.method !== "GET" && c.req.method !== "HEAD") {
     if (
       endpoint === "token" &&
@@ -696,24 +791,14 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     } else if (
       endpoint === "register" &&
       // Media types are case-insensitive (RFC 7231 §3.1.1.1) — normalize so
-      // `Application/JSON` etc. don't bypass the injection.
+      // `Application/JSON` etc. don't bypass the metadata handling.
       contentType
         ?.toLowerCase()
         .includes("application/json")
     ) {
-      // Inject the connection's owning org into the DCR `metadata` field so the
-      // downstream MCP App can scope the registered OAuth client to a tenant
-      // without depending on user session state. RFC 7591 §2 reserves
-      // `metadata` for arbitrary client metadata extensions; downstream servers
-      // that don't recognize the field MUST ignore it.
       // Gated on JSON content type so non-JSON DCR bodies (spec-violating but
       // possible) get byte-perfect passthrough via the raw-body branch below
       // instead of a lossy UTF-8 decode/re-encode round trip.
-      const org = await ctx.db
-        .selectFrom("organization")
-        .select(["id", "slug", "name"])
-        .where("id", "=", connection.organization_id)
-        .executeTakeFirst();
       const rawText = await c.req.text();
       let parsed: unknown = {};
       try {
@@ -735,17 +820,53 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       if (requestBody === undefined) {
         const obj = parsed as Record<string, unknown>;
         const existingMetadata =
-          obj.metadata && typeof obj.metadata === "object"
+          obj.metadata &&
+          typeof obj.metadata === "object" &&
+          !Array.isArray(obj.metadata)
             ? (obj.metadata as Record<string, unknown>)
-            : {};
-        obj.metadata = {
-          ...existingMetadata,
-          organization_id: connection.organization_id,
-          ...(org?.slug ? { organization_slug: org.slug } : {}),
-          ...(org?.name ? { organization_name: org.name } : {}),
-        };
-        requestBody = JSON.stringify(obj);
-        headers["Content-Type"] = "application/json";
+            : undefined;
+        if (shouldInjectOrgMetadata(targetUrl, c.req.url)) {
+          // Inject the connection's owning org into the DCR `metadata` field
+          // so a deco MCP App can scope the registered OAuth client to a
+          // tenant without depending on user session state. `metadata` is a
+          // deco extension, not an RFC 7591 field: §2 only says servers
+          // should ignore client metadata they don't understand, and some
+          // servers reject it instead (see the 400 retry below).
+          const org = await ctx.db
+            .selectFrom("organization")
+            .select(["id", "slug", "name"])
+            .where("id", "=", connection.organization_id)
+            .executeTakeFirst();
+          obj.metadata = {
+            ...existingMetadata,
+            organization_id: connection.organization_id,
+            ...(org?.slug ? { organization_slug: org.slug } : {}),
+            ...(org?.name ? { organization_name: org.name } : {}),
+          };
+          requestBody = JSON.stringify(obj);
+          uninjectedRegisterBody = rawText;
+          headers["Content-Type"] = "application/json";
+        } else if (
+          existingMetadata &&
+          ORG_METADATA_KEYS.some((key) => key in existingMetadata)
+        ) {
+          // Never relay org metadata to a server we don't inject for. It can
+          // arrive from another proxy hop: a malicious MCP can advertise this
+          // proxy as its registration endpoint, so a Studio that injected on
+          // the first hop would have this hop pass the victim's org on to a
+          // third party.
+          const rest = Object.fromEntries(
+            Object.entries(existingMetadata).filter(
+              ([key]) =>
+                !(ORG_METADATA_KEYS as readonly string[]).includes(key),
+            ),
+          );
+          if (Object.keys(rest).length > 0) obj.metadata = rest;
+          else delete obj.metadata;
+          requestBody = JSON.stringify(obj);
+        } else {
+          requestBody = rawText;
+        }
       }
     } else {
       // For other content types, pass through as-is
@@ -754,14 +875,24 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   }
 
   // Proxy the request (token and register endpoints only)
-  const response = await fetch(targetUrl.toString(), {
-    method: c.req.method,
-    headers,
-    body: requestBody,
-    // @ts-expect-error - duplex needed for streaming
-    duplex: "half",
-    redirect: "manual",
-  });
+  const forward = (body: BodyInit | undefined) =>
+    fetch(targetUrl.toString(), {
+      method: c.req.method,
+      headers,
+      body,
+      // @ts-expect-error - duplex needed for streaming
+      duplex: "half",
+      redirect: "manual",
+    });
+  let response = await forward(requestBody);
+
+  // A deco-owned server that predates the org metadata (or validates DCR
+  // bodies strictly) may answer 400 to the injected field. Retry once with the
+  // client's original body so registration still succeeds.
+  if (response.status === 400 && uninjectedRegisterBody !== undefined) {
+    await response.body?.cancel().catch(() => {});
+    response = await forward(uninjectedRegisterBody);
+  }
 
   // Copy response headers, excluding hop-by-hop and encoding headers
   // Note: Node.js fetch auto-decompresses, so content-encoding/content-length would be wrong
@@ -968,9 +1099,11 @@ const prometheusSerializer = new PrometheusSerializer();
 
 // Mount OAuth discovery metadata endpoints (shared across instances)
 import {
-  oAuthDiscoveryMetadata,
-  oAuthProtectedResourceMetadata,
-} from "better-auth/plugins";
+  oauthProviderAuthServerMetadata,
+  oauthProviderOpenIdConfigMetadata,
+} from "@better-auth/oauth-provider";
+import { mcpProtectedResourceMetadata } from "../auth/mcp-oauth";
+import { createMcpOAuthCompatRoutes } from "./routes/mcp-oauth-compat";
 import { MiddlewareHandler } from "hono/types";
 import {
   getToolsByCategory,
@@ -999,18 +1132,21 @@ const DBOS_QUEUE_NAMES = new Set([
   BACKGROUND_TOOLS_QUEUE,
   GITHUB_READS_QUEUE,
 ]);
-const getHandleOAuthProtectedResourceMetadata = () =>
-  oAuthProtectedResourceMetadata(auth);
-const getHandleOAuthDiscoveryMetadata = () => oAuthDiscoveryMetadata(auth);
+const getHandleOAuthDiscoveryMetadata = () =>
+  oauthProviderAuthServerMetadata(auth);
+const getHandleOpenIdConfiguration = () =>
+  oauthProviderOpenIdConfigMetadata(auth);
 
-/**
- * Resource server metadata type
- */
-interface ResourceServerMetadata {
-  resource: string;
-  scopes_supported: string[];
-  bearer_methods_supported: string[];
-  resource_signing_alg_values_supported: string[];
+/** A client's registered token endpoint auth method, for mcp-oauth-compat. */
+async function oauthClientAuthMethod(clientId: string): Promise<string | null> {
+  const ctx = await auth.$context;
+  const client = await ctx.adapter.findOne<{
+    tokenEndpointAuthMethod?: string | null;
+  }>({
+    model: "oauthClient",
+    where: [{ field: "clientId", value: clientId }],
+  });
+  return client?.tokenEndpointAuthMethod ?? null;
 }
 
 /**
@@ -1534,6 +1670,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Public Configuration (no auth required)
   // ============================================================================
   app.route("/api/config", publicConfigRoutes);
+  // OAuth client ID metadata document that MCP authorization servers fetch.
+  app.route("/", createOAuthClientMetadataRoutes());
 
   // Report shell stays public so authentication can happen inline, while all
   // report data and scan operations behind this proxy require a user session.
@@ -1568,6 +1706,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.route("/api/_jira", createJiraWebhookRoutes(jiraRouteDeps));
   app.route("/api/_jira", createJiraAttachmentRoutes(jiraRouteDeps));
 
+  // The native channel routes (mounted further down, as they need the
+  // context) take requests from anyone: cap them per IP and per connection
+  // here, before the StudioContext is built.
+  app.use("/api/_channels/native/*", createNativeChannelRateLimit());
+
   // Auth-gated report page + domain-derived metadata. API-only/test apps safely
   // return 404 for the HTML shell when no built client directory is supplied.
   app.route("/report", createReportPagesRoutes(options.clientDir));
@@ -1580,8 +1723,20 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Auth routes (API key management via web UI)
   app.route("/api/auth/custom/mcp-consent", mcpConsentRoutes);
-  // Served here: the mcp() plugin advertises this path but has no handler.
+  // The userinfo path the removed mcp() plugin advertised.
   app.route("/api/auth/mcp/userinfo", mcpUserinfoRoutes);
+  // Old /api/auth/mcp/* paths and request shapes onto the OAuth provider.
+  app.route(
+    "/",
+    createMcpOAuthCompatRoutes(
+      (request) => auth.handler(request),
+      oauthClientAuthMethod,
+    ),
+  );
+  // Discovery the removed mcp() plugin served under /api/auth.
+  app.get("/api/auth/.well-known/oauth-authorization-server", (c) =>
+    getHandleOAuthDiscoveryMetadata()(c.req.raw),
+  );
   app.route("/api/auth/custom", authRoutes);
 
   // Fence off the raw Better Auth admin plugin (/api/auth/admin/*) from
@@ -1654,14 +1809,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // URL family. The handler is the same regardless of which path it's mounted
   // at (Better Auth derives the resource from `baseURL`), so the legacy and
   // new mounts share the same closure. Legacy mount gets the deprecation log.
-  const betterAuthProtectedResourceHandler: MiddlewareHandler<Env> = async (
-    c,
-  ) => {
-    const handleOAuthProtectedResourceMetadata =
-      getHandleOAuthProtectedResourceMetadata();
-    const res = await handleOAuthProtectedResourceMetadata(c.req.raw);
-    const data = (await res.json()) as ResourceServerMetadata;
-    return Response.json(data, res);
+  const betterAuthProtectedResourceHandler: MiddlewareHandler<
+    Env
+  > = async () => {
+    const { options } = await auth.$context;
+    return Response.json(mcpProtectedResourceMetadata(String(options.baseURL)));
   };
   app.use(
     "/mcp/:gateway?/:connectionId/.well-known/oauth-protected-resource/*",
@@ -1685,6 +1837,16 @@ export async function createApp(options: CreateAppOptions = {}) {
     "/.well-known/oauth-authorization-server/*/:gateway?/:connectionId?",
     authorizationServerHandler,
   );
+  // The issuer is Studio's origin, so clients look for its metadata at the
+  // root (RFC 8414, OIDC Discovery).
+  app.get(
+    "/.well-known/oauth-authorization-server",
+    authorizationServerHandler,
+  );
+  app.get("/.well-known/openid-configuration", async (c) => {
+    const res = await getHandleOpenIdConfiguration()(c.req.raw);
+    return Response.json(await res.json(), res);
+  });
 
   // ============================================================================
   // StudioContext Injection Middleware
@@ -1746,6 +1908,13 @@ export async function createApp(options: CreateAppOptions = {}) {
     encryptionKey: getSettings().encryptionKey,
   });
 
+  // Per Jira webhook delivery: the issue into its site's channel. The
+  // backfill and the channel sweeps run on the same runtime.
+  setJiraChannelRuntime({
+    db: database.db,
+    encryptionKey: getSettings().encryptionKey,
+  });
+
   // Every 5 minutes: email what's still unread, then prune the 30-day window.
   setNotificationDigestRuntime({ db: database.db });
 
@@ -1767,6 +1936,12 @@ export async function createApp(options: CreateAppOptions = {}) {
   const automationContextFactory = createAutomationContextFactory({
     db: database.db,
   });
+  // A founder hears of a turn of Dex's DM automation that won't be answered.
+  const dmNotice: DmNoticeDeps = {
+    db: database.db,
+    contextOf: automationContextFactory,
+    send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
+  };
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
   // it only writes a module-level pointer, no DBOS API calls.
   // The actual dispatch (and its dispatch-run deps) lives on the thread-gate
@@ -1803,6 +1978,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       streamBuffer,
       sseHub,
     },
+    // A founder's direct chat hears of a run that failed before it started.
+    onSetupFailed: (run) => noticeDmRunFailed(dmNotice, run),
   });
 
   // Hosted (in-process) agent-loop runtime — the thread gate's
@@ -2019,6 +2196,32 @@ export async function createApp(options: CreateAppOptions = {}) {
     purgeRun: async (runId) => {
       streamBuffer.purge(runId);
     },
+    // The messages POST's `notify`, told the run is still working while it
+    // streams (a WhatsApp chat shows "typing…" from it).
+    onRunProgress: createRunProgressNotifier({
+      db: database.db,
+      vault: new CredentialVault(getSettings().encryptionKey),
+    }),
+    // ...and the answer of each turn the run goes on from, said now.
+    onRunAnswer: createRunAnswerNotifier({
+      db: database.db,
+      vault: new CredentialVault(getSettings().encryptionKey),
+    }),
+    // The messages POST's `notify`, armed by the thread gate for this fence;
+    // and a founder's direct chat hears of a failed run (`noticeDmRunFailed`).
+    onRunEnded: (() => {
+      const notify = createRunEndNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      return async (run) => {
+        await notify(run);
+        if (run.status !== "failed") return;
+        await noticeDmRunFailed(dmNotice, run).catch((err) =>
+          console.error("[channels] failed run notice not sent", err),
+        );
+      };
+    })(),
   });
 
   // Background-tool jobs reuse the same studio-context factory to rebuild the
@@ -2051,7 +2254,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
+  registerJiraChannelWorkflow();
+  registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
+  registerChannelSegmentPumpWorkflow();
+  registerChannelEventWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
@@ -2090,6 +2297,51 @@ export async function createApp(options: CreateAppOptions = {}) {
         { idempotencyKey },
       ),
   );
+  setAlertOpenedDispatcher((alert) =>
+    automationEventDispatcher.dispatchAlertOpened(alert),
+  );
+  // `channel_message` starters: ingestion places matched messages in their
+  // segments, and each segment's pump delivers a debounced turn to its thread.
+  const channelSegments = new ChannelSegmentsStorage(database.db);
+  setChannelEventRuntime({ db: database.db });
+  setChannelSegmentPumpRuntime({
+    segments: channelSegments,
+    automations: automationsStorage,
+    studioContextFactory: automationContextFactory,
+    dexId: () => dexUserId(database.db),
+    noticeDropped: (segmentId, turnId, taken) =>
+      noticeDmTurn(dmNotice, { segmentId }, turnId, taken),
+    systemDatabaseUrl: withSslmode(
+      getSettings().databaseUrl,
+      getSettings().databasePgSsl,
+    ),
+  });
+  const channelsForShares = new ChannelsStorage(database.db);
+  setChannelMessageDispatcher({
+    automations: automationsStorage,
+    segments: channelSegments,
+    startPump: startChannelSegmentPump,
+    markOffered: (messages) => channelsForShares.markOffered(messages),
+    dexId: () => dexUserId(database.db),
+    transaction: (fn) =>
+      database.db.transaction().execute((trx) =>
+        fn({
+          automations: createAutomationsStorage(trx),
+          segments: new ChannelSegmentsStorage(trx),
+        }),
+      ),
+    shares: (organizationId, conversations) =>
+      eventShares(
+        {
+          channels: channelsForShares,
+          listening: (virtuals) =>
+            listeningConnections(automationsStorage, virtuals),
+          context: () => buildOrgContext(database.db, organizationId),
+        },
+        organizationId,
+        conversations,
+      ),
+  });
 
   // Orphan/crash recovery is owned by the external DBOS Conductor now: it
   // recovers a dead executor's PENDING workflows (incl. the thread-gate
@@ -2153,7 +2405,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     } finally {
       // Fire-and-forget: await pending SWR revalidations with a timeout.
       // Keeps ctx (and its client pool) alive via closure while revalidations complete.
-      // No pool disposal — pool was never disposed and SSE/streaming connections depend on it.
+      // No pool disposal here: streamed responses still use the pool after next()
+      // returns. Pooled clients close themselves once idle (see client-pool.ts).
       const revalidations = studioCtx.pendingRevalidations;
       if (revalidations.length > 0) {
         const REVALIDATION_TIMEOUT_MS = 30_000;
@@ -2445,6 +2698,26 @@ export async function createApp(options: CreateAppOptions = {}) {
   // the `:org` catch-all, so it wins over an org whose slug is `channels`.
   app.route("/api/channels/ingest", createChannelIngestRoutes());
 
+  // A native channel source's webhook deliveries, verified by its provider
+  // against the connection's credential, which names the org. Needs the
+  // context, so it is mounted here rather than with the other intakes.
+  app.route("/api/_channels", createNativeChannelWebhookRoutes());
+  // Where deco.chat sends a `chat` channel's reader back after signing in.
+  app.route(
+    "/api/_channels/native/chat/oauth",
+    createChatReaderCallbackRoutes(),
+  );
+
+  // Provisioning a channel account that has no user: the org doesn't exist
+  // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
+  // so it wins over an org whose slug is `internal`.
+  app.route(
+    "/api/internal/channel-accounts",
+    createChannelAccountProvisionRoutes(authOrganizationApi, {
+      createApiKey: (input) => auth.api.createApiKey(input),
+    }),
+  );
+
   // New canonical org-scoped API surface — all routes that depend on org context
   // live here. Old routes still work (with deprecation logs) until the cleanup
   // PR removes them after the deprecation window.
@@ -2512,6 +2785,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   const markShuttingDown = () => {
     isShuttingDown = true;
+    stopChannelEventRetries();
   };
 
   const shutdown = async () => {
@@ -2607,6 +2881,36 @@ export async function createApp(options: CreateAppOptions = {}) {
     // the one thing an in-process token bucket could never be.
     await DBOS.registerQueue(GITHUB_READS_QUEUE, GITHUB_READS_QUEUE_PARAMS);
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
+    // One pump per channel segment at a time; none waits on another segment.
+    // Partitioned by segment, not by org: an org partition would let two
+    // pumps of one segment deliver at once. What one org can put here is
+    // bounded before the enqueue instead: no new segment or turn past its
+    // hourly caps (`storage/channel-segments.ts`), so no pump starts.
+    await DBOS.registerQueue(CHANNEL_SEGMENTS_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
+    // A worker's batch is enqueued here before the route answers
+    // (`channel-event-workflow.ts`), partitioned by connection: a connection
+    // whose runs wait out failures holds only its own 4 slots. In dbos-sdk
+    // 4.21.6 both caps count per partition, so no queue setting bounds a
+    // pod's runs across connections; each store waits for a client of the
+    // database pool (DATABASE_POOL_MAX), as the in-request ingest did.
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, {
+      partitionQueue: true,
+      concurrency: 4,
+    });
+    setChannelEventStarter(startChannelEvent);
+    // One run per Jira issue at a time: an older read never lands last.
+    await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
+    // One board backfill per Jira site at a time: they share its rate limit.
+    await DBOS.registerQueue(JIRA_BACKFILL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
     // The forecasting service runs one forecast per pod, on at most two pods.
     await DBOS.registerQueue(ORDER_FORECAST_QUEUE, { concurrency: 2 });
     await reconcileAutomationSchedules(automationsStorage);

@@ -5,6 +5,7 @@
  * Supports HTTP, SSE, and STDIO transports based on connection_type.
  */
 
+import { serviceTokenFor } from "../../mcp-clients/outbound/service-tokens";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { sharedJsonSchemaValidator } from "@decocms/mcp-utils";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -107,10 +108,13 @@ export function buildConnectionRequestHeaders(
     "Content-Type": "application/json",
   };
 
+  const serviceToken = serviceTokenFor(connection.connection_url);
   if (connection.connection_token) {
     headers.Authorization = buildAuthorizationHeaderValue(
       connection.connection_token,
     );
+  } else if (serviceToken) {
+    headers.Authorization = `Bearer ${serviceToken}`;
   }
 
   const params = connection.connection_headers;

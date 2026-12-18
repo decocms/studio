@@ -81,6 +81,11 @@ test.describe("GET /api/auth/custom/org-access-status/:slug", () => {
     // User B exists but has no relationship to org A yet.
     const userBCtx = await newApiContext(playwright);
     const userB = await signUpViaApi(userBCtx);
+    // Better Auth lists invitations only to a verified address (1.7).
+    await db.query(
+      `UPDATE "user" SET "emailVerified" = true WHERE email = $1`,
+      [userB.email],
+    );
 
     // A invites B by email.
     const inviteRes = await userACtx.post(

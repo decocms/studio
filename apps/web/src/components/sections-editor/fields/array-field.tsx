@@ -35,7 +35,11 @@ import {
   getArrayItemDisplayLabels,
   getArrayItemImageSrc,
   getArrayItemLabel,
+  getArrayItemOptionSource,
+  getArrayItemOptionValue,
 } from "../array-item-display";
+import { safeImageUrl } from "@/lib/safe-image-url";
+import { useDynamicOptionsByValue } from "./dynamic-options-field";
 import {
   arrayItemDisplayValue,
   hideArrayItem,
@@ -181,9 +185,31 @@ export function ArrayField({
     ),
   };
   const usesSectionPicker = isSectionArrayField(schema, arrayFieldKey);
-  const hasThumbnails = items.some((item) =>
-    Boolean(getArrayItemImageSrc(arrayItemDisplayValue(item, v8), itemSchema)),
-  );
+  // Items that store only an `@options` picker value (a product ID, say) show
+  // the option's label and image in their row, like the picker does.
+  const optionSource = getArrayItemOptionSource(itemSchema);
+  const optionsByValue = useDynamicOptionsByValue({
+    loaderPath: optionSource?.loaderPath,
+    sandbox,
+    previewBaseUrl,
+    enabled: !!optionSource && items.length > 0,
+  });
+  const itemOption = (item: unknown) => {
+    if (!optionSource) return undefined;
+    const optionValue = getArrayItemOptionValue(
+      arrayItemDisplayValue(item, v8),
+      optionSource,
+    );
+    return optionValue === undefined
+      ? undefined
+      : optionsByValue.get(optionValue);
+  };
+  const rowLabel = (item: unknown, baseLabel: string) =>
+    itemOption(item)?.label ?? baseLabel;
+  const rowImage = (item: unknown) =>
+    getArrayItemImageSrc(arrayItemDisplayValue(item, v8), itemSchema) ??
+    safeImageUrl(itemOption(item)?.image);
+  const hasThumbnails = items.some((item) => Boolean(rowImage(item)));
   // Only plain object arrays (banners, links, …) get the hide toggle. Section
   // pickers have their own hide flow, and primitive arrays can't be wrapped.
   const canHideItems = !usesSectionPicker && itemSchema?.type === "object";
@@ -486,13 +512,17 @@ export function ArrayField({
   const activeItem = activeEntry != null ? items[activeEntry.index] : undefined;
   // Match the list row: the drag overlay is display only, so it shows the
   // un-disambiguated base label (no positional " N" suffix).
-  const activeLabel =
+  const activeBaseLabel =
     activeEntry != null && activeItem !== undefined
       ? getArrayItemDisplayLabels(items, itemSchema)[activeEntry.index]
+      : undefined;
+  const activeLabel =
+    activeBaseLabel !== undefined && activeItem !== undefined
+      ? rowLabel(activeItem, activeBaseLabel)
       : null;
   const activeImage =
     activeEntry != null && activeItem !== undefined
-      ? getArrayItemImageSrc(arrayItemDisplayValue(activeItem, v8), itemSchema)
+      ? rowImage(activeItem)
       : undefined;
 
   /**
@@ -703,13 +733,12 @@ export function ArrayField({
                     return entries.map((entry) => {
                       const item = items[entry.index];
                       if (item === undefined) return null;
-                      const labelText =
-                        itemLabels[entry.index] ?? itemLabel(item, entry.index);
-                      const displayValue = arrayItemDisplayValue(item, v8);
-                      const imageSrc = getArrayItemImageSrc(
-                        displayValue,
-                        itemSchema,
+                      const labelText = rowLabel(
+                        item,
+                        itemLabels[entry.index] ?? itemLabel(item, entry.index),
                       );
+                      const displayValue = arrayItemDisplayValue(item, v8);
+                      const imageSrc = rowImage(item);
                       const missingRequired = hasMissingRequiredField(
                         itemEditorSchema(
                           displayValue,

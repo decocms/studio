@@ -356,6 +356,10 @@ export function resolveConfig(
 
     // Feature Flags
     enableDecoImport: toBool(envVars.ENABLE_DECO_IMPORT),
+    oauthClientIdMetadataDocument: toBoolWithDefault(
+      envVars.OAUTH_CLIENT_ID_METADATA_DOCUMENT,
+      true,
+    ),
     hostingControlPlaneGa: toBool(envVars.HOSTING_CONTROL_PLANE_GA),
     monitorGa: toBool(envVars.MONITOR_GA),
     mcpAppUrlOrigins: parseMcpAppUrlOrigins(envVars.MCP_APP_URL_ORIGINS),
@@ -490,6 +494,8 @@ export function resolveConfig(
       envVars.COMMERCE_DISCOVERY_INTERNAL_API_KEY,
     ),
     planDiagnosisMcpUrl: envVars.PLAN_DIAGNOSIS_MCP_URL || undefined,
+    wordpressSelfhostedMcpToken:
+      envVars.WORDPRESS_SELFHOSTED_MCP_TOKEN || undefined,
     channelsSourceDatabaseUrl:
       envVars.CHANNELS_SOURCE_DATABASE_URL || undefined,
     channelsWorkers: parseChannelWorkers(envVars),

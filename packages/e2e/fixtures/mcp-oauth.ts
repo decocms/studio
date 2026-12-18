@@ -4,13 +4,14 @@
  * a signed-in user.
  *
  * Drives the real wire dance: dynamic client registration
- * (`POST /api/auth/mcp/register`) → authorize
- * (`GET /api/auth/mcp/authorize`, presenting the request context's already-
+ * (`POST /api/auth/oauth2/register`) → authorize
+ * (`GET /api/auth/oauth2/authorize`, presenting the request context's already-
  * established Better Auth session cookie — e.g. from `signUpViaApi` —
  * instead of opening a browser), which sends a new client to the consent
- * page → approve as that page does (`POST /api/auth/custom/mcp-consent`) →
- * authorize again → token exchange (`POST /api/auth/mcp/token`). `request`
- * must already carry a session cookie.
+ * page → approve as that page does (`POST /api/auth/oauth2/consent` with the
+ * page's signed query), which answers with the redirect carrying the code →
+ * token exchange (`POST /api/auth/oauth2/token`). `request` must already
+ * carry a session cookie.
  *
  * Inlined here (not imported from `apps/api/src/cli/lib/pkce.ts` or
  * similar) per this package's isolation rule — `packages/e2e` never imports
@@ -57,7 +58,7 @@ export async function mintMcpAccessToken(
   const state = `e2e-state-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   const pkce = generatePkcePair();
 
-  const registerRes = await request.post("/api/auth/mcp/register", {
+  const registerRes = await request.post("/api/auth/oauth2/register", {
     data: {
       client_name: "e2e-mcp-oauth-fixture",
       redirect_uris: [redirectUri],
@@ -77,7 +78,7 @@ export async function mintMcpAccessToken(
   };
 
   const authorize = async (): Promise<URL> => {
-    const res = await request.get("/api/auth/mcp/authorize", {
+    const res = await request.get("/api/auth/oauth2/authorize", {
       params: {
         client_id: clientId,
         redirect_uri: redirectUri,
@@ -110,16 +111,20 @@ export async function mintMcpAccessToken(
       `mintMcpAccessToken: a new client was not sent to consent — ${consentPage.toString()}`,
     );
   }
-  const consentRes = await request.post("/api/auth/custom/mcp-consent", {
-    data: { client_id: clientId, scope },
+  const consentRes = await request.post("/api/auth/oauth2/consent", {
+    data: { accept: true, oauth_query: consentPage.search.slice(1) },
   });
   if (!consentRes.ok()) {
     throw new Error(
       `mintMcpAccessToken: consent failed HTTP ${consentRes.status()} — ${await consentRes.text().catch(() => "")}`,
     );
   }
+  const { url: landedUrl } = (await consentRes.json()) as { url?: string };
+  if (!landedUrl) {
+    throw new Error("mintMcpAccessToken: consent answered without a redirect");
+  }
 
-  const landed = await authorize();
+  const landed = new URL(landedUrl, redirectUri);
   const code = landed.searchParams.get("code");
   const returnedState = landed.searchParams.get("state");
   if (returnedState !== state) {
@@ -129,7 +134,7 @@ export async function mintMcpAccessToken(
     throw new Error("mintMcpAccessToken: authorize redirect had no code param");
   }
 
-  const tokenRes = await request.post("/api/auth/mcp/token", {
+  const tokenRes = await request.post("/api/auth/oauth2/token", {
     form: {
       grant_type: "authorization_code",
       code,

@@ -14,6 +14,7 @@ import { releaseChannel } from "./release-channel.ts";
 import { orgs } from "./orgs.ts";
 import { monitoring } from "./monitoring.ts";
 import { orderMonitor } from "./order-monitor.ts";
+import { ingestionConsent } from "./ingestion-consent.ts";
 import { monitor } from "./monitor.ts";
 import { monitorAnalyticsLive } from "./monitor-analytics-live.ts";
 import { monitorAnalyticsFilters } from "./monitor-analytics-filters.ts";
@@ -71,6 +72,7 @@ export const ptBR = {
   ...orgs,
   ...monitoring,
   ...orderMonitor,
+  ...ingestionConsent,
   ...monitor,
   ...monitorAnalyticsLive,
   ...monitorAnalyticsFilters,

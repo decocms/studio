@@ -43,10 +43,15 @@ import {
   isUserPlanCredential,
   TASK_RUN_INSTRUCTIONS_KEY,
 } from "@/harnesses/claude-code-env";
-import { resolvePlanCredential } from "@/harnesses/plan-credential";
+import {
+  expireRejectedPlan,
+  resolvePlanCredential,
+  withPlanAuthRejection,
+} from "@/harnesses/plan-credential";
 import {
   harnessRunsInSandbox,
   isRunSuperseded,
+  RunDetachedError,
   SandboxDispatchClient,
 } from "@/harnesses/sandbox-dispatch-client";
 import { RUN_CLASS_METADATA_KEY } from "@/dispatch-queue/run-priority";
@@ -76,6 +81,7 @@ import type {
   HarnessWorkspace,
 } from "@/harnesses/lib/types";
 import { createProviderFromSecret } from "@/harnesses/lib/decopilot/provider-from-secret";
+import { TITLE_RESULT_CHUNK_TYPE } from "@/harnesses/lib/title-chunk";
 import { stringifyError } from "@/harnesses/lib/stream-error";
 import { DEFAULT_WINDOW_SIZE, generateMessageId } from "./constants";
 import { synthesizedErrorMessageId } from "./message-ids";
@@ -215,6 +221,12 @@ export interface AgentSandboxUiStreamInput {
   /** Mirrors `startSeq` into `ingestRun`'s contiguous-floor bookkeeping so the
    *  first chunk after a resume is treated as contiguous rather than a hole. */
   initialAckSeq?: number;
+  /**
+   * Reads `startSeq` again at the harness's first chunk. A recovered run can be
+   * dispatched while the previous worker still streams it: the daemon keeps this
+   * attempt waiting, and that worker publishes more chunks meanwhile.
+   */
+  readAckedSeq?: () => Promise<number>;
   /** Persist the contiguous floor as it advances; awaited per chunk. This is
    *  what makes `startSeq` available to the next attempt. */
   onPublished?: (seq: number) => void | Promise<void>;
@@ -245,9 +257,27 @@ export function buildAgentSandboxUiStream(
   async function* seqChunks(): AsyncGenerator<{
     seq: number;
     chunk: UIMessageChunk;
+    ackedSeq: number;
   }> {
+    let readAckedSeq = input.readAckedSeq;
+    let ackedSeq = 0;
     for await (const chunk of input.chunks) {
-      yield { seq: ++seq, chunk };
+      // Studio's own chunks can come before the daemon lets this attempt in.
+      if (
+        readAckedSeq &&
+        chunk.type !== "data-liveness" &&
+        chunk.type !== TITLE_RESULT_CHUNK_TYPE
+      ) {
+        // Joined mid-turn: the worker that just left may still be publishing
+        // the last chunks it read.
+        if (chunk.type !== "start") await sleep(1_000);
+        const latest = await readAckedSeq();
+        if (latest > seq) seq = ackedSeq = latest;
+        readAckedSeq = undefined;
+      }
+      // The log has the turn's `start`; a second one would rename its message.
+      if (ackedSeq > 0 && chunk.type === "start") continue;
+      yield { seq: ++seq, chunk, ackedSeq };
     }
   }
   return new ReadableStream({
@@ -1484,6 +1514,9 @@ async function prepareRun(
     // A Claude or Copilot plan — shared with the org, or the dispatcher's
     // own — outranks the org's thinking-slot key for a sandbox-hosted run.
     // Absent, expired or undecryptable falls back to the org credential.
+    // Taken before the lookup: a plan re-linked after it is not the token
+    // this run used, so a rejection must not expire it.
+    const planResolvedAt = new Date();
     const plan = sandboxHosted
       ? await resolvePlanCredential(
           ctx,
@@ -1575,11 +1608,14 @@ async function prepareRun(
           yield* rawHarnessChunks;
           return;
         }
-        const chunks = withSandboxPrCapture(
-          rawHarnessChunks,
-          ctx,
-          mem.thread.id,
-        );
+        // A plan whose token the provider refuses fails every run with a
+        // bare 401. Expire it so the next run falls back, and say so.
+        const planChecked = plan
+          ? withPlanAuthRejection(rawHarnessChunks, plan, () =>
+              expireRejectedPlan(ctx, plan, input.userId, planResolvedAt),
+            )
+          : rawHarnessChunks;
+        const chunks = withSandboxPrCapture(planChecked, ctx, mem.thread.id);
         // Decopilot titles inside its own loop; a sandbox harness has no such step.
         yield* withRunTitle(withHtmlArtifactPreviews(chunks, ctx), {
           currentThreadTitle: mem.thread.title,
@@ -1657,6 +1693,8 @@ async function prepareRun(
           ? {
               startSeq: resumeFromSeq,
               initialAckSeq: resumeFromSeq,
+              readAckedSeq: () =>
+                ctx.storage.threads.getAckedSeq(mem.thread.id),
               onPublished: (seq: number) =>
                 ctx.storage.threads.bumpAckedSeq(
                   mem.thread.id,
@@ -1804,6 +1842,8 @@ async function prepareRun(
               });
               return;
             }
+            // Still running in its sandbox; another pod continues it.
+            if (error instanceof RunDetachedError) return;
             // A takeover is the successor's terminal to write, not ours.
             if (isRunSuperseded(error)) {
               console.log(

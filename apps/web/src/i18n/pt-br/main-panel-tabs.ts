@@ -633,9 +633,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.cdnTab.noSiteTitle": "Nenhum site vinculado",
   "mainPanelTabs.cdnTab.noSiteBody":
     "Este projeto não está vinculado a um site, então não há tráfego de CDN para mostrar.",
-  "mainPanelTabs.cdnTab.unconfiguredTitle": "Analytics de CDN indisponível",
-  "mainPanelTabs.cdnTab.unconfiguredBody":
-    "O warehouse de analytics não está configurado neste deployment.",
   "mainPanelTabs.cdnTab.errorTitle":
     "Não foi possível carregar o analytics de CDN",
   "mainPanelTabs.cdnTab.requests": "Requisições",
@@ -717,9 +714,9 @@ export const mainPanelTabs = {
   "mainPanelTabs.monitorV8.errors.since.h": "há {count} h",
   "mainPanelTabs.monitorV8.errors.since.d": "há {count} d",
   "mainPanelTabs.monitorV8.empty.serverMetricMissing.title":
-    "As métricas de requisições estão a caminho",
+    "Os números de visitas ainda não chegam",
   "mainPanelTabs.monitorV8.empty.serverMetricMissing.body":
-    'Os dados de requisições começam no @decocms/blocks 8.5. Atualize o site para essa versão; em Next.js, adicione também um arquivo instrumentation.ts com: export { register } from "@decocms/nextjs/instrumentation". As chamadas a integrações e os erros já aparecem.',
+    "Este site está numa versão que ainda não manda esses números. Quando ele for atualizado, eles aparecem aqui. As chamadas a integrações e os erros já aparecem.",
   "mainPanelTabs.monitorV8.empty.seeUpstreams": "Ver chamadas a integrações",
   "mainPanelTabs.monitorV8.empty.noTelemetry.title":
     "Aguardando os primeiros dados deste site",
@@ -737,9 +734,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.monitorV8.empty.errors.body":
     "Nada deu errado que o Monitor tenha visto. Os erros são amostrados, então um erro raro pode não aparecer.",
   "mainPanelTabs.monitorV8.loadError.title": "O Monitor não carregou agora",
-  "mainPanelTabs.monitorV8.loadError.body":
-    "Isso costuma se resolver sozinho. Tente de novo em instantes.",
-  "mainPanelTabs.monitorV8.loadError.retry": "Tentar de novo",
   "mainPanelTabs.mobileMainPanelTabSelect.chat": "Chat",
   "mainPanelTabs.mobileMainPanelTabSelect.library": "Biblioteca",
   "mainPanelTabs.mobileMainPanelTabSelect.mainView": "Visualização principal",

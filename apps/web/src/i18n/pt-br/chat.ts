@@ -220,6 +220,8 @@ export const chat = {
     "Encontrei este erro: {error}. Você pode me ajudar a corrigi-lo?",
   "chat.highlight.hideTechnicalDetails": "Ocultar detalhes técnicos",
   "chat.highlight.implementPlanMessage": "Implemente este plano:\n\n{plan}",
+  "chat.highlight.planAuthRejected":
+    "O plano do GitHub Copilot ou do Claude vinculado que este chat usou foi recusado: o token expirou ou foi revogado. O Studio parou de usá-lo até que ele seja vinculado de novo em Configurações. Envie a mensagem de novo para continuar sem ele.",
   "chat.highlight.pleaseContinue": "Por favor, continue.",
   "chat.highlight.responseIncomplete": "Resposta incompleta",
   "chat.highlight.responseStoppedUnexpectedly":
