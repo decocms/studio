@@ -122,6 +122,7 @@ describe("runConnectionCandidates", () => {
         if (linked instanceof Error) throw linked;
         return linked;
       },
+      isDexDmRun: async () => false,
       ...args,
     });
     return { ids: candidates.map((c) => c.id), homeChat, lookups, lists };
@@ -194,6 +195,53 @@ describe("runConnectionCandidates", () => {
     });
     expect(run.ids).toEqual(["conn_a"]);
     expect(run.lookups).toEqual([]);
+  });
+
+  test("Dex's runs in a founder's direct chat count as a home chat, under the flag, the exclusions and the default agent", async () => {
+    const thread = {
+      id: "thrd_1",
+      trigger_id: null,
+      metadata: { [AUTOMATION_THREAD_KEY]: "auto_1" },
+    };
+    const asked: (string | undefined)[] = [];
+    const isDexDmRun = async (automationId: string | undefined) => {
+      asked.push(automationId);
+      return true;
+    };
+    const dm = { runClass: "new_task", isDexDmRun };
+    const morning = { threadRead: Promise.resolve(thread), isDexDmRun };
+    for (const run of [dm, morning]) {
+      expect(await dispatch(run, ["tbi_1"])).toEqual({
+        ids: everyOrgConnection,
+        homeChat: true,
+        lookups: [],
+        lists: 1,
+      });
+      for (const not of [
+        { flags: { home_chat_org_connections: false } },
+        { agentId: "vir_project" },
+      ]) {
+        expect((await dispatch({ ...run, ...not })).homeChat).toBe(false);
+      }
+    }
+    expect(asked).toEqual([undefined, "auto_1"]);
+  });
+
+  test("a direct chat lookup that throws leaves the run its agent's connections", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const run = await dispatch({
+        runClass: "new_task",
+        agentRead: ownOnly,
+        isDexDmRun: async () => {
+          throw new Error("lookup failed for org_1");
+        },
+      });
+      expect(run).toMatchObject({ ids: ["conn_a"], homeChat: false });
+      expect(String(warn.mock.calls[0]?.[0])).not.toContain("org_1");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a thread that is missing or cannot be read is not a home chat", async () => {

@@ -558,6 +558,88 @@ export async function ensureMorningFollowUp(
   return "added";
 }
 
+/**
+ * Whether a run is one of the two that answer a founder in their direct chat
+ * as Dex: a turn of Dex's DM automation (`ensureDmAutomation`), or the
+ * chat's morning follow-up (`ensureMorningFollowUp`). Decided from what no
+ * webhook or edit sets: who the run acts as and who made its automation, the
+ * trigger that started it, and the channel, a virtual one of Dex's over the
+ * deployment's number. Never from the run's metadata, nor an automation's
+ * name or messages.
+ *
+ * The morning one is the chat's first recurring follow-up, at MORNING_CRON:
+ * any other Dex schedules there (`CHANNELS_FOLLOW_UP_SCHEDULE`) comes after.
+ */
+export async function isDexDmRun(
+  db: Kysely<Database>,
+  run: {
+    organizationId: string;
+    /** Who the run acts as. */
+    userId: string;
+    /** The trigger that started it. */
+    triggerId: string | undefined;
+    /** Its thread's automation (`AUTOMATION_THREAD_KEY`). */
+    automationId: string | undefined;
+  },
+): Promise<boolean> {
+  const { organizationId, userId, triggerId, automationId } = run;
+  const source = dmSourceConnectionId();
+  if (!source || (!triggerId && !automationId)) return false;
+  const dexId = await dexUserId(db);
+  if (!dexId || userId !== dexId) return false;
+
+  let connectionId: string | undefined;
+  if (triggerId) {
+    const trigger = await db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select(["a.created_by", "t.params"])
+      .where("t.id", "=", triggerId)
+      .where("t.type", "=", "channel_message")
+      .where("a.organization_id", "=", organizationId)
+      .executeTakeFirst();
+    const config = trigger ? dmTriggerConfig(trigger.params) : null;
+    if (!trigger || !isDexDmTrigger(trigger.created_by, config, dexId)) {
+      return false;
+    }
+    connectionId = config?.connection_ids?.[0];
+  } else {
+    const morning = await db
+      .selectFrom("channel_follow_ups as f")
+      .innerJoin("automations as a", "a.id", "f.automation_id")
+      .select("f.connection_id")
+      .where("f.automation_id", "=", automationId!)
+      .where("f.organization_id", "=", organizationId)
+      .where("a.created_by", "=", dexId)
+      .where("f.cron", "=", MORNING_CRON)
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("channel_follow_ups as e")
+              .select("e.id")
+              .whereRef("e.organization_id", "=", "f.organization_id")
+              .whereRef("e.connection_id", "=", "f.connection_id")
+              .whereRef("e.conversation_id", "=", "f.conversation_id")
+              .where("e.cron", "is not", null)
+              .whereRef("e.created_at", "<", "f.created_at"),
+          ),
+        ),
+      )
+      .executeTakeFirst();
+    connectionId = morning?.connection_id;
+  }
+  if (!connectionId) return false;
+  const channel = await db
+    .selectFrom("channels.connections")
+    .select("id")
+    .where("id", "=", connectionId)
+    .where("organization_id", "=", organizationId)
+    .where("virtual_origin_id", "=", source)
+    .where("created_by", "=", dexId)
+    .executeTakeFirst();
+  return !!channel;
+}
+
 /** What a founder reads when Dex's run on their chat fails: the worker's
  *  own words for one (`failureText`, apps/whatsapp/src/ask.ts). */
 export const DM_RUN_FAILED_TEXT =

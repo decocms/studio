@@ -414,6 +414,17 @@ describe("resolveRunIdentity", () => {
     }
   });
 
+  test("a triggered or automation run given the org's connections is told how to reach them", () => {
+    for (const run of [
+      { runClass: "new_task" },
+      { thread: { ...chat, metadata: { [AUTOMATION_THREAD_KEY]: "auto_1" } } },
+    ]) {
+      expect(resolveRunIdentity({ ...homeRun, ...run })).toEqual(
+        resolveRunIdentity(homeRun),
+      );
+    }
+  });
+
   test("board, reviewer, Jira, triggered and automation runs get no paragraph", () => {
     const threads = [
       null,
@@ -425,7 +436,7 @@ describe("resolveRunIdentity", () => {
       { ...chat, metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." } },
       { ...chat, title: "Reviewer: Fix the header" },
     ];
-    for (const run of [projectRun, homeRun]) {
+    for (const run of [projectRun, { ...homeRun, homeChat: false }]) {
       for (const thread of threads) {
         expect(resolveRunIdentity({ ...run, thread })).toBeNull();
       }

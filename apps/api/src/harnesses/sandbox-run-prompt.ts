@@ -155,7 +155,9 @@ export function runIdentityParagraph(identity: RunIdentity): string {
 /**
  * Who a run's model is told it is, or null for a run that gets no identity
  * paragraph: board, reviewer, Jira, triggered and automation runs carry a
- * persona prompt of their own. Reads only what the dispatch already loaded.
+ * persona prompt of their own. Dex's runs in a founder's direct chat were
+ * given the org's connections (`homeChat`), so they get it: it is what says
+ * how to reach them. Reads only what the dispatch already loaded.
  */
 export function resolveRunIdentity(args: {
   organization: { id: string; name?: string; slug?: string };
@@ -165,7 +167,7 @@ export function resolveRunIdentity(args: {
   /** `runMetadata.runClass`: set by the board and by triggered runs. */
   runClass: string | undefined;
   thread: RunThread | null | undefined;
-  /** The run was given the org's connections as an interactive home chat. */
+  /** The run was given the org's connections, as an interactive home chat is. */
   homeChat: boolean;
   /** The connections on the run's key. */
   connections: readonly { id: string; title: string }[];
@@ -176,7 +178,7 @@ export function resolveRunIdentity(args: {
   /** The Studio tools the run's key carries. */
   selfTools: readonly string[];
 }): RunIdentity | null {
-  if (isUnattendedRun(args)) return null;
+  if (!args.homeChat && isUnattendedRun(args)) return null;
   const organization = args.organization.name ?? args.organization.slug;
   const viaStudio = (connections: readonly { id: string }[]) =>
     args.selfTools.includes("CONNECTION_TOOLS_SEARCH") &&

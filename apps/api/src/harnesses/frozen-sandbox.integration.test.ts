@@ -236,6 +236,7 @@ describe("a sandbox that goes silent mid-turn", () => {
       harnessId: "claude-code",
       virtualMcpId: agent.id,
       branch: threadBranch(thread.id),
+      triggerId: undefined,
       fenceToken: "fence",
       credential: { providerId: "anthropic", apiKey: "k" } as never,
       interactive: true,
