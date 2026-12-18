@@ -142,6 +142,65 @@ describe("dmAnswerOf", () => {
       ],
       null,
     ],
+    [
+      "nothing, when it ends on an image sent after its note",
+      [
+        text("Vou gerar o banner."),
+        work,
+        send({ text: "Olha", image_path: "/a.png" }),
+        work,
+      ],
+      null,
+    ],
+    [
+      "nothing, when that image went from inside a larger command",
+      [
+        text("Vou gerar o banner."),
+        bash(
+          `cp /tmp/a.png "$HOME/a.png" && decocms tools call CHANNELS_ACTION_SEND --org example -d '{"tool":"send_message","arguments":{"group_jid":"${CHAT}","image_path":"/a.png"}}'`,
+        ),
+      ],
+      null,
+    ],
+    [
+      "the last text it wrote, when only a reaction or a refused send came after",
+      [
+        text("Salvei a ficha."),
+        {
+          ...work,
+          type: "tool-CHANNELS_ACTION_SEND",
+          input: {
+            tool: "react_message",
+            arguments: { chat: CHAT, emoji: "ok" },
+          },
+        },
+        send({ image_path: "/a.png" }, "output-error"),
+      ],
+      "Salvei a ficha.",
+    ],
+    [
+      "nothing, when it wrote nothing but sent from inside a larger command",
+      [
+        bash(
+          `cat > /tmp/m.json <<'EOF'\n{"tool":"send_message","arguments":{"group_jid":"${CHAT}","text":"São 12."}}\nEOF\ndecocms tools call CHANNELS_ACTION_SEND --org example -d @/tmp/m.json`,
+        ),
+      ],
+      null,
+    ],
+    [
+      "the failure notice, when such a command failed, or went elsewhere",
+      [
+        bash(
+          `decocms tools call CHANNELS_ACTION_SEND -d '{"group_jid":"${CHAT}"}' | jq .`,
+          "output-error",
+        ),
+        bash(
+          `decocms tools call CHANNELS_ACTION_SEND -d '{"group_jid":"group-1"}' | jq .`,
+        ),
+        bash(`grep CHANNELS_ACTION_SEND notes.md; echo ${CHAT}`),
+      ],
+      DM_RUN_FAILED_TEXT,
+    ],
     ["the failure notice, when it did neither", [work], DM_RUN_FAILED_TEXT],
     ["the failure notice, for an empty turn", [], DM_RUN_FAILED_TEXT],
   ];

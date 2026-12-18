@@ -26,7 +26,7 @@ import {
 import { createAutomationsStorage } from "@/storage/automations";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { SqlThreadMessagePartStorage } from "@/storage/thread-message-parts";
-import { CHANNEL_REFUSED } from "@/tools/channels/refusal";
+import { CHANNEL_BROKE, CHANNEL_REFUSED } from "@/tools/channels/refusal";
 import { createDmAnswerer } from "./dm-answer";
 import { DM_RUN_FAILED_TEXT, dmAnswerKey } from "./dm-channel";
 
@@ -40,6 +40,9 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
   let sent: string[];
   /** What the next sends throw, in order. */
   let failures: Error[];
+  /** A text the channel refuses every time, and how often it was tried. */
+  let refuses: string | null;
+  let tries: number;
 
   beforeAll(async () => {
     database = await connectTestPgDatabase();
@@ -55,6 +58,8 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
     `.execute(database.db);
     sent = [];
     failures = [];
+    refuses = null;
+    tries = 0;
   });
 
   afterAll(async () => {
@@ -72,6 +77,8 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
           tool: "send_message",
           arguments: { group_jid: CHAT },
         });
+        tries++;
+        if (input.arguments.text === refuses) throw new Error(CHANNEL_REFUSED);
         const failure = failures.shift();
         if (failure) throw failure;
         sent.push(String(input.arguments.text));
@@ -276,11 +283,71 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
       });
       expect(sent).toEqual(["São 12."]);
 
-      failures = [new Error("whatsapp didn't answer in time.")];
-      const slow = await turn("chmsg-b", says("São 13."));
-      await pod().onRunEnded({ ...slow, ...completed });
-      await pod().onRunEnded({ ...slow, ...completed });
+      for (const [turnId, message] of [
+        ["chmsg-b", "whatsapp didn't answer in time."],
+        ["chmsg-c", CHANNEL_BROKE],
+      ] as const) {
+        failures = [new Error(message)];
+        tries = 0;
+        const run = await turn(turnId, says("São 13."));
+        await pod().onRunEnded({ ...run, ...completed });
+        await pod().onRunEnded({ ...run, ...completed });
+        await pod().onRunEnded({ ...run, status: "failed" });
+        expect(tries).toBe(1);
+      }
       expect(sent).toEqual(["São 12."]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("an answer refused every time ends in one failure notice, however often its end is told", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { automations, triggerId, turn } = await chat();
+      refuses = "São 12.";
+      const run = await turn("chmsg-a", says("São 12."));
+      await pod().onRunEnded({ ...run, ...completed });
+      expect(tries).toBeGreaterThan(3);
+      expect(sent).toEqual([DM_RUN_FAILED_TEXT]);
+      await pod().onRunEnded({ ...run, ...completed });
+      await pod().onRunEnded({ ...run, status: "failed" });
+      expect(sent).toEqual([DM_RUN_FAILED_TEXT]);
+
+      // Two pods at once: only the one that took over tells, once.
+      const both = await turn("chmsg-b", says("São 12."));
+      await Promise.all([
+        pod().onRunEnded({ ...both, ...completed }),
+        pod().onRunEnded({ ...both, ...completed }),
+      ]);
+      expect(sent).toEqual([DM_RUN_FAILED_TEXT, DM_RUN_FAILED_TEXT]);
+
+      // Refused here, but another pod is sending it in this one's place.
+      const taken = await turn("chmsg-c", says("São 12."));
+      await automations.claimTriggerFire(
+        triggerId,
+        `${dmAnswerKey("chmsg-c")}:again`,
+      );
+      await pod().onRunEnded({ ...taken, ...completed });
+      await pod().onRunEnded({ ...taken, status: "failed" });
+      expect(sent).toEqual([DM_RUN_FAILED_TEXT, DM_RUN_FAILED_TEXT]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("a refusal after part of a long answer went gives no notice", async () => {
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { turn } = await chat();
+      refuses = "b".repeat(3_000);
+      const run = await turn(
+        "chmsg-a",
+        says(`${"a".repeat(3_000)}\n\n${refuses}`),
+      );
+      await pod().onRunEnded({ ...run, ...completed });
+      await pod().onRunEnded({ ...run, ...completed });
+      expect(sent).toEqual(["a".repeat(3_000)]);
     } finally {
       error.mockRestore();
     }

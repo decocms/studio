@@ -27,6 +27,7 @@ import {
   type DmNoticeDeps,
   type DmTurnTarget,
   noticeDmRunFailed,
+  refusedKey,
 } from "./dm-channel";
 
 /** "Nothing more to say" (the worker's `noDataOf`, apps/whatsapp/src/ask.ts).
@@ -63,6 +64,28 @@ function sentBy(
   return args.group_jid === chat || args.chat === chat ? args : null;
 }
 
+/** The actions that put words or an image in the chat (not a reaction, or a
+ *  link made for the text to carry). */
+const SAYS = /\b(send_message|bot_say|daily_ready)\b/;
+
+const SHELL_SEND = /\bdecocms tools call\s[^;&|]*\bCHANNELS_ACTION_SEND\b/;
+
+/** The action the part ran on this chat, or the whole command that ran it;
+ *  null for neither. A command that is only the call renders as the tool
+ *  itself; one that does more stays a command, and counts when it names the
+ *  chat. */
+function actedOn(part: AnswerPart, chat: string): string | null {
+  const { tool, command } = record(part.input);
+  if (sentBy(part, chat)) return String(tool);
+  return part.type === "tool-bash" &&
+    part.state === "output-available" &&
+    typeof command === "string" &&
+    SHELL_SEND.test(command) &&
+    command.includes(chat)
+    ? command
+    : null;
+}
+
 /** The question the turn stopped on, its choices as the channel's buttons. */
 function questionOf(part: AnswerPart | undefined): string {
   const { prompt, type, options } = record(part?.input);
@@ -83,8 +106,9 @@ const spaced = (text: string) => text.replace(/\s+/g, " ").trim();
  *
  * As the worker reads an answer: the text written after the last tool call,
  * cut at `[sem-dados]`, then the question it stopped on. With neither, the
- * last text it wrote. A turn that wrote nothing and sent nothing to the chat
- * tells the founder it failed, as a failed run does.
+ * last text it wrote, unless it sent the chat something after it. A turn that
+ * wrote nothing and sent nothing to the chat tells the founder it failed, as
+ * a failed run does.
  *
  * Only a text the turn sent word for word itself is not sent again: whether
  * something else it sent was already the answer is the model's to say, with
@@ -106,24 +130,30 @@ export function dmAnswerOf(
     (p) => p.type.startsWith("tool-") && !isPendingAsk(p),
   );
   const question = questionOf(parts.findLast(isPendingAsk));
+  const acted = parts.map((p) => actedOn(p, chat));
+  const lastText = parts.findLastIndex(
+    (p) => p.type === "text" && p.text?.trim(),
+  );
+  const saidAfter = acted.slice(lastText + 1).some((a) => a && SAYS.test(a));
   const written =
-    texts(lastTool + 1).join("\n") || (question ? "" : (texts(0).at(-1) ?? ""));
+    texts(lastTool + 1).join("\n") ||
+    (question || saidAfter ? "" : (texts(0).at(-1) ?? ""));
   const unsaid = said.reduce(
     (text, t) => text.replace(t, ""),
     cutQuiet(written),
   );
 
-  const sent = parts.flatMap((p) => sentBy(p, chat) ?? []);
   const repeated = new Set(
-    sent.flatMap((args) =>
-      typeof args.text === "string" ? [spaced(args.text)] : [],
-    ),
+    parts.flatMap((p) => {
+      const text = sentBy(p, chat)?.text;
+      return typeof text === "string" ? [spaced(text)] : [];
+    }),
   );
   const answer = [unsaid.trim(), question]
     .filter((text) => text && !repeated.has(spaced(text)))
     .join("\n\n");
   if (answer) return answer;
-  return question || texts(0).length > 0 || sent.length > 0
+  return question || texts(0).length > 0 || acted.some(Boolean)
     ? null
     : DM_RUN_FAILED_TEXT;
 }
@@ -170,9 +200,13 @@ export function channelSends(text: string, max = MAX_SEND_CHARS): string[] {
   return rest ? [...sends, rest] : sends;
 }
 
+/** For how long what the channel refused is tried again, at most 10 s apart. */
+const RETRY_FOR_MS = 60_000;
+
 interface DmAnswerDeps extends DmNoticeDeps {
   /** How long a claimed message with no outcome may still be going out: past
-   *  the send's own timeout (30 s). */
+   *  its last try, a wait (10 s) after `RETRY_FOR_MS`, and that send's own
+   *  timeout (30 s). */
   settleMs?: number;
   /** First wait before sending again what the channel refused. */
   retryMs?: number;
@@ -182,8 +216,12 @@ interface DmAnswerDeps extends DmNoticeDeps {
  * Sends `text` once for `key`: claimed before it goes out, marked after. An
  * attempt that finds the claim without the mark was started again after a pod
  * died in between: it waits out a send that may still be going, then sends in
- * its place, once. Only a refusal is tried again: after a timeout or a broken
- * connection the message may have gone out. Whether it went, or may have.
+ * its place, once. Only a refusal is tried again: after a timeout, a 5xx or a
+ * broken connection the message may have gone out.
+ *
+ * False only for a message refused every time, marked so (`refusedKey`) by a
+ * pod none can send in place of anymore: it took `:again` itself, or sends on
+ * it. True when it went, may have, or is another pod's.
  *
  * ponytail: a pod that dies between the channel taking the message and the
  * mark leaves one that is sent twice; an idempotency key at the channels
@@ -197,19 +235,29 @@ async function sendOnce(
 ): Promise<boolean> {
   const fires = createAutomationsStorage(deps.db);
   const sentKey = `${key}:sent`;
+  const againKey = `${key}:again`;
+  /** Whether it went or was refused for good; null while neither is known. */
+  const outcome = async () => {
+    if (await fires.triggerFired(chat.triggerId, sentKey)) return true;
+    return (await fires.triggerFired(chat.triggerId, refusedKey(key)))
+      ? false
+      : null;
+  };
   // Before the claim: a failure here leaves the message to be sent.
   const ctx = await deps.contextOf(chat.to.organizationId, chat.to.userId);
   if (!ctx) throw new Error("no context for the chat's user");
-  if (!(await fires.claimTriggerFire(chat.triggerId, key))) {
-    if (await fires.triggerFired(chat.triggerId, sentKey)) return true;
-    await sleep(deps.settleMs ?? 45_000);
-    if (await fires.triggerFired(chat.triggerId, sentKey)) return true;
-    if (!(await fires.claimTriggerFire(chat.triggerId, `${key}:again`))) {
-      return true;
-    }
+  const first = await fires.claimTriggerFire(chat.triggerId, key);
+  if (!first) {
+    const before = await outcome();
+    if (before !== null) return before;
+    await sleep(deps.settleMs ?? 120_000);
+    const after = await outcome();
+    if (after !== null) return after;
+    if (!(await fires.claimTriggerFire(chat.triggerId, againKey))) return true;
   }
   const refused = (err: unknown) =>
     err instanceof Error && err.message === CHANNEL_REFUSED;
+  const retryUntil = Date.now() + RETRY_FOR_MS;
   try {
     await retry(
       () =>
@@ -219,15 +267,24 @@ async function sendOnce(
           arguments: { group_jid: chat.to.conversationId, text },
         }),
       {
-        maxAttempts: 3,
+        // 1, 2, 4, 8, then 10 s apart: 55 s of waits.
+        maxAttempts: 9,
         minTimeout: deps.retryMs ?? 1_000,
-        isRetriable: refused,
+        maxTimeout: 10_000,
+        jitter: 0,
+        isRetriable: (err) => refused(err) && Date.now() < retryUntil,
       },
     );
   } catch (err) {
     const cause = err instanceof Error && err.cause ? err.cause : err;
     console.error("[channels] direct chat answer not sent", cause);
-    if (refused(cause)) return false;
+    if (refused(cause)) {
+      if (first && !(await fires.claimTriggerFire(chat.triggerId, againKey))) {
+        return true;
+      }
+      await fires.claimTriggerFire(chat.triggerId, refusedKey(key));
+      return false;
+    }
   }
   await fires
     .claimTriggerFire(chat.triggerId, sentKey)
@@ -295,8 +352,11 @@ export function createDmAnswerer(deps: DmAnswerDeps): {
     if (!text) return;
     const key = dmAnswerKey(run.turnId);
     for (const [i, send] of channelSends(text).entries()) {
+      if (await sendOnce(deps, chat, i ? `${key}:${i}` : key, send)) continue;
       // In order: what the channel refused keeps the rest from being sent.
-      if (!(await sendOnce(deps, chat, i ? `${key}:${i}` : key, send))) return;
+      // With none of it there, the founder hears it failed.
+      if (i === 0) await noticeDmRunFailed(deps, run);
+      return;
     }
   };
 

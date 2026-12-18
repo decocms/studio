@@ -175,8 +175,12 @@ async function rpc(
     }
     throw error;
   }
-  if (!res.ok)
-    throw new ChannelRefusal(`${source}: ${res.status} ${text.slice(0, 500)}`);
+  if (!res.ok) {
+    throw new ChannelRefusal(
+      `${source}: ${res.status} ${text.slice(0, 500)}`,
+      res.status >= 500,
+    );
+  }
   const msg = rpcMessageOf(text);
   if (msg.error) throw new ChannelRefusal(`${source}: ${msg.error.message}`);
   return msg.result ?? {};

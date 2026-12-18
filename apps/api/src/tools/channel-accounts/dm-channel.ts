@@ -662,6 +662,10 @@ export async function dexDmChat(
 /** The claim on sending the first message of a turn's answer. */
 export const dmAnswerKey = (turnId: string) => `dm-answer:${turnId}`;
 
+/** The mark that the channel refused the message claimed as `key` every time,
+ *  and no pod will send it anymore. */
+export const refusedKey = (key: string) => `${key}:refused`;
+
 /**
  * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
  * (its run failed, or the pump dropped it) tells the founder, as the worker
@@ -670,8 +674,9 @@ export const dmAnswerKey = (turnId: string) => `dm-answer:${turnId}`;
  * thread: an event, a replay) stays the worker's to tell. Sent through the
  * chat's channel as the automation's user (Dex). When its trigger or
  * automation is gone, it is told where `taken` says, with nothing to claim
- * it by: once per pump step that drops it. A turn Studio answered
- * (`dm-answer.ts`) is never told it failed. Whether it was sent.
+ * it by: once per pump step that drops it. A turn Studio answered, or may be
+ * answering (`dm-answer.ts`), is never told it failed; one whose answer the
+ * channel refused for good is. Whether it was sent.
  */
 export async function noticeDmTurn(
   deps: DmNoticeDeps,
@@ -686,8 +691,10 @@ export async function noticeDmTurn(
   let to: DmTurnTarget;
   if (turn) {
     const fires = createAutomationsStorage(deps.db);
+    const answer = dmAnswerKey(turnId);
     if (
-      (await fires.triggerFired(turn.triggerId, dmAnswerKey(turnId))) ||
+      ((await fires.triggerFired(turn.triggerId, answer)) &&
+        !(await fires.triggerFired(turn.triggerId, refusedKey(answer)))) ||
       !(await fires.claimTriggerFire(turn.triggerId, `dm-notice:${turnId}`))
     ) {
       return false;
