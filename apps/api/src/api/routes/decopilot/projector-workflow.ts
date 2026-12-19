@@ -127,6 +127,8 @@ export interface ProjectorWorkflowRuntime {
     turnId?: string;
     text: string;
     liveMessageId?: string;
+    /** The live message the ended turn read last, before this text. */
+    readId?: string;
   }): void;
   onRunEnded?(input: {
     runId: string;
@@ -176,11 +178,11 @@ const progressThrottle = new ProgressBumpThrottle();
  */
 function tapTurnAnswers<T extends { type: string }>(
   stream: ReadableStream<T>,
-  onAnswer: (text: string, liveMessageId?: string) => void,
+  onAnswer: (text: string, liveMessageId?: string, readId?: string) => void,
 ): ReadableStream<T> {
-  const tap = createTurnAnswerTap((text, liveMessageId) => {
+  const tap = createTurnAnswerTap((text, liveMessageId, readId) => {
     try {
-      onAnswer(text, liveMessageId);
+      onAnswer(text, liveMessageId, readId);
     } catch {
       // A turn answer not sent is missed; the run's end still says its own.
     }
@@ -220,13 +222,14 @@ export async function projectFromJetStreamStep(
           fenceToken: input.fenceToken,
           idleTimeoutMs: input.idleTimeoutMs,
         }),
-        (text, liveMessageId) =>
+        (text, liveMessageId, readId) =>
           rt.onRunAnswer?.({
             runId: input.runId,
             fenceToken: input.fenceToken,
             turnId: input.turnId,
             text,
             liveMessageId,
+            readId,
           }),
       ),
       input.runId,

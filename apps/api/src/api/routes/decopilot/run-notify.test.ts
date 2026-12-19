@@ -229,8 +229,8 @@ describe("createTurnAnswerTap", () => {
   });
 
   it("what it wrote right after reading a live message is said before it goes on, and only that", () => {
-    const answers: [string, string | undefined][] = [];
-    const tap = createTurnAnswerTap((t, to) => answers.push([t, to]));
+    const answers: (string | undefined)[][] = [];
+    const tap = createTurnAnswerTap((...answer) => answers.push(answer));
     const read = { type: "data-live-message", data: { messageId: "m1" } };
     const call = { type: "tool-input-start", id: "c1" };
     const output = { type: "tool-output-available", id: "c1" };
@@ -259,7 +259,7 @@ describe("createTurnAnswerTap", () => {
       tap(chunk);
     expect(answers).toEqual([
       ["Sim, dá para trocar a cor.", "m1"],
-      ["O banner fica pronto já.", undefined],
+      ["O banner fica pronto já.", undefined, "m1"],
     ]);
   });
 });

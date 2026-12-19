@@ -325,10 +325,10 @@ export function createRunAnswerNotifier(deps: {
  *
  * Also, with the live message's id, what the model wrote right after it read
  * one and before its next tool call: its answer to that message, in a turn
- * that goes on.
+ * that goes on. A turn that ends there says which message it read (`readId`).
  */
 export function createTurnAnswerTap(
-  onAnswer: (text: string, liveMessageId?: string) => void,
+  onAnswer: (text: string, liveMessageId?: string, readId?: string) => void,
 ): (chunk: {
   type: string;
   id?: string;
@@ -360,9 +360,10 @@ export function createTurnAnswerTap(
       if (text?.trim()) texts.push(text);
     } else if (chunk.type === TURN_END_CHUNK) {
       const text = texts.join("\n").trim();
+      const readId = asked;
       texts = [];
       asked = undefined;
-      if (text) onAnswer(text);
+      if (text) onAnswer(text, undefined, readId);
     }
   };
 }

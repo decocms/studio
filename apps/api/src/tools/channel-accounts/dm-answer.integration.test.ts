@@ -540,6 +540,28 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
     expect(sent).toEqual(["Sim.", "Sim.", "Publiquei. Sim. Está no ar."]);
   });
 
+  it("turns that end on the same answer to two messages send it for each, once", async () => {
+    const { turn } = await chat();
+    const read = (messageId: string) => ({
+      type: "data-live-message",
+      data: { messageId },
+    });
+    const run = await turn("chmsg-a", [
+      read("chmsg-b"),
+      ...says("Sim."),
+      read("chmsg-c"),
+      ...says("Sim."),
+      ...says("Feito."),
+    ]);
+    for (const answerer of [pod(), pod()]) {
+      for (const readId of ["chmsg-b", "chmsg-c"]) {
+        answerer.onRunAnswer({ ...run, text: "Sim.", readId });
+      }
+      await answerer.onRunEnded({ ...run, ...completed });
+    }
+    expect(sent).toEqual(["Sim.", "Sim.", "Feito."]);
+  });
+
   it("a long answer goes in order, each piece once", async () => {
     const { turn } = await chat();
     const long = Array.from({ length: 900 }, (_, i) => `palavra${i}`).join(" ");
