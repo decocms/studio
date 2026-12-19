@@ -478,6 +478,7 @@ export function resolveConfig(
       envVars.CUSTOMER_LAKE_ADMIN_USERNAME || "customer_lake_user_admin",
     customerLakeAdminPassword: envVars.CUSTOMER_LAKE_ADMIN_PASSWORD,
     customerLakeTenantSecret: envVars.CUSTOMER_LAKE_TENANT_SECRET,
+    workerMemoryMonitorEnabled: toBool(envVars.WORKER_MEMORY_MONITOR_ENABLED),
     orderMonitorIngestUrl: envVars.ORDER_MONITOR_INGEST_URL,
     timestralUrl: envVars.TIMESTRAL_URL,
     timestralToken: envVars.TIMESTRAL_TOKEN,

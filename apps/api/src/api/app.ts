@@ -49,6 +49,10 @@ import {
   setOrderMonitorRuntime,
 } from "@/monitoring/dbos-order-monitor";
 import {
+  registerMemoryMonitorWorkflow,
+  setMemoryMonitorRuntime,
+} from "@/monitoring/dbos-memory-monitor";
+import {
   registerTrafficMonitorWorkflow,
   setTrafficMonitorRuntime,
 } from "@/monitoring/dbos-traffic-monitor";
@@ -1903,6 +1907,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Every 5 minutes: each analytics site's last hour of traffic vs its baseline.
   setTrafficMonitorRuntime({ db: database.db });
+  setMemoryMonitorRuntime({ db: database.db });
 
   // Every minute: new alerts, to the members who subscribed to the org's.
   setAlertEmailRuntime({ db: database.db });
@@ -2271,6 +2276,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerOrderMonitorWorkflow();
   registerOrderIngestBackfillWorkflow();
   registerTrafficMonitorWorkflow();
+  registerMemoryMonitorWorkflow();
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();

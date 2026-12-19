@@ -363,6 +363,10 @@ export interface Settings {
   customerLakeAdminUsername: string;
   customerLakeAdminPassword: string | undefined;
   customerLakeTenantSecret: string | undefined;
+  /** Gate for the worker memory sweep (monitoring/dbos-memory-monitor.ts).
+   *  Off until the `customer_lake.worker_memory_hourly` table is populated, so
+   *  the sweep never queries a table that is not there yet. */
+  workerMemoryMonitorEnabled: boolean;
   /** The order-ingest worker's `/mcp` URL. Connections with this URL are the
    *  stores the order monitor watches; unset = the monitor does nothing. See
    *  monitoring/dbos-order-monitor.ts. */
