@@ -27,12 +27,16 @@ import {
 } from "@/hooks/use-alerts";
 import { type TFunction, useT } from "@/i18n/use-t.ts";
 
-/** Rules whose threshold is a share of expected; the rest are multiples of it. */
+/** Rules whose threshold is a share of expected; spikes are multiples, counts absolute. */
 const isDrop = (rule: AlertRule["rule"]) =>
   rule === "orders_drop" ||
   rule === "card_failures" ||
   rule === "visitors_drop" ||
   rule === "pageviews_drop";
+
+/** Memory rules whose threshold is an absolute overflow count. */
+const isCount = (rule: AlertRule["rule"]) =>
+  rule === "memory_overflow" || rule === "memory_overflow_critical";
 
 function ruleMeta(rule: AlertRule["rule"], t: TFunction) {
   switch (rule) {
@@ -78,6 +82,18 @@ function ruleMeta(rule: AlertRule["rule"], t: TFunction) {
         help: t("monitor.alerts.rules.pageviewsHelp"),
         unit: t("monitor.alerts.rules.unitPageviews"),
       };
+    case "memory_overflow":
+      return {
+        label: t("monitor.alerts.rules.memoryOverflow"),
+        help: t("monitor.alerts.rules.memoryHelp"),
+        unit: t("monitor.alerts.rules.unitRequests"),
+      };
+    case "memory_overflow_critical":
+      return {
+        label: t("monitor.alerts.rules.memoryOverflowCritical"),
+        help: t("monitor.alerts.rules.memoryHelp"),
+        unit: t("monitor.alerts.rules.unitRequests"),
+      };
     default: {
       const unhandled: never = rule;
       return unhandled;
@@ -108,7 +124,11 @@ function parsed(rule: AlertRule, d: Draft[AlertRule["rule"]]) {
     Number.isFinite(threshold) &&
     Number.isFinite(minVolume) &&
     minVolume >= 0 &&
-    (isDrop(rule.rule) ? threshold >= 1 && threshold <= 99 : threshold > 1);
+    (isDrop(rule.rule)
+      ? threshold >= 1 && threshold <= 99
+      : isCount(rule.rule)
+        ? threshold >= 1
+        : threshold > 1);
   return ok ? { threshold, minVolume } : null;
 }
 
@@ -207,7 +227,11 @@ function RulesForm({
         </span>
         {rows.map(({ rule, d }) => {
           const meta = ruleMeta(rule.rule, t);
-          const drop = isDrop(rule.rule);
+          const thresholdUnit = isDrop(rule.rule)
+            ? "%"
+            : isCount(rule.rule)
+              ? t("monitor.alerts.rules.unitOverflows")
+              : "×";
           const bad = parsed(rule, d) === null;
           return (
             <div key={rule.rule} className="contents">
@@ -228,7 +252,7 @@ function RulesForm({
                 <span className="text-meta sm:hidden">
                   {t("monitor.alerts.rules.colThreshold")}
                 </span>
-                {field(rule, "threshold", drop ? "%" : "×", bad)}
+                {field(rule, "threshold", thresholdUnit, bad)}
               </span>
               <span className="flex h-full min-w-0 flex-col items-start justify-end gap-1 sm:justify-start pr-4 pb-3 sm:flex-row sm:items-center sm:border-t sm:border-border/70 sm:py-3 sm:pr-5">
                 <span className="text-meta sm:hidden">

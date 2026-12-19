@@ -4,6 +4,9 @@ import {
   SITE_TRAFFIC_ALERT_SOURCE,
   SITE_TRAFFIC_DEFAULT_THRESHOLDS,
   SITE_TRAFFIC_RULES,
+  WORKER_MEMORY_ALERT_SOURCE,
+  WORKER_MEMORY_DEFAULT_THRESHOLDS,
+  WORKER_MEMORY_RULES,
 } from "@decocms/shared/alerts";
 import {
   ORDER_MONITOR_DEFAULT_THRESHOLDS,
@@ -17,14 +20,28 @@ import {
 } from "@/core/studio-context";
 import { loadThresholds } from "@/monitoring/order-alerts";
 import { loadTrafficThresholds } from "@/monitoring/traffic-alerts";
+import { loadWorkerMemoryThresholds } from "@/monitoring/worker-memory-alerts";
 
-const RULES = [...ORDER_MONITOR_RULES, ...SITE_TRAFFIC_RULES] as const;
+const RULES = [
+  ...ORDER_MONITOR_RULES,
+  ...SITE_TRAFFIC_RULES,
+  ...WORKER_MEMORY_RULES,
+] as const;
 type AlertRuleName = (typeof RULES)[number];
 const isTraffic = (rule: AlertRuleName) =>
   (SITE_TRAFFIC_RULES as readonly string[]).includes(rule);
-/** Rules whose threshold is a share of expected; the rest are multiples of it. */
+/** Memory rules whose threshold is an absolute overflow count, not a share or a multiple. */
+const isCount = (rule: AlertRuleName) =>
+  (WORKER_MEMORY_RULES as readonly string[]).includes(rule);
+/** Rules whose threshold is a share of expected; spikes are multiples of it, counts absolute. */
 const isDrop = (rule: AlertRuleName) =>
   rule === "orders_drop" || rule === "card_failures" || isTraffic(rule);
+
+function sourceOf(rule: AlertRuleName): string {
+  if (isTraffic(rule)) return SITE_TRAFFIC_ALERT_SOURCE;
+  if (isCount(rule)) return WORKER_MEMORY_ALERT_SOURCE;
+  return ORDER_MONITOR_ALERT_SOURCE;
+}
 
 const ThresholdSchema = z.object({
   threshold: z.number(),
@@ -34,7 +51,7 @@ const ThresholdSchema = z.object({
 export const ALERT_RULES_LIST = defineTool({
   name: "ALERT_RULES_LIST",
   description:
-    "List the alert rules and the thresholds the organization alerts at. orders_drop: alerts when an hour brings less than `threshold` % of the expected orders, once at least `minVolume` orders were expected. cancel_spike / denied_spike: alerts at `threshold` times the expected cancellations or payment denials in an hour, and at least `minVolume` of them. checkout_failures: the same, for orders the store's VTEX left incomplete (checkouts that failed at creation or never finished). card_failures: alerts when, of the customers who paid by card in 45 minutes, less than `threshold` % had an order not declined (canceled within 15 minutes), once at least `minVolume` customers tried; VTEX stores only. visitors_drop / pageviews_drop: alerts when a site's hour brings less than `threshold` % of its expected visitors or pageviews, once at least `minVolume` were expected.",
+    "List the alert rules and the thresholds the organization alerts at. orders_drop: alerts when an hour brings less than `threshold` % of the expected orders, once at least `minVolume` orders were expected. cancel_spike / denied_spike: alerts at `threshold` times the expected cancellations or payment denials in an hour, and at least `minVolume` of them. checkout_failures: the same, for orders the store's VTEX left incomplete (checkouts that failed at creation or never finished). card_failures: alerts when, of the customers who paid by card in 45 minutes, less than `threshold` % had an order not declined (canceled within 15 minutes), once at least `minVolume` customers tried; VTEX stores only. visitors_drop / pageviews_drop: alerts when a site's hour brings less than `threshold` % of its expected visitors or pageviews, once at least `minVolume` were expected. memory_overflow / memory_overflow_critical: alerts when a site's hour brings at least `threshold` Worker memory overflows (`exceededMemory`), judged once the site served at least `minVolume` requests; here `threshold` is an absolute count, not a share or a multiple.",
   annotations: {
     title: "List Alert Rules",
     readOnlyHint: true,
@@ -56,9 +73,10 @@ export const ALERT_RULES_LIST = defineTool({
     requireAuth(ctx);
     await ctx.access.check();
     const org = requireOrganization(ctx);
-    const [orders, traffic] = await Promise.all([
+    const [orders, traffic, memory] = await Promise.all([
       loadThresholds(ctx.storage.alerts, org.id),
       loadTrafficThresholds(ctx.storage.alerts, org.id),
+      loadWorkerMemoryThresholds(ctx.storage.alerts, org.id),
     ]);
     return {
       rules: [
@@ -74,6 +92,12 @@ export const ALERT_RULES_LIST = defineTool({
           ...traffic[rule],
           defaults: SITE_TRAFFIC_DEFAULT_THRESHOLDS[rule],
         })),
+        ...WORKER_MEMORY_RULES.map((rule) => ({
+          source: WORKER_MEMORY_ALERT_SOURCE,
+          rule,
+          ...memory[rule],
+          defaults: WORKER_MEMORY_DEFAULT_THRESHOLDS[rule],
+        })),
       ],
     };
   },
@@ -82,7 +106,7 @@ export const ALERT_RULES_LIST = defineTool({
 export const ALERT_RULE_UPDATE = defineTool({
   name: "ALERT_RULE_UPDATE",
   description:
-    "Set the thresholds an alert rule alerts at for the organization (see ALERT_RULES_LIST for what each means). A drop rule's `threshold` (orders_drop, card_failures, visitors_drop, pageviews_drop) is a percentage of expected (1–99); a spike's is a multiple of expected (above 1). The monitor applies them from its next check, every 5 minutes.",
+    "Set the thresholds an alert rule alerts at for the organization (see ALERT_RULES_LIST for what each means). A drop rule's `threshold` (orders_drop, card_failures, visitors_drop, pageviews_drop) is a percentage of expected (1–99); a spike's is a multiple of expected (above 1); a memory rule's (memory_overflow, memory_overflow_critical) is an absolute overflow count (1 or more). The monitor applies them from its next check, every 5 minutes.",
   annotations: {
     title: "Update Alert Rule",
     readOnlyHint: false,
@@ -100,10 +124,12 @@ export const ALERT_RULE_UPDATE = defineTool({
       (r) =>
         isDrop(r.rule)
           ? r.threshold >= 1 && r.threshold <= 99
-          : r.threshold > 1,
+          : isCount(r.rule)
+            ? r.threshold >= 1
+            : r.threshold > 1,
       {
         message:
-          "a drop rule's threshold is a percentage from 1 to 99; a spike's is a multiple above 1",
+          "a drop rule's threshold is a percentage from 1 to 99; a spike's is a multiple above 1; a memory rule's is a count of 1 or more",
         path: ["threshold"],
       },
     ),
@@ -115,9 +141,7 @@ export const ALERT_RULE_UPDATE = defineTool({
     await ctx.storage.alerts.setRuleSetting(
       org.id,
       {
-        source: isTraffic(input.rule)
-          ? SITE_TRAFFIC_ALERT_SOURCE
-          : ORDER_MONITOR_ALERT_SOURCE,
+        source: sourceOf(input.rule),
         rule: input.rule,
         threshold: input.threshold,
         minVolume: input.minVolume,

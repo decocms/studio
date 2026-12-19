@@ -303,6 +303,13 @@ export const monitor = {
     "Última hora abaixo desta fração das pageviews esperadas de um site",
   "monitor.alerts.rules.unitVisitors": "visitantes",
   "monitor.alerts.rules.unitPageviews": "pageviews",
+  "monitor.alerts.rules.memoryOverflow": "Estouros de memória",
+  "monitor.alerts.rules.memoryOverflowCritical":
+    "Estouros de memória (crítico)",
+  "monitor.alerts.rules.memoryHelp":
+    "Última hora com pelo menos esta quantidade de estouros de memória do Worker",
+  "monitor.alerts.rules.unitOverflows": "estouros",
+  "monitor.alerts.rules.unitRequests": "requisições",
   "monitor.alerts.rules.save": "Salvar",
   "monitor.view.heatmap": "Heatmap",
   "monitor.deco.pickProject": "Escolha um projeto",
