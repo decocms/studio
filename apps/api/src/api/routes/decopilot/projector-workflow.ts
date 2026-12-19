@@ -117,7 +117,11 @@ export interface ProjectorWorkflowRuntime {
    */
   /** The run is working, said on a clock (`whileWorking`). Never awaited,
    *  never fails the projection. */
-  onRunProgress?(input: { runId: string; fenceToken: string }): void;
+  onRunProgress?(input: {
+    runId: string;
+    fenceToken: string;
+    turnId?: string;
+  }): void;
   /** A turn the run goes on from ended with this answer, or goes on
    *  itself after this answer to `liveMessageId`. Never awaited. */
   onRunAnswer?(input: {
@@ -209,6 +213,7 @@ export async function projectFromJetStreamStep(
       rt.onRunProgress?.({
         runId: input.runId,
         fenceToken: input.fenceToken,
+        turnId: input.turnId,
       }),
     working.signal,
   );

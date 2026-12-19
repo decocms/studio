@@ -48,6 +48,8 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
   /** A text that fails every time, and how often it was tried. */
   let fails: { text: string; error: Error } | null;
   let tries: number;
+  /** Where "typing…" was shown: the chat and the message. */
+  let typed: [string, string][];
 
   beforeAll(async () => {
     database = await connectTestPgDatabase();
@@ -67,6 +69,7 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
     failures = [];
     fails = null;
     tries = 0;
+    typed = [];
   });
 
   afterAll(async () => {
@@ -99,6 +102,9 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
         if (!failure || failure.went) took();
         if (failure) throw failure.error;
         return { result: { id: 1, status: "sent" } };
+      },
+      showTyping: async (to, messageId) => {
+        typed.push([to, messageId]);
       },
       takesKey: () => takesKey(),
       retryMs: 1,
@@ -170,6 +176,19 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
     );
     if (!placed.placed) throw new Error(`not placed: ${placed.why}`);
     await segments.bindThread(placed.segmentId, thread);
+    /** The founder writes again, in the same conversation. */
+    const writes = (messageId: string) =>
+      database.db
+        .insertInto("channel_segment_messages")
+        .values({
+          segment_id: placed.segmentId,
+          connection_id: "chan_v",
+          conversation_id: CHAT,
+          message_id: messageId,
+          ts: new Date(),
+          created_at: new Date(Date.now() + 1_000),
+        })
+        .execute();
 
     let clock = Date.now();
     /** A turn's message and the reply to it, as a run stores them. */
@@ -195,7 +214,7 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
       });
       return { runId: thread, fenceToken: FENCE, turnId };
     };
-    return { thread, triggerId: trigger.id, automations, turn };
+    return { thread, triggerId: trigger.id, automations, turn, writes };
   };
 
   const says = (text: string) => [{ type: "text", text }];
@@ -560,6 +579,23 @@ describe("answers of Dex's DM automation (real Postgres)", () => {
       await answerer.onRunEnded({ ...run, ...completed });
     }
     expect(sent).toEqual(["Sim.", "Sim.", "Feito."]);
+  });
+
+  it("a working turn shows typing on the newest message it took, and only in Dex's DM", async () => {
+    const { turn, writes } = await chat();
+    const run = await turn("chmsg-a", []);
+    await pod().onRunProgress(run);
+    await writes("m-2");
+    await pod().onRunProgress(run);
+    expect(typed).toEqual([
+      [CHAT, "m-1"],
+      [CHAT, "m-2"],
+    ]);
+    // A run the worker posted on the thread is the worker's to show.
+    await pod().onRunProgress({ ...run, turnId: "msg_event" });
+    const other = await chat("user_1");
+    await pod().onRunProgress(await other.turn("chmsg-b", []));
+    expect(typed).toHaveLength(2);
   });
 
   it("a long answer goes in order, each piece once", async () => {
