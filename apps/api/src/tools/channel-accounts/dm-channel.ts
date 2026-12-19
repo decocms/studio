@@ -445,8 +445,10 @@ export async function dropEarlierDmAutomation(
       AND NOT EXISTS (SELECT 1 FROM automation_triggers x
         JOIN automations xa ON xa.id = x.automation_id
         WHERE xa.organization_id = a.organization_id AND xa.id <> a.id
-          AND x.type = 'channel_message'
-          AND x.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb)
+          AND ((x.type = 'channel_message'
+            AND x.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb)
+          OR (x.type = 'channel_event' AND x.event_type = 'message'
+            AND x.connection_id = ${input.connectionId})))
       AND EXISTS (
         SELECT 1 FROM automation_triggers t
         WHERE t.automation_id = a.id AND t.type = 'channel_message'
@@ -472,8 +474,9 @@ export async function dropEarlierDmAutomation(
  * Active; its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`), and
  * takes only what the worker hands over: the worker answers the rest itself.
  *
- * Done when any `channel_message` trigger of the org already names the
- * connection, so a repeat call adds nothing. Checked under a lock on the org
+ * Done when any message trigger of the org (`channel_message`, or
+ * `channel_event` on `message`) already names the connection, so a repeat
+ * call adds nothing. Checked under a lock on the org
  * and connection, so concurrent calls add one: two would each take every
  * hand-over.
  */
@@ -506,9 +509,19 @@ export async function ensureDmAutomation(
       .innerJoin("automations as a", "a.id", "t.automation_id")
       .select("t.id")
       .where("a.organization_id", "=", input.organizationId)
-      .where("t.type", "=", "channel_message")
-      .where(
-        sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb("t.type", "=", "channel_message"),
+            sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
+          ]),
+          // A channel_event on message names its connection by column.
+          eb.and([
+            eb("t.type", "=", "channel_event"),
+            eb("t.event_type", "=", "message"),
+            eb("t.connection_id", "=", input.connectionId),
+          ]),
+        ]),
       )
       .executeTakeFirst();
     if (present) return "present" as const;

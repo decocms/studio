@@ -29,6 +29,7 @@ import {
 import { ChannelSegmentsStorage } from "../storage/channel-segments";
 import { ChannelsStorage, type InsertedMessage } from "../storage/channels";
 import type { AutomationTriggerType } from "../storage/types";
+import { ensureDmAutomation } from "../tools/channel-accounts/dm-channel";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
@@ -274,5 +275,27 @@ describe("channel_event triggers on message (real Postgres)", () => {
         { organizationId: ORG, id: unheard.id },
       ]),
     ).toEqual(new Set([heard.id]));
+  });
+
+  it("name their connection for Dex's DM automation, which then adds none", async () => {
+    const origin = await connect();
+    const dm = await channels.createVirtualConnection({
+      organizationId: ORG,
+      source: "whatsapp",
+      externalId: `virtual:${origin.id}:user_1`,
+      createdBy: "user_1",
+      encryptedKey: "encrypted",
+      originId: origin.id,
+    });
+    if (!dm) throw new Error("virtual connection not created");
+    await onMessage(dm.id);
+    expect(
+      await ensureDmAutomation(database.db, {
+        organizationId: ORG,
+        dexId: "user_dex",
+        connectionId: dm.id,
+        account: { channel: "whatsapp", accountId: "5511999990000" },
+      }),
+    ).toBe("present");
   });
 });

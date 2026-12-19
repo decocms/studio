@@ -195,6 +195,25 @@ async function checkChannelEvent(
   if (!connection) {
     throw new Error(`Channel connection ${input.connection_id} not found`);
   }
+  // Under a share key, its conversations first: a connection the key holds
+  // none of reads as not found, as CHANNELS_EVENT_LIST answers.
+  if (readScopeOf(ctx)) {
+    const named = input.params?.conversation_ids;
+    if (
+      !Array.isArray(named) ||
+      named.length === 0 ||
+      named.length > 200 ||
+      !named.every((c): c is string => typeof c === "string")
+    ) {
+      throw new Error(
+        "This key reads only some conversations: name them in params.conversation_ids",
+      );
+    }
+    await assertKeyReads(ctx, organizationId, {
+      connection_ids: [input.connection_id],
+      conversation_ids: named,
+    });
+  }
   const events = connectionEvents(connection);
   const event = events.find((e) => e.type === input.event_type);
   if (!event) {
@@ -224,18 +243,6 @@ async function checkChannelEvent(
       "A message trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
     );
   }
-  const conversations = parsed.data.conversation_ids;
-  if (readScopeOf(ctx) && !Array.isArray(conversations)) {
-    throw new Error(
-      "This key reads only some conversations: name them in params.conversation_ids",
-    );
-  }
-  await assertKeyReads(ctx, organizationId, {
-    connection_ids: [input.connection_id],
-    conversation_ids: Array.isArray(conversations)
-      ? conversations.filter((c): c is string => typeof c === "string")
-      : undefined,
-  });
   return written;
 }
 

@@ -68,6 +68,7 @@ import { buildStreamRequest } from "./build-stream-request";
 import {
   channelMessageConfig,
   channelMessageDispatch,
+  messageStarterConfig,
   offerIngestedMessages,
   type SegmentDebounce,
   type SegmentTurnInput,
@@ -261,7 +262,7 @@ export async function deliverTurn(
   const trigger = segment.triggerId
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
-  const config = channelMessageConfig(trigger?.params ?? null);
+  const config = trigger ? messageStarterConfig(trigger) : null;
   if (!automation?.active || automation.system_key || !trigger || !config) {
     // Nobody to run it: what was said is dropped, not kept for later.
     await noticeDropped(rt, input, segment, through.id);
@@ -469,7 +470,7 @@ async function takeStep(segmentId: string): Promise<TakenTurn | null> {
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
   const maxAgeS =
-    channelMessageConfig(trigger?.params ?? null)?.max_age_s ??
+    (trigger ? messageStarterConfig(trigger) : null)?.max_age_s ??
     DEFAULT_MAX_AGE_S;
   return rt.segments.take(
     segmentId,

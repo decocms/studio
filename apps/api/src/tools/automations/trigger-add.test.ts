@@ -450,6 +450,13 @@ describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
         params: { conversation_ids: ["group-9"] },
       }),
     ).rejects.toThrow(/Channel conversation group-9 not found/);
+    // A connection it holds none of reads as not found, events unlisted.
+    await expect(
+      add(ctx, {
+        event_type: "issue.created",
+        params: { conversation_ids: ["group-9"] },
+      }),
+    ).rejects.toThrow(/Channel conversation group-9 not found/);
     await add(ctx, {
       event_type: "message",
       params: { conversation_ids: ["group-1"] },
