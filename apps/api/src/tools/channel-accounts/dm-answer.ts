@@ -315,8 +315,12 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
    *  this text: sent now, and not again at the end, as the worker does
    *  (`early`, apps/whatsapp/src/run-wait.ts). So is what a turn still
    *  working answered the founder's message that joined it
-   *  (`liveMessageId`); not its answer to anything else that did. */
-  onRunAnswer: (run: DmRun & { text: string; liveMessageId?: string }) => void;
+   *  (`liveMessageId`); not its answer to anything else that did. `readId`:
+   *  the message the ended turn read before this text, so the same words to
+   *  another message are sent too. */
+  onRunAnswer: (
+    run: DmRun & { text: string; liveMessageId?: string; readId?: string },
+  ) => void;
   onRunEnded: (run: DmRun & { status: RunEndStatus }) => Promise<void>;
 } {
   const messageParts = new SqlThreadMessagePartStorage(deps.db);
@@ -390,7 +394,10 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
             // Two messages can have the same answer: each gets its own.
             const id =
               run.liveMessageId ??
-              createHash("sha256").update(text).digest("hex").slice(0, 16);
+              createHash("sha256")
+                .update(run.readId ? `${run.readId}\n${text}` : text)
+                .digest("hex")
+                .slice(0, 16);
             for (const [i, send] of channelSends(text).entries()) {
               const sendKey = `${dmAnswerKey(run.turnId!)}:said:${id}:${i}`;
               if (!(await sendOnce(deps, chat, sendKey, send))) return said;
