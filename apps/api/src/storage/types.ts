@@ -439,18 +439,6 @@ export interface ChannelAccountProvisionalUserTable {
 }
 
 /**
- * The org made for the direct chat of an account a real user holds
- * (migration 323).
- */
-export interface ChannelAccountOwnOrgTable {
-  channel: string;
-  account_id: string;
-  user_id: string;
-  organization_id: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/**
  * The hash of a code sent to a channel account before a claim hands its org
  * over (migration 294).
  */
@@ -3392,7 +3380,6 @@ export interface Database {
   channel_accounts: ChannelAccountTable;
   channel_account_claims: ChannelAccountClaimTable;
   channel_account_provisional_users: ChannelAccountProvisionalUserTable;
-  channel_account_own_orgs: ChannelAccountOwnOrgTable;
   channel_account_takeover_codes: ChannelAccountTakeoverCodeTable;
   "channels.connections": ChannelsConnectionTable;
   "channels.conversations": ChannelsConversationTable;

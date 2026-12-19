@@ -3,7 +3,7 @@ import {
   channelAccountEmail,
   DEX_EMAIL,
 } from "@decocms/shared/auth/bot-account";
-import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import {
   dexUserId,
@@ -23,7 +23,6 @@ import {
   markProvisionalUser,
 } from "@/storage/channel-account-takeover";
 import {
-  type ChannelAccount,
   type ChannelAccountRef,
   ChannelAccountStorage,
 } from "@/storage/channel-accounts";
@@ -39,18 +38,13 @@ import {
 
 export interface ProvisionChannelAccountInput extends ChannelAccountRef {
   accountName: string;
-  /**
-   * For an account a real user connected: answer with an org made for its
-   * direct chat, not with the org they connected it in.
-   */
-  ownOrg?: boolean;
 }
 
 export interface ProvisionedChannelAccount {
   userId: string;
   organizationId: string;
   organizationSlug: string;
-  /** False when the account already had the org before this call. */
+  /** False when the account was already mapped before this call. */
   created: boolean;
 }
 
@@ -80,33 +74,25 @@ export class ChannelAccountEmailTakenError extends Error {
  * Idempotent per account. A second call returns the existing mapping with
  * `created: false`, and restores Dex's membership when the mapping is still a
  * provisional user's; `bot-extras` stays as the org edited it. A mapping to a
- * real user is returned as it is, `ownOrg` aside. Calls for one account are
- * serialized by an advisory lock, and each step finds what an interrupted
- * earlier call left before creating anything.
- *
- * With `ownOrg`, an account a real user holds gets an org made for its direct
- * chat, which that user owns (`createOwnOrganization`), set up as a
- * provisional user's is. Their mapping stays as it is. An org they took over
- * from this account's provisional user (`tookOverOrg`) is already that: it is
- * returned. Once made, it is the chat's: calls without `ownOrg` answer it
- * too, so a channels release from before the option stays in it.
+ * real user is returned as it is. Calls for one account are serialized by an
+ * advisory lock, and each step finds what an interrupted earlier call left
+ * before creating anything.
  *
  * With `dm` given, a provisional user's org also gets the account's direct
  * chat with the deployment's number as a channel (`shareDmChannel`), on the
  * first call and on any later one while it has none, with the automation
- * that answers it there (`ensureDmAutomation`). The org a real user
- * connected the account in doesn't: their chat with the number may be about
- * any of their orgs.
+ * that answers it there (`ensureDmAutomation`). A real user's org doesn't:
+ * their chat with the number may be about any of their orgs.
  *
  * The provisional user is recorded in `channel_account_provisional_users`.
  * When the person signs in through a connect link and types the code Studio
  * sends to the account, spending the claim makes them the org's owner and
  * deletes the provisional user (`takeOverProvisionalUser`).
  *
- * After the transaction, a provisional user's org, or one made for a real
- * user's chat, that is still on no plan is put on the gateway's internal
- * Channel plan (`placeProvisionedOrgPlan`), on the first call and on any later
- * one. A failure there is logged and the call still succeeds.
+ * After the transaction, a provisional user's org that is still on no plan is
+ * put on the gateway's internal Channel plan (`placeProvisionedOrgPlan`), on
+ * the first call and on any later one. A failure there is logged and the call
+ * still succeeds.
  */
 export async function provisionChannelAccount(
   deps: {
@@ -126,7 +112,7 @@ export async function provisionChannelAccount(
   };
   const email = channelAccountEmail(input.channel, input.accountId);
 
-  const result = await db.transaction().execute(async (trx) => {
+  const provisioned = await db.transaction().execute(async (trx) => {
     await lockChannelAccount(trx, input);
 
     // Better Auth writes on its own connections, which can't see rows
@@ -136,31 +122,12 @@ export async function provisionChannelAccount(
       if (await adoptedProvisionalUser(trx, existing.userId, email, input)) {
         await addDex(db, authApi, dexId, existing.organizationId);
         await shareDm(existing.organizationId);
-      } else {
-        const kept = await ownOrganization(trx, existing);
-        const own =
-          kept ??
-          (input.ownOrg && !(await tookOverOrg(trx, existing))
-            ? await createOwnOrganization(db, authApi, input, existing.userId)
-            : null);
-        if (own) {
-          await addDex(db, authApi, dexId, own);
-          await shareDm(own);
-          return {
-            userId: existing.userId,
-            organizationId: own,
-            organizationSlug: await slugOf(trx, own),
-            created: !kept,
-            ownOrg: true,
-          };
-        }
       }
       return {
         userId: existing.userId,
         organizationId: existing.organizationId,
         organizationSlug: await slugOf(trx, existing.organizationId),
         created: false,
-        ownOrg: false,
       };
     }
 
@@ -190,13 +157,10 @@ export async function provisionChannelAccount(
       organizationId,
       organizationSlug: await slugOf(trx, organizationId),
       created: true,
-      ownOrg: false,
     };
   });
-  const { ownOrg, ...provisioned } = result;
   if (
     provisioned.created ||
-    ownOrg ||
     (await emailOf(db, provisioned.userId)) === email
   ) {
     await placeProvisionedOrgPlan(provisioned.organizationId, dexId);
@@ -372,93 +336,6 @@ async function ownedOrganization(
     .orderBy("member.createdAt", "asc")
     .execute();
   return rows.find((org) => !isOrgArchived(org))?.id ?? null;
-}
-
-/** Whether the mapped user was handed this org by this account's provisional
- *  user: the code sent to the account for it was used. */
-async function tookOverOrg(
-  db: Kysely<Database>,
-  account: ChannelAccount,
-): Promise<boolean> {
-  const row = await db
-    .selectFrom("channel_account_takeover_codes")
-    .select("id")
-    .where("channel", "=", account.channel)
-    .where("account_id", "=", account.accountId)
-    .where("user_id", "=", account.userId)
-    .where("organization_id", "=", account.organizationId)
-    .where("consumed_at", "is not", null)
-    .executeTakeFirst();
-  return !!row;
-}
-
-/**
- * The org made for this account's direct chat while its user holds it
- * (`channel_account_own_orgs`): never one picked because they own it. Null
- * when there is none, or it is archived, deleted or left by them.
- */
-async function ownOrganization(
-  db: Kysely<Database>,
-  account: ChannelAccount,
-): Promise<string | null> {
-  const kept = await db
-    .selectFrom("channel_account_own_orgs as own")
-    .innerJoin("organization", "organization.id", "own.organization_id")
-    .innerJoin("member", (join) =>
-      join
-        .onRef("member.organizationId", "=", "own.organization_id")
-        .onRef("member.userId", "=", "own.user_id"),
-    )
-    .select(["organization.id", "organization.metadata"])
-    .where("own.channel", "=", account.channel)
-    .where("own.account_id", "=", account.accountId)
-    .where("own.user_id", "=", account.userId)
-    .executeTakeFirst();
-  return kept && !isOrgArchived(kept) ? kept.id : null;
-}
-
-/**
- * Makes the org `ownOrganization` finds. Recorded on a connection of its own
- * as soon as it exists: whatever fails later in the call finds it next time
- * instead of making another.
- */
-async function createOwnOrganization(
-  db: Kysely<Database>,
-  authApi: AuthOrganizationApi,
-  input: ProvisionChannelAccountInput,
-  userId: string,
-): Promise<string> {
-  const { id } = await createNamedOrganization(authApi, {
-    baseName: orgBaseName(input.accountName),
-    userId,
-  });
-  await db.transaction().execute(async (trx) => {
-    // A real user made it, so Dex joined it with none of a founder org's
-    // tools (`addDexToNewOrg`). Nobody has edited the role yet.
-    await trx
-      .updateTable("organizationRole")
-      .set({ permission: JSON.stringify({ self: FOUNDER_DEX_TOOLS }) })
-      .where("organizationId", "=", id)
-      .where("role", "=", BOT_EXTRAS_ROLE)
-      .execute();
-    await trx
-      .insertInto("channel_account_own_orgs")
-      .values({
-        channel: input.channel,
-        account_id: input.accountId,
-        user_id: userId,
-        organization_id: id,
-      })
-      .onConflict((oc) =>
-        oc.columns(["channel", "account_id"]).doUpdateSet({
-          user_id: userId,
-          organization_id: id,
-          created_at: new Date(),
-        }),
-      )
-      .execute();
-  });
-  return id;
 }
 
 /** The first word of the name, unless it has no letters (a phone number). */

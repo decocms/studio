@@ -304,14 +304,6 @@ export class ChannelAccountStorage {
         )
         .returningAll()
         .executeTakeFirstOrThrow();
-      // The org handed over is the chat's from here on.
-      if (tookOver) {
-        await trx
-          .deleteFrom("channel_account_own_orgs")
-          .where("channel", "=", ref.channel)
-          .where("account_id", "=", ref.accountId)
-          .execute();
-      }
       const taken =
         current && tookOver
           ? await takeOverProvisionalUser(trx, {
