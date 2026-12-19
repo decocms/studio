@@ -310,6 +310,7 @@ import {
   type DmNoticeDeps,
   noticeDmRunFailed,
   noticeDmTurn,
+  showDmTyping,
 } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
 import { dexUserId } from "@/auth/bot-role";
@@ -1951,7 +1952,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
     takesKey: () => takesIdempotencyKey("whatsapp"),
   };
-  const dmAnswerer = createDmAnswerer(dmNotice);
+  const dmAnswerer = createDmAnswerer({
+    ...dmNotice,
+    showTyping: showDmTyping(database.db),
+  });
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
   // it only writes a module-level pointer, no DBOS API calls.
   // The actual dispatch (and its dispatch-run deps) lives on the thread-gate
@@ -2212,11 +2216,18 @@ export async function createApp(options: CreateAppOptions = {}) {
       streamBuffer.purge(runId);
     },
     // The messages POST's `notify`, told the run is still working until it
-    // ends (a WhatsApp chat shows "typing…" from it).
-    onRunProgress: createRunProgressNotifier({
-      db: database.db,
-      vault: new CredentialVault(getSettings().encryptionKey),
-    }),
+    // ends (a WhatsApp chat shows "typing…" from it); and a founder's direct
+    // chat that Studio answers shows it too.
+    onRunProgress: (() => {
+      const notify = createRunProgressNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      return (run) => {
+        notify(run);
+        void dmAnswerer.onRunProgress(run);
+      };
+    })(),
     // ...and the answer of each turn the run goes on from, said now.
     onRunAnswer: (() => {
       const notify = createRunAnswerNotifier({

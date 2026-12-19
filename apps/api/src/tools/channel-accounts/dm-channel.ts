@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
 import { z } from "zod";
+import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { retry } from "@decocms/shared/std";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
@@ -27,6 +28,7 @@ import {
   shareKeyMetadata,
   virtualOriginExternalId,
 } from "@/tools/channels/virtual";
+import { callWorkerTool } from "@/tools/channels/worker";
 
 /**
  * The Studio channel connection whose direct chats a provisioned account's
@@ -286,6 +288,32 @@ export const afterDmCutover = (ts: number) => ts >= dmCutoverAt();
  *  only one whose ingest hands a founder's DM over. Null when unset. */
 export const dmSourceConnectionId = () =>
   process.env[DM_SOURCE_CONNECTION_ENV]?.trim() || null;
+
+/** Past this a "typing…" is the next one's to show. */
+const TYPING_TIMEOUT_MS = 5_000;
+
+/**
+ * Shows "typing…" in a founder's direct chat, on the message `messageId`, as
+ * the deployment's number: the worker's own tool, which no agent can call.
+ */
+export function showDmTyping(db: Kysely<Database>) {
+  return async (chat: string, messageId: string): Promise<void> => {
+    const sourceId = dmSourceConnectionId();
+    if (!sourceId) return;
+    const channels = new ChannelsStorage(db);
+    const source = await channels.connectionById(sourceId);
+    const number =
+      source && (await channels.actionTarget(source.organizationId, source.id));
+    if (!number?.linked) return;
+    await callWorkerTool(
+      number.source,
+      "typing",
+      { bot: number.externalId, chat, message_id: messageId },
+      { viewer: DEX_EMAIL },
+      TYPING_TIMEOUT_MS,
+    );
+  };
+}
 
 /** A `channel_message` trigger's stored params, parsed; null when they
  *  don't parse. */

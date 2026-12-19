@@ -309,8 +309,15 @@ interface Said {
   toJoined: boolean;
 }
 
-/** The projector's two hooks for Dex's DM automation. Neither throws. */
-export function createDmAnswerer(deps: DmNoticeDeps): {
+/** The projector's hooks for Dex's DM automation. None throws. */
+export function createDmAnswerer(
+  deps: DmNoticeDeps & {
+    /** "typing…" in the chat, on the message being answered (`showDmTyping`). */
+    showTyping: (chat: string, messageId: string) => Promise<void>;
+  },
+): {
+  /** The run is working: "typing…" on the chat's newest message it took. */
+  onRunProgress: (run: DmRun) => Promise<void>;
   /** A turn the run goes on from (it waits on background work) ended with
    *  this text: sent now, and not again at the end, as the worker does
    *  (`early`, apps/whatsapp/src/run-wait.ts). So is what a turn still
@@ -379,6 +386,26 @@ export function createDmAnswerer(deps: DmNoticeDeps): {
   };
 
   return {
+    onRunProgress: async (run) => {
+      try {
+        const chat = await chatOf(run);
+        if (!chat) return;
+        const newest = await deps.db
+          .selectFrom("channel_segment_messages as m")
+          .innerJoin("channel_segments as s", "s.id", "m.segment_id")
+          .select("m.message_id")
+          .where("s.thread_id", "=", run.runId)
+          .where("s.trigger_id", "=", chat.triggerId)
+          .orderBy("m.created_at", "desc")
+          .limit(1)
+          .executeTakeFirst();
+        if (!newest) return;
+        await deps.showTyping(chat.to.conversationId, newest.message_id);
+      } catch (err) {
+        // Told again in a few seconds.
+        console.warn("[channels] direct chat typing not shown", err);
+      }
+    },
     onRunAnswer: (run) => {
       if (!run.turnId?.startsWith("chmsg-")) return;
       if (run.liveMessageId && !run.liveMessageId.startsWith("chmsg-")) return;
