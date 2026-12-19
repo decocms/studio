@@ -21,6 +21,8 @@ import type {
 } from "../storage/org-file-configs";
 import type { OrgSiteStoragePort } from "../storage/ports";
 import type { FileConfigInfo } from "../storage/types";
+import { guardAgainstPrivateUrl } from "../mcp-clients/url-security";
+import { getSettings } from "../settings";
 import { provisionTenantS3Credentials } from "./tenant-credentials";
 
 export interface FileConfigContext {
@@ -92,6 +94,38 @@ export function stsCredentialProvider(
   };
 }
 
+/**
+ * `endpoint` on a BYOB config is member-supplied, so every request the client
+ * sends is checked against the same private-network policy as MCP connection
+ * URLs (self-hosted deployments opt out via local mode / MCP_ALLOW_PRIVATE_URLS).
+ * Checked per request, not at save time, so DNS changes and already-stored
+ * configs are covered too.
+ */
+export function guardS3Endpoint(
+  client: S3Client,
+  guard: (url: string) => Promise<string | null> = guardAgainstPrivateUrl,
+): void {
+  client.middlewareStack.add(
+    (next) => async (args) => {
+      const settings = getSettings();
+      if (!settings.localMode && !settings.mcpAllowPrivateUrls) {
+        const req = args.request as {
+          protocol?: string;
+          hostname?: string;
+          port?: number;
+        };
+        const origin = `${req.protocol ?? "https:"}//${req.hostname ?? ""}${
+          req.port ? `:${req.port}` : ""
+        }`;
+        const blocked = await guard(origin);
+        if (blocked) throw new Error(`S3 endpoint refused: ${blocked}`);
+      }
+      return next(args);
+    },
+    { step: "build", name: "privateEndpointGuard", priority: "high" },
+  );
+}
+
 // S3Client instances are cached so the SDK's credential memoization survives
 // across requests — critical for `sts-session` configs, where a fresh client
 // per request would re-fetch temporary creds every single time instead of
@@ -161,6 +195,10 @@ export function buildS3Client(ctx: FileConfigContext): S3Client {
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
   });
+
+  if (ctx.info.endpoint && ctx.credentials.type !== "managed") {
+    guardS3Endpoint(client);
+  }
 
   if (clientCache.size >= CLIENT_CACHE_MAX) {
     const oldest = clientCache.keys().next().value;
