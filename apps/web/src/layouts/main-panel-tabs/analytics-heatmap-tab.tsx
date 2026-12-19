@@ -538,6 +538,10 @@ function Viewer({
                 pct: m.pct,
               },
         );
+      } else if (m.t === "leave") {
+        // A window gives no load event to read: the runtime says the page went.
+        setInteract(false);
+        handshake();
       } else {
         setPinned(m.key);
         setRailOpen(true);

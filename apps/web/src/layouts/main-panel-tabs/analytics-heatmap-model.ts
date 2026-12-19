@@ -546,7 +546,9 @@ type ViewMessage =
       y?: number;
       pct?: number;
     }
-  | { t: "select"; key: string };
+  | { t: "select"; key: string }
+  /** The page is unloading: what the viewer shows no longer describes it. */
+  | { t: "leave" };
 
 /**
  * A message from the framed site, or null. Trust is the frame's window AND
@@ -588,6 +590,8 @@ export function readViewMessage(
       };
     case "select":
       return typeof d.key === "string" ? { t: "select", key: d.key } : null;
+    case "leave":
+      return { t: "leave" };
     default:
       return null;
   }

@@ -311,6 +311,9 @@ describe("readViewMessage", () => {
         origins,
       ),
     ).toMatchObject({ features: ["interact"] });
+    expect(
+      readViewMessage(msg({ dq: "hm", v: 1, t: "leave" }), frame, origins),
+    ).toEqual({ t: "leave" });
   });
 
   it("refuses another window, another origin, another protocol or a malformed body", () => {
