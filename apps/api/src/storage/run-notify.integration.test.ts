@@ -187,7 +187,7 @@ describe("run-end notify", () => {
     expect(left).toEqual([]);
   });
 
-  it("while a run streams, its target hears in_progress at most every 20 s, once per try, until the run ends", async () => {
+  it("while a run works, its target hears in_progress at most every 10 s, once per try, until the run ends", async () => {
     const id = await newThread();
     await arm(id, "fence-1", "msg-1");
     let t = 1_000_000;

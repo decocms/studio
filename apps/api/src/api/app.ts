@@ -2211,8 +2211,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     purgeRun: async (runId) => {
       streamBuffer.purge(runId);
     },
-    // The messages POST's `notify`, told the run is still working while it
-    // streams (a WhatsApp chat shows "typing…" from it).
+    // The messages POST's `notify`, told the run is still working until it
+    // ends (a WhatsApp chat shows "typing…" from it).
     onRunProgress: createRunProgressNotifier({
       db: database.db,
       vault: new CredentialVault(getSettings().encryptionKey),

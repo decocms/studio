@@ -4,9 +4,9 @@
  * requires_action, failed), so it need not poll the thread. The body carries
  * ids and the status only; the caller reads the result with its own token.
  *
- * While the run streams, the same target also gets `in_progress`, at most
- * every PROGRESS_EVERY_MS and never retried: the run is still working (a
- * chat shows "typing…" from it). A receiver that doesn't know it can ignore
+ * While the run works, streaming or silent, the same target also gets
+ * `in_progress` about every PROGRESS_EVERY_MS, never retried (a chat shows
+ * "typing…" from it). A receiver that doesn't know it can ignore
  * it.
  *
  * An `in_progress` with `text` is the answer of a turn the run goes on from
@@ -20,7 +20,7 @@
  */
 
 import { createHmac } from "node:crypto";
-import { retry } from "@decocms/shared/std";
+import { retry, sleep } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
 import { readLiveMessageIds } from "@/harnesses/live-message-part";
 import { guardAgainstPrivateUrl } from "@/mcp-clients/url-security";
@@ -189,11 +189,34 @@ export function createRunEndNotifier(deps: {
   };
 }
 
-/** How often a streaming run tells its notify target it is still working. */
-export const PROGRESS_EVERY_MS = 20_000;
+/**
+ * How often a working run tells its notify target so. WhatsApp drops
+ * "typing…" after 25 s, or at once when the run sends the chat something:
+ * one missed, or a message midway, must not leave it off for long.
+ */
+export const PROGRESS_EVERY_MS = 10_000;
 
 /**
- * The projector's hook on each stretch of a run's stream: tells the run's
+ * Calls `tell` now and every `everyMs` until `signal` aborts: on a clock, not
+ * on the run's chunks, since one long tool call is silent for minutes.
+ */
+export async function whileWorking(
+  tell: () => void,
+  signal: AbortSignal,
+  everyMs = PROGRESS_EVERY_MS,
+): Promise<void> {
+  while (!signal.aborted) {
+    try {
+      tell();
+    } catch {
+      // A missed "still working" is nothing to fail a run on.
+    }
+    await sleep(everyMs, { signal }).catch(() => {});
+  }
+}
+
+/**
+ * The projector's hook while a run works (`whileWorking`): tells the run's
  * notify target `in_progress`, at most every PROGRESS_EVERY_MS per run, once
  * and in the background (a lost one is a missed "typing…", nothing more).
  * The target is read and its secret decrypted once per run.
