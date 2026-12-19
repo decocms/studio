@@ -457,6 +457,24 @@ describe("AUTOMATION_TRIGGER_ADD channel_event", () => {
     expect(added).toHaveLength(1);
   });
 
+  it("refuses a message trigger on a tool-call automation, as channel_message does", async () => {
+    const { ctx, added } = eventContext("whatsapp");
+    const automations = (
+      ctx.storage as unknown as {
+        automations: { findById: (id: string) => Promise<object> };
+      }
+    ).automations;
+    const findById = automations.findById;
+    automations.findById = async (id) => ({
+      ...(await findById(id)),
+      tool_call: '{"connection_id":"conn_1","tool":"T","arguments":{}}',
+    });
+    await expect(add(ctx, { event_type: "message" })).rejects.toThrow(
+      /tool-call automation can't answer channel messages/,
+    );
+    expect(added).toHaveLength(0);
+  });
+
   it("other triggers' params stay text", async () => {
     const { ctx, added } = channelContext();
     await expect(

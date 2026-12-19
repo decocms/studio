@@ -354,6 +354,15 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     // A channel_event trigger's params are its event's; a channel_message
     // trigger takes none (its config is `channel_message`); every other
     // trigger's are text.
+    if (
+      automation.tool_call &&
+      input.type === "channel_event" &&
+      input.event_type === CHANNEL_MESSAGE_EVENT
+    ) {
+      throw new Error(
+        "A tool-call automation can't answer channel messages; they need an agent.",
+      );
+    }
     const channelEventParams =
       input.type === "channel_event"
         ? await checkChannelEvent(ctx, organization.id, input)
