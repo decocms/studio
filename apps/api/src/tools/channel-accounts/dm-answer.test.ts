@@ -230,6 +230,18 @@ describe("dmAnswerOf", () => {
     // Another message joined since, and this is its answer.
     expect(of(sim, work, read, sim)).toBe("Sim.");
   });
+
+  test("a text the run wrote twice in a row is sent once", () => {
+    const read = { type: "data-live-message", data: { messageId: "chmsg-c" } };
+    const done = text("Terminei.");
+    expect(
+      dmAnswerOf([work, read, done, done], CHAT, ["Terminei."]),
+    ).toBeNull();
+    expect(dmAnswerOf([work, done, done], CHAT)).toBe("Terminei.");
+    expect(dmAnswerOf([work, done, read, done], CHAT, ["Terminei."])).toBe(
+      "Terminei.",
+    );
+  });
 });
 
 describe("turnParts", () => {

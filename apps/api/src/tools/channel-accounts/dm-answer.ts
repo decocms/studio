@@ -102,6 +102,21 @@ function questionOf(part: AnswerPart | undefined): string {
 
 const spaced = (text: string) => text.replace(/\s+/g, " ").trim();
 
+/** The texts of `parts`, without one written again before another message was
+ *  read: a run told twice that its background work ended says so twice. */
+function unrepeated(parts: readonly AnswerPart[]): string[] {
+  const texts: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (readLiveMessageIds([part]).length > 0) seen.clear();
+    if (part.type !== "text" || !part.text?.trim()) continue;
+    const text = spaced(part.text);
+    if (!seen.has(text)) texts.push(part.text);
+    seen.add(text);
+  }
+  return texts;
+}
+
 /**
  * What Studio sends for a turn, from its parts; null for nothing.
  *
@@ -140,7 +155,7 @@ export function dmAnswerOf(
     (p) => p.type === "text" && p.text?.trim(),
   );
   const saidAfter = acted.slice(lastText + 1).some((a) => a && SAYS.test(a));
-  const final = texts(lastTool + 1).join("\n");
+  const final = unrepeated(parts.slice(lastTool + 1)).join("\n");
   const written =
     final || (question || saidAfter ? "" : (texts(0).at(-1) ?? ""));
   const left = said.reduce((text, t) => text.replace(t, ""), cutQuiet(written));
