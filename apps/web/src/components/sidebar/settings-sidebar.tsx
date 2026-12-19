@@ -176,7 +176,7 @@ export function SettingsBackRow({ onNavigate }: { onNavigate?: () => void }) {
       label={t("settings.nav.backToHome")}
       /** A real anchor here: leaving settings always lands on the org's home,
        *  so it is a URL and middle-click should honour it. */
-      link={{ to: "/$org/home", params: { org: org.slug } }}
+      link={{ to: "/$org/monitoring", params: { org: org.slug } }}
       onSelect={onNavigate}
     />
   );

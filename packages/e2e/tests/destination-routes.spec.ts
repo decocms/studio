@@ -144,7 +144,7 @@ test.describe("destination routes", () => {
 
     // Every page has a canonical URL; visibility stays in search.
     const destinations = [
-      { path: `/${orgSlug}/home`, panel: mainPanel },
+      { path: `/${orgSlug}/monitoring`, panel: mainPanel },
       { path: `/${orgSlug}/tasks`, panel: mainPanel },
       { path: `/${orgSlug}/library`, panel: mainPanel },
       { path: `/${orgSlug}/reports`, panel: mainPanel },
@@ -168,12 +168,18 @@ test.describe("destination routes", () => {
     authedPage: { page, orgSlug },
   }) => {
     await page.goto(`/${orgSlug}`);
-    /* The resolver forwards a scope the URL names and otherwise lands on Home.
-       Nothing names one here, so Home it is. */
-    await page.waitForURL((url) => url.pathname === `/${orgSlug}/home`, {
+    /* The resolver forwards a scope the URL names and otherwise lands on
+       Monitor. Nothing names one here, so Monitor it is. */
+    await page.waitForURL((url) => url.pathname === `/${orgSlug}/monitoring`, {
       timeout: SHELL_TIMEOUT_MS,
     });
     await expect(mainPanel(page)).toBeVisible({ timeout: SHELL_TIMEOUT_MS });
+
+    // Saved links to the retired Home keep working.
+    await page.goto(`/${orgSlug}/home`);
+    await page.waitForURL((url) => url.pathname === `/${orgSlug}/monitoring`, {
+      timeout: SHELL_TIMEOUT_MS,
+    });
   });
 
   test("a legacy thread URL translates to the first-class shape", async ({
@@ -198,7 +204,7 @@ test.describe("destination routes", () => {
     await page.goto(`/${orgSlug}/${threadId}`);
     await page.waitForURL(
       (url) =>
-        url.pathname === `/${orgSlug}/home` &&
+        url.pathname === `/${orgSlug}/monitoring` &&
         url.searchParams.get("virtualmcpid") === null &&
         url.searchParams.get("thread") === threadId,
       { timeout: SHELL_TIMEOUT_MS },

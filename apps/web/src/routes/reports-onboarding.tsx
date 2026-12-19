@@ -899,7 +899,7 @@ function CommerceSetupContent({
   if (setupReady) {
     return (
       <Navigate
-        to="/$org/home"
+        to="/$org/monitoring"
         params={{ org: org.slug }}
         search={{
           connect: "1",

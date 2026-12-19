@@ -22,7 +22,7 @@ test.describe("compact page layout", () => {
     await page.goto(`/${orgSlug}/home`);
     const header = page.getByTestId("page-header");
     await expect(
-      header.getByRole("heading", { level: 1, name: "Home", exact: true }),
+      header.getByRole("heading", { level: 1, name: "Monitor", exact: true }),
     ).toBeVisible({ timeout: 60_000 });
     // The org is named by the sidebar's picker, not by the page title.
     await expect(
@@ -30,10 +30,12 @@ test.describe("compact page layout", () => {
         .locator('[data-slot="sidebar-picker-header"]')
         .getByText(user.orgName),
     ).toBeVisible();
+    // Monitor's own tabs are the org home's only toolbar.
     await expect(
-      header.getByRole("button", { name: "New Project" }),
+      page
+        .locator('[data-slot="panel-toolbar"]')
+        .getByRole("button", { name: "Overview", exact: true }),
     ).toBeVisible();
-    await expect(page.locator('[data-slot="panel-toolbar"]')).toBeHidden();
     await expect(
       header.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link"),
     ).toHaveCount(0);
@@ -67,7 +69,7 @@ test.describe("compact page layout", () => {
     const sidebar = page.locator('[data-slot="sidebar"]');
     await sidebar.getByRole("button", { name: /^Back to / }).click();
     await expect(
-      header.getByRole("heading", { name: "Home", exact: true }),
+      header.getByRole("heading", { name: "Monitor", exact: true }),
     ).toBeVisible();
     await expect(
       sidebar.getByRole("link", { name: "Members", exact: true }),

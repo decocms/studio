@@ -23,11 +23,11 @@ import { useDeferredValue, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Activity,
   BarChartSquare02,
   Columns03,
   Compass03,
   Folder,
-  Home02,
   MessageSquare01,
   Plus,
   Settings02,
@@ -45,11 +45,13 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import { OrgIcon } from "@/components/header/org-switcher";
 import { IntegrationIcon } from "@/components/integration-icon";
 import { ProjectIcon } from "@/components/project-icon";
+import { openNewProjectDialog } from "@/components/projects/new-project-store";
 import {
   canonicalThreadRouteTarget,
   navigateToTabRouteTarget,
 } from "@/layouts/main-panel-tabs/tab-route";
 import { DESTINATION_ROUTE } from "@/hooks/use-destination-route";
+import { useCapability } from "@/hooks/use-capability";
 import { useProjectScope } from "@/hooks/use-project-scope";
 import { useRecentProjects } from "@/hooks/use-recent-projects";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -309,12 +311,14 @@ export function CommandPalette({
 
   const orgParams = { org: org.slug };
 
+  const { granted: canManageProjects } = useCapability("agents:manage");
+
   const destinations = [
     {
-      key: "home",
-      label: t("sidebar.navDestinations.home"),
-      icon: <Home02 aria-hidden="true" />,
-      to: DESTINATION_ROUTE.home,
+      key: "monitor",
+      label: t("sidebar.navDestinations.monitor"),
+      icon: <Activity aria-hidden="true" />,
+      to: DESTINATION_ROUTE.monitoring,
       params: orgParams,
     },
     {
@@ -489,22 +493,20 @@ export function CommandPalette({
 
         {shows("actions") && (
           <CommandGroup heading={t("commandPalette.actions")}>
-            <CommandItem
-              value={t("commandPalette.newProject")}
-              onSelect={() =>
-                go(
-                  () =>
-                    navigate({
-                      to: DESTINATION_ROUTE.home,
-                      params: orgParams,
-                    }),
-                  "new_project",
-                )
-              }
-            >
-              <Plus aria-hidden="true" />
-              <span>{t("commandPalette.newProject")}</span>
-            </CommandItem>
+            {canManageProjects && (
+              <CommandItem
+                value={t("commandPalette.newProject")}
+                onSelect={() =>
+                  go(
+                    () => openNewProjectDialog("command_palette"),
+                    "new_project",
+                  )
+                }
+              >
+                <Plus aria-hidden="true" />
+                <span>{t("commandPalette.newProject")}</span>
+              </CommandItem>
+            )}
             <CommandItem
               value={t("commandPalette.inviteTeammate")}
               onSelect={() =>

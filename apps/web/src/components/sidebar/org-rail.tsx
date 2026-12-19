@@ -49,7 +49,7 @@ import { PROJECT_APPS } from "@/components/projects/project-apps";
 import { useActiveOrganizations } from "@/lib/auth-client";
 import { useSidebarCollapsed } from "@/hooks/use-sidebar-collapsed";
 import { PROJECT_ROUTE } from "@/hooks/use-destination-route";
-import { useOpenApp, useRememberOpenApp } from "@/hooks/use-recent-apps";
+import { useOpenApp } from "@/hooks/use-open-app";
 import { useRecentProjects } from "@/hooks/use-recent-projects";
 import { useProjectScope, useScopeId } from "@/hooks/use-project-scope";
 import { useRecentOrgs } from "@/hooks/use-recent-orgs";
@@ -271,8 +271,7 @@ const LOCAL_APP_ROUTES: Partial<Record<string, string>> = {
 };
 
 /** The app open outside any org (`/site-editor`): marked as the screen you
- *  are on, like a recent app, but never recorded — there is no org to keep
- *  it in. */
+ *  are on. */
 function RailLocalAppButton({ app: appId }: { app: string }) {
   const t = useT();
   const app = PROJECT_APPS[appId as keyof typeof PROJECT_APPS];
@@ -300,15 +299,6 @@ function RailLocalAppButton({ app: appId }: { app: string }) {
       </Tooltip>
     </RailItem>
   );
-}
-
-/** Records the app the route is on, by URL as much as by launcher. Mounted
- *  by `Layout` beside the rail but on every viewport, since the org home's
- *  app order reads this history on mobile too. */
-export function OpenAppRecorder() {
-  const { org } = useProjectContext();
-  useRememberOpenApp(org.slug);
-  return null;
 }
 
 /** Mounted by `Layout` outside the resizable `<Sidebar>`; `onNavigate` closes the mobile sheet. */
@@ -384,7 +374,11 @@ export function OrgRail({ onNavigate }: { onNavigate?: () => void } = {}) {
   /** A view transition, so the marks slide to their new places instead of jumping. */
   const goHome = (slug: string) => {
     onNavigate?.();
-    navigate({ to: "/$org/home", params: { org: slug }, viewTransition: true });
+    navigate({
+      to: "/$org/monitoring",
+      params: { org: slug },
+      viewTransition: true,
+    });
   };
 
   const travelTo = (slug: string) => {

@@ -1,4 +1,4 @@
-/** The apps a project can launch, and the tile marks the rail and home draw. */
+/** The apps a project can launch, and the marks the rail draws for them. */
 
 import {
   Beaker02,
@@ -12,8 +12,7 @@ import {
   Server01,
   Zap,
 } from "@untitledui/icons";
-import type { ComponentType, ReactNode } from "react";
-import { cn } from "@decocms/ui/lib/utils.ts";
+import type { ComponentType } from "react";
 import { PROJECT_ROUTE } from "@/hooks/use-destination-route";
 import type { TranslationKey } from "@/i18n/use-t.ts";
 import type {
@@ -98,34 +97,10 @@ const APPS: Record<
   },
 };
 
-/** Exported so the rail draws a recent app (`lib/recent-apps.ts`) with the same
+/** Exported so the rail draws the open app (`lib/open-app.ts`) with the same
  *  mark as the tile it was launched from. */
 export const PROJECT_APPS = APPS;
 
 /** Exported because the shell reads it to tell an app route from a place —
  *  see `hooks/use-app-takeover.ts`. */
 export const LAUNCHABLE_VIEW_IDS = Object.keys(APPS) as LaunchableViewId[];
-
-/** The 56px app mark of a launcher tile. */
-export const TILE_FACE =
-  "size-14 justify-center rounded-2xl transition-transform group-hover:scale-105";
-
-/** The apps card both homes show: a titled card of launcher tiles. */
-export function AppsCard({
-  title,
-  className,
-  children,
-}: {
-  title: string;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className={cn("flex flex-col gap-3 surface p-5", className)}>
-      <h2 className="text-sm font-medium text-foreground">{title}</h2>
-      <div className="grid min-w-0 grid-cols-3 gap-2 sm:flex sm:flex-wrap sm:*:w-28">
-        {children}
-      </div>
-    </section>
-  );
-}

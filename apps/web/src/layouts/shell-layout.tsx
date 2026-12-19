@@ -252,12 +252,12 @@ export function usePanelActions() {
 }
 
 /**
- * The two routes that land on the home overview: the `/$org` resolver and the
- * `/$org/home` destination it resolves to. Matching on the route rather than on
+ * The two routes that land on the org's home: the `/$org` resolver and the
+ * Monitor it resolves to. Matching on the route rather than on
  * "this URL has no taskId" keeps the prefetch off every other destination,
  * none of which carries a thread in its path either.
  */
-const HOME_ROUTE_FULL_PATHS = new Set(["/$org/", "/$org/home"]);
+const HOME_ROUTE_FULL_PATHS = new Set(["/$org/", "/$org/monitoring"]);
 
 function useIsHomeRoute(): boolean {
   return useRouterState({

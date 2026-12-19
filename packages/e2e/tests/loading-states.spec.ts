@@ -146,7 +146,7 @@ test.describe("loading states", () => {
   test("in-app navigation never re-runs the splash or drops the shell", async ({
     authedPage: { page, orgSlug },
   }) => {
-    await bootShell(page, `/${orgSlug}/home`);
+    await bootShell(page, `/${orgSlug}/monitoring`);
     await armLoadingWatch(page);
 
     /* Settings is the crossing that used to blank: it leaves the org shell for
@@ -168,10 +168,10 @@ test.describe("loading states", () => {
     });
 
     await page
-      .locator(`[data-slot="sidebar"] a[href="/${orgSlug}/home"]`)
+      .locator(`[data-slot="sidebar"] a[href="/${orgSlug}/monitoring"]`)
       .first()
       .click();
-    await page.waitForURL((url) => url.pathname === `/${orgSlug}/home`, {
+    await page.waitForURL((url) => url.pathname === `/${orgSlug}/monitoring`, {
       timeout: SHELL_TIMEOUT_MS,
     });
 
@@ -186,7 +186,7 @@ test.describe("loading states", () => {
   test("switching organization keeps the shell painted", async ({
     authedPage: { page, orgSlug },
   }) => {
-    await bootShell(page, `/${orgSlug}/home`);
+    await bootShell(page, `/${orgSlug}/monitoring`);
 
     /* A second org to switch INTO. Created from inside the page so it is a real
        same-origin browser request carrying the session cookie and Origin. */
@@ -206,7 +206,7 @@ test.describe("loading states", () => {
     /* Reload so the org rail lists the new org. This goto is SETUP — the watch
        is armed after it, so the boot splash it runs is not what is being
        measured. */
-    await bootShell(page, `/${orgSlug}/home`);
+    await bootShell(page, `/${orgSlug}/monitoring`);
     await armLoadingWatch(page);
 
     /* The org rail is the ONE in-app control that changes `$org`, so it is
@@ -267,7 +267,7 @@ test.describe("loading states", () => {
       );
     });
 
-    await bootShell(page, `/${orgSlug}/home`);
+    await bootShell(page, `/${orgSlug}/monitoring`);
 
     const boot = await page.evaluate(() => {
       const w = window as unknown as {
@@ -299,7 +299,7 @@ test.describe("loading states — project-first navigation", () => {
   test("switching organization from the rail keeps the shell painted", async ({
     authedPage: { page, orgSlug },
   }) => {
-    await bootShell(page, `/${orgSlug}/home`);
+    await bootShell(page, `/${orgSlug}/monitoring`);
 
     const suffix = `${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
     const secondSlug = `e2e-rail-${suffix}`;
@@ -315,7 +315,7 @@ test.describe("loading states — project-first navigation", () => {
     expect(created).toBeLessThan(400);
 
     /* Reload so the rail lists the new org; the org itself stays unread. */
-    await bootShell(page, `/${orgSlug}/home`);
+    await bootShell(page, `/${orgSlug}/monitoring`);
     await armLoadingWatch(page);
 
     await page.getByRole("button", { name: secondSlug, exact: true }).click();
@@ -345,7 +345,7 @@ test.describe("loading states — project-first navigation", () => {
       { data: { title, status: "active", connections: [] } },
     );
 
-    await bootShell(page, `/${orgSlug}/home`);
+    await bootShell(page, `/${orgSlug}/monitoring`);
     await armLoadingWatch(page);
 
     /* From the keyboard: a mouse click hovers first, and hovering a row
