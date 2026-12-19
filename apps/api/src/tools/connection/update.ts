@@ -29,6 +29,10 @@ import { saveConnectionWithConfiguration } from "./save-configuration";
 import { assertMayMoveCredentials } from "./credential-origin-guard";
 import { toPublicConnection } from "./public-connection";
 import { connectionSecretFields } from "./secret-fields";
+import {
+  replaceClientMetadata,
+  stripServerManagedMetadata,
+} from "../strip-server-managed-metadata";
 import { assertSiteSlugUnchanged } from "../virtual/site-slug-guard";
 import { pinnedSiteSlugOnRename } from "../virtual/pin-site-slug";
 import {
@@ -146,6 +150,12 @@ export const COLLECTION_CONNECTIONS_UPDATE = defineTool({
       throw new Error("Connection not found in organization");
     }
 
+    // Server-managed keys (e.g. a project's analytics registration) are never
+    // client-writable, whatever the row's type.
+    if (data.metadata) {
+      data.metadata = stripServerManagedMetadata(data.metadata) ?? null;
+    }
+
     // A VIRTUAL row is a project: its metadata carries the immutable site slug,
     // which this generic write must neither change nor drop — nor move by a
     // rename, for a legacy project whose slug is still its title.
@@ -157,6 +167,10 @@ export const COLLECTION_CONNECTIONS_UPDATE = defineTool({
       if (project) {
         if (data.metadata !== undefined) {
           assertSiteSlugUnchanged(project, data.metadata);
+          data.metadata = replaceClientMetadata(
+            project.metadata,
+            data.metadata,
+          );
           const siteSlug = project.metadata?.siteSlug;
           if (siteSlug) data.metadata = { ...data.metadata, siteSlug };
         }

@@ -32,6 +32,25 @@ export function stripServerManagedMetadata<T extends Record<string, unknown>>(
 }
 
 /**
+ * A client's metadata write over a project that already has metadata: the
+ * client's keys replace the stored ones, except that the server-managed keys
+ * are neither taken from the client nor lost with the replaced object.
+ */
+export function replaceClientMetadata(
+  existing: Record<string, unknown> | null | undefined,
+  incoming: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (incoming === null) return metadataKeptOnClear(existing);
+  const next: Record<string, unknown> = {
+    ...stripServerManagedMetadata(incoming),
+  };
+  for (const key of SERVER_MANAGED_KEYS) {
+    if (existing?.[key] !== undefined) next[key] = existing[key];
+  }
+  return next;
+}
+
+/**
  * What survives a client clearing the project's metadata (`metadata: null`):
  * the server-managed keys plus the immutable site slug. Null when there is
  * nothing to keep.
