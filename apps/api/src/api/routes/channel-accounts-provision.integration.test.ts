@@ -57,6 +57,33 @@ interface Provisioned {
   org_id: string;
   org_slug: string;
   created: boolean;
+  own_org?: true;
+}
+
+/** A real person who connected the account in an org they work in. */
+async function connectedPerson({ db }: StudioDatabase): Promise<void> {
+  const now = new Date().toISOString();
+  await sql`
+    INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+    VALUES ('user_real', 'person@example.com', true, 'Person', ${now}, ${now})
+  `.execute(db);
+  await sql`
+    INSERT INTO "organization" (id, name, slug, "createdAt")
+    VALUES ('org_example', 'Example', 'org_example', ${now})
+  `.execute(db);
+  await sql`
+    INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
+    VALUES ('mem_real', 'org_example', 'user_real', 'owner', ${now})
+  `.execute(db);
+  await db
+    .insertInto("channel_accounts")
+    .values({
+      channel: "whatsapp",
+      account_id: PHONE,
+      user_id: "user_real",
+      organization_id: "org_example",
+    })
+    .execute();
 }
 
 describe("provisioning a channel account with no Studio user", () => {
@@ -368,6 +395,175 @@ describe("provisioning a channel account with no Studio user", () => {
     expect(await membersOf("org_example")).toEqual([]);
   });
 
+  describe("asked for an org of the account's own", () => {
+    const own = { ...founder, own_org: true };
+    const provisionOwn = async () => {
+      const res = await provision(own);
+      expect(res.status).toBe(200);
+      return (await res.json()) as Provisioned;
+    };
+    const links = () =>
+      database.db.selectFrom("channel_accounts").selectAll().execute();
+
+    it("gives one to a real person who connected it elsewhere, the same on every call, their link as it was", async () => {
+      await connectedPerson(database);
+      const before = await links();
+      const connectedIn = {
+        user_id: "user_real",
+        org_id: "org_example",
+        org_slug: "org_example",
+        created: false,
+      };
+      expect(await (await provision()).json()).toEqual(connectedIn);
+
+      const first = await provisionOwn();
+      expect(first).toMatchObject({
+        user_id: "user_real",
+        created: true,
+        own_org: true,
+      });
+      // Not the one they own already, where they connected the account.
+      expect(first.org_id).not.toBe("org_example");
+      expect(await membersOf(first.org_id)).toEqual([
+        { userId: DEX_ID, role: BOT_MEMBER_ROLE },
+        { userId: "user_real", role: "owner" },
+      ]);
+      expect(
+        await database.db
+          .selectFrom("organizationRole")
+          .select(["role", "permission"])
+          .where("organizationId", "=", first.org_id)
+          .execute(),
+      ).toEqual([
+        {
+          role: BOT_EXTRAS_ROLE,
+          permission: JSON.stringify({ self: FOUNDER_DEX_TOOLS }),
+        },
+      ]);
+
+      expect(await provisionOwn()).toEqual({ ...first, created: false });
+      expect(await count("organization")).toBe(2);
+      // Dex and the person: no provisional user.
+      expect(await count("user")).toBe(2);
+      expect(await links()).toEqual(before);
+
+      // Studio answers for the account in both orgs.
+      for (const org of [first.org_id, "org_example"]) {
+        const token = await call(`${org}/internal/channel-accounts/token`, {
+          channel: "whatsapp",
+          account_id: PHONE,
+        });
+        expect(token.status).toBe(200);
+      }
+      // A channels release from before the option stays in it once made, and
+      // with it archived gets the one they connected, as before.
+      const { own_org: _, ...same } = first;
+      expect(await (await provision()).json()).toEqual({
+        ...same,
+        created: false,
+      });
+      await database.db
+        .updateTable("organization")
+        .set({ metadata: JSON.stringify({ archived: true }) })
+        .where("id", "=", first.org_id)
+        .execute();
+      expect(await (await provision()).json()).toEqual(connectedIn);
+    });
+
+    it("makes one when two calls race", async () => {
+      await connectedPerson(database);
+      const results = await Promise.all([provisionOwn(), provisionOwn()]);
+      expect(results.map((r) => r.created).sort()).toEqual([false, true]);
+      expect(results[0]?.org_id).toBe(results[1]?.org_id as string);
+      expect(await count("organization")).toBe(2);
+    });
+
+    it("makes another when they left it, it was archived, or someone else holds the account now", async () => {
+      await connectedPerson(database);
+      const left = await provisionOwn();
+      await database.db
+        .deleteFrom("member")
+        .where("organizationId", "=", left.org_id)
+        .where("userId", "=", "user_real")
+        .execute();
+      const archived = await provisionOwn();
+      expect(archived).toMatchObject({ created: true });
+      expect(archived.org_id).not.toBe(left.org_id);
+
+      await database.db
+        .updateTable("organization")
+        .set({ metadata: JSON.stringify({ archived: true }) })
+        .where("id", "=", archived.org_id)
+        .execute();
+      const theirs = await provisionOwn();
+      expect(theirs).toMatchObject({ created: true });
+      expect([left.org_id, archived.org_id, "org_example"]).not.toContain(
+        theirs.org_id,
+      );
+
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_next', 'next@example.com', true, 'Next', ${now}, ${now})
+      `.execute(database.db);
+      await database.db
+        .updateTable("channel_accounts")
+        .set({ user_id: "user_next" })
+        .execute();
+      const next = await provisionOwn();
+      expect(next).toMatchObject({ user_id: "user_next", created: true });
+      expect(next.org_id).not.toBe(theirs.org_id);
+    });
+
+    it("leaves a provisional user's account, and one whose org was handed over, with the org they have", async () => {
+      const first = (await (await provision()).json()) as Provisioned;
+      expect(await provisionOwn()).toEqual({
+        ...first,
+        created: false,
+        own_org: true,
+      });
+
+      // Claimed: the account and its org are a real person's now.
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_claimer', 'claimer@example.com', true, 'Claimer', ${now}, ${now})
+      `.execute(database.db);
+      await database.db
+        .updateTable("member")
+        .set({ userId: "user_claimer" })
+        .where("userId", "=", first.user_id)
+        .execute();
+      await database.db
+        .updateTable("channel_accounts")
+        .set({ user_id: "user_claimer" })
+        .execute();
+      await database.db
+        .insertInto("channel_account_takeover_codes")
+        .values({
+          id: "ctc_1",
+          claim_id: "claim_1",
+          channel: "whatsapp",
+          account_id: PHONE,
+          user_id: "user_claimer",
+          organization_id: first.org_id,
+          code_hash: "x",
+          expires_at: now,
+        })
+        .execute();
+      await database.db
+        .updateTable("channel_account_takeover_codes")
+        .set({ consumed_at: now })
+        .execute();
+      expect(await provisionOwn()).toMatchObject({
+        user_id: "user_claimer",
+        org_id: first.org_id,
+        created: false,
+      });
+      expect(await count("organization")).toBe(1);
+    });
+  });
+
   it("creates nothing when this deployment has no verified Dex", async () => {
     await database.db
       .updateTable("user")
@@ -488,6 +684,14 @@ describe("provisioning a channel account with no Studio user", () => {
       expect((await provision()).status).toBe(200);
       expect(placed).toEqual([]);
     });
+
+    it("puts an org made for a real person's chat on Channel, once, and not the one they connected", async () => {
+      await connectedPerson(database);
+      const own = { ...founder, own_org: true };
+      const { org_id } = (await (await provision(own)).json()) as Provisioned;
+      await provision(own);
+      expect(placed).toEqual([{ orgId: org_id, planId: "channel" }]);
+    });
   });
 });
 
@@ -508,7 +712,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
   const calls: { name: string; arguments: Record<string, unknown> }[] = [];
   const founderOrgs: string[] = [];
 
-  const provision = async () => {
+  const provision = async (extra: { own_org?: boolean } = {}) => {
     const res = await app.fetch(
       new Request("http://test/api/internal/channel-accounts/provision", {
         method: "POST",
@@ -520,6 +724,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
           channel: "whatsapp",
           account_id: PHONE,
           account_name: "Ana Souza",
+          ...extra,
         }),
       }),
     );
@@ -769,6 +974,32 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         _viewer: "dex@deco.bot",
       },
     });
+  });
+
+  it("adds them to the org made for a real person's chat, which answers it from then on, not to the one they connected", async () => {
+    await connectedPerson(database);
+    const answeredIn = async () =>
+      (
+        await channels.channelAccountChats(SOURCE_ORG, [
+          { connectionId: source, conversationId: DM },
+        ])
+      ).get(`${source}\u0000${DM}`);
+
+    const own = await provision({ own_org: true });
+    await provision({ own_org: true });
+    expect(await virtualConnections(own.org_id)).toHaveLength(1);
+    expect(await automations(own.org_id)).toMatchObject([
+      { active: true, created_by: DEX_ID },
+    ]);
+    expect(await virtualConnections("org_example")).toEqual([]);
+    expect(await answeredIn()).toBe(own.org_id);
+
+    // Held by someone else since: that org takes nothing more.
+    await database.db
+      .updateTable("channel_accounts")
+      .set({ user_id: DEX_ID })
+      .execute();
+    expect(await answeredIn()).toBe("org_example");
   });
 
   it("adds no second key or channel on a repeat call", async () => {
