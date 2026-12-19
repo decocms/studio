@@ -237,7 +237,7 @@ describe("a run's key covers the surface its endpoint serves", () => {
 });
 
 describe("resolveRunCmsKeys", () => {
-  test("a chat or Super Agent run asks for CMS read and write and the member editor permissions, never publish", () => {
+  test("a chat or Super Agent run asks for CMS read and write, the member editor permissions and settings, never publish", () => {
     for (const thread of [
       { title: "Some chat" },
       { title: "Super Agent: Add an H1" },
@@ -249,12 +249,12 @@ describe("resolveRunCmsKeys", () => {
         "CMS_WRITE",
         "editor:site.read",
         "editor:draft.write",
+        "editor:settings.write",
       ]);
       for (const denied of [
         "CMS_PUBLISH",
         "editor:site.publish",
         "editor:release.rollback",
-        "editor:settings.write",
       ]) {
         expect(keys).not.toContain(denied);
       }
@@ -279,6 +279,7 @@ describe("resolveRunCmsKeys", () => {
       "CMS_PUBLISH",
       "editor:site.read",
       "editor:draft.write",
+      "editor:settings.write",
     ]) {
       expect(THREAD_TOOL_NAMES as readonly string[]).not.toContain(key);
     }
