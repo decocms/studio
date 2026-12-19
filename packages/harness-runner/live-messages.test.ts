@@ -275,7 +275,7 @@ describe("a run that takes live messages", () => {
         },
       };
       // The message reaches the CLI while the tool runs…
-      const [, live] = await waitFor(2);
+      const [first, live] = await waitFor(2);
       yield {
         type: "user",
         parent_tool_use_id: null,
@@ -294,7 +294,7 @@ describe("a run that takes live messages", () => {
         message: live?.message,
       };
       yield* textMessage("msg_2", "Updating the changelog too");
-      yield result("r1", { user_message_uuids: [live?.uuid] });
+      yield result("r1", { user_message_uuids: [first?.uuid, live?.uuid] });
     };
     let accepted = false;
     const { chunks, inbox } = await run(true, (inbox) => {

@@ -545,6 +545,28 @@ describe("bindAction", () => {
       ).toThrow("can't set 'bot'");
     });
 
+    test("passes on the idempotency key of a WhatsApp send, the one worker that takes it", () => {
+      const args = { text: "hi", idempotency_key: "k-1" };
+      expect(
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid: "g1@g.us", ...args },
+          ACCOUNT,
+          share,
+        ).arguments,
+      ).toEqual({ group_jid: "g1@g.us", ...args, bot: ACCOUNT });
+      expect(() =>
+        bindAction(
+          "discord",
+          "send_message",
+          { channel_id: "c1", ...args },
+          ACCOUNT,
+          share,
+        ),
+      ).toThrow("can't set 'idempotency_key'");
+    });
+
     test("refuses the sending account, another target and fields only Studio writes", () => {
       const forged: [string, Record<string, unknown>][] = [
         ["whatsapp", { group_jid: "g1@g.us", text: "hi", bot: "other" }],

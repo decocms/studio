@@ -711,6 +711,7 @@ describe("channel_message triggers (real Postgres)", () => {
     send: async (ctx: StudioContext, input: unknown) => {
       noticed.push({ ctx, input });
     },
+    takesKey: async () => false,
   };
   beforeEach(() => {
     noticed.length = 0;

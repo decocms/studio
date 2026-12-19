@@ -118,13 +118,17 @@ export interface ProjectorWorkflowRuntime {
   /** The run streamed a chunk (throttled like bumpProgress): it is working.
    *  Never awaited, never fails the stream. */
   onRunProgress?(input: { runId: string; fenceToken: string }): void;
-  /** A turn the run goes on from ended with this answer. Never awaited. */
+  /** A turn the run goes on from ended with this answer, or goes on
+   *  itself after this answer to `liveMessageId`. Never awaited. */
   onRunAnswer?(input: {
     runId: string;
     fenceToken: string;
     /** The user message this run answers, when known. */
     turnId?: string;
     text: string;
+    liveMessageId?: string;
+    /** The live message the ended turn read last, before this text. */
+    readId?: string;
   }): void;
   onRunEnded?(input: {
     runId: string;
@@ -174,11 +178,11 @@ const progressThrottle = new ProgressBumpThrottle();
  */
 function tapTurnAnswers<T extends { type: string }>(
   stream: ReadableStream<T>,
-  onAnswer: (text: string) => void,
+  onAnswer: (text: string, liveMessageId?: string, readId?: string) => void,
 ): ReadableStream<T> {
-  const tap = createTurnAnswerTap((text) => {
+  const tap = createTurnAnswerTap((text, liveMessageId, readId) => {
     try {
-      onAnswer(text);
+      onAnswer(text, liveMessageId, readId);
     } catch {
       // A turn answer not sent is missed; the run's end still says its own.
     }
@@ -218,12 +222,14 @@ export async function projectFromJetStreamStep(
           fenceToken: input.fenceToken,
           idleTimeoutMs: input.idleTimeoutMs,
         }),
-        (text) =>
+        (text, liveMessageId, readId) =>
           rt.onRunAnswer?.({
             runId: input.runId,
             fenceToken: input.fenceToken,
             turnId: input.turnId,
             text,
+            liveMessageId,
+            readId,
           }),
       ),
       input.runId,

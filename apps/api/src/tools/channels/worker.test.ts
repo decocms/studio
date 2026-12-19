@@ -7,6 +7,7 @@ import {
   notifyConnected,
   payloadOf,
   rpcMessageOf,
+  takesIdempotencyKey,
   workerOf,
 } from "./worker";
 
@@ -192,6 +193,41 @@ describe("redacted", () => {
         "Owner is owner@example.com",
       );
     }
+  });
+});
+
+describe("takesIdempotencyKey", () => {
+  const original = getSettings();
+  let properties: Record<string, unknown> = {};
+  let status = 200;
+  const worker = Bun.serve({
+    port: 0,
+    fetch: () => {
+      const inputSchema = { type: "object", properties };
+      const result = { tools: [{ name: "send_message", inputSchema }] };
+      return Response.json({ jsonrpc: "2.0", id: 1, result }, { status });
+    },
+  });
+  afterAll(() => {
+    setGlobalSettings(original);
+    worker.stop(true);
+  });
+
+  test("only of a worker whose send_message declares it, asked again until it does", async () => {
+    setGlobalSettings({
+      ...original,
+      channelsWorkers: { whatsapp: { url: worker.url.origin, token: "t" } },
+    });
+    status = 503;
+    await expect(takesIdempotencyKey("whatsapp")).rejects.toThrow();
+    status = 200;
+    properties = { group_jid: { type: "string" }, text: { type: "string" } };
+    expect(await takesIdempotencyKey("whatsapp")).toBe(false);
+    properties = { ...properties, idempotency_key: { type: "string" } };
+    expect(await takesIdempotencyKey("whatsapp")).toBe(true);
+    // Remembered: a worker down now is still one that takes it.
+    status = 503;
+    expect(await takesIdempotencyKey("whatsapp")).toBe(true);
   });
 });
 

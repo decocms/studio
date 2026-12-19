@@ -40,6 +40,7 @@ export interface CreateAutomationInput {
   temperature?: number;
   max_agent_steps?: number | null; // null = PARENT_STEP_LIMIT default
   virtual_mcp_id: string;
+  tool_call?: string | null; // JSON; set = a fire calls this tool, no agent
 }
 
 export interface UpdateAutomationInput {
@@ -50,6 +51,7 @@ export interface UpdateAutomationInput {
   tools?: string | null;
   temperature?: number;
   max_agent_steps?: number | null;
+  tool_call?: string | null;
 }
 
 /** The channel conversation a run belongs to, as thread metadata keeps it
@@ -240,6 +242,7 @@ function automationFromDbRow(row: {
   temperature: number;
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  tool_call: string | null;
   system_key: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -256,6 +259,7 @@ function automationFromDbRow(row: {
     temperature: row.temperature,
     max_agent_steps: row.max_agent_steps ?? null,
     virtual_mcp_id: row.virtual_mcp_id,
+    tool_call: row.tool_call ?? null,
     system_key: row.system_key ?? null,
     created_at: toIsoString(row.created_at),
     updated_at: toIsoString(row.updated_at),
@@ -312,6 +316,7 @@ const TRIGGER_JOIN_AUTOMATION_COLUMNS = [
   "a.temperature as a_temperature",
   "a.max_agent_steps as a_max_agent_steps",
   "a.virtual_mcp_id as a_virtual_mcp_id",
+  "a.tool_call as a_tool_call",
   "a.system_key as a_system_key",
   "a.created_at as a_created_at",
   "a.updated_at as a_updated_at",
@@ -329,6 +334,7 @@ function automationFromAliasedRow(row: {
   a_temperature: number;
   a_max_agent_steps: number | null;
   a_virtual_mcp_id: string;
+  a_tool_call: string | null;
   a_system_key: string | null;
   a_created_at: Date | string;
   a_updated_at: Date | string;
@@ -345,6 +351,7 @@ function automationFromAliasedRow(row: {
     temperature: row.a_temperature,
     max_agent_steps: row.a_max_agent_steps,
     virtual_mcp_id: row.a_virtual_mcp_id,
+    tool_call: row.a_tool_call,
     system_key: row.a_system_key,
     created_at: row.a_created_at,
     updated_at: row.a_updated_at,
@@ -378,6 +385,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       temperature: input.temperature ?? 0.5,
       max_agent_steps: input.max_agent_steps ?? null,
       virtual_mcp_id: input.virtual_mcp_id,
+      tool_call: input.tool_call ?? null,
       created_at: now,
       updated_at: now,
     };
@@ -435,6 +443,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "a.temperature",
         "a.max_agent_steps",
         "a.virtual_mcp_id",
+        "a.tool_call",
         "a.system_key",
         "a.created_at",
         "a.updated_at",
@@ -466,6 +475,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "a.temperature",
         "a.max_agent_steps",
         "a.virtual_mcp_id",
+        "a.tool_call",
         "a.system_key",
         "a.created_at",
         "a.updated_at",
@@ -500,6 +510,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       updateData.temperature = input.temperature;
     if (input.max_agent_steps !== undefined)
       updateData.max_agent_steps = input.max_agent_steps;
+    if (input.tool_call !== undefined) updateData.tool_call = input.tool_call;
 
     await this.db
       .updateTable("automations")

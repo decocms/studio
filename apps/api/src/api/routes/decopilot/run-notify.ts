@@ -22,6 +22,7 @@
 import { createHmac } from "node:crypto";
 import { retry } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
+import { readLiveMessageIds } from "@/harnesses/live-message-part";
 import { guardAgainstPrivateUrl } from "@/mcp-clients/url-security";
 import { RunNotifyStorage } from "@/storage/run-notify";
 import type { Database } from "@/storage/types";
@@ -321,14 +322,32 @@ export function createRunAnswerNotifier(deps: {
  * Reads a run's stream for the answer of each turn it goes on from
  * (`data-turn-end`, from the harness runner): the text written after the
  * turn's last tool call, joined as a channel reads a run's answer.
+ *
+ * Also, with the live message's id, what the model wrote right after it read
+ * one and before its next tool call: its answer to that message, in a turn
+ * that goes on. A turn that ends there says which message it read (`readId`).
  */
 export function createTurnAnswerTap(
-  onAnswer: (text: string) => void,
-): (chunk: { type: string; id?: string; delta?: string }) => void {
+  onAnswer: (text: string, liveMessageId?: string, readId?: string) => void,
+): (chunk: {
+  type: string;
+  id?: string;
+  delta?: string;
+  data?: unknown;
+}) => void {
   let texts: string[] = [];
   const open = new Map<string, string>();
+  /** The live message read last, while nothing was written or run since. */
+  let asked: string | undefined;
   return (chunk) => {
-    if (chunk.type.startsWith("tool-")) {
+    const [read] = readLiveMessageIds([chunk]);
+    if (read) {
+      asked = read;
+    } else if (chunk.type.startsWith("tool-")) {
+      const text = texts.join("\n").trim();
+      if (asked && text) onAnswer(text, asked);
+      // An earlier call's output can still come before the answer.
+      if (text || chunk.type.startsWith("tool-input")) asked = undefined;
       texts = [];
       open.clear();
     } else if (chunk.type === "text-start" && chunk.id) {
@@ -341,8 +360,10 @@ export function createTurnAnswerTap(
       if (text?.trim()) texts.push(text);
     } else if (chunk.type === TURN_END_CHUNK) {
       const text = texts.join("\n").trim();
+      const readId = asked;
       texts = [];
-      if (text) onAnswer(text);
+      asked = undefined;
+      if (text) onAnswer(text, undefined, readId);
     }
   };
 }

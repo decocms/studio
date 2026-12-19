@@ -99,6 +99,49 @@ describe("buildUnansweredPrefix", () => {
     expect(prefix).not.toContain("queued after this turn");
   });
 
+  test("not a message that joined the run before, only one it never read", () => {
+    const prefix =
+      buildUnansweredPrefix(
+        [
+          msg("u1", "user", "build the banner"),
+          {
+            id: "a1",
+            role: "assistant",
+            parts: [
+              { type: "data-live-message", data: { messageId: "u2" } },
+              { type: "text", text: "Done." },
+            ],
+            metadata: completed,
+          },
+          msg("u2", "user", "in blue, please", { liveRunId: "run" }),
+          msg("u3", "user", "and the footer?", { liveRunId: "run" }),
+          msg("u4", "user", "next"),
+        ],
+        "u4",
+      ) ?? "";
+    expect(prefix).toContain("and the footer?");
+    expect(prefix).not.toContain("in blue, please");
+  });
+
+  test("a message read by a run that then failed, with the one that started it", () => {
+    const prefix =
+      buildUnansweredPrefix(
+        [
+          msg("u1", "user", "build the banner"),
+          {
+            id: "a1",
+            role: "assistant",
+            parts: [{ type: "data-live-message", data: { messageId: "u2" } }],
+          },
+          msg("u2", "user", "in blue, please", { liveRunId: "run" }),
+          msg("u3", "user", "next"),
+        ],
+        "u3",
+      ) ?? "";
+    expect(prefix).toContain("build the banner");
+    expect(prefix).toContain("in blue, please");
+  });
+
   test("nothing when the previous turn was answered", () => {
     expect(
       buildUnansweredPrefix(

@@ -301,9 +301,11 @@ import {
   stopChannelEventRetries,
 } from "@/automations/channel-event-workflow";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
 import { CHANNELS_ACTION_SEND } from "@/tools/channels";
+import { takesIdempotencyKey } from "@/tools/channels/worker";
 import {
   type DmNoticeDeps,
   noticeDmRunFailed,
@@ -1947,6 +1949,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     db: database.db,
     contextOf: automationContextFactory,
     send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
+    takesKey: () => takesIdempotencyKey("whatsapp"),
   };
   const dmAnswerer = createDmAnswerer(dmNotice);
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
@@ -2221,7 +2224,8 @@ export async function createApp(options: CreateAppOptions = {}) {
         vault: new CredentialVault(getSettings().encryptionKey),
       });
       return (run) => {
-        notify(run);
+        // Who posted a message with `notify` hears of turns that ended only.
+        if (!run.liveMessageId) notify(run);
         dmAnswerer.onRunAnswer(run);
       };
     })(),
@@ -2319,7 +2323,15 @@ export async function createApp(options: CreateAppOptions = {}) {
   // `channel_message` starters: ingestion places matched messages in their
   // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
-  setChannelEventRuntime({ db: database.db });
+  setChannelEventRuntime({
+    db: database.db,
+    // A native webhook's `parse` step reads (and refreshes) the connection's
+    // credential.
+    credentials: new ChannelCredentialStorage(
+      database.db,
+      new CredentialVault(getSettings().encryptionKey),
+    ),
+  });
   setChannelSegmentTurnRuntime({
     segments: channelSegments,
     channels: new ChannelsStorage(database.db),

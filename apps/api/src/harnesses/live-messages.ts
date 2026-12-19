@@ -9,17 +9,20 @@
  * `data-live-message` part at the point the model read it, which is where the
  * chat shows the message. Anything that cannot be delivered — the run just
  * ended, the pod refuses — is stripped of its `liveRunId` and queued exactly as
- * before, so nothing is lost.
+ * before, so nothing is lost. Unless that run's answer shows the model read it
+ * (the same part): the daemon's word was lost, not the message.
  */
 
 import type { RepositoryBinding } from "@decocms/shared/sdk";
 import { sleep } from "@decocms/shared/std";
+import { sql } from "kysely";
 import type { StudioContext } from "@/core/studio-context";
 import { getAgentSandboxProvider } from "@/sandbox/lifecycle";
 import type { Thread } from "@/storage/types";
 import { findRecordedSandbox } from "@/tools/sandbox/recorded-sandbox";
 import { resolveSandboxBranchForThread } from "@/tools/sandbox/thread-repo";
 import { resolveEffectiveStudioPackVirtualMcp } from "@/tools/virtual/studio-pack";
+import { LIVE_MESSAGE_PART } from "./live-message-part";
 
 /** Longest text a live message may carry; a longer one is queued instead. */
 const MAX_LIVE_MESSAGE_CHARS = 32_000;
@@ -46,11 +49,30 @@ function liveMessageText(message: {
     if (part.type !== "text" || typeof part.text !== "string") return null;
     texts.push(part.text);
   }
-  const text = texts.join("\n");
-  if (text.trim().length === 0 || text.length > MAX_LIVE_MESSAGE_CHARS) {
-    return null;
-  }
-  return text;
+  return sendableText(texts.join("\n"));
+}
+
+const sendableText = (text: string): string | null =>
+  text.trim().length === 0 || text.length > MAX_LIVE_MESSAGE_CHARS
+    ? null
+    : text;
+
+/** Whether a run's stored answer shows the model read the message. */
+async function modelRead(
+  ctx: StudioContext,
+  threadId: string,
+  messageId: string,
+): Promise<boolean> {
+  const part = await ctx.db
+    .selectFrom("thread_message_parts")
+    .select("id")
+    .where("thread_id", "=", threadId)
+    .where("role", "=", "assistant")
+    .where(sql<string>`payload->>'type'`, "=", LIVE_MESSAGE_PART)
+    .where(sql<string>`payload->'data'->>'messageId'`, "=", messageId)
+    .limit(1)
+    .executeTakeFirst();
+  return part !== undefined;
 }
 
 /** The run a persisted message was delivered into, from its metadata. */
@@ -179,7 +201,9 @@ export type LiveDeliveryOutcome =
  * Only the thread's creator can: a teammate's message to someone else's run
  * goes through the queue, as it does today. A message already persisted is
  * retried into the run recorded on it, never into a later one, and one
- * persisted without a run was queued before, so it stays queued.
+ * persisted without a run was queued before, so it stays queued. One whose
+ * recorded run is over was delivered if its model read it, and is queued if
+ * not.
  */
 export async function deliverLiveMessage<M extends LiveMessage>(args: {
   ctx: StudioContext;
@@ -190,20 +214,26 @@ export async function deliverLiveMessage<M extends LiveMessage>(args: {
   agentId: string;
   runBranch: string;
   message: M;
+  /** What goes into the run, for a message with parts only a chat shows. */
+  text?: string;
+  /** Asked of a message not stored yet: whether the run working now may take it. */
+  canJoin?: () => Promise<boolean>;
   /** The stored row's `liveRunId`, `null` for a stored row without one, `undefined` when not stored. */
   storedLiveRunId: string | null | undefined;
   persist: (message: M) => Promise<void>;
 }): Promise<{ outcome: LiveDeliveryOutcome; message: M }> {
   const { ctx, thread, message } = args;
   const skip = { outcome: "not-attempted" as const, message };
-  const text = liveMessageText(
-    message as Parameters<typeof liveMessageText>[0],
-  );
+  const text =
+    args.text === undefined
+      ? liveMessageText(message as Parameters<typeof liveMessageText>[0])
+      : sendableText(args.text);
+  const working = thread.status === "in_progress";
   if (
     text === null ||
     thread.organization_id !== args.organizationId ||
     (args.harnessId !== "claude-code" && args.harnessId !== "codex") ||
-    thread.status !== "in_progress" ||
+    (!working && args.storedLiveRunId === undefined) ||
     thread.created_by !== args.userId ||
     args.storedLiveRunId === null
   ) {
@@ -213,13 +243,21 @@ export async function deliverLiveMessage<M extends LiveMessage>(args: {
   if (runId === undefined) {
     const fence = await ctx.storage.threads.getRunFence(thread.id);
     if (!fence) return skip;
+    // After the fence: should the run change in between, the post goes to the
+    // one that ended, which refuses it.
+    if (args.canJoin && !(await args.canJoin())) return skip;
     runId = daemonRunId(thread.id, fence);
   }
 
-  // Written before the post, so a retry that finds it knows which run to ask.
   const live = withLiveRunId(message, runId);
+  // A resend: a runner restarted since would take it a second time.
+  if (args.storedLiveRunId && (await modelRead(ctx, thread.id, message.id))) {
+    return { outcome: "delivered", message: live };
+  }
+  // Written before the post, so a retry that finds it knows which run to ask.
   await args.persist(live);
   const delivered = await (async () => {
+    if (!working) return false;
     try {
       const handle = await liveRunSandbox(ctx, {
         threadId: thread.id,
@@ -254,7 +292,9 @@ export async function deliverLiveMessage<M extends LiveMessage>(args: {
       return false;
     }
   })();
-  if (delivered) return { outcome: "delivered", message: live };
+  if (delivered || (await modelRead(ctx, thread.id, message.id))) {
+    return { outcome: "delivered", message: live };
+  }
   const queued = withLiveRunId(message, null);
   await args.persist(queued);
   return { outcome: "queue-persisted", message: queued };

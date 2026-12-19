@@ -210,7 +210,7 @@ describe("the native channel webhook route", () => {
     expect(handled).toEqual([]);
   });
 
-  it("ingests a delivery once, and acknowledges its redelivery without handling it again", async () => {
+  it("before DBOS is up, ingests a delivery in the request; a redelivery is handled again and stored once", async () => {
     const id = await connect();
     const first = await post(SOURCE, id, BODY, signed(BODY, "d-1"));
     expect(first.status).toBe(200);
@@ -219,14 +219,13 @@ describe("the native channel webhook route", () => {
 
     const again = await post(SOURCE, id, BODY, signed(BODY, "d-1"));
     expect(again.status).toBe(200);
-    expect(await again.json()).toEqual({ accepted: 0, duplicate: true });
-    expect(handled).toHaveLength(1);
+    expect(handled).toHaveLength(2);
+    expect(await messages(id)).toHaveLength(1);
 
     const next = JSON.stringify({ id: "m-2", text: "again" });
     expect((await post(SOURCE, id, next, signed(next, "d-2"))).status).toBe(
       200,
     );
-    expect(handled).toHaveLength(2);
     expect(await messages(id)).toHaveLength(2);
   });
 

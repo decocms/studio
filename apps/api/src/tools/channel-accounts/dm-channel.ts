@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
+import { z } from "zod";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
+import { retry } from "@decocms/shared/std";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import {
@@ -17,6 +19,7 @@ import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
+import { CHANNEL_REFUSED } from "@/tools/channels/refusal";
 import {
   SHARE_KEY_FEED_TOOL,
   SHARE_KEY_SEND_TOOL,
@@ -671,10 +674,10 @@ export async function isDexDmRun(
   return !!channel;
 }
 
-/** What a founder reads when Dex's run on their chat fails: the worker's
- *  own words for one (`failureText`, apps/whatsapp/src/ask.ts). */
+/** What a founder reads when Dex's run on their chat fails. They don't know
+ *  Studio: nothing here names it or sends them there. */
 export const DM_RUN_FAILED_TEXT =
-  "Não consegui terminar isso no Studio. Já registrei o erro para o time olhar. Pode tentar de novo daqui a pouco?";
+  "Não consegui te responder agora. Pode me mandar de novo daqui a pouco?";
 
 export interface DmNoticeDeps {
   db: Kysely<Database>;
@@ -690,6 +693,86 @@ export interface DmNoticeDeps {
       arguments: Record<string, unknown>;
     },
   ) => Promise<unknown>;
+  /** Whether the channel's worker sends once per `idempotency_key` now;
+   *  throws when it can't be asked. */
+  takesKey: () => Promise<boolean>;
+  /** First wait before sending again. */
+  retryMs?: number;
+  /** For how long a message is tried: `RETRY_FOR_MS`. */
+  retryForMs?: number;
+}
+
+/** For how long a message is tried, its last try aside: past the minute the
+ *  channels worker takes to settle a send Meta didn't answer. */
+export const RETRY_FOR_MS = 120_000;
+
+/**
+ * Sends `text` to a founder's chat as `key`, tried again until it went:
+ * after a refusal, and after a 5xx, a timeout or a broken connection, when it
+ * may have gone, since the worker sends one key once (its `status` is
+ * `sending` while it doesn't know). Throws when it didn't go in all that
+ * time.
+ *
+ * A worker that doesn't take the key would send a second time: there, only a
+ * refusal is tried again, and a message that may have gone is left at that.
+ * `again`: another pod may have sent it already. `forMs`: how long to try.
+ */
+export async function sendToDm(
+  deps: DmNoticeDeps,
+  ctx: StudioContext,
+  to: DmTurnTarget,
+  key: string,
+  text: string,
+  {
+    again = false,
+    forMs = deps.retryForMs ?? RETRY_FOR_MS,
+  }: { again?: boolean; forMs?: number } = {},
+): Promise<void> {
+  const until = Date.now() + forMs;
+  const firstWait = deps.retryMs ?? 1_000;
+  let mayHaveGone = again;
+  const attempt = async () => {
+    const keyed = await deps.takesKey();
+    if (!keyed && mayHaveGone) return;
+    let sent: unknown;
+    try {
+      sent = await deps.send(ctx, {
+        connection_id: to.connectionId,
+        tool: "send_message",
+        arguments: {
+          group_jid: to.conversationId,
+          text,
+          ...(keyed ? { idempotency_key: key } : {}),
+        },
+      });
+    } catch (err) {
+      const refused = err instanceof Error && err.message === CHANNEL_REFUSED;
+      if (!refused) mayHaveGone = true;
+      if (refused || keyed) throw err;
+      console.error("[channels] direct chat message may not have gone", err);
+      return;
+    }
+    if (stillSending(sent)) {
+      mayHaveGone = true;
+      throw new Error("The channel is still sending this message.");
+    }
+  };
+  // 1, 2, 4, 8, then 10 s apart, until the time is up.
+  await retry(attempt, {
+    maxAttempts: Number.MAX_SAFE_INTEGER,
+    minTimeout: firstWait,
+    maxTimeout: firstWait * 10,
+    jitter: 0,
+    isRetriable: () => Date.now() < until,
+  });
+}
+
+const SendResult = z.object({ result: z.object({ status: z.string() }) });
+
+/** The worker's answer while it doesn't know whether the message went. */
+function stillSending(sent: unknown): boolean {
+  const parsed = SendResult.safeParse(sent);
+  return parsed.success && parsed.data.result.status === "sending";
 }
 
 /** Where a turn of Dex's DM automation is told it won't be answered, taken
@@ -745,8 +828,8 @@ export async function dexDmChat(
 /** The claim on sending the first message of a turn's answer. */
 export const dmAnswerKey = (turnId: string) => `dm-answer:${turnId}`;
 
-/** The mark that the channel refused the message claimed as `key` every time,
- *  and no pod will send it anymore. */
+/** The mark that the message claimed as `key` didn't go in all the time it was
+ *  tried, and no pod will send it anymore. */
 export const refusedKey = (key: string) => `${key}:refused`;
 
 /**
@@ -757,9 +840,9 @@ export const refusedKey = (key: string) => `${key}:refused`;
  * thread: an event, a replay) stays the worker's to tell. Sent through the
  * chat's channel as the automation's user (Dex). When its trigger or
  * automation is gone, it is told where `taken` says, with nothing to claim
- * it by: once per pump step that drops it. A turn Studio answered, or may be
- * answering (`dm-answer.ts`), is never told it failed; one whose answer the
- * channel refused for good is. Whether it was sent.
+ * it by: once per turn still, by its key (`sendToDm`). A turn Studio
+ * answered, or may be answering (`dm-answer.ts`), is never told it failed;
+ * one whose answer didn't go for good is. Whether it was sent.
  */
 export async function noticeDmTurn(
   deps: DmNoticeDeps,
@@ -790,11 +873,7 @@ export async function noticeDmTurn(
   }
   const ctx = await deps.contextOf(to.organizationId, to.userId);
   if (!ctx) return false;
-  await deps.send(ctx, {
-    connection_id: to.connectionId,
-    tool: "send_message",
-    arguments: { group_jid: to.conversationId, text: DM_RUN_FAILED_TEXT },
-  });
+  await sendToDm(deps, ctx, to, `dm-notice:${turnId}`, DM_RUN_FAILED_TEXT);
   return true;
 }
 

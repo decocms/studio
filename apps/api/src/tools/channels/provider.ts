@@ -87,11 +87,16 @@ export interface ChannelProvider {
    * hooks; with only one it receives none. `verifyWebhook` checks the
    * delivery against the connection's credential (null when it has none),
    * over the exact bytes, before anything is parsed, and names the
-   * delivery's id for dedupe. The id must come from signed content, never
-   * from an unsigned header; a source that signs a send time returns it as
-   * `timestamp`, and the route refuses a delivery more than 5 minutes from
-   * now (`WebhookVerdict`). `handleWebhook` maps the verified payload to
-   * the events to ingest; it may run again for a delivery that failed.
+   * delivery's id, which names its run. The id must come from signed
+   * content, never from an unsigned header; a source that signs a send time
+   * returns it as `timestamp`, and the route refuses a delivery more than 5
+   * minutes from now (`WebhookVerdict`). `handleWebhook` maps the verified
+   * payload to the events to ingest, in the `channelEvent` workflow's
+   * `parse` step, on a worker, with no request and no caller
+   * (`NativeWebhookScope`). A step retry, a redelivery after a failed run,
+   * or a crash before the step's output is recorded runs it again for the
+   * same delivery, so anything it posts to the source must be idempotent
+   * there under an id derived from the delivery (deco.chat's `client_id`).
    */
   verifyWebhook?(
     delivery: WebhookDelivery,
