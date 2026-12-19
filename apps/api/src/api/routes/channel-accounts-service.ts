@@ -75,8 +75,6 @@ export const channelAccountProvisionBodySchema = z
       .trim()
       .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
     account_name: z.string().trim().max(200).default(""),
-    /** Never the org a real user connected the account in: one of its own. */
-    own_org: z.boolean().optional(),
   })
   .strict();
 
@@ -255,7 +253,6 @@ export const createChannelAccountProvisionRoutes = (
           channel: input.channel,
           accountId: input.account_id,
           accountName: input.account_name,
-          ownOrg: input.own_org,
         },
       );
       return c.json({
@@ -263,8 +260,6 @@ export const createChannelAccountProvisionRoutes = (
         org_id: provisioned.organizationId,
         org_slug: provisioned.organizationSlug,
         created: provisioned.created,
-        // Tells the caller its `own_org` was understood and honored.
-        ...(input.own_org ? { own_org: true } : {}),
       });
     } catch (err) {
       if (err instanceof DexUserMissingError) {

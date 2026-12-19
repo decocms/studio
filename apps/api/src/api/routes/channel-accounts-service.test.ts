@@ -110,8 +110,6 @@ describe("what the channels service may send", () => {
       account_name: "Ana",
     };
     expect(channelAccountProvisionBodySchema.parse(founder)).toEqual(founder);
-    const own = { ...founder, own_org: true };
-    expect(channelAccountProvisionBodySchema.parse(own)).toEqual(own);
     expect(
       channelAccountProvisionBodySchema.parse({
         channel: "whatsapp",
@@ -127,7 +125,6 @@ describe("what the channels service may send", () => {
       { ...founder, account_id: "1".repeat(65) },
       { ...founder, account_name: "x".repeat(201) },
       { ...founder, user_id: "u" },
-      { ...founder, own_org: "yes" },
     ]) {
       expect(channelAccountProvisionBodySchema.safeParse(bad).success).toBe(
         false,

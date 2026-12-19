@@ -1239,9 +1239,7 @@ export class ChannelsStorage {
   /**
    * Of these conversations, those that are an account's direct chat with
    * the number (labeled `channel-account`, `shareDmChannel`), each with the
-   * organization that answers it now: the one made for this chat while the
-   * account's user is who it was made for (`channel_account_own_orgs`), else
-   * the one the account is mapped to (null: none).
+   * organization the account is mapped to now (null: none).
    */
   async channelAccountChats(
     organizationId: string,
@@ -1260,17 +1258,13 @@ export class ChannelsStorage {
       mapped_to: string | null;
     }>`
       SELECT l.connection_id, l.conversation_id,
-        COALESCE(own.organization_id, ca.organization_id) AS mapped_to
+        ca.organization_id AS mapped_to
       FROM channels.conversation_labels l
       JOIN channels.label_values lv ON lv.id = l.label_value_id
       JOIN channels.label_keys k ON k.id = lv.key_id
         AND k.key = 'channel-account'
       LEFT JOIN channel_accounts ca
         ON ca.channel || ':' || ca.account_id = lv.value
-      LEFT JOIN channel_account_own_orgs own
-        ON own.channel = ca.channel
-        AND own.account_id = ca.account_id
-        AND own.user_id = ca.user_id
       WHERE l.organization_id = ${organizationId}
         AND (l.connection_id, l.conversation_id) IN (${pairs})
     `.execute(this.db);
