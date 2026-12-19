@@ -600,7 +600,9 @@ export interface StudioToolIO {
           | "checkout_failures"
           | "card_failures"
           | "visitors_drop"
-          | "pageviews_drop";
+          | "pageviews_drop"
+          | "memory_overflow"
+          | "memory_overflow_critical";
         defaults: { threshold: number; minVolume: number };
       }[];
     };
@@ -614,7 +616,9 @@ export interface StudioToolIO {
         | "checkout_failures"
         | "card_failures"
         | "visitors_drop"
-        | "pageviews_drop";
+        | "pageviews_drop"
+        | "memory_overflow"
+        | "memory_overflow_critical";
       threshold: number;
       minVolume: number;
     };
@@ -626,7 +630,9 @@ export interface StudioToolIO {
         | "checkout_failures"
         | "card_failures"
         | "visitors_drop"
-        | "pageviews_drop";
+        | "pageviews_drop"
+        | "memory_overflow"
+        | "memory_overflow_critical";
     };
   };
   PERMISSION_REQUEST_CREATE: {

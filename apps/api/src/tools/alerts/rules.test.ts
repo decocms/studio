@@ -35,6 +35,18 @@ describe("ALERT_RULE_UPDATE input", () => {
     );
   });
 
+  test("takes a memory rule's threshold as an absolute count of 1 or more", () => {
+    expect(
+      parse({ rule: "memory_overflow", threshold: 20, minVolume: 1000 }),
+    ).toBe(true);
+    expect(
+      parse({ rule: "memory_overflow_critical", threshold: 1, minVolume: 0 }),
+    ).toBe(true);
+    expect(
+      parse({ rule: "memory_overflow", threshold: 0, minVolume: 1000 }),
+    ).toBe(false);
+  });
+
   test("rejects a negative minimum and an unknown rule", () => {
     expect(parse({ rule: "cancel_spike", threshold: 3, minVolume: -1 })).toBe(
       false,

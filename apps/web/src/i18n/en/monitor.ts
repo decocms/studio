@@ -296,6 +296,12 @@ export const monitor = {
     "Last hour below this share of a site's expected pageviews",
   "monitor.alerts.rules.unitVisitors": "visitors",
   "monitor.alerts.rules.unitPageviews": "pageviews",
+  "monitor.alerts.rules.memoryOverflow": "Memory overflows",
+  "monitor.alerts.rules.memoryOverflowCritical": "Memory overflows (critical)",
+  "monitor.alerts.rules.memoryHelp":
+    "Last hour with at least this many Worker memory overflows",
+  "monitor.alerts.rules.unitOverflows": "overflows",
+  "monitor.alerts.rules.unitRequests": "requests",
   "monitor.alerts.rules.save": "Save",
   "monitor.view.heatmap": "Heatmap",
   "monitor.deco.pickProject": "Pick a project",
