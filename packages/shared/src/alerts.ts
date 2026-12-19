@@ -21,6 +21,34 @@ export const SITE_TRAFFIC_DEFAULT_THRESHOLDS: SiteTrafficThresholds = {
   pageviews_drop: { threshold: 30, minVolume: 300 },
 };
 
+/** Worker memory alerts: `subject_id` is the Deco Analytics site id, as traffic's. */
+export const WORKER_MEMORY_ALERT_SOURCE = "worker_memory";
+
+export const WORKER_MEMORY_RULES = [
+  "memory_overflow",
+  "memory_overflow_critical",
+] as const;
+export type WorkerMemoryRule = (typeof WORKER_MEMORY_RULES)[number];
+
+/**
+ * A memory rule's thresholds: alert when the hour brings at least `threshold`
+ * memory overflows (`exceededMemory`) on a site, judged once the site served
+ * at least `minVolume` requests in that hour — so a near-idle site's handful of
+ * overflows never alerts. The threshold is an absolute count, not a share or a
+ * multiple of an expected value, since a site has no "expected" overflows.
+ */
+export type WorkerMemoryThresholds = Record<
+  WorkerMemoryRule,
+  { threshold: number; minVolume: number }
+>;
+
+export const WORKER_MEMORY_DEFAULT_THRESHOLDS: WorkerMemoryThresholds = {
+  // Warning: memory starting to kill requests. ~R2 in the proposal.
+  memory_overflow: { threshold: 20, minVolume: 1000 },
+  // Critical: a site being taken down by memory. ~R1 in the proposal.
+  memory_overflow_critical: { threshold: 50, minVolume: 1000 },
+};
+
 export type AlertSeverity = "critical" | "warning";
 
 /**
@@ -34,6 +62,7 @@ export function alertSeverity(rule: string): AlertSeverity {
     case "card_failures":
     case "checkout_failures":
     case "denied_spike":
+    case "memory_overflow_critical":
       return "critical";
     default:
       return "warning";
