@@ -530,7 +530,7 @@ export interface PlacedBlock {
 }
 
 type ViewMessage =
-  | { t: "ready"; url?: string; anchors?: number }
+  | { t: "ready"; url?: string; anchors?: number; features: string[] }
   | {
       t: "placed";
       items: PlacedItem[];
@@ -546,7 +546,9 @@ type ViewMessage =
       y?: number;
       pct?: number;
     }
-  | { t: "select"; key: string };
+  | { t: "select"; key: string }
+  /** The page is unloading: what the viewer shows no longer describes it. */
+  | { t: "leave" };
 
 /**
  * A message from the framed site, or null. Trust is the frame's window AND
@@ -564,7 +566,15 @@ export function readViewMessage(
     return null;
   switch (d.t) {
     case "ready":
-      return { t: "ready", url: str(d.url), anchors: num(d.anchors) };
+      return {
+        t: "ready",
+        url: str(d.url),
+        anchors: num(d.anchors),
+        // Optional messages the page's runtime understands; older ones send none.
+        features: Array.isArray(d.features)
+          ? d.features.filter((f): f is string => typeof f === "string")
+          : [],
+      };
     case "placed":
       return Array.isArray(d.items) && Array.isArray(d.blocks)
         ? (d as unknown as ViewMessage)
@@ -580,6 +590,8 @@ export function readViewMessage(
       };
     case "select":
       return typeof d.key === "string" ? { t: "select", key: d.key } : null;
+    case "leave":
+      return { t: "leave" };
     default:
       return null;
   }

@@ -40,6 +40,7 @@ import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Slider } from "@decocms/ui/components/slider.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Tabs, TabsList, TabsTrigger } from "@decocms/ui/components/tabs.tsx";
+import { Toggle } from "@decocms/ui/components/toggle.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { TopbarSelect } from "@/components/monitor/topbar-select";
 import { ViewSwitch } from "@/components/monitor/view-switch";
@@ -494,6 +495,8 @@ function Viewer({
   const [railOpen, setRailOpen] = useState(false);
   const [rankBy, setRankBy] = useState<"clicks" | "ctr">("clicks");
   const [avail, setAvail] = useState({ w: 1000, h: 640 });
+  const [canInteract, setCanInteract] = useState(false);
+  const [interact, setInteract] = useState(false);
 
   // Lives as long as this document (the Viewer is keyed by it); talks to the frame or the window.
   const [bridge] = useState(() => {
@@ -501,6 +504,7 @@ function Viewer({
     let popup: Window | null = null;
     let timer = 0;
     let watch = 0;
+    let loads = 0;
     // Pinned by `ready`; until then only `init` goes out, to every registered origin.
     let peer: string | null = null;
     const target = () => popup ?? frame?.contentWindow;
@@ -516,6 +520,7 @@ function Viewer({
       if (m.t === "ready") {
         peer = e.origin;
         window.clearInterval(timer);
+        setCanInteract(m.features.includes("interact"));
         setStatus("ready");
       } else if (m.t === "placed") {
         setPlaced(m);
@@ -533,6 +538,10 @@ function Viewer({
                 pct: m.pct,
               },
         );
+      } else if (m.t === "leave") {
+        // A window gives no load event to read: the runtime says the page went.
+        setInteract(false);
+        handshake();
       } else {
         setPinned(m.key);
         setRailOpen(true);
@@ -586,9 +595,18 @@ function Viewer({
       }, 1000);
     };
     const focusWindow = () => popup?.focus();
+    // A load after the first is the frame on another document: a script in
+    // the page navigated, which interact cannot block. Ask again, so a page
+    // without the runtime ends in "timeout" instead of passing for the old one.
+    const frameLoaded = () => {
+      if (loads++ === 0) return;
+      setInteract(false);
+      handshake();
+    };
     // React 19 ref callbacks: the returned function runs on detach.
     const frameRef = (el: HTMLIFrameElement) => {
       frame = el;
+      loads = 0;
       handshake();
       return () => {
         frame = null;
@@ -612,15 +630,34 @@ function Viewer({
         closeWindow();
       };
     };
-    return { frameRef, stageRef, post, openWindow, focusWindow, closeWindow };
+    return {
+      frameRef,
+      frameLoaded,
+      stageRef,
+      post,
+      openWindow,
+      focusWindow,
+      closeWindow,
+    };
   });
-  const { frameRef, stageRef, post, openWindow, focusWindow, closeWindow } =
-    bridge;
+  const {
+    frameRef,
+    frameLoaded,
+    stageRef,
+    post,
+    openWindow,
+    focusWindow,
+    closeWindow,
+  } = bridge;
+  // A page that moves between the frame and a window starts with clicks
+  // blocked: in a window it runs on the reader's own store session.
   const toWindow = (url: string) => {
+    setInteract(false);
     onInWindow(true);
     openWindow(url, width);
   };
   const toFrame = () => {
+    setInteract(false);
     closeWindow();
     setWin("none");
     onInWindow(false);
@@ -637,6 +674,11 @@ function Viewer({
   useEffect(() => {
     if (status === "ready") post({ t: "data", d: payload });
   }, [status, payload, post]);
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- syncs the cross-origin page (an external system); a page reopened in a window starts with interact off and is told again
+  useEffect(() => {
+    if (status === "ready" && canInteract)
+      post({ t: "interact", on: interact });
+  }, [status, canInteract, interact, post]);
 
   const highlight = (key: string | null, scroll: boolean) =>
     post({ t: "highlight", key, scroll });
@@ -837,6 +879,7 @@ function Viewer({
                 <iframe
                   key={attempt}
                   ref={frameRef}
+                  onLoad={frameLoaded}
                   title={t(k("frameTitle"))}
                   src={src}
                   // oxlint-disable-next-line react/iframe-missing-sandbox -- the site is cross-origin to Studio and keeps its own origin: its runtime draws the overlay and answers from it; the sandbox still blocks top navigation, popups and forms
@@ -1012,6 +1055,24 @@ function Viewer({
                 <span>{legend[1]}</span>
               </div>
             </div>
+            {status === "ready" && canInteract && (
+              <Toggle
+                size="sm"
+                pressed={interact}
+                onPressedChange={(on) => {
+                  setInteract(on);
+                  if (on) {
+                    setPinned(null);
+                    highlight(null, false);
+                  }
+                }}
+                title={t(k("interactHint"))}
+                className="gap-1.5 font-normal text-muted-foreground"
+              >
+                <CursorClick01 className="size-3.5" />
+                {t(k("interact"))}
+              </Toggle>
+            )}
             <Popover>
               <PopoverTrigger asChild>
                 <Button
