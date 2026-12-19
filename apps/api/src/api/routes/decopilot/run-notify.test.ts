@@ -5,6 +5,7 @@ import {
   refuseNotifyUrl,
   sendRunNotify,
   signRunNotify,
+  whileWorking,
 } from "./run-notify";
 import { StreamRequestSchema } from "./schemas";
 
@@ -261,5 +262,29 @@ describe("createTurnAnswerTap", () => {
       ["Sim, dá para trocar a cor.", "m1"],
       ["O banner fica pronto já.", undefined, "m1"],
     ]);
+  });
+});
+
+describe("whileWorking", () => {
+  it("tells at once and on its clock with nothing streamed, and stops when the run does", async () => {
+    const run = new AbortController();
+    let told = 0;
+    const three = Promise.withResolvers<void>();
+    const done = whileWorking(
+      () => {
+        told += 1;
+        if (told === 3) three.resolve();
+        throw new Error("a failed one doesn't stop the next");
+      },
+      run.signal,
+      1,
+    );
+    expect(told).toBe(1);
+    await three.promise;
+    run.abort();
+    await done;
+    const atEnd = told;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(told).toBe(atEnd);
   });
 });
