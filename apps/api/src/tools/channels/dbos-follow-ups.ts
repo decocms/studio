@@ -143,24 +143,6 @@ export function planFire(
   };
 }
 
-/**
- * What a tick fires of those due: every one-off one, and one recurring one.
- * The recurring ones share an hour (every morning at 9:00), and past about
- * ten sandboxes working at once theirs lose the network mid-run, so the run
- * ends with nothing sent. The rest stay due for the next ticks; the minute
- * picks which, so one that keeps failing doesn't hold the others back.
- * ponytail: N mornings take N minutes; fire more per tick once the sandbox
- * provider takes more at a time.
- */
-export function pace<T extends Pick<DueFollowUp, "cron">>(
-  due: T[],
-  tick: Date,
-): T[] {
-  const recurring = due.filter((f) => f.cron);
-  const turn = Math.floor(tick.getTime() / 60_000) % (recurring.length || 1);
-  return [...due.filter((f) => !f.cron), ...recurring.slice(turn, turn + 1)];
-}
-
 /** Fires one follow-up; never throws, so one can't hold the others back. */
 async function fireOne(followUp: DueFollowUp): Promise<string | null> {
   try {
@@ -210,13 +192,10 @@ async function followUpsWorkflowFn(
   _currentTime: Date,
 ): Promise<void> {
   const due = await DBOS.runStep(
-    async () =>
-      pace(
-        await new ChannelsStorage(requireRuntime().db).dueFollowUps(
-          scheduledTime,
-          MAX_PER_TICK,
-        ),
+    () =>
+      new ChannelsStorage(requireRuntime().db).dueFollowUps(
         scheduledTime,
+        MAX_PER_TICK,
       ),
     { name: "loadDueFollowUps" },
   );

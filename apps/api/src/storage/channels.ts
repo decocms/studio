@@ -733,6 +733,25 @@ export interface ChannelSourceSync {
   cursor: { at: string; id: string } | null;
 }
 
+/**
+ * What a tick fires of the follow-ups due: every one-off one, and one
+ * recurring one. The recurring ones share an hour (every morning at 9:00),
+ * and past about ten sandboxes working at once theirs lose the network
+ * mid-run, so the run ends with nothing sent. The rest stay due for the next
+ * ticks; the minute picks which, so one that keeps failing doesn't hold the
+ * others back.
+ * ponytail: N mornings take N minutes; fire more per tick once the sandbox
+ * provider takes more at a time.
+ */
+export function paceFollowUps<T extends Pick<DueFollowUp, "cron">>(
+  due: T[],
+  tick: Date,
+): T[] {
+  const recurring = due.filter((f) => f.cron);
+  const turn = Math.floor(tick.getTime() / 60_000) % (recurring.length || 1);
+  return [...due.filter((f) => !f.cron), ...recurring.slice(turn, turn + 1)];
+}
+
 /** A follow-up whose time has come (`dueFollowUps`). */
 export interface DueFollowUp {
   id: string;
@@ -3417,9 +3436,9 @@ export class ChannelsStorage {
     return { id };
   }
 
-  /** Follow-ups due by `now` and not run yet: the one-off ones, then the
-   *  recurring ones' next runs (fired at a pace, they can pile up), each
-   *  oldest first. */
+  /** What a tick at `now` fires of the follow-ups due and not run yet
+   *  (`paceFollowUps`): the one-off ones, oldest first, and one recurring
+   *  one's next run. */
   async dueFollowUps(now: Date, limit: number): Promise<DueFollowUp[]> {
     const rows = await this.db
       .selectFrom("channel_follow_ups as f")
@@ -3440,16 +3459,19 @@ export class ChannelsStorage {
       .orderBy("f.fire_at")
       .limit(limit)
       .execute();
-    return rows.map((r) => ({
-      id: r.id,
-      organizationId: r.organization_id,
-      automationId: r.automation_id,
-      createdBy: r.created_by,
-      connectionId: r.connection_id,
-      conversationId: r.conversation_id,
-      fireAt: new Date(r.fire_at).toISOString(),
-      cron: r.cron,
-    }));
+    return paceFollowUps(
+      rows.map((r) => ({
+        id: r.id,
+        organizationId: r.organization_id,
+        automationId: r.automation_id,
+        createdBy: r.created_by,
+        connectionId: r.connection_id,
+        conversationId: r.conversation_id,
+        fireAt: new Date(r.fire_at).toISOString(),
+        cron: r.cron,
+      })),
+      now,
+    );
   }
 
   /** Deletes the automations of follow-ups fired before `before`, and so
