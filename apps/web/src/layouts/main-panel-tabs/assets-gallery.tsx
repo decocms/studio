@@ -77,7 +77,14 @@ import { assetColumnCount, distributeIntoColumns } from "./asset-columns";
 
 type KindFilter = "all" | AssetKind;
 
-export function AssetsGallery({ config }: { config: FileConfigInfo }) {
+export function AssetsGallery({
+  config,
+  virtualMcpId,
+}: {
+  config: FileConfigInfo;
+  /** The project: its media may go to its VTEX store (see useFilePickerUpload). */
+  virtualMcpId: string;
+}) {
   const t = useT();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -103,7 +110,11 @@ export function AssetsGallery({ config }: { config: FileConfigInfo }) {
     const failures: string[] = [];
     for (const f of list) {
       try {
-        await upload.mutateAsync({ configId: config.id, file: f });
+        await upload.mutateAsync({
+          configId: config.id,
+          file: f,
+          virtualMcpId,
+        });
       } catch (err) {
         failures.push(
           `${f.name} (${err instanceof Error ? err.message : "upload failed"})`,

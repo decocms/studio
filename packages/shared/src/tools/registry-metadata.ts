@@ -262,6 +262,7 @@ const ALL_TOOL_NAMES = [
   "FILE_CONFIG_UPDATE",
   "FILE_CONFIG_DELETE",
   "FILE_OBJECTS_LIST",
+  "FILE_VTEX_MEDIA_LIST",
   "FILE_OBJECT_DELETE",
   "FILE_OBJECT_UPLOAD",
 
@@ -1548,6 +1549,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "File Configs",
   },
   {
+    name: "FILE_VTEX_MEDIA_LIST",
+    description:
+      "List the images and videos in a project's VTEX Multimedia gallery",
+    category: "File Configs",
+  },
+  {
     name: "FILE_OBJECT_DELETE",
     description: "Delete an object from a configured bucket",
     category: "File Configs",
@@ -2391,6 +2398,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       // Neither listing returns credentials.
       "FILE_CONFIG_LIST",
       "FILE_OBJECTS_LIST",
+      // The Assets screen lists the project's VTEX gallery next to the bucket.
+      "FILE_VTEX_MEDIA_LIST",
       // Read-only list of synced repos — every member needs it so the
       // Library can mark mirror volumes read-only (management stays gated
       // behind file-configs:manage).
@@ -2815,6 +2824,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "FILE_CONFIG_UPDATE",
       "FILE_CONFIG_DELETE",
       "FILE_OBJECTS_LIST",
+      "FILE_VTEX_MEDIA_LIST",
       "FILE_OBJECT_DELETE",
       "FILE_OBJECT_UPLOAD",
       "ORG_REPO_SYNC_CREATE",
