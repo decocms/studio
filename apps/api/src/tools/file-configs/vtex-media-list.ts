@@ -29,9 +29,7 @@ const pickerItem = z.object({
 });
 
 /** A gallery entry as the Assets screen lists it; `null` for a non-https URL. */
-function toPickerItem(
-  item: z.infer<typeof mediaListResult>["items"][number],
-) {
+function toPickerItem(item: z.infer<typeof mediaListResult>["items"][number]) {
   let url: URL;
   try {
     url = new URL(item.url);
