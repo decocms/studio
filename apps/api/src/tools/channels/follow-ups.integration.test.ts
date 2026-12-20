@@ -17,7 +17,7 @@ import {
 import { createAutomationsStorage } from "../../storage/automations";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
-import { followUpContext, planFire } from "./dbos-follow-ups";
+import { followUpContext, pace, planFire } from "./dbos-follow-ups";
 import { CHANNELS_FOLLOW_UP_SCHEDULE } from "./index";
 
 const ORG_ID = "org_123";
@@ -281,6 +281,28 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
     // Never wrote: silent. Unread: not known silent, so it runs.
     expect(planFire(daily, null, now).fire).toBe(false);
     expect(planFire(daily, undefined, now).fire).toBe(true);
+  });
+
+  it("fires every one-off due in a tick, but one recurring one, each in its turn", () => {
+    const once = [
+      { id: "once_1", cron: null },
+      { id: "once_2", cron: null },
+    ];
+    const daily = ["a", "b", "c"].map((id) => ({ id, cron: "0 12 * * *" }));
+    const at = (minute: number) =>
+      new Date(Date.parse("2026-12-18T12:00:00Z") + minute * 60_000);
+    const ids = (minute: number, due = [...once, ...daily]) =>
+      pace(due, at(minute)).map((f) => f.id);
+    expect(ids(0)).toHaveLength(3);
+    expect(ids(0).slice(0, 2)).toEqual(["once_1", "once_2"]);
+    // One that stays due (it keeps failing) doesn't keep the turn.
+    expect([0, 1, 2].map((m) => ids(m, daily)[0]).sort()).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+    expect(pace([], at(0))).toEqual([]);
+    expect(ids(0, once)).toEqual(["once_1", "once_2"]);
   });
 
   it("refuses a recurring one more often than every 12 hours, or not a cron, leaving nothing", async () => {

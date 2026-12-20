@@ -3417,8 +3417,9 @@ export class ChannelsStorage {
     return { id };
   }
 
-  /** Follow-ups due by `now` and not run yet, oldest first: a one-off one,
-   *  or a recurring one's next run. */
+  /** Follow-ups due by `now` and not run yet: the one-off ones, then the
+   *  recurring ones' next runs (fired at a pace, they can pile up), each
+   *  oldest first. */
   async dueFollowUps(now: Date, limit: number): Promise<DueFollowUp[]> {
     const rows = await this.db
       .selectFrom("channel_follow_ups as f")
@@ -3435,6 +3436,7 @@ export class ChannelsStorage {
       ])
       .where("f.fired_at", "is", null)
       .where("f.fire_at", "<=", now)
+      .orderBy(sql`f.cron is not null`)
       .orderBy("f.fire_at")
       .limit(limit)
       .execute();
