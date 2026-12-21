@@ -36,19 +36,19 @@ describe("agentProvider", () => {
 });
 
 describe("plainQuote", () => {
-  test("cuts a quoted line to plain text, without markdown marks, fast", () => {
+  test("cuts a quoted line to plain text, without markdown marks", () => {
     expect(
       plainQuote(
         "**Open this week**\n- Checkout copy\n- Fix the `invoice_total`",
       ),
     ).toBe("Open this week - Checkout copy - Fix the invoice_total");
-    // Guards against a regex or loop that goes quadratic on a line padded with
-    // blank lines (that froze the tab). The linear version takes a few ms here
-    // and a quadratic one takes seconds even on a fast machine, so the ceiling
-    // is generous: loaded CI runners have taken ~700ms on the linear version.
-    const started = performance.now();
-    plainQuote(`x${"\n".repeat(100_000)}x`);
-    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
+  test("drops the blank lines a line is padded with", () => {
+    // A quadratic regex or loop froze the tab on this input. The test makes
+    // no wall-clock assertion; a quadratic version would run into the test
+    // timeout instead of finishing here in a few ms.
+    expect(plainQuote(`x${"\n".repeat(100_000)}x`)).toBe("x - x");
   });
 });
 
