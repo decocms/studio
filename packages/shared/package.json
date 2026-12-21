@@ -1,6 +1,6 @@
 {
   "name": "@decocms/shared",
-  "version": "0.307.0",
+  "version": "0.308.0",
   "description": "Private isomorphic code shared by Studio workspaces",
   "private": true,
   "type": "module",
