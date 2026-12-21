@@ -444,7 +444,8 @@ export async function dropEarlierDmAutomation(
         WHERE xa.organization_id = a.organization_id AND xa.id <> a.id
           AND x.type = ${CHANNEL_TRIGGER}
           AND x.event_type IN (${conversational})
-          AND x.connection_id = ${input.connectionId})
+          AND x.connection_id = ${input.connectionId}
+          AND x.params::jsonb -> 'conversation' = 'true'::jsonb)
       AND EXISTS (
         SELECT 1 FROM automation_triggers t
         WHERE t.automation_id = a.id AND t.type = ${CHANNEL_TRIGGER}
