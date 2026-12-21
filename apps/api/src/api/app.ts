@@ -2234,14 +2234,13 @@ export async function createApp(options: CreateAppOptions = {}) {
         db: database.db,
         vault: new CredentialVault(getSettings().encryptionKey),
       });
+      // Who posted a message with `notify` hears of turns that ended only.
       return (run) => {
-        // Who posted a message with `notify` hears of turns that ended only.
         if (!run.liveMessageId) notify(run);
-        dmAnswerer.onRunAnswer(run);
       };
     })(),
     // The messages POST's `notify`, armed by the thread gate for this fence;
-    // and a founder's direct chat gets the answer, or hears the run failed.
+    // and a founder's direct chat hears when the run failed.
     onRunEnded: (() => {
       const notify = createRunEndNotifier({
         db: database.db,
