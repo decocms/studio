@@ -21,24 +21,33 @@
  * Options:
  *   --jobs N         files run in parallel (default: $INTEGRATION_JOBS or 4)
  *   --retries N      re-run a failing file up to N times (default 0)
+ *   --timeout S      kill a file still running after S seconds (default 600)
  *   --exclude PATH   skip files under this path prefix (repeatable)
+ *
+ * Exit codes: 0 all passed, 1 at least one file failed, 2 the runner itself
+ * could not run (bad arguments, no files, database setup failed).
  */
 
 import { SQL } from "bun";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
+
+const SEARCH_ROOTS = ["apps/api", "packages"];
 
 const { values } = parseArgs({
   options: {
     jobs: { type: "string", default: process.env.INTEGRATION_JOBS ?? "4" },
     retries: { type: "string", default: "0" },
+    timeout: { type: "string", default: "600" },
     exclude: { type: "string", multiple: true, default: [] },
   },
 });
 
 const jobs = Number.parseInt(values.jobs, 10);
 const retries = Number.parseInt(values.retries, 10);
-if (!(jobs >= 1) || !(retries >= 0)) {
-  console.error("--jobs must be >= 1 and --retries >= 0");
+const timeoutSeconds = Number.parseInt(values.timeout, 10);
+if (!(jobs >= 1) || !(retries >= 0) || !(timeoutSeconds >= 1)) {
+  console.error("--jobs and --timeout must be >= 1, --retries >= 0");
   process.exit(2);
 }
 
@@ -51,12 +60,17 @@ if (!baseUrl) {
 const inCI = process.env.GITHUB_ACTIONS === "true";
 
 async function findFiles(): Promise<string[]> {
-  const glob = new Bun.Glob("{apps/api,packages}/**/*.integration.test.ts");
+  // One scan per root: Bun.Glob's scan does not expand a brace group that
+  // contains a `/`.
+  const glob = new Bun.Glob("**/*.integration.test.ts");
   const files: string[] = [];
-  for await (const file of glob.scan({ cwd: process.cwd() })) {
-    if (file.includes("/node_modules/")) continue;
-    if (values.exclude.some((prefix) => file.startsWith(prefix))) continue;
-    files.push(file);
+  for (const root of SEARCH_ROOTS) {
+    for await (const rel of glob.scan({ cwd: join(process.cwd(), root) })) {
+      const file = `${root}/${rel}`;
+      if (file.includes("/node_modules/")) continue;
+      if (values.exclude.some((prefix) => file.startsWith(prefix))) continue;
+      files.push(file);
+    }
   }
   return files.sort();
 }
@@ -114,8 +128,23 @@ async function runFile(
     stdout: "pipe",
     stdin: "ignore",
   });
+  // A hung file would otherwise hold its worker until the job timeout, which
+  // discards every buffered output and never says which file it was.
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill("SIGKILL");
+  }, timeoutSeconds * 1000);
   const output = await new Response(proc.stdout).text();
-  return { ok: (await proc.exited) === 0, output };
+  const code = await proc.exited;
+  clearTimeout(timer);
+  if (timedOut) {
+    return {
+      ok: false,
+      output: `${output}\nKilled after ${timeoutSeconds}s (--timeout)\n`,
+    };
+  }
+  return { ok: code === 0, output };
 }
 
 function report(result: Result, output: string, worker: number) {
@@ -129,7 +158,9 @@ function report(result: Result, output: string, worker: number) {
     return;
   }
   if (inCI) {
-    console.log(`::group::${label}\n${output}::endgroup::`);
+    // Workflow commands only count at the start of a line.
+    const nl = output.endsWith("\n") ? "" : "\n";
+    console.log(`::group::${label}\n${output}${nl}::endgroup::`);
   } else {
     console.log(`ok   ${label}`);
   }
@@ -138,12 +169,18 @@ function report(result: Result, output: string, worker: number) {
 const files = await findFiles();
 if (files.length === 0) {
   console.error("No *.integration.test.ts files found");
-  process.exit(1);
+  process.exit(2);
 }
 const workers = Math.min(jobs, files.length);
 console.log(`${files.length} files, ${workers} workers`);
 
-const databaseUrls = await createWorkerDatabases(workers);
+let databaseUrls: string[];
+try {
+  databaseUrls = await createWorkerDatabases(workers);
+} catch (error) {
+  console.error("Could not create the worker databases:", error);
+  process.exit(2);
+}
 const queue = [...files];
 const results: Result[] = [];
 const started = performance.now();
@@ -154,19 +191,27 @@ await Promise.all(
     for (let file = queue.shift(); file; file = queue.shift()) {
       const fileStarted = performance.now();
       let attempts = 0;
-      let run: { ok: boolean; output: string };
+      let ok = false;
+      let output = "";
       do {
         attempts++;
-        run = await runFile(file, databaseUrl, worker);
-      } while (!run.ok && attempts <= retries);
+        const run = await runFile(file, databaseUrl, worker);
+        ok = run.ok;
+        // Every attempt's output is kept, so a pass on retry still shows the
+        // failure it recovered from.
+        output +=
+          attempts > 1 || !ok
+            ? `--- attempt ${attempts} ---\n${run.output}`
+            : run.output;
+      } while (!ok && attempts <= retries);
       const result: Result = {
         file,
-        ok: run.ok,
+        ok,
         attempts,
         seconds: (performance.now() - fileStarted) / 1000,
       };
       results.push(result);
-      report(result, run.output, worker);
+      report(result, output, worker);
     }
   }),
 );
