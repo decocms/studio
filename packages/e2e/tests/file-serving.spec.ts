@@ -4,7 +4,7 @@
  * of 302-redirecting to a presigned S3 URL.
  *
  * The route has two byte-delivery paths and this spec exercises both depending
- * on how the running app is configured (see e2e.yml):
+ * on how the running app is configured (see the e2e job in test.yml):
  *   - **dev (no S3):** DevObjectStorage hands back a `data:` URL → studio decodes
  *     it and serves the bytes inline.
  *   - **S3 (CI MinIO):** studio presigns a GET internally, fetches it, and streams
