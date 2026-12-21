@@ -127,8 +127,13 @@ jobs:
   # Format, lint, knip, typecheck, the server bundle and the secret scan behind
   # a single `bun install`. Gitleaks runs on every PR, docs-only ones included
   # (a secret can land in a README too); the rest follows the changes gate.
+  # `!cancelled()` and `!= 'false'` fail open: if `changes` itself fails, this
+  # job still runs everything instead of being skipped, which would pass the
+  # required check without a scan. Each check step also runs after an earlier
+  # one failed, so one run reports every category of failure.
   static:
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -175,37 +180,37 @@ jobs:
           gitleaks git --redact -v --exit-code=1 --log-opts="--no-merges $range" .
 
       - name: Setup Bun and install dependencies
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         uses: ./.github/actions/setup-bun
 
       - name: Run format check
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run fmt:check
 
       - name: Run lint
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run lint
 
       - name: Run knip
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run knip
 
       - name: Setup Node
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
       - name: Run typecheck
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run check:ci
 
       - name: Build server bundle
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run --cwd=apps/api build:server
 
       - name: Verify bundle outputs
-        if: env.RELEVANT == 'true'
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: |
           test -f apps/api/dist/server/server.js
           test -f apps/api/dist/server/migrate.js

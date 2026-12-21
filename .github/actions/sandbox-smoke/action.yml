@@ -27,9 +27,13 @@ runs:
           -e PROXY_PORT=9000 \
           -e DAEMON_NO_AUTOSTART=1 \
           "$IMAGE"
+        # Captured before grepping: under pipefail, `grep -q` exiting early
+        # would SIGPIPE the writer and fail a pipeline that matched.
         for _ in $(seq 1 30); do
-          if curl -fsS "http://localhost:$port/health" | grep -q '"bootId":"ci-smoke-go"'; then
-            if docker logs "$name" 2>&1 | grep -q "impl=go"; then
+          health=$(curl -fsS "http://localhost:$port/health" 2>/dev/null || true)
+          if grep -q '"bootId":"ci-smoke-go"' <<< "$health"; then
+            logs=$(docker logs "$name" 2>&1)
+            if grep -q "impl=go" <<< "$logs"; then
               echo "go ok"
               exit 0
             fi
