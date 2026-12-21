@@ -110,6 +110,7 @@ type Hover = {
   x: number;
   y: number;
   pct?: number;
+  reach?: number;
 };
 
 export function HeatmapView({
@@ -536,6 +537,7 @@ function Viewer({
                 x: m.x,
                 y: m.y ?? 0,
                 pct: m.pct,
+                reach: m.reach,
               },
         );
       } else if (m.t === "leave") {
@@ -1022,7 +1024,11 @@ function Viewer({
                       <strong className="block text-sm">
                         {t(k("tipReach"), {
                           pct: fmtPct(
-                            reachAt(model.scroll, Math.floor(hover.pct * 100)),
+                            hover.reach ??
+                              reachAt(
+                                model.scroll,
+                                Math.floor(hover.pct * 100),
+                              ),
                             locale,
                           ),
                         })}
