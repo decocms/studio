@@ -129,7 +129,9 @@ export function ChannelTriggerDialog({
   } else if (connections.isError || list.length === 0) {
     connectionField = (
       <p className="text-xs text-muted-foreground">
-        {t("automations.channelTriggerDialog.noConnections")}
+        {connections.isError
+          ? t("automations.channelTriggerDialog.connectionsFailed")
+          : t("automations.channelTriggerDialog.noConnections")}
       </p>
     );
   } else {
@@ -340,7 +342,6 @@ function ConversationSettings({
           unit={t("automations.channelTriggerDialog.seconds")}
           value={settings.quietSeconds}
           placeholder={String(CHANNEL_TRIGGER_DEFAULTS.quietSeconds)}
-          step="0.5"
           invalid={parseSetting("quietSeconds", settings.quietSeconds) === null}
           onChange={(v) => set("quietSeconds", v)}
         />
@@ -371,7 +372,6 @@ function NumberSetting({
   unit,
   value,
   placeholder,
-  step,
   invalid,
   onChange,
 }: {
@@ -379,19 +379,18 @@ function NumberSetting({
   unit?: string;
   value: string;
   placeholder: string;
-  step?: string;
   invalid: boolean;
   onChange: (value: string) => void;
 }) {
   return (
     <label className="flex items-center gap-2 text-sm">
       <span className="flex-1 text-muted-foreground">{label}</span>
+      {/* Text, not number: a number input hands over "" for what it can't
+          parse, which would read as the default. */}
       <Input
-        type="number"
+        type="text"
         size="sm"
         inputMode="decimal"
-        step={step}
-        min={0}
         value={value}
         placeholder={placeholder}
         aria-invalid={invalid || undefined}

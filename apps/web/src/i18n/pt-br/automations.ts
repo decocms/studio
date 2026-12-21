@@ -307,6 +307,8 @@ export const automations = {
     "Escolha uma conexão de canal",
   "automations.channelTriggerDialog.noConnections":
     "Nenhuma conexão de canal ainda. Conecte uma em Canais.",
+  "automations.channelTriggerDialog.connectionsFailed":
+    "Não foi possível carregar as conexões de canal. Feche e tente de novo.",
   "automations.channelTriggerDialog.event": "Evento",
   "automations.channelTriggerDialog.noEvents":
     "Esta conexão não tem eventos para iniciar.",

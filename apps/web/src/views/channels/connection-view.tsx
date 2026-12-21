@@ -41,18 +41,14 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value.ts";
 import { useCapability } from "@/hooks/use-capability.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
-import { channelName } from "@/lib/channel-accounts";
+import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { formatRelativeTime } from "@/lib/format-time";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
 import { ChatPanel } from "./chat-panel.tsx";
-import {
-  type Connection,
-  connectionLabel,
-  studioAddress,
-} from "./connection-dialogs.tsx";
+import { type Connection, studioAddress } from "./connection-dialogs.tsx";
 import {
   ActiveFilters,
   BulkBar,
@@ -438,7 +434,7 @@ function Overview({ connection }: { connection: Connection }) {
         <ChannelMark source={connection.source} className="size-12" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-lg font-semibold text-foreground">
-            {connectionLabel(connection)}
+            {channelConnectionLabel(connection)}
           </h2>
           <p className="truncate text-sm text-muted-foreground">
             {connection.virtual

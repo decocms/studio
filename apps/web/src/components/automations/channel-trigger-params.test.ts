@@ -49,6 +49,27 @@ describe("conversationParams", () => {
     });
   });
 
+  it("reads a decimal comma", () => {
+    expect(
+      conversationParams({
+        ...DEFAULT_CHANNEL_TRIGGER_SETTINGS,
+        quietSeconds: "2,5",
+      }),
+    ).toEqual({
+      ok: true,
+      params: { conversation: true, debounce: { quiet_ms: 2500 } },
+    });
+  });
+
+  it("refuses a max age of 0, which would ignore every message", () => {
+    expect(
+      conversationParams({
+        ...DEFAULT_CHANNEL_TRIGGER_SETTINGS,
+        maxAgeMinutes: "0",
+      }),
+    ).toEqual({ ok: false, invalid: ["maxAgeMinutes"] });
+  });
+
   it("names the fields out of bounds", () => {
     expect(
       conversationParams({

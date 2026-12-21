@@ -125,8 +125,6 @@ export function connectInput(
   };
 }
 
-export const connectionLabel = (c: Connection) => channelConnectionLabel(c);
-
 /** Where the connection is at its source, beside its name. */
 export const connectionMeta = (c: Connection) =>
   c.virtual || !c.name
@@ -179,7 +177,7 @@ export function ConnectDialog({
       if (token) {
         onCreated({
           token,
-          name: connectionLabel(connection),
+          name: channelConnectionLabel(connection),
           rotated: false,
         });
       } else if (connection.source !== "chat") {
@@ -212,7 +210,7 @@ export function ConnectDialog({
           <DialogHeader>
             <DialogTitle>
               {t("channels.jira.boardsTitle", {
-                name: connectionLabel(connected),
+                name: channelConnectionLabel(connected),
               })}
             </DialogTitle>
             <DialogDescription>
@@ -585,7 +583,7 @@ export function ConnectionConfirm({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
-  const name = connection ? connectionLabel(connection) : "";
+  const name = connection ? channelConnectionLabel(connection) : "";
 
   const rotate = useMutation({
     mutationFn: (id: string) =>

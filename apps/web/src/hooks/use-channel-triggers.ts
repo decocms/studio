@@ -20,7 +20,6 @@ export function useChannelConnections({ enabled = true } = {}) {
     queryFn: () => studio.call("CHANNELS_CONNECTION_LIST", {}),
     select: (data) => data.connections,
     enabled,
-    staleTime: 30_000,
   });
 }
 

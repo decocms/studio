@@ -41,8 +41,12 @@ export function AddStarterPopover({
   onCustomSelect,
   onEventSelect,
   onWebhookCreated,
+  channelEvents = true,
 }: {
   automationId: string;
+  /** Off for a tool-call automation: a channel event needs an agent to
+   *  answer it, and AUTOMATION_TRIGGER_ADD refuses it there. */
+  channelEvents?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onCustomSelect?: () => void;
@@ -184,19 +188,21 @@ export function AddStarterPopover({
             </DropdownMenuItem>
           )}
 
-          <DropdownMenuItem
-            className="gap-2.5"
-            onSelect={() => {
-              handleOpenChange(false);
-              setChannelDialogOpen(true);
-            }}
-          >
-            <MessageChatSquare
-              size={14}
-              className="text-muted-foreground shrink-0"
-            />
-            {t("automations.addStarterPopover.channelEvent")}
-          </DropdownMenuItem>
+          {channelEvents && (
+            <DropdownMenuItem
+              className="gap-2.5"
+              onSelect={() => {
+                handleOpenChange(false);
+                setChannelDialogOpen(true);
+              }}
+            >
+              <MessageChatSquare
+                size={14}
+                className="text-muted-foreground shrink-0"
+              />
+              {t("automations.addStarterPopover.channelEvent")}
+            </DropdownMenuItem>
+          )}
 
           <DropdownMenuItem
             className="gap-2.5"

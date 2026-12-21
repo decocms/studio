@@ -43,7 +43,9 @@ type Field = "quietSeconds" | "perMinute" | "maxAgeMinutes";
 const BOUNDS: Record<Field, { min: number; max: number; integer: boolean }> = {
   quietSeconds: { min: 0, max: 60, integer: false },
   perMinute: { min: 1, max: 600, integer: true },
-  maxAgeMinutes: { min: 0, max: 7 * 24 * 60, integer: true },
+  // 0 would ignore every message: each one arrives some time after it was
+  // sent.
+  maxAgeMinutes: { min: 1, max: 7 * 24 * 60, integer: true },
 };
 
 /** A typed number: undefined when empty, null when out of bounds. */
@@ -51,7 +53,8 @@ export function parseSetting(
   field: Field,
   raw: string,
 ): number | undefined | null {
-  const text = raw.trim();
+  // A decimal comma, as pt-BR writes it, reads as a point.
+  const text = raw.trim().replace(",", ".");
   if (text === "") return undefined;
   const value = Number(text);
   const { min, max, integer } = BOUNDS[field];
