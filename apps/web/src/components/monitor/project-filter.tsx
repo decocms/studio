@@ -24,6 +24,7 @@ export function ProjectFilter({
   const t = useT();
   return (
     <TopbarSelect
+      narrow
       label={t("monitor.projectFilter.label")}
       value={value ?? ALL}
       options={[

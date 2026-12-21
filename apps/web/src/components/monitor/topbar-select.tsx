@@ -13,6 +13,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@decocms/ui/components/dropdown-menu.tsx";
+import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
 
 export function TopbarSelect<T extends string>({
@@ -21,6 +22,7 @@ export function TopbarSelect<T extends string>({
   options,
   onChange,
   period = false,
+  narrow = false,
 }: {
   /** For assistive tech, with the chosen option the button shows. */
   label: string;
@@ -29,6 +31,8 @@ export function TopbarSelect<T extends string>({
   onChange: (value: T) => void;
   /** A time window: drawn with the calendar, like the day picker beside it. */
   period?: boolean;
+  /** Narrower on phones, for a bar that also holds the day picker and a button. */
+  narrow?: boolean;
 }) {
   const t = useT();
   const current = options.find((o) => o.value === value);
@@ -42,7 +46,10 @@ export function TopbarSelect<T extends string>({
             label,
             value: current?.label ?? value,
           })}
-          className="max-w-36 gap-1 font-normal sm:max-w-none"
+          className={cn(
+            narrow ? "max-w-24" : "max-w-36",
+            "gap-1 font-normal sm:max-w-none",
+          )}
         >
           {period && <Calendar size={14} className="shrink-0" />}
           <span className="truncate">{current?.label ?? value}</span>
