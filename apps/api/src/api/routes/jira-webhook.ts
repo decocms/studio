@@ -9,8 +9,8 @@
  * recording as the native route's (`receiveNativeDelivery`): a
  * `channelEvent` run named by the body (`jiraDeliveryId`), whose steps start the
  * `jira_transition` settle wait for a status change, re-read the issue into
- * the channel and offer what is new to the `channel_message` triggers. An
- * org without `channels_enabled` gets the settle wait alone.
+ * the channel and offer what is new to the connection's conversation
+ * triggers. An org without `channels_enabled` gets the settle wait alone.
  *
  * An integration with no channel connection (it was removed and the
  * integration kept) has no run to hand the delivery to: here the status
