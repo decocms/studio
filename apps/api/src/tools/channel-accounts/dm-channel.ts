@@ -362,26 +362,29 @@ const DM_PROMPT_URL =
 const dmSendCall = (connectionId: string, chat: string) =>
   `CHANNELS_ACTION_SEND {"connection_id": "${connectionId}", "tool": "send_message", "arguments": {"group_jid": "${chat}", "text": …}}`;
 
-/** A run that speaks only through tools: the morning one, and what Dex's DM
- *  automations made before `dm-answer.ts` still store. */
+/** How Dex speaks in the chat: only through tools. Studio never sends its
+ *  text (`dm-answer.ts`). */
 const onlyToolsSpeak = (connectionId: string, chat: string) =>
   `Your final text reaches nobody here (unlike what the instructions may say of the bot passing it on): every answer is sent with ${dmSendCall(connectionId, chat)}.`;
 
-/** A run whose final text Studio sends (`dm-answer.ts`). */
+/** What Dex's DM automations made from studio#9036 on still store: Studio
+ *  sent their final text, and no longer does. */
 const finalTextSpeaks = (connectionId: string, chat: string) =>
   `Your final text is what the founder receives: when your turn ends, Studio sends it to this chat, as the instructions say of the bot passing it on. So don't send the answer with send_message: use it only for an image, or for a short note before long work, with ${dmSendCall(connectionId, chat)}. When there is nothing more to say, end with "[sem-dados]".`;
 
 /** The instructions of Dex's DM automation as its turn is told them now: one
- *  made before `dm-answer.ts` says its final text reaches nobody. Anything a
- *  person changed there stays. */
+ *  stored while Studio sent the final text says that only tools speak.
+ *  Anything a person changed there stays.
+ *  ponytail: the name is kept, channel-segment-turn.ts calls it and a change
+ *  there is a workflow version bump. */
 export const withFinalTextAnswer = (
   text: string,
   connectionId: string,
   chat: string,
 ) =>
   text
-    .split(onlyToolsSpeak(connectionId, chat))
-    .join(finalTextSpeaks(connectionId, chat));
+    .split(finalTextSpeaks(connectionId, chat))
+    .join(onlyToolsSpeak(connectionId, chat));
 
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
@@ -516,7 +519,7 @@ export async function ensureDmAutomation(
       active: true,
       created_by: input.dexId,
       messages: JSON.stringify([
-        dmSystemMessage(input.connectionId, chat, finalTextSpeaks),
+        dmSystemMessage(input.connectionId, chat, onlyToolsSpeak),
       ]),
       models: JSON.stringify({ tier: "smart" }),
       virtual_mcp_id: getDecopilotId(input.organizationId),
@@ -732,7 +735,7 @@ export interface DmNoticeDeps {
 
 /** For how long a message is tried, its last try aside: past the minute the
  *  channels worker takes to settle a send Meta didn't answer. */
-export const RETRY_FOR_MS = 120_000;
+const RETRY_FOR_MS = 120_000;
 
 /**
  * Sends `text` to a founder's chat as `key`, tried again until it went:
@@ -745,7 +748,7 @@ export const RETRY_FOR_MS = 120_000;
  * refusal is tried again, and a message that may have gone is left at that.
  * `again`: another pod may have sent it already. `forMs`: how long to try.
  */
-export async function sendToDm(
+async function sendToDm(
   deps: DmNoticeDeps,
   ctx: StudioContext,
   to: DmTurnTarget,
@@ -853,13 +856,6 @@ export async function dexDmChat(
     : null;
 }
 
-/** The claim on sending the first message of a turn's answer. */
-export const dmAnswerKey = (turnId: string) => `dm-answer:${turnId}`;
-
-/** The mark that the message claimed as `key` didn't go in all the time it was
- *  tried, and no pod will send it anymore. */
-export const refusedKey = (key: string) => `${key}:refused`;
-
 /**
  * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
  * (its run failed, or the pump dropped it) tells the founder, as the worker
@@ -868,9 +864,7 @@ export const refusedKey = (key: string) => `${key}:refused`;
  * thread: an event, a replay) stays the worker's to tell. Sent through the
  * chat's channel as the automation's user (Dex). When its trigger or
  * automation is gone, it is told where `taken` says, with nothing to claim
- * it by: once per turn still, by its key (`sendToDm`). A turn Studio
- * answered, or may be answering (`dm-answer.ts`), is never told it failed;
- * one whose answer didn't go for good is. Whether it was sent.
+ * it by: once per turn still, by its key (`sendToDm`). Whether it was sent.
  */
 export async function noticeDmTurn(
   deps: DmNoticeDeps,
@@ -885,10 +879,7 @@ export async function noticeDmTurn(
   let to: DmTurnTarget;
   if (turn) {
     const fires = createAutomationsStorage(deps.db);
-    const answer = dmAnswerKey(turnId);
     if (
-      ((await fires.triggerFired(turn.triggerId, answer)) &&
-        !(await fires.triggerFired(turn.triggerId, refusedKey(answer)))) ||
       !(await fires.claimTriggerFire(turn.triggerId, `dm-notice:${turnId}`))
     ) {
       return false;

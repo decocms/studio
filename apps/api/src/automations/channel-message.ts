@@ -704,7 +704,7 @@ export function segmentTurnParts(input: {
   conversationId: string;
   segmentKey: string;
   messages: UndeliveredMessage[];
-  /** Studio sends the turn's final text (`dm-answer.ts`). */
+  /** Dex's DM automation, which speaks only through tools (`dm-answer.ts`). */
   finalTextAnswers?: boolean;
 }): ContextMessagePart[] {
   const last = input.messages.at(-1);
@@ -737,7 +737,7 @@ export function segmentTurnParts(input: {
   const intro: ContextMessagePart = {
     type: "text",
     text: input.finalTextAnswers
-      ? "New messages in a channel conversation. Your final text answers them. If they reach you while you are still working, answer them first, in text, before your next tool call: Studio sends that text at once, so go on with the work after it and don't repeat it at the end. Read more of the conversation with CHANNELS_MESSAGE_LIST."
+      ? "New messages in a channel conversation. Only what you send with CHANNELS_ACTION_SEND reaches the founder, in their language: your text reaches nobody. Ask a question there too, with its [opção] lines, not with user_ask. If they reach you while you are still working, answer them right away, before your next tool call, then go on with the work. Read more of the conversation with CHANNELS_MESSAGE_LIST."
       : "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
   };
   return [...input.instruction, intro, ...(event?.parts ?? [])];
