@@ -210,6 +210,20 @@ describe("connections of Dex's runs in a founder's direct chat", () => {
     expect(await reaches(await morning(), null)).toEqual([connection]);
   });
 
+  test("a turn the channel_message row migration 323 kept started still does", async () => {
+    const dexDm = await dm();
+    const copy = await triggerOf(dexDm);
+    const legacy = await automations.addTrigger({
+      automation_id: dexDm.id,
+      type: "channel_message",
+      params: JSON.stringify({
+        connection_ids: [copy.connection_id],
+        ...JSON.parse(copy.params ?? "{}"),
+      }),
+    });
+    expect(await reaches(dexDm, legacy.id)).toEqual([connection]);
+  });
+
   test("still do after a person renamed and edited them, and never an excluded connection", async () => {
     const runs: [Automation, string | null][] = [
       [await dm(), (await triggerOf(await dm())).id],
@@ -235,12 +249,14 @@ describe("connections of Dex's runs in a founder's direct chat", () => {
   });
 
   test("a person's automation, though shaped and named as Dex's, reaches none", async () => {
-    const params = (await triggerOf(await dm())).params;
+    const dexTrigger = await triggerOf(await dm());
     const own = await automationBy(FOUNDER);
     const trigger = await automations.addTrigger({
       automation_id: own.id,
-      type: "channel_message",
-      params,
+      type: "channel_trigger",
+      connection_id: dexTrigger.connection_id,
+      event_type: dexTrigger.event_type,
+      params: dexTrigger.params,
     });
     expect(await reaches(own, trigger.id)).toEqual([]);
     expect(await reaches(own, null)).toEqual([]);
@@ -271,21 +287,25 @@ describe("connections of Dex's runs in a founder's direct chat", () => {
   });
 
   test("a trigger of Dex's on other chats, or on a channel that is not the founder's, reaches none", async () => {
-    const config = JSON.parse((await triggerOf(await dm())).params ?? "{}");
+    const dexTrigger = await triggerOf(await dm());
+    const config = JSON.parse(dexTrigger.params ?? "{}");
     const elsewhere = await channelOver(await number(), DEX);
     const persons = await channelOver(source, FOUNDER);
-    for (const change of [
-      { thread_id: undefined },
-      { conversation_ids: [CHAT, "group-1"] },
-      { conversation_ids: undefined },
-      { connection_ids: [elsewhere] },
-      { connection_ids: [persons] },
-      { connection_ids: [source] },
-    ]) {
+    const theirs = dexTrigger.connection_id;
+    for (const [change, connectionId] of [
+      [{ thread_id: undefined }, theirs],
+      [{ conversation_ids: [CHAT, "group-1"] }, theirs],
+      [{ conversation_ids: undefined }, theirs],
+      [{}, elsewhere],
+      [{}, persons],
+      [{}, source],
+    ] as const) {
       const automation = await automationBy(DEX);
       const trigger = await automations.addTrigger({
         automation_id: automation.id,
-        type: "channel_message",
+        type: "channel_trigger",
+        connection_id: connectionId,
+        event_type: "message",
         params: JSON.stringify({ ...config, ...change }),
       });
       expect(await reaches(automation, trigger.id)).toEqual([]);

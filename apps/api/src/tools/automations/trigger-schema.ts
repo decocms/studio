@@ -13,8 +13,10 @@ export const AutomationTriggerTypeSchema = z.enum([
   "jira_transition",
   "github_pull_request",
   "alert_opened",
+  // Taken as input only: AUTOMATION_TRIGGER_ADD stores it as
+  // `channel_trigger` rows on `message`.
   "channel_message",
-  "channel_event",
+  "channel_trigger",
 ]);
 
 // tools is an allowlist of tool names, stored as JSON text; bound it.

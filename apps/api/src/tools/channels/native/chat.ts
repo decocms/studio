@@ -28,7 +28,7 @@ import type { StudioContext } from "@/core/studio-context";
 import type { NativeCredential } from "@/storage/channel-credentials";
 import type { ChannelEvent, ChannelMessage } from "@/storage/channels";
 import type { ActionInventory, ActionSpec } from "../action-binding";
-import { MESSAGE_EVENT } from "../events";
+import { MESSAGE_EVENT } from "../trigger-events";
 import { ChannelRefusal } from "../refusal";
 import type {
   ChannelProvider,

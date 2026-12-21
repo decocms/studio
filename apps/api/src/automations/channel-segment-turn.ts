@@ -1,5 +1,5 @@
 /**
- * A `channel_message` segment's turn: what its debounce starts. Each message
+ * A channel segment's turn: what its debounce starts. Each message
  * a trigger takes is placed in its segment and debounced there
  * (`debounceSegmentTurn`, DBOS's `Debouncer` keyed by the segment): a burst
  * is one quiet period (`quiet_ms` after the newest message, at most
@@ -39,6 +39,7 @@ import type {
   ChannelMessageTriggerConfig,
   DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
+import { referencedTriggerConfig } from "@decocms/shared/automations/channel-trigger";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
@@ -68,7 +69,6 @@ import { buildStreamRequest } from "./build-stream-request";
 import {
   channelMessageConfig,
   channelMessageDispatch,
-  messageStarterConfig,
   offerIngestedMessages,
   type SegmentDebounce,
   type SegmentTurnInput,
@@ -262,7 +262,7 @@ export async function deliverTurn(
   const trigger = segment.triggerId
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
-  const config = trigger ? messageStarterConfig(trigger) : null;
+  const config = trigger ? referencedTriggerConfig(trigger) : null;
   if (!automation?.active || automation.system_key || !trigger || !config) {
     // Nobody to run it: what was said is dropped, not kept for later.
     await noticeDropped(rt, input, segment, through.id);
@@ -470,7 +470,7 @@ async function takeStep(segmentId: string): Promise<TakenTurn | null> {
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
   const maxAgeS =
-    (trigger ? messageStarterConfig(trigger) : null)?.max_age_s ??
+    (trigger ? referencedTriggerConfig(trigger) : null)?.max_age_s ??
     DEFAULT_MAX_AGE_S;
   return rt.segments.take(
     segmentId,

@@ -103,9 +103,10 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
     });
     const trigger = await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: "chan_v",
+      event_type: "message",
       params: JSON.stringify({
-        connection_ids: ["chan_v"],
         conversation_ids: [CHAT],
         thread_id: thread,
         segmentation: { idle_gap_s: null },

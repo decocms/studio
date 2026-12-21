@@ -109,9 +109,9 @@ export type ChannelMessageTriggerConfig = z.infer<
 >;
 
 /**
- * The params of a `channel_event` trigger on `message`: the
- * `channel_message` config without `connection_ids`, since the trigger's
- * `connection_id` names its one connection.
+ * The params of a `channel_trigger` on `message`: the config above without
+ * `connection_ids`, since the trigger's `connection_id` names its one
+ * connection.
  */
 export const ChannelMessageEventParamsSchema =
   ChannelMessageTriggerConfigSchema.omit({ connection_ids: true });

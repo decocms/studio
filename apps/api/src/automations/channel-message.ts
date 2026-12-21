@@ -1,10 +1,9 @@
 /**
- * `channel_message` starters, after a batch is stored: every source writes
- * through the same ingestion (a worker's route, Jira, the hub forwarder),
- * and the messages a batch stored for the first time are offered to the
- * org's `channel_message` triggers, and to its `channel_event` triggers on
- * `message`, which read as one narrowed to their connection
- * (`messageStarterConfig`). A message a trigger's filter accepts is
+ * Message starters, after a batch is stored: every source writes through
+ * the same ingestion (a worker's route, Jira, the hub forwarder), and the
+ * messages a batch stored for the first time are offered to the org's
+ * `channel_trigger`s on `message`, each on one connection
+ * (`messageTriggerConfig`). A message a trigger's filter accepts is
  * claimed once per trigger (`claimTriggerFire`, so the real-time route and
  * the forwarder's later copy never both fire) and placed in its segment
  * (`segmentMessage`, one Studio thread per segment) in one transaction, and
@@ -25,13 +24,13 @@
  */
 
 import { createHash } from "node:crypto";
-import { CHANNEL_MESSAGE_EVENT } from "@decocms/shared/automations/channel-event";
 import {
   type ChannelMessageTriggerConfig,
   ChannelMessageTriggerConfigSchema,
   channelMessageMatches,
   type DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
+import { messageTriggerConfig } from "@decocms/shared/automations/channel-trigger";
 import type { AutomationsStorage } from "@/storage/automations";
 import type {
   ChannelSegmentsStorage,
@@ -145,8 +144,8 @@ type Store = Pick<ChannelMessageDeps, "automations" | "segments">;
 
 type ChannelTrigger = AutomationTrigger & { automation: Automation };
 
-/** The trigger's config with its defaults, or null when what is stored
- *  doesn't parse. */
+/** A message trigger's stored params with their defaults, or null when
+ *  they don't parse. */
 export function channelMessageConfig(
   params: string | null,
 ): ChannelMessageTriggerConfig | null {
@@ -163,37 +162,8 @@ export function channelMessageConfig(
 }
 
 /**
- * A message starter's config, the same for both of its trigger types: a
- * `channel_message` trigger's params, or a `channel_event` trigger's on
- * `message`, narrowed to its `connection_id`. Null when what is stored
- * doesn't parse, or the trigger doesn't start on messages.
- */
-export function messageStarterConfig(
-  trigger: Pick<
-    AutomationTrigger,
-    "type" | "connection_id" | "event_type" | "params"
-  >,
-): ChannelMessageTriggerConfig | null {
-  if (trigger.type === "channel_message") {
-    return channelMessageConfig(trigger.params);
-  }
-  if (
-    trigger.type !== "channel_event" ||
-    trigger.event_type !== CHANNEL_MESSAGE_EVENT ||
-    !trigger.connection_id
-  ) {
-    return null;
-  }
-  const config = channelMessageConfig(trigger.params);
-  // Its connection is `connection_id`; params can't widen it.
-  if (!config || config.connection_ids) return null;
-  return { ...config, connection_ids: [trigger.connection_id] };
-}
-
-/**
- * Of these virtual connections, the ids a `channel_message` trigger of their
- * organization may take messages from (one not narrowed to other
- * connections), read for all their organizations in one query.
+ * Of these virtual connections, the ids a message trigger of their
+ * organization is on, read for all their organizations in one query.
  */
 export async function listeningConnections(
   automations: Pick<AutomationsStorage, "findActiveChannelMessageTriggers">,
@@ -209,8 +179,7 @@ export async function listeningConnections(
         if (t.automation.organization_id !== virtual.organizationId) {
           return false;
         }
-        const ids = messageStarterConfig(t)?.connection_ids;
-        return !ids || ids.includes(virtual.id);
+        return !!messageTriggerConfig(t)?.connection_ids?.includes(virtual.id);
       })
     ) {
       heard.add(virtual.id);
@@ -223,7 +192,7 @@ const conversationRef = (connectionId: string, conversationId: string) =>
   `${connectionId}\u0000${conversationId}`;
 
 /**
- * Offer a batch's new messages to the org's `channel_message` triggers and,
+ * Offer a batch's new messages to the org's message triggers and,
  * through each virtual connection over the connections holding them whose
  * key grants `events` (`deps.shares`), to the triggers of the organization
  * that added it: only the conversations that key reads, under the virtual
@@ -509,16 +478,16 @@ async function offer(
   for (const trigger of await deps.automations.findActiveChannelMessageTriggers(
     organizationId,
   )) {
-    const config = messageStarterConfig(trigger);
+    const config = messageTriggerConfig(trigger);
     if (config?.addressed === "any") {
       console.warn(
-        `[automations] ${trigger.type} trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
+        `[automations] message trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
       );
     } else if (config) {
       triggers.push({ trigger, config });
     } else {
       console.warn(
-        `[automations] ${trigger.type} trigger ${trigger.id} has a config that doesn't parse; skipped`,
+        `[automations] message trigger ${trigger.id} has a config that doesn't parse; skipped`,
       );
     }
   }

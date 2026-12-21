@@ -2184,8 +2184,10 @@ export type AutomationTriggerType =
   | "jira_transition"
   | "github_pull_request"
   | "alert_opened"
+  // Rows migration 323 copied to `channel_trigger` and kept for the rolling
+  // deploy; nothing selects them by type. A later migration deletes them.
   | "channel_message"
-  | "channel_event";
+  | "channel_trigger";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks

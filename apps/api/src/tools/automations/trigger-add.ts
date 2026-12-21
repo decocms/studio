@@ -18,20 +18,24 @@
  *   org's GitHub repositories, from the GitHub App webhook
  *   (`automations/github-pull-request.ts`). The repository must be among the
  *   org's `repositories`, linked through a GitHub account.
- * - Channel message triggers: run the automation on channel messages, one
- *   thread per segment of a conversation (`automations/channel-message.ts`).
- *   The config is validated and stored in `params`; the caller must read
- *   the channel connections it names, and a share key narrowed to some
- *   conversations must name them. `addressed: "any"` is refused until the
- *   dispatcher can tell the bot's own messages by author kind.
- * - Channel event triggers: run it on an event of one channel connection.
+ * - Channel triggers: run it on an event of one channel connection.
  *   `event_type` must be one its provider declares (CHANNELS_EVENT_LIST),
- *   and `params` must parse under that event's schema. A `message` trigger
- *   is a channel message trigger on that connection, checked the same way.
+ *   and `params` must parse under that event's schema; the caller must read
+ *   the connection, and a share key narrowed to some conversations must name
+ *   them. On `message`, the automation runs on the connection's messages,
+ *   one thread per segment of a conversation
+ *   (`automations/channel-message.ts`); `addressed: "any"` is refused until
+ *   the dispatcher can tell the bot's own messages by author kind.
+ * - `channel_message` is taken as input, as the earlier type was written:
+ *   its config, checked the same way, is stored as one `channel_trigger` on
+ *   `message` per connection its `connection_ids` names.
  */
 
-import { CHANNEL_MESSAGE_EVENT } from "@decocms/shared/automations/channel-event";
 import { ChannelMessageTriggerConfigSchema } from "@decocms/shared/automations/channel-message";
+import {
+  CHANNEL_MESSAGE_EVENT,
+  CHANNEL_TRIGGER,
+} from "@decocms/shared/automations/channel-trigger";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { builtinOwningStarter } from "../../automations/builtin";
 import { computeNextRunAt } from "../../automations/fire";
@@ -44,8 +48,9 @@ import {
   requireOrganization,
   type StudioContext,
 } from "../../core/studio-context";
+import type { AutomationTrigger } from "../../storage/types";
 import { readScopeOf } from "../channels";
-import { connectionEvents } from "../channels/provider";
+import { providerOf } from "../channels/provider";
 import { configureTriggerOnMcp } from "./configure-trigger";
 import { webhookPermissionResource, webhookUrl } from "./webhook-trigger";
 import {
@@ -163,31 +168,37 @@ const issuesOf = (error: z.ZodError) =>
     .map((i) => `${i.path.join(".") || "params"}: ${i.message}`)
     .join("; ");
 
+/** A `channel_trigger` row to add. */
+interface ChannelTriggerRow {
+  connection_id: string;
+  event_type: string;
+  /** As written, without the defaults: a later default change reaches the
+   *  triggers that didn't set it. */
+  params: string;
+}
+
+interface ChannelTriggerInput {
+  connection_id?: string;
+  event_type?: string;
+  params?: Record<string, unknown>;
+  channel_message?: Record<string, unknown>;
+}
+
 /**
- * A channel_event trigger's params, checked: its connection is one of this
- * org's that the caller reads, its provider declares `event_type`, and
- * `params` parse under that event's schema. Returned as written, without
- * the defaults, as a channel_message config is stored.
+ * A `channel_trigger`, checked: its connection is one of this org's that
+ * the caller reads, its provider declares `event_type`, and `params` parse
+ * under that event's schema.
  */
-async function checkChannelEvent(
+async function checkChannelTrigger(
   ctx: StudioContext,
   organizationId: string,
-  input: {
-    connection_id?: string;
-    event_type?: string;
-    params?: Record<string, unknown>;
-    channel_message?: unknown;
-  },
-): Promise<Record<string, unknown>> {
+  input: ChannelTriggerInput,
+): Promise<ChannelTriggerRow> {
   if (!input.connection_id || !input.event_type) {
-    throw new Error(
-      "A channel_event trigger needs connection_id and event_type",
-    );
+    throw new Error("A channel_trigger needs connection_id and event_type");
   }
   if (input.channel_message) {
-    throw new Error(
-      "A channel_event trigger takes its event's params in `params`",
-    );
+    throw new Error("A channel_trigger takes its event's params in `params`");
   }
   const [connection] = await readableConnections(ctx, organizationId, [
     input.connection_id,
@@ -214,18 +225,13 @@ async function checkChannelEvent(
       conversation_ids: named,
     });
   }
-  const events = connectionEvents(connection);
+  const { events } = providerOf(connection.source);
   const event = events.find((e) => e.type === input.event_type);
   if (!event) {
     throw new Error(
       `Channel connection ${input.connection_id} has no event '${input.event_type}': it has ${
         events.map((e) => e.type).join(", ") || "none"
       } (CHANNELS_EVENT_LIST)`,
-    );
-  }
-  if (event.emitted === false) {
-    throw new Error(
-      `Channel connection ${input.connection_id} doesn't emit '${input.event_type}' yet`,
     );
   }
   const written = input.params ?? {};
@@ -243,7 +249,57 @@ async function checkChannelEvent(
       "A message trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
     );
   }
-  return written;
+  return {
+    connection_id: input.connection_id,
+    event_type: input.event_type,
+    params: JSON.stringify(written),
+  };
+}
+
+/**
+ * A `channel_message` input, the earlier trigger type, checked as before:
+ * the `channel_trigger` rows on `message` it is stored as, one per
+ * connection its `connection_ids` names, each with the rest of its config.
+ */
+async function channelMessageRows(
+  ctx: StudioContext,
+  organizationId: string,
+  input: ChannelTriggerInput,
+): Promise<ChannelTriggerRow[]> {
+  const written = input.channel_message ?? {};
+  const parsed = ChannelMessageTriggerConfigSchema.safeParse(written);
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid channel_message config: ${parsed.error.issues
+        .map((i) => `${i.path.join(".") || "config"}: ${i.message}`)
+        .join("; ")}`,
+    );
+  }
+  if (input.params || input.event_type || input.connection_id) {
+    throw new Error(
+      "A channel_message trigger takes its config in `channel_message`",
+    );
+  }
+  if (parsed.data.addressed === "any") {
+    throw new Error(
+      "A channel_message trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
+    );
+  }
+  const connectionIds = parsed.data.connection_ids;
+  if (!connectionIds) {
+    throw new Error(
+      "A channel_message trigger names its connections in connection_ids: a message trigger is on one connection (channel_trigger)",
+    );
+  }
+  await assertReadsChannels(ctx, organizationId, parsed.data);
+  const rest = { ...written };
+  delete rest.connection_ids;
+  const params = JSON.stringify(rest);
+  return [...new Set(connectionIds)].map((connectionId) => ({
+    connection_id: connectionId,
+    event_type: CHANNEL_MESSAGE_EVENT,
+    params,
+  }));
 }
 
 export const AUTOMATION_TRIGGER_ADD = defineTool({
@@ -265,23 +321,23 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "opens, with the alert (id, source, rule, subjectId, title, body, link, " +
     "createdAt) in the run's message; `params` optionally filters on those " +
     "fields, " +
-    'e.g. {"rule":"cancel_spike"}. A channel_message trigger runs it on ' +
-    "channel messages, one chat per segment of a conversation (a platform " +
-    "thread, a reply chain, or messages less than `idle_gap_s` apart); a " +
-    "burst becomes one turn, and turns of a segment queue on its chat, " +
-    "never in parallel. Its `channel_message` config (all optional): " +
-    "connection_ids, conversation_ids, label_value_ids, addressed " +
+    'e.g. {"rule":"cancel_spike"}. A channel_trigger runs it on an event ' +
+    "of one channel connection (`connection_id`): `event_type` is one of " +
+    "the events CHANNELS_EVENT_LIST shows for it, and `params` follow that " +
+    "event's schema. On `message` it runs on the connection's messages, one " +
+    "chat per segment of a conversation (a platform thread, a reply chain, " +
+    "or messages less than `idle_gap_s` apart); a burst becomes one turn, " +
+    "and turns of a segment queue on its chat, never in parallel. Its " +
+    "params (all optional): conversation_ids, label_value_ids, addressed " +
     '("addressed" default: a DM, mention or reply to the account; ' +
     '"mention_or_reply"; "any" is not accepted yet), author {ids}, text {contains}, ' +
     "message_kinds, max_age_s (300), segmentation {native_threads, " +
     "follow_replies, idle_gap_s (2700, null never splits), scope " +
     '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
     '(10000)}, delivery ("queue"|"live_or_queue"), ' +
-    "per_conversation_per_minute (6). A channel_event trigger runs it on an " +
-    "event of one channel connection (`connection_id`): `event_type` is one " +
-    "of the events CHANNELS_EVENT_LIST shows for it, and `params` follow " +
-    "that event's schema. A `message` event takes the channel_message " +
-    "config above without connection_ids, and runs the same way.",
+    "per_conversation_per_minute (6). A channel_message trigger takes the " +
+    "same config in `channel_message`, with connection_ids, and is added " +
+    "as one channel_trigger on message per connection.",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -299,7 +355,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       .record(z.string(), z.unknown())
       .optional()
       .describe(
-        "Text values, except on a channel_event trigger: its event's params.",
+        "Text values, except on a channel_trigger: its event's params.",
       ),
     column_key: BoardColumnKeySchema.optional().describe(
       "For board_column_transition: the board column a card enters.",
@@ -317,8 +373,8 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       .record(z.string(), z.unknown())
       .optional()
       .describe(
-        "For channel_message: its config (see the description); omitted " +
-          "uses every default.",
+        "For channel_message: its config (see the description), with " +
+          "connection_ids.",
       ),
   }),
   outputSchema: z.object({
@@ -335,6 +391,9 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       })
       .nullable()
       .optional(),
+    // A channel_message naming several connections adds one trigger each:
+    // all of them, `id` the first.
+    trigger_ids: z.array(z.string()).optional(),
   }),
   handler: async (input, ctx) => {
     requireAuth(ctx);
@@ -358,64 +417,65 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       throw new Error(`This starter belongs to the built-in ${owner} for now.`);
     }
 
-    // A channel_event trigger's params are its event's; a channel_message
-    // trigger takes none (its config is `channel_message`); every other
-    // trigger's are text.
+    // A channel trigger's params are its event's (a channel_message input
+    // has its config in `channel_message`), and it is stored as
+    // `channel_trigger` rows; every other trigger's params are text.
     if (
       automation.tool_call &&
-      input.type === "channel_event" &&
-      input.event_type === CHANNEL_MESSAGE_EVENT
+      (input.type === "channel_message" ||
+        (input.type === CHANNEL_TRIGGER &&
+          input.event_type === CHANNEL_MESSAGE_EVENT))
     ) {
       throw new Error(
         "A tool-call automation can't answer channel messages; they need an agent.",
       );
     }
-    const channelEventParams =
-      input.type === "channel_event"
-        ? await checkChannelEvent(ctx, organization.id, input)
-        : null;
+    if (input.channel_message && input.type !== "channel_message") {
+      throw new Error("channel_message is for channel_message triggers");
+    }
+    if (input.type === "channel_message" || input.type === CHANNEL_TRIGGER) {
+      const rows =
+        input.type === "channel_message"
+          ? await channelMessageRows(ctx, organization.id, input)
+          : [await checkChannelTrigger(ctx, organization.id, input)];
+      const added: AutomationTrigger[] = [];
+      try {
+        for (const row of rows) {
+          added.push(
+            await ctx.storage.automations.addTrigger({
+              automation_id: input.automation_id,
+              type: CHANNEL_TRIGGER,
+              ...row,
+            }),
+          );
+        }
+      } catch (err) {
+        for (const trigger of added) {
+          await ctx.storage.automations.removeTrigger(
+            trigger.id,
+            trigger.automation_id,
+          );
+        }
+        throw err;
+      }
+      const [first] = added;
+      if (!first) throw new Error("No channel trigger added");
+      return {
+        id: first.id,
+        automation_id: first.automation_id,
+        type: first.type,
+        created_at: first.created_at,
+        webhook: null,
+        ...(added.length > 1 ? { trigger_ids: added.map((t) => t.id) } : {}),
+      };
+    }
     let params: Record<string, string> | undefined;
-    if (
-      input.params &&
-      input.type !== "channel_event" &&
-      input.type !== "channel_message"
-    ) {
+    if (input.params) {
       const text = TextParamsSchema.safeParse(input.params);
       if (!text.success) {
         throw new Error(`${input.type} trigger params take text values`);
       }
       params = text.data;
-    }
-
-    if (input.type === "channel_message") {
-      if (automation.tool_call) {
-        throw new Error(
-          "A tool-call automation can't answer channel messages; they need an agent.",
-        );
-      }
-      const parsed = ChannelMessageTriggerConfigSchema.safeParse(
-        input.channel_message ?? {},
-      );
-      if (!parsed.success) {
-        throw new Error(
-          `Invalid channel_message config: ${parsed.error.issues
-            .map((i) => `${i.path.join(".") || "config"}: ${i.message}`)
-            .join("; ")}`,
-        );
-      }
-      if (input.params || input.event_type || input.connection_id) {
-        throw new Error(
-          "A channel_message trigger takes its config in `channel_message`",
-        );
-      }
-      if (parsed.data.addressed === "any") {
-        throw new Error(
-          "A channel_message trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
-        );
-      }
-      await assertReadsChannels(ctx, organization.id, parsed.data);
-    } else if (input.channel_message) {
-      throw new Error("channel_message is for channel_message triggers");
     }
 
     if (input.type === "cron") {
@@ -572,26 +632,12 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       automation_id: input.automation_id,
       type: input.type,
       cron_expression: input.type === "cron" ? input.cron_expression : null,
-      connection_id:
-        input.type === "event" || input.type === "channel_event"
-          ? input.connection_id
-          : null,
+      connection_id: input.type === "event" ? input.connection_id : null,
       event_type:
-        input.type === "event" ||
-        input.type === "github_pull_request" ||
-        input.type === "channel_event"
+        input.type === "event" || input.type === "github_pull_request"
           ? input.event_type
           : null,
-      // What was written, not the defaults: a later default change reaches
-      // the triggers that didn't set it.
-      params:
-        input.type === "channel_message"
-          ? JSON.stringify(input.channel_message ?? {})
-          : channelEventParams
-            ? JSON.stringify(channelEventParams)
-            : params
-              ? JSON.stringify(params)
-              : null,
+      params: params ? JSON.stringify(params) : null,
       next_run_at: nextRunAt?.toISOString() ?? null,
       column_key:
         input.type === "board_column_transition"

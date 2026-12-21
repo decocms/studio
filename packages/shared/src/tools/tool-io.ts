@@ -1101,8 +1101,6 @@ export interface StudioToolIO {
         type: string;
         label: string;
         description: string;
-        exclusive: boolean;
-        emitted: boolean;
         params_schema: unknown;
       }[];
     };
@@ -8356,7 +8354,7 @@ export interface StudioToolIO {
             | "github_pull_request"
             | "alert_opened"
             | "channel_message"
-            | "channel_event";
+            | "channel_trigger";
           cron_expression: string | null;
           connection_id: string | null;
           event_type: string | null;
@@ -8445,7 +8443,7 @@ export interface StudioToolIO {
         | "github_pull_request"
         | "alert_opened"
         | "channel_message"
-        | "channel_event";
+        | "channel_trigger";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
       event_type?: string | undefined;
@@ -8488,9 +8486,10 @@ export interface StudioToolIO {
         | "github_pull_request"
         | "alert_opened"
         | "channel_message"
-        | "channel_event";
+        | "channel_trigger";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
+      trigger_ids?: string[] | undefined;
     };
   };
   AUTOMATION_TRIGGER_REMOVE: {

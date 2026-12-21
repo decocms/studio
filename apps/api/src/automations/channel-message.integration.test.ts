@@ -1,9 +1,9 @@
 /**
- * Real-Postgres coverage for `channel_message` triggers: which messages a
- * trigger takes (filter, age, claim, rate), the segment each joins, and the
- * pump each burst opens, and the hardening around them (own-account and
- * future messages, caps, arrival order, pruning, the conversation a run on a
- * segment's thread is pinned to). The pump's enqueue is the one boundary
+ * Real-Postgres coverage for message triggers (`channel_trigger` on
+ * `message`): which messages a trigger takes (filter, age, claim, rate), the
+ * segment each joins, and the pump each burst opens, and the hardening
+ * around them (own-account and future messages, caps, arrival order,
+ * pruning, the conversation a run on a segment's thread is pinned to). The pump's enqueue is the one boundary
  * replaced: it records the pump instead of starting a DBOS workflow.
  */
 
@@ -97,7 +97,7 @@ const MINUTE = 60_000;
 /** Nothing placed in these tests is too old to take. */
 const LONG_AGO = new Date(0);
 
-describe("channel_message triggers (real Postgres)", () => {
+describe("message triggers (real Postgres)", () => {
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
@@ -146,7 +146,11 @@ describe("channel_message triggers (real Postgres)", () => {
     return created.connection;
   };
 
-  const trigger = async (config: Record<string, unknown> = {}) => {
+  /** An automation with a message trigger on `connectionId`. */
+  const trigger = async (
+    connectionId: string,
+    config: Record<string, unknown> = {},
+  ) => {
     const automation = await automations.create({
       organization_id: ORG,
       name: "On channel messages",
@@ -157,7 +161,9 @@ describe("channel_message triggers (real Postgres)", () => {
     });
     return automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: connectionId,
+      event_type: "message",
       params: JSON.stringify(config),
     });
   };
@@ -192,7 +198,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("a burst in one conversation opens one segment and one pump", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const base = Date.now();
     for (let i = 1; i <= 5; i++) {
       await dispatch(
@@ -211,7 +217,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("two platform threads are two segments, two pumps", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const base = Date.now();
     await dispatch(
       [
@@ -227,7 +233,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("what arrives after a turn was delivered opens exactly one next pump", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
     const [first] = pumps;
@@ -250,7 +256,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("an idle gap starts a new segment; a reply to the old one continues it", async () => {
     const connection = await connect();
-    await trigger({ segmentation: { idle_gap_s: 600 } });
+    await trigger(connection.id, { segmentation: { idle_gap_s: 600 } });
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
     await dispatch(
@@ -272,7 +278,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("takes each message once per trigger", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const base = Date.now();
     const message = inserted(connection.id, "m-1", base, 0);
     await dispatch([message], base);
@@ -295,7 +301,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("claims and places a message in one transaction: a placement that fails leaves no claim, and the next offer takes it", async () => {
     const connection = await connect();
-    const { id: triggerId } = await trigger();
+    const { id: triggerId } = await trigger(connection.id);
     let fail = true;
     class PlaceFails extends ChannelSegmentsStorage {
       override async place(
@@ -351,7 +357,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("skips old messages, unaddressed ones, and those past the rate", async () => {
     const connection = await connect();
-    await trigger({ per_conversation_per_minute: 2 });
+    await trigger(connection.id, { per_conversation_per_minute: 2 });
     const base = Date.now();
     await dispatch(
       [
@@ -379,9 +385,9 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("never takes a built-in's or an inactive automation's trigger", async () => {
     const connection = await connect();
-    const off = await trigger();
+    const off = await trigger(connection.id);
     await automations.update(off.automation_id, ORG, { active: false });
-    const builtin = await trigger();
+    const builtin = await trigger(connection.id);
     await sql`UPDATE automations SET system_key = 'dex_channels'
       WHERE id = ${builtin.automation_id}`.execute(database.db);
     const base = Date.now();
@@ -391,7 +397,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("ingestion offers only what a batch stored first, with the message's text", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const message = (id: string, extra: Record<string, unknown> = {}) =>
       ({
         type: "message.upsert",
@@ -429,7 +435,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("a message stored first without saying it is addressed is offered when a later copy says it is, once", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const at = new Date();
     const message = (addressed: boolean | undefined, id = "m-1", ts = at) =>
       ({
@@ -513,7 +519,8 @@ describe("channel_message triggers (real Postgres)", () => {
       ["thrd_other_org", null],
       ["thrd_missing", null],
     ] as const;
-    for (const [threadId] of cases) await trigger({ thread_id: threadId });
+    for (const [threadId] of cases)
+      await trigger(connection.id, { thread_id: threadId });
 
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
@@ -530,7 +537,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("a segment left without a thread takes the trigger's once it exists, and keeps a bound one", async () => {
     const connection = await connect();
-    await trigger({
+    await trigger(connection.id, {
       thread_id: "thrd_late",
       segmentation: { idle_gap_s: null },
     });
@@ -582,7 +589,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("a segment keeps the first thread bound to it, and moves its delivery forward only", async () => {
     const connection = await connect();
-    const { automation_id } = await trigger();
+    const { automation_id } = await trigger(connection.id);
     const automation = await automations.findById(automation_id, ORG);
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
@@ -651,14 +658,15 @@ describe("channel_message triggers (real Postgres)", () => {
       virtual_mcp_id: "vir_org_1",
     });
     const config = {
-      connection_ids: ["chan_v"],
       conversation_ids: ["5511999990000@s.whatsapp.net"],
       thread_id: thread,
       segmentation: { idle_gap_s: null },
     };
     const dm = await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: "chan_v",
+      event_type: "message",
       params: JSON.stringify(config),
     });
     await database.db
@@ -911,7 +919,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("skips what the connection's own account wrote", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const base = Date.now();
     await dispatch(
       [
@@ -928,11 +936,11 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("skips a message dated ahead of now, and a trigger on every message", async () => {
     const connection = await connect();
-    await trigger({ addressed: "any" });
+    await trigger(connection.id, { addressed: "any" });
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
     expect(pumps).toEqual([]);
-    await trigger();
+    await trigger(connection.id);
     await dispatch(
       [inserted(connection.id, "m-2", base, 10 * MINUTE)],
       base + 1000,
@@ -944,7 +952,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("counts the per-conversation rate under the placement lock", async () => {
     const connection = await connect();
-    await trigger({ per_conversation_per_minute: 2 });
+    await trigger(connection.id, { per_conversation_per_minute: 2 });
     const base = Date.now();
     await Promise.all(
       [1, 2, 3, 4, 5].map((i) =>
@@ -957,7 +965,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("delivers a late copy dated before what was delivered", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-2", base, 2000)], base + 2000);
     const [pump] = pumps;
@@ -973,7 +981,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("caps the new segments of an automation in an hour", async () => {
     const connection = await connect();
-    await trigger();
+    await trigger(connection.id);
     const capped = new ChannelSegmentsStorage(database.db, {
       ...CHANNEL_SEGMENT_CAPS,
       newSegmentsPerAutomationPerHour: 2,
@@ -998,7 +1006,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("claims each turn once, within the segment's, automation's and org's hourly caps", async () => {
     const connection = await connect();
-    const { automation_id } = await trigger();
+    const { automation_id } = await trigger(connection.id);
     const capped = new ChannelSegmentsStorage(database.db, {
       ...CHANNEL_SEGMENT_CAPS,
       turnsPerSegmentPerHour: 2,
@@ -1041,7 +1049,7 @@ describe("channel_message triggers (real Postgres)", () => {
 
   it("prunes a conversation's segments idle past the retention", async () => {
     const connection = await connect();
-    await trigger({ segmentation: { idle_gap_s: 600 } });
+    await trigger(connection.id, { segmentation: { idle_gap_s: 600 } });
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base, 0)], base);
     const [old] = pumps;
@@ -1060,11 +1068,11 @@ describe("channel_message triggers (real Postgres)", () => {
 /**
  * A conversation shared with another organization through a share key
  * (a virtual connection there): a message ingested under the source
- * connection starts that organization's `channel_message` triggers, under
- * the virtual connection's id, only when the key grants `events` and reads
+ * connection starts that organization's message triggers on the virtual
+ * connection, only when the key grants `events` and reads
  * the conversation; and the pump reads the messages through the key.
  */
-describe("channel_message triggers through a shared channel (real Postgres)", () => {
+describe("message triggers through a shared channel (real Postgres)", () => {
   const SOURCE_ORG = "org_1";
   const SHARED_ORG = "org_456";
   const OTHER_ORG = "org_123";
@@ -1284,8 +1292,11 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     return { connectionId: created.id, plain };
   };
 
+  /** An automation of `organizationId` with a message trigger on
+   *  `connectionId`. */
   const trigger = async (
     organizationId: string,
+    connectionId: string,
     config: Record<string, unknown> = {},
   ) => {
     const automation = await automations.create({
@@ -1298,7 +1309,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     });
     return automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: connectionId,
+      event_type: "message",
       params: JSON.stringify(config),
     });
   };
@@ -1329,9 +1342,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   it("starts the sharing org's trigger, only for what its key reads and only with events", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
-    await share(OTHER_ORG, connection.id, labelValueId, false);
-    await trigger(SHARED_ORG);
-    await trigger(OTHER_ORG);
+    const other = await share(OTHER_ORG, connection.id, labelValueId, false);
+    await trigger(SHARED_ORG, shared.connectionId);
+    await trigger(OTHER_ORG, other.connectionId);
 
     await ingest(connection.id, [
       ["m-in", "group-1"],
@@ -1354,9 +1367,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
 
   it("the source org's own triggers still fire, once each, beside the shared one", async () => {
     const { connection, labelValueId } = await source();
-    await share(SHARED_ORG, connection.id, labelValueId, true);
-    await trigger(SOURCE_ORG);
-    await trigger(SHARED_ORG);
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SOURCE_ORG, connection.id);
+    await trigger(SHARED_ORG, shared.connectionId);
     await ingest(connection.id, [["m-1", "group-1"]]);
     // The hub forwarder's later copy stores nothing new.
     await ingest(connection.id, [["m-1", "group-1"]]);
@@ -1381,9 +1394,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       true,
     );
     const narrowed = await share(THIRD_ORG, connection.id, labelValueId, true);
-    await trigger(SHARED_ORG);
-    // Narrowed to another connection: it can't take this one's messages.
-    await trigger(THIRD_ORG, { connection_ids: ["chan_elsewhere"] });
+    await trigger(SHARED_ORG, elsewhere.connectionId);
+    // On another connection: it can't take this one's messages.
+    await trigger(THIRD_ORG, "chan_elsewhere");
 
     await ingest(connection.id, [["m-1", "group-1"]]);
 
@@ -1393,11 +1406,11 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(verified).not.toContain(narrowed.plain);
   });
 
-  it("an org with two shares of the conversation takes each message once", async () => {
+  it("an org with two shares of the conversation takes each message once on the one its trigger is on", async () => {
     const { connection, labelValueId } = await source();
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
     await share(SHARED_ORG, connection.id, labelValueId, true);
-    await share(SHARED_ORG, connection.id, labelValueId, true);
-    await trigger(SHARED_ORG);
+    await trigger(SHARED_ORG, shared.connectionId);
     await ingest(connection.id, [["m-1", "group-1"]]);
     expect(pumps).toHaveLength(1);
     expect(pumps[0]?.organizationId).toBe(SHARED_ORG);
@@ -1413,7 +1426,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       true,
       THIRD_ORG,
     );
-    await trigger(SHARED_ORG);
+    await trigger(SHARED_ORG, foreign.connectionId);
     await ingest(connection.id, [["m-1", "group-1"]]);
     expect(verified).toContain(foreign.plain);
     expect(pumps).toEqual([]);
@@ -1421,9 +1434,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
 
   it("never offers the account's own messages, so a reply through the share doesn't come back", async () => {
     const { connection, labelValueId } = await source();
-    await share(SHARED_ORG, connection.id, labelValueId, true);
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
     // Every message is addressed; "any" starts nothing (see the module doc).
-    await trigger(SHARED_ORG);
+    await trigger(SHARED_ORG, shared.connectionId);
     const account = connection.external_id.replace(/\D/g, "");
     await ingest(connection.id, [
       ["m-own", "group-1", connection.external_id],
@@ -1449,8 +1462,8 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       remove: [],
       visibility: "external",
     });
-    await share(SHARED_ORG, connection.id, labelValueId, true);
-    await trigger(SHARED_ORG);
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG, shared.connectionId);
     // As the hub forwards them: nothing says whom they're addressed to.
     const message = (id: string, conversationId: string, authorId?: string) =>
       ({
@@ -1506,7 +1519,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
   it("a key revoked between the message and its turn leaves nothing to read", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
-    await trigger(SHARED_ORG);
+    await trigger(SHARED_ORG, shared.connectionId);
     await ingest(connection.id, [["m-1", "group-1"]]);
     expect(pumps).toHaveLength(1);
     const target = {
@@ -1737,7 +1750,13 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
       database.db
         .selectFrom("automation_triggers as t")
         .innerJoin("automations as a", "a.id", "t.automation_id")
-        .select(["t.id", "t.params", "a.id as automation_id"])
+        .select([
+          "t.id",
+          "t.connection_id",
+          "t.event_type",
+          "t.params",
+          "a.id as automation_id",
+        ])
         .where("a.organization_id", "=", org)
         .where("a.created_by", "=", DEX)
         .executeTakeFirstOrThrow();
@@ -1855,7 +1874,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     const { mapped, say, dexTrigger } = await founderDm("5511999990002");
     // The founder's own automation on the chat takes none: it would answer
     // beside the worker when Dex's doesn't.
-    await trigger(SHARED_ORG, { connection_ids: [mapped.connectionId] });
+    await trigger(SHARED_ORG, mapped.connectionId);
     expect(await say("m-1", { handed_over: true })).toBe(1);
     expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
     // Dex's, edited out of its shape (no thread of its own now): it takes
@@ -1930,7 +1949,9 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     });
     const twinTrigger = await automations.addTrigger({
       automation_id: twin.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: dex.connection_id,
+      event_type: dex.event_type,
       params: dex.params ?? "{}",
     });
     await sql`UPDATE automation_triggers SET created_at = t.created_at
@@ -2245,8 +2266,8 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     expect(pumps).toEqual([]);
 
     const { connection, labelValueId } = await source();
-    await share(SHARED_ORG, connection.id, labelValueId, true);
-    await trigger(SHARED_ORG);
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    await trigger(SHARED_ORG, shared.connectionId);
     await ingest(connection.id, [["m-in", "group-1"]]);
     expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
   });
@@ -2334,10 +2355,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
         })
         .execute();
     }
-    await trigger(THIRD_ORG, {
-      connection_ids: [group.connectionId],
-      thread_id: own,
-    });
+    await trigger(THIRD_ORG, group.connectionId, { thread_id: own });
     for (const id of ["g-1", "g-2", "g-3"]) {
       // The last through the number's connection: a hand-over there, but
       // to an automation that isn't Dex's DM one.
@@ -2379,7 +2397,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     const { left, say } = await founderDm("5511999990007");
     // A person's automation in the org the account left, as before the
     // cutover code: the hub's copy reaches it.
-    await trigger(OTHER_ORG, { connection_ids: [left.connectionId] });
+    await trigger(OTHER_ORG, left.connectionId);
     expect(await say("m-1", {}, new Date())).toBeUndefined();
     expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
   });
@@ -2414,7 +2432,7 @@ describe("channel_message triggers through a shared channel (real Postgres)", ()
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
     const plain = await share(OTHER_ORG, connection.id, labelValueId, false);
-    await trigger(SHARED_ORG);
+    await trigger(SHARED_ORG, shared.connectionId);
     await ingest(connection.id, [["m-in", "group-1"]]);
     const [pump] = pumps;
 

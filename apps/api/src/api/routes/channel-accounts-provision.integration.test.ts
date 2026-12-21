@@ -552,11 +552,13 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         "a.virtual_mcp_id",
         "a.messages",
         "t.type",
+        "t.connection_id",
+        "t.event_type",
         "t.params",
         "t.created_at",
       ])
       .where("a.organization_id", "=", orgId)
-      .where("t.type", "=", "channel_message")
+      .where("t.type", "=", "channel_trigger")
       .execute();
   const labelValues = async () =>
     Number(
@@ -791,11 +793,12 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       active: true,
       created_by: DEX_ID,
       virtual_mcp_id: `decopilot_${founder.org_id}`,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: channel?.id,
+      event_type: "message",
       created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
-      connection_ids: [channel?.id],
       conversation_ids: [DM],
       thread_id: dmThreadId({
         bot: NUMBER,
@@ -917,9 +920,10 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     await provision();
     const [automation, ...others] = await automations(founder.org_id);
     expect(others).toEqual([]);
-    expect(automation).toMatchObject({ active: true, created_by: DEX_ID });
-    expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
-      connection_ids: [channel?.id],
+    expect(automation).toMatchObject({
+      active: true,
+      created_by: DEX_ID,
+      connection_id: channel?.id,
     });
   });
 

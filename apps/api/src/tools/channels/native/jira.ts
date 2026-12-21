@@ -44,7 +44,7 @@ import type {
   ActionScope,
   ActionSpec,
 } from "../action-binding";
-import { JIRA_EVENTS } from "../events";
+import { JIRA_EVENTS } from "../trigger-events";
 import type { ChannelProvider, ChannelTarget } from "../provider";
 import { ChannelRefusal } from "../refusal";
 import type { WorkerActor, WorkerTool } from "../worker";

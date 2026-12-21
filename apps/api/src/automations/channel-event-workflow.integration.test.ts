@@ -206,9 +206,10 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     });
     await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: connection.id,
+      event_type: "message",
       params: JSON.stringify({
-        connection_ids: [connection.id],
         debounce: { quiet_ms: QUIET_MS, max_wait_ms: 20_000 },
         ...trigger,
       }),

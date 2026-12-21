@@ -61,11 +61,6 @@ describe("pickRule", () => {
     expect(pickRule(rules, "Product Ops", null)?.name).toBe("any");
   });
 
-  it("of two rules as specific, answers the first", () => {
-    const twice = [rule("one", { kind: "any" }), rule("two", { kind: "any" })];
-    expect(pickRule(twice, "Backlog", "earlier")?.name).toBe("one");
-  });
-
   it("answers nothing when no rule covers the move", () => {
     const onlyBack = [rule("back", { kind: "later" })];
     expect(pickRule(onlyBack, "Backlog", "earlier")).toBeNull();

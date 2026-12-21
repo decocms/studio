@@ -102,7 +102,19 @@ describe("migration 321 — Dex's change request tools in founder orgs", () => {
       account: { channel: "whatsapp", accountId: phone },
     });
     if (added !== "added") throw new Error(`automation ${added}`);
+    await asBefore323();
   };
+
+  /** The DM automations' triggers as stored before migration 323, which is
+   *  what this migration read: `channel_message` rows naming their
+   *  connection. */
+  const asBefore323 = () =>
+    sql`UPDATE automation_triggers
+      SET type = 'channel_message',
+        params = (params::jsonb || jsonb_build_object(
+          'connection_ids', jsonb_build_array(connection_id)))::text,
+        connection_id = NULL, event_type = NULL
+      WHERE type = 'channel_trigger'`.execute(database.db);
 
   const extras = async () =>
     Object.fromEntries(

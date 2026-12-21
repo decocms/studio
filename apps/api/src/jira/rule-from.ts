@@ -11,7 +11,6 @@
  * was dropped through.
  */
 
-import { pickMostSpecific } from "@decocms/shared/automations/channel-event";
 import { z } from "zod";
 
 const MAX_STATUS_NAME_LENGTH = 200;
@@ -90,16 +89,17 @@ export function pickRule<R extends { from: RuleFrom }>(
   direction: Direction,
 ): R | null {
   const named = origin?.toLowerCase();
-  return pickMostSpecific(rules, ({ from }) => {
-    if (from.kind === "statuses") {
-      return named !== undefined &&
-        from.statuses.some((s) => s.toLowerCase() === named)
-        ? 0
-        : null;
-    }
-    if (from.kind === "any") return 2;
-    return from.kind === direction ? 1 : null;
-  });
+  return (
+    rules.find(
+      (r) =>
+        r.from.kind === "statuses" &&
+        named !== undefined &&
+        r.from.statuses.some((s) => s.toLowerCase() === named),
+    ) ??
+    (direction ? rules.find((r) => r.from.kind === direction) : undefined) ??
+    rules.find((r) => r.from.kind === "any") ??
+    null
+  );
 }
 
 /** `columns` is each board column's status ids, left to right. */

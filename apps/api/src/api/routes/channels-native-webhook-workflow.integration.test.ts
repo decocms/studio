@@ -276,9 +276,10 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     });
     await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: connection.id,
+      event_type: "message",
       params: JSON.stringify({
-        connection_ids: [connection.id],
         debounce: { quiet_ms: QUIET_MS, max_wait_ms: 5_000 },
       }),
     });

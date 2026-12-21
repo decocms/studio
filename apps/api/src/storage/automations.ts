@@ -11,7 +11,10 @@
  */
 
 import { type Kysely, sql } from "kysely";
-import { CHANNEL_MESSAGE_EVENT } from "@decocms/shared/automations/channel-event";
+import {
+  CHANNEL_MESSAGE_EVENT,
+  CHANNEL_TRIGGER,
+} from "@decocms/shared/automations/channel-trigger";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
 import type {
@@ -147,9 +150,9 @@ export interface AutomationsStorage {
   findActiveAlertOpenedTriggers(
     organizationId: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
-  /** Active message starters of the org's automations: `channel_message`
-   *  triggers and `channel_event` ones on `message`; never a built-in's.
-   *  One organization's, or several organizations' in one query. */
+  /** Active `channel_trigger`s on `message` of the org's automations;
+   *  never a built-in's. One organization's, or several organizations' in
+   *  one query. */
   findActiveChannelMessageTriggers(
     organizationId: string | string[],
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
@@ -305,6 +308,15 @@ function triggerFromDbRow(row: {
 // `automations as a` and need the full automation row reconstructed from
 // aliased columns. Keeping the alias list in one place means new automation
 // columns only need updating here.
+/**
+ * `channel_message` rows migration 323 copied to `channel_trigger` and kept
+ * for the rolling deploy: listed nowhere, so an automation doesn't show its
+ * message starter twice. `findTriggerById` still finds one, for what was
+ * stored before the copy (`referencedTriggerConfig`). A later migration
+ * deletes them.
+ */
+const LEGACY_MESSAGE_TRIGGER = "channel_message";
+
 const TRIGGER_JOIN_AUTOMATION_COLUMNS = [
   "a.id as a_id",
   "a.organization_id as a_organization_id",
@@ -431,7 +443,11 @@ class KyselyAutomationsStorage implements AutomationsStorage {
   ): Promise<AutomationWithTriggerInfo[]> {
     let query = this.db
       .selectFrom("automations as a")
-      .leftJoin("automation_triggers as t", "t.automation_id", "a.id")
+      .leftJoin("automation_triggers as t", (join) =>
+        join
+          .onRef("t.automation_id", "=", "a.id")
+          .on("t.type", "<>", LEGACY_MESSAGE_TRIGGER),
+      )
       .select([
         "a.id",
         "a.organization_id",
@@ -589,6 +605,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .selectFrom("automation_triggers")
       .selectAll()
       .where("automation_id", "=", automationId)
+      .where("type", "<>", LEGACY_MESSAGE_TRIGGER)
       .orderBy("created_at", "asc")
       .execute();
 
@@ -603,6 +620,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .selectFrom("automation_triggers")
       .selectAll()
       .where("automation_id", "in", automationIds)
+      .where("type", "<>", LEGACY_MESSAGE_TRIGGER)
       .orderBy("created_at", "asc")
       .execute();
 
@@ -763,15 +781,8 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "t.created_at",
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
-      .where((eb) =>
-        eb.or([
-          eb("t.type", "=", "channel_message"),
-          eb.and([
-            eb("t.type", "=", "channel_event"),
-            eb("t.event_type", "=", CHANNEL_MESSAGE_EVENT),
-          ]),
-        ]),
-      )
+      .where("t.type", "=", CHANNEL_TRIGGER)
+      .where("t.event_type", "=", CHANNEL_MESSAGE_EVENT)
       .where("a.organization_id", "in", orgs)
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)

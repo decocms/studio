@@ -197,9 +197,10 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     });
     const trigger = await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: connectionId,
+      event_type: "message",
       params: JSON.stringify({
-        connection_ids: [connectionId],
         conversation_ids: [CHAT],
         thread_id: threadId,
         segmentation: { idle_gap_s: null },

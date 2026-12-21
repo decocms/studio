@@ -7,29 +7,23 @@ import { CHANNEL_WORKER_SOURCES } from "@/settings";
 import type { StudioContext } from "@/core/studio-context";
 import type { ChannelConnection } from "@/storage/channels";
 import { CHANNELS_EVENT_LIST } from "./index";
-import { JIRA_EVENTS, MESSAGE_EVENT } from "./events";
+import { JIRA_EVENTS, MESSAGE_EVENT } from "./trigger-events";
 import { chatProvider } from "./native/chat";
 import { jiraProvider } from "./native/jira";
-import { CHANNEL_SOURCES, connectionEvents, providerOf } from "./provider";
+import { CHANNEL_SOURCES, providerOf } from "./provider";
 
 const types = (events: readonly { type: string }[]) =>
   events.map((e) => e.type);
 
 describe("the events each provider declares", () => {
-  test("a chat source emits messages; Jira, comments and issue events", () => {
+  test("every source emits messages; Jira's are its comments", () => {
     for (const source of CHANNEL_WORKER_SOURCES) {
       expect(types(providerOf(source).events)).toEqual(["message"]);
     }
     expect(chatProvider.events).toEqual([MESSAGE_EVENT]);
     expect(jiraProvider.events).toBe(JIRA_EVENTS);
-    expect(types(jiraProvider.events)).toEqual([
-      "message",
-      "issue.created",
-      "issue.transitioned",
-    ]);
-    expect(
-      jiraProvider.events.filter((e) => e.exclusive).map((e) => e.type),
-    ).toEqual(["issue.transitioned"]);
+    expect(types(jiraProvider.events)).toEqual(["message"]);
+    expect(jiraProvider.events[0]?.label).toBe("New comment");
   });
 
   test("every event's params convert to JSON schema, every key optional", () => {
@@ -43,32 +37,18 @@ describe("the events each provider declares", () => {
     }
   });
 
-  test("issue params refuse what they don't declare", () => {
-    const transitioned = JIRA_EVENTS.find(
-      (e) => e.type === "issue.transitioned",
-    );
+  test("message params refuse what they don't declare, connection_ids included", () => {
     expect(
-      transitioned?.paramsSchema.safeParse({
-        from_status: "Doing",
-        to_status: "Review",
-        board: "12",
-      }).success,
+      MESSAGE_EVENT.paramsSchema.safeParse({ conversation_ids: ["g-1"] })
+        .success,
     ).toBe(true);
-    expect(transitioned?.paramsSchema.safeParse({ sprint: "9" }).success).toBe(
+    expect(
+      MESSAGE_EVENT.paramsSchema.safeParse({ connection_ids: ["chan_a"] })
+        .success,
+    ).toBe(false);
+    expect(MESSAGE_EVENT.paramsSchema.safeParse({ sprint: "9" }).success).toBe(
       false,
     );
-    expect(
-      transitioned?.paramsSchema.safeParse({ to_status: "" }).success,
-    ).toBe(false);
-  });
-
-  test("a connection added with a share key emits only messages", () => {
-    expect(types(connectionEvents({ source: "jira", virtual: false }))).toEqual(
-      ["message", "issue.created", "issue.transitioned"],
-    );
-    expect(types(connectionEvents({ source: "jira", virtual: true }))).toEqual([
-      "message",
-    ]);
   });
 });
 
@@ -104,19 +84,14 @@ describe("CHANNELS_EVENT_LIST", () => {
       { connection_id: "chan_jira" },
       ctx,
     );
-    expect(events.map((e) => [e.type, e.exclusive, e.emitted])).toEqual([
-      ["message", false, true],
-      ["issue.created", false, false],
-      ["issue.transitioned", true, false],
+    expect(events.map((e) => [e.type, e.label])).toEqual([
+      ["message", "New comment"],
     ]);
-    const transitioned = events[2]?.params_schema as {
+    const message = events[0]?.params_schema as {
       properties: Record<string, unknown>;
     };
-    expect(Object.keys(transitioned.properties).sort()).toEqual([
-      "board",
-      "from_status",
-      "to_status",
-    ]);
+    expect(Object.keys(message.properties)).toContain("conversation_ids");
+    expect(Object.keys(message.properties)).not.toContain("connection_ids");
   });
 
   test("refuses a connection the caller's org doesn't hold", async () => {

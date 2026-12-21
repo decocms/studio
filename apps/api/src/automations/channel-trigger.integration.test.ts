@@ -1,8 +1,8 @@
 /**
- * Real-Postgres coverage for `channel_event` triggers on `message`: they
- * take messages through the same offer as `channel_message` (claim, segment,
- * debounce, caps), narrowed to their connection, and a `channel_event` on
- * another event or connection takes none.
+ * Real-Postgres coverage for `channel_trigger`s on `message`: they take
+ * messages through the offer (claim, segment, debounce, caps), narrowed to
+ * their connection; one on another event or connection takes none, and a
+ * `channel_message` row migration 323 kept takes none either.
  */
 
 import {
@@ -40,7 +40,7 @@ import {
 const ORG = "org_1";
 const MINUTE = 60_000;
 
-describe("channel_event triggers on message (real Postgres)", () => {
+describe("channel_trigger on message (real Postgres)", () => {
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
@@ -115,7 +115,7 @@ describe("channel_event triggers on message (real Postgres)", () => {
     params: Record<string, unknown> = {},
   ) =>
     starter(
-      "channel_event",
+      "channel_trigger",
       { connection_id: connectionId, event_type: "message" },
       params,
     );
@@ -155,33 +155,30 @@ describe("channel_event triggers on message (real Postgres)", () => {
         .execute()
     ).map((r) => r.message_id);
 
-  it("are found beside channel_message triggers, and no other channel_event", async () => {
+  it("are the only message triggers found: not another event's, nor an old channel_message row", async () => {
     const connection = await connect();
-    const alias = await starter("channel_message");
+    await starter("channel_message", {}, { connection_ids: [connection.id] });
     const event = await onMessage(connection.id);
-    await starter("channel_event", {
+    await starter("channel_trigger", {
       connection_id: connection.id,
       event_type: "issue.created",
     });
     expect(
-      (await automations.findActiveChannelMessageTriggers(ORG))
-        .map((t) => t.id)
-        .sort(),
-    ).toEqual([alias.id, event.id].sort());
+      (await automations.findActiveChannelMessageTriggers(ORG)).map(
+        (t) => t.id,
+      ),
+    ).toEqual([event.id]);
   });
 
-  it("take a message like the channel_message trigger they alias: one segment, one debounced turn each", async () => {
+  it("take a message once, beside the channel_message row migration 323 kept: one segment, one debounced turn", async () => {
     const connection = await connect();
-    const alias = await starter(
-      "channel_message",
-      {},
-      {
-        connection_ids: [connection.id],
-        debounce: { quiet_ms: 1000, max_wait_ms: 5000 },
-      },
-    );
-    const event = await onMessage(connection.id, {
-      debounce: { quiet_ms: 1000, max_wait_ms: 5000 },
+    const debounce = { quiet_ms: 1000, max_wait_ms: 5000 };
+    const event = await onMessage(connection.id, { debounce });
+    // The row it was copied from, on the same automation.
+    const legacy = await automations.addTrigger({
+      automation_id: event.automation_id,
+      type: "channel_message",
+      params: JSON.stringify({ connection_ids: [connection.id], debounce }),
     });
     const base = Date.now();
     for (let i = 1; i <= 3; i++) {
@@ -190,22 +187,52 @@ describe("channel_event triggers on message (real Postgres)", () => {
         base + i * 1000,
       );
     }
-    expect(await placedFor(alias.id)).toEqual(["m-1", "m-2", "m-3"]);
     expect(await placedFor(event.id)).toEqual(["m-1", "m-2", "m-3"]);
-    // One segment per automation, each turn with its trigger's debounce.
+    expect(await placedFor(legacy.id)).toEqual([]);
     const bySegment = new Map(pumps.map((p) => [p.segmentId, p]));
-    expect(bySegment.size).toBe(2);
+    expect(bySegment.size).toBe(1);
     for (const pump of bySegment.values()) {
       expect(pump.firstMessageId).toBe("m-1");
-      expect(pump.debounce).toEqual({ quiet_ms: 1000, max_wait_ms: 5000 });
+      expect(pump.debounce).toEqual(debounce);
     }
+    // Neither is listed on its automation twice.
+    expect(
+      (await automations.listTriggers(event.automation_id)).map((t) => t.id),
+    ).toEqual([event.id]);
+  });
+
+  it("a segment an old row placed moves to the copy on its next message", async () => {
+    const connection = await connect();
+    const event = await onMessage(connection.id);
+    const legacy = await automations.addTrigger({
+      automation_id: event.automation_id,
+      type: "channel_message",
+      params: JSON.stringify({ connection_ids: [connection.id] }),
+    });
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-1", base)], base);
+    const [pump] = pumps;
+    // As the previous release left it: the segment names the old row.
+    await database.db
+      .updateTable("channel_segments")
+      .set({ trigger_id: legacy.id })
+      .where("id", "=", pump!.segmentId)
+      .execute();
+    expect((await segments.turnSegment(pump!.segmentId))?.triggerId).toBe(
+      legacy.id,
+    );
+    await dispatch([inserted(connection.id, "m-2", base + 1000)], base + 1000);
+    expect(pumps.at(-1)?.segmentId).toBe(pump!.segmentId);
+    expect((await segments.turnSegment(pump!.segmentId))?.triggerId).toBe(
+      event.id,
+    );
   });
 
   it("take only their connection's messages, and an event_type that isn't message takes none", async () => {
     const mine = await connect();
     const other = await connect();
     const event = await onMessage(mine.id);
-    const created = await starter("channel_event", {
+    const created = await starter("channel_trigger", {
       connection_id: mine.id,
       event_type: "issue.created",
     });
@@ -265,7 +292,7 @@ describe("channel_event triggers on message (real Postgres)", () => {
     expect(await placedFor(builtin.id)).toEqual([]);
   });
 
-  it("make their connection one a channel_message trigger listens on", async () => {
+  it("make their connection one a message trigger listens on", async () => {
     const heard = await connect();
     const unheard = await connect();
     await onMessage(heard.id);
@@ -277,7 +304,7 @@ describe("channel_event triggers on message (real Postgres)", () => {
     ).toEqual(new Set([heard.id]));
   });
 
-  it("name their connection for Dex's DM automation, which then adds none", async () => {
+  it("name their connection for Dex's DM automation, which then adds none; an old row alone doesn't", async () => {
     const origin = await connect();
     const dm = await channels.createVirtualConnection({
       organizationId: ORG,
@@ -288,14 +315,34 @@ describe("channel_event triggers on message (real Postgres)", () => {
       originId: origin.id,
     });
     if (!dm) throw new Error("virtual connection not created");
-    await onMessage(dm.id);
-    expect(
-      await ensureDmAutomation(database.db, {
+    const ensure = () =>
+      ensureDmAutomation(database.db, {
         organizationId: ORG,
         dexId: "user_dex",
         connectionId: dm.id,
         account: { channel: "whatsapp", accountId: "5511999990000" },
-      }),
-    ).toBe("present");
+      });
+    const legacy = await starter(
+      "channel_message",
+      {},
+      { connection_ids: [dm.id] },
+    );
+    expect(await ensure()).toBe("added");
+    expect(await ensure()).toBe("present");
+    await automations.removeTrigger(legacy.id, legacy.automation_id);
+    const added = await database.db
+      .selectFrom("automation_triggers")
+      .select(["type", "connection_id", "event_type"])
+      .where("connection_id", "=", dm.id)
+      .execute();
+    expect(added).toEqual([
+      { type: "channel_trigger", connection_id: dm.id, event_type: "message" },
+    ]);
+    await database.db
+      .deleteFrom("automation_triggers")
+      .where("connection_id", "=", dm.id)
+      .execute();
+    await onMessage(dm.id);
+    expect(await ensure()).toBe("present");
   });
 });

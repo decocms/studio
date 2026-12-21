@@ -139,11 +139,11 @@ export interface AutomationTrigger {
     | "github_pull_request"
     | "alert_opened"
     | "channel_message"
-    | "channel_event";
+    | "channel_trigger";
   cron_expression: string | null;
   connection_id: string | null;
   event_type: string | null;
-  /** Not only strings: a `channel_message` or `channel_event` config nests
+  /** Not only strings: a `channel_message` or `channel_trigger` config nests
    *  objects. */
   params: Record<string, unknown> | null;
   last_run_at: string | null;
