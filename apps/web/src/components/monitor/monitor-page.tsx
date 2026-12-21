@@ -15,6 +15,8 @@ import {
   localInstant,
 } from "@/components/order-monitor/order-monitor-day";
 import { Page } from "@/components/page";
+import { NewProjectButton } from "@/components/projects/new-project-dialog";
+import { useCapability } from "@/hooks/use-capability";
 import {
   DESTINATION_ROUTE,
   PROJECT_ROUTE,
@@ -84,15 +86,20 @@ interface BoardControls {
 
 /** The day picker, in the panel's top bar where the board analytics keep theirs; an admin org's customer picker beside it. */
 function Actions({
+  filter,
   controls,
   customer,
+  newProject,
 }: {
+  filter: ReactNode;
   controls: BoardControls | null;
   customer: ReactNode;
+  newProject: boolean;
 }) {
-  if (!controls && !customer) return null;
+  if (!filter && !controls && !customer && !newProject) return null;
   return (
     <Page.Actions>
+      {filter}
       {customer}
       {controls && (
         <DayInput
@@ -101,6 +108,7 @@ function Actions({
           onChange={controls.onDate}
         />
       )}
+      {newProject && <NewProjectButton source="monitor_header" compact />}
     </Page.Actions>
   );
 }
@@ -237,6 +245,7 @@ export function MonitorPage({
 }) {
   const t = useT();
   const projects = useSiteProjects();
+  const { granted: canManageProjects } = useCapability("agents:manage");
   const scopeId = monitorScope(
     routeScope,
     projects,
@@ -262,6 +271,13 @@ export function MonitorPage({
   const day = selection.date ?? localDay(new Date());
   const today = day === localDay(new Date());
   const scopeProject = projects.find((p) => p.id === scopeId);
+  // A customer's view isn't this org's projects; its stores filter the sales. The full analysis is the whole org's.
+  const projectFilter = !routeScope &&
+    !selection.customer &&
+    view !== "full-analysis" &&
+    projects.length > 1 && (
+      <ProjectFilter projects={projects} value={scopeId} onChange={onProject} />
+    );
   const tabs = (
     <>
       <MonitorTabs
@@ -273,17 +289,10 @@ export function MonitorPage({
           })
         }
       />
-      {/* A customer's view isn't this org's projects; its stores filter the sales. The full analysis is the whole org's. */}
-      {!routeScope &&
-        !selection.customer &&
-        view !== "full-analysis" &&
-        projects.length > 1 && (
-          <ProjectFilter
-            projects={projects}
-            value={scopeId}
-            onChange={onProject}
-          />
-        )}
+      {/* The Overview orders the filter with its own controls, in one group. */}
+      {view !== "metrics" && projectFilter && (
+        <Page.Actions>{projectFilter}</Page.Actions>
+      )}
     </>
   );
   // Every tab but the Overview is its own screen, inside the one frame.
@@ -566,6 +575,7 @@ export function MonitorPage({
     <div className={MONITOR_FRAME}>
       {tabs}
       <Actions
+        filter={projectFilter}
         controls={controls}
         customer={
           view === "metrics" && (
@@ -575,6 +585,13 @@ export function MonitorPage({
               onChange={(customer) => onSelect({ view: "metrics", customer })}
             />
           )
+        }
+        // The org's first screen keeps the old Overview's way to start a project.
+        newProject={
+          !routeScope &&
+          view === "metrics" &&
+          !selection.customer &&
+          canManageProjects
         }
       />
       <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-4 pt-6 pb-10 md:px-10">

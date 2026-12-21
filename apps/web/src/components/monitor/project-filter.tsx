@@ -2,10 +2,10 @@
  * The Monitor's one filter: every project at once, or one of them, for every
  * tab alike. It lives in the panel's top bar and in the URL (`?project=`).
  * Inside a project, and in an org with a single project, there is nothing to
- * choose and it isn't drawn.
+ * choose and it isn't drawn. The caller puts it in the top bar, so the
+ * Overview can order it with its other controls.
  */
 
-import { Page } from "@/components/page";
 import { useT } from "@/i18n/use-t.ts";
 import type { SiteProject } from "./org-insights";
 import { TopbarSelect } from "./topbar-select";
@@ -23,17 +23,15 @@ export function ProjectFilter({
 }) {
   const t = useT();
   return (
-    <Page.Actions>
-      <TopbarSelect
-        label={t("monitor.projectFilter.label")}
-        value={value ?? ALL}
-        options={[
-          { value: ALL, label: t("monitor.projectFilter.all") },
-          ...projects.map((p) => ({ value: p.id, label: p.title })),
-        ]}
-        onChange={(next) => onChange(next === ALL ? null : next)}
-      />
-    </Page.Actions>
+    <TopbarSelect
+      label={t("monitor.projectFilter.label")}
+      value={value ?? ALL}
+      options={[
+        { value: ALL, label: t("monitor.projectFilter.all") },
+        ...projects.map((p) => ({ value: p.id, label: p.title })),
+      ]}
+      onChange={(next) => onChange(next === ALL ? null : next)}
+    />
   );
 }
 

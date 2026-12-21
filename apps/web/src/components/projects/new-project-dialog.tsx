@@ -294,21 +294,27 @@ export function NewProjectButton({
   variant = "default",
   size = "sm",
   label,
+  compact = false,
 }: {
   source: string;
   variant?: "default" | "outline" | "ghost";
   size?: "sm" | "default" | "lg";
   label?: string;
+  /** Only the plus on phones, where a crowded top bar has no room for the words. */
+  compact?: boolean;
 }) {
   const t = useT();
+  const text = label ?? t("projects.home.newProject");
   return (
     <Button
       size={size}
       variant={variant}
       onClick={() => openNewProjectDialog(source)}
+      aria-label={compact ? text : undefined}
+      title={compact ? text : undefined}
     >
       <Plus size={14} />
-      {label ?? t("projects.home.newProject")}
+      {compact ? <span className="hidden sm:inline">{text}</span> : text}
     </Button>
   );
 }
