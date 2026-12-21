@@ -24,8 +24,8 @@ import {
   segmentMessage,
 } from "@decocms/shared/channels/segment";
 import {
-  CHANNEL_MESSAGE_EVENT,
   CHANNEL_TRIGGER,
+  type StoredChannelTrigger,
 } from "@decocms/shared/automations/channel-trigger";
 import { threadOf, threadRootId } from "@decocms/shared/channels/threads";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
@@ -827,18 +827,22 @@ export class ChannelSegmentsStorage {
     await update.execute();
   }
 
-  /** Every active `channel_trigger` on `message`'s params, across orgs. */
-  async channelMessageTriggerParams(): Promise<(string | null)[]> {
-    const rows = await this.db
+  /** Every active `channel_trigger` on one of `eventTypes` (the
+   *  conversational ones), across orgs; `conversationTriggerConfig` tells
+   *  which run as a conversation. */
+  async conversationEventTriggers(
+    eventTypes: ReadonlySet<string>,
+  ): Promise<StoredChannelTrigger[]> {
+    if (eventTypes.size === 0) return [];
+    return this.db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
-      .select("t.params")
+      .select(["t.type", "t.connection_id", "t.event_type", "t.params"])
       .where("t.type", "=", CHANNEL_TRIGGER)
-      .where("t.event_type", "=", CHANNEL_MESSAGE_EVENT)
+      .where("t.event_type", "in", [...eventTypes])
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)
       .execute();
-    return rows.map((r) => r.params);
   }
 
   /** Where the segment's latest hand-over said to tell the founder of a

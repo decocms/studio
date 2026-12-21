@@ -144,7 +144,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         type: "channel_trigger",
         connection_id: channel,
         event_type: "message",
-        params: JSON.stringify(config),
+        params: JSON.stringify({ ...config, conversation: true }),
       });
     }
     if (legacy) {

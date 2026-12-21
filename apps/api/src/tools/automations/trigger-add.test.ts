@@ -229,7 +229,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
       ctx,
     );
 
-  it("stores a channel_trigger on message per connection, the rest of the config as written", async () => {
+  it("stores a channel_trigger per connection on its conversational event, the rest of the config as written, conversation on", async () => {
     const { ctx, added } = channelContext({
       connections: { chan_1: ORG, chan_2: ORG },
     });
@@ -249,6 +249,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
     const rest = JSON.stringify({
       addressed: "mention_or_reply",
       segmentation: { idle_gap_s: null },
+      conversation: true,
     });
     expect(added).toEqual([
       {
@@ -256,7 +257,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
         type: "channel_trigger",
         connection_id: "chan_1",
         event_type: "message",
-        params: "{}",
+        params: '{"conversation":true}',
       },
       {
         automation_id: "auto_1",
@@ -273,6 +274,16 @@ describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
         params: rest,
       },
     ]);
+  });
+
+  it("refuses a conversation switch in the channel_message config: it is always on there", async () => {
+    const { ctx, added } = channelContext();
+    await expect(
+      add(ctx, {
+        channel_message: { connection_ids: ["chan_1"], conversation: false },
+      }),
+    ).rejects.toThrow(/Invalid channel_message config/);
+    expect(added).toHaveLength(0);
   });
 
   it("refuses a config naming no connection: a message trigger is on one", async () => {
@@ -393,23 +404,44 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       ctx,
     );
 
-  it("stores the connection, the event and its params as written", async () => {
+  it("stores the connection, the event and its params as written, the conversation on when left out", async () => {
     const { ctx, added } = eventContext("jira");
     await add(ctx, {
       event_type: "message",
       params: { addressed: "mention_or_reply", text: { contains: ["deploy"] } },
     });
     await add(ctx, { event_type: "message" });
+    await add(ctx, { event_type: "message", params: { conversation: true } });
     expect(added).toEqual([
       expect.objectContaining({
         type: "channel_trigger",
         connection_id: "chan_1",
         event_type: "message",
         params:
-          '{"addressed":"mention_or_reply","text":{"contains":["deploy"]}}',
+          '{"addressed":"mention_or_reply","text":{"contains":["deploy"]},"conversation":true}',
       }),
-      expect.objectContaining({ event_type: "message", params: "{}" }),
+      expect.objectContaining({
+        event_type: "message",
+        params: '{"conversation":true}',
+      }),
+      expect.objectContaining({
+        event_type: "message",
+        params: '{"conversation":true}',
+      }),
     ]);
+  });
+
+  it("refuses the conversation off: one plain run per event has no run path yet", async () => {
+    for (const source of ["whatsapp", "jira"]) {
+      const { ctx, added } = eventContext(source);
+      await expect(
+        add(ctx, { event_type: "message", params: { conversation: false } }),
+      ).rejects.toThrow(/without a conversation .* can't run yet/);
+      await expect(
+        add(ctx, { event_type: "message", params: { conversation: "no" } }),
+      ).rejects.toThrow(/Invalid params for message: conversation/);
+      expect(added).toHaveLength(0);
+    }
   });
 
   it("refuses an event the connection's provider doesn't declare", async () => {

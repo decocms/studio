@@ -18,7 +18,7 @@ import {
   NATIVE_SOURCES,
 } from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
-import { type ChannelTriggerEvent, MESSAGE_EVENT } from "./trigger-events";
+import { type ChannelTriggerEvent, MESSAGE_EVENTS } from "./trigger-events";
 import { nativeProviderOf } from "./native";
 import type {
   NativeWebhookContext,
@@ -159,7 +159,7 @@ export function workerProvider(source: string): ChannelProvider {
     actions: Object.hasOwn(WORKER_ACTIONS, source)
       ? WORKER_ACTIONS[source as keyof typeof WORKER_ACTIONS]
       : {},
-    events: [MESSAGE_EVENT],
+    events: MESSAGE_EVENTS,
     ready: async () => {
       workerOf(source);
     },

@@ -2,8 +2,9 @@
  * Message starters, after a batch is stored: every source writes through
  * the same ingestion (a worker's route, Jira, the hub forwarder), and the
  * messages a batch stored for the first time are offered to the org's
- * `channel_trigger`s on `message`, each on one connection
- * (`messageTriggerConfig`). A message a trigger's filter accepts is
+ * conversation triggers: `channel_trigger`s on a conversational event with
+ * `params.conversation` on, each on one connection
+ * (`conversationTriggerConfig`). A message a trigger's filter accepts is
  * claimed once per trigger (`claimTriggerFire`, so the real-time route and
  * the forwarder's later copy never both fire) and placed in its segment
  * (`segmentMessage`, one Studio thread per segment) in one transaction, and
@@ -30,7 +31,7 @@ import {
   channelMessageMatches,
   type DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
-import { messageTriggerConfig } from "@decocms/shared/automations/channel-trigger";
+import { conversationTriggerConfig } from "@decocms/shared/automations/channel-trigger";
 import type { AutomationsStorage } from "@/storage/automations";
 import type {
   ChannelSegmentsStorage,
@@ -52,6 +53,7 @@ import {
   isDirect,
   isOwnAccount,
 } from "@/tools/channels/conversation-display";
+import { CONVERSATIONAL_EVENT_TYPES } from "@/tools/channels/trigger-events";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type { ContextMessagePart } from "./dbos-workflow";
@@ -109,7 +111,7 @@ export function writtenByOwnAccount(
 export interface ChannelMessageDeps {
   automations: Pick<
     AutomationsStorage,
-    "findActiveChannelMessageTriggers" | "claimTriggerFire" | "triggerFired"
+    "findActiveConversationTriggers" | "claimTriggerFire" | "triggerFired"
   >;
   segments: Pick<
     ChannelSegmentsStorage,
@@ -162,16 +164,17 @@ export function channelMessageConfig(
 }
 
 /**
- * Of these virtual connections, the ids a message trigger of their
+ * Of these virtual connections, the ids a conversation trigger of their
  * organization is on, read for all their organizations in one query.
  */
 export async function listeningConnections(
-  automations: Pick<AutomationsStorage, "findActiveChannelMessageTriggers">,
+  automations: Pick<AutomationsStorage, "findActiveConversationTriggers">,
   virtuals: { organizationId: string; id: string }[],
 ): Promise<Set<string>> {
-  const triggers = await automations.findActiveChannelMessageTriggers([
-    ...new Set(virtuals.map((v) => v.organizationId)),
-  ]);
+  const triggers = await automations.findActiveConversationTriggers(
+    [...new Set(virtuals.map((v) => v.organizationId))],
+    CONVERSATIONAL_EVENT_TYPES,
+  );
   const heard = new Set<string>();
   for (const virtual of virtuals) {
     if (
@@ -179,7 +182,10 @@ export async function listeningConnections(
         if (t.automation.organization_id !== virtual.organizationId) {
           return false;
         }
-        return !!messageTriggerConfig(t)?.connection_ids?.includes(virtual.id);
+        return !!conversationTriggerConfig(
+          t,
+          CONVERSATIONAL_EVENT_TYPES,
+        )?.connection_ids?.includes(virtual.id);
       })
     ) {
       heard.add(virtual.id);
@@ -475,19 +481,23 @@ async function offer(
     trigger: ChannelTrigger;
     config: ChannelMessageTriggerConfig;
   }[] = [];
-  for (const trigger of await deps.automations.findActiveChannelMessageTriggers(
+  for (const trigger of await deps.automations.findActiveConversationTriggers(
     organizationId,
+    CONVERSATIONAL_EVENT_TYPES,
   )) {
-    const config = messageTriggerConfig(trigger);
+    const config = conversationTriggerConfig(
+      trigger,
+      CONVERSATIONAL_EVENT_TYPES,
+    );
     if (config?.addressed === "any") {
       console.warn(
-        `[automations] message trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
+        `[automations] conversation trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
       );
     } else if (config) {
       triggers.push({ trigger, config });
     } else {
       console.warn(
-        `[automations] message trigger ${trigger.id} has a config that doesn't parse; skipped`,
+        `[automations] conversation trigger ${trigger.id} has a config that doesn't parse; skipped`,
       );
     }
   }

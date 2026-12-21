@@ -1,13 +1,15 @@
 /**
  * `channel_trigger`: a starter on an event of one channel connection
  * (`connection_id`, `event_type`, `params`), which its provider declares.
- * A new message is the event `message`.
+ * A new message is the event `message` (a Jira comment too), which carries
+ * a conversation: a trigger on it runs as one with `params.conversation` on.
  *
  * Each `channel_message` trigger is copied to `channel_trigger` rows on the
  * same automation, one per connection its `params.connection_ids` names,
- * with `event_type = 'message'`, the same params without `connection_ids`,
- * and the same `created_at` (when it starts taking messages) and
- * `last_run_at`. A copy's id is derived from the old row's id and the
+ * with `event_type = 'message'`, the same params without `connection_ids`
+ * and with `conversation: true` (so it runs as before: segments, debounce,
+ * one chat per segment), and the same `created_at` (when it starts taking
+ * messages) and `last_run_at`. A copy's id is derived from the old row's id and the
  * connection, so a second run adds nothing. A row that names no connection
  * (every connection of the org) or whose params don't parse is left as it
  * is and starts nothing from this release on.
@@ -16,11 +18,11 @@
  * deploy and reads them. This release reads only `channel_trigger` rows, so
  * the two never both take a message here. A later migration deletes the
  * `channel_message` rows (and `referencedTriggerConfig`'s branch for them,
- * and `removeLegacyMessageTriggers`); it should first copy, the same way,
- * a row the previous release added during the deploy, unless the org
- * already has a message trigger on that connection (a DM automation a new
- * pod made beside it). Removing a copy removes its old row, so a copy
- * missing now was never made.
+ * and `removeLegacyMessageTriggers`); it should first copy, the same way
+ * (conversation on), a row the previous release added during the deploy,
+ * unless the org already has a conversation trigger on that connection
+ * (a DM automation a new pod made beside it). Removing a copy removes its
+ * old row, so a copy missing now was never made.
  *
  * The allowed types are read back from the constraint, as in migration 290.
  * A wider CHECK: the previous release still runs.
@@ -68,8 +70,9 @@ export function copiedTriggerId(
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-/** The connections an old row names and its params without them; null when
- *  its params don't parse or name no connection. */
+/** The connections an old row names and its copies' params: the rest of
+ *  its params, conversation on. Null when its params don't parse or name no
+ *  connection. */
 export function legacyCopies(
   params: string | null,
 ): { connectionIds: string[]; params: string } | null {
@@ -90,7 +93,10 @@ export function legacyCopies(
     ),
   ];
   if (connectionIds.length === 0) return null;
-  return { connectionIds, params: JSON.stringify(rest) };
+  return {
+    connectionIds,
+    params: JSON.stringify({ ...rest, conversation: true }),
+  };
 }
 
 export async function up(db: Kysely<unknown>): Promise<void> {

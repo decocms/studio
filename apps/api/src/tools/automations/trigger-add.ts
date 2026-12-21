@@ -22,20 +22,19 @@
  *   `event_type` must be one its provider declares (CHANNELS_EVENT_LIST),
  *   and `params` must parse under that event's schema; the caller must read
  *   the connection, and a share key narrowed to some conversations must name
- *   them. On `message`, the automation runs on the connection's messages,
+ *   them. On a conversational event (a message, a Jira comment),
+ *   `params.conversation` is stored on when left out: the automation runs
  *   one thread per segment of a conversation
- *   (`automations/channel-message.ts`); `addressed: "any"` is refused until
- *   the dispatcher can tell the bot's own messages by author kind.
+ *   (`automations/channel-message.ts`). Off (one plain run per event) has no
+ *   run path yet and is refused, as is `addressed: "any"` until the
+ *   dispatcher can tell the bot's own messages by author kind.
  * - `channel_message` is taken as input, as the earlier type was written:
  *   its config, checked the same way, is stored as one `channel_trigger` on
- *   `message` per connection its `connection_ids` names.
+ *   each named connection's conversational event, conversation on.
  */
 
 import { ChannelMessageTriggerConfigSchema } from "@decocms/shared/automations/channel-message";
-import {
-  CHANNEL_MESSAGE_EVENT,
-  CHANNEL_TRIGGER,
-} from "@decocms/shared/automations/channel-trigger";
+import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { builtinOwningStarter } from "../../automations/builtin";
 import { computeNextRunAt } from "../../automations/fire";
@@ -51,6 +50,7 @@ import {
 import type { AutomationTrigger } from "../../storage/types";
 import { readScopeOf } from "../channels";
 import { providerOf } from "../channels/provider";
+import { conversationalEvent } from "../channels/trigger-events";
 import { configureTriggerOnMcp } from "./configure-trigger";
 import { webhookPermissionResource, webhookUrl } from "./webhook-trigger";
 import {
@@ -113,20 +113,6 @@ async function readableConnections(
   return connections;
 }
 
-/**
- * Refuse channels the caller doesn't read, as the channels read tools decide
- * it: their permission, the product flag, connections of this org, and,
- * under a share key, the conversations it reads.
- */
-async function assertReadsChannels(
-  ctx: StudioContext,
-  organizationId: string,
-  config: ChannelReach,
-): Promise<void> {
-  await readableConnections(ctx, organizationId, config.connection_ids ?? []);
-  await assertKeyReads(ctx, organizationId, config);
-}
-
 /** Under a share key, refuse unless the trigger names conversations the key
  *  reads. */
 async function assertKeyReads(
@@ -172,8 +158,9 @@ const issuesOf = (error: z.ZodError, root = "params") =>
 interface ChannelTriggerRow {
   connection_id: string;
   event_type: string;
-  /** As written, without the defaults: a later default change reaches the
-   *  triggers that didn't set it. */
+  /** As written, without the defaults (but `conversation`, stored on, which
+   *  dispatch reads): a later default change reaches the triggers that
+   *  didn't set it. */
   params: string;
 }
 
@@ -184,15 +171,20 @@ interface ChannelTriggerInput {
   channel_message?: Record<string, unknown>;
 }
 
+const TOOL_CALL_REFUSAL =
+  "A tool-call automation can't answer channel messages; they need an agent.";
+
 /**
  * A `channel_trigger`, checked: its connection is one of this org's that
  * the caller reads, its provider declares `event_type`, and `params` parse
- * under that event's schema.
+ * under that event's schema. On a conversational event, the conversation is
+ * on unless `params.conversation` says otherwise, which is refused for now.
  */
 async function checkChannelTrigger(
   ctx: StudioContext,
   organizationId: string,
   input: ChannelTriggerInput,
+  automation: { tool_call?: string | null },
 ): Promise<ChannelTriggerRow> {
   if (!input.connection_id || !input.event_type) {
     throw new Error("A channel_trigger needs connection_id and event_type");
@@ -229,31 +221,61 @@ async function checkChannelTrigger(
     );
   }
   const written = input.params ?? {};
+  if (!event.conversational) {
+    if ("conversation" in written) {
+      throw new Error(
+        `${input.event_type} carries no conversation: it takes no conversation param`,
+      );
+    }
+    const parsed = event.paramsSchema.safeParse(written);
+    if (!parsed.success) {
+      throw new Error(
+        `Invalid params for ${input.event_type}: ${issuesOf(parsed.error)}`,
+      );
+    }
+    return {
+      connection_id: input.connection_id,
+      event_type: input.event_type,
+      params: JSON.stringify(written),
+    };
+  }
   const parsed = event.paramsSchema.safeParse(written);
   if (!parsed.success) {
     throw new Error(
       `Invalid params for ${input.event_type}: ${issuesOf(parsed.error)}`,
     );
   }
-  if (
-    input.event_type === CHANNEL_MESSAGE_EVENT &&
-    parsed.data.addressed === "any"
-  ) {
-    throw new Error(
-      "A message trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
-    );
-  }
+  assertConversation(parsed.data);
+  if (automation.tool_call) throw new Error(TOOL_CALL_REFUSAL);
   return {
     connection_id: input.connection_id,
     event_type: input.event_type,
-    params: JSON.stringify(written),
+    params: JSON.stringify({ ...written, conversation: true }),
   };
+}
+
+/** A conversation trigger's settings, refused where it can't run yet. */
+function assertConversation(config: {
+  conversation?: boolean;
+  addressed: string;
+}): void {
+  if (config.conversation === false) {
+    throw new Error(
+      "A channel trigger without a conversation (conversation false, one plain run per event) can't run yet: leave conversation on",
+    );
+  }
+  if (config.addressed === "any") {
+    throw new Error(
+      "A channel trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
+    );
+  }
 }
 
 /**
  * A `channel_message` input, the earlier trigger type, checked as before:
- * the `channel_trigger` rows on `message` it is stored as, one per
- * connection its `connection_ids` names, each with the rest of its config.
+ * the `channel_trigger` rows it is stored as, one per connection its
+ * `connection_ids` names, on that connection's conversational event, each
+ * with the rest of its config and the conversation on.
  */
 async function channelMessageRows(
   ctx: StudioContext,
@@ -283,15 +305,22 @@ async function channelMessageRows(
       "A channel_message trigger names its connections in connection_ids: a message trigger is on one connection (channel_trigger)",
     );
   }
-  await assertReadsChannels(ctx, organizationId, parsed.data);
+  const connections = await readableConnections(ctx, organizationId, [
+    ...new Set(connectionIds),
+  ]);
+  await assertKeyReads(ctx, organizationId, parsed.data);
   const rest = { ...written };
   delete rest.connection_ids;
-  const params = JSON.stringify(rest);
-  return [...new Set(connectionIds)].map((connectionId) => ({
-    connection_id: connectionId,
-    event_type: CHANNEL_MESSAGE_EVENT,
-    params,
-  }));
+  const params = JSON.stringify({ ...rest, conversation: true });
+  return connections.map((connection) => {
+    const event = conversationalEvent(providerOf(connection.source).events);
+    if (!event) {
+      throw new Error(
+        `Channel connection ${connection.id} has no conversational event: add a channel_trigger (CHANNELS_EVENT_LIST)`,
+      );
+    }
+    return { connection_id: connection.id, event_type: event.type, params };
+  });
 }
 
 export const AUTOMATION_TRIGGER_ADD = defineTool({
@@ -316,10 +345,12 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     'e.g. {"rule":"cancel_spike"}. A channel_trigger runs it on an event ' +
     "of one channel connection (`connection_id`): `event_type` is one of " +
     "the events CHANNELS_EVENT_LIST shows for it, and `params` follow that " +
-    "event's schema. On `message` it runs on the connection's messages, one " +
-    "chat per segment of a conversation (a platform thread, a reply chain, " +
-    "or messages less than `idle_gap_s` apart); a burst becomes one turn, " +
-    "and turns of a segment queue on its chat, never in parallel. Its " +
+    "event's schema. An event CHANNELS_EVENT_LIST marks conversational " +
+    "(a message, a Jira comment) takes `conversation` (default true; false " +
+    "is not accepted yet): it runs one chat per segment of a conversation " +
+    "(a platform thread, a reply chain, or messages less than `idle_gap_s` " +
+    "apart); a burst becomes one turn, and turns of a segment queue on its " +
+    "chat, never in parallel. Its other " +
     "params (all optional): conversation_ids, label_value_ids, addressed " +
     '("addressed" default: a DM, mention or reply to the account; ' +
     '"mention_or_reply"; "any" is not accepted yet), author {ids}, text {contains}, ' +
@@ -329,7 +360,8 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     '(10000)}, delivery ("queue"|"live_or_queue"), ' +
     "per_conversation_per_minute (6). A channel_message trigger takes the " +
     "same config in `channel_message`, with connection_ids, and is added " +
-    "as one channel_trigger on message per connection.",
+    "as one channel_trigger per connection, on its conversational event " +
+    "with conversation on.",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -412,15 +444,8 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     // A channel trigger's params are its event's (a channel_message input
     // has its config in `channel_message`), and it is stored as
     // `channel_trigger` rows; every other trigger's params are text.
-    if (
-      automation.tool_call &&
-      (input.type === "channel_message" ||
-        (input.type === CHANNEL_TRIGGER &&
-          input.event_type === CHANNEL_MESSAGE_EVENT))
-    ) {
-      throw new Error(
-        "A tool-call automation can't answer channel messages; they need an agent.",
-      );
+    if (automation.tool_call && input.type === "channel_message") {
+      throw new Error(TOOL_CALL_REFUSAL);
     }
     if (input.channel_message && input.type !== "channel_message") {
       throw new Error("channel_message is for channel_message triggers");
@@ -429,7 +454,14 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       const rows =
         input.type === "channel_message"
           ? await channelMessageRows(ctx, organization.id, input)
-          : [await checkChannelTrigger(ctx, organization.id, input)];
+          : [
+              await checkChannelTrigger(
+                ctx,
+                organization.id,
+                input,
+                automation,
+              ),
+            ];
       const added: AutomationTrigger[] = [];
       try {
         for (const row of rows) {

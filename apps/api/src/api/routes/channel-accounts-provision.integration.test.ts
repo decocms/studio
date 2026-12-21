@@ -799,6 +799,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
+      conversation: true,
       conversation_ids: [DM],
       thread_id: dmThreadId({
         bot: NUMBER,

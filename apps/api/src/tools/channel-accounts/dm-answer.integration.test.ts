@@ -107,6 +107,7 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
       connection_id: "chan_v",
       event_type: "message",
       params: JSON.stringify({
+        conversation: true,
         conversation_ids: [CHAT],
         thread_id: thread,
         segmentation: { idle_gap_s: null },

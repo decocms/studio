@@ -164,7 +164,7 @@ describe("message triggers (real Postgres)", () => {
       type: "channel_trigger",
       connection_id: connectionId,
       event_type: "message",
-      params: JSON.stringify(config),
+      params: JSON.stringify({ conversation: true, ...config }),
     });
   };
 
@@ -658,6 +658,7 @@ describe("message triggers (real Postgres)", () => {
       virtual_mcp_id: "vir_org_1",
     });
     const config = {
+      conversation: true,
       conversation_ids: ["5511999990000@s.whatsapp.net"],
       thread_id: thread,
       segmentation: { idle_gap_s: null },
@@ -1312,7 +1313,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       type: "channel_trigger",
       connection_id: connectionId,
       event_type: "message",
-      params: JSON.stringify(config),
+      params: JSON.stringify({ conversation: true, ...config }),
     });
   };
 

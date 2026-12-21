@@ -2258,7 +2258,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_EVENT_LIST = defineTool({
   name: "CHANNELS_EVENT_LIST",
   description:
-    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, and the JSON schema of the `params` that narrow it.",
+    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, whether it carries a conversation (`conversational`: its trigger takes `params.conversation`, on by default, and runs one chat per segment of a conversation), and the JSON schema of the `params` that narrow it.",
   annotations: {
     title: "List Channel Events",
     readOnlyHint: true,
@@ -2273,6 +2273,7 @@ export const CHANNELS_EVENT_LIST = defineTool({
         type: z.string(),
         label: z.string(),
         description: z.string(),
+        conversational: z.boolean(),
         params_schema: z.unknown(),
       }),
     ),
@@ -2288,6 +2289,7 @@ export const CHANNELS_EVENT_LIST = defineTool({
         type: e.type,
         label: e.label,
         description: e.description,
+        conversational: e.conversational,
         params_schema: z.toJSONSchema(e.paramsSchema, { io: "input" }),
       })),
     };

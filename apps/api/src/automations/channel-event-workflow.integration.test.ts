@@ -210,6 +210,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       connection_id: connection.id,
       event_type: "message",
       params: JSON.stringify({
+        conversation: true,
         debounce: { quiet_ms: QUIET_MS, max_wait_ms: 20_000 },
         ...trigger,
       }),

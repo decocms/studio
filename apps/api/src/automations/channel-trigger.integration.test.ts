@@ -1,8 +1,10 @@
 /**
- * Real-Postgres coverage for `channel_trigger`s on `message`: they take
- * messages through the offer (claim, segment, debounce, caps), narrowed to
- * their connection; one on another event or connection takes none, and a
- * `channel_message` row migration 323 kept takes none either.
+ * Real-Postgres coverage for conversation triggers (`channel_trigger`s on a
+ * conversational event, `params.conversation` on): they take messages
+ * through the offer (claim, segment, debounce, caps), narrowed to their
+ * connection; one with the conversation off, on another event or another
+ * connection takes none, and a `channel_message` row migration 323 kept
+ * takes none either. Those migration 323 made run as before.
  */
 
 import {
@@ -14,7 +16,7 @@ import {
   expect,
   it,
 } from "bun:test";
-import { sql } from "kysely";
+import { type Kysely, sql } from "kysely";
 import type { StudioDatabase } from "../database";
 import {
   closeTestPgDatabase,
@@ -29,7 +31,9 @@ import {
 import { ChannelSegmentsStorage } from "../storage/channel-segments";
 import { ChannelsStorage, type InsertedMessage } from "../storage/channels";
 import type { AutomationTriggerType } from "../storage/types";
+import { up as up323 } from "../../migrations/323-channel-trigger";
 import { ensureDmAutomation } from "../tools/channel-accounts/dm-channel";
+import { CONVERSATIONAL_EVENT_TYPES } from "../tools/channels/trigger-events";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
@@ -40,7 +44,7 @@ import {
 const ORG = "org_1";
 const MINUTE = 60_000;
 
-describe("channel_trigger on message (real Postgres)", () => {
+describe("conversation triggers (real Postgres)", () => {
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
@@ -110,6 +114,8 @@ describe("channel_trigger on message (real Postgres)", () => {
       params: JSON.stringify(params),
     });
 
+  /** A conversation trigger on the connection's messages, as
+   *  AUTOMATION_TRIGGER_ADD stores one. */
   const onMessage = (
     connectionId: string,
     params: Record<string, unknown> = {},
@@ -117,7 +123,7 @@ describe("channel_trigger on message (real Postgres)", () => {
     starter(
       "channel_trigger",
       { connection_id: connectionId, event_type: "message" },
-      params,
+      { conversation: true, ...params },
     );
 
   const inserted = (
@@ -155,19 +161,116 @@ describe("channel_trigger on message (real Postgres)", () => {
         .execute()
     ).map((r) => r.message_id);
 
-  it("are the only message triggers found: not another event's, nor an old channel_message row", async () => {
+  it("are the only ones found: not another event's, one with the conversation off or unset, nor an old channel_message row", async () => {
     const connection = await connect();
     await starter("channel_message", {}, { connection_ids: [connection.id] });
     const event = await onMessage(connection.id);
+    await starter(
+      "channel_trigger",
+      { connection_id: connection.id, event_type: "issue.created" },
+      { conversation: true },
+    );
+    await onMessage(connection.id, { conversation: false });
     await starter("channel_trigger", {
       connection_id: connection.id,
-      event_type: "issue.created",
+      event_type: "message",
     });
+    await starter(
+      "channel_trigger",
+      { connection_id: connection.id, event_type: "message" },
+      { conversation: "true" },
+    );
     expect(
-      (await automations.findActiveChannelMessageTriggers(ORG)).map(
-        (t) => t.id,
-      ),
+      (
+        await automations.findActiveConversationTriggers(
+          ORG,
+          CONVERSATIONAL_EVENT_TYPES,
+        )
+      ).map((t) => t.id),
     ).toEqual([event.id]);
+    // By the event types given, not by the name `message`.
+    expect(
+      await automations.findActiveConversationTriggers(ORG, new Set()),
+    ).toEqual([]);
+    expect(
+      (
+        await automations.findActiveConversationTriggers(
+          ORG,
+          new Set(["issue.created"]),
+        )
+      ).map((t) => t.event_type),
+    ).toEqual(["issue.created"]);
+  });
+
+  it("one with the conversation off or unset takes no message", async () => {
+    const connection = await connect();
+    const off = await onMessage(connection.id, { conversation: false });
+    const unset = await starter("channel_trigger", {
+      connection_id: connection.id,
+      event_type: "message",
+    });
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-1", base)], base);
+    expect(await placedFor(off.id)).toEqual([]);
+    expect(await placedFor(unset.id)).toEqual([]);
+    expect(pumps).toEqual([]);
+  });
+
+  it("a channel_message trigger migration 323 copied starts the same segmented conversation", async () => {
+    const connection = await connect();
+    const automation = await automations.create({
+      organization_id: ORG,
+      name: "On channel messages",
+      created_by: "user_1",
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: "vir_org_1",
+    });
+    const debounce = { quiet_ms: 1000, max_wait_ms: 5000 };
+    const legacy = await automations.addTrigger({
+      automation_id: automation.id,
+      type: "channel_message",
+      params: JSON.stringify({
+        connection_ids: [connection.id],
+        debounce,
+        segmentation: { idle_gap_s: 600 },
+      }),
+    });
+    await up323(database.db as unknown as Kysely<unknown>);
+    const [copy, ...others] = (
+      await automations.findActiveConversationTriggers(
+        ORG,
+        CONVERSATIONAL_EVENT_TYPES,
+      )
+    ).filter((t) => t.automation_id === automation.id);
+    expect(others).toEqual([]);
+    expect(copy).toMatchObject({
+      type: "channel_trigger",
+      connection_id: connection.id,
+      event_type: "message",
+    });
+    expect(JSON.parse(copy!.params ?? "null")).toEqual({
+      debounce,
+      segmentation: { idle_gap_s: 600 },
+      conversation: true,
+    });
+
+    const base = Date.now();
+    for (let i = 1; i <= 3; i++) {
+      await dispatch(
+        [inserted(connection.id, `m-${i}`, base + i * 1000)],
+        base + i * 1000,
+      );
+    }
+    // One segment, its turn debounced as the old row said.
+    expect(await placedFor(copy!.id)).toEqual(["m-1", "m-2", "m-3"]);
+    expect(await placedFor(legacy.id)).toEqual([]);
+    const bySegment = new Map(pumps.map((p) => [p.segmentId, p]));
+    expect(bySegment.size).toBe(1);
+    for (const pump of bySegment.values()) {
+      expect(pump.firstMessageId).toBe("m-1");
+      expect(pump.debounce).toEqual(debounce);
+    }
   });
 
   it("take a message once, beside the channel_message row migration 323 kept: one segment, one debounced turn", async () => {
@@ -333,7 +436,7 @@ describe("channel_trigger on message (real Postgres)", () => {
     ).toEqual(new Set([heard.id]));
   });
 
-  it("name their connection for Dex's DM automation, which then adds none; an old row alone doesn't", async () => {
+  it("name their connection for Dex's DM automation, which then adds none; an old row, or one with no conversation, doesn't", async () => {
     const origin = await connect();
     const dm = await channels.createVirtualConnection({
       organizationId: ORG,
@@ -367,10 +470,19 @@ describe("channel_trigger on message (real Postgres)", () => {
     expect(added).toEqual([
       { type: "channel_trigger", connection_id: dm.id, event_type: "message" },
     ]);
-    await database.db
-      .deleteFrom("automation_triggers")
-      .where("connection_id", "=", dm.id)
-      .execute();
+    const clear = () =>
+      database.db
+        .deleteFrom("automation_triggers")
+        .where("connection_id", "=", dm.id)
+        .execute();
+    await clear();
+    // One that isn't a conversation takes no hand-over: Dex's is added.
+    await starter("channel_trigger", {
+      connection_id: dm.id,
+      event_type: "message",
+    });
+    expect(await ensure()).toBe("added");
+    await clear();
     await onMessage(dm.id);
     expect(await ensure()).toBe("present");
   });

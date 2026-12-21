@@ -111,7 +111,7 @@ describe("migration 321 — Dex's change request tools in founder orgs", () => {
   const asBefore323 = () =>
     sql`UPDATE automation_triggers
       SET type = 'channel_message',
-        params = (params::jsonb || jsonb_build_object(
+        params = ((params::jsonb - 'conversation') || jsonb_build_object(
           'connection_ids', jsonb_build_array(connection_id)))::text,
         connection_id = NULL, event_type = NULL
       WHERE type = 'channel_trigger'`.execute(database.db);

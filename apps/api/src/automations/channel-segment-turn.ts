@@ -39,7 +39,10 @@ import type {
   ChannelMessageTriggerConfig,
   DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
-import { referencedTriggerConfig } from "@decocms/shared/automations/channel-trigger";
+import {
+  conversationTriggerConfig,
+  referencedTriggerConfig,
+} from "@decocms/shared/automations/channel-trigger";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
@@ -63,6 +66,7 @@ import {
   isDexDmTrigger,
   withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
+import { CONVERSATIONAL_EVENT_TYPES } from "@/tools/channels/trigger-events";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
@@ -98,7 +102,7 @@ export interface ChannelSegmentTurnRuntime {
     | "claimTurn"
     | "pendingSegments"
     | "handedOverDm"
-    | "channelMessageTriggerParams"
+    | "conversationEventTriggers"
   >;
   /** Where the sweep finds messages never offered. */
   channels: Pick<ChannelsStorage, "unofferedMessages">;
@@ -262,7 +266,9 @@ export async function deliverTurn(
   const trigger = segment.triggerId
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
-  const config = trigger ? referencedTriggerConfig(trigger) : null;
+  const config = trigger
+    ? referencedTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
+    : null;
   if (!automation?.active || automation.system_key || !trigger || !config) {
     // Nobody to run it: what was said is dropped, not kept for later.
     await noticeDropped(rt, input, segment, through.id);
@@ -470,8 +476,10 @@ async function takeStep(segmentId: string): Promise<TakenTurn | null> {
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
   const maxAgeS =
-    (trigger ? referencedTriggerConfig(trigger) : null)?.max_age_s ??
-    DEFAULT_MAX_AGE_S;
+    (trigger
+      ? referencedTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
+      : null
+    )?.max_age_s ?? DEFAULT_MAX_AGE_S;
   return rt.segments.take(
     segmentId,
     TURN_MESSAGES,
@@ -772,8 +780,12 @@ async function reofferStep(): Promise<number> {
   if (!rt || !deps) return 0;
   const maxAgeS = Math.max(
     0,
-    ...(await rt.segments.channelMessageTriggerParams()).map(
-      (p) => channelMessageConfig(p)?.max_age_s ?? 0,
+    ...(
+      await rt.segments.conversationEventTriggers(CONVERSATIONAL_EVENT_TYPES)
+    ).map(
+      (t) =>
+        conversationTriggerConfig(t, CONVERSATIONAL_EVENT_TYPES)?.max_age_s ??
+        0,
     ),
   );
   if (maxAgeS === 0) return 0;

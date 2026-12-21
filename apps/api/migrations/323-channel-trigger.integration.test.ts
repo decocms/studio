@@ -1,7 +1,8 @@
 /**
  * Migration 323 copies each `channel_message` trigger to a `channel_trigger`
- * on `message` per connection it names, keeping the old row, once: a row
- * naming no connection, or whose params don't parse, is left alone.
+ * on `message` per connection it names, conversation on, keeping the old
+ * row, once: a row naming no connection, or whose params don't parse, is
+ * left alone.
  */
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { type Kysely, sql } from "kysely";
@@ -70,7 +71,7 @@ describe("migration 323 — channel_message triggers become channel_trigger", ()
       .orderBy("connection_id")
       .execute();
 
-  it("copies a row per connection with the rest of its params, keeps it, and adds nothing the second time", async () => {
+  it("copies a row per connection with the rest of its params and the conversation on, keeps it, and adds nothing the second time", async () => {
     const config = {
       conversation_ids: ["group-1"],
       thread_id: "thrd_1",
@@ -108,21 +109,21 @@ describe("migration 323 — channel_message triggers become channel_trigger", ()
         automation_id: one.automation_id,
         connection_id: "chan_a",
         event_type: "message",
-        params: config,
+        params: { ...config, conversation: true },
       },
       {
         id: copiedTriggerId(two.id, "chan_b"),
         automation_id: two.automation_id,
         connection_id: "chan_b",
         event_type: "message",
-        params: {},
+        params: { conversation: true },
       },
       {
         id: copiedTriggerId(two.id, "chan_c"),
         automation_id: two.automation_id,
         connection_id: "chan_c",
         event_type: "message",
-        params: {},
+        params: { conversation: true },
       },
     ]);
     const first = copies[0]!;

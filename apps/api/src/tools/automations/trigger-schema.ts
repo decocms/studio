@@ -14,7 +14,7 @@ export const AutomationTriggerTypeSchema = z.enum([
   "github_pull_request",
   "alert_opened",
   // Taken as input only: AUTOMATION_TRIGGER_ADD stores it as
-  // `channel_trigger` rows on `message`.
+  // `channel_trigger` rows, conversation on.
   "channel_message",
   "channel_trigger",
 ]);

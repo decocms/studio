@@ -12,8 +12,8 @@
 
 import { type Kysely, sql } from "kysely";
 import {
-  CHANNEL_MESSAGE_EVENT,
   CHANNEL_TRIGGER,
+  conversationOn,
 } from "@decocms/shared/automations/channel-trigger";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
@@ -150,11 +150,13 @@ export interface AutomationsStorage {
   findActiveAlertOpenedTriggers(
     organizationId: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
-  /** Active `channel_trigger`s on `message` of the org's automations;
-   *  never a built-in's. One organization's, or several organizations' in
-   *  one query. */
-  findActiveChannelMessageTriggers(
+  /** Active `channel_trigger`s of the org's automations that run as a
+   *  conversation: on one of `eventTypes` (the conversational ones), with
+   *  `params.conversation` on; never a built-in's. One organization's, or
+   *  several organizations' in one query. */
+  findActiveConversationTriggers(
     organizationId: string | string[],
+    eventTypes: ReadonlySet<string>,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
   findActiveBoardColumnTriggers(): Promise<
@@ -595,12 +597,12 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .deleteFrom("automation_triggers")
       .where("id", "=", triggerId)
       .where("automation_id", "=", automationId)
-      .returning(["type", "event_type", "connection_id"])
+      .returning(["type", "connection_id", "params"])
       .executeTakeFirst();
     if (
       removed?.type === CHANNEL_TRIGGER &&
-      removed.event_type === CHANNEL_MESSAGE_EVENT &&
-      removed.connection_id
+      removed.connection_id &&
+      conversationOn(removed.params)
     ) {
       await this.removeLegacyMessageTriggers(
         automationId,
@@ -611,8 +613,8 @@ class KyselyAutomationsStorage implements AutomationsStorage {
   }
 
   /**
-   * A removed message trigger takes the `channel_message` rows it was copied
-   * from (migration 323) with it: listed nowhere, they would come back on a
+   * A removed conversation trigger takes the `channel_message` rows it was
+   * copied from (migration 323) with it: listed nowhere, they would come back on a
    * rollback, or with a later copy. Goes with those rows.
    */
   private async removeLegacyMessageTriggers(
@@ -801,12 +803,13 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     }));
   }
 
-  async findActiveChannelMessageTriggers(
+  async findActiveConversationTriggers(
     organizationId: string | string[],
+    eventTypes: ReadonlySet<string>,
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
     const orgs =
       typeof organizationId === "string" ? [organizationId] : organizationId;
-    if (orgs.length === 0) return [];
+    if (orgs.length === 0 || eventTypes.size === 0) return [];
     const rows = await this.db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
@@ -824,15 +827,17 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
       .where("t.type", "=", CHANNEL_TRIGGER)
-      .where("t.event_type", "=", CHANNEL_MESSAGE_EVENT)
+      .where("t.event_type", "in", [...eventTypes])
       .where("a.organization_id", "in", orgs)
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)
       .execute();
-    return rows.map((row) => ({
-      ...triggerFromDbRow(row),
-      automation: automationFromAliasedRow(row),
-    }));
+    return rows
+      .filter((row) => conversationOn(row.params))
+      .map((row) => ({
+        ...triggerFromDbRow(row),
+        automation: automationFromAliasedRow(row),
+      }));
   }
 
   /**

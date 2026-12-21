@@ -134,6 +134,7 @@ describe("migration 308 — direct chat automations", () => {
       event_type: "message",
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
+      conversation: true,
       conversation_ids: [DM],
       thread_id: dmThreadId({
         bot: NUMBER,

@@ -280,6 +280,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
       connection_id: connection.id,
       event_type: "message",
       params: JSON.stringify({
+        conversation: true,
         debounce: { quiet_ms: QUIET_MS, max_wait_ms: 5_000 },
       }),
     });
