@@ -1,15 +1,8 @@
 /**
- * Builds apps/web for a CI e2e run, before Playwright starts any webServer.
- *
- * CI serves the production build through `vite preview` (see
- * playwright.config.ts). The build used to run inside that webServer
- * command, so a cold build (100s+ on a CI runner while the API server boots
- * next to it) counted against the 120s readiness timeout and intermittently
- * failed the shard. Here it runs to completion first, and the webServer only
- * has to start `vite preview`.
- *
- * No-op outside CI (local runs use the Vite dev server) and when the workflow
- * restored apps/web/dist from its input-hash cache (E2E_SKIP_WEB_BUILD=1).
+ * Builds apps/web for a CI e2e run before Playwright starts, so the build
+ * does not count against the webServer readiness timeout. Skipped outside CI
+ * (local runs use the dev server) and when the workflow restored dist from
+ * its cache (E2E_SKIP_WEB_BUILD=1).
  */
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";

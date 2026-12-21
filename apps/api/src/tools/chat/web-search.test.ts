@@ -99,9 +99,12 @@ describe("driveResearch", () => {
       { progress: async (message) => void sent.push(message) },
       stallMs,
     );
-    // Rejects only if `running` does, so a stall fails the test right away
-    // instead of leaving it waiting on a step that is never pulled.
-    const failed = running.then(() => new Promise<never>(() => {}));
+    // Settles as soon as `running` does, so a stall or an early return fails
+    // the test instead of leaving it waiting on a step that is never pulled.
+    const failed = running.then(() => {
+      throw new Error("driveResearch returned before the last step");
+    });
+    failed.catch(() => {});
     for (const pull of pulls) {
       const release = await Promise.race([pull, failed]);
       vi.advanceTimersByTime(stallMs - 1);
