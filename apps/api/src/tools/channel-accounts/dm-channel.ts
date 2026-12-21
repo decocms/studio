@@ -562,8 +562,8 @@ const morningNote = (chat: string) =>
  * A founder's morning message, as a recurring channel follow-up of Dex's in
  * their org (src/tools/channels/dbos-follow-ups.ts): every day at 9:00 in
  * Brasília a run with the chat's instructions prepares the day's
- * improvement and sends it with daily_ready; it waits while the founder has
- * been silent a week. Made once with the chat's automation: deleted or
+ * improvement and sends it with daily_ready, which refuses it while the
+ * founder has been silent a week. Made once with the chat's automation: deleted or
  * paused (the founder asked to stop), it stays so.
  */
 export async function ensureMorningFollowUp(
