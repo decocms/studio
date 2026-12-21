@@ -556,6 +556,8 @@ type ViewMessage =
       reach?: number;
     }
   | { t: "select"; key: string }
+  /** The reader flipped the switch the page shows in a window. */
+  | { t: "interact"; on: boolean }
   /** The page is unloading: what the viewer shows no longer describes it. */
   | { t: "leave" };
 
@@ -600,6 +602,8 @@ export function readViewMessage(
       };
     case "select":
       return typeof d.key === "string" ? { t: "select", key: d.key } : null;
+    case "interact":
+      return typeof d.on === "boolean" ? { t: "interact", on: d.on } : null;
     case "leave":
       return { t: "leave" };
     default:
