@@ -197,9 +197,6 @@ async function checkChannelTrigger(
   if (!input.connection_id || !input.event_type) {
     throw new Error("A channel_trigger needs connection_id and event_type");
   }
-  if (input.channel_message) {
-    throw new Error("A channel_trigger takes its event's params in `params`");
-  }
   const [connection] = await readableConnections(ctx, organizationId, [
     input.connection_id,
   ]);

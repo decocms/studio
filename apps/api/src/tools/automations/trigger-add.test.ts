@@ -449,7 +449,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
     );
     await expect(
       add(ctx, { event_type: "message", channel_message: {} }),
-    ).rejects.toThrow(/takes its event's params in `params`/);
+    ).rejects.toThrow(/channel_message is for channel_message triggers/);
     expect(added).toHaveLength(0);
   });
 
