@@ -2956,12 +2956,15 @@ export async function createApp(options: CreateAppOptions = {}) {
     // Fires now run on the partitioned queue, so these rows are orphaned;
     // deleteQueue is a no-op once they're gone. Stale gate workflows still
     // ENQUEUED from a previous version are cancelled by the reconciler.
-    // `jira-push` carried the retired board→Jira mirror; its rows are orphaned
-    // the same way.
+    // `jira-push` carried the retired board→Jira mirror, and `jira-channel`
+    // the retired `jiraChannelWorkflow`; their rows are orphaned the same way.
     await Promise.allSettled(
-      ["automations-gate", "automations-global", "jira-push"].map((q) =>
-        DBOS.deleteQueue(q),
-      ),
+      [
+        "automations-gate",
+        "automations-global",
+        "jira-push",
+        "jira-channel",
+      ].map((q) => DBOS.deleteQueue(q)),
     );
     // MIGRATION: drop the retired per-org `automations-org-<orgId>` queue rows
     // (empty ones only) so DBOS stops launching a dequeue loop for each. Runs

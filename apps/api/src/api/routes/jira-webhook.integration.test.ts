@@ -142,6 +142,18 @@ describe("POST /webhook/:secret (real Postgres)", () => {
     expect(settles).toEqual([]);
   });
 
+  it("answers any event but a status change without a run for an org without channels", async () => {
+    const res = await post(
+      JSON.stringify({
+        webhookEvent: "comment_created",
+        issue: { id: "10001", key: "EX-1" },
+        comment: { id: "40001" },
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: true, ignored: true });
+  });
+
   it("accepts an unsigned delivery until a signed one arrives, then refuses unsigned ones", async () => {
     const body = issueUpdated();
     expect((await post(body)).status).toBe(200);

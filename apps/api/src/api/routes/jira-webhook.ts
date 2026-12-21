@@ -35,6 +35,7 @@
  */
 
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Kysely } from "kysely";
@@ -46,6 +47,7 @@ import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database, OrgJiraIntegration } from "@/storage/types";
 import {
   jiraDeliveryId,
@@ -66,6 +68,7 @@ export function createJiraWebhookRoutes(deps: {
   const storage = new JiraIntegrationStorage(deps.db, vault);
   const automations = createAutomationsStorage(deps.db);
   const webhooks = new ChannelWebhookStorage(deps.db);
+  const settings = new OrganizationSettingsStorage(deps.db);
   const native = {
     db: deps.db,
     channels: new ChannelsStorage(deps.db),
@@ -87,6 +90,11 @@ export function createJiraWebhookRoutes(deps: {
     );
     if (triggers.length === 0) return;
     await enqueueSettle(integration.id, transition);
+  }
+
+  async function channelsOn(organizationId: string): Promise<boolean> {
+    const row = await settings.get(organizationId);
+    return orgFlagEnabled(row?.flags, "channels_enabled");
   }
 
   const app = new Hono();
@@ -124,6 +132,19 @@ export function createJiraWebhookRoutes(deps: {
           isOrgArchived(connection.organization)
         ) {
           return c.json({ error: "Unknown webhook" }, 404);
+        }
+        // An org without channels has a use only for a status change (its
+        // settle wait): any other event starts no run.
+        if (!(await channelsOn(integration.organizationId))) {
+          let payload: unknown = null;
+          try {
+            payload = JSON.parse(rawBody);
+          } catch {
+            // Not JSON: the recording answers 400.
+          }
+          if (payload !== null && !parseWebhookTransition(payload)) {
+            return c.json({ received: true, ignored: true });
+          }
         }
         // Named by the body, as on the native route: a delivery sent to
         // both URLs is one run.

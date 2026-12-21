@@ -134,9 +134,10 @@ export interface ChannelProvider {
   ): Promise<NativeCredential | null>;
   /**
    * What a webhook's `channelEvent` run does once the events
-   * `handleWebhook` mapped are stored, in its `tidy` step: Jira copies the
-   * files of attachment messages and people's pictures. Runs again when the
-   * step is tried again, so it must be idempotent. Never throws.
+   * `handleWebhook` mapped are stored, in its own `afterStore` step after
+   * `tidy`: Jira copies the files of attachment messages and people's
+   * pictures. Not tried again: a failure is logged, and a recovered run may
+   * run it twice, so it must be idempotent. Never throws.
    */
   afterWebhookStored?(
     target: ChannelTarget,
