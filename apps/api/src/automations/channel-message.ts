@@ -737,7 +737,7 @@ export function segmentTurnParts(input: {
   const intro: ContextMessagePart = {
     type: "text",
     text: input.finalTextAnswers
-      ? "New messages in a channel conversation. Your final text answers them. If they reach you while you are still working, answer them first, in text, before your next tool call: Studio sends that text at once, so go on with the work after it and don't repeat it at the end. Read more of the conversation with CHANNELS_MESSAGE_LIST."
+      ? "New messages in a channel conversation. Your final text answers them. Every text that ends a turn of yours goes to the founder at once, also one you write while you wait on background work: write it to them, in their language, or write only \"[sem-dados]\" when there is nothing to tell them. If they reach you while you are still working, answer them first, in text, before your next tool call: Studio sends that text at once, so go on with the work after it and don't repeat it at the end. Read more of the conversation with CHANNELS_MESSAGE_LIST."
       : "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
   };
   return [...input.instruction, intro, ...(event?.parts ?? [])];
