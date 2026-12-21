@@ -79,6 +79,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
+    # Bounds a hung test file, which would otherwise hold its worker until
+    # GitHub's 6h default.
+    timeout-minutes: 30
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       # MinIO, started below — backs the s3-service integration test.
@@ -91,8 +94,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Four workers, each with its own pools (app, DBOS, test helpers), can
+      # pass the default 100 connections.
       - name: Start Postgres
         uses: ./.github/actions/start-postgres
+        with:
+          args: -c max_connections=300
 
       - name: Setup Bun and install dependencies
         uses: ./.github/actions/setup-bun
@@ -131,18 +138,12 @@ jobs:
       # and it auto-routes to this workflow. See TESTING.md.
       #
       # One bun process per file: cleanest isolation between heavy-DB
-      # files. The previous signal-tolerance branch (exit > 128 +
-      # (pass) marker → accept) is gone because the Bun teardown crash
-      # it caught was DuckDB's N-API finalizer — neutralized in code by
-      # the `monitoringEngines` stub in the context-factory test. CI
-      # confirmed no other test trips a teardown crash. If a real one
-      # ever shows up, it should fail loudly so we diagnose it instead
-      # of silently swallowing it.
+      # files. Four files run at once, each worker on its own clone of the
+      # migrated database (see scripts/run-integration-tests.ts). The
+      # previous signal-tolerance branch (exit > 128 + (pass) marker →
+      # accept) is gone because the Bun teardown crash it caught was DuckDB's
+      # N-API finalizer — neutralized in code by the `monitoringEngines` stub
+      # in the context-factory test. If a real one ever shows up, it should
+      # fail loudly so we diagnose it instead of silently swallowing it.
       - name: Run storage integration tests
-        run: |
-          set -e
-          while IFS= read -r f; do
-            echo "::group::$f"
-            bun test "$f"
-            echo "::endgroup::"
-          done < <(find apps/api packages -name '*.integration.test.ts' -not -path '*/node_modules/*' | sort)
+        run: bun scripts/run-integration-tests.ts --jobs 4

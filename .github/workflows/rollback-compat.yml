@@ -35,6 +35,8 @@ jobs:
 
       - name: Start Postgres
         uses: ./.github/actions/start-postgres
+        with:
+          args: -c max_connections=300
 
       - name: Start MinIO
         uses: ./.github/actions/start-minio
@@ -67,18 +69,17 @@ jobs:
 
       # Migration tests exercise their own up() against an empty table, which
       # says nothing about rollback. Each failing file is retried once because
-      # a few suites time out under sequential load.
+      # a few suites time out under load. The runner comes from THIS checkout
+      # and runs the previous release's files (cwd ../previous); each worker
+      # gets a clone of the database migrated above, through DATABASE_URL,
+      # which the previous release's tests already honor.
       - name: Run the previous release's storage integration tests
         working-directory: ../previous
+        env:
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
         run: |
-          failed=()
-          while IFS= read -r f; do
-            echo "::group::$f"
-            bun test "$f" || bun test "$f" || failed+=("$f")
-            echo "::endgroup::"
-          done < <(find apps/api packages -name '*.integration.test.ts' \
-            -not -path '*/node_modules/*' -not -path 'apps/api/migrations/*' | sort)
-          if [ ${#failed[@]} -gt 0 ]; then
-            echo "::error::${{ steps.previous.outputs.tag }} breaks on this PR's schema, so rolling back to it would fail: ${failed[*]}"
+          if ! bun "$GITHUB_WORKSPACE/scripts/run-integration-tests.ts" \
+            --jobs 4 --retries 1 --exclude apps/api/migrations/; then
+            echo "::error::$PREVIOUS_TAG breaks on this PR's schema, so rolling back to it would fail (failed files listed above)"
             exit 1
           fi
