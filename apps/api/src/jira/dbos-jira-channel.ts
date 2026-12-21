@@ -1,42 +1,40 @@
 /**
- * The Jira channel's durable half: one workflow per webhook delivery, which
- * re-reads the issue it names and ingests it (`channel-ingest.ts`).
+ * The Jira channel's per-delivery work. A webhook delivery is a native
+ * `channelEvent` run (`automations/channel-event-workflow.ts`), which the
+ * Jira provider (`tools/channels/native/jira.ts`) serves from here: its
+ * `parse` step re-reads the issue the delivery names and works out the
+ * events that bring the boards in line (`jiraDeliveryEvents`); the run
+ * stores and offers them, and its `afterStore` step copies the files and
+ * people's pictures they name (`afterJiraEventsStored`). Also the job the channel's
+ * sweeps and backfill run with (`dbos-jira-channel-sync.ts`).
  *
- * Keyed by the delivery (`jira-channel:<integrationId>:<delivery>`), so a
- * redelivery joins the run already going. Runs on a queue partitioned by
- * issue with one run at a time, so two deliveries for one issue never write
- * an older read over a newer one. A 429 or 5xx from Jira is retried after a
- * durable sleep of what its `Retry-After` asked for.
+ * The workflow this file had (`jiraChannelWorkflow`, one run per delivery
+ * on the `jira-channel` queue) is gone: the `channelEvent` run does its work.
  */
 
-import { DBOS } from "@dbos-inc/dbos-sdk";
-import { debounceTurns, placingTurns } from "@/automations/channel-step-turns";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
-import { ChannelsStorage } from "@/storage/channels";
+import { type ChannelEvent, ChannelsStorage } from "@/storage/channels";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
-import type { Database } from "@/storage/types";
+import type { Database, OrgJiraIntegration } from "@/storage/types";
 import { syncNativeAvatars } from "@/tools/channels/hub-avatars";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
 import {
-  deleteJiraIssue,
-  deleteJiraMessage,
-  ingestJiraIssue,
+  copyAttachedMedia,
+  ingestInBatches,
   type JiraChannelDeps,
+  type JiraChannelPlan,
   type JiraChannelTarget,
+  planJiraIssue,
+  planJiraIssueDelete,
+  planJiraMessageDelete,
 } from "./channel-ingest";
 import { copyJiraMedia, type JiraMediaDeps } from "./channel-media";
 import { attachmentMessageId, commentMessageId } from "./channel-mapper";
 import { JiraClient, jiraRetryDelayMs, normalizeSiteUrl } from "./client";
-
-export const JIRA_CHANNEL_QUEUE = "jira-channel";
-
-const MAX_ATTEMPTS = 5;
-const MIN_RETRY_MS = 5_000;
-const MAX_RETRY_MS = 15 * 60 * 1000;
 
 /** What a webhook delivery asks the channel to do. */
 export type JiraChannelEvent =
@@ -111,13 +109,13 @@ export function setJiraChannelRuntime(rt: JiraChannelRuntime): void {
 export function requireJiraChannelRuntime(): JiraChannelRuntime {
   if (!runtime) {
     throw new Error(
-      "[jira-channel] runtime not initialized — setJiraChannelRuntime() must run before the workflow fires",
+      "[jira-channel] runtime not initialized — setJiraChannelRuntime() must run before a Jira delivery is parsed",
     );
   }
   return runtime;
 }
 
-/** A step's recorded outcome: ids and counts only, never content. */
+/** One delivery's outcome in place: ids and counts only, never content. */
 export type JiraChannelOutcome =
   | { status: "done"; on: number; removed: number; errors: string[] }
   | { status: "skipped"; reason: string }
@@ -139,14 +137,29 @@ export interface JiraChannelJob {
  */
 export async function jiraChannelJob(
   rt: JiraChannelRuntime,
-  integrationId: string,
+  integration: string | { organizationId: string; connectionId: string },
   opts: { avatars?: boolean; media?: boolean } = {},
 ): Promise<JiraChannelJob | { skipped: string }> {
-  const integration = await new JiraIntegrationStorage(
+  const store = new JiraIntegrationStorage(
     rt.db,
     new CredentialVault(rt.encryptionKey),
-  ).getById(integrationId);
-  if (!integration?.connectionId) return { skipped: "no channel connection" };
+  );
+  const found =
+    typeof integration === "string"
+      ? await store.getById(integration)
+      : await store.getByConnection(
+          integration.organizationId,
+          integration.connectionId,
+        );
+  return found ? jobOf(rt, found, opts) : { skipped: "no channel connection" };
+}
+
+async function jobOf(
+  rt: JiraChannelRuntime,
+  integration: OrgJiraIntegration,
+  opts: { avatars?: boolean; media?: boolean },
+): Promise<JiraChannelJob | { skipped: string }> {
+  if (!integration.connectionId) return { skipped: "no channel connection" };
   const settings = await new OrganizationSettingsStorage(rt.db).get(
     integration.organizationId,
   );
@@ -199,8 +212,96 @@ export async function jiraChannelJob(
   };
 }
 
+/** What a delivery's event writes, worked out against the job's connection. */
+async function planEvent(
+  job: JiraChannelJob,
+  event: JiraChannelEvent,
+): Promise<JiraChannelPlan> {
+  const { deps, target } = job;
+  if (event.kind === "issue") return planJiraIssue(deps, target, event.issueId);
+  const gone =
+    event.kind === "issue_deleted"
+      ? await planJiraIssueDelete(deps, target, event.issueId)
+      : await planJiraMessageDelete(deps, target, event.messageId);
+  return { ...gone, on: [], errors: [], people: false };
+}
+
 /**
- * One delivery, folded to an outcome — the step body must never throw.
+ * A verified webhook delivery to a Jira channel connection, as the events
+ * that bring its boards in line: the Jira provider's `handleWebhook`, in
+ * the `channelEvent` run's `parse` step. None for an event the channel
+ * doesn't handle, a connection with no integration, or an org without
+ * `channels_enabled`. Only ids are taken from the payload: the content is
+ * read from Jira with the integration's credential. A read that fails is
+ * logged and maps to nothing (the sweep reads the issue again), as is a
+ * board skipped.
+ */
+export async function jiraDeliveryEvents(
+  rt: JiraChannelRuntime,
+  target: { organizationId: string; connectionId: string },
+  payload: unknown,
+): Promise<ChannelEvent[]> {
+  const event = parseChannelWebhook(payload);
+  if (!event) return [];
+  const job = await jiraChannelJob(rt, target, { media: false });
+  if ("skipped" in job) return [];
+  let plan: JiraChannelPlan;
+  try {
+    plan = await planEvent(job, event);
+  } catch (err) {
+    // Not waited out in the run, whose `parse` would try again every few
+    // seconds for hours: Jira refusing, rate-limiting or unreachable, or
+    // the database failing a read here, leaves it to the channel's
+    // 5-minute sweep, which reads the issue again.
+    console.warn(
+      `[jira-channel] connection ${target.connectionId}: ${event.kind} not read: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return [];
+  }
+  if (plan.errors.length) {
+    console.warn(
+      `[jira-channel] connection ${target.connectionId}: boards skipped: ${plan.errors.join("; ")}`,
+    );
+  }
+  return plan.events;
+}
+
+/**
+ * After a delivery's events are stored (the `channelEvent` run's
+ * `afterStore`):
+ * the files of its attachment messages, and people's pictures when it
+ * stored people. Never throws.
+ */
+export async function afterJiraEventsStored(
+  target: { organizationId: string; connectionId: string },
+  events: ChannelEvent[],
+): Promise<void> {
+  const failed = (what: string) => (err: unknown) => {
+    console.warn(
+      `[jira-channel] connection ${target.connectionId}: ${what} not copied: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  };
+  let job: Awaited<ReturnType<typeof jiraChannelJob>>;
+  try {
+    job = await jiraChannelJob(requireJiraChannelRuntime(), target, {
+      avatars: true,
+    });
+  } catch (err) {
+    failed("files and pictures")(err);
+    return;
+  }
+  if ("skipped" in job) return;
+  const { deps } = job;
+  await copyAttachedMedia(deps, events).catch(failed("files"));
+  if (events.some((e) => e.type === "person.upsert")) {
+    await deps.afterPeople?.().catch(failed("pictures"));
+  }
+}
+
+/**
+ * One delivery's channel work in a single call, written in place: what its
+ * `channelEvent` run does across `parse`, `store` and `tidy`, folded to an
+ * outcome. Never throws.
  */
 export async function runJiraChannelEvent(
   rt: JiraChannelRuntime,
@@ -211,21 +312,15 @@ export async function runJiraChannelEvent(
   try {
     const job = await jiraChannelJob(rt, integrationId, opts);
     if ("skipped" in job) return { status: "skipped", reason: job.skipped };
-    const { deps, target } = job;
-    if (event.kind === "issue") {
-      const result = await ingestJiraIssue(deps, target, event.issueId);
-      return {
-        status: "done",
-        on: result.on.length,
-        removed: result.removed.length,
-        errors: result.errors,
-      };
-    }
-    const removed =
-      event.kind === "issue_deleted"
-        ? await deleteJiraIssue(deps, target, event.issueId)
-        : await deleteJiraMessage(deps, target, event.messageId);
-    return { status: "done", on: 0, removed: removed.length, errors: [] };
+    const plan = await planEvent(job, event);
+    await ingestInBatches(job.deps, job.target, plan.events);
+    if (plan.people) await job.deps.afterPeople?.();
+    return {
+      status: "done",
+      on: plan.on.length,
+      removed: plan.removed.length,
+      errors: plan.errors,
+    };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     const delayMs = jiraRetryDelayMs(err);
@@ -233,77 +328,4 @@ export async function runJiraChannelEvent(
       ? { status: "error", error }
       : { status: "retry", delayMs, error };
   }
-}
-
-async function jiraChannelWorkflowFn(
-  integrationId: string,
-  event: JiraChannelEvent,
-): Promise<void> {
-  const rt = requireJiraChannelRuntime();
-  for (let attempt = 1; ; attempt++) {
-    const { result: outcome, turns } = await DBOS.runStep(
-      placingTurns(() =>
-        runJiraChannelEvent(rt, integrationId, event, { avatars: true }),
-      ),
-      { name: "ingestJiraChannelEvent" },
-    );
-    await debounceTurns(turns);
-    if (outcome.status === "retry" && attempt < MAX_ATTEMPTS) {
-      const backoff = MIN_RETRY_MS * 2 ** (attempt - 1);
-      await DBOS.sleep(
-        Math.min(Math.max(outcome.delayMs, backoff), MAX_RETRY_MS),
-      );
-      continue;
-    }
-    if (outcome.status === "retry" || outcome.status === "error") {
-      console.warn(
-        `[jira-channel] integration ${integrationId}: ${event.kind} failed: ${outcome.error}`,
-      );
-    } else if (outcome.status === "done" && outcome.errors.length) {
-      console.warn(
-        `[jira-channel] integration ${integrationId}: boards skipped: ${outcome.errors.join("; ")}`,
-      );
-    }
-    return;
-  }
-}
-
-let registered: typeof jiraChannelWorkflowFn | null = null;
-
-/**
- * Start the delivery's workflow, or join the one a redelivery already
- * started. Called from the webhook route, never from a step.
- */
-export async function enqueueJiraChannelEvent(
-  integrationId: string,
-  deliveryId: string,
-  event: JiraChannelEvent,
-): Promise<void> {
-  if (!registered) {
-    throw new Error("[jira-channel] workflow is not registered");
-  }
-  const { issueId } = event;
-  await DBOS.startWorkflow(registered, {
-    workflowID: `jira-channel:${integrationId}:${deliveryId}`,
-    queueName: JIRA_CHANNEL_QUEUE,
-    enqueueOptions: {
-      queuePartitionKey: issueId
-        ? `${integrationId}:${issueId}`
-        : integrationId,
-    },
-  })(integrationId, event);
-}
-
-/**
- * Must run before DBOS.launch(). Guarded so HMR repeats don't re-register.
- *
- * ⚠️ Durable DBOS workflow. Changing its STEP SEQUENCE (add/remove/reorder a
- * step, or change a step's recorded I/O) requires bumping
- * DBOS_WORKFLOW_VERSION — see apps/api/src/dbos/workflow-version.ts.
- */
-export function registerJiraChannelWorkflow(): void {
-  if (registered) return;
-  registered = DBOS.registerWorkflow(jiraChannelWorkflowFn, {
-    name: "jiraChannelWorkflow",
-  });
 }

@@ -2,8 +2,9 @@
  * Events into one connection, the same way for every source: a worker posts
  * them (`POST …/events`, `channels-events.ts`, through the `channelEvent`
  * workflow), a native source's webhook delivers them (the native webhook
- * route, through the same workflow), and Jira writes them itself
- * (`jira/channel-ingest.ts`). A blocked organization's writes are refused;
+ * route, through the same workflow; Jira's too), and Jira's sweeps, backfill
+ * and write read-backs write them themselves (`jira/channel-ingest.ts`). A
+ * blocked organization's writes are refused;
  * every file path an event names is checked against the one Studio builds
  * (`resolveEventFiles`); people's pictures are noted and the folders of
  * messages that keep no file removed, after the messages. The messages a
@@ -49,6 +50,23 @@ function withoutRestore(event: ChannelEvent): ChannelEvent {
 export const ChannelEventsBodySchema = z.object({
   events: z.array(ChannelEventSchema.transform(withoutRestore)).min(1).max(500),
 });
+
+/** The events one native delivery may map to (`MAX_NATIVE_EVENTS`). */
+const MAX_NATIVE_EVENTS = 20_000;
+
+/**
+ * A native source's delivery as its provider mapped it (`handleWebhook`, in
+ * the `channelEvent` run's `parse`). Studio's own code wrote it, so it keeps
+ * `restore` (a Jira issue back on a board shows again), and it may hold more
+ * than a worker's batch: a Jira issue re-read whole, on every board that
+ * shows it. The store writes it `STORE_CHUNK` events at a time.
+ */
+export const NativeChannelEventsSchema = z.object({
+  events: z.array(ChannelEventSchema).min(1).max(MAX_NATIVE_EVENTS),
+});
+
+/** Events per `ingest` call: a worker's batch is one. */
+const STORE_CHUNK = 500;
 
 export interface ChannelIngestDeps {
   db: Kysely<Database>;
@@ -135,11 +153,16 @@ export async function storeChannelEvents(
     return { ok: false, blocked: false, issues: resolved.issues };
   }
   const { files } = resolved;
-  const stored = await deps.channels.ingest(
-    connection.organizationId,
-    connection.id,
-    files.events,
-  );
+  const stored: IngestResult = { addressed: [], inserted: [] };
+  for (let at = 0; at < files.events.length; at += STORE_CHUNK) {
+    const chunk = await deps.channels.ingest(
+      connection.organizationId,
+      connection.id,
+      files.events.slice(at, at + STORE_CHUNK),
+    );
+    stored.addressed.push(...chunk.addressed);
+    stored.inserted.push(...chunk.inserted);
+  }
   return {
     ok: true,
     stored,

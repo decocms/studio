@@ -17,16 +17,18 @@
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
+import { createAutomationsStorage } from "@/storage/automations";
+import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import type { Database } from "@/storage/types";
 import { buildOrgContext } from "@/tools/task-board/org-context";
 import { JiraClient } from "./client";
 import { settleWindowMs } from "./settle";
+import { type TriggerOutcome, triggerRunForSettledMove } from "./trigger";
 import {
   type IssueTransition,
-  type TriggerOutcome,
-  triggerRunForSettledMove,
-} from "./trigger";
+  parseWebhookTransition,
+} from "./webhook-transition";
 
 /** Every five minutes. */
 const SWEEP_CRONTAB = "*/5 * * * *";
@@ -204,8 +206,8 @@ let registeredSettle: typeof jiraSettleWorkflowFn | null = null;
 
 /**
  * Wait for the move the webhook reported to settle, then trigger on it. Called
- * from a request handler, never from a step, where DBOS rejects starting a
- * workflow; the sweep settles its moves in place instead.
+ * from a request handler or a workflow's body, never from a step, where DBOS
+ * rejects starting a workflow; the sweep settles its moves in place instead.
  */
 export async function enqueueJiraSettle(
   integrationId: string,
@@ -217,6 +219,70 @@ export async function enqueueJiraSettle(
   await DBOS.startWorkflow(registeredSettle, {
     workflowID: `jira-settle:${integrationId}:${transition.changelogId}`,
   })(integrationId, transition);
+}
+
+/**
+ * The move a Jira delivery reports, with the integration behind its channel
+ * connection, when the move may be answered: a status change, the
+ * integration enabled, in an org with an active `jira_transition` trigger
+ * (any status's: the card may settle somewhere else). Null otherwise.
+ */
+async function deliveredMove(
+  connectionId: string,
+  body: string,
+): Promise<{ integrationId: string; transition: IssueTransition } | null> {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const transition = parseWebhookTransition(payload);
+  if (!transition) return null;
+  const { db } = requireRuntime();
+  const connection = await new ChannelWebhookStorage(db).connection(
+    connectionId,
+  );
+  if (!connection) return null;
+  const integration = await storage().getByConnection(
+    connection.organizationId,
+    connectionId,
+  );
+  if (!integration?.enabled) return null;
+  const triggers = await createAutomationsStorage(
+    db,
+  ).listJiraTransitionTriggers(integration.organizationId, {
+    activeOnly: true,
+  });
+  return triggers.length > 0
+    ? { integrationId: integration.id, transition }
+    : null;
+}
+
+/**
+ * The status change a Jira webhook delivery reports, from the body of its
+ * `channelEvent` run (`channelEventWorkflow`, before `parse`): a step reads
+ * whether it is one the org's `jira_transition` triggers may answer, and
+ * the run starts its settle wait, which fires at most one rule for the move
+ * once the card rests (`settleReportedMove`). Nothing else is fired.
+ *
+ * Idempotent on retries: DBOS records the step and the start once per run,
+ * and the wait's id is the move's (`jira-settle:<integration>:<changelog>`),
+ * so a run started again, a redelivery's run or the old route's start find
+ * the wait already there.
+ */
+export async function settleDeliveredTransition(
+  connectionId: string,
+  body: string,
+): Promise<void> {
+  const move = await DBOS.runStep(() => deliveredMove(connectionId, body), {
+    name: "jiraTransition",
+    retriesAllowed: true,
+    maxAttempts: 3,
+    intervalSeconds: 1,
+    backoffRate: 2,
+  });
+  if (move) await enqueueJiraSettle(move.integrationId, move.transition);
 }
 
 let registeredWorkflow: typeof jiraTriggerSweepWorkflowFn | null = null;
