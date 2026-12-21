@@ -12,6 +12,11 @@
  * Everything that picks a database reads `DATABASE_URL` (test-db-pg.ts and the
  * DBOS system database alike), so no test needs to know about workers.
  *
+ * The same goes for the filesystem: each worker runs its files from its own
+ * empty working directory (the file is passed by absolute path), so the
+ * cwd-relative `./data/assets` that DevObjectStorage writes, and that several
+ * files wipe for the same org ids, is per worker too.
+ *
  * Used by the storage-integration and rollback-compat CI jobs. Locally, with
  * Postgres up and migrated:
  *
@@ -29,7 +34,9 @@
  */
 
 import { SQL } from "bun";
-import { join } from "node:path";
+import { mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const SEARCH_ROOTS = ["apps/api", "packages"];
@@ -113,21 +120,37 @@ interface Result {
   seconds: number;
 }
 
+async function workerDirectory(worker: number): Promise<string> {
+  const dir = join(
+    process.env.RUNNER_TEMP ?? tmpdir(),
+    `integration-worker-${worker}`,
+  );
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
+
 async function runFile(
   file: string,
   databaseUrl: string,
   worker: number,
+  cwd: string,
 ): Promise<{ ok: boolean; output: string }> {
   // `2>&1` inside one shell keeps bun's stdout and stderr in order.
-  const proc = Bun.spawn(["sh", "-c", 'exec bun test "$1" 2>&1', "sh", file], {
-    env: {
-      ...process.env,
-      DATABASE_URL: databaseUrl,
-      INTEGRATION_WORKER: String(worker),
+  const absolute = resolve(file);
+  const proc = Bun.spawn(
+    ["sh", "-c", 'exec bun test "$1" 2>&1', "sh", absolute],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        DATABASE_URL: databaseUrl,
+        INTEGRATION_WORKER: String(worker),
+      },
+      stdout: "pipe",
+      stdin: "ignore",
     },
-    stdout: "pipe",
-    stdin: "ignore",
-  });
+  );
   // A hung file would otherwise hold its worker until the job timeout, which
   // discards every buffered output and never says which file it was.
   let timedOut = false;
@@ -188,6 +211,7 @@ const started = performance.now();
 await Promise.all(
   databaseUrls.map(async (databaseUrl, index) => {
     const worker = index + 1;
+    const cwd = await workerDirectory(worker);
     for (let file = queue.shift(); file; file = queue.shift()) {
       const fileStarted = performance.now();
       let attempts = 0;
@@ -195,7 +219,7 @@ await Promise.all(
       let output = "";
       do {
         attempts++;
-        const run = await runFile(file, databaseUrl, worker);
+        const run = await runFile(file, databaseUrl, worker, cwd);
         ok = run.ok;
         // Every attempt's output is kept, so a pass on retry still shows the
         // failure it recovered from.
