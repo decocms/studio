@@ -258,29 +258,19 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
     expect(await pending()).toBe(1);
   });
 
-  it("fires a one-off once, and a recurring one at each run unless the person was silent a week", () => {
+  it("fires a one-off once, and a recurring one at each run", () => {
     const now = new Date("2026-12-18T12:00:30Z");
     const fireAt = "2026-12-18T12:00:00.000Z";
-    expect(planFire({ id: "chfu_1", fireAt, cron: null }, null, now)).toEqual({
-      fire: true,
+    expect(planFire({ id: "chfu_1", fireAt, cron: null }, now)).toEqual({
       key: "chfu_1",
       next: null,
     });
-    const daily = { id: "chfu_2", fireAt, cron: "0 12 * * *" };
-    const wrote = (daysAgo: number) => now.getTime() - daysAgo * 24 * HOUR;
-    expect(planFire(daily, wrote(1), now)).toEqual({
-      fire: true,
+    expect(
+      planFire({ id: "chfu_2", fireAt, cron: "0 12 * * *" }, now),
+    ).toEqual({
       key: `chfu_2:${fireAt}`,
       next: new Date("2026-12-19T12:00:00Z"),
     });
-    expect(planFire(daily, wrote(6.9), now).fire).toBe(true);
-    expect(planFire(daily, wrote(7.1), now)).toMatchObject({
-      fire: false,
-      next: new Date("2026-12-19T12:00:00Z"),
-    });
-    // Never wrote: silent. Unread: not known silent, so it runs.
-    expect(planFire(daily, null, now).fire).toBe(false);
-    expect(planFire(daily, undefined, now).fire).toBe(true);
   });
 
   it("fires every one-off due in a tick, but one recurring one, each in its turn", () => {
