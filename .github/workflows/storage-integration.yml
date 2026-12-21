@@ -97,13 +97,11 @@ jobs:
         uses: actions/checkout@v4
 
       # Several workers, each with its own pools (app, DBOS, test helpers),
-      # can pass the default 100 connections. Durability is off: the database
-      # is thrown away with the runner, and the fsyncs were the I/O bottleneck
-      # once files ran in parallel.
+      # can pass the default 100 connections.
       - name: Start Postgres
         uses: ./.github/actions/start-postgres
         with:
-          args: -c max_connections=300 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          args: -c max_connections=300
 
       - name: Setup Bun and install dependencies
         uses: ./.github/actions/setup-bun
