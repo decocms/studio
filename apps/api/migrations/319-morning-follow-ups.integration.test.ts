@@ -100,6 +100,17 @@ describe("migration 319 — founders' morning follow-ups", () => {
     return channel.id;
   };
 
+  /** The DM automations' triggers as stored before migration 323, which is
+   *  what this migration read: `channel_message` rows naming their
+   *  connection. */
+  const asBefore323 = () =>
+    sql`UPDATE automation_triggers
+      SET type = 'channel_message',
+        params = ((params::jsonb - 'conversation') || jsonb_build_object(
+          'connection_ids', jsonb_build_array(connection_id)))::text,
+        connection_id = NULL, event_type = NULL
+      WHERE type = 'channel_trigger'`.execute(database.db);
+
   const mornings = () =>
     database.db
       .selectFrom("channel_follow_ups as f")
@@ -121,6 +132,7 @@ describe("migration 319 — founders' morning follow-ups", () => {
     // A simulated founder (5500…): each morning would be a run for nobody.
     await provisioned("550012345678", "org_123", "test_user");
     await up308(database.db as unknown as Kysely<unknown>);
+    await asBefore323();
     // The founder of org_test turned Dex off on their chat.
     await sql`UPDATE automations SET active = false
       WHERE organization_id = 'org_test'`.execute(database.db);

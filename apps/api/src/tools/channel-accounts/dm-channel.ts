@@ -7,10 +7,12 @@ import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { retry } from "@decocms/shared/std";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
+import type { ChannelMessageTriggerConfig } from "@decocms/shared/automations/channel-message";
 import {
-  type ChannelMessageTriggerConfig,
-  ChannelMessageTriggerConfigSchema,
-} from "@decocms/shared/automations/channel-message";
+  CHANNEL_TRIGGER,
+  conversationOn,
+  referencedTriggerConfig,
+} from "@decocms/shared/automations/channel-trigger";
 import { dexUserId } from "@/auth/bot-role";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
@@ -21,6 +23,10 @@ import type { Database } from "@/storage/types";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
 import { CHANNEL_REFUSED } from "@/tools/channels/refusal";
+import {
+  CONVERSATIONAL_EVENT_TYPES,
+  MESSAGE_EVENT,
+} from "@/tools/channels/trigger-events";
 import {
   SHARE_KEY_FEED_TOOL,
   SHARE_KEY_SEND_TOOL,
@@ -274,7 +280,7 @@ export function setDmCutoverForTest(at: number | null): void {
   cutoverAt = at ?? Date.parse(DM_CUTOVER_AT);
 }
 
-/** When a `channel_message` trigger starts taking messages, in ms. */
+/** When a message trigger starts taking messages, in ms. */
 export function triggerStartsAt(createdAt: string): number {
   const at = Date.parse(createdAt);
   return at === Date.parse(DM_CUTOVER_PENDING) ? dmCutoverAt() : at;
@@ -313,21 +319,6 @@ export function showDmTyping(db: Kysely<Database>) {
       TYPING_TIMEOUT_MS,
     );
   };
-}
-
-/** A `channel_message` trigger's stored params, parsed; null when they
- *  don't parse. */
-function dmTriggerConfig(
-  params: string | null,
-): ChannelMessageTriggerConfig | null {
-  try {
-    const parsed = ChannelMessageTriggerConfigSchema.safeParse(
-      JSON.parse(params ?? "{}"),
-    );
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -412,9 +403,12 @@ function dmSystemMessage(
  * this org (provisioning, migration 308), only while it is still exactly as
  * made: by the account's user, off, never edited (`updated_at`), its
  * messages, model and agent as made, and one trigger, that release's, never
- * fired. It never ran, so nothing refers to it; one a person turned on or
- * changed in any way stands. Only when `ensureDmAutomation` can then add
- * Dex's (run both in one transaction). Returns how many went.
+ * fired (as migration 323 copied it to a `channel_trigger`, conversation
+ * on; the `channel_message` row it kept isn't counted). It never ran, so
+ * nothing refers to it; one a person turned on or changed in any way
+ * stands. Only
+ * when `ensureDmAutomation` can then add Dex's (run both in one
+ * transaction). Returns how many went.
  */
 export async function dropEarlierDmAutomation(
   db: Kysely<Database>,
@@ -425,6 +419,9 @@ export async function dropEarlierDmAutomation(
     chat: string;
   },
 ): Promise<number> {
+  const conversational = sql.join(
+    [...CONVERSATIONAL_EVENT_TYPES].map((type) => sql`${type}`),
+  );
   const { numAffectedRows } = await sql`
     DELETE FROM automations a
     WHERE a.organization_id = ${input.organizationId}
@@ -435,7 +432,7 @@ export async function dropEarlierDmAutomation(
       AND a.tools IS NULL
       AND a.virtual_mcp_id = ${getDecopilotId(input.organizationId)}
       AND (SELECT count(*) FROM automation_triggers o
-        WHERE o.automation_id = a.id) = 1
+        WHERE o.automation_id = a.id AND o.type <> 'channel_message') = 1
       -- Dex's then takes its place (ensureDmAutomation): the channel is
       -- still a virtual one there, and no other automation names it.
       AND EXISTS (SELECT 1 FROM channels.connections v
@@ -445,17 +442,21 @@ export async function dropEarlierDmAutomation(
       AND NOT EXISTS (SELECT 1 FROM automation_triggers x
         JOIN automations xa ON xa.id = x.automation_id
         WHERE xa.organization_id = a.organization_id AND xa.id <> a.id
-          AND x.type = 'channel_message'
-          AND x.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb)
+          AND x.type = ${CHANNEL_TRIGGER}
+          AND x.event_type IN (${conversational})
+          AND x.connection_id = ${input.connectionId}
+          AND x.params::jsonb -> 'conversation' = 'true'::jsonb)
       AND EXISTS (
         SELECT 1 FROM automation_triggers t
-        WHERE t.automation_id = a.id AND t.type = 'channel_message'
+        WHERE t.automation_id = a.id AND t.type = ${CHANNEL_TRIGGER}
+          AND t.event_type IN (${conversational})
+          AND t.connection_id = ${input.connectionId}
           AND t.last_run_at IS NULL
           AND t.params::jsonb ? 'thread_id'
           AND t.params::jsonb - 'thread_id' = ${JSON.stringify({
-            connection_ids: [input.connectionId],
             conversation_ids: [input.chat],
             segmentation: { idle_gap_s: null },
+            conversation: true,
           })}::jsonb
       )
   `.execute(db);
@@ -464,17 +465,17 @@ export async function dropEarlierDmAutomation(
 
 /**
  * The automation that answers the direct chat in the account's org: the
- * org's Decopilot on the `channel_message` trigger of the chat's virtual
- * connection, acting as Dex, whose turns continue the thread the worker
- * already keeps for the chat as Dex (`thread_id`, `dmThreadId`) and never
- * split it (`idle_gap_s: null`).
+ * org's Decopilot on a `channel_trigger` on the message event of the chat's
+ * virtual connection, conversation on, acting as Dex, whose turns continue
+ * the thread the worker already keeps for the chat as Dex (`thread_id`,
+ * `dmThreadId`) and never split it (`idle_gap_s: null`).
  *
  * Active; its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`), and
  * takes only what the worker hands over: the worker answers the rest itself.
  *
- * Done when any `channel_message` trigger of the org already names the
- * connection, so a repeat call adds nothing. Checked under a lock on the org
- * and connection, so concurrent calls add one: two would each take every
+ * Done when any conversation trigger of the org already names the
+ * connection, so a repeat call adds nothing. Checked under a lock on the
+ * org and connection, so concurrent calls add one: two would each take every
  * hand-over.
  */
 export async function ensureDmAutomation(
@@ -501,17 +502,18 @@ export async function ensureDmAutomation(
     await sql`select pg_advisory_xact_lock(hashtext(${`dm-automation:${input.organizationId}:${input.connectionId}`})::bigint)`.execute(
       trx,
     );
-    const present = await trx
+    const named = await trx
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
-      .select("t.id")
+      .select("t.params")
       .where("a.organization_id", "=", input.organizationId)
-      .where("t.type", "=", "channel_message")
-      .where(
-        sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
-      )
-      .executeTakeFirst();
-    if (present) return "present" as const;
+      .where("t.type", "=", CHANNEL_TRIGGER)
+      .where("t.event_type", "in", [...CONVERSATIONAL_EVENT_TYPES])
+      .where("t.connection_id", "=", input.connectionId)
+      .execute();
+    if (named.some((t) => conversationOn(t.params))) {
+      return "present" as const;
+    }
     const automations = createAutomationsStorage(trx);
     const automation = await automations.create({
       organization_id: input.organizationId,
@@ -526,9 +528,12 @@ export async function ensureDmAutomation(
     });
     const trigger = await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: CHANNEL_TRIGGER,
+      connection_id: input.connectionId,
+      // A WhatsApp chat: its worker's message event.
+      event_type: MESSAGE_EVENT.type,
       params: JSON.stringify({
-        connection_ids: [input.connectionId],
+        conversation: true,
         conversation_ids: [chat],
         thread_id: dmThreadId({
           bot: origin.external_id,
@@ -658,12 +663,21 @@ export async function isDexDmRun(
     const trigger = await db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
-      .select(["a.created_by", "t.params"])
+      .select([
+        "a.created_by",
+        "t.type",
+        "t.connection_id",
+        "t.event_type",
+        "t.params",
+      ])
       .where("t.id", "=", triggerId)
-      .where("t.type", "=", "channel_message")
       .where("a.organization_id", "=", organizationId)
       .executeTakeFirst();
-    const config = trigger ? dmTriggerConfig(trigger.params) : null;
+    // Null for any trigger but a message one. A run started before
+    // migration 323 may name the `channel_message` row it copied.
+    const config = trigger
+      ? referencedTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
+      : null;
     if (!trigger || !isDexDmTrigger(trigger.created_by, config, dexId)) {
       return false;
     }
@@ -830,18 +844,31 @@ export async function dexDmChat(
     created_by: string;
     connection_id: string;
     conversation_id: string;
+    type: string;
+    trigger_connection_id: string | null;
+    event_type: string | null;
     params: string | null;
   }>`
     SELECT s.trigger_id, a.organization_id, a.created_by, s.connection_id,
-      s.conversation_id, t.params
+      s.conversation_id, t.type, t.connection_id AS trigger_connection_id,
+      t.event_type, t.params
     FROM channel_segments s
     JOIN automations a ON a.id = s.automation_id
     JOIN automation_triggers t ON t.id = s.trigger_id
     WHERE ${"segmentId" in at ? sql`s.id = ${at.segmentId}` : sql`s.thread_id = ${at.threadId}`}
       AND a.created_by = ${dexId}
   `.execute(db);
+  // A segment placed before migration 323 may name the `channel_message`
+  // row it copied.
   const row = rows.find((r) =>
-    isDexDmTrigger(r.created_by, dmTriggerConfig(r.params), dexId),
+    isDexDmTrigger(
+      r.created_by,
+      referencedTriggerConfig(
+        { ...r, connection_id: r.trigger_connection_id },
+        CONVERSATIONAL_EVENT_TYPES,
+      ),
+      dexId,
+    ),
   );
   return row
     ? {

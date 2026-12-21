@@ -2255,6 +2255,47 @@ export const CHANNELS_ACTION_CALL = defineTool({
   },
 });
 
+export const CHANNELS_EVENT_LIST = defineTool({
+  name: "CHANNELS_EVENT_LIST",
+  description:
+    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, whether it carries a conversation (`conversational`: its trigger takes `params.conversation`, on by default, and runs one chat per segment of a conversation), and the JSON schema of the `params` that narrow it.",
+  annotations: {
+    title: "List Channel Events",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ connection_id: z.string().min(1).max(100) }),
+  outputSchema: z.object({
+    events: z.array(
+      z.object({
+        type: z.string(),
+        label: z.string(),
+        description: z.string(),
+        conversational: z.boolean(),
+        params_schema: z.unknown(),
+      }),
+    ),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    const connection = (
+      await ctx.storage.channels.listConnections(org.id, scope)
+    ).find((c) => c.id === input.connection_id);
+    if (!connection) throw new Error(NOT_FOUND);
+    return {
+      events: providerOf(connection.source).events.map((e) => ({
+        type: e.type,
+        label: e.label,
+        description: e.description,
+        conversational: e.conversational,
+        params_schema: z.toJSONSchema(e.paramsSchema, { io: "input" }),
+      })),
+    };
+  },
+});
+
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:

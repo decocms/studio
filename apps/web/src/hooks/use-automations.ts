@@ -138,11 +138,13 @@ export interface AutomationTrigger {
     | "jira_transition"
     | "github_pull_request"
     | "alert_opened"
-    | "channel_message";
+    | "channel_message"
+    | "channel_trigger";
   cron_expression: string | null;
   connection_id: string | null;
   event_type: string | null;
-  /** Not only strings: a `channel_message` config nests objects. */
+  /** Not only strings: a `channel_message` or `channel_trigger` config nests
+   *  objects. */
   params: Record<string, unknown> | null;
   last_run_at: string | null;
   next_run_at: string | null;

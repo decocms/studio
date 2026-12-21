@@ -11,6 +11,10 @@
  */
 
 import { type Kysely, sql } from "kysely";
+import {
+  CHANNEL_TRIGGER,
+  conversationOn,
+} from "@decocms/shared/automations/channel-trigger";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
 import type {
@@ -146,11 +150,13 @@ export interface AutomationsStorage {
   findActiveAlertOpenedTriggers(
     organizationId: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
-  /** Active `channel_message` triggers of the org's automations; never a
-   *  built-in's. */
-  /** One organization's, or several organizations' in one query. */
-  findActiveChannelMessageTriggers(
+  /** Active `channel_trigger`s of the org's automations that run as a
+   *  conversation: on one of `eventTypes` (the conversational ones), with
+   *  `params.conversation` on; never a built-in's. One organization's, or
+   *  several organizations' in one query. */
+  findActiveConversationTriggers(
     organizationId: string | string[],
+    eventTypes: ReadonlySet<string>,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
   findActiveBoardColumnTriggers(): Promise<
@@ -304,6 +310,15 @@ function triggerFromDbRow(row: {
 // `automations as a` and need the full automation row reconstructed from
 // aliased columns. Keeping the alias list in one place means new automation
 // columns only need updating here.
+/**
+ * `channel_message` rows migration 323 copied to `channel_trigger` and kept
+ * for the rolling deploy: listed nowhere, so an automation doesn't show its
+ * message starter twice. `findTriggerById` still finds one, for what was
+ * stored before the copy (`referencedTriggerConfig`). A later migration
+ * deletes them.
+ */
+const LEGACY_MESSAGE_TRIGGER = "channel_message";
+
 const TRIGGER_JOIN_AUTOMATION_COLUMNS = [
   "a.id as a_id",
   "a.organization_id as a_organization_id",
@@ -430,7 +445,11 @@ class KyselyAutomationsStorage implements AutomationsStorage {
   ): Promise<AutomationWithTriggerInfo[]> {
     let query = this.db
       .selectFrom("automations as a")
-      .leftJoin("automation_triggers as t", "t.automation_id", "a.id")
+      .leftJoin("automation_triggers as t", (join) =>
+        join
+          .onRef("t.automation_id", "=", "a.id")
+          .on("t.type", "<>", LEGACY_MESSAGE_TRIGGER),
+      )
       .select([
         "a.id",
         "a.organization_id",
@@ -574,13 +593,55 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     triggerId: string,
     automationId: string,
   ): Promise<{ success: boolean }> {
-    const result = await this.db
+    const removed = await this.db
       .deleteFrom("automation_triggers")
       .where("id", "=", triggerId)
       .where("automation_id", "=", automationId)
+      .returning(["type", "connection_id", "params"])
       .executeTakeFirst();
+    if (
+      removed?.type === CHANNEL_TRIGGER &&
+      removed.connection_id &&
+      conversationOn(removed.params)
+    ) {
+      await this.removeLegacyMessageTriggers(
+        automationId,
+        removed.connection_id,
+      );
+    }
+    return { success: !!removed };
+  }
 
-    return { success: (result.numDeletedRows ?? 0n) > 0n };
+  /**
+   * A removed conversation trigger takes the `channel_message` rows it was
+   * copied from (migration 323) with it: listed nowhere, they would come back on a
+   * rollback, or with a later copy. Goes with those rows.
+   */
+  private async removeLegacyMessageTriggers(
+    automationId: string,
+    connectionId: string,
+  ): Promise<void> {
+    const legacy = await this.db
+      .selectFrom("automation_triggers")
+      .select(["id", "params"])
+      .where("automation_id", "=", automationId)
+      .where("type", "=", LEGACY_MESSAGE_TRIGGER)
+      .execute();
+    const named = legacy
+      .filter((row) => {
+        try {
+          const ids = JSON.parse(row.params ?? "{}")?.connection_ids;
+          return Array.isArray(ids) && ids.includes(connectionId);
+        } catch {
+          return false;
+        }
+      })
+      .map((row) => row.id);
+    if (named.length === 0) return;
+    await this.db
+      .deleteFrom("automation_triggers")
+      .where("id", "in", named)
+      .execute();
   }
 
   async listTriggers(automationId: string): Promise<AutomationTrigger[]> {
@@ -588,6 +649,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .selectFrom("automation_triggers")
       .selectAll()
       .where("automation_id", "=", automationId)
+      .where("type", "<>", LEGACY_MESSAGE_TRIGGER)
       .orderBy("created_at", "asc")
       .execute();
 
@@ -602,6 +664,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .selectFrom("automation_triggers")
       .selectAll()
       .where("automation_id", "in", automationIds)
+      .where("type", "<>", LEGACY_MESSAGE_TRIGGER)
       .orderBy("created_at", "asc")
       .execute();
 
@@ -740,12 +803,13 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     }));
   }
 
-  async findActiveChannelMessageTriggers(
+  async findActiveConversationTriggers(
     organizationId: string | string[],
+    eventTypes: ReadonlySet<string>,
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
     const orgs =
       typeof organizationId === "string" ? [organizationId] : organizationId;
-    if (orgs.length === 0) return [];
+    if (orgs.length === 0 || eventTypes.size === 0) return [];
     const rows = await this.db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
@@ -762,15 +826,18 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "t.created_at",
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
-      .where("t.type", "=", "channel_message")
+      .where("t.type", "=", CHANNEL_TRIGGER)
+      .where("t.event_type", "in", [...eventTypes])
       .where("a.organization_id", "in", orgs)
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)
       .execute();
-    return rows.map((row) => ({
-      ...triggerFromDbRow(row),
-      automation: automationFromAliasedRow(row),
-    }));
+    return rows
+      .filter((row) => conversationOn(row.params))
+      .map((row) => ({
+        ...triggerFromDbRow(row),
+        automation: automationFromAliasedRow(row),
+      }));
   }
 
   /**

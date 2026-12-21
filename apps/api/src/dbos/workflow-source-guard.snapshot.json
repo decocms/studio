@@ -2,7 +2,7 @@
   "auth/install-studio-pack-workflow.ts": "2d29e13a9ada45c4dca448391957c75323e1a9d5e5b76d9b79c60a31171dbe29",
   "automations/board-column-transition-workflows.ts": "58aa3b56b8acb3b89823df7784ed8967a17179377d2437f49b97f1d104e21df6",
   "automations/channel-event-workflow.ts": "fd4b5cbd0dbc193eb75d7eb4fd120ad3fa7ea870adf20bbb7a2e5b9d4eb3de14",
-  "automations/channel-segment-turn.ts": "b61f0b49355dbd7ca7cf0a55cdc3a97ff5f5e8d26185c40bb0cd3390441c6ffc",
+  "automations/channel-segment-turn.ts": "812e25006d315e3567ac1cf62f3752a1b62da1c6edfffc2ee09772e6e747e4a6",
   "automations/dbos-workflow.ts": "375efeaabafcb4c1dc283c37cbddcc148e13ee4ba6672d020f74a2637168b9c2",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
   "dispatch-queue/hosted-harness-workflow.ts": "4418a7194bd5c79900878fb7fe9d75c38656d959f4ffcb4b374054d75a68fe40",

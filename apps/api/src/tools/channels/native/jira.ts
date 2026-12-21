@@ -44,6 +44,7 @@ import type {
   ActionScope,
   ActionSpec,
 } from "../action-binding";
+import { JIRA_EVENTS } from "../trigger-events";
 import type { ChannelProvider, ChannelTarget } from "../provider";
 import { ChannelRefusal } from "../refusal";
 import type { WorkerActor, WorkerTool } from "../worker";
@@ -937,6 +938,7 @@ export const jiraProvider: ChannelProvider = {
   runtime: "native",
   credential: "org-integration",
   actions: specsOf(SETUP_ACTIONS, ISSUE_ACTIONS),
+  events: JIRA_EVENTS,
   ready: async (ctx, target) => {
     await integrationOf(ctx, target);
   },

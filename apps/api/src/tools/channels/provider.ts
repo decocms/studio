@@ -18,6 +18,7 @@ import {
   NATIVE_SOURCES,
 } from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
+import { type ChannelTriggerEvent, MESSAGE_EVENTS } from "./trigger-events";
 import { nativeProviderOf } from "./native";
 import type {
   NativeWebhookContext,
@@ -61,6 +62,8 @@ export interface ChannelProvider {
   credential: "connection-token" | "org-integration";
   /** Every tool the source has, with what Studio does with it. */
   actions: ActionInventory;
+  /** What a `channel_trigger` on its connections may start on. */
+  events: readonly ChannelTriggerEvent[];
   /** Throws, before any argument is checked, when it can't act now. */
   ready(ctx: StudioContext, target: ChannelTarget): Promise<void>;
   /** The tools it has now; `actions` picks the ones that run. */
@@ -156,6 +159,7 @@ export function workerProvider(source: string): ChannelProvider {
     actions: Object.hasOwn(WORKER_ACTIONS, source)
       ? WORKER_ACTIONS[source as keyof typeof WORKER_ACTIONS]
       : {},
+    events: MESSAGE_EVENTS,
     ready: async () => {
       workerOf(source);
     },
