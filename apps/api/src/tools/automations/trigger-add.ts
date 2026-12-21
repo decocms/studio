@@ -163,9 +163,9 @@ async function assertKeyReads(
 
 const TextParamsSchema = z.record(z.string(), z.string());
 
-const issuesOf = (error: z.ZodError) =>
+const issuesOf = (error: z.ZodError, root = "params") =>
   error.issues
-    .map((i) => `${i.path.join(".") || "params"}: ${i.message}`)
+    .map((i) => `${i.path.join(".") || root}: ${i.message}`)
     .join("; ");
 
 /** A `channel_trigger` row to add. */
@@ -203,9 +203,6 @@ async function checkChannelTrigger(
   const [connection] = await readableConnections(ctx, organizationId, [
     input.connection_id,
   ]);
-  if (!connection) {
-    throw new Error(`Channel connection ${input.connection_id} not found`);
-  }
   // Under a share key, its conversations first: a connection the key holds
   // none of reads as not found, as CHANNELS_EVENT_LIST answers.
   if (readScopeOf(ctx)) {
@@ -225,7 +222,7 @@ async function checkChannelTrigger(
       conversation_ids: named,
     });
   }
-  const { events } = providerOf(connection.source);
+  const { events } = providerOf(connection!.source);
   const event = events.find((e) => e.type === input.event_type);
   if (!event) {
     throw new Error(
@@ -270,9 +267,7 @@ async function channelMessageRows(
   const parsed = ChannelMessageTriggerConfigSchema.safeParse(written);
   if (!parsed.success) {
     throw new Error(
-      `Invalid channel_message config: ${parsed.error.issues
-        .map((i) => `${i.path.join(".") || "config"}: ${i.message}`)
-        .join("; ")}`,
+      `Invalid channel_message config: ${issuesOf(parsed.error, "config")}`,
     );
   }
   if (input.params || input.event_type || input.connection_id) {
@@ -450,11 +445,11 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
           );
         }
       } catch (err) {
+        // Best effort: the insert's error is the one reported.
         for (const trigger of added) {
-          await ctx.storage.automations.removeTrigger(
-            trigger.id,
-            trigger.automation_id,
-          );
+          await ctx.storage.automations
+            .removeTrigger(trigger.id, trigger.automation_id)
+            .catch(() => {});
         }
         throw err;
       }

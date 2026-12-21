@@ -591,13 +591,55 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     triggerId: string,
     automationId: string,
   ): Promise<{ success: boolean }> {
-    const result = await this.db
+    const removed = await this.db
       .deleteFrom("automation_triggers")
       .where("id", "=", triggerId)
       .where("automation_id", "=", automationId)
+      .returning(["type", "event_type", "connection_id"])
       .executeTakeFirst();
+    if (
+      removed?.type === CHANNEL_TRIGGER &&
+      removed.event_type === CHANNEL_MESSAGE_EVENT &&
+      removed.connection_id
+    ) {
+      await this.removeLegacyMessageTriggers(
+        automationId,
+        removed.connection_id,
+      );
+    }
+    return { success: !!removed };
+  }
 
-    return { success: (result.numDeletedRows ?? 0n) > 0n };
+  /**
+   * A removed message trigger takes the `channel_message` rows it was copied
+   * from (migration 323) with it: listed nowhere, they would come back on a
+   * rollback, or with a later copy. Goes with those rows.
+   */
+  private async removeLegacyMessageTriggers(
+    automationId: string,
+    connectionId: string,
+  ): Promise<void> {
+    const legacy = await this.db
+      .selectFrom("automation_triggers")
+      .select(["id", "params"])
+      .where("automation_id", "=", automationId)
+      .where("type", "=", LEGACY_MESSAGE_TRIGGER)
+      .execute();
+    const named = legacy
+      .filter((row) => {
+        try {
+          const ids = JSON.parse(row.params ?? "{}")?.connection_ids;
+          return Array.isArray(ids) && ids.includes(connectionId);
+        } catch {
+          return false;
+        }
+      })
+      .map((row) => row.id);
+    if (named.length === 0) return;
+    await this.db
+      .deleteFrom("automation_triggers")
+      .where("id", "in", named)
+      .execute();
   }
 
   async listTriggers(automationId: string): Promise<AutomationTrigger[]> {

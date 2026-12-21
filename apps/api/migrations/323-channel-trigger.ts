@@ -15,9 +15,12 @@
  * The old rows stay: the previous release still runs during the rolling
  * deploy and reads them. This release reads only `channel_trigger` rows, so
  * the two never both take a message here. A later migration deletes the
- * `channel_message` rows (and `referencedTriggerConfig`'s branch for them);
- * it should first copy, the same way, any row the previous release added
- * during the deploy.
+ * `channel_message` rows (and `referencedTriggerConfig`'s branch for them,
+ * and `removeLegacyMessageTriggers`); it should first copy, the same way,
+ * a row the previous release added during the deploy, unless the org
+ * already has a message trigger on that connection (a DM automation a new
+ * pod made beside it). Removing a copy removes its old row, so a copy
+ * missing now was never made.
  *
  * The allowed types are read back from the constraint, as in migration 290.
  * A wider CHECK: the previous release still runs.

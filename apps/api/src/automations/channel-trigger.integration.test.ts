@@ -201,6 +201,35 @@ describe("channel_trigger on message (real Postgres)", () => {
     ).toEqual([event.id]);
   });
 
+  it("removing one also removes the channel_message rows it was copied from", async () => {
+    const connection = await connect();
+    const other = await connect();
+    const event = await onMessage(connection.id);
+    const legacy = (connectionIds: string[]) =>
+      automations.addTrigger({
+        automation_id: event.automation_id,
+        type: "channel_message",
+        params: JSON.stringify({ connection_ids: connectionIds }),
+      });
+    await legacy([connection.id]);
+    const elsewhere = await legacy([other.id]);
+    await automations.addTrigger({
+      automation_id: event.automation_id,
+      type: "channel_message",
+      params: "{not json",
+    });
+    await automations.removeTrigger(event.id, event.automation_id);
+    const left = await database.db
+      .selectFrom("automation_triggers")
+      .select(["id", "type"])
+      .where("automation_id", "=", event.automation_id)
+      .orderBy("params")
+      .execute();
+    expect(left.map((r) => r.id)).toContain(elsewhere.id);
+    expect(left).toHaveLength(2);
+    expect(left.every((r) => r.type === "channel_message")).toBe(true);
+  });
+
   it("a segment an old row placed moves to the copy on its next message", async () => {
     const connection = await connect();
     const event = await onMessage(connection.id);
