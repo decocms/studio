@@ -81,15 +81,14 @@ const apiServerCommand = `bun run --cwd=../../packages/sandbox build && bun run 
 // behavior, and the dev server's on-demand transform inflated browser-heavy
 // specs (chat-input-draft's four tests alone cost 51-60s each against cold
 // Vite). Local keeps the dev server for iteration speed.
-// E2E_SKIP_WEB_BUILD=1 is set by the workflow when apps/web/dist was
-// restored from the input-hash cache — serving a stale dist is prevented by
-// the cache key (exact-match only), not by anything here.
-const webBuildStep =
-  process.env.E2E_SKIP_WEB_BUILD === "1"
-    ? ""
-    : "E2E_TEST_HOOKS=1 bun run build && ";
+// apps/web/dist is built by scripts/build-web.ts, which the test:e2e* scripts
+// run before Playwright starts. Building inside this command put a cold build
+// (100s+ on a CI runner) under the 120s webServer readiness timeout below.
+// When the workflow restored dist from its input-hash cache it sets
+// E2E_SKIP_WEB_BUILD=1 and the script skips the build; serving a stale dist
+// is prevented by the cache key (exact-match only), not by anything here.
 const webServerCommand = process.env.CI
-  ? `${webBuildStep}BASE_URL=${appOrigin} PORT=${serverPort} VITE_PORT=${appPort} bun run preview`
+  ? `BASE_URL=${appOrigin} PORT=${serverPort} VITE_PORT=${appPort} bun run preview`
   : `BASE_URL=${appOrigin} PORT=${serverPort} VITE_PORT=${appPort} bun run dev`;
 
 export default defineConfig({
