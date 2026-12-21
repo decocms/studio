@@ -735,7 +735,7 @@ export interface DmNoticeDeps {
 
 /** For how long a message is tried, its last try aside: past the minute the
  *  channels worker takes to settle a send Meta didn't answer. */
-export const RETRY_FOR_MS = 120_000;
+const RETRY_FOR_MS = 120_000;
 
 /**
  * Sends `text` to a founder's chat as `key`, tried again until it went:
@@ -748,7 +748,7 @@ export const RETRY_FOR_MS = 120_000;
  * refusal is tried again, and a message that may have gone is left at that.
  * `again`: another pod may have sent it already. `forMs`: how long to try.
  */
-export async function sendToDm(
+async function sendToDm(
   deps: DmNoticeDeps,
   ctx: StudioContext,
   to: DmTurnTarget,
