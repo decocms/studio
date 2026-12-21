@@ -265,12 +265,12 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
       key: "chfu_1",
       next: null,
     });
-    expect(
-      planFire({ id: "chfu_2", fireAt, cron: "0 12 * * *" }, now),
-    ).toEqual({
-      key: `chfu_2:${fireAt}`,
-      next: new Date("2026-12-19T12:00:00Z"),
-    });
+    expect(planFire({ id: "chfu_2", fireAt, cron: "0 12 * * *" }, now)).toEqual(
+      {
+        key: `chfu_2:${fireAt}`,
+        next: new Date("2026-12-19T12:00:00Z"),
+      },
+    );
   });
 
   it("fires every one-off due in a tick, but one recurring one, each in its turn", () => {

@@ -86,9 +86,7 @@ export function followUpContext(
 }
 
 /** The conversation's latest messages, oldest first. */
-async function recentMessages(
-  followUp: DueFollowUp,
-): Promise<RecentMessage[]> {
+async function recentMessages(followUp: DueFollowUp): Promise<RecentMessage[]> {
   const ctx = await requireRuntime().contextFactory(
     followUp.organizationId,
     followUp.createdBy,
