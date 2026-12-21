@@ -762,6 +762,15 @@ export const KEYS = {
   // A Jira connection's boards (its `board:` conversations), for backfills.
   channelsJiraBoards: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,
+  // A connection's conversations a channel_trigger may be narrowed to.
+  channelsTriggerConversations: (orgId: string, connectionId: string) =>
+    [
+      "channels",
+      orgId,
+      "conversations",
+      connectionId,
+      "trigger-picker",
+    ] as const,
   channelsConversations: (
     orgId: string,
     connectionId: string,
@@ -789,6 +798,9 @@ export const KEYS = {
   // What a connection's worker lets the caller run on it.
   channelsActions: (orgId: string, connectionId: string) =>
     ["channels", orgId, "actions", connectionId] as const,
+  // The events a connection emits, which a channel_trigger starts on.
+  channelsEvents: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "events", connectionId] as const,
   // A connection's picker of what it ingests, as its worker lists it.
   channelsPicker: (orgId: string, connectionId: string) =>
     ["channels", orgId, "picker", connectionId] as const,

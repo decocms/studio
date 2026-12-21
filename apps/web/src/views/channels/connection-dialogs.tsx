@@ -32,7 +32,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
 import { useT } from "@/i18n/use-t.ts";
-import { channelName } from "@/lib/channel-accounts";
+import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
@@ -125,9 +125,7 @@ export function connectInput(
   };
 }
 
-/** A connection added with a key has no account id of its own to show. */
-export const connectionLabel = (c: Connection) =>
-  c.name ?? (c.virtual ? channelName(c.source) : c.external_id);
+export const connectionLabel = (c: Connection) => channelConnectionLabel(c);
 
 /** Where the connection is at its source, beside its name. */
 export const connectionMeta = (c: Connection) =>

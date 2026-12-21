@@ -42,6 +42,13 @@ import {
 import { useState } from "react";
 import { toast } from "sonner";
 import { laneHeader } from "@/layouts/task-board/config";
+import {
+  useChannelConnections,
+  useChannelEvents,
+} from "@/hooks/use-channel-triggers";
+import { channelConnectionLabel } from "@/lib/channel-accounts";
+import { ChannelMark } from "@/views/channels/channel-mark.tsx";
+import { summarizeChannelParams } from "./channel-trigger-params.ts";
 
 /**
  * Cron triggers have no update endpoint: a new schedule is added, then the
@@ -139,6 +146,7 @@ export function TriggerCard({
   const isJiraTransition = trigger.type === "jira_transition";
   const isGithubPullRequest = trigger.type === "github_pull_request";
   const isAlertOpened = trigger.type === "alert_opened";
+  const isChannelTrigger = trigger.type === "channel_trigger";
 
   const handleRemove = async () => {
     try {
@@ -210,7 +218,7 @@ export function TriggerCard({
   return (
     <>
       <div className="flex items-center gap-2.5 px-3 py-2.5 surface group">
-        {isCron ? (
+        {isChannelTrigger ? null : isCron ? (
           <Clock size={14} className="text-muted-foreground shrink-0" />
         ) : isJiraTransition ? (
           <JiraIcon size={14} className="shrink-0" />
@@ -267,6 +275,8 @@ export function TriggerCard({
               </span>
             )}
           </>
+        ) : isChannelTrigger ? (
+          <ChannelTriggerSummary trigger={trigger} />
         ) : (
           <div className="flex flex-col gap-0.5 flex-1 min-w-0">
             <span className="text-sm font-mono text-xs text-muted-foreground truncate">
@@ -405,6 +415,60 @@ export function TriggerCard({
         title={t("automations.triggerCard.newWebhookToken")}
         description={t("automations.triggerCard.newWebhookTokenDescription")}
       />
+    </>
+  );
+}
+
+/**
+ * A `channel_trigger`: its channel's mark, the event and the connection by
+ * name, and its settings in words rather than its raw params.
+ */
+function ChannelTriggerSummary({ trigger }: { trigger: AutomationTrigger }) {
+  const t = useT();
+  const connections = useChannelConnections();
+  const events = useChannelEvents(trigger.connection_id);
+  const connection = connections.data?.find(
+    (c) => c.id === trigger.connection_id,
+  );
+  const event = events.data?.find((e) => e.type === trigger.event_type);
+  const summary = summarizeChannelParams(trigger.params);
+
+  const connectionText = connection
+    ? channelConnectionLabel(connection)
+    : connections.isSuccess
+      ? t("automations.triggerCard.channelConnectionMissing")
+      : null;
+  const title = [event?.label ?? trigger.event_type, connectionText]
+    .filter(Boolean)
+    .join(" · ");
+  const details = [
+    summary.conversation && t("automations.triggerCard.channelConversation"),
+    summary.mentionsOnly && t("automations.triggerCard.channelMentionsOnly"),
+    summary.conversationCount === 1 &&
+      t("automations.triggerCard.channelConversationsOne"),
+    summary.conversationCount > 1 &&
+      t("automations.triggerCard.channelConversations", {
+        count: summary.conversationCount,
+      }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <>
+      {connection ? (
+        <ChannelMark source={connection.source} className="size-3.5" />
+      ) : (
+        <Zap size={14} className="text-muted-foreground shrink-0" />
+      )}
+      <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+        <span className="text-sm truncate">{title}</span>
+        {details && (
+          <span className="text-xs text-muted-foreground/60 truncate">
+            {details}
+          </span>
+        )}
+      </div>
     </>
   );
 }
