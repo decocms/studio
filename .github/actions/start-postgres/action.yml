@@ -12,13 +12,18 @@ runs:
     - uses: ./.github/actions/pull-image
       with:
         image: library/postgres:16
+    # A throwaway database: its data lives in memory and commits don't wait
+    # for a disk flush, so a slow runner disk can't stall a test's setup past
+    # its timeout.
     - shell: bash
       run: |
         docker run -d --name postgres -p 5432:5432 \
+          --tmpfs /var/lib/postgresql/data \
           -e POSTGRES_USER=postgres \
           -e POSTGRES_PASSWORD=postgres \
           -e POSTGRES_DB=postgres \
-          library/postgres:16
+          library/postgres:16 \
+          -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         # Probe over TCP: during first-boot init the entrypoint runs a
         # temporary server on the Unix socket only, which a socket probe
         # would report as ready before the real server is up.

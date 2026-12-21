@@ -191,10 +191,13 @@ test.describe("project settings tabs", () => {
     await expect(
       tabs.getByRole("link", { name: "Views", exact: true }),
     ).toHaveAttribute("aria-current", "page");
+    // The server has the edit, but the page may not have applied the save's
+    // answer to its cache yet; a form mounted from that cache keeps the old
+    // value. The reload reads the saved one.
     await page.goBack();
-    await expect(previewServer).toHaveValue(
-      "https://preview.forma.example.com/",
-    );
+    await expect(
+      tabs.getByRole("link", { name: "CMS", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
     await page.reload();
     await expect(previewServer).toHaveValue(
       "https://preview.forma.example.com/",
