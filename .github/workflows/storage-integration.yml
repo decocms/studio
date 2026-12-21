@@ -71,6 +71,8 @@ jobs:
             case "$f" in
               *.md) ;;
               apps/api/*|packages/*) relevant=true; break ;;
+              # The runner and the Postgres it runs against.
+              scripts/run-integration-tests.ts|.github/actions/start-postgres/*) relevant=true; break ;;
             esac
           done <<< "$FILES"
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"

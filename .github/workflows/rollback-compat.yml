@@ -24,6 +24,8 @@ concurrency:
 jobs:
   previous-release-on-new-schema:
     runs-on: ubuntu-latest
+    # Bounds a hung test file the runner's per-file timeout did not catch.
+    timeout-minutes: 45
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       S3_ENDPOINT: http://localhost:9000
