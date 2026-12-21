@@ -45,10 +45,10 @@ describe("plainQuote", () => {
   });
 
   test("drops the blank lines a line is padded with", () => {
-    // A quadratic regex or loop froze the tab on this input. The test makes
-    // no wall-clock assertion; a quadratic version would run into the test
-    // timeout instead of finishing here in a few ms.
-    expect(plainQuote(`x${"\n".repeat(100_000)}x`)).toBe("x - x");
+    // A quadratic regex or loop froze the tab on input like this. No
+    // wall-clock assertion: at a million lines the linear version takes tens
+    // of milliseconds, and a quadratic one never finishes.
+    expect(plainQuote(`x${"\n".repeat(1_000_000)}x`)).toBe("x - x");
   });
 });
 

@@ -473,7 +473,9 @@ describe("RemoteSandboxProvider against the host tools", () => {
       stallMs,
     });
     let talking = true;
+    let release = () => {};
     ensureGate = new Promise<void>((pastStall) => {
+      release = pastStall;
       watchRoute = () =>
         sse(async (send) => {
           send(data({ kind: "pulling-image", since: 1 }));
@@ -491,6 +493,7 @@ describe("RemoteSandboxProvider against the host tools", () => {
       expect(sandbox.handle).toBe(HANDLE);
     } finally {
       talking = false;
+      release();
       patient.close();
     }
   });
