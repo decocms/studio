@@ -376,6 +376,7 @@ export const CORE_TOOLS = [
   FileConfigTools.FILE_CONFIG_UPDATE,
   FileConfigTools.FILE_CONFIG_DELETE,
   FileConfigTools.FILE_OBJECTS_LIST,
+  FileConfigTools.FILE_VTEX_MEDIA_LIST,
   FileConfigTools.FILE_OBJECT_DELETE,
   FileConfigTools.FILE_OBJECT_UPLOAD,
 

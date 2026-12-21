@@ -8,21 +8,25 @@
  * passes through Studio's bucket. The App Key's role needs the License Manager
  * resource "Upload Image" (`UploadImage`).
  *
- * vtexassets serves a stored MP4 as application/octet-stream, so for a video
- * the connection returns its own `/media/...mp4` route, which serves it as
- * `video/mp4` with Range support (iOS Safari plays nothing else). Off by
+ * The connection also registers each file in the admin's Multimedia gallery,
+ * which the Assets screen lists (`VTEX_MEDIA_LIST`). vtexassets serves a
+ * stored MP4 as application/octet-stream, so the storefront plays it through
+ * its own route that answers `video/mp4` (iOS Safari plays nothing else). Off by
  * default, per project (`metadata.vtexMediaUpload`); every miss falls back to the configured
  * bucket (the client's own or Studio's managed one), so an upload is
  * never lost.
  */
 
 import type { ConnectionEntity } from "@decocms/shared/sdk";
+import type { StudioContext } from "@/core/studio-context";
 import { storePlatform } from "@/monitoring/order-ingest-install";
 
 /** The tool whose permission the raw upload needs. */
 export const VTEX_UPLOAD_TOOL = "VTEX_FILE_MANAGER_UPLOAD";
 /** The connection's raw upload route. */
 export const VTEX_UPLOAD_PATH = "/file-manager/upload";
+/** The connection's tool listing the admin's Multimedia gallery. */
+export const VTEX_MEDIA_LIST_TOOL = "VTEX_MEDIA_LIST";
 
 /** The connection's caps: images as the admin's own upload, MP4 up to file-manager's. */
 const VTEX_MAX_IMAGE_BYTES = 4_000_000;
@@ -65,6 +69,33 @@ export function pickProjectVtexConnection<C extends StoreConnection>(
   return stores.length === 1 ? stores[0]! : null;
 }
 
+/**
+ * The project's one VTEX connection, when the project is this org's, has
+ * VTEX media uploads on (`metadata.vtexMediaUpload`, its Site settings) and,
+ * when `siteSlug` names a bucket's site, is that site's project.
+ */
+export async function projectVtexConnection(
+  ctx: StudioContext,
+  orgId: string,
+  projectId: string,
+  siteSlug: string | undefined,
+) {
+  const project = await ctx.storage.virtualMcps.findById(projectId, orgId);
+  if (
+    project?.organization_id !== orgId ||
+    project.metadata?.vtexMediaUpload !== true ||
+    (siteSlug && project.metadata?.siteSlug?.toLowerCase() !== siteSlug)
+  ) {
+    return null;
+  }
+  const connections = await Promise.all(
+    project.connections.map((c) =>
+      ctx.storage.connections.findById(c.connection_id, orgId),
+    ),
+  );
+  return pickProjectVtexConnection(connections.filter((c) => c !== null));
+}
+
 const baseType = (contentType: string) =>
   contentType.split(";")[0]!.trim().toLowerCase();
 
@@ -100,8 +131,7 @@ function failureOf(status: number): Exclude<VtexUploadOutcome, "uploaded"> {
 
 /**
  * Stores one file in the account's File Manager through the connection and
- * returns its public URL (vtexassets for an image, the connection's `/media`
- * route for an MP4). Never throws; a connection without the route, one the
+ * returns its vtexassets URL. Never throws; a connection without the route, one the
  * editor may not use, or one that times out, is a plain failure.
  */
 export async function uploadToVtexFileManager(

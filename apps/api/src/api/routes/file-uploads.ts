@@ -49,7 +49,7 @@ import {
   resolveContentType,
 } from "@/file-storage/sniff-content-type";
 import {
-  pickProjectVtexConnection,
+  projectVtexConnection,
   uploadToVtexFileManager,
   VTEX_UPLOAD_PATH,
   VTEX_UPLOAD_TOOL,
@@ -61,33 +61,6 @@ import { connectionRequest } from "@/mcp-clients/outbound";
 import type { ConnectionEntity } from "@/tools/connection/schema";
 
 type Variables = { studioContext: StudioContext };
-
-/**
- * The project's one VTEX connection, when the project is this org's, has
- * VTEX media uploads on (`metadata.vtexMediaUpload`, its Site settings) and,
- * for a bucket tied to a site, is that site's project.
- */
-async function projectVtexConnection(
-  ctx: StudioContext,
-  orgId: string,
-  projectId: string,
-  siteSlug: string | undefined,
-) {
-  const project = await ctx.storage.virtualMcps.findById(projectId, orgId);
-  if (
-    project?.organization_id !== orgId ||
-    project.metadata?.vtexMediaUpload !== true ||
-    (siteSlug && project.metadata?.siteSlug?.toLowerCase() !== siteSlug)
-  ) {
-    return null;
-  }
-  const connections = await Promise.all(
-    project.connections.map((c) =>
-      ctx.storage.connections.findById(c.connection_id, orgId),
-    ),
-  );
-  return pickProjectVtexConnection(connections.filter((c) => c !== null));
-}
 
 /**
  * The VTEX connection an upload into `fileCfg` goes to first, whatever kind
