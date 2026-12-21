@@ -13,6 +13,9 @@ on:
     paths:
       - "apps/api/migrations/**"
       - "apps/api/src/database/migrate.ts"
+      # The runner and this workflow: a change to either re-proves the job.
+      - "scripts/run-integration-tests.ts"
+      - ".github/workflows/rollback-compat.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
