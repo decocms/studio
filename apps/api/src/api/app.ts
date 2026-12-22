@@ -299,7 +299,10 @@ import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
-import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
+import {
+  acknowledgeDmMessage,
+  showDmTyping,
+} from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
 import {
   registerDmTurnRetryWorkflow,
@@ -2355,6 +2358,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     debounceTurn: debounceSegmentTurn,
     fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
+    acknowledge: acknowledgeDmMessage(database.db),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
         fn({

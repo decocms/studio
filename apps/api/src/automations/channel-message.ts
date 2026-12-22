@@ -147,6 +147,11 @@ export interface ChannelMessageDeps {
     organizationId: string,
     conversations: { connectionId: string; conversationId: string }[],
   ) => Promise<EventShare[]>;
+  /** A message an automation took, its turn debounced: read and
+   *  "typing…" at its source (`acknowledgeDmMessage`, the number's direct
+   *  chats only). Not waited on. Unset, nothing is shown before a run's
+   *  progress. */
+  acknowledge?: (message: InsertedMessage) => Promise<void>;
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
 }
@@ -477,7 +482,42 @@ export async function dispatchChannelMessages(
       );
     }
   }
+  acknowledgePlaced(deps, inserted, started, placedIn);
   return started;
+}
+
+/**
+ * The newest message of each conversation an automation took (placed on a
+ * segment whose turn was debounced) is acknowledged at its source
+ * (`acknowledge`), without waiting: the offer never waits on a worker, and
+ * a failure is only logged. A message no automation took is never marked
+ * read.
+ */
+function acknowledgePlaced(
+  deps: Pick<ChannelMessageDeps, "acknowledge">,
+  inserted: InsertedMessage[],
+  started: SegmentDebounce[],
+  placedIn: Map<string, Set<string>>,
+): void {
+  const { acknowledge } = deps;
+  if (!acknowledge || started.length === 0) return;
+  const taken = new Set(
+    started.flatMap((turn) => [...(placedIn.get(turn.segmentId) ?? [])]),
+  );
+  const newest = new Map<string, InsertedMessage>();
+  for (const m of inserted) {
+    if (!taken.has(conversationRef(m.conversationId, m.externalId))) continue;
+    const chat = conversationRef(m.connectionId, m.conversationId);
+    const prev = newest.get(chat);
+    if (!prev || new Date(m.ts).getTime() > new Date(prev.ts).getTime()) {
+      newest.set(chat, m);
+    }
+  }
+  for (const m of newest.values()) {
+    acknowledge(m).catch((err) =>
+      console.warn("[channels] a taken message was not marked read", err),
+    );
+  }
 }
 
 /** One turn per segment. */

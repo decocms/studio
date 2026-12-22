@@ -977,6 +977,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   let segments: ChannelSegmentsStorage;
   let organizationSettings: OrganizationSettingsStorage;
   let pumps: SegmentDebounce[];
+  /** The messages an automation took, acknowledged at their source. */
+  let acknowledged: [string, string, string][];
   let accountChatsFail = false;
   let n = 0;
 
@@ -1010,6 +1012,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     verified.length = 0;
     forgetOpenedShareKeys();
     pumps = [];
+    acknowledged = [];
     for (const org of [SOURCE_ORG, SHARED_ORG, OTHER_ORG, THIRD_ORG]) {
       await organizationSettings.upsert(org, {
         flags: { channels_enabled: true },
@@ -1025,6 +1028,11 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       // No plain trigger here: nothing to enqueue.
       fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
+      // The worker's side (`acknowledgeDmMessage`) is in
+      // channel-accounts-provision.integration.test.ts.
+      acknowledge: async (m) => {
+        acknowledged.push([m.connectionId, m.conversationId, m.externalId]);
+      },
       transaction: (fn) =>
         database.db.transaction().execute((trx) =>
           fn({
@@ -1639,7 +1647,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   };
 
   it("a founder's DM is answered once, in the org its account is mapped to, in the chat's thread", async () => {
-    const { connection, mapped, left, mapTo, dmThread, say } =
+    const { connection, mapped, left, mapTo, dmThread, say, DM } =
       await founderDm("5511999990001");
     const kept = await dmThread(SHARED_ORG);
 
@@ -1685,6 +1693,12 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       .execute();
     await say("m-3");
     expect(pumps).toEqual([]);
+    // Each one taken is read and shown typing at the number at once, as the
+    // number's message; the copy taken before and the one none took are not.
+    expect(acknowledged).toEqual([
+      [connection.id, DM, "m-1"],
+      [connection.id, DM, "m-2"],
+    ]);
   });
 
   it("a message an earlier worker still marks handed over, naming its own thread, is taken like any other", async () => {
