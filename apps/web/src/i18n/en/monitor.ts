@@ -302,6 +302,8 @@ export const monitor = {
     "Last hour with at least this many Worker memory overflows",
   "monitor.alerts.rules.unitOverflows": "overflows",
   "monitor.alerts.rules.unitRequests": "requests",
+  "monitor.alerts.rules.memoryOrder":
+    "The warning threshold must stay below the critical one.",
   "monitor.alerts.rules.save": "Save",
   "monitor.view.heatmap": "Heatmap",
   "monitor.deco.pickProject": "Pick a project",

@@ -49,6 +49,42 @@ export const WORKER_MEMORY_DEFAULT_THRESHOLDS: WorkerMemoryThresholds = {
   memory_overflow_critical: { threshold: 50, minVolume: 1000 },
 };
 
+/**
+ * Whether the memory thresholds keep the warning below the critical: at or
+ * above it the warning could never fire before the critical does.
+ */
+export function memoryThresholdsInOrder(
+  t: Record<WorkerMemoryRule, number>,
+): boolean {
+  return t.memory_overflow < t.memory_overflow_critical;
+}
+
+/**
+ * The memory rules' changes in an order where each save, checked against the
+ * other rule's saved threshold, keeps the pair in order: the warning first
+ * when its new value is below the saved critical, else the critical first.
+ * Other rules keep their place, ahead of the memory ones.
+ */
+export function memorySaveOrder<C extends { rule: string; threshold: number }>(
+  changes: readonly C[],
+  saved: Record<WorkerMemoryRule, number>,
+): C[] {
+  const isMemory = (c: C) =>
+    (WORKER_MEMORY_RULES as readonly string[]).includes(c.rule);
+  const warning = changes.find((c) => c.rule === "memory_overflow");
+  const warningFirst =
+    !warning || warning.threshold < saved.memory_overflow_critical;
+  const memory = changes
+    .filter(isMemory)
+    .sort(
+      (a, b) =>
+        (a.rule === "memory_overflow" ? 0 : 1) -
+        (b.rule === "memory_overflow" ? 0 : 1),
+    );
+  if (!warningFirst) memory.reverse();
+  return [...changes.filter((c) => !isMemory(c)), ...memory];
+}
+
 export type AlertSeverity = "critical" | "warning";
 
 /**

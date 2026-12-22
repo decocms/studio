@@ -19,6 +19,10 @@ import {
 } from "@decocms/ui/components/sheet.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Switch } from "@decocms/ui/components/switch.tsx";
+import {
+  memorySaveOrder,
+  memoryThresholdsInOrder,
+} from "@decocms/shared/alerts";
 import { ruleLabel } from "@/components/order-monitor/order-monitor-day";
 import {
   type AlertRule,
@@ -132,6 +136,56 @@ function parsed(rule: AlertRule, d: Draft[AlertRule["rule"]]) {
   return ok ? { threshold, minVolume } : null;
 }
 
+/**
+ * Whether the draft keeps the memory warning below the critical. A rule left
+ * blank or invalid is judged by its own field; one the list leaves out (the
+ * memory monitor is off) has nothing to check.
+ */
+export function memoryDraftInOrder(
+  rules: AlertRule[],
+  draft: Partial<Draft>,
+): boolean {
+  const thresholdOf = (
+    name: "memory_overflow" | "memory_overflow_critical",
+  ) => {
+    const rule = rules.find((r) => r.rule === name);
+    const d = draft[name];
+    if (!rule || !d) return null;
+    return parsed(rule, d)?.threshold ?? null;
+  };
+  const warning = thresholdOf("memory_overflow");
+  const critical = thresholdOf("memory_overflow_critical");
+  if (warning === null || critical === null) return true;
+  return memoryThresholdsInOrder({
+    memory_overflow: warning,
+    memory_overflow_critical: critical,
+  });
+}
+
+/**
+ * Saves the changes one at a time, memory rules in an order where each save
+ * keeps the warning below the saved critical (the server checks each save
+ * against the other rule as saved).
+ */
+export function saveInOrder<
+  C extends { rule: AlertRule["rule"]; threshold: number },
+>(
+  changes: C[],
+  rules: AlertRule[],
+  save: (change: C) => Promise<unknown>,
+): Promise<void> {
+  const savedOf = (name: "memory_overflow" | "memory_overflow_critical") =>
+    rules.find((r) => r.rule === name)?.threshold ?? 0;
+  const ordered = memorySaveOrder(changes, {
+    memory_overflow: savedOf("memory_overflow"),
+    memory_overflow_critical: savedOf("memory_overflow_critical"),
+  });
+  return ordered.reduce<Promise<void>>(
+    (prev, c) => prev.then(() => save(c)).then(() => undefined),
+    Promise.resolve(),
+  );
+}
+
 function RulesForm({
   rules,
   fired,
@@ -165,7 +219,8 @@ function RulesForm({
         next.minVolume !== rule.minVolume,
     };
   });
-  const valid = rows.every((r) => r.next);
+  const memoryInOrder = memoryDraftInOrder(rules, draft);
+  const valid = rows.every((r) => r.next) && memoryInOrder;
   const changes = rows.flatMap((r) =>
     r.dirty && r.next ? [{ rule: r.rule.rule, ...r.next }] : [],
   );
@@ -232,7 +287,8 @@ function RulesForm({
             : isCount(rule.rule)
               ? t("monitor.alerts.rules.unitOverflows")
               : "×";
-          const bad = parsed(rule, d) === null;
+          const bad =
+            parsed(rule, d) === null || (isCount(rule.rule) && !memoryInOrder);
           return (
             <div key={rule.rule} className="contents">
               <span className="col-span-2 flex min-w-0 flex-col gap-0.5 border-t border-border/70 px-4 pt-3 pb-2 sm:col-span-1 sm:px-5 sm:pb-3">
@@ -271,7 +327,13 @@ function RulesForm({
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/70 px-4 py-3 sm:px-5">
         <span className="text-meta mr-auto basis-full sm:basis-auto">
-          {t("monitor.alerts.rules.note")}
+          {memoryInOrder ? (
+            t("monitor.alerts.rules.note")
+          ) : (
+            <span role="alert" className="text-destructive">
+              {t("monitor.alerts.rules.memoryOrder")}
+            </span>
+          )}
         </span>
         {!atDefaults && (
           <Button
@@ -417,7 +479,7 @@ export function AlertsSettings({
                 fired={fired}
                 saving={rules.saving}
                 onSave={(changes) =>
-                  void Promise.all(changes.map((c) => rules.save(c)))
+                  void saveInOrder(changes, rules.rules, rules.save)
                 }
               />
             )}

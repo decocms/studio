@@ -310,6 +310,8 @@ export const monitor = {
     "Última hora com pelo menos esta quantidade de estouros de memória do Worker",
   "monitor.alerts.rules.unitOverflows": "estouros",
   "monitor.alerts.rules.unitRequests": "requisições",
+  "monitor.alerts.rules.memoryOrder":
+    "O limite de aviso precisa ficar abaixo do crítico.",
   "monitor.alerts.rules.save": "Salvar",
   "monitor.view.heatmap": "Heatmap",
   "monitor.deco.pickProject": "Escolha um projeto",
