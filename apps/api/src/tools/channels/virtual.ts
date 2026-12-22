@@ -24,6 +24,7 @@ import type {
 } from "@/storage/channels";
 import { channelOrgFs } from "./channel-org-fs";
 import { MEDIA_VOLUME } from "./hub-media";
+import { whatsappPhone } from "./whatsapp-phone";
 
 /** What `CHANNELS_SHARE_KEY_CREATE` writes in a key's metadata. */
 export const ChannelsScopeSchema = z.object({

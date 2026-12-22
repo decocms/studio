@@ -1070,11 +1070,16 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       turnId,
       turnMessageId(segment.segment_key, "m-2"),
     ]);
-    const after = await database.db
-      .selectFrom("channel_segments")
-      .select("taken_at")
-      .where("id", "=", segment.id)
-      .executeTakeFirstOrThrow();
-    expect(after.taken_at).toBeNull();
+    // The turn's last step, after the one that notes its id here.
+    await until(
+      async () =>
+        (
+          await database.db
+            .selectFrom("channel_segments")
+            .select("taken_at")
+            .where("id", "=", segment.id)
+            .executeTakeFirstOrThrow()
+        ).taken_at === null,
+    );
   }, 60_000);
 });
