@@ -37,7 +37,7 @@ function toIsoString(v: Date | string): string {
 
 /** `metadata` key of the instruction files' version a thread's last turn
  *  carried (`setInstructionsHash`). */
-export const INSTRUCTIONS_HASH_KEY = "instructions_hash";
+const INSTRUCTIONS_HASH_KEY = "instructions_hash";
 
 /** The version `setInstructionsHash` recorded, or null. */
 export function instructionsHashOf(
