@@ -1419,10 +1419,7 @@ const ACTIONS: Record<string, ChatAction> = {
     },
   ),
   open_thread: action(
-    inRoom(
-      ["from_message_id", "title", "why", "text", "client_id"],
-      ["from_message_id", "title", "why", "text"],
-    ),
+    inRoom(["from_message_id", "title", "why", "text", "client_id"]),
     `Open a thread in the room from one of the bot's own lines in main (\`from_message_id\`, the id \`send_message\` returned), titled \`title\` (up to ${MAX_THREAD_TITLE} characters). A line that already has a thread returns it (\`created: false\`). \`why\`: one line on what the thread is for. \`text\`: the bot's first line in it (markdown). \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry open one thread. Returns the thread id to pass as \`thread\` to \`send_message\`.`,
     z
       .object({

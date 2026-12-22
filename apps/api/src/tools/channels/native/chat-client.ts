@@ -171,7 +171,7 @@ export interface BotThread {
 const OpenedThread = z.object({
   thread: z.string().min(1),
   created: z.boolean().optional(),
-  id: z.number().optional(),
+  id: z.union([z.number(), z.string()]).nullish(),
 });
 
 /**
@@ -199,7 +199,7 @@ export async function botThread(
   return {
     thread: parsed.data.thread,
     created: parsed.data.created === true,
-    ...(parsed.data.id !== undefined ? { id: String(parsed.data.id) } : {}),
+    ...(parsed.data.id != null ? { id: String(parsed.data.id) } : {}),
   };
 }
 

@@ -566,16 +566,11 @@ describe("the chat provider", () => {
       bindAction(
         "chat",
         "open_thread",
-        {
-          conversation_id: ROOM,
-          from_message_id: "7",
-          title: "A task",
-          client_id: "abcdefgh",
-        },
+        { conversation_id: ROOM, from_message_id: "7", title: "A task" },
         "bot-x",
         { share: true },
       ),
-    ).toThrow("can't set 'client_id'");
+    ).toThrow("not run 'open_thread'");
     // The ack names a line Studio stored: the one sent to the bot.
     expect(
       bindAction(
@@ -720,7 +715,9 @@ describe("the chat provider", () => {
   });
 
   test("open_thread returns the thread a line already has", async () => {
-    fakeDecoChat(() => Response.json({ ok: true, thread: "0a1b2c3d" }));
+    fakeDecoChat(() =>
+      Response.json({ ok: true, thread: "0a1b2c3d", id: null }),
+    );
     const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
     expect(
       await call(ctx, "open_thread", {
