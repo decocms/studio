@@ -17,7 +17,7 @@
  *      fires at most one trigger once the issue rests, on the issue, one
  *      run at a time per issue (`jira/trigger.ts`).
  *   1. `store`: the events into the connection (`storeChannelEvents`); it
- *      returns the messages never offered (`offered_at`) and hand-overs.
+ *      returns the messages never offered (`offered_at`).
  *      Tried again while it fails in a way that passes (`store`). A native
  *      delivery's events keep `restore` (`NativeChannelEventsSchema`).
  *   2. `offer`: those to the org's message triggers, each claim and
@@ -34,9 +34,6 @@
  *   4. `afterStore`, for a native delivery only: what its provider fetches
  *      once the events are stored (`afterWebhookStored`: Jira's attachment
  *      files and people's pictures).
- *
- * A batch that hands a founder's DM over sets `handed` (`HandedAnswer`)
- * right after each offer, for the route to answer the worker with.
  */
 
 import { DBOS, Error as DBOSError } from "@dbos-inc/dbos-sdk";
@@ -60,7 +57,6 @@ import {
   type BatchFiles,
   ChannelEventsBodySchema,
   NativeChannelEventsSchema,
-  handsOver,
   storeChannelEvents,
   tidyChannelFiles,
 } from "@/tools/channels/ingest-events";
@@ -105,19 +101,6 @@ function queueOf(input: ChannelEventInput) {
       };
 }
 
-/** The event the route waits on for a hand-over's answer. */
-const HANDED_EVENT = "handed";
-
-export type HandedAnswer =
-  /** Taken by this many of Dex's DM automations; null when not settled
-   *  (the source sends it again). */
-  | { handed: number | null }
-  | { refused: "blocked" | "gone" }
-  | {
-      refused: "invalid";
-      issues: { path: (string | number)[]; message: string }[];
-    };
-
 export interface ChannelEventRuntime {
   db: Kysely<Database>;
   /** The connections' credentials, for a native delivery's `parse`. */
@@ -143,9 +126,12 @@ type Stored =
       source: string;
       messages: InsertedMessage[];
       files: BatchFiles;
-      handsOver: boolean;
     }
-  | Exclude<HandedAnswer, { handed: number | null }>;
+  | { refused: "blocked" | "gone" }
+  | {
+      refused: "invalid";
+      issues: { path: (string | number)[]; message: string }[];
+    };
 
 async function storeStep(
   connectionId: string,
@@ -175,7 +161,6 @@ async function storeStep(
     source: connection.source,
     messages: batch.stored.inserted,
     files: batch.files,
-    handsOver: batch.handsOver,
   };
 }
 
@@ -350,14 +335,14 @@ async function parse(
   }
 }
 
-type Offered = { handed: number | null; failed: boolean };
+type Offered = { failed: boolean };
 
 async function offerStep(
   stored: Extract<Stored, { ok: true }>,
   receivedAt: number,
 ): Promise<Offered> {
   const deps = channelMessageDispatch();
-  if (!deps) return { handed: 0, failed: false };
+  if (!deps) return { failed: false };
   return offerIngestedMessages(
     deps,
     stored.organizationId,
@@ -422,31 +407,16 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     // The route checked the body before it enqueued it.
     ({ events } = JSON.parse(input.body) as { events: unknown[] });
   }
-  let stored: Stored;
-  try {
-    stored = await store(input.connectionId, events, !!input.native);
-  } catch (err) {
-    // It can never be stored, so Studio never answers it: the worker does.
-    // Not after a failure that passes: a 503 and the worker's resend.
-    if (handsOver(input.connectionId, events) && neverStores(err)) {
-      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
-    }
-    throw err;
-  }
+  const stored = await store(input.connectionId, events, !!input.native);
   if (!("ok" in stored)) {
     console.warn(
       `[channels] connection ${input.connectionId}: a batch was refused (${stored.refused}); workflow ${DBOS.workflowID}`,
       "issues" in stored ? stored.issues : "",
     );
-    await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, stored);
     return;
   }
 
   if (stored.messages.length > 0) await offer(stored, input.receivedAt);
-  // Nothing of it left to offer: none of it is taken now.
-  else if (stored.handsOver) {
-    await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
-  }
   await tidy(input.connectionId, stored.files);
   if (input.native) {
     const { source } = input.native;
@@ -606,15 +576,11 @@ export function neverStores(err: unknown): boolean {
 const OFFER_ROUNDS = 3;
 
 /** Offer the stored messages and debounce their segments' turns, again
- *  while some of it fails, for `OFFER_ROUNDS`. A hand-over's answer is set
- *  after each offer, before any debounce: null while one is not settled (a
- *  failure on it, in this round, leaves it so), never "none took it" beside
- *  a take a later round makes. Every round's turns are debounced: one
+ *  while some of it fails, for `OFFER_ROUNDS`. Every round's turns are debounced: one
  *  placed in a later round joins (or reopens) its segment's debouncer. One
  *  whose debounce fails stays placed, for the sweep
  *  (`channelSegmentSweepWorkflow`). One still unsettled after the last round is logged and left
- *  unoffered, for the next batch, resend or hub copy that carries it; a
- *  hand-over's answer stays null, so the worker gets a 503 and resends. */
+ *  unoffered, for the next batch, resend or hub copy that carries it. */
 async function offer(
   stored: Extract<Stored, { ok: true }>,
   receivedAt: number,
@@ -629,13 +595,8 @@ async function offer(
       ));
     } catch (err) {
       console.error("[automations] channel_message offer failed", err);
-      offered = { handed: null, failed: true };
+      offered = { failed: true };
       turns = [];
-    }
-    if (stored.handsOver) {
-      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, {
-        handed: offered.handed,
-      });
     }
     for (const turn of turns) {
       try {
@@ -678,9 +639,8 @@ export function registerChannelEventWorkflow(): void {
  * Enqueue the workflow for one request, on the queue the worker pods run
  * (`RUN_QUEUES`, index.ts), under a fresh id; returns the id once DBOS has
  * recorded it. A resend is another run: every step is idempotent (the store's
- * upserts, an offer of only the messages never offered, a hand-over's claim
- * answering again as it did), so it applies what the first one didn't and
- * answers a hand-over as the first one would.
+ * upserts, an offer of only the messages never offered), so it applies what
+ * the first one didn't.
  */
 export async function startChannelEvent(
   input: ChannelEventInput,
@@ -777,9 +737,8 @@ const STRANDED_LIMIT = 100;
  * pod of the old version after the last old worker left (or handed off by
  * it at shutdown) would stay ENQUEUED: its batch was answered 200, and the
  * run's input is its only copy. Every step is idempotent, so a run started
- * again while the old one still runs stores and offers nothing twice; a
- * hand-over's route stopped waiting long ago (503, and the worker resent
- * it). Called from the sweep's workflow body (`channelSegmentSweepWorkflow`).
+ * again while the old one still runs stores and offers nothing twice.
+ * Called from the sweep's workflow body (`channelSegmentSweepWorkflow`).
  */
 export async function restartStrandedChannelEvents(): Promise<void> {
   if (!registered) return;
@@ -837,18 +796,6 @@ export async function restartStrandedChannelEvents(): Promise<void> {
       `[channels] started again ${stranded.length} channel event runs of an earlier version that no pod would run`,
     );
   }
-}
-
-/** A hand-over's answer, or null when none came within `timeoutMs`. */
-export async function handedAnswer(
-  workflowID: string,
-  timeoutMs: number,
-): Promise<HandedAnswer | null> {
-  return DBOS.getEvent<HandedAnswer>(
-    workflowID,
-    HANDED_EVENT,
-    timeoutMs / 1000,
-  );
 }
 
 export type ChannelEventStarter = typeof startChannelEvent;

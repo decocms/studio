@@ -9,17 +9,13 @@
  * (`resolveEventFiles`); people's pictures are noted and the folders of
  * messages that keep no file removed, after the messages. The messages a
  * batch stores for the first time start the org's message
- * automations (`automations/channel-message.ts`), and so does one handed
- * over: only the number's own connection hands a founder's DM over
- * (`handed_over`, `agent_thread_id`; dropped from any other), and then hears
- * how many Dex's DM automation took (`handed`).
+ * automations (`automations/channel-message.ts`).
  */
 
 import type { Kysely } from "kysely";
 import { z } from "zod";
 import { dispatchIngestedMessages } from "@/automations/channel-message";
 import { isOrgBlocked } from "@/core/org-notice-gate";
-import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
 import type { OrgFs } from "@/file-storage/org-fs";
 import {
   type ChannelEvent,
@@ -76,13 +72,7 @@ export interface ChannelIngestDeps {
 }
 
 export type ChannelIngestResult =
-  | {
-      ok: true;
-      copied: number;
-      pending: number;
-      /** Set when the batch hands a message over. */
-      handed?: number;
-    }
+  | { ok: true; copied: number; pending: number }
   | { ok: false; blocked: true }
   | { ok: false; blocked: false; issues: FileIssue[] };
 
@@ -101,47 +91,20 @@ export type StoredBatch =
       files: BatchFiles;
       copied: number;
       pending: number;
-      /** The number's own connection hands a message over. */
-      handsOver: boolean;
     }
   | { ok: false; blocked: true }
   | { ok: false; blocked: false; issues: FileIssue[] };
-
-/** Whether a batch hands a founder's DM over: only the number's own
- *  connection does. */
-export function handsOver(
-  connectionId: string,
-  events: readonly unknown[],
-): boolean {
-  return (
-    connectionId === dmSourceConnectionId() &&
-    events.some((e) => HandedOverEvent.safeParse(e).success)
-  );
-}
-
-const HandedOverEvent = z.object({
-  type: z.literal("message.upsert"),
-  message: z.object({ handed_over: z.literal(true) }),
-});
 
 /** Store a batch: the org's block and the files it names are checked first,
  *  and nothing else runs after the insert. */
 export async function storeChannelEvents(
   deps: Pick<ChannelIngestDeps, "db" | "channels" | "orgFs">,
   connection: { organizationId: string; id: string; source: string },
-  received: ChannelEvent[],
+  events: ChannelEvent[],
 ): Promise<StoredBatch> {
   if (await isOrgBlocked(deps.db, connection.organizationId)) {
     return { ok: false, blocked: true };
   }
-  const dmSource = connection.id === dmSourceConnectionId();
-  const events: ChannelEvent[] = dmSource
-    ? received
-    : received.map((e) => {
-        if (e.type !== "message.upsert") return e;
-        const { handed_over: _h, agent_thread_id: _t, ...message } = e.message;
-        return { ...e, message };
-      });
   const { orgFs } = deps;
   const resolved = await resolveEventFiles(
     connection.source,
@@ -169,7 +132,6 @@ export async function storeChannelEvents(
     files: { avatars: [...files.avatars], removed: files.removed },
     copied: files.copied,
     pending: files.pending,
-    handsOver: handsOver(connection.id, received),
   };
 }
 
@@ -198,30 +160,13 @@ export async function ingestChannelEvents(
 ): Promise<ChannelIngestResult> {
   const batch = await storeChannelEvents(deps, connection, received);
   if (!batch.ok) return batch;
-  const handed = await dispatchIngestedMessages(
+  await dispatchIngestedMessages(
     connection.organizationId,
     connection.source,
     batch.stored,
   );
   // After the messages: a failure here throws, and a retry of the batch
-  // removes what is left. Not for a hand-over: its answer (`handed`) says
-  // who answers the message, so it must reach the source; what is left
-  // waits for the next batch.
-  try {
-    await tidyChannelFiles(deps, connection.id, batch.files);
-  } catch (err) {
-    if (!batch.handsOver) throw err;
-    console.error("[channels] after a hand-over, files not tidied", err);
-  }
-  // Not settled (its turn wasn't debounced): an error, so the source asks
-  // again, and the retry debounces it.
-  if (batch.handsOver && handed === null) {
-    throw new Error("A hand-over's outcome is not settled; send it again.");
-  }
-  return {
-    ok: true,
-    copied: batch.copied,
-    pending: batch.pending,
-    ...(batch.handsOver ? { handed: handed ?? 0 } : {}),
-  };
+  // removes what is left.
+  await tidyChannelFiles(deps, connection.id, batch.files);
+  return { ok: true, copied: batch.copied, pending: batch.pending };
 }

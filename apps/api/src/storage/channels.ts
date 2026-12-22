@@ -181,18 +181,11 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        */
       restore: z.boolean().optional(),
       /**
-       * The Studio thread the source's own agent has for this conversation
-       * (a worker's founder DM). Not stored: a message trigger
-       * that continues a thread (`thread_id`) continues this one instead,
-       * under the same check (`ChannelSegmentsStorage.place`).
+       * Retired: an earlier channels worker's hand-over of a founder's DM
+       * (the thread its own agent had, and that it stopped answering).
+       * Still accepted, so such a worker's batch isn't refused, and ignored.
        */
       agent_thread_id: id.optional(),
-      /**
-       * The source's agent stopped answering here and hands this message
-       * over: an account's direct chat with the number is answered from
-       * this copy only, even when the message is already stored (a copy
-       * without it, the hub's, starts nothing there).
-       */
       handed_over: z.literal(true).optional(),
     }),
   }),
@@ -280,13 +273,6 @@ export interface InsertedMessage {
   mentions: string[];
   /** The connection whose account it is addressed to; null when it isn't. */
   addressedConnectionId: string | null;
-  /** The thread the source's agent kept for the conversation (`agent_thread_id`). */
-  agentThreadId?: string | null;
-  /** Handed over by the source's agent (`handed_over`). */
-  handedOver?: boolean;
-  /** Deleted or withheld: offered to none. Reported only for a hand-over,
-   *  so one taken before still answers taken. */
-  gone?: boolean;
 }
 
 export interface IngestResult {
@@ -2113,8 +2099,8 @@ export class ChannelsStorage {
    * (`inserted: false`); never a deleted or withheld one. `inserted` holds
    * the ones never offered to the triggers (`offered_at`, set by
    * `markOffered`): stored now, or stored by a batch whose offer didn't
-   * finish; one a first claim of being addressed offers again
-   * (`addressedBy`); and every hand-over, whose offer answers it again.
+   * finish; and one a first claim of being addressed offers again
+   * (`addressedBy`).
    */
   async ingest(
     organizationId: string,
@@ -2394,11 +2380,12 @@ export class ChannelsStorage {
         inserted = stored.flatMap((m) => {
           const key = `${m.conversation_id}\u0000${m.external_id}`;
           const event = sent.get(key);
-          const gone = !!m.deleted_at || m.withheld || deleted.has(key);
           if (
             !event ||
-            (m.offered_at !== null && !event.handed_over) ||
-            (gone && !event.handed_over)
+            m.offered_at !== null ||
+            !!m.deleted_at ||
+            m.withheld ||
+            deleted.has(key)
           ) {
             return [];
           }
@@ -2418,9 +2405,6 @@ export class ChannelsStorage {
               addressedConnectionId: m.addressed
                 ? m.addressed_connection_id
                 : null,
-              agentThreadId: event.agent_thread_id ?? null,
-              handedOver: event.handed_over === true,
-              ...(gone ? { gone } : {}),
             },
           ];
         });

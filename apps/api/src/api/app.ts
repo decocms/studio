@@ -2355,7 +2355,6 @@ export async function createApp(options: CreateAppOptions = {}) {
     debounceTurn: debounceSegmentTurn,
     fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
-    dexId: () => dexUserId(database.db),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
         fn({
