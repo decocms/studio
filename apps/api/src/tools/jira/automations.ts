@@ -1,12 +1,14 @@
 /**
  * JIRA_AUTOMATION_* — which Jira statuses fire an automation when an issue
  * enters them, and with what instruction. A rule here is an automation on the
- * Super Agent with one `jira_transition` trigger: these tools are the Jira
- * settings page's view of those, keyed by status and origin
- * (`jira/rule-from.ts`) the way the page edits them.
+ * Super Agent with one `issue_transitioned` trigger on the org's Jira channel
+ * connection that names its status: these tools are the Jira settings
+ * page's view of those, keyed by status and origin (`jira/rule-from.ts`) the
+ * way the page edits them. A trigger on any status isn't one of these rules.
  */
 
 import { getDecopilotId } from "@decocms/shared/sdk";
+import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { z } from "zod";
 import { automationInstruction } from "@/automations/board-column-transition";
 import { defineTool } from "@/core/define-tool";
@@ -23,8 +25,12 @@ import {
   type RuleFrom,
   RuleFromSchema,
   ruleConflict,
-  ruleFromColumns,
 } from "@/jira/rule-from";
+import {
+  ISSUE_TRANSITIONED_EVENT,
+  transitionParams,
+  transitionRuleOf,
+} from "@/jira/transition-trigger";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { MAX_AUTOMATION_PROMPT_LENGTH } from "@/tools/task-board/schema";
 
@@ -38,24 +44,45 @@ const AutomationSchema = z.object({
 
 type JiraRule = z.infer<typeof AutomationSchema>;
 
+/** The org's Jira channel connection, which its rules are on; null when
+ *  it has none. */
+async function jiraConnectionOf(
+  ctx: StudioContext,
+  organizationId: string,
+): Promise<string | null> {
+  return (
+    (await ctx.storage.jiraIntegrations.getByOrg(organizationId))
+      ?.connectionId ?? null
+  );
+}
+
 async function listRules(
   ctx: StudioContext,
   organizationId: string,
   jiraStatus?: string,
 ): Promise<(JiraRule & { triggerId: string })[]> {
-  const triggers = await ctx.storage.automations.listJiraTransitionTriggers(
+  const connectionId = await jiraConnectionOf(ctx, organizationId);
+  if (!connectionId) return [];
+  const triggers = await ctx.storage.automations.listIssueTransitionTriggers(
     organizationId,
-    jiraStatus === undefined ? undefined : { jiraStatus },
+    { connectionId },
   );
   return triggers
-    .map((trigger) => ({
-      automationId: trigger.automation_id,
-      triggerId: trigger.id,
-      jiraStatus: trigger.column_key ?? "",
-      from: ruleFromColumns(trigger),
-      prompt: automationInstruction(trigger.automation.messages) || null,
-      active: trigger.automation.active,
-    }))
+    .flatMap((trigger) => {
+      const rule = transitionRuleOf(trigger.params);
+      if (!rule?.toStatus) return [];
+      if (jiraStatus !== undefined && rule.toStatus !== jiraStatus) return [];
+      return [
+        {
+          automationId: trigger.automation_id,
+          triggerId: trigger.id,
+          jiraStatus: rule.toStatus,
+          from: rule.from,
+          prompt: automationInstruction(trigger.automation.messages) || null,
+          active: trigger.automation.active,
+        },
+      ];
+    })
     .sort(
       (a, b) =>
         a.jiraStatus.localeCompare(b.jiraStatus) ||
@@ -112,8 +139,9 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
   name: "JIRA_AUTOMATION_UPSERT",
   description:
     "Run the Super Agent on every issue that enters a Jira status from an " +
-    "origin (`from`, default any): creates an automation with a " +
-    "jira_transition trigger, or sets the instruction of the one already on " +
+    "origin (`from`, default any): creates an automation with an " +
+    "issue_transitioned trigger on the org's Jira channel connection, or " +
+    "sets the instruction of the one already on " +
     "that status for the same origin. Omit `prompt` for the agent's own " +
     "instruction. The issue itself is always in the run's message, so the " +
     "prompt is the instruction, not the whole message. A run on an issue that " +
@@ -139,6 +167,12 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
     if (!userId) throw new Error("User ID required");
     const prompt = input.prompt?.trim() ? input.prompt.trim() : null;
     const { jiraStatus } = input;
+    const connectionId = await jiraConnectionOf(ctx, organization.id);
+    if (!connectionId) {
+      throw new Error(
+        "This organization has no Jira channel connection: connect a Jira site first",
+      );
+    }
     const from = normalizeFrom(input.from ?? { kind: "any" });
     const rules = await listRules(ctx, organization.id, jiraStatus);
     const same = rules.find((rule) => fromKey(rule.from) === fromKey(from));
@@ -170,10 +204,10 @@ export const JIRA_AUTOMATION_UPSERT = defineTool({
     });
     await ctx.storage.automations.addTrigger({
       automation_id: automation.id,
-      type: "jira_transition",
-      column_key: jiraStatus,
-      from_kind: from.kind,
-      from_statuses: from.kind === "statuses" ? from.statuses : [],
+      type: CHANNEL_TRIGGER,
+      connection_id: connectionId,
+      event_type: ISSUE_TRANSITIONED_EVENT,
+      params: JSON.stringify(transitionParams({ toStatus: jiraStatus, from })),
     });
     return {
       automation: {

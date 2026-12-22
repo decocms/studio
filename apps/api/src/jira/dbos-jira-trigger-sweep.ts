@@ -89,9 +89,10 @@ async function sweepOneIntegration(
       integration.organizationId,
     );
     if (!ctx) return { integrationId, fired: 0 };
-    const triggers = await ctx.storage.automations.listJiraTransitionTriggers(
+    if (!integration.connectionId) return { integrationId, fired: 0 };
+    const triggers = await ctx.storage.automations.listIssueTransitionTriggers(
       integration.organizationId,
-      { activeOnly: true },
+      { connectionId: integration.connectionId, activeOnly: true },
     );
     if (triggers.length === 0) return { integrationId, fired: 0 };
 
@@ -209,7 +210,7 @@ let registeredSettle: typeof jiraSettleWorkflowFn | null = null;
  * from a request handler or a workflow's body, never from a step, where DBOS
  * rejects starting a workflow; the sweep settles its moves in place instead.
  */
-export async function enqueueJiraSettle(
+async function enqueueJiraSettle(
   integrationId: string,
   transition: IssueTransition,
 ): Promise<void> {
@@ -224,8 +225,9 @@ export async function enqueueJiraSettle(
 /**
  * The move a Jira delivery reports, with the integration behind its channel
  * connection, when the move may be answered: a status change, the
- * integration enabled, in an org with an active `jira_transition` trigger
- * (any status's: the card may settle somewhere else). Null otherwise.
+ * integration enabled, and an active `issue_transitioned` trigger on the
+ * connection (any status's: the card may settle somewhere else). Null
+ * otherwise.
  */
 async function deliveredMove(
   connectionId: string,
@@ -251,7 +253,8 @@ async function deliveredMove(
   if (!integration?.enabled) return null;
   const triggers = await createAutomationsStorage(
     db,
-  ).listJiraTransitionTriggers(integration.organizationId, {
+  ).listIssueTransitionTriggers(integration.organizationId, {
+    connectionId,
     activeOnly: true,
   });
   return triggers.length > 0
@@ -262,7 +265,8 @@ async function deliveredMove(
 /**
  * The status change a Jira webhook delivery reports, from the body of its
  * `channelEvent` run (`channelEventWorkflow`, before `parse`): a step reads
- * whether it is one the org's `jira_transition` triggers may answer, and
+ * whether it is one the connection's `issue_transitioned` triggers may
+ * answer, and
  * the run starts its settle wait, which fires at most one rule for the move
  * once the card rests (`settleReportedMove`). Nothing else is fired.
  *

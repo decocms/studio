@@ -9,6 +9,9 @@ export type Addressed = "addressed" | "mention_or_reply";
 
 /** The message settings of a conversational event, as typed. */
 export interface ChannelTriggerSettings {
+  /** Off: one plain run per message; the debounce and the per-minute rate
+   *  are a conversation's, and aren't written. */
+  conversation: boolean;
   addressed: Addressed;
   conversationIds: string[];
   /** Seconds to wait after a conversation's last message; "" = default. */
@@ -20,6 +23,7 @@ export interface ChannelTriggerSettings {
 }
 
 export const DEFAULT_CHANNEL_TRIGGER_SETTINGS: ChannelTriggerSettings = {
+  conversation: true,
   addressed: "addressed",
   conversationIds: [],
   quietSeconds: "",
@@ -68,12 +72,17 @@ type ParamsResult =
   | { ok: false; invalid: Field[] };
 
 /**
- * The params of a trigger on a conversational event: the conversation on
- * (off has no run path yet) and the settings that differ from the default.
+ * The params of a trigger on a conversational event: the conversation on or
+ * off, and the settings that differ from the default (with it off, only the
+ * message filter's).
  */
 export function conversationParams(s: ChannelTriggerSettings): ParamsResult {
-  const quiet = parseSetting("quietSeconds", s.quietSeconds);
-  const perMinute = parseSetting("perMinute", s.perMinute);
+  const quiet = s.conversation
+    ? parseSetting("quietSeconds", s.quietSeconds)
+    : undefined;
+  const perMinute = s.conversation
+    ? parseSetting("perMinute", s.perMinute)
+    : undefined;
   const maxAge = parseSetting("maxAgeMinutes", s.maxAgeMinutes);
   const invalid = (
     [
@@ -86,7 +95,7 @@ export function conversationParams(s: ChannelTriggerSettings): ParamsResult {
     .map(([f]) => f);
   if (invalid.length > 0) return { ok: false, invalid };
 
-  const params: Record<string, unknown> = { conversation: true };
+  const params: Record<string, unknown> = { conversation: s.conversation };
   if (s.addressed !== "addressed") params.addressed = s.addressed;
   if (s.conversationIds.length > 0) {
     params.conversation_ids = [...new Set(s.conversationIds)];
@@ -106,11 +115,22 @@ export function conversationParams(s: ChannelTriggerSettings): ParamsResult {
   return { ok: true, params };
 }
 
+/** The params of a new-issue trigger: the boards it is narrowed to. */
+export function issueCreatedParams(
+  conversationIds: string[],
+): Record<string, unknown> {
+  return conversationIds.length > 0
+    ? { conversation_ids: [...new Set(conversationIds)] }
+    : {};
+}
+
 /** What the card says about a stored trigger's params. */
 interface ChannelTriggerSummary {
   conversation: boolean;
   mentionsOnly: boolean;
   conversationCount: number;
+  /** An `issue_transitioned` trigger's status; null for any. */
+  toStatus: string | null;
 }
 
 export function summarizeChannelParams(
@@ -121,5 +141,6 @@ export function summarizeChannelParams(
     conversation: params?.conversation === true,
     mentionsOnly: params?.addressed === "mention_or_reply",
     conversationCount: Array.isArray(ids) ? ids.length : 0,
+    toStatus: typeof params?.to_status === "string" ? params.to_status : null,
   };
 }

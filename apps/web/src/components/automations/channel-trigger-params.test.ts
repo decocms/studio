@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   conversationParams,
   DEFAULT_CHANNEL_TRIGGER_SETTINGS,
+  issueCreatedParams,
   summarizeChannelParams,
 } from "./channel-trigger-params.ts";
 
@@ -16,6 +17,7 @@ describe("conversationParams", () => {
   it("writes the settings that differ from the default", () => {
     expect(
       conversationParams({
+        conversation: true,
         addressed: "mention_or_reply",
         conversationIds: ["c1", "c2", "c1"],
         quietSeconds: "4",
@@ -30,6 +32,28 @@ describe("conversationParams", () => {
         conversation_ids: ["c1", "c2"],
         debounce: { quiet_ms: 4000 },
         per_conversation_per_minute: 10,
+        max_age_s: 900,
+      },
+    });
+  });
+
+  it("with the conversation off, writes it off and only the message filter's settings", () => {
+    expect(
+      conversationParams({
+        conversation: false,
+        addressed: "mention_or_reply",
+        conversationIds: ["c1"],
+        // A conversation's own: not written, not checked.
+        quietSeconds: "61",
+        perMinute: "abc",
+        maxAgeMinutes: "15",
+      }),
+    ).toEqual({
+      ok: true,
+      params: {
+        conversation: false,
+        addressed: "mention_or_reply",
+        conversation_ids: ["c1"],
         max_age_s: 900,
       },
     });
@@ -93,11 +117,32 @@ describe("summarizeChannelParams", () => {
         addressed: "mention_or_reply",
         conversation_ids: ["a", "b"],
       }),
-    ).toEqual({ conversation: true, mentionsOnly: true, conversationCount: 2 });
+    ).toEqual({
+      conversation: true,
+      mentionsOnly: true,
+      conversationCount: 2,
+      toStatus: null,
+    });
     expect(summarizeChannelParams(null)).toEqual({
       conversation: false,
       mentionsOnly: false,
       conversationCount: 0,
+      toStatus: null,
     });
+    expect(
+      summarizeChannelParams({
+        to_status: "Doing",
+        from: { kind: "later" },
+      }).toStatus,
+    ).toBe("Doing");
+  });
+});
+
+describe("issueCreatedParams", () => {
+  it("names the boards picked, once each, or none", () => {
+    expect(issueCreatedParams(["board:1", "board:2", "board:1"])).toEqual({
+      conversation_ids: ["board:1", "board:2"],
+    });
+    expect(issueCreatedParams([])).toEqual({});
   });
 });

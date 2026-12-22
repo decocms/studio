@@ -229,6 +229,8 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       automations,
       segments,
       debounceTurn: debounceSegmentTurn,
+      // No plain trigger here: nothing to enqueue.
+      fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
       transaction: (fn) =>
         database.db.transaction().execute((trx) =>
@@ -456,9 +458,10 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     });
     await automations.addTrigger({
       automation_id: automation.id,
-      type: "jira_transition",
-      column_key: "Doing",
-      from_kind: "any",
+      type: "channel_trigger",
+      connection_id: connectionId,
+      event_type: "issue_transitioned",
+      params: JSON.stringify({ to_status: "Doing" }),
     });
     const wait = `jira-settle:${integration.id}:30009`;
 
@@ -490,7 +493,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     await finish(wait);
   }, 60_000);
 
-  it("an integration with no channel connection keeps the old path: the settle wait starts from the request", async () => {
+  it("an integration with no channel connection starts no settle wait: its triggers are on the connection", async () => {
     await database.db
       .updateTable("org_jira_integrations")
       .set({ connection_id: null })
@@ -500,13 +503,11 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       const body = statusChanged("30010");
       const res = await toOldUrl(body, signed(body));
       expect(res.status).toBe(202);
-      const wait = `jira-settle:${integration.id}:30010`;
-      for (let i = 0; i < 50 && !(await settleWaits()).includes(wait); i++) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      expect(await settleWaits()).toContain(wait);
+      expect(await res.json()).toEqual({ received: true, ignored: true });
       expect(await runsFor(body)).toEqual([]);
-      await finish(wait);
+      expect(await settleWaits()).not.toContain(
+        `jira-settle:${integration.id}:30010`,
+      );
     } finally {
       await database.db
         .updateTable("org_jira_integrations")

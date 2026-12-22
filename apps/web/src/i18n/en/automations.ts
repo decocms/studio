@@ -228,6 +228,7 @@ export const automations = {
     "Could not read the statuses of the Jira board. Check the integration in Settings.",
   "automations.jiraTransitionDialog.origin": "Coming from",
   "automations.jiraTransitionDialog.fromAny": "Any status",
+  "automations.jiraTransitionDialog.anyStatus": "Any status",
   "automations.jiraTransitionDialog.fromEarlier": "An earlier status",
   "automations.jiraTransitionDialog.fromLater": "A later status (sent back)",
   "automations.jiraTransitionDialog.fromStatuses": "Specific statuses",
@@ -297,8 +298,10 @@ export const automations = {
   "automations.channelTriggerDialog.conversation": "Conversation",
   "automations.channelTriggerDialog.conversationHelp":
     "Messages are grouped by conversation and wait for a pause; each conversation gets its own chat.",
+  "automations.channelTriggerDialog.conversationOffHelp":
+    "Each message starts a run of its own, with the message in it.",
   "automations.channelTriggerDialog.conversationAlwaysOn":
-    "Always on for now. One run per event, without a conversation, comes later.",
+    "Always on for this event.",
   "automations.channelTriggerDialog.addressed": "Which messages",
   "automations.channelTriggerDialog.addressedAll":
     "Direct messages, mentions and replies",
@@ -320,4 +323,7 @@ export const automations = {
   "automations.triggerCard.channelConversationsOne": "1 conversation",
   "automations.triggerCard.channelConversations": "{count} conversations",
   "automations.triggerCard.channelConnectionMissing": "Connection not found",
+  "automations.triggerCard.channelRunPerEvent": "One run per event",
+  "automations.triggerCard.channelEntersStatus": "Into {status}",
+  "automations.triggerCard.channelAnyStatus": "Into any status",
 } as const;

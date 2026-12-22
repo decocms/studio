@@ -1,7 +1,10 @@
 /**
  * Add a `channel_trigger` starter: a channel connection, one of the events
- * it emits (CHANNELS_EVENT_LIST), and, on an event that carries a
- * conversation, the conversation's message settings.
+ * it emits (CHANNELS_EVENT_LIST), and its settings. On an event that carries
+ * a conversation: the conversation switch (locked on where the event allows
+ * no plain runs) and the message settings, the debounce and per-minute rate
+ * only with it on. On a new Jira issue: the boards. On a Jira status
+ * change: the status and where the issue came from.
  */
 
 import {
@@ -10,6 +13,7 @@ import {
   useChannelTriggerConversations,
 } from "@/hooks/use-channel-triggers";
 import { useAutomationActions } from "@/hooks/use-automations";
+import { useJiraIntegration } from "@/hooks/use-jira-integration";
 import { useT } from "@/i18n/use-t.ts";
 import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { track } from "@/lib/posthog-client";
@@ -41,8 +45,19 @@ import {
   type ChannelTriggerSettings,
   conversationParams,
   DEFAULT_CHANNEL_TRIGGER_SETTINGS,
+  issueCreatedParams,
   parseSetting,
 } from "./channel-trigger-params.ts";
+import {
+  DEFAULT_TRANSITION_CHOICE,
+  JiraTransitionFields,
+  type TransitionChoice,
+  useTransitionChoice,
+} from "./jira-transition-fields.tsx";
+
+/** Jira's events with settings of their own (`trigger-events.ts`). */
+const ISSUE_CREATED = "issue_created";
+const ISSUE_TRANSITIONED = "issue_transitioned";
 
 const ADDRESSED: readonly Addressed[] = ["addressed", "mention_or_reply"];
 
@@ -67,18 +82,47 @@ export function ChannelTriggerDialog({
   const [settings, setSettings] = useState<ChannelTriggerSettings>(
     DEFAULT_CHANNEL_TRIGGER_SETTINGS,
   );
+  const [transition, setTransition] = useState<TransitionChoice>(
+    DEFAULT_TRANSITION_CHOICE,
+  );
 
   const eventList = events.data ?? [];
   const event =
     eventList.find((e) => e.type === picked) ?? eventList[0] ?? null;
   const conversational = event?.conversational ?? false;
-  const result = conversational ? conversationParams(settings) : null;
-  const ready =
-    connectionId !== null && event !== null && (result === null || result.ok);
+  const onTransition = event?.type === ISSUE_TRANSITIONED;
+  // The board the org's Jira integration watches: its statuses.
+  const jiraBoardId = useJiraIntegration().data?.boardId ?? null;
+  const { rule } = useTransitionChoice(
+    open && onTransition ? jiraBoardId : null,
+    transition,
+    true,
+  );
+  const result = conversational
+    ? conversationParams({
+        ...settings,
+        // Off only where the event allows it.
+        conversation: settings.conversation || !event?.conversation_optional,
+      })
+    : null;
+  const params: Record<string, unknown> | null = result
+    ? result.ok
+      ? result.params
+      : null
+    : event?.type === ISSUE_CREATED
+      ? issueCreatedParams(settings.conversationIds)
+      : onTransition
+        ? rule && {
+            ...(rule.status ? { to_status: rule.status } : {}),
+            ...(rule.from.kind === "any" ? {} : { from: rule.from }),
+          }
+        : {};
+  const ready = connectionId !== null && event !== null && params !== null;
 
   const reset = () => {
     setPicked(null);
     setSettings(DEFAULT_CHANNEL_TRIGGER_SETTINGS);
+    setTransition(DEFAULT_TRANSITION_CHOICE);
   };
 
   const close = (next: boolean) => {
@@ -95,15 +139,14 @@ export function ChannelTriggerDialog({
   ) => setSettings((s) => ({ ...s, [key]: value }));
 
   const submit = async () => {
-    if (!connectionId || !event) return;
-    if (result && !result.ok) return;
+    if (!connectionId || !event || !params) return;
     try {
       await triggerAdd.mutateAsync({
         automation_id: automationId,
         type: "channel_trigger",
         connection_id: connectionId,
         event_type: event.type,
-        params: result?.params ?? {},
+        params,
       });
       track("automation_trigger_added", {
         automation_id: automationId,
@@ -176,7 +219,13 @@ export function ChannelTriggerDialog({
       );
     } else {
       eventField = (
-        <Select value={event?.type} onValueChange={setPicked}>
+        <Select
+          value={event?.type}
+          onValueChange={(type) => {
+            setPicked(type);
+            setTransition(DEFAULT_TRANSITION_CHOICE);
+          }}
+        >
           <SelectTrigger className="w-full">
             <SelectValue>{event?.label}</SelectValue>
           </SelectTrigger>
@@ -228,8 +277,26 @@ export function ChannelTriggerDialog({
           {connectionId && conversational && (
             <ConversationSettings
               connectionId={connectionId}
+              optional={event?.conversation_optional ?? false}
               settings={settings}
               set={set}
+            />
+          )}
+
+          {connectionId && event?.type === ISSUE_CREATED && (
+            <ConversationPicker
+              connectionId={connectionId}
+              value={settings.conversationIds}
+              onChange={(ids) => set("conversationIds", ids)}
+            />
+          )}
+
+          {connectionId && onTransition && (
+            <JiraTransitionFields
+              boardId={open ? jiraBoardId : null}
+              choice={transition}
+              onChange={setTransition}
+              anyStatus
             />
           )}
         </div>
@@ -247,22 +314,16 @@ export function ChannelTriggerDialog({
   );
 }
 
-/**
- * The conversation switch and, under it, the message settings. The switch
- * stays on: a trigger without a conversation (one run per event) has no run
- * path yet, and AUTOMATION_TRIGGER_ADD refuses it.
- */
-function ConversationSettings({
+/** The connection's conversations a trigger may be narrowed to; none
+ *  picked is all of them. Hidden when the connection has none listed. */
+function ConversationPicker({
   connectionId,
-  settings,
-  set,
+  value,
+  onChange,
 }: {
   connectionId: string;
-  settings: ChannelTriggerSettings;
-  set: <K extends keyof ChannelTriggerSettings>(
-    key: K,
-    value: ChannelTriggerSettings[K],
-  ) => void;
+  value: string[];
+  onChange: (ids: string[]) => void;
 }) {
   const t = useT();
   const conversations = useChannelTriggerConversations(connectionId);
@@ -270,6 +331,50 @@ function ConversationSettings({
     label: c.display_title,
     value: c.id,
   }));
+  if (options.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-semibold text-muted-foreground">
+        {t("automations.channelTriggerDialog.conversations")}
+      </span>
+      <MultiSelect
+        key={connectionId}
+        options={options}
+        defaultValue={value}
+        onValueChange={onChange}
+        placeholder={t(
+          "automations.channelTriggerDialog.conversationsPlaceholder",
+        )}
+        // Inside a modal dialog, a non-modal popover can't be clicked.
+        modalPopover
+        className="max-w-none"
+      />
+    </div>
+  );
+}
+
+/**
+ * The conversation switch and, under it, the message settings. The switch
+ * is locked on where the event allows no plain runs (`optional`); off, each
+ * message starts a run of its own, and the wait and the per-minute rate,
+ * which are a conversation's, are hidden.
+ */
+function ConversationSettings({
+  connectionId,
+  optional,
+  settings,
+  set,
+}: {
+  connectionId: string;
+  optional: boolean;
+  settings: ChannelTriggerSettings;
+  set: <K extends keyof ChannelTriggerSettings>(
+    key: K,
+    value: ChannelTriggerSettings[K],
+  ) => void;
+}) {
+  const t = useT();
+  const on = settings.conversation || !optional;
 
   return (
     <div className="flex flex-col gap-4 rounded-lg border border-border p-3">
@@ -279,15 +384,20 @@ function ConversationSettings({
             {t("automations.channelTriggerDialog.conversation")}
           </span>
           <span className="text-xs text-muted-foreground">
-            {t("automations.channelTriggerDialog.conversationHelp")}
+            {on
+              ? t("automations.channelTriggerDialog.conversationHelp")
+              : t("automations.channelTriggerDialog.conversationOffHelp")}
           </span>
-          <span className="text-xs text-muted-foreground/70">
-            {t("automations.channelTriggerDialog.conversationAlwaysOn")}
-          </span>
+          {!optional && (
+            <span className="text-xs text-muted-foreground/70">
+              {t("automations.channelTriggerDialog.conversationAlwaysOn")}
+            </span>
+          )}
         </div>
         <Switch
-          checked
-          disabled
+          checked={on}
+          disabled={!optional}
+          onCheckedChange={(checked) => set("conversation", checked)}
           aria-label={t("automations.channelTriggerDialog.conversation")}
         />
       </div>
@@ -316,42 +426,34 @@ function ConversationSettings({
         </Select>
       </div>
 
-      {options.length > 0 && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-semibold text-muted-foreground">
-            {t("automations.channelTriggerDialog.conversations")}
-          </span>
-          <MultiSelect
-            key={connectionId}
-            options={options}
-            defaultValue={settings.conversationIds}
-            onValueChange={(ids) => set("conversationIds", ids)}
-            placeholder={t(
-              "automations.channelTriggerDialog.conversationsPlaceholder",
-            )}
-            // Inside a modal dialog, a non-modal popover can't be clicked.
-            modalPopover
-            className="max-w-none"
-          />
-        </div>
-      )}
+      <ConversationPicker
+        connectionId={connectionId}
+        value={settings.conversationIds}
+        onChange={(ids) => set("conversationIds", ids)}
+      />
 
       <div className="flex flex-col gap-2">
-        <NumberSetting
-          label={t("automations.channelTriggerDialog.quiet")}
-          unit={t("automations.channelTriggerDialog.seconds")}
-          value={settings.quietSeconds}
-          placeholder={String(CHANNEL_TRIGGER_DEFAULTS.quietSeconds)}
-          invalid={parseSetting("quietSeconds", settings.quietSeconds) === null}
-          onChange={(v) => set("quietSeconds", v)}
-        />
-        <NumberSetting
-          label={t("automations.channelTriggerDialog.perMinute")}
-          value={settings.perMinute}
-          placeholder={String(CHANNEL_TRIGGER_DEFAULTS.perMinute)}
-          invalid={parseSetting("perMinute", settings.perMinute) === null}
-          onChange={(v) => set("perMinute", v)}
-        />
+        {on && (
+          <>
+            <NumberSetting
+              label={t("automations.channelTriggerDialog.quiet")}
+              unit={t("automations.channelTriggerDialog.seconds")}
+              value={settings.quietSeconds}
+              placeholder={String(CHANNEL_TRIGGER_DEFAULTS.quietSeconds)}
+              invalid={
+                parseSetting("quietSeconds", settings.quietSeconds) === null
+              }
+              onChange={(v) => set("quietSeconds", v)}
+            />
+            <NumberSetting
+              label={t("automations.channelTriggerDialog.perMinute")}
+              value={settings.perMinute}
+              placeholder={String(CHANNEL_TRIGGER_DEFAULTS.perMinute)}
+              invalid={parseSetting("perMinute", settings.perMinute) === null}
+              onChange={(v) => set("perMinute", v)}
+            />
+          </>
+        )}
         <NumberSetting
           label={t("automations.channelTriggerDialog.maxAge")}
           unit={t("automations.channelTriggerDialog.minutes")}

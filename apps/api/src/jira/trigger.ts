@@ -1,6 +1,8 @@
 /**
- * "An issue entered a Jira status that a `jira_transition` trigger watches —
- * fire its automation on the issue."
+ * "An issue entered a Jira status that an `issue_transitioned` trigger
+ * watches — fire its automation on the issue." The triggers are
+ * `channel_trigger`s on the integration's channel connection
+ * (`transition-trigger.ts`).
  *
  * The one act behind both the webhook and the safety-net poll. This half only
  * decides that a move counts and which trigger it answers; the automation
@@ -20,13 +22,9 @@ import { enqueueAutomationFire } from "@/automations/dbos-sync";
 import type { StudioContext } from "@/core/studio-context";
 import type { OrgJiraIntegration } from "@/storage/types";
 import { JiraClient } from "./client";
-import {
-  directionOf,
-  needsDirection,
-  pickRule,
-  ruleFromColumns,
-} from "./rule-from";
+import { directionOf, needsDirection } from "./rule-from";
 import { type Settled, settle, settleWindowMs } from "./settle";
+import { pickTransitionTrigger, transitionRuleOf } from "./transition-trigger";
 
 export type TriggerOutcome =
   | "fired"
@@ -51,6 +49,7 @@ export async function triggerRunForSettledMove(
   target: { issueId: string; changelogId?: string; now?: number },
 ): Promise<TriggerOutcome> {
   if (!integration.enabled) return "disabled";
+  if (!integration.connectionId) return "no_rule";
   const orgId = integration.organizationId;
   const client = new JiraClient(
     integration.siteUrl,
@@ -66,20 +65,31 @@ export async function triggerRunForSettledMove(
   if (settled.kind !== "moved") return settled.kind;
   const { change, from } = settled;
   const triggers = (
-    await ctx.storage.automations.listJiraTransitionTriggers(orgId, {
-      jiraStatus: change.to,
+    await ctx.storage.automations.listIssueTransitionTriggers(orgId, {
+      connectionId: integration.connectionId,
       activeOnly: true,
     })
-  ).map((trigger) => ({ ...trigger, from: ruleFromColumns(trigger) }));
+  ).flatMap((trigger) => {
+    const rule = transitionRuleOf(trigger.params);
+    return rule ? [{ ...trigger, rule }] : [];
+  });
+  const candidates = triggers.filter(
+    (t) => t.rule.toStatus === null || t.rule.toStatus === change.to,
+  );
   const direction =
-    needsDirection(triggers) && integration.boardId
+    needsDirection(candidates.map((t) => t.rule)) && integration.boardId
       ? directionOf(
           await client.getBoardColumnStatusIds(integration.boardId),
           from.id,
           change.toId,
         )
       : null;
-  const trigger = pickRule(triggers, from.name, direction);
+  const trigger = pickTransitionTrigger(
+    candidates,
+    change.to,
+    from.name,
+    direction,
+  );
   if (!trigger) return "no_rule";
 
   // Shared with the release before triggers, which claimed here too.

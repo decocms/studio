@@ -817,9 +817,8 @@ export class ChannelSegmentsStorage {
     await update.execute();
   }
 
-  /** Every active `channel_trigger` on one of `eventTypes` (the
-   *  conversational ones), across orgs; `conversationTriggerConfig` tells
-   *  which run as a conversation. */
+  /** Every active `channel_trigger` on one of `eventTypes`, across orgs;
+   *  the caller reads which run as a conversation and how. */
   async conversationEventTriggers(
     eventTypes: ReadonlySet<string>,
   ): Promise<StoredChannelTrigger[]> {

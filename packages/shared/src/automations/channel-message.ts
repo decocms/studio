@@ -115,9 +115,10 @@ export type ChannelMessageTriggerConfig = z.infer<
  *
  * `conversation` on: each event joins a segment of its conversation, one
  * Studio chat per segment, under the config above (debounce, caps,
- * `max_age_s`…). Off would be one plain run per event, which has no run path
- * yet. AUTOMATION_TRIGGER_ADD stores it as written, on when left out; only a
- * trigger that stores it on is dispatched (`conversationTriggerConfig`).
+ * `max_age_s`…). Off: each event the filter accepts starts one plain run
+ * (segmentation, debounce, delivery, `thread_id` and the per-minute rate
+ * don't apply). AUTOMATION_TRIGGER_ADD stores it as written, on when left
+ * out; a trigger that stores neither starts nothing.
  */
 export const ChannelMessageEventParamsSchema =
   ChannelMessageTriggerConfigSchema.omit({ connection_ids: true })

@@ -8,14 +8,14 @@
  * connection. Once the delivery is verified, it is handed to the same
  * recording as the native route's (`receiveNativeDelivery`): a
  * `channelEvent` run named by the body (`jiraDeliveryId`), whose steps start the
- * `jira_transition` settle wait for a status change, re-read the issue into
- * the channel and offer what is new to the connection's conversation
- * triggers. An org without `channels_enabled` gets the settle wait alone.
+ * `issue_transitioned` settle wait for a status change, re-read the issue
+ * into the channel and offer what is new to the connection's triggers. An
+ * org without `channels_enabled` gets the settle wait alone.
  *
  * An integration with no channel connection (it was removed and the
- * integration kept) has no run to hand the delivery to: here the status
- * change starts the settle wait in the request, as this route always did,
- * and nothing else is done.
+ * integration kept) has no run to hand the delivery to, and no trigger
+ * either: a Jira trigger is on the connection. Its delivery is taken and
+ * starts nothing.
  *
  * Authentication: the per-org secret in the path, and Jira's signature when
  * the webhook was given the integration's signing secret. Jira then sends
@@ -40,15 +40,13 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
-import { enqueueJiraSettle } from "@/jira/dbos-jira-trigger-sweep";
 import { parseWebhookTransition } from "@/jira/webhook-transition";
-import { createAutomationsStorage } from "@/storage/automations";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
-import type { Database, OrgJiraIntegration } from "@/storage/types";
+import type { Database } from "@/storage/types";
 import {
   jiraDeliveryId,
   verifyJiraSignature,
@@ -61,12 +59,9 @@ const MAX_BODY_SIZE = 1_048_576; // 1MB
 export function createJiraWebhookRoutes(deps: {
   db: Kysely<Database>;
   encryptionKey: string;
-  /** The settle wait, replaced in tests. */
-  enqueueSettle?: typeof enqueueJiraSettle;
 }): Hono {
   const vault = new CredentialVault(deps.encryptionKey);
   const storage = new JiraIntegrationStorage(deps.db, vault);
-  const automations = createAutomationsStorage(deps.db);
   const webhooks = new ChannelWebhookStorage(deps.db);
   const settings = new OrganizationSettingsStorage(deps.db);
   const native = {
@@ -74,23 +69,6 @@ export function createJiraWebhookRoutes(deps: {
     channels: new ChannelsStorage(deps.db),
     credentials: new ChannelCredentialStorage(deps.db, vault),
   };
-  const enqueueSettle = deps.enqueueSettle ?? enqueueJiraSettle;
-
-  /** The integration-only path: the settle wait, from the request. */
-  async function trigger(
-    integration: OrgJiraIntegration,
-    payload: unknown,
-  ): Promise<void> {
-    const transition = parseWebhookTransition(payload);
-    if (!transition || !integration.enabled) return;
-    // Any status's trigger, not this one's: the card may settle somewhere else.
-    const triggers = await automations.listJiraTransitionTriggers(
-      integration.organizationId,
-      { activeOnly: true },
-    );
-    if (triggers.length === 0) return;
-    await enqueueSettle(integration.id, transition);
-  }
 
   async function channelsOn(organizationId: string): Promise<boolean> {
     const row = await settings.get(organizationId);
@@ -156,16 +134,12 @@ export function createJiraWebhookRoutes(deps: {
         });
       }
 
-      let payload: unknown;
       try {
-        payload = JSON.parse(rawBody);
+        JSON.parse(rawBody);
       } catch {
         return c.json({ error: "Body must be JSON" }, 400);
       }
-      void trigger(integration, payload).catch((err) => {
-        console.error("[jira-webhook] trigger failed", err);
-      });
-      return c.body(null, 202);
+      return c.json({ received: true, ignored: true }, 202);
     },
   );
   return app;

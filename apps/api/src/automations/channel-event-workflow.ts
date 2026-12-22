@@ -13,14 +13,18 @@
  *      `client_id`). Such a run's id is the delivery's
  *      (`startNativeChannelEvent`), so a redelivery finds it instead of
  *      starting another. Before it, a Jira delivery's status change starts
- *      its `jira_transition` settle wait (`jiraTransition`).
+ *      its `issue_transitioned` settle wait (`jiraTransition`), which
+ *      fires at most one trigger once the issue rests, on the issue, one
+ *      run at a time per issue (`jira/trigger.ts`).
  *   1. `store`: the events into the connection (`storeChannelEvents`); it
  *      returns the messages never offered (`offered_at`) and hand-overs.
  *      Tried again while it fails in a way that passes (`store`). A native
  *      delivery's events keep `restore` (`NativeChannelEventsSchema`).
- *   2. `offer`: those to the `channel_message` triggers, each claim and
- *      placement in one transaction (`offerIngestedMessages`); marked
- *      offered once every trigger decided them. The step records the turns
+ *   2. `offer`: those to the org's message triggers, each claim and
+ *      placement in one transaction (`offerIngestedMessages`): a
+ *      conversation trigger places each in its segment, any other enqueues
+ *      one plain run per message; marked offered once every trigger
+ *      decided them. The step records the turns
  *      it placed (`placingTurns`), and the run debounces each segment's turn
  *      in a workflow of its own (`debounceSegmentTurn`). Failures are
  *      offered again after a durable sleep; a claimed message isn't placed
@@ -407,9 +411,9 @@ async function afterStoreStep(
 async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   let events: unknown[];
   if (input.native) {
-    // Jira's status change starts its `jira_transition` settle wait here,
-    // before `parse`: a re-read that fails doesn't cost the automation.
-    // A generic `channel_event` trigger would plug in at this point.
+    // Jira's status change starts its `issue_transitioned` settle wait
+    // here, before `parse`: a re-read that fails doesn't cost the
+    // automation.
     if (input.native.source === "jira") await jiraTransition(input);
     const parsed = await parse({ ...input, native: input.native });
     if (!parsed) return;

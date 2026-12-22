@@ -1,10 +1,12 @@
 /**
- * Real-Postgres coverage for conversation triggers (`channel_trigger`s on a
- * conversational event, `params.conversation` on): they take messages
- * through the offer (claim, segment, debounce, caps), narrowed to their
- * connection; one with the conversation off, on another event or another
- * connection takes none, and a `channel_message` row migration 323 kept
- * takes none either. Those migration 323 made run as before.
+ * Real-Postgres coverage for channel triggers on an event that is a message.
+ * A conversation trigger (`params.conversation` on) takes messages through
+ * the offer (claim, segment, debounce, caps), narrowed to its connection;
+ * one on another event or another connection takes none, and a
+ * `channel_message` row migration 323 kept takes none either. Those
+ * migration 323 made run as before. One with the conversation off, or on an
+ * event without one (a new Jira issue), enqueues one plain run per message
+ * it accepts, once, within its hourly cap.
  */
 
 import {
@@ -33,13 +35,16 @@ import { ChannelsStorage, type InsertedMessage } from "../storage/channels";
 import type { AutomationTriggerType } from "../storage/types";
 import { up as up323 } from "../../migrations/323-channel-trigger";
 import { ensureDmAutomation } from "../tools/channel-accounts/dm-channel";
-import { CONVERSATIONAL_EVENT_TYPES } from "../tools/channels/trigger-events";
+import { MESSAGE_EVENT_TYPES } from "../tools/channels/trigger-events";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
   listeningConnections,
+  messageTrigger,
+  PLAIN_RUNS_PER_HOUR,
   type SegmentDebounce,
 } from "./channel-message";
+import type { FireAutomationContext } from "./dbos-workflow";
 
 const ORG = "org_1";
 const MINUTE = 60_000;
@@ -50,6 +55,8 @@ describe("conversation triggers (real Postgres)", () => {
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
   let pumps: SegmentDebounce[];
+  /** The plain runs enqueued, by idempotency key. */
+  let fires: Map<string, FireAutomationContext>;
   let deps: ChannelMessageDeps;
   let n = 0;
 
@@ -64,11 +71,15 @@ describe("conversation triggers (real Postgres)", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     pumps = [];
+    fires = new Map();
     deps = {
       automations,
       segments,
       debounceTurn: async (pump) => {
         pumps.push(pump);
+      },
+      fire: async (fire, { idempotencyKey }) => {
+        fires.set(idempotencyKey, fire);
       },
     };
   });
@@ -81,10 +92,10 @@ describe("conversation triggers (real Postgres)", () => {
     await closeTestPgDatabase(database);
   });
 
-  const connect = async () => {
+  const connect = async (source = "whatsapp") => {
     const created = await channels.createConnection({
       organizationId: ORG,
-      source: "whatsapp",
+      source,
       externalId: `+55111${++n}`,
     });
     if (!created) throw new Error("connection not created");
@@ -161,7 +172,7 @@ describe("conversation triggers (real Postgres)", () => {
         .execute()
     ).map((r) => r.message_id);
 
-  it("are the only ones found: not another event's, one with the conversation off or unset, nor an old channel_message row", async () => {
+  it("are found by event type, conversation on or off, but not an old channel_message row; one with it unset or unparsed takes nothing", async () => {
     const connection = await connect();
     await starter("channel_message", {}, { connection_ids: [connection.id] });
     const event = await onMessage(connection.id);
@@ -170,7 +181,7 @@ describe("conversation triggers (real Postgres)", () => {
       { connection_id: connection.id, event_type: "issue.created" },
       { conversation: true },
     );
-    await onMessage(connection.id, { conversation: false });
+    const off = await onMessage(connection.id, { conversation: false });
     await starter("channel_trigger", {
       connection_id: connection.id,
       event_type: "message",
@@ -180,21 +191,33 @@ describe("conversation triggers (real Postgres)", () => {
       { connection_id: connection.id, event_type: "message" },
       { conversation: "true" },
     );
+    const found = await automations.findActiveChannelTriggers(
+      ORG,
+      MESSAGE_EVENT_TYPES,
+    );
+    // The `channel_message` row and the unknown event aren't found; of the
+    // rest, only one with the conversation stored on or off takes messages.
+    expect(found).toHaveLength(4);
     expect(
-      (
-        await automations.findActiveConversationTriggers(
-          ORG,
-          CONVERSATIONAL_EVENT_TYPES,
-        )
-      ).map((t) => t.id),
-    ).toEqual([event.id]);
+      found
+        .map((t) => ({ id: t.id, taken: messageTrigger(t) }))
+        .filter(({ taken }) => taken !== null)
+        .map(({ id, taken }) => ({
+          id,
+          conversation: typeof taken === "object" && taken?.conversation,
+        }))
+        .sort((a, b) => Number(b.conversation) - Number(a.conversation)),
+    ).toEqual([
+      { id: event.id, conversation: true },
+      { id: off.id, conversation: false },
+    ]);
     // By the event types given, not by the name `message`.
-    expect(
-      await automations.findActiveConversationTriggers(ORG, new Set()),
-    ).toEqual([]);
+    expect(await automations.findActiveChannelTriggers(ORG, new Set())).toEqual(
+      [],
+    );
     expect(
       (
-        await automations.findActiveConversationTriggers(
+        await automations.findActiveChannelTriggers(
           ORG,
           new Set(["issue.created"]),
         )
@@ -202,7 +225,7 @@ describe("conversation triggers (real Postgres)", () => {
     ).toEqual(["issue.created"]);
   });
 
-  it("one with the conversation off or unset takes no message", async () => {
+  it("one with the conversation off or unset places no message in a segment", async () => {
     const connection = await connect();
     const off = await onMessage(connection.id, { conversation: false });
     const unset = await starter("channel_trigger", {
@@ -238,10 +261,7 @@ describe("conversation triggers (real Postgres)", () => {
     });
     await up323(database.db as unknown as Kysely<unknown>);
     const [copy, ...others] = (
-      await automations.findActiveConversationTriggers(
-        ORG,
-        CONVERSATIONAL_EVENT_TYPES,
-      )
+      await automations.findActiveChannelTriggers(ORG, MESSAGE_EVENT_TYPES)
     ).filter((t) => t.automation_id === automation.id);
     expect(others).toEqual([]);
     expect(copy).toMatchObject({
@@ -485,5 +505,192 @@ describe("conversation triggers (real Postgres)", () => {
     await clear();
     await onMessage(dm.id);
     expect(await ensure()).toBe("present");
+  });
+
+  /** The messages each plain run enqueued is about, in order. */
+  const firedMessages = () =>
+    [...fires.values()].map((fire) => {
+      const part = fire.contextMessages?.[0]?.parts.find(
+        (p) => p.type === "data-trigger-event",
+      );
+      const data = (part as { data: { data: { message: { id: string } } } })
+        ?.data.data;
+      return { trigger: fire.triggerId, message: data?.message.id };
+    });
+
+  it("with the conversation off, a message starts one plain run with it as its event, once", async () => {
+    const connection = await connect();
+    const off = await onMessage(connection.id, { conversation: false });
+    const base = Date.now();
+    const message = inserted(connection.id, "m-1", base, {
+      text: "deploy please",
+      replyTo: "m-0",
+    });
+    await dispatch([message], base);
+    await dispatch([message], base + 1000);
+
+    expect(fires.size).toBe(1);
+    const [fire] = [...fires.values()];
+    expect(fire).toMatchObject({
+      automationId: off.automation_id,
+      organizationId: ORG,
+      triggerId: off.id,
+    });
+    const event = fire!.contextMessages?.[0]?.parts.find(
+      (p) => p.type === "data-trigger-event",
+    );
+    expect(event).toMatchObject({
+      data: {
+        source: "channels",
+        type: "channel.message",
+        data: {
+          event_type: "message",
+          connection_id: connection.id,
+          conversation_id: "group-1",
+          reply: {
+            connection_id: connection.id,
+            conversation_id: "group-1",
+            message_id: "m-1",
+          },
+          message: { id: "m-1", text: "deploy please", reply_to: "m-0" },
+        },
+      },
+    });
+    // No segment, no turn.
+    expect(await placedFor(off.id)).toEqual([]);
+    expect(pumps).toEqual([]);
+  });
+
+  it("a plain run holds the filters: old, unaddressed, before the trigger, another connection's", async () => {
+    const connection = await connect();
+    const other = await connect();
+    const off = await onMessage(connection.id, {
+      conversation: false,
+      max_age_s: 60,
+    });
+    const base = Date.now();
+    await dispatch(
+      [
+        inserted(connection.id, "old", base - 10 * MINUTE),
+        inserted(connection.id, "unaddressed", base, {
+          addressedConnectionId: null,
+        }),
+        inserted(other.id, "o-1", base, { conversationId: "group-2" }),
+        inserted(connection.id, "m-1", base + 1),
+      ],
+      base + 10,
+    );
+    expect(firedMessages()).toEqual([{ trigger: off.id, message: "m-1" }]);
+  });
+
+  it("a trigger starts at most its hourly cap of plain runs", async () => {
+    const connection = await connect();
+    const off = await onMessage(connection.id, { conversation: false });
+    await database.db
+      .insertInto("automation_trigger_fires")
+      .values(
+        Array.from({ length: PLAIN_RUNS_PER_HOUR }, (_, i) => ({
+          trigger_id: off.id,
+          event_key: `run:earlier-${i}`,
+        })),
+      )
+      .execute();
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-1", base)], base);
+    expect(fires.size).toBe(0);
+    // A message refused over the cap doesn't count toward it: once the runs
+    // age out, the next message starts one. Older runs don't count.
+    await sql`UPDATE automation_trigger_fires
+      SET created_at = ${new Date(base - 2 * 60 * MINUTE).toISOString()}
+      WHERE trigger_id = ${off.id}`.execute(database.db);
+    await dispatch([inserted(connection.id, "m-2", base + 1)], base + 1);
+    expect(firedMessages()).toEqual([{ trigger: off.id, message: "m-2" }]);
+  });
+
+  it("an enqueue that fails leaves the message unclaimed, and the retry starts its run", async () => {
+    const connection = await connect();
+    await onMessage(connection.id, { conversation: false });
+    let failing = true;
+    const atomic: ChannelMessageDeps = {
+      ...deps,
+      fire: async (fire, { idempotencyKey }) => {
+        if (failing) throw new Error("queue down");
+        fires.set(idempotencyKey, fire);
+      },
+      transaction: (fn) =>
+        database.db.transaction().execute((trx) =>
+          fn({
+            automations: createAutomationsStorage(trx),
+            segments: new ChannelSegmentsStorage(trx),
+          }),
+        ),
+    };
+    const base = Date.now();
+    const message = inserted(connection.id, "m-1", base);
+    await dispatchChannelMessages(atomic, ORG, "whatsapp", [message], base);
+    expect(fires.size).toBe(0);
+    failing = false;
+    await dispatchChannelMessages(atomic, ORG, "whatsapp", [message], base);
+    expect(fires.size).toBe(1);
+  });
+
+  it("Jira: a new issue starts a plain run, a comment joins its conversation, each only on its own kind", async () => {
+    const jira = await connect("jira");
+    const created = await starter(
+      "channel_trigger",
+      { connection_id: jira.id, event_type: "issue_created" },
+      { conversation_ids: ["board:42"] },
+    );
+    const comments = await starter(
+      "channel_trigger",
+      { connection_id: jira.id, event_type: "comment_created" },
+      { conversation: true },
+    );
+    const base = Date.now();
+    const onBoard = { conversationId: "board:42", threadId: "issue:1" };
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "jira",
+      [
+        // An issue is addressed to nobody; its trigger takes it anyway.
+        inserted(jira.id, "issue:1", base, {
+          ...onBoard,
+          kind: "issue",
+          addressedConnectionId: null,
+        }),
+        inserted(jira.id, "comment:2", base + 1, {
+          ...onBoard,
+          kind: "comment",
+        }),
+        inserted(jira.id, "change:3", base + 2, { ...onBoard, kind: "event" }),
+        inserted(jira.id, "issue:9", base + 3, {
+          conversationId: "board:7",
+          threadId: "issue:9",
+          kind: "issue",
+        }),
+      ],
+      base + 10,
+    );
+    expect(firedMessages()).toEqual([
+      { trigger: created.id, message: "issue:1" },
+    ]);
+    expect(await placedFor(comments.id)).toEqual(["comment:2"]);
+  });
+
+  it("make the connection of a trigger with the conversation off one a message trigger listens on", async () => {
+    const heard = await connect();
+    const unheard = await connect();
+    await onMessage(heard.id, { conversation: false });
+    await starter("channel_trigger", {
+      connection_id: unheard.id,
+      event_type: "message",
+    });
+    expect(
+      await listeningConnections(automations, [
+        { organizationId: ORG, id: heard.id },
+        { organizationId: ORG, id: unheard.id },
+      ]),
+    ).toEqual(new Set([heard.id]));
   });
 });
