@@ -14,8 +14,6 @@ export const automations = {
   "automations.addStarterPopover.webhook": "Webhook",
   "automations.addStarterPopover.cardEntersColumn":
     "Quando um card entra numa coluna",
-  "automations.addStarterPopover.jiraIssueEntersStatus":
-    "Quando uma issue do Jira entra num status",
   "automations.addStarterPopover.githubPullRequest":
     "Num pull request do GitHub",
   "automations.addStarterPopover.webhookStarterAdded":
@@ -234,13 +232,9 @@ export const automations = {
     "Roda num card sem dono, ou que já é do agente, depois que ele fica 20 segundos na coluna; um card de uma pessoa fica de fora. A origem é a última coluna onde ele ficou, não uma pela qual só foi arrastado.",
   "automations.columnTransitionDialog.cancel": "Cancelar",
   "automations.columnTransitionDialog.add": "Adicionar gatilho",
-  "automations.jiraTransitionDialog.title":
-    "Quando uma issue do Jira entra num status",
-  "automations.jiraTransitionDialog.description":
-    "Roda esta automação em cada issue que entra no status, no board que a integração com o Jira acompanha.",
   "automations.jiraTransitionDialog.status": "Status",
   "automations.jiraTransitionDialog.noStatuses":
-    "Não foi possível ler os status do board do Jira. Confira a integração em Configurações.",
+    "Nenhum board está selecionado neste canal do Jira, ou não foi possível ler os status: só dá para escolher qualquer status. Escolha os boards em Canais.",
   "automations.jiraTransitionDialog.origin": "Vindo de",
   "automations.jiraTransitionDialog.fromAny": "Qualquer status",
   "automations.jiraTransitionDialog.anyStatus": "Qualquer status",
@@ -249,10 +243,6 @@ export const automations = {
     "Um status posterior (devolvida)",
   "automations.jiraTransitionDialog.fromStatuses": "Status específicos",
   "automations.jiraTransitionDialog.statusesPlaceholder": "Escolha os status",
-  "automations.jiraTransitionDialog.help":
-    "Roda quando a issue fica no status por 20 segundos, na própria issue; nada é copiado para o quadro. Um status pode ter um gatilho por origem. De onde ela veio é o último status em que ficou parada, não um pelo qual foi arrastada.",
-  "automations.jiraTransitionDialog.cancel": "Cancelar",
-  "automations.jiraTransitionDialog.add": "Adicionar gatilho",
   "automations.githubPullRequestDialog.title": "Num pull request do GitHub",
   "automations.githubPullRequestDialog.description":
     "Roda esta automação quando acontece um evento de pull request num dos repositórios do GitHub desta organização.",
@@ -284,8 +274,6 @@ export const automations = {
   "automations.triggerCard.fromEarlier": "De uma coluna anterior",
   "automations.triggerCard.fromLater": "De uma coluna posterior (devolvido)",
   "automations.triggerCard.fromColumns": "De {columns}",
-  "automations.triggerCard.issueEntersJiraStatus":
-    "Quando uma issue do Jira entra em {status}",
   "automations.triggerCard.cardEntersColumn": "Quando um card entra em {lane}",
   "automations.webhookSecretDialog.copied": "Copiado",
   "automations.webhookSecretDialog.copy": "Copiar",

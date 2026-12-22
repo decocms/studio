@@ -157,11 +157,3 @@ export const MESSAGE_EVENT_TYPES: ReadonlySet<string> = new Set(
     .filter((e) => e.messageKinds !== null)
     .map((e) => e.type),
 );
-
-/** The conversational event of a provider's events, which a trigger given
- *  as `channel_message` (the earlier type) goes on. */
-export function conversationalEvent(
-  events: readonly ChannelTriggerEvent[],
-): ConversationalEvent | undefined {
-  return events.find((e): e is ConversationalEvent => e.conversational);
-}

@@ -618,7 +618,7 @@ export interface ChannelsMessageTable {
   addressed_connection_id: ChannelsOptional<string>;
   /** Migration 292: the source ids it mentions (a JSON array). */
   mentions: ChannelsJsonb;
-  /** Migration 315: when it was offered to the `channel_message` triggers;
+  /** Migration 315: when it was offered to the message triggers;
    *  null while it never was. */
   offered_at: ChannelsOptionalStamp;
 }
@@ -2035,8 +2035,7 @@ export interface AutomationTriggerTable {
   // For webhook triggers: Better Auth apikey.id used to authenticate POSTs.
   // Null for cron/event triggers.
   api_key_id: string | null;
-  // For board_column_transition triggers: the column a card entered; for
-  // jira_transition triggers: the Jira status an issue entered. Both say
+  // For board_column_transition triggers: the column a card entered, and
   // which moves count by where it came from. Null / '{}' for the others.
   column_key: string | null;
   from_kind: BoardTransitionFromKind | null;
@@ -2049,7 +2048,7 @@ export interface AutomationTriggerTable {
 export type BoardTransitionFromKind = "any" | "earlier" | "later" | "statuses";
 
 /**
- * A `channel_message` automation's segment of a channel conversation, and the
+ * A message-trigger automation's segment of a channel conversation, and the
  * Studio thread its turns go to (migration 305). One per (automation, segment
  * key): each automation has its own threads.
  */
@@ -2181,15 +2180,8 @@ export type AutomationTriggerType =
   | "board_pr_merged"
   | "chat_pr_opened"
   | "card_mention"
-  // Rows migration 324 couldn't move to a `channel_trigger` on Jira's
-  // `issue_transitioned` (their org's Jira integration has no channel
-  // connection); they start nothing.
-  | "jira_transition"
   | "github_pull_request"
   | "alert_opened"
-  // Rows migration 323 copied to `channel_trigger` and kept for the rolling
-  // deploy; nothing selects them by type. A later migration deletes them.
-  | "channel_message"
   | "channel_trigger";
 
 /**
@@ -3042,13 +3034,6 @@ export interface OrgJiraIntegrationTable {
   email: string;
   /** Vault-encrypted Jira API token (Basic auth pairs it with `email`). */
   api_token: string;
-  /** Agile board the integration watches. */
-  board_id: string | null;
-  board_name: string | null;
-  /** Capability URL segment for `/api/_jira/webhook/<secret>` — DB-generated,
-   *  never updated. */
-  webhook_secret: ColumnType<string, string | undefined, never>;
-  enabled: ColumnType<boolean, boolean | undefined, boolean>;
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -3064,12 +3049,6 @@ export interface OrgJiraIntegrationTable {
     string | null | undefined,
     string | null
   >;
-  /** Migration 302: the first validly signed delivery. */
-  webhook_signed_at: ColumnType<
-    Date | null,
-    Date | string | null | undefined,
-    Date | string | null
-  >;
 }
 
 export interface OrgJiraIntegration {
@@ -3079,10 +3058,6 @@ export interface OrgJiraIntegration {
   email: string;
   /** Decrypted — never include in tool outputs. */
   apiToken: string;
-  boardId: string | null;
-  boardName: string | null;
-  webhookSecret: string;
-  enabled: boolean;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

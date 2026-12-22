@@ -135,11 +135,9 @@ export interface AutomationTrigger {
     | "board_pr_merged"
     | "chat_pr_opened"
     | "card_mention"
-    | "jira_transition"
     | "github_pull_request"
     | "alert_opened"
-    // On a channel connection's event (CHANNELS_EVENT_LIST); the earlier
-    // `channel_message` is stored as one of these.
+    // On a channel connection's event (CHANNELS_EVENT_LIST).
     | "channel_trigger";
   cron_expression: string | null;
   connection_id: string | null;
@@ -149,10 +147,10 @@ export interface AutomationTrigger {
   last_run_at: string | null;
   next_run_at: string | null;
   api_key_id: string | null;
-  /** For `board_column_transition`: the board column a card enters; for
-   *  `jira_transition`: the Jira status an issue enters. */
+  /** For `board_column_transition`: the board column a card enters. */
   column_key: string | null;
-  /** For both: which moves count, by where the card came from. */
+  /** For `board_column_transition`: which moves count, by where the card
+   *  came from. */
   from:
     | { kind: "any" | "earlier" | "later" }
     | { kind: "statuses"; statuses: string[] }
@@ -308,12 +306,8 @@ export function useAutomationActions() {
   const studio = useStudioTools();
   const queryClient = useQueryClient();
 
-  // The Jira settings list automations by their Jira starter.
   const invalidateAll = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: KEYS.automationsAll(org.id) }),
-      queryClient.invalidateQueries({ queryKey: KEYS.jiraAutomations(org.id) }),
-    ]);
+    queryClient.invalidateQueries({ queryKey: KEYS.automationsAll(org.id) });
 
   const invalidateOne = (id: string) =>
     queryClient.invalidateQueries({ queryKey: KEYS.automation(org.id, id) });

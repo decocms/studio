@@ -6,7 +6,6 @@ import {
 import {
   conversationOn,
   conversationTriggerConfig,
-  referencedTriggerConfig,
 } from "./channel-trigger.ts";
 
 const defaults = ChannelMessageTriggerConfigSchema.parse({});
@@ -42,7 +41,7 @@ describe("ChannelMessageEventParamsSchema", () => {
     ).toBe(false);
   });
 
-  test("the earlier channel_message config takes no conversation switch", () => {
+  test("the message filter's config takes no conversation switch", () => {
     expect(
       ChannelMessageTriggerConfigSchema.safeParse({ conversation: true })
         .success,
@@ -113,7 +112,7 @@ describe("conversationTriggerConfig", () => {
     ).toBeNull();
   });
 
-  test("is null for any other trigger, an old channel_message row included", () => {
+  test("is null for any other trigger", () => {
     expect(
       conversationTriggerConfig(
         { ...conversationTrigger(), connection_id: null },
@@ -122,39 +121,6 @@ describe("conversationTriggerConfig", () => {
     ).toBeNull();
     expect(
       conversationTriggerConfig(
-        {
-          type: "channel_message",
-          connection_id: null,
-          event_type: null,
-          params: JSON.stringify({ connection_ids: ["chan_a"] }),
-        },
-        CONVERSATIONAL,
-      ),
-    ).toBeNull();
-  });
-});
-
-describe("referencedTriggerConfig", () => {
-  test("also reads an old channel_message row a segment still names", () => {
-    expect(
-      referencedTriggerConfig(
-        {
-          type: "channel_message",
-          connection_id: null,
-          event_type: null,
-          params: JSON.stringify({
-            connection_ids: ["chan_a"],
-            max_age_s: 60,
-          }),
-        },
-        CONVERSATIONAL,
-      ),
-    ).toEqual({ ...defaults, connection_ids: ["chan_a"], max_age_s: 60 });
-    expect(
-      referencedTriggerConfig(conversationTrigger(), CONVERSATIONAL),
-    ).toEqual({ ...defaults, connection_ids: ["chan_a"] });
-    expect(
-      referencedTriggerConfig(
         { type: "cron", connection_id: null, event_type: null, params: null },
         CONVERSATIONAL,
       ),

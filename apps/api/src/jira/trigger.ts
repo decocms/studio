@@ -2,7 +2,8 @@
  * "An issue entered a Jira status that an `issue_transitioned` trigger
  * watches — fire its automation on the issue." The triggers are
  * `channel_trigger`s on the integration's channel connection
- * (`transition-trigger.ts`).
+ * (`transition-trigger.ts`); a connection with no board selected fires
+ * none, and "earlier" and "later" are read off its boards' column order.
  *
  * The one act behind both the webhook and the safety-net poll. This half only
  * decides that a move counts and which trigger it answers; the automation
@@ -22,7 +23,7 @@ import { enqueueAutomationFire } from "@/automations/dbos-sync";
 import type { StudioContext } from "@/core/studio-context";
 import type { OrgJiraIntegration } from "@/storage/types";
 import { JiraClient } from "./client";
-import { directionOf, needsDirection } from "./rule-from";
+import { type Direction, directionAcross, needsDirection } from "./rule-from";
 import { type Settled, settle, settleWindowMs } from "./settle";
 import { pickTransitionTrigger, transitionRuleOf } from "./transition-trigger";
 
@@ -30,6 +31,7 @@ export type TriggerOutcome =
   | "fired"
   | "no_rule"
   | "duplicate"
+  /** The integration has no connection, or the connection no board. */
   | "disabled"
   /** Not settled yet, or a later move decides instead — see `settle.ts`. */
   | Exclude<Settled["kind"], "moved">;
@@ -48,9 +50,13 @@ export async function triggerRunForSettledMove(
   integration: OrgJiraIntegration,
   target: { issueId: string; changelogId?: string; now?: number },
 ): Promise<TriggerOutcome> {
-  if (!integration.enabled) return "disabled";
-  if (!integration.connectionId) return "no_rule";
+  if (!integration.connectionId) return "disabled";
   const orgId = integration.organizationId;
+  const boardIds = await ctx.storage.jiraIntegrations.selectedBoardIds(
+    orgId,
+    integration.connectionId,
+  );
+  if (boardIds.length === 0) return "disabled";
   const client = new JiraClient(
     integration.siteUrl,
     integration.email,
@@ -76,14 +82,14 @@ export async function triggerRunForSettledMove(
   const candidates = triggers.filter(
     (t) => t.rule.toStatus === null || t.rule.toStatus === change.to,
   );
-  const direction =
-    needsDirection(candidates.map((t) => t.rule)) && integration.boardId
-      ? directionOf(
-          await client.getBoardColumnStatusIds(integration.boardId),
-          from.id,
-          change.toId,
-        )
-      : null;
+  let direction: Direction = null;
+  if (needsDirection(candidates.map((t) => t.rule))) {
+    const boards = [];
+    for (const boardId of boardIds) {
+      boards.push(await client.getBoardColumnStatusIds(boardId));
+    }
+    direction = directionAcross(boards, from.id, change.toId);
+  }
   const trigger = pickTransitionTrigger(
     candidates,
     change.to,

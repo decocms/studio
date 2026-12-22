@@ -182,7 +182,7 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       restore: z.boolean().optional(),
       /**
        * The Studio thread the source's own agent has for this conversation
-       * (a worker's founder DM). Not stored: a `channel_message` trigger
+       * (a worker's founder DM). Not stored: a message trigger
        * that continues a thread (`thread_id`) continues this one instead,
        * under the same check (`ChannelSegmentsStorage.place`).
        */
@@ -259,7 +259,7 @@ export interface AddressedMessage {
 
 /**
  * A message this batch stored for the first time, neither deleted nor
- * withheld: what starts a `channel_message` automation. An upsert of a
+ * withheld: what starts a message-trigger automation. An upsert of a
  * stored message (an edit, a retried batch, the hub's later copy) is not one.
  */
 export interface InsertedMessage {

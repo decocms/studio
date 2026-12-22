@@ -1292,15 +1292,13 @@ describe("CHANNELS_ACTION tools", () => {
     const writes = () => jira.calls.filter((c) => c.method !== "GET");
 
     beforeAll(async () => {
-      // Saving the credential creates the site's connection and the board.
-      const integration = await jiraIntegrations.upsert({
+      // Connecting the site creates its connection; the boards come below.
+      const integration = await jiraIntegrations.connectSite({
         organizationId: ORG_ID,
         siteUrl: "https://example.atlassian.net",
         email: "bot@example.com",
         apiToken: "token",
-        boardId: "42",
-        boardName: "Board 42",
-        enabled: true,
+        externalId: "example.atlassian.net",
         createdBy: USER_ID,
       });
       if (!integration.connectionId) throw new Error("no connection");
@@ -1392,6 +1390,7 @@ describe("CHANNELS_ACTION tools", () => {
           list_boards: "channels:manage",
           save_board_selection: "channels:manage",
           backfill_board: "channels:manage",
+          webhook_setup: "channels:manage",
           disconnect: "channels:manage",
           send_message: "channels:send",
           transition_issue: "channels:send",
@@ -1400,6 +1399,7 @@ describe("CHANNELS_ACTION tools", () => {
           create_issue: "channels:send",
           add_remote_link: "channels:send",
           list_transitions: "channels:read",
+          list_statuses: "channels:read",
           search_issues: "channels:read",
         },
       );

@@ -6,7 +6,7 @@
 
 import { withBuiltinActive } from "../../automations/builtin";
 import { triggerFrom } from "../../automations/board-column-transition";
-import { RuleFromSchema, ruleFromColumns } from "../../jira/rule-from";
+import { RuleFromSchema } from "../../jira/rule-from";
 import {
   AutomationTriggerTypeSchema,
   ToolCallSchema,
@@ -110,12 +110,7 @@ export const AUTOMATION_GET = defineTool({
           last_run_at: t.last_run_at,
           api_key_id: t.api_key_id,
           column_key: t.column_key,
-          from:
-            t.type === "board_column_transition"
-              ? triggerFrom(t)
-              : t.type === "jira_transition"
-                ? ruleFromColumns(t)
-                : null,
+          from: t.type === "board_column_transition" ? triggerFrom(t) : null,
           created_at: t.created_at,
         })),
       },

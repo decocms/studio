@@ -8,7 +8,7 @@
  * Nothing is copied from deco.chat but what its webhook delivers: the lines
  * addressed to the bot (a mention or a reply to one of its lines, from a
  * person or a person's agent, never from a bot), stored as they arrive so
- * the `channel_message` triggers start on them. The rest of a room is read
+ * the message triggers start on them. The rest of a room is read
  * live (`readMessages`), with the OAuth token of the person who connected
  * the channel's reader: it shows what that person sees, never more. With no
  * reader, or a reader who isn't in the room, Studio shows what it stored.

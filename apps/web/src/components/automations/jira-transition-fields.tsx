@@ -1,13 +1,11 @@
 /**
- * The fields of a Jira status starter: the status an issue enters (a
- * status of the board the org's Jira integration watches, or any status
- * where `anyStatus`), and which moves into it count: from any status, an
- * earlier or a later one, or named statuses. The "When a Jira issue enters
- * a status" dialog and the channel event dialog's `issue_transitioned`
- * share them.
+ * The fields of the channel event dialog's `issue_transitioned`: the status
+ * an issue enters (a status of a board selected on the Jira connection, or
+ * any status), and which moves into it count: from any status, an earlier
+ * or a later one, or named statuses.
  */
 
-import { useJiraBoardColumns } from "@/hooks/use-jira-integration";
+import { useJiraStatuses } from "@/hooks/use-jira-statuses";
 import { useT } from "@/i18n/use-t.ts";
 import { MultiSelect } from "@decocms/ui/components/multi-select.tsx";
 import {
@@ -30,7 +28,7 @@ const isOriginKind = (value: string): value is OriginKind =>
 const ANY_STATUS = "__any_status__";
 
 export interface TransitionChoice {
-  /** The status picked; null until one is (the first, or any status). */
+  /** The status picked; null for any status. */
   status: string | null;
   kind: OriginKind;
   statuses: string[];
@@ -53,29 +51,22 @@ interface TransitionRuleChoice {
 }
 
 /**
- * The board's statuses and what the choice makes of them; `rule` is null
- * while it isn't complete (no status where one is needed, or no status
- * named for "specific statuses").
+ * The connection's statuses and what the choice makes of them; `rule` is
+ * null while it isn't complete (no status named for "specific statuses").
  */
 export function useTransitionChoice(
-  boardId: string | null,
+  connectionId: string | null,
   choice: TransitionChoice,
-  anyStatus: boolean,
 ) {
-  const columns = useJiraBoardColumns(boardId);
+  const columns = useJiraStatuses(connectionId);
   // A Jira column is a bucket of statuses; a starter names a status.
-  const options = (columns.data ?? []).flatMap((column) =>
-    column.statuses.map((status) => ({ column: column.name, status })),
-  );
-  const status =
-    choice.status ?? (anyStatus ? null : (options[0]?.status ?? null));
+  const options = columns.data ?? [];
+  const status = choice.status;
   const otherStatuses = options
     .map((o) => o.status)
     .filter((s) => s !== status);
   const chosen = choice.statuses.filter((s) => s !== status);
-  const complete =
-    (anyStatus || status !== null) &&
-    (choice.kind !== "statuses" || chosen.length > 0);
+  const complete = choice.kind !== "statuses" || chosen.length > 0;
   const rule: TransitionRuleChoice | null = complete
     ? {
         status,
@@ -89,20 +80,17 @@ export function useTransitionChoice(
 }
 
 export function JiraTransitionFields({
-  boardId,
+  connectionId,
   choice,
   onChange,
-  anyStatus,
 }: {
-  boardId: string | null;
+  connectionId: string | null;
   choice: TransitionChoice;
   onChange: (choice: TransitionChoice) => void;
-  /** Offer "any status" as the status, the default. */
-  anyStatus: boolean;
 }) {
   const t = useT();
   const { columns, options, status, otherStatuses, chosen } =
-    useTransitionChoice(boardId, choice, anyStatus);
+    useTransitionChoice(connectionId, choice);
 
   const originLabel = (k: OriginKind) =>
     k === "any"
@@ -114,41 +102,41 @@ export function JiraTransitionFields({
           : t("automations.jiraTransitionDialog.fromStatuses");
 
   let statusField: ReactNode;
-  if (boardId !== null && columns.isPending) {
+  if (connectionId !== null && columns.isPending) {
     statusField = <Skeleton className="h-9 w-full" />;
-  } else if (!anyStatus && (columns.isError || options.length === 0)) {
-    statusField = (
-      <p className="text-xs text-muted-foreground">
-        {t("automations.jiraTransitionDialog.noStatuses")}
-      </p>
-    );
   } else {
     statusField = (
-      <Select
-        value={status ?? ANY_STATUS}
-        onValueChange={(v) =>
-          onChange({ ...choice, status: v === ANY_STATUS ? null : v })
-        }
-      >
-        <SelectTrigger className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {anyStatus && (
+      <>
+        <Select
+          value={status ?? ANY_STATUS}
+          onValueChange={(v) =>
+            onChange({ ...choice, status: v === ANY_STATUS ? null : v })
+          }
+        >
+          <SelectTrigger className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
             <SelectItem value={ANY_STATUS}>
               {t("automations.jiraTransitionDialog.anyStatus")}
             </SelectItem>
-          )}
-          {options.map((o) => (
-            <SelectItem key={o.status} value={o.status}>
-              {o.status}
-              {o.column !== o.status && (
-                <span className="text-muted-foreground">{o.column}</span>
-              )}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+            {options.map((o) => (
+              <SelectItem key={o.status} value={o.status}>
+                {o.status}
+                {o.column !== o.status && (
+                  <span className="text-muted-foreground">{o.column}</span>
+                )}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {/* With no board selected, or none readable, only "any status". */}
+        {columns.isError || options.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t("automations.jiraTransitionDialog.noStatuses")}
+          </p>
+        ) : null}
+      </>
     );
   }
 

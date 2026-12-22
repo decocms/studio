@@ -2,12 +2,13 @@
  * A stand-in Jira Cloud, in memory.
  *
  * Enough of the REST surface for the run trigger to work end to end: the
- * credential check, the board and its columns, one issue with a comment, an
+ * credential check, the board (picked as a channel conversation) and its
+ * columns, one issue with a comment, an
  * attachment and a status history, the transitions that issue can take, and
  * the writes the run's tools make. State lives per process and is reset by `/__reset`, so a spec can
  * assert on what the server actually received.
  *
- * Studio reaches it because the integration's `siteUrl` points here and the
+ * Studio reaches it because the Jira channel's site URL points here and the
  * API runs with `JIRA_ALLOW_LOCAL_SITE_URL=1`; nothing else about the code path
  * differs from a real site.
  */
@@ -174,6 +175,13 @@ export function createJiraStubServer(): Server {
         values,
         isLast: startAt + values.length >= BOARDS.length,
       });
+    }
+    // What picking the board as a channel conversation reads.
+    if (path === `/rest/agile/1.0/board/${BOARD_ID}`) {
+      return json({ ...BOARDS[0], location: { projectKey: "EX" } });
+    }
+    if (path === `/rest/agile/1.0/board/${BOARD_ID}/project`) {
+      return json({ values: [{ key: "EX" }], isLast: true });
     }
     if (path === `/rest/agile/1.0/board/${BOARD_ID}/configuration`) {
       return json({

@@ -9,7 +9,6 @@ import type { ChannelConnection } from "@/storage/channels";
 import { CHANNELS_EVENT_LIST } from "./index";
 import {
   CONVERSATIONAL_EVENT_TYPES,
-  conversationalEvent,
   DECLARED_EVENTS,
   declaredEvent,
   JIRA_COMMENT_EVENT,
@@ -80,9 +79,6 @@ describe("the events each provider declares", () => {
   });
 
   test("messages and Jira comments carry a conversation, which their params switch off where allowed", () => {
-    expect(conversationalEvent(MESSAGE_EVENTS)).toBe(MESSAGE_EVENT);
-    expect(conversationalEvent(JIRA_EVENTS)).toBe(JIRA_COMMENT_EVENT);
-    expect(conversationalEvent([])).toBeUndefined();
     for (const event of [MESSAGE_EVENT, JIRA_COMMENT_EVENT]) {
       expect(event.conversationOptional).toBe(true);
       for (const conversation of [true, false]) {

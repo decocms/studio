@@ -1,5 +1,5 @@
 /**
- * Segments of channel conversations for `channel_message` automations
+ * Segments of channel conversations for message-trigger automations
  * (migrations 305 and 313): which segment a matched message joins, the
  * Studio thread each segment's turns go to, and what the segment's turns have
  * delivered.

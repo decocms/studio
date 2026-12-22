@@ -1,5 +1,5 @@
 /**
- * The `channel_message` trigger's config (`automation_triggers.params`) and
+ * A message trigger's config (`automation_triggers.params`) and
  * its filter. A message the filter accepts joins a segment of its
  * conversation (`../channels/segment.ts`); each segment is one Studio thread,
  * and a debounced turn carries the segment's new messages there.

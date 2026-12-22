@@ -41,9 +41,8 @@ import {
   CHANNELS_CONNECTION_CREATE,
   NOT_ITS_CONVERSATION,
 } from "../index";
-import { JIRA_INTEGRATION_GET } from "../../jira";
 import { ChannelRefusal } from "../refusal";
-import { __setJiraBackfillStarterForTesting } from "./jira";
+import { __setJiraBackfillStarterForTesting, jiraProvider } from "./jira";
 
 const ORG = "org_1";
 const USER = "user_1";
@@ -120,6 +119,8 @@ function fakeJira() {
         return { values: [{ key: "EX" }], isLast: true };
       return { name: b.name, type: b.type, location: { projectKey: "EX" } };
     }
+    const status = path.match(/^\/rest\/api\/3\/status\/(\d+)$/)?.[1];
+    if (status) return { name: `Status ${status}` };
     const filter = path.match(/^\/rest\/api\/3\/filter\/(\d+)$/)?.[1];
     if (filter) {
       const b = Object.values(BOARDS).find((x) => x.filter === filter);
@@ -161,6 +162,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
     ({
       auth: { user: { id: USER, email: "member@example.com", role } },
       organization: { id: ORG, slug: ORG, name: ORG },
+      baseUrl: "https://studio.example.com/",
       access: new AccessControl(
         USER,
         tool,
@@ -195,10 +197,11 @@ describe("Jira as a channel connection (real Postgres)", () => {
     connectionId: string,
     tool: string,
     args: Record<string, unknown> = {},
+    role = "owner",
   ) =>
     CHANNELS_ACTION_CALL.handler(
       { connection_id: connectionId, tool, arguments: args },
-      ctx("CHANNELS_ACTION_CALL"),
+      ctx("CHANNELS_ACTION_CALL", role),
     ).then((out) => out.result as Record<string, unknown>);
 
   const jiraConnections = () =>
@@ -272,8 +275,6 @@ describe("Jira as a channel connection (real Postgres)", () => {
         connection_id: out.connection.id,
         site_url: `https://${HOST}`,
         email: "bot@example.com",
-        board_id: null,
-        enabled: false,
       });
       // Stored encrypted, and the webhook's signing secret made.
       expect(row.api_token).not.toContain("good-token");
@@ -315,55 +316,65 @@ describe("Jira as a channel connection (real Postgres)", () => {
       ).rejects.toThrow("disconnect it before connecting another site");
       expect(await jiraConnections()).toHaveLength(1);
     });
+  });
 
-    it("keeps its connection when the run trigger's settings save the same site", async () => {
-      const { connection } = await connect();
-      const saved = await jiraIntegrations.upsert({
-        organizationId: ORG,
-        siteUrl: `https://${HOST}`,
-        email: "bot@example.com",
-        apiToken: "good-token",
-        boardId: "42",
-        boardName: "Team board",
-        enabled: true,
-        createdBy: USER,
-      });
-      expect(saved.connectionId).toBe(connection.id);
-      expect((await jiraConnections()).map((c) => c.id)).toEqual([
-        connection.id,
-      ]);
+  describe("the webhook", () => {
+    let connectionId: string;
+
+    beforeEach(async () => {
+      connectionId = (await connect()).connection.id;
+    });
+
+    it("is the native URL, with the signing secret for an owner or admin, the same each time", async () => {
+      const owner = await action(connectionId, "webhook_setup");
+      expect(owner.webhook_url).toBe(
+        `https://studio.example.com/api/_channels/native/jira/${connectionId}/webhook`,
+      );
+      expect(owner.signing_secret).toMatch(/^[0-9a-f]{64}$/);
+      expect(
+        (await action(connectionId, "webhook_setup", {}, "admin"))
+          .signing_secret,
+      ).toBe(owner.signing_secret);
+      // What deliveries are checked against.
+      const integration = await jiraIntegrations.getByOrg(ORG);
+      expect(
+        await jiraIntegrations.getWebhookSigningSecret(integration?.id ?? ""),
+      ).toBe(String(owner.signing_secret));
+    });
+
+    it("never gives the secret to anyone else", async () => {
+      const member = await action(connectionId, "webhook_setup", {}, "user");
+      expect(member.webhook_url).toContain(connectionId);
+      expect(member.signing_secret).toBeNull();
     });
   });
 
-  describe("the webhook's signing secret", () => {
-    const get = (role: string) =>
-      JIRA_INTEGRATION_GET.handler({}, ctx("JIRA_INTEGRATION_GET", role));
+  describe("the statuses of its boards", () => {
+    const statuses = (connectionId: string) =>
+      jiraProvider.callTool({
+        ctx: ctx("CHANNELS_ACTION_SEND"),
+        target: { organizationId: ORG, connectionId },
+        tool: "list_statuses",
+        args: {},
+        actor: { viewer: "member@example.com" },
+        signal: new AbortController().signal,
+      });
 
-    it("goes to an owner or admin, the same each time, and is what deliveries are checked against", async () => {
-      await connect();
-      const owner = await get("owner");
-      const integration = await jiraIntegrations.getByOrg(ORG);
-      expect(owner.webhookSigningSecret).toMatch(/^[0-9a-f]{64}$/);
-      expect((await get("admin")).webhookSigningSecret).toBe(
-        owner.webhookSigningSecret,
-      );
-      expect(
-        (await jiraIntegrations.getWebhookSigning(integration?.id ?? ""))
-          .secret,
-      ).toBe(owner.webhookSigningSecret);
-    });
-
-    it("is never given to anyone else", async () => {
-      await connect();
-      const member = await get("user");
-      expect(member.integration).not.toBeNull();
-      expect(member.webhookSigningSecret).toBeNull();
-    });
-
-    it("is null without a Jira site", async () => {
-      expect(await get("owner")).toEqual({
-        integration: null,
-        webhookSigningSecret: null,
+    it("are each selected board's columns, left to right; none with no board", async () => {
+      const { connection } = await connect();
+      expect(await statuses(connection.id)).toEqual({ boards: [] });
+      await action(connection.id, "save_board_selection", {
+        board_ids: ["43", "42"],
+      });
+      const columns = [
+        { name: "To Do", statuses: ["Status 10000"] },
+        { name: "Done", statuses: ["Status 10001", "Status 10002"] },
+      ];
+      expect(await statuses(connection.id)).toEqual({
+        boards: [
+          { conversation_id: "board:42", columns },
+          { conversation_id: "board:43", columns },
+        ],
       });
     });
   });

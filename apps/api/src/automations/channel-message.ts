@@ -974,7 +974,7 @@ export function segmentTurnParts(input: {
 
 let wired: ChannelMessageDeps | null = null;
 
-/** Wire the `channel_message` dispatch (app.ts). Unset, ingestion starts
+/** Wire the message-trigger dispatch (app.ts). Unset, ingestion starts
  *  nothing. */
 export function setChannelMessageDispatcher(
   deps: ChannelMessageDeps | null,
@@ -1004,7 +1004,7 @@ const offerFailures = (): OfferFailures => ({
 
 /**
  * Offer what an ingested batch stored and never offered to the org's
- * `channel_message` triggers, and mark each message offered once every
+ * message triggers, and mark each message offered once every
  * trigger decided it. Never throws: the batch is stored, so a failure is
  * logged and reported (`failed`); the messages it left undecided stay
  * unoffered, and the next offer of them decides what is left. `handed`: how many handed-over messages Dex's

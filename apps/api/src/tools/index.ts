@@ -391,16 +391,7 @@ export const CORE_TOOLS = [
   OrgRepoSyncTools.ORG_REPO_SYNC_DELETE,
   OrgRepoSyncTools.ORG_REPO_SYNC_RUN,
 
-  // Per-org Jira integration
-  JiraTools.JIRA_INTEGRATION_GET,
-  JiraTools.JIRA_INTEGRATION_UPSERT,
-  JiraTools.JIRA_INTEGRATION_DELETE,
-  JiraTools.JIRA_BOARDS_LIST,
-  JiraTools.JIRA_BOARD_COLUMNS_LIST,
-  JiraTools.JIRA_AUTOMATION_LIST,
-  JiraTools.JIRA_AUTOMATION_UPSERT,
-  JiraTools.JIRA_RUN_START,
-  // Served only on a Jira-triggered run's MCP endpoint (task-run-context.ts)
+  // Jira: served only on a Jira-triggered run's MCP endpoint (task-run-context.ts)
   JiraTools.JIRA_ISSUE_GET,
   JiraTools.JIRA_COMMENT_ADD,
   JiraTools.JIRA_ISSUE_TRANSITION,

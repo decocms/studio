@@ -25,15 +25,31 @@ import {
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
+import { ChannelsStorage } from "../storage/channels";
 import { JiraIntegrationStorage } from "../storage/jira-integrations";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import { channelOrgFs } from "../tools/channels/channel-org-fs";
 import { MEDIA_MAX_BYTES, MEDIA_VOLUME } from "../tools/channels/hub-media";
-import { loadBoards } from "./channel-ingest";
+import { ingestInBatches, loadBoards, planJiraIssue } from "./channel-ingest";
 import { backfillJql, sweepJiraDeletes, syncBoardPage } from "./channel-sync";
-import { jiraChannelJob, runJiraChannelEvent } from "./dbos-jira-channel";
+import { jiraChannelJob } from "./dbos-jira-channel";
 import { runJiraBackfill, sweepJiraChannel } from "./dbos-jira-channel-sync";
 import fixture from "./fixtures/channel-issue.json";
+
+/** What a webhook delivery about an issue writes: the issue re-read whole,
+ *  stored in place. */
+async function rereadIssue(
+  rt: Parameters<typeof jiraChannelJob>[0],
+  integrationId: string,
+  issueId: string,
+  opts: { media?: boolean } = {},
+): Promise<{ on: number; removed: number }> {
+  const job = await jiraChannelJob(rt, integrationId, opts);
+  if ("skipped" in job) throw new Error(job.skipped);
+  const plan = await planJiraIssue(job.deps, job.target, issueId);
+  await ingestInBatches(job.deps, job.target, plan.events);
+  return { on: plan.on.length, removed: plan.removed.length };
+}
 
 const ORG = "org_1";
 const KEY = "0".repeat(64);
@@ -319,18 +335,21 @@ describe("Jira channel bulk reads (real Postgres)", () => {
     const integration = await new JiraIntegrationStorage(
       database.db,
       new CredentialVault(KEY),
-    ).upsert({
+    ).connectSite({
       organizationId: ORG,
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      boardId: "42",
-      boardName: "Board 42",
-      enabled: false,
+      externalId: "example.atlassian.net",
       createdBy: "user_1",
     });
     integrationId = integration.id;
     connectionId = integration.connectionId ?? "";
+    await new ChannelsStorage(database.db).ensureConversation(
+      ORG,
+      connectionId,
+      { id: "board:42", kind: "unknown", title: "Board 42" },
+    );
     await new OrganizationSettingsStorage(database.db).upsert(ORG, {
       flags: { channels_enabled: true },
     });
@@ -403,13 +422,10 @@ describe("Jira channel bulk reads (real Postgres)", () => {
     it("writes what the webhook would: a re-read of an issue changes nothing", async () => {
       await backfill();
       const before = await messages();
-      const outcome = await runJiraChannelEvent(
-        rt(),
-        integrationId,
-        { kind: "issue", issueId: "10001" },
-        { media: false },
-      );
-      expect(outcome).toMatchObject({ status: "done", on: 1, removed: 0 });
+      const outcome = await rereadIssue(rt(), integrationId, "10001", {
+        media: false,
+      });
+      expect(outcome).toEqual({ on: 1, removed: 0 });
       expect(await messages()).toEqual(before);
     });
 
@@ -576,10 +592,7 @@ describe("Jira channel bulk reads (real Postgres)", () => {
     it("a re-read of the issue keeps the copy and its path, without downloading again", async () => {
       await backfill({ media: true });
       const [copied] = await attachmentsOf("attachment:20001");
-      await runJiraChannelEvent(rt(), integrationId, {
-        kind: "issue",
-        issueId: "10001",
-      });
+      await rereadIssue(rt(), integrationId, "10001");
       expect(await attachmentsOf("attachment:20001")).toEqual([copied!]);
       expect(jira.downloads).toEqual(["20001"]);
     });

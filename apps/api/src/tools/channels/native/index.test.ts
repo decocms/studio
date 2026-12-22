@@ -32,6 +32,7 @@ describe("native providers", () => {
       "list_boards",
       "save_board_selection",
       "backfill_board",
+      "webhook_setup",
       "disconnect",
       "send_message",
       "transition_issue",
@@ -40,6 +41,7 @@ describe("native providers", () => {
       "create_issue",
       "add_remote_link",
       "list_transitions",
+      "list_statuses",
       "search_issues",
     ]);
     expect(listedActions("jira", await jiraProvider.listTools())).toHaveLength(

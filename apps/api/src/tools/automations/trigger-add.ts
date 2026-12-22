@@ -11,9 +11,6 @@
  *   return the plaintext token + URL. Token is shown only here.
  * - Board column transition triggers: fire when a card settles in a column
  *   of this org's board (`automations/board-column-transition.ts`).
- * - `jira_transition` is taken as input, as the earlier type was written:
- *   it is stored as a `channel_trigger` on Jira's `issue_transitioned`, on
- *   the org's Jira channel connection (see below).
  * - GitHub pull request triggers: fire on a pull request event of one of the
  *   org's GitHub repositories, from the GitHub App webhook
  *   (`automations/github-pull-request.ts`). The repository must be among the
@@ -31,12 +28,8 @@
  *   `issue_transitioned` runs on the issue once it settles in a status
  *   (`jira/trigger.ts`); a move answers one trigger, so two on a status
  *   (or two on any status) may not claim the same origin.
- * - `channel_message` is taken as input, as the earlier type was written:
- *   its config, checked the same way, is stored as one `channel_trigger` on
- *   each named connection's conversational event, conversation on.
  */
 
-import { ChannelMessageTriggerConfigSchema } from "@decocms/shared/automations/channel-message";
 import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { builtinOwningStarter } from "../../automations/builtin";
@@ -50,22 +43,15 @@ import {
   requireOrganization,
   type StudioContext,
 } from "../../core/studio-context";
-import type { AutomationTrigger } from "../../storage/types";
 import { readScopeOf } from "../channels";
 import { providerOf } from "../channels/provider";
-import { conversationalEvent } from "../channels/trigger-events";
 import { configureTriggerOnMcp } from "./configure-trigger";
 import { webhookPermissionResource, webhookUrl } from "./webhook-trigger";
 import {
   BoardColumnKeySchema,
   BoardTransitionFromSchema,
 } from "../../automations/board-column-transition";
-import {
-  JiraStatusNameSchema,
-  normalizeFrom,
-  type RuleFrom,
-  RuleFromSchema,
-} from "../../jira/rule-from";
+import { normalizeFrom, RuleFromSchema } from "../../jira/rule-from";
 import {
   ISSUE_TRANSITIONED_EVENT,
   type IssueTransitionParams,
@@ -89,12 +75,6 @@ const AUTOMATION_CRON_MIN_INTERVAL_MS = 5 * 60 * 1000;
 // misses irregular crons (e.g. "0,7,9 * * * *") where the tight pair isn't
 // the first one.
 const CRON_PROBE_RUNS = 10;
-
-/** The channel connections a trigger names and what it narrows them to. */
-interface ChannelReach {
-  connection_ids?: string[];
-  conversation_ids?: string[];
-}
 
 /**
  * The connections, refused unless the caller reads channels (their
@@ -123,35 +103,24 @@ async function readableConnections(
   return connections;
 }
 
-/** Under a share key, refuse unless the trigger names conversations the key
- *  reads. */
+/** Under a share key, refuse unless each conversation is one of the
+ *  connection's that the key reads. */
 async function assertKeyReads(
   ctx: StudioContext,
   organizationId: string,
-  config: ChannelReach,
+  connectionId: string,
+  conversationIds: readonly string[],
 ): Promise<void> {
   const scope = readScopeOf(ctx);
   if (!scope) return;
-  if (!config.connection_ids || !config.conversation_ids) {
-    throw new Error(
-      "This key reads only some conversations: name them in connection_ids and conversation_ids",
-    );
-  }
-  for (const conversationId of config.conversation_ids) {
-    let reads = false;
-    for (const connectionId of config.connection_ids) {
-      if (
-        await ctx.storage.channels.holdsConversation(
-          organizationId,
-          { connectionId, conversationId },
-          scope,
-        )
-      ) {
-        reads = true;
-        break;
-      }
-    }
-    if (!reads) {
+  for (const conversationId of conversationIds) {
+    if (
+      !(await ctx.storage.channels.holdsConversation(
+        organizationId,
+        { connectionId, conversationId },
+        scope,
+      ))
+    ) {
       throw new Error(`Channel conversation ${conversationId} not found`);
     }
   }
@@ -178,7 +147,6 @@ interface ChannelTriggerInput {
   connection_id?: string;
   event_type?: string;
   params?: Record<string, unknown>;
-  channel_message?: Record<string, unknown>;
 }
 
 const TOOL_CALL_REFUSAL =
@@ -210,37 +178,6 @@ async function transitionParamsChecked(
   const conflict = transitionConflict(rule, others);
   if (conflict) throw new Error(conflict);
   return JSON.stringify(transitionParams(rule));
-}
-
-/**
- * A `jira_transition` input, the earlier type: the `issue_transitioned`
- * trigger it is stored as, on the org's Jira channel connection.
- */
-async function jiraTransitionRow(
-  ctx: StudioContext,
-  organizationId: string,
-  input: { jira_status?: string; from?: RuleFrom },
-): Promise<ChannelTriggerRow> {
-  if (!input.jira_status) {
-    throw new Error("jira_status is required for jira_transition triggers");
-  }
-  const integration =
-    await ctx.storage.jiraIntegrations.getByOrg(organizationId);
-  if (!integration?.connectionId) {
-    throw new Error(
-      "This organization has no Jira channel connection: connect a Jira site first",
-    );
-  }
-  return {
-    connection_id: integration.connectionId,
-    event_type: ISSUE_TRANSITIONED_EVENT,
-    params: await transitionParamsChecked(
-      ctx,
-      organizationId,
-      integration.connectionId,
-      { to_status: input.jira_status, from: input.from },
-    ),
-  };
 }
 
 /**
@@ -276,10 +213,7 @@ async function checkChannelTrigger(
         "This key reads only some conversations: name them in params.conversation_ids",
       );
     }
-    await assertKeyReads(ctx, organizationId, {
-      connection_ids: [input.connection_id],
-      conversation_ids: named,
-    });
+    await assertKeyReads(ctx, organizationId, input.connection_id, named);
   }
   const { events } = providerOf(connection!.source);
   const event = events.find((e) => e.type === input.event_type);
@@ -302,9 +236,11 @@ async function checkChannelTrigger(
     }
     if (event.type === ISSUE_TRANSITIONED_EVENT) {
       // The transition path reads the integration's connection only.
-      const integration =
-        await ctx.storage.jiraIntegrations.getByOrg(organizationId);
-      if (integration?.connectionId !== input.connection_id) {
+      const integration = await ctx.storage.jiraIntegrations.getByConnection(
+        organizationId,
+        input.connection_id,
+      );
+      if (!integration) {
         throw new Error(
           `Channel connection ${input.connection_id} is not this organization's Jira integration: its status changes start nothing`,
         );
@@ -369,58 +305,6 @@ function assertAddressed(addressed: string): void {
   }
 }
 
-/**
- * A `channel_message` input, the earlier trigger type, checked as before:
- * the `channel_trigger` rows it is stored as, one per connection its
- * `connection_ids` names, on that connection's conversational event, each
- * with the rest of its config and the conversation on.
- */
-async function channelMessageRows(
-  ctx: StudioContext,
-  organizationId: string,
-  input: ChannelTriggerInput,
-): Promise<ChannelTriggerRow[]> {
-  const written = input.channel_message ?? {};
-  const parsed = ChannelMessageTriggerConfigSchema.safeParse(written);
-  if (!parsed.success) {
-    throw new Error(
-      `Invalid channel_message config: ${issuesOf(parsed.error, "config")}`,
-    );
-  }
-  if (input.params || input.event_type || input.connection_id) {
-    throw new Error(
-      "A channel_message trigger takes its config in `channel_message`",
-    );
-  }
-  if (parsed.data.addressed === "any") {
-    throw new Error(
-      "A channel_message trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
-    );
-  }
-  const connectionIds = parsed.data.connection_ids;
-  if (!connectionIds) {
-    throw new Error(
-      "A channel_message trigger names its connections in connection_ids: a message trigger is on one connection (channel_trigger)",
-    );
-  }
-  const connections = await readableConnections(ctx, organizationId, [
-    ...new Set(connectionIds),
-  ]);
-  await assertKeyReads(ctx, organizationId, parsed.data);
-  const rest = { ...written };
-  delete rest.connection_ids;
-  const params = JSON.stringify({ ...rest, conversation: true });
-  return connections.map((connection) => {
-    const event = conversationalEvent(providerOf(connection.source).events);
-    if (!event) {
-      throw new Error(
-        `Channel connection ${connection.id} has no conversational event: add a channel_trigger (CHANNELS_EVENT_LIST)`,
-      );
-    }
-    return { connection_id: connection.id, event_type: event.type, params };
-  });
-}
-
 export const AUTOMATION_TRIGGER_ADD = defineTool({
   name: "AUTOMATION_TRIGGER_ADD",
   description:
@@ -428,9 +312,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "or GitHub pull request trigger to an automation. For webhook triggers the response includes a " +
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
-    "a few seconds), with the card as the run's task. A jira_transition " +
-    "(`jira_status`, `from`) is added as a channel_trigger on the org's Jira " +
-    "connection's issue_transitioned event with params {to_status, from}. A " +
+    "a few seconds), with the card as the run's task. A " +
     "github_pull_request trigger runs it on a pull request event " +
     "(`event_type`: github.pull_request.opened, .reopened, .synchronize, " +
     ".ready_for_review, .closed or .merged) of the repository in " +
@@ -461,10 +343,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "follow_replies, idle_gap_s (2700, null never splits), scope " +
     '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
     '(10000)}, delivery ("queue"|"live_or_queue"), ' +
-    "per_conversation_per_minute (6). A channel_message trigger takes the " +
-    "same config in `channel_message`, with connection_ids, and is added " +
-    "as one channel_trigger per connection, on its conversational event " +
-    "with conversation on.",
+    "per_conversation_per_minute (6).",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -487,22 +366,10 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     column_key: BoardColumnKeySchema.optional().describe(
       "For board_column_transition: the board column a card enters.",
     ),
-    jira_status: JiraStatusNameSchema.optional().describe(
-      "For jira_transition: the Jira status an issue enters — a status " +
-        "name from JIRA_BOARD_COLUMNS_LIST, not a column name.",
-    ),
     from: RuleFromSchema.optional().describe(
-      "For board_column_transition and jira_transition: which moves count, " +
-        "by where the card came from (board column keys, or Jira status " +
-        "names). Defaults to any.",
+      "For board_column_transition: which moves count, by where the card " +
+        "came from (board column keys). Defaults to any.",
     ),
-    channel_message: z
-      .record(z.string(), z.unknown())
-      .optional()
-      .describe(
-        "For channel_message: its config (see the description), with " +
-          "connection_ids.",
-      ),
   }),
   outputSchema: z.object({
     id: z.string(),
@@ -518,9 +385,6 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       })
       .nullable()
       .optional(),
-    // A channel_message naming several connections adds one trigger each:
-    // all of them, `id` the first.
-    trigger_ids: z.array(z.string()).optional(),
   }),
   handler: async (input, ctx) => {
     requireAuth(ctx);
@@ -544,62 +408,26 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       throw new Error(`This starter belongs to the built-in ${owner} for now.`);
     }
 
-    // A channel trigger's params are its event's (a channel_message input
-    // has its config in `channel_message`), and it is stored as
-    // `channel_trigger` rows; every other trigger's params are text.
-    if (automation.tool_call && input.type === "channel_message") {
-      throw new Error(TOOL_CALL_REFUSAL);
-    }
-    if (input.channel_message && input.type !== "channel_message") {
-      throw new Error("channel_message is for channel_message triggers");
-    }
-    if (
-      input.type === "channel_message" ||
-      input.type === "jira_transition" ||
-      input.type === CHANNEL_TRIGGER
-    ) {
-      const rows =
-        input.type === "channel_message"
-          ? await channelMessageRows(ctx, organization.id, input)
-          : input.type === "jira_transition"
-            ? [await jiraTransitionRow(ctx, organization.id, input)]
-            : [
-                await checkChannelTrigger(
-                  ctx,
-                  organization.id,
-                  input,
-                  automation,
-                ),
-              ];
-      const added: AutomationTrigger[] = [];
-      try {
-        for (const row of rows) {
-          added.push(
-            await ctx.storage.automations.addTrigger({
-              automation_id: input.automation_id,
-              type: CHANNEL_TRIGGER,
-              ...row,
-            }),
-          );
-        }
-      } catch (err) {
-        // Best effort: the insert's error is the one reported.
-        for (const trigger of added) {
-          await ctx.storage.automations
-            .removeTrigger(trigger.id, trigger.automation_id)
-            .catch(() => {});
-        }
-        throw err;
-      }
-      const [first] = added;
-      if (!first) throw new Error("No channel trigger added");
+    // A channel trigger's params are its event's; every other trigger's
+    // params are text.
+    if (input.type === CHANNEL_TRIGGER) {
+      const row = await checkChannelTrigger(
+        ctx,
+        organization.id,
+        input,
+        automation,
+      );
+      const added = await ctx.storage.automations.addTrigger({
+        automation_id: input.automation_id,
+        type: CHANNEL_TRIGGER,
+        ...row,
+      });
       return {
-        id: first.id,
-        automation_id: first.automation_id,
-        type: first.type,
-        created_at: first.created_at,
+        id: added.id,
+        automation_id: added.automation_id,
+        type: added.type,
+        created_at: added.created_at,
         webhook: null,
-        ...(added.length > 1 ? { trigger_ids: added.map((t) => t.id) } : {}),
       };
     }
     let params: Record<string, string> | undefined;

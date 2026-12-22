@@ -9,7 +9,7 @@ import type { ChannelMessageTriggerConfig } from "@decocms/shared/automations/ch
 import {
   CHANNEL_TRIGGER,
   conversationOn,
-  referencedTriggerConfig,
+  conversationTriggerConfig,
 } from "@decocms/shared/automations/channel-trigger";
 import { dexUserId } from "@/auth/bot-role";
 import { createAutomationsStorage } from "@/storage/automations";
@@ -83,7 +83,7 @@ export function dmConversationId(account: ChannelAccountRef): string | null {
  * the organization that holds the number's connection
  * (`CHANNELS_PROVISION_DM_CONNECTION_ID`), the chat gets a label value of
  * its own and external visibility; a share key that reads and sends there,
- * and starts the org's `channel_message` automations on its messages, is
+ * and starts the org's message-trigger automations on its messages, is
  * minted; and the account's org stores it as a virtual connection. The
  * chat is stored empty first when the source hasn't sent it yet, so the
  * channel works before the hub forwarder copies the first message.
@@ -406,7 +406,7 @@ function dmSystemMessage(
  * made: by the account's user, off, never edited (`updated_at`), its
  * messages, model and agent as made, and one trigger, that release's, never
  * fired (as migration 323 copied it to a `channel_trigger`, conversation
- * on; the `channel_message` row it kept isn't counted). It never ran, so
+ * on). It never ran, so
  * nothing refers to it; one a person turned on or changed in any way
  * stands. Only
  * when `ensureDmAutomation` can then add Dex's (run both in one
@@ -434,7 +434,7 @@ export async function dropEarlierDmAutomation(
       AND a.tools IS NULL
       AND a.virtual_mcp_id = ${getDecopilotId(input.organizationId)}
       AND (SELECT count(*) FROM automation_triggers o
-        WHERE o.automation_id = a.id AND o.type <> 'channel_message') = 1
+        WHERE o.automation_id = a.id) = 1
       -- Dex's then takes its place (ensureDmAutomation): the channel is
       -- still a virtual one there, and no other automation names it.
       AND EXISTS (SELECT 1 FROM channels.connections v
@@ -675,10 +675,9 @@ export async function isDexDmRun(
       .where("t.id", "=", triggerId)
       .where("a.organization_id", "=", organizationId)
       .executeTakeFirst();
-    // Null for any trigger but a message one. A run started before
-    // migration 323 may name the `channel_message` row it copied.
+    // Null for any trigger but a message one.
     const config = trigger
-      ? referencedTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
+      ? conversationTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
       : null;
     if (!trigger || !isDexDmTrigger(trigger.created_by, config, dexId)) {
       return false;
@@ -755,12 +754,10 @@ export async function dexDmChat(
     WHERE s.thread_id = ${threadId}
       AND a.created_by = ${dexId}
   `.execute(db);
-  // A segment placed before migration 323 may name the `channel_message`
-  // row it copied.
   const row = rows.find((r) =>
     isDexDmTrigger(
       r.created_by,
-      referencedTriggerConfig(
+      conversationTriggerConfig(
         { ...r, connection_id: r.trigger_connection_id },
         CONVERSATIONAL_EVENT_TYPES,
       ),

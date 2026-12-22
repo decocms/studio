@@ -8352,10 +8352,8 @@ export interface StudioToolIO {
             | "board_pr_merged"
             | "chat_pr_opened"
             | "card_mention"
-            | "jira_transition"
             | "github_pull_request"
             | "alert_opened"
-            | "channel_message"
             | "channel_trigger";
           cron_expression: string | null;
           connection_id: string | null;
@@ -8441,10 +8439,8 @@ export interface StudioToolIO {
         | "board_pr_merged"
         | "chat_pr_opened"
         | "card_mention"
-        | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_message"
         | "channel_trigger";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
@@ -8462,14 +8458,12 @@ export interface StudioToolIO {
         | "post_deploy_validation"
         | "archived"
         | undefined;
-      jira_status?: string | undefined;
       from?:
         | { kind: "any" }
         | { kind: "earlier" }
         | { kind: "later" }
         | { kind: "statuses"; statuses: string[] }
         | undefined;
-      channel_message?: Record<string, unknown> | undefined;
     };
     output: {
       id: string;
@@ -8484,14 +8478,11 @@ export interface StudioToolIO {
         | "board_pr_merged"
         | "chat_pr_opened"
         | "card_mention"
-        | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_message"
         | "channel_trigger";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
-      trigger_ids?: string[] | undefined;
     };
   };
   AUTOMATION_TRIGGER_REMOVE: {
@@ -9487,118 +9478,6 @@ export interface StudioToolIO {
             unchanged: number;
           }
         | { id: string; volume: string; error: string };
-    };
-  };
-  JIRA_INTEGRATION_GET: {
-    input: { [x: string]: never };
-    output: {
-      integration: {
-        id: string;
-        siteUrl: string;
-        email: string;
-        boardId: string | null;
-        boardName: string | null;
-        webhookSecret: string;
-        enabled: boolean;
-        createdAt: string;
-      } | null;
-      webhookSigningSecret: string | null;
-    };
-  };
-  JIRA_INTEGRATION_UPSERT: {
-    input: {
-      siteUrl?: string | undefined;
-      email?: string | undefined;
-      apiToken?: string | undefined;
-      boardId?: string | null | undefined;
-      boardName?: string | null | undefined;
-      enabled?: boolean | undefined;
-    };
-    output: {
-      integration: {
-        id: string;
-        siteUrl: string;
-        email: string;
-        boardId: string | null;
-        boardName: string | null;
-        webhookSecret: string;
-        enabled: boolean;
-        createdAt: string;
-      };
-    };
-  };
-  JIRA_INTEGRATION_DELETE: {
-    input: { [x: string]: never };
-    output: { deleted: boolean };
-  };
-  JIRA_BOARDS_LIST: {
-    input: { query?: string | undefined };
-    output: {
-      boards: {
-        id: number;
-        name: string;
-        type: string;
-        projectKey?: string | undefined;
-        projectName?: string | undefined;
-      }[];
-      truncated: boolean;
-    };
-  };
-  JIRA_BOARD_COLUMNS_LIST: {
-    input: { boardId: string };
-    output: { columns: { name: string; statuses: string[] }[] };
-  };
-  JIRA_AUTOMATION_LIST: {
-    input: { [x: string]: never };
-    output: {
-      automations: {
-        automationId: string;
-        jiraStatus: string;
-        from:
-          | { kind: "any" }
-          | { kind: "earlier" }
-          | { kind: "later" }
-          | { kind: "statuses"; statuses: string[] };
-        prompt: string | null;
-        active: boolean;
-      }[];
-    };
-  };
-  JIRA_AUTOMATION_UPSERT: {
-    input: {
-      jiraStatus: string;
-      from?:
-        | { kind: "any" }
-        | { kind: "earlier" }
-        | { kind: "later" }
-        | { kind: "statuses"; statuses: string[] }
-        | undefined;
-      prompt?: string | null | undefined;
-    };
-    output: {
-      automation: {
-        automationId: string;
-        jiraStatus: string;
-        from:
-          | { kind: "any" }
-          | { kind: "earlier" }
-          | { kind: "later" }
-          | { kind: "statuses"; statuses: string[] };
-        prompt: string | null;
-        active: boolean;
-      };
-    };
-  };
-  JIRA_RUN_START: {
-    input: {
-      automationId: string;
-      issueKey: string;
-      together?: boolean | undefined;
-    };
-    output: {
-      started: { issueKey: string; issueUrl: string }[];
-      failed: { issueKey: string; error: string }[];
-      unreadable: string[];
     };
   };
   JIRA_ISSUE_GET: {
