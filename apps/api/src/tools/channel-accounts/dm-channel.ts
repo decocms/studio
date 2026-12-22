@@ -267,19 +267,25 @@ export const dmSourceConnectionId = () =>
 /** Past this a "typing…" is the next one's to show. */
 const TYPING_TIMEOUT_MS = 5_000;
 
+/** The deployment's number as its worker knows it, when it is linked. */
+async function dmNumber(db: Kysely<Database>) {
+  const sourceId = dmSourceConnectionId();
+  if (!sourceId) return null;
+  const channels = new ChannelsStorage(db);
+  const source = await channels.connectionById(sourceId);
+  const number =
+    source && (await channels.actionTarget(source.organizationId, source.id));
+  return number?.linked ? number : null;
+}
+
 /**
  * Shows "typing…" in a founder's direct chat, on the message `messageId`, as
  * the deployment's number: the worker's own tool, which no agent can call.
  */
 export function showDmTyping(db: Kysely<Database>) {
   return async (chat: string, messageId: string): Promise<void> => {
-    const sourceId = dmSourceConnectionId();
-    if (!sourceId) return;
-    const channels = new ChannelsStorage(db);
-    const source = await channels.connectionById(sourceId);
-    const number =
-      source && (await channels.actionTarget(source.organizationId, source.id));
-    if (!number?.linked) return;
+    const number = await dmNumber(db);
+    if (!number) return;
     await callWorkerTool(
       number.source,
       "typing",
@@ -287,6 +293,53 @@ export function showDmTyping(db: Kysely<Database>) {
       { viewer: DEX_EMAIL },
       TYPING_TIMEOUT_MS,
     );
+  };
+}
+
+/**
+ * A direct chat's message on the number's connection that an automation
+ * took (placed on its segment), as the number, at once: read, and
+ * "typing…" until the run's progress shows it again (`showDmTyping`). A
+ * Cloud number's `typing` marks the message read too; any other number is
+ * sent `mark_read` beside it. Any other connection's message, or a
+ * group's, is left alone.
+ */
+export function acknowledgeDmMessage(db: Kysely<Database>) {
+  return async (message: {
+    connectionId: string;
+    conversationId: string;
+    externalId: string;
+  }): Promise<void> => {
+    if (
+      message.connectionId !== dmSourceConnectionId() ||
+      message.conversationId.endsWith("@g.us")
+    ) {
+      return;
+    }
+    const number = await dmNumber(db);
+    if (!number) return;
+    const args = {
+      bot: number.externalId,
+      chat: message.conversationId,
+      message_id: message.externalId,
+    };
+    const tools =
+      number.kind === "cloud" ? ["typing"] : ["mark_read", "typing"];
+    const results = await Promise.allSettled(
+      tools.map((tool) =>
+        callWorkerTool(
+          number.source,
+          tool,
+          args,
+          { viewer: DEX_EMAIL },
+          TYPING_TIMEOUT_MS,
+        ),
+      ),
+    );
+    const failed = results.find(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    if (failed) throw failed.reason;
   };
 }
 

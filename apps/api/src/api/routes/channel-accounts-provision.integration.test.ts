@@ -25,6 +25,7 @@ import { OrganizationSettingsStorage } from "../../storage/organization-settings
 import { UserStorage } from "../../storage/user";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
+  acknowledgeDmMessage,
   DM_SOURCE_CONNECTION_ENV,
   dmThreadId,
   triggerStartsAt,
@@ -950,5 +951,40 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     await provision();
     expect(await virtualConnections(missing.org_id)).toEqual([]);
     expect(await dexKeys()).toBe(0);
+  });
+
+  it("a direct chat's message an automation took is marked read and shown typing as the number at once", async () => {
+    const acknowledge = acknowledgeDmMessage(database.db);
+    const taken = (conversationId: string, externalId: string) =>
+      acknowledge({ connectionId: source, conversationId, externalId });
+    // A Cloud number marks it read with "typing…".
+    await taken(DM, "wamid-1");
+    const as = { bot: NUMBER, chat: DM, _viewer: "dex@deco.bot" };
+    expect(calls).toEqual([
+      { name: "typing", arguments: { ...as, message_id: "wamid-1" } },
+    ]);
+    // Any other number is sent `mark_read` beside it.
+    calls.length = 0;
+    await channels.recordSourceAccount(source, {
+      kind: "bot",
+      ownerEmail: null,
+    });
+    await taken(DM, "wamid-2");
+    expect(calls.map((c) => c.name).sort()).toEqual(["mark_read", "typing"]);
+    for (const call of calls) {
+      expect(call.arguments).toEqual({ ...as, message_id: "wamid-2" });
+    }
+    // A group's, another connection's, or with no number configured:
+    // nothing is called.
+    calls.length = 0;
+    await taken("120363000000000001@g.us", "wamid-3");
+    await acknowledge({
+      connectionId: "conn_other",
+      conversationId: DM,
+      externalId: "wamid-4",
+    });
+    delete process.env[DM_SOURCE_CONNECTION_ENV];
+    await taken(DM, "wamid-5");
+    expect(calls).toEqual([]);
   });
 });
