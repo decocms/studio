@@ -73,6 +73,12 @@ export interface Metadata {
    *  queued behind it: the daemon run it went to. The run's
    *  `data-live-message` part marks where the model read it. */
   liveRunId?: string;
+  /** The version of the automation's instruction files this user message
+   *  carries (`turn-instructions.ts`). */
+  instructionsHash?: string;
+  /** A run that answered this message ended well, so its model has those
+   *  instruction files. */
+  instructionsRead?: boolean;
   /** Tool approval level at send time. */
   toolApprovalLevel?: ToolApprovalLevel;
   /** Decopilot mode, matching the stream schema's `mode` field. */

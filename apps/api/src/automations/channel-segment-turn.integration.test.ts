@@ -18,7 +18,10 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { PartEmitter } from "@/api/routes/decopilot/part-emitter";
 import type { StudioContext } from "@/core/studio-context";
 import { buildDbosConfig } from "@/dbos/config";
-import { listThreadGateQueue } from "@/dispatch-queue/thread-gate-queue";
+import {
+  cancelThreadGateWorkflow,
+  listThreadGateQueue,
+} from "@/dispatch-queue/thread-gate-queue";
 import { daemonRunId, liveRunIdOf } from "@/harnesses/live-messages";
 import { getSettings, setGlobalSettings } from "@/settings";
 import { AIProviderKeyStorage } from "@/storage/ai-provider-keys";
@@ -32,6 +35,7 @@ import {
 } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
+import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { ingestChannelEvents } from "@/tools/channels/ingest-events";
 import {
   setThreadSandboxMapEntry,
@@ -46,6 +50,7 @@ import {
   deliverTurn,
   setChannelSegmentTurnRuntime,
 } from "./channel-segment-turn";
+import { instructionFiles } from "./turn-instructions";
 
 const CHAT = "5511999990000@s.whatsapp.net";
 const FENCE = "fence-1";
@@ -172,8 +177,11 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
   });
 
   /** Dex's DM automation on a chat, and its thread with the run answering
-   *  `turnId` working on it. */
-  const chat = async (turnId = `chmsg-running-${++n}`) => {
+   *  `turnId` working on it. `instructionFiles`: its trigger's. */
+  const chat = async (
+    turnId = `chmsg-running-${++n}`,
+    instructionFiles?: string[],
+  ) => {
     const created = await channels.createConnection({
       organizationId: env.orgId,
       source: "whatsapp",
@@ -205,6 +213,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
         conversation_ids: [CHAT],
         thread_id: threadId,
         segmentation: { idle_gap_s: null },
+        ...(instructionFiles ? { instruction_files: instructionFiles } : {}),
       }),
     });
     await ctx.storage.threads.create({
@@ -402,5 +411,202 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     const toNotDex = await notDex.say("m-1", "oi");
     expect(await notDex.queued()).toEqual([toNotDex.turnId]);
     expect(posts).toEqual([]);
+  });
+
+  /** A file of the org's `home` volume, and how to write it again. */
+  const instructionFile = async (text?: string) => {
+    const path = `instructions-${crypto.randomUUID()}/prompt.md`;
+    const write = (body: string) =>
+      channelOrgFs(env.database.db, env.orgId).write("home", path, body, {
+        actor: env.userId,
+      });
+    if (text !== undefined) await write(text);
+    return { path, write };
+  };
+  /** A turn's stored text, and the text its queued run was given. */
+  const turnText = async (threadId: string, turnId: string) => {
+    const rows = await env.database.db
+      .selectFrom("thread_message_parts")
+      .select("payload")
+      .where("thread_id", "=", threadId)
+      .where("message_id", "=", turnId)
+      .where("kind", "=", "text")
+      .orderBy("seq")
+      .execute();
+    const text = (parts: unknown[]) =>
+      parts
+        .flatMap((p) => {
+          const { type, text } = p as { type?: string; text?: string };
+          return type === "text" && text ? [text] : [];
+        })
+        .join("\n");
+    const gate = await DBOS.getWorkflowStatus(
+      `thread-run:${threadId}:${turnId}`,
+    );
+    const input = gate?.input?.[0] as
+      | { request: { messages: { role: string; parts: unknown[] }[] } }
+      | undefined;
+    return {
+      stored: text(rows.map((r) => r.payload)),
+      given: input
+        ? text(
+            input.request.messages.find((m) => m.role === "user")?.parts ?? [],
+          )
+        : null,
+    };
+  };
+  /** The turn's run is over: `read`, it ended well (`onRunEnded`). */
+  const runOver = async (threadId: string, turnId: string, read: boolean) => {
+    if (read) {
+      await ctx.storage.threads
+        .messageParts()
+        .markInstructionsRead(threadId, turnId);
+    }
+    await cancelThreadGateWorkflow(
+      threadId,
+      `thread-run:${threadId}:${turnId}`,
+    );
+  };
+  const CURRENT = "Current instructions.";
+
+  it("a message joins the run without the instruction files, however long; the next queued turn carries them", async () => {
+    const body = "Seja breve. ".repeat(4_000);
+    const { path } = await instructionFile(body);
+    const { threadId, say, queued, settle } = await chat(undefined, [
+      path,
+      `${path}.missing.md`,
+    ]);
+
+    const live = await say("m-1", "oi");
+    await live.finish();
+    expect(took).toEqual([live.turnId]);
+    expect(await queued()).toEqual([]);
+    expect(posts[0]?.text).toContain("New messages in a channel conversation.");
+    expect(posts[0]?.text).not.toContain(CURRENT);
+    expect((await turnText(threadId, live.turnId)).stored).not.toContain(
+      CURRENT,
+    );
+
+    await settle("completed");
+    const next = await say("m-2", "tudo bem?");
+    expect(await queued()).toEqual([next.turnId]);
+    const { stored, given } = await turnText(threadId, next.turnId);
+    expect(stored.startsWith(CURRENT)).toBe(true);
+    expect(stored).toContain(`--- BEGIN ${path} ---\n${body}\n--- END`);
+    expect(stored).not.toContain("missing.md");
+    expect(stored).toContain("New messages in a channel conversation.");
+    expect(given).toBe(stored);
+  });
+
+  it("a message the run refuses is queued with the instruction files", async () => {
+    const { path } = await instructionFile("Seja breve.");
+    const { threadId, say, queued, storedRun, settle } = await chat(undefined, [
+      path,
+    ]);
+    answer = async () => {
+      await settle("completed");
+      return Response.json({ error: "turn_finishing" }, { status: 409 });
+    };
+    const turn = await say("m-1", "oi?");
+    expect(await queued()).toEqual([turn.turnId]);
+    expect(await storedRun(turn.turnId)).toBeNull();
+    expect(posts[0]?.text).not.toContain(CURRENT);
+    const { stored, given } = await turnText(threadId, turn.turnId);
+    expect(stored.startsWith(CURRENT)).toBe(true);
+    expect(given).toBe(stored);
+  }, 20_000);
+
+  it("carries the instruction files until a run that ended well had them, and again when they change", async () => {
+    const { path, write } = await instructionFile("Seja breve.");
+    const { threadId, say, settle } = await chat(undefined, [path]);
+    await settle("completed");
+    const turn = async (id: string) => {
+      const said = await say(id, "oi");
+      await said.finish();
+      return {
+        turnId: said.turnId,
+        text: (await turnText(threadId, said.turnId)).stored,
+      };
+    };
+
+    const first = await turn("m-1");
+    expect(first.text).toContain(CURRENT);
+    // Queued behind the one that carries them.
+    const behind = await turn("m-2");
+    expect(behind.text).not.toContain(CURRENT);
+    await runOver(threadId, first.turnId, false);
+    await runOver(threadId, behind.turnId, true);
+
+    const again = await turn("m-3");
+    expect(again.text).toContain(CURRENT);
+    await runOver(threadId, again.turnId, true);
+    const has = await turn("m-4");
+    expect(has.text).not.toContain(CURRENT);
+
+    await write("Seja muito breve.");
+    const changed = await turn("m-5");
+    expect(changed.text).toContain(
+      `--- BEGIN ${path} ---\nSeja muito breve.\n`,
+    );
+  });
+
+  it("the step run again keeps what the turn was stored and queued with", async () => {
+    const { path, write } = await instructionFile();
+    const { threadId, say, queued, settle } = await chat(undefined, [path]);
+    const live = await say("m-1", "oi");
+    await live.finish();
+    await write("Seja breve. ".repeat(4_000));
+    await live.again();
+    expect(took).toEqual([live.turnId]);
+    expect(await queued()).toEqual([]);
+
+    await write("Seja breve.");
+    await settle("completed");
+    const carrying = await say("m-2", "tudo bem?");
+    await carrying.finish();
+    const before = await turnText(threadId, carrying.turnId);
+    expect(before.stored).toContain("Seja breve.");
+    await write("Seja muito breve.");
+    await carrying.again();
+    expect(await turnText(threadId, carrying.turnId)).toEqual(before);
+    expect(await queued()).toEqual([carrying.turnId]);
+    // The text it never carried is still to be sent.
+    const next = await say("m-3", "e agora?");
+    expect((await turnText(threadId, next.turnId)).stored).toContain(
+      "Seja muito breve.",
+    );
+  });
+
+  it("a turn stored without the instruction files stays without them, and the next carries them", async () => {
+    const { path, write } = await instructionFile();
+    const { threadId, say, settle } = await chat(undefined, [path]);
+    await settle("completed");
+    const bare = await say("m-1", "oi");
+    await bare.finish();
+    await write("Seja breve.");
+    await bare.again();
+    const { stored, given } = await turnText(threadId, bare.turnId);
+    expect(stored).not.toContain(CURRENT);
+    expect(given).toBe(stored);
+    const next = await say("m-2", "e agora?");
+    expect((await turnText(threadId, next.turnId)).stored).toContain(CURRENT);
+  });
+
+  it("never takes a file of a member's personal folder, its owner's or shared", async () => {
+    const home = channelOrgFs(env.database.db, env.orgId);
+    const own = `users/${env.userId}/${crypto.randomUUID()}.md`;
+    await home.write("home", own, "Só meu.", { actor: env.userId });
+    await home.setShareMode("home", own, "public", { actor: env.userId });
+    const { path } = await instructionFile("De todos.");
+    const refs = [own, `x/../${own}`, `%75${own.slice(1)}`, path].flatMap((p) =>
+      [false, true].map((publicOnly) => ({
+        organizationId: env.orgId,
+        path: p,
+        publicOnly,
+      })),
+    );
+    const files = await instructionFiles(env.database.db, refs);
+    // The other one isn't shared by link.
+    expect(files.map((f) => f.path)).toEqual([path]);
   });
 });
