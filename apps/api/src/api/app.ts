@@ -298,7 +298,7 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
-import { allowedMessages } from "@/tools/channels/policy-gate";
+import { gatedMessages } from "@/tools/channels/policy-gate";
 import { eventShares } from "@/tools/channels/virtual";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
@@ -2358,7 +2358,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
     policy: (messages) =>
-      allowedMessages(
+      gatedMessages(
         { channels: channelsForShares, credentials: channelCredentials },
         messages,
       ),

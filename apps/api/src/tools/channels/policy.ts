@@ -204,14 +204,23 @@ export function emailAtDomains(
  * number. Without it, a mobile starts with 6 to 9; a landline starts with 2
  * to 5 and never has it.
  */
-const phoneKey = (phone: string) =>
+export const phoneKey = (phone: string) =>
   normalizePhone(phone).replace(/^(55[1-9][1-9])(?=[6-9]\d{7}$)/, "$&9");
 
 const phonesOf = (identity: PolicyIdentity) =>
   identity.phones.filter((p) => PHONE.test(normalizePhone(p))).map(phoneKey);
 
+/** A list's phones as they are compared, built once per list: a policy is
+ *  read once per batch and its lists don't change after that. */
+const phoneSets = new WeakMap<string[], Set<string>>();
+
 const listsPhone = (list: string[] | undefined, who: PolicyIdentity) => {
-  const phones = new Set((list ?? []).map(phoneKey));
+  if (!list) return false;
+  let phones = phoneSets.get(list);
+  if (!phones) {
+    phones = new Set(list.map(phoneKey));
+    phoneSets.set(list, phones);
+  }
   return phonesOf(who).some((p) => phones.has(p));
 };
 

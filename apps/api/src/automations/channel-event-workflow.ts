@@ -23,7 +23,9 @@
  *      the messages they refuse from the offer, and mark them offered; a
  *      provider may post here too (deco.chat's welcome and notice,
  *      idempotent by `client_id`). The step records the indexes it lets
- *      through. A refused hand-over is answered so that the source's agent
+ *      through and those that wait: a message whose people Studio can't name
+ *      yet stays unoffered, and the hub's copy, a hand-over's resend (its
+ *      answer is a 503) or the sweep judges it again (`IDENTITY_WAIT_MS`). A refused hand-over is answered so that the source's agent
  *      stays silent too (`handOverAnswer`). Tried 3 times; a policy that
  *      can't be read leaves the batch unoffered, for the sweep, and a
  *      hand-over unsettled.
@@ -62,7 +64,10 @@ import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
-import { gateChannelMessages } from "@/tools/channels/policy-gate";
+import {
+  type GatedMessages,
+  gateChannelMessages,
+} from "@/tools/channels/policy-gate";
 import { webhookScope } from "@/tools/channels/native/webhook";
 import {
   type BatchFiles,
@@ -78,7 +83,7 @@ import {
   handOverAnswer,
   type HandOverAnswer,
   offerIngestedMessages,
-  refusedHandOvers,
+  gatedHandOvers,
   type SegmentDebounce,
 } from "./channel-message";
 import { debounceSegmentTurn } from "./channel-segment-turn";
@@ -329,14 +334,14 @@ async function offerStep(
 }
 
 /**
- * The indexes of the stored messages the connections' policies let through
- * (`gateChannelMessages`); null when a policy couldn't be read in 3 tries
+ * The indexes of the stored messages the connections' policies let through,
+ * and of those that wait to be judged again (`gateChannelMessages`); null when a policy couldn't be read in 3 tries
  * (logged): the batch stays unoffered.
  */
 async function policy(
   connectionId: string,
   stored: Extract<Stored, { ok: true }>,
-): Promise<number[] | null> {
+): Promise<GatedMessages | null> {
   try {
     return await DBOS.runStep(
       () => {
@@ -438,23 +443,29 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     return;
   }
 
-  const allowed =
-    stored.messages.length > 0 ? await policy(input.connectionId, stored) : [];
-  if (allowed === null) {
+  const gated =
+    stored.messages.length > 0
+      ? await policy(input.connectionId, stored)
+      : { allowed: [], waiting: [] };
+  if (gated === null) {
     // Left unoffered for the sweep; the source sends a hand-over again.
     if (stored.handsOver) {
       await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: null });
     }
   } else {
-    const messages = allowed.flatMap((i) => stored.messages[i] ?? []);
-    const refused = refusedHandOvers(stored.messages, messages);
+    const at = (i: number) => stored.messages[i] ?? [];
+    const messages = gated.allowed.flatMap(at);
+    const handOvers = gatedHandOvers(stored.messages, {
+      allowed: messages,
+      waiting: gated.waiting.flatMap(at),
+    });
     if (messages.length > 0) {
-      await offer({ ...stored, messages }, input.receivedAt, refused);
+      await offer({ ...stored, messages }, input.receivedAt, handOvers);
     } else if (stored.handsOver) {
       // Nothing of it left to offer: none of it is taken now.
       await DBOS.setEvent<HandedAnswer>(
         HANDED_EVENT,
-        handOverAnswer(0, refused),
+        handOverAnswer(handOvers.waits ? null : 0, handOvers.refused),
       );
     }
   }
@@ -629,8 +640,8 @@ const OFFER_ROUNDS = 3;
 async function offer(
   stored: Extract<Stored, { ok: true }>,
   receivedAt: number,
-  /** Hand-overs of the batch its policy refused, for the answer. */
-  refused: number,
+  /** The batch's hand-overs its policy refused or left waiting, for the answer. */
+  handOvers: ReturnType<typeof gatedHandOvers>,
 ): Promise<void> {
   for (let round = 1; ; round++) {
     let offered: Offered;
@@ -648,7 +659,10 @@ async function offer(
     if (stored.handsOver) {
       await DBOS.setEvent<HandedAnswer>(
         HANDED_EVENT,
-        handOverAnswer(offered.handed, refused),
+        handOverAnswer(
+          handOvers.waits ? null : offered.handed,
+          handOvers.refused,
+        ),
       );
     }
     for (const turn of turns) {

@@ -24,6 +24,10 @@ const CONNECTION = "conn_example";
 const ORG = "org_example";
 const ACCOUNT = "15550000000";
 
+/** An author id as the WhatsApp worker sends it: its own, no phone in it. */
+const personId = (phone: string) =>
+  `00000000-0000-4000-8000-${phone.replace(/\D/g, "").padStart(12, "0")}`;
+
 const message = (
   over: Partial<InsertedMessage> & { externalId: string },
 ): InsertedMessage => ({
@@ -317,96 +321,146 @@ describe("who people are, from what Studio stored", () => {
     lastMessageId: "1",
     ...over,
   });
-  const channels = (people: ChannelParticipant[]) => ({
-    conversationParticipants: async (
-      _org: string,
-      conversations: { connectionId: string; conversationId: string }[],
-    ) =>
-      new Map(
-        conversations.map((c) => [
-          `${c.connectionId}\u0000${c.conversationId}`,
-          people,
-        ]),
-      ),
-  });
-  const connection = (source: string) => ({
-    organizationId: ORG,
-    id: CONNECTION,
-    source,
-    externalId: ACCOUNT,
-    name: "Support Bot",
+  /** What Studio stored: a room's people, person rows, and who wrote in the
+   *  connection's 1:1 conversations. */
+  const stored = (
+    people: ChannelParticipant[],
+    {
+      rows = people,
+      directs = [],
+      externalId = "main",
+      source = "whatsapp",
+    }: {
+      rows?: ChannelParticipant[];
+      directs?: { conversationId: string; authorId: string; phone: string }[];
+      externalId?: string;
+      source?: string;
+    } = {},
+  ) =>
+    storedIdentity(
+      {
+        conversationParticipants: async (_org, conversations) =>
+          new Map(
+            conversations.map((c) => [
+              `${c.connectionId}\u0000${c.conversationId}`,
+              people,
+            ]),
+          ),
+        personRows: async (_org, _connection, ids) =>
+          new Map(rows.filter((r) => ids.includes(r.id)).map((r) => [r.id, r])),
+        phoneChatAuthors: async () => directs,
+      },
+      {
+        organizationId: ORG,
+        connectionId: CONNECTION,
+        source,
+        accounts: [{ externalId, name: "Support Bot" }],
+      },
+    );
+  const DM = "15550000001@s.whatsapp.net";
+  const known = (phone: string, over: Partial<ChannelParticipant> = {}) =>
+    participant(personId(phone), { phone, ...over });
+  const by = (authorId: string | null, over: Partial<InsertedMessage> = {}) =>
+    message({ externalId: "1", authorId, ...over });
+
+  test("a WhatsApp author by the phone and email stored for them", async () => {
+    const who = stored([], {
+      // Not among the room's newest messages: their row is read by id.
+      rows: [known("+1 555 000 0001", { email: "ana@example.com" })],
+    });
+    expect(await who.author(by(personId("+1 555 000 0001")))).toEqual({
+      emails: ["ana@example.com"],
+      phones: ["15550000001"],
+    });
+    expect(await who.author(by(personId("15550000003")))).toBeNull();
   });
 
-  test("a WhatsApp author by the phone in their id and the email stored for them", async () => {
-    const who = storedIdentity(
-      channels([
-        participant("15550000001@s.whatsapp.net", {
-          email: "ana@example.com",
-        }),
-        participant("abc@lid", { phone: "+1 555 000 0003" }),
-      ]),
-      connection("whatsapp"),
-    );
+  test("a 1:1 conversation's phone names an author with no person row", async () => {
+    const who = stored([]);
+    const first = by(personId("15550000001"), { conversationId: DM });
+    expect(await who.author(first)).toEqual({
+      emails: [],
+      phones: ["15550000001"],
+    });
+    expect(await who.room(first, { phones: ["15550000001"] })).toBe(true);
+    expect(await who.room(first, { phones: ["15550000002"] })).toBe(false);
+    // Addressed to the account, so by the other person, though no author came.
+    expect(await who.author({ ...first, authorId: null })).not.toBeNull();
     expect(
-      await who.author(
-        message({ externalId: "1", authorId: "15550000001@s.whatsapp.net" }),
-      ),
-    ).toEqual({ emails: ["ana@example.com"], phones: ["15550000001"] });
-    expect(
-      await who.author(message({ externalId: "2", authorId: "abc@lid" })),
-    ).toEqual({ emails: [], phones: ["15550000003"] });
-    expect(
-      await who.author(message({ externalId: "3", authorId: "other@lid" })),
+      await who.author({
+        ...first,
+        authorId: null,
+        addressedConnectionId: null,
+      }),
     ).toBeNull();
+    // A `@lid` conversation names no phone.
+    expect(
+      await who.author({ ...first, conversationId: "123456789012@lid" }),
+    ).toBeNull();
+  });
+
+  test("the number's own line in a 1:1 is not taken for the other person's", async () => {
+    const who = stored([], { rows: [known("15550000009")] });
+    expect(
+      await who.author(by(personId("15550000009"), { conversationId: DM })),
+    ).toEqual({ emails: [], phones: ["15550000009"] });
   });
 
   test("another source's numeric ids are not phones", async () => {
-    const who = storedIdentity(
-      channels([participant("123456789")]),
-      connection("telegram"),
-    );
-    expect(
-      await who.author(message({ externalId: "1", authorId: "123456789" })),
-    ).toBeNull();
+    const who = stored([participant("123456789")], { source: "telegram" });
+    expect(await who.author(by("123456789"))).toBeNull();
   });
 
-  test("the room is everyone who wrote there but the account itself; one nobody can name leaves it unchecked", async () => {
+  test("the room is everyone who wrote there; one nobody can name leaves it unchecked", async () => {
     const allow = { phones: ["15550000001", "15550000002"] };
-    const own = participant(`${ACCOUNT}@s.whatsapp.net`);
-    const ana = participant("15550000001@s.whatsapp.net");
-    const bia = participant("15550000002@s.whatsapp.net");
-    const cid = participant("15550000003@s.whatsapp.net");
-    const lid = participant("xyz@lid");
-    const room = (people: ChannelParticipant[]) =>
-      storedIdentity(channels(people), connection("whatsapp")).room(
-        message({ externalId: "1" }),
+    const ana = known("15550000001");
+    const room = (...others: ChannelParticipant[]) =>
+      stored([ana, ...others]).room(by(ana.id), allow);
+    expect(await room()).toBe(true);
+    expect(await room(known("15550000002"))).toBe(true);
+    expect(await room(known("15550000003"))).toBe(false);
+    expect(await room(participant(personId("15550000004")))).toBeNull();
+    // The account's lines, by its name.
+    expect(await room(participant("own", { name: "support bot" }))).toBe(true);
+  });
+
+  test("the number's own replies don't count in the room, whatever their name", async () => {
+    const allow = { phones: ["15550000001"] };
+    const ana = known("15550000001");
+    const own = known("5511980000000", { name: "Another Name" });
+    // Where the account's id is its phone, with or without the ninth digit.
+    expect(
+      await stored([ana, own], { externalId: "+551180000000" }).room(
+        by(ana.id),
         allow,
-      );
-    expect(await room([own, ana, bia])).toBe(true);
-    expect(await room([own, ana, cid])).toBe(false);
-    expect(await room([own, ana, lid])).toBeNull();
-    // Nobody but the author, who matches.
-    expect(await room([own])).toBe(true);
-    // The account's lines under an id that names no phone, by its name.
-    const lidOwn = participant("own@lid", { name: "support bot" });
-    expect(await room([own, lidOwn, ana])).toBe(true);
+      ),
+    ).toBe(true);
+    // Otherwise: it wrote in the 1:1 conversations of two other people.
+    const wroteIn = (phone: string) => ({
+      conversationId: `${phone}@s.whatsapp.net`,
+      authorId: own.id,
+      phone: "5511980000000",
+    });
+    const room = (directs: ReturnType<typeof wroteIn>[]) =>
+      stored([ana, own], { directs }).room(by(ana.id), allow);
+    expect(await room([wroteIn("15550000001"), wroteIn("15550000002")])).toBe(
+      true,
+    );
+    // Once is a person whose number changed; their own chat never counts.
+    expect(await room([wroteIn("15550000001")])).toBe(false);
+    expect(await room([wroteIn("551180000000"), wroteIn("15550000001")])).toBe(
+      false,
+    );
   });
 
   test("in room scope the message's own author must match, whatever they call themselves", async () => {
-    const ana = participant("15550000001@s.whatsapp.net");
-    const posing = participant("15550000003@s.whatsapp.net", {
-      name: "Support Bot",
-    });
+    const ana = known("15550000001");
+    const posing = known("15550000003", { name: "Support Bot" });
     const room = (authorId: string | null) =>
-      storedIdentity(channels([ana, posing]), connection("whatsapp")).room(
-        message({ externalId: "1", authorId }),
-        { phones: ["15550000001"] },
-      );
+      stored([ana, posing]).room(by(authorId), { phones: ["15550000001"] });
     expect(await room(ana.id)).toBe(true);
     expect(await room(posing.id)).toBe(false);
     expect(await room(null)).toBeNull();
-    // One no longer among the newest messages is still asked for.
-    expect(await room("15550000004@s.whatsapp.net")).toBe(false);
   });
 });
 
@@ -422,19 +476,17 @@ describe("the gate", () => {
   });
   afterEach(() => restore());
 
+  const OTHER = "conn_other_example";
   const GROUP = "group_example@g.us";
   const jid = (phone: string) => `${phone}@s.whatsapp.net`;
-  /** Who wrote in each conversation: a DM's person and the account; the group's as given. */
-  const peopleOf = (conversationId: string, group: string[]) =>
-    (conversationId === GROUP
-      ? [...group, ACCOUNT]
-      : [conversationId.split("@")[0] ?? "", ACCOUNT]
-    ).map(
+  /** The group's people, whose person rows are stored; a DM's has none. */
+  const peopleOf = (group: string[]) =>
+    group.map(
       (phone): ChannelParticipant => ({
-        id: jid(phone),
+        id: personId(phone),
         name: null,
         email: null,
-        phone: null,
+        phone,
         avatarPath: null,
         messages: 1,
         lastMessageId: "1",
@@ -443,19 +495,20 @@ describe("the gate", () => {
   const deps = (
     policy: ConnectionPolicyRecord | null,
     group: string[] = [],
+    other: ConnectionPolicyRecord | null = null,
   ) => {
     const offered: string[] = [];
     const gate: PolicyGateDeps = {
       channels: {
         connectionPolicy: async (id) =>
-          id === CONNECTION
+          id === CONNECTION || id === OTHER
             ? {
                 organizationId: ORG,
                 source: "whatsapp",
-                externalId: ACCOUNT,
+                externalId: id === OTHER ? "second" : ACCOUNT,
                 name: null,
                 virtual: false,
-                policy,
+                policy: id === OTHER ? other : policy,
               }
             : null,
         holdsConversation: async () => true,
@@ -465,9 +518,16 @@ describe("the gate", () => {
           new Map(
             conversations.map((c) => [
               `${c.connectionId}\u0000${c.conversationId}`,
-              peopleOf(c.conversationId, group),
+              peopleOf(group),
             ]),
           ),
+        personRows: async (_org, _connection, ids) =>
+          new Map(
+            peopleOf(group)
+              .filter((p) => ids.includes(p.id))
+              .map((p) => [p.id, p]),
+          ),
+        phoneChatAuthors: async () => [],
         conversationsWithOtherMessages: async () => new Set(),
         markOffered: async (messages) => {
           offered.push(...messages.map((m) => m.externalId));
@@ -485,8 +545,10 @@ describe("the gate", () => {
     message({
       externalId: id,
       conversationId: jid(phone),
-      authorId: jid(phone),
+      authorId: personId(phone),
     });
+  const allowedBy = async (gate: PolicyGateDeps, batch: InsertedMessage[]) =>
+    (await gateChannelMessages(gate, batch)).allowed;
   const refusals = () =>
     warned
       .map((w) => JSON.parse(w) as Record<string, unknown>)
@@ -495,10 +557,10 @@ describe("the gate", () => {
 
   test("lets everything through on a connection with no policy, or none at all", async () => {
     const batch = [dm("1", "15550000001"), dm("2", "15550000002")];
-    expect(await gateChannelMessages(deps(null).gate, batch)).toEqual([0, 1]);
-    expect(await gateChannelMessages(deps({}).gate, batch)).toEqual([0, 1]);
+    expect(await allowedBy(deps(null).gate, batch)).toEqual([0, 1]);
+    expect(await allowedBy(deps({}).gate, batch)).toEqual([0, 1]);
     expect(
-      await gateChannelMessages(deps(null).gate, [
+      await allowedBy(deps(null).gate, [
         { ...dm("3", "15550000001"), connectionId: "gone_example" },
       ]),
     ).toEqual([0]);
@@ -514,11 +576,11 @@ describe("the gate", () => {
       dm("2", "15550000002"),
       dm("3", "15550000003"),
       // The account's own line passes as it is.
-      dm("4", ACCOUNT),
+      { ...dm("4", "15550000003"), authorId: jid(ACCOUNT) },
       // A deleted or withheld hand-over is judged like any other.
       { ...dm("5", "15550000002"), handedOver: true, gone: true },
     ];
-    expect(await gateChannelMessages(gate, batch)).toEqual([0, 3]);
+    expect(await allowedBy(gate, batch)).toEqual([0, 3]);
     expect(offered).toEqual(["2", "3", "5"]);
     // Logged by reason, never by who.
     expect(refusals()).toEqual(["blocked", "not_allowed", "blocked"]);
@@ -526,11 +588,69 @@ describe("the gate", () => {
 
   test("with a block list, an author nobody can name is refused for good", async () => {
     const { gate, offered } = deps({ block: { phones: ["15550000002"] } });
-    const line = message({ externalId: "1", authorId: "unknown@lid" });
-    expect(await gateChannelMessages(gate, [line])).toEqual([]);
+    const line = message({
+      externalId: "1",
+      authorId: personId("15550000003"),
+    });
+    expect(await allowedBy(gate, [line])).toEqual([]);
     // Marked offered: no sweep or later copy tries it again.
     expect(offered).toEqual(["1"]);
     expect(refusals()).toEqual(["unknown_author"]);
+  });
+
+  test("one nobody can name yet waits for its person, then is judged by it or refused for good", async () => {
+    const allow = { phones: ["15550000001"], scope: "author" as const };
+    const line = (minutesAgo: number) =>
+      message({
+        externalId: "1",
+        conversationId: GROUP,
+        authorId: personId("15550000001"),
+        ts: new Date(Date.now() - minutesAgo * 60_000),
+      });
+    for (const policy of [{ allow }, { block: { phones: ["15550000002"] } }]) {
+      const early = deps(policy);
+      expect(await gateChannelMessages(early.gate, [line(1)])).toEqual({
+        allowed: [],
+        waiting: [0],
+      });
+      expect(early.offered).toEqual([]);
+      // Their person arrived.
+      const known = deps(policy, ["15550000001"]);
+      expect(await gateChannelMessages(known.gate, [line(2)])).toEqual({
+        allowed: [0],
+        waiting: [],
+      });
+      // It never did.
+      const late = deps(policy);
+      expect(await gateChannelMessages(late.gate, [line(16)])).toEqual({
+        allowed: [],
+        waiting: [],
+      });
+      expect(late.offered).toEqual(["1"]);
+    }
+    // One known and refused doesn't wait.
+    const refused = deps({ allow }, ["15550000003"]);
+    const other = { ...line(1), authorId: personId("15550000003") };
+    expect(await gateChannelMessages(refused.gate, [other])).toEqual({
+      allowed: [],
+      waiting: [],
+    });
+    expect(refused.offered).toEqual(["1"]);
+  });
+
+  test("a message addressed to another connection's account passes both policies", async () => {
+    const block = { block: { phones: ["15550000002"] } };
+    const batch = [
+      { ...dm("1", "15550000001"), addressedConnectionId: OTHER },
+      { ...dm("2", "15550000002"), addressedConnectionId: OTHER },
+      // Not the other's: only the policy of the one holding it.
+      dm("3", "15550000002"),
+    ];
+    const other = deps(null, [], block);
+    expect(await allowedBy(other.gate, batch)).toEqual([0, 2]);
+    expect(other.offered).toEqual(["2"]);
+    const holding = deps(block, [], {});
+    expect(await allowedBy(holding.gate, batch)).toEqual([0]);
   });
 
   test("addressed_only lets a 1:1 message through without the mark, and not a group's", async () => {
@@ -543,7 +663,7 @@ describe("the gate", () => {
         addressedConnectionId: null,
       }),
     ];
-    expect(await gateChannelMessages(gate, batch)).toEqual([0]);
+    expect(await allowedBy(gate, batch)).toEqual([0]);
     expect(offered).toEqual(["2"]);
   });
 
@@ -551,19 +671,19 @@ describe("the gate", () => {
     const line = message({
       externalId: "1",
       conversationId: GROUP,
-      authorId: jid("15550000001"),
+      authorId: personId("15550000001"),
     });
     const room = deps({ allow: { phones: ["15550000001"] } }, [
       "15550000001",
       "15550000003",
     ]);
-    expect(await gateChannelMessages(room.gate, [line])).toEqual([]);
+    expect(await allowedBy(room.gate, [line])).toEqual([]);
     expect(room.offered).toEqual(["1"]);
     const author = deps(
       { allow: { phones: ["15550000001"], scope: "author" } },
       ["15550000001", "15550000003"],
     );
-    expect(await gateChannelMessages(author.gate, [line])).toEqual([0]);
+    expect(await allowedBy(author.gate, [line])).toEqual([0]);
     expect(author.offered).toEqual([]);
   });
 

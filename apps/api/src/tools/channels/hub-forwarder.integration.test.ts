@@ -19,7 +19,7 @@ import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { type ChannelSourceSync, ChannelsStorage } from "@/storage/channels";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
 import { type ForwarderFiles, forwardConnection } from "./hub-forwarder";
-import { allowedMessages } from "./policy-gate";
+import { gatedMessages } from "./policy-gate";
 
 /**
  * The forwarder against a fake channels hub: a second database on the same
@@ -450,11 +450,10 @@ describe("hub forwarder", () => {
       segments: new ChannelSegmentsStorage(database.db),
       debounceTurn: async () => {},
       fire: async () => {},
-      // Left out: what is let through stays unmarked, what is refused is
       // No `markOffered`: only the policy marks, what it refuses.
       policy: async (messages) => {
-        const kept = await allowedMessages({ channels }, messages);
-        allowed.push(...kept.map((m) => m.externalId));
+        const kept = await gatedMessages({ channels }, messages);
+        allowed.push(...kept.allowed.map((m) => m.externalId));
         return kept;
       },
     };
