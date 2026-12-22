@@ -17,7 +17,7 @@ export type StudioChatTools = {
   user_ask: {
     input: {
       prompt: string;
-      type: "text" | "choice" | "confirm";
+      type: "confirm" | "text" | "choice";
       options?: string[] | undefined;
       default?: string | undefined;
     };

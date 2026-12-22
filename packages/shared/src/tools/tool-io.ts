@@ -1015,6 +1015,7 @@ export interface StudioToolIO {
         | "grain"
         | "gchat"
         | "jira"
+        | "chat"
         | undefined;
       author?: string | undefined;
       query?: string | undefined;
@@ -1127,9 +1128,9 @@ export interface StudioToolIO {
     input: {
       connection_id: string;
       conversation_id: string;
+      note: string;
       at?: string | undefined;
       every?: string | undefined;
-      note: string;
     };
     output: { id: string; automation_id: string; at: string };
   };
@@ -4740,6 +4741,8 @@ export interface StudioToolIO {
                       sidebarViews?:
                         | (
                             | "context"
+                            | "automations"
+                            | "experiments"
                             | "overview"
                             | "monitor"
                             | "plan"
@@ -4747,7 +4750,6 @@ export interface StudioToolIO {
                             | "board"
                             | "site-editor"
                             | "calendar"
-                            | "experiments"
                             | "blog"
                             | "assets"
                             | "releases"
@@ -4755,7 +4757,6 @@ export interface StudioToolIO {
                             | "e2e"
                             | "analytics"
                             | "cdn"
-                            | "automations"
                           )[]
                         | null
                         | undefined;
@@ -4805,6 +4806,8 @@ export interface StudioToolIO {
           sidebarViews?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -4812,7 +4815,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -4820,7 +4822,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -4828,6 +4829,8 @@ export interface StudioToolIO {
           sidebarViewsSeen?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -4835,7 +4838,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -4843,7 +4845,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -5335,6 +5336,8 @@ export interface StudioToolIO {
                           sidebarViews?:
                             | (
                                 | "context"
+                                | "automations"
+                                | "experiments"
                                 | "overview"
                                 | "monitor"
                                 | "plan"
@@ -5342,7 +5345,6 @@ export interface StudioToolIO {
                                 | "board"
                                 | "site-editor"
                                 | "calendar"
-                                | "experiments"
                                 | "blog"
                                 | "assets"
                                 | "releases"
@@ -5350,7 +5352,6 @@ export interface StudioToolIO {
                                 | "e2e"
                                 | "analytics"
                                 | "cdn"
-                                | "automations"
                               )[]
                             | null
                             | undefined;
@@ -5400,6 +5401,8 @@ export interface StudioToolIO {
               sidebarViews?:
                 | (
                     | "context"
+                    | "automations"
+                    | "experiments"
                     | "overview"
                     | "monitor"
                     | "plan"
@@ -5407,7 +5410,6 @@ export interface StudioToolIO {
                     | "board"
                     | "site-editor"
                     | "calendar"
-                    | "experiments"
                     | "blog"
                     | "assets"
                     | "releases"
@@ -5415,7 +5417,6 @@ export interface StudioToolIO {
                     | "e2e"
                     | "analytics"
                     | "cdn"
-                    | "automations"
                   )[]
                 | null
                 | undefined;
@@ -5423,6 +5424,8 @@ export interface StudioToolIO {
               sidebarViewsSeen?:
                 | (
                     | "context"
+                    | "automations"
+                    | "experiments"
                     | "overview"
                     | "monitor"
                     | "plan"
@@ -5430,7 +5433,6 @@ export interface StudioToolIO {
                     | "board"
                     | "site-editor"
                     | "calendar"
-                    | "experiments"
                     | "blog"
                     | "assets"
                     | "releases"
@@ -5438,7 +5440,6 @@ export interface StudioToolIO {
                     | "e2e"
                     | "analytics"
                     | "cdn"
-                    | "automations"
                   )[]
                 | null
                 | undefined;
@@ -5568,6 +5569,8 @@ export interface StudioToolIO {
                       sidebarViews?:
                         | (
                             | "context"
+                            | "automations"
+                            | "experiments"
                             | "overview"
                             | "monitor"
                             | "plan"
@@ -5575,7 +5578,6 @@ export interface StudioToolIO {
                             | "board"
                             | "site-editor"
                             | "calendar"
-                            | "experiments"
                             | "blog"
                             | "assets"
                             | "releases"
@@ -5583,7 +5585,6 @@ export interface StudioToolIO {
                             | "e2e"
                             | "analytics"
                             | "cdn"
-                            | "automations"
                           )[]
                         | null
                         | undefined;
@@ -5633,6 +5634,8 @@ export interface StudioToolIO {
           sidebarViews?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -5640,7 +5643,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -5648,7 +5650,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -5656,6 +5657,8 @@ export interface StudioToolIO {
           sidebarViewsSeen?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -5663,7 +5666,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -5671,7 +5673,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -5842,6 +5843,8 @@ export interface StudioToolIO {
                       sidebarViews?:
                         | (
                             | "context"
+                            | "automations"
+                            | "experiments"
                             | "overview"
                             | "monitor"
                             | "plan"
@@ -5849,7 +5852,6 @@ export interface StudioToolIO {
                             | "board"
                             | "site-editor"
                             | "calendar"
-                            | "experiments"
                             | "blog"
                             | "assets"
                             | "releases"
@@ -5857,7 +5859,6 @@ export interface StudioToolIO {
                             | "e2e"
                             | "analytics"
                             | "cdn"
-                            | "automations"
                           )[]
                         | null
                         | undefined;
@@ -5907,6 +5908,8 @@ export interface StudioToolIO {
           sidebarViews?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -5914,7 +5917,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -5922,7 +5924,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -5930,6 +5931,8 @@ export interface StudioToolIO {
           sidebarViewsSeen?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -5937,7 +5940,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -5945,7 +5947,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -6107,6 +6108,8 @@ export interface StudioToolIO {
                       sidebarViews?:
                         | (
                             | "context"
+                            | "automations"
+                            | "experiments"
                             | "overview"
                             | "monitor"
                             | "plan"
@@ -6114,7 +6117,6 @@ export interface StudioToolIO {
                             | "board"
                             | "site-editor"
                             | "calendar"
-                            | "experiments"
                             | "blog"
                             | "assets"
                             | "releases"
@@ -6122,7 +6124,6 @@ export interface StudioToolIO {
                             | "e2e"
                             | "analytics"
                             | "cdn"
-                            | "automations"
                           )[]
                         | null
                         | undefined;
@@ -6172,6 +6173,8 @@ export interface StudioToolIO {
           sidebarViews?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -6179,7 +6182,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -6187,7 +6189,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -6195,6 +6196,8 @@ export interface StudioToolIO {
           sidebarViewsSeen?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -6202,7 +6205,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -6210,7 +6212,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -6375,6 +6376,8 @@ export interface StudioToolIO {
                           sidebarViews?:
                             | (
                                 | "context"
+                                | "automations"
+                                | "experiments"
                                 | "overview"
                                 | "monitor"
                                 | "plan"
@@ -6382,7 +6385,6 @@ export interface StudioToolIO {
                                 | "board"
                                 | "site-editor"
                                 | "calendar"
-                                | "experiments"
                                 | "blog"
                                 | "assets"
                                 | "releases"
@@ -6390,7 +6392,6 @@ export interface StudioToolIO {
                                 | "e2e"
                                 | "analytics"
                                 | "cdn"
-                                | "automations"
                               )[]
                             | null
                             | undefined;
@@ -6440,6 +6441,8 @@ export interface StudioToolIO {
               sidebarViews?:
                 | (
                     | "context"
+                    | "automations"
+                    | "experiments"
                     | "overview"
                     | "monitor"
                     | "plan"
@@ -6447,7 +6450,6 @@ export interface StudioToolIO {
                     | "board"
                     | "site-editor"
                     | "calendar"
-                    | "experiments"
                     | "blog"
                     | "assets"
                     | "releases"
@@ -6455,7 +6457,6 @@ export interface StudioToolIO {
                     | "e2e"
                     | "analytics"
                     | "cdn"
-                    | "automations"
                   )[]
                 | null
                 | undefined;
@@ -6463,6 +6464,8 @@ export interface StudioToolIO {
               sidebarViewsSeen?:
                 | (
                     | "context"
+                    | "automations"
+                    | "experiments"
                     | "overview"
                     | "monitor"
                     | "plan"
@@ -6470,7 +6473,6 @@ export interface StudioToolIO {
                     | "board"
                     | "site-editor"
                     | "calendar"
-                    | "experiments"
                     | "blog"
                     | "assets"
                     | "releases"
@@ -6478,7 +6480,6 @@ export interface StudioToolIO {
                     | "e2e"
                     | "analytics"
                     | "cdn"
-                    | "automations"
                   )[]
                 | null
                 | undefined;
@@ -6616,6 +6617,8 @@ export interface StudioToolIO {
                       sidebarViews?:
                         | (
                             | "context"
+                            | "automations"
+                            | "experiments"
                             | "overview"
                             | "monitor"
                             | "plan"
@@ -6623,7 +6626,6 @@ export interface StudioToolIO {
                             | "board"
                             | "site-editor"
                             | "calendar"
-                            | "experiments"
                             | "blog"
                             | "assets"
                             | "releases"
@@ -6631,7 +6633,6 @@ export interface StudioToolIO {
                             | "e2e"
                             | "analytics"
                             | "cdn"
-                            | "automations"
                           )[]
                         | null
                         | undefined;
@@ -6681,6 +6682,8 @@ export interface StudioToolIO {
           sidebarViews?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -6688,7 +6691,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -6696,7 +6698,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -6704,6 +6705,8 @@ export interface StudioToolIO {
           sidebarViewsSeen?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -6711,7 +6714,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -6719,7 +6721,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -6879,6 +6880,8 @@ export interface StudioToolIO {
                       sidebarViews?:
                         | (
                             | "context"
+                            | "automations"
+                            | "experiments"
                             | "overview"
                             | "monitor"
                             | "plan"
@@ -6886,7 +6889,6 @@ export interface StudioToolIO {
                             | "board"
                             | "site-editor"
                             | "calendar"
-                            | "experiments"
                             | "blog"
                             | "assets"
                             | "releases"
@@ -6894,7 +6896,6 @@ export interface StudioToolIO {
                             | "e2e"
                             | "analytics"
                             | "cdn"
-                            | "automations"
                           )[]
                         | null
                         | undefined;
@@ -6944,6 +6945,8 @@ export interface StudioToolIO {
           sidebarViews?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -6951,7 +6954,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -6959,7 +6961,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -6967,6 +6968,8 @@ export interface StudioToolIO {
           sidebarViewsSeen?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -6974,7 +6977,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -6982,7 +6984,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -7751,7 +7752,7 @@ export interface StudioToolIO {
         | "failed"
         | "completed"
         | undefined;
-      kind?: "task" | "chat" | "automation" | undefined;
+      kind?: "chat" | "task" | "automation" | undefined;
       limit?: number | undefined;
     };
     output: {
@@ -7763,7 +7764,7 @@ export interface StudioToolIO {
         orgSlug: string;
         title: string;
         status: string;
-        kind: "task" | "chat" | "automation";
+        kind: "chat" | "task" | "automation";
         failureKind: string | null;
         failureReason: string | null;
         lastError: string | null;
@@ -8299,7 +8300,7 @@ export interface StudioToolIO {
     input: {
       name: string;
       virtual_mcp_id: string;
-      messages:
+      messages?:
         | string
         | {
             [x: string]: unknown;
@@ -8307,7 +8308,15 @@ export interface StudioToolIO {
             parts: Record<string, unknown>[];
             id?: string | undefined;
             metadata?: unknown;
-          }[];
+          }[]
+        | undefined;
+      tool_call?:
+        | {
+            connection_id: string;
+            tool: string;
+            arguments?: Record<string, unknown> | undefined;
+          }
+        | undefined;
       models?:
         | {
             [x: string]: unknown;
@@ -8335,6 +8344,11 @@ export interface StudioToolIO {
         updated_at: string;
         virtual_mcp_id: string;
         system_key: string | null;
+        tool_call: {
+          connection_id: string;
+          tool: string;
+          arguments: Record<string, unknown>;
+        } | null;
         messages: unknown;
         models: unknown;
         tools: string[] | null;
@@ -8352,10 +8366,8 @@ export interface StudioToolIO {
             | "board_pr_merged"
             | "chat_pr_opened"
             | "card_mention"
-            | "jira_transition"
             | "github_pull_request"
             | "alert_opened"
-            | "channel_message"
             | "channel_trigger";
           cron_expression: string | null;
           connection_id: string | null;
@@ -8388,6 +8400,7 @@ export interface StudioToolIO {
         nearest_next_run_at: string | null;
         virtual_mcp_id: string;
         system_key: string | null;
+        tool_call: { connection_id: string; tool: string } | null;
         board_triggers: {
           type:
             | "board_column_transition"
@@ -8424,6 +8437,13 @@ export interface StudioToolIO {
       tools?: string[] | null | undefined;
       maxAgentSteps?: number | null | undefined;
       temperature?: number | undefined;
+      tool_call?:
+        | {
+            connection_id: string;
+            tool: string;
+            arguments?: Record<string, unknown> | undefined;
+          }
+        | undefined;
     };
     output: { id: string; name: string; active: boolean; updated_at: string };
   };
@@ -8441,10 +8461,8 @@ export interface StudioToolIO {
         | "board_pr_merged"
         | "chat_pr_opened"
         | "card_mention"
-        | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_message"
         | "channel_trigger";
       cron_expression?: string | undefined;
       connection_id?: string | undefined;
@@ -8462,14 +8480,12 @@ export interface StudioToolIO {
         | "post_deploy_validation"
         | "archived"
         | undefined;
-      jira_status?: string | undefined;
       from?:
         | { kind: "any" }
         | { kind: "earlier" }
         | { kind: "later" }
         | { kind: "statuses"; statuses: string[] }
         | undefined;
-      channel_message?: Record<string, unknown> | undefined;
     };
     output: {
       id: string;
@@ -8484,14 +8500,11 @@ export interface StudioToolIO {
         | "board_pr_merged"
         | "chat_pr_opened"
         | "card_mention"
-        | "jira_transition"
         | "github_pull_request"
         | "alert_opened"
-        | "channel_message"
         | "channel_trigger";
       created_at: string;
       webhook?: { url: string; token: string } | null | undefined;
-      trigger_ids?: string[] | undefined;
     };
   };
   AUTOMATION_TRIGGER_REMOVE: {
@@ -8604,6 +8617,8 @@ export interface StudioToolIO {
                       sidebarViews?:
                         | (
                             | "context"
+                            | "automations"
+                            | "experiments"
                             | "overview"
                             | "monitor"
                             | "plan"
@@ -8611,7 +8626,6 @@ export interface StudioToolIO {
                             | "board"
                             | "site-editor"
                             | "calendar"
-                            | "experiments"
                             | "blog"
                             | "assets"
                             | "releases"
@@ -8619,7 +8633,6 @@ export interface StudioToolIO {
                             | "e2e"
                             | "analytics"
                             | "cdn"
-                            | "automations"
                           )[]
                         | null
                         | undefined;
@@ -8669,6 +8682,8 @@ export interface StudioToolIO {
           sidebarViews?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -8676,7 +8691,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -8684,7 +8698,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -8692,6 +8705,8 @@ export interface StudioToolIO {
           sidebarViewsSeen?:
             | (
                 | "context"
+                | "automations"
+                | "experiments"
                 | "overview"
                 | "monitor"
                 | "plan"
@@ -8699,7 +8714,6 @@ export interface StudioToolIO {
                 | "board"
                 | "site-editor"
                 | "calendar"
-                | "experiments"
                 | "blog"
                 | "assets"
                 | "releases"
@@ -8707,7 +8721,6 @@ export interface StudioToolIO {
                 | "e2e"
                 | "analytics"
                 | "cdn"
-                | "automations"
               )[]
             | null
             | undefined;
@@ -9096,7 +9109,7 @@ export interface StudioToolIO {
     };
   };
   AI_CREDITS_INVOICE_TOPUP: {
-    input: { creditCents: 10000 | 2000 | 5000 | 25000 };
+    input: { creditCents: 10000 | 2000 | 25000 | 5000 };
     output: { creditCents: number; priceCents: number; feePercent: number };
   };
   CODEX_SUBSCRIPTION_CONNECT: {
@@ -9380,6 +9393,22 @@ export interface StudioToolIO {
       listingError?: "access_denied" | undefined;
     };
   };
+  FILE_VTEX_MEDIA_LIST: {
+    input: {
+      projectId: string;
+      cursor?: string | null | undefined;
+      search?: string | null | undefined;
+    };
+    output: {
+      items: {
+        key: string;
+        size: number;
+        lastModified: string | null;
+        publicUrl: string;
+      }[];
+      nextCursor: string | null;
+    };
+  };
   FILE_OBJECT_DELETE: {
     input: { configId: string; key: string };
     output: { success: true };
@@ -9487,118 +9516,6 @@ export interface StudioToolIO {
             unchanged: number;
           }
         | { id: string; volume: string; error: string };
-    };
-  };
-  JIRA_INTEGRATION_GET: {
-    input: { [x: string]: never };
-    output: {
-      integration: {
-        id: string;
-        siteUrl: string;
-        email: string;
-        boardId: string | null;
-        boardName: string | null;
-        webhookSecret: string;
-        enabled: boolean;
-        createdAt: string;
-      } | null;
-      webhookSigningSecret: string | null;
-    };
-  };
-  JIRA_INTEGRATION_UPSERT: {
-    input: {
-      siteUrl?: string | undefined;
-      email?: string | undefined;
-      apiToken?: string | undefined;
-      boardId?: string | null | undefined;
-      boardName?: string | null | undefined;
-      enabled?: boolean | undefined;
-    };
-    output: {
-      integration: {
-        id: string;
-        siteUrl: string;
-        email: string;
-        boardId: string | null;
-        boardName: string | null;
-        webhookSecret: string;
-        enabled: boolean;
-        createdAt: string;
-      };
-    };
-  };
-  JIRA_INTEGRATION_DELETE: {
-    input: { [x: string]: never };
-    output: { deleted: boolean };
-  };
-  JIRA_BOARDS_LIST: {
-    input: { query?: string | undefined };
-    output: {
-      boards: {
-        id: number;
-        name: string;
-        type: string;
-        projectKey?: string | undefined;
-        projectName?: string | undefined;
-      }[];
-      truncated: boolean;
-    };
-  };
-  JIRA_BOARD_COLUMNS_LIST: {
-    input: { boardId: string };
-    output: { columns: { name: string; statuses: string[] }[] };
-  };
-  JIRA_AUTOMATION_LIST: {
-    input: { [x: string]: never };
-    output: {
-      automations: {
-        automationId: string;
-        jiraStatus: string;
-        from:
-          | { kind: "any" }
-          | { kind: "earlier" }
-          | { kind: "later" }
-          | { kind: "statuses"; statuses: string[] };
-        prompt: string | null;
-        active: boolean;
-      }[];
-    };
-  };
-  JIRA_AUTOMATION_UPSERT: {
-    input: {
-      jiraStatus: string;
-      from?:
-        | { kind: "any" }
-        | { kind: "earlier" }
-        | { kind: "later" }
-        | { kind: "statuses"; statuses: string[] }
-        | undefined;
-      prompt?: string | null | undefined;
-    };
-    output: {
-      automation: {
-        automationId: string;
-        jiraStatus: string;
-        from:
-          | { kind: "any" }
-          | { kind: "earlier" }
-          | { kind: "later" }
-          | { kind: "statuses"; statuses: string[] };
-        prompt: string | null;
-        active: boolean;
-      };
-    };
-  };
-  JIRA_RUN_START: {
-    input: {
-      automationId: string;
-      issueKey: string;
-      together?: boolean | undefined;
-    };
-    output: {
-      started: { issueKey: string; issueUrl: string }[];
-      failed: { issueKey: string; error: string }[];
-      unreadable: string[];
     };
   };
   JIRA_ISSUE_GET: {
@@ -10533,7 +10450,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "internal" | "public" | "private" | null;
+        visibility: "public" | "internal" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;
@@ -10559,7 +10476,7 @@ export interface StudioToolIO {
         externalId: string;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "internal" | "public" | "private";
+        visibility: "public" | "internal" | "private";
         description: string | null;
         updatedAt: string | null;
       }[];
@@ -10579,7 +10496,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "internal" | "public" | "private" | null;
+        visibility: "public" | "internal" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;
@@ -10600,7 +10517,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "internal" | "public" | "private" | null;
+        visibility: "public" | "internal" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;
@@ -10625,7 +10542,7 @@ export interface StudioToolIO {
         externalId: string | null;
         defaultBranch: string | null;
         webUrl: string;
-        visibility: "internal" | "public" | "private" | null;
+        visibility: "public" | "internal" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
         createdAt: string;

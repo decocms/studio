@@ -494,7 +494,8 @@ export const JIRA_ISSUE_CREATE = defineTool({
         ? pickIssue(runKeys, requested)
         : { key: requireIssueKey(requested), inRun: false };
       if (relatesTo.includes(picked.key)) continue;
-      if (!picked.inRun) await assertOnBoard(ctx, client, integration, picked.key);
+      if (!picked.inRun)
+        await assertOnBoard(ctx, client, integration, picked.key);
       relatesTo.push(picked.key);
     }
 
