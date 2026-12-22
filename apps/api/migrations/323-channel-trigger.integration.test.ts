@@ -45,11 +45,13 @@ describe("migration 323 — channel_message triggers become channel_trigger", ()
       models: "{}",
       virtual_mcp_id: "vir_org_1",
     });
-    return automations.addTrigger({
-      automation_id: automation.id,
-      type: "channel_message",
-      params,
-    });
+    // The retired type, as the release before 323 stored it.
+    const id = crypto.randomUUID();
+    await sql`INSERT INTO automation_triggers (id, automation_id, type, params)
+      VALUES (${id}, ${automation.id}, 'channel_message', ${params})`.execute(
+      database.db,
+    );
+    return { id, automation_id: automation.id };
   };
 
   const migrate = () => up323(database.db as unknown as Kysely<unknown>);

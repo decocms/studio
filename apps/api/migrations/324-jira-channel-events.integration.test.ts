@@ -87,19 +87,15 @@ describe("migration 324 — Jira's channel events", () => {
       statuses?: string[];
     },
   ) => {
-    const { id } = await automation(org);
-    const trigger = await automations.addTrigger({
-      automation_id: id,
-      type: "jira_transition",
-      column_key: status,
-      from_kind: from.kind,
-      from_statuses: from.statuses ?? [],
-    });
-    await sql`UPDATE automation_triggers
-      SET last_run_at = '2026-11-10T19:20:05.000Z',
-          created_at = '2026-01-02T00:00:00.000Z'
-      WHERE id = ${trigger.id}`.execute(database.db);
-    return trigger;
+    const { id: automationId } = await automation(org);
+    // The retired type, as the release before 324 stored it.
+    const id = crypto.randomUUID();
+    await sql`INSERT INTO automation_triggers (id, automation_id, type,
+        column_key, from_kind, from_statuses, last_run_at, created_at)
+      VALUES (${id}, ${automationId}, 'jira_transition', ${status},
+        ${from.kind}, ${from.statuses ?? []}, '2026-11-10T19:20:05.000Z',
+        '2026-01-02T00:00:00.000Z')`.execute(database.db);
+    return { id, automation_id: automationId };
   };
 
   const messageTrigger = async (connectionId: string) => {
@@ -155,11 +151,11 @@ describe("migration 324 — Jira's channel events", () => {
 
   it("moves 323's copy of a channel_message on a Jira connection too", async () => {
     const { id } = await automation("org_1");
-    await automations.addTrigger({
-      automation_id: id,
-      type: "channel_message",
-      params: JSON.stringify({ connection_ids: [jiraConnection, whatsapp] }),
-    });
+    await sql`INSERT INTO automation_triggers (id, automation_id, type, params)
+      VALUES (${crypto.randomUUID()}, ${id}, 'channel_message',
+        ${JSON.stringify({ connection_ids: [jiraConnection, whatsapp] })})`.execute(
+      database.db,
+    );
     await up323(database.db as unknown as Kysely<unknown>);
     await migrate();
     const copies = await database.db

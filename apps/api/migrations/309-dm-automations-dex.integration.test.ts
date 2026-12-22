@@ -148,11 +148,13 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       });
     }
     if (legacy) {
-      await automations.addTrigger({
-        automation_id: automation.id,
-        type: "channel_message",
-        params: JSON.stringify({ connection_ids: [channel], ...config }),
-      });
+      // The retired type, as the release before 323 stored it.
+      await sql`INSERT INTO automation_triggers (id, automation_id, type,
+          params)
+        VALUES (${crypto.randomUUID()}, ${automation.id}, 'channel_message',
+          ${JSON.stringify({ connection_ids: [channel], ...config })})`.execute(
+        database.db,
+      );
     }
     return automation.id;
   };
