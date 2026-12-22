@@ -256,9 +256,9 @@ describe("migration 325 — retire the legacy triggers", () => {
       const second = await legacyRow(params);
       await migrate();
       for (const row of [first, second]) {
-        expect(
-          await trigger(copiedTriggerId(row.id, whatsapp)),
-        ).toMatchObject({ automation_id: row.automationId });
+        expect(await trigger(copiedTriggerId(row.id, whatsapp))).toMatchObject({
+          automation_id: row.automationId,
+        });
       }
     });
 
