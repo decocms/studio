@@ -373,6 +373,11 @@ export const withFinalTextAnswer = (
     .split(finalTextSpeaks(connectionId, chat))
     .join(onlyToolsSpeak(connectionId, chat));
 
+/** How Dex reaches a founder more than 24 hours after their last message:
+ *  only in one of the number's templates, which send_message takes. */
+const DM_TEMPLATES_NOTE =
+  'More than 24 hours after the founder\'s last message, WhatsApp delivers only an approved template: send_message then takes "template", the one that fits what you are saying: "dex_daily" for the day\'s idea or improvement for their site, "dex_update" for news about something already done for them (a change went live, a PR was merged, a build finished), "dex_follow_up" only to pick up something you both agreed on that is still open. "text" is then only the middle of the message, one paragraph: no greeting ("Bom dia", "Oi", their name), no sign-off and no closing question or choices, since the template already opens and closes it. Sent without one there, nothing goes and the error says which fits: send it again with that template, once.';
+
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
  * and doesn't change between turns, sent with every turn. Dex's
@@ -389,6 +394,7 @@ function dmSystemMessage(
     `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
+    DM_TEMPLATES_NOTE,
     `${howToAnswer(connectionId, chat)} For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,
   ].join("\n\n");
   return { role: "system", parts: [{ type: "text", text }] };
