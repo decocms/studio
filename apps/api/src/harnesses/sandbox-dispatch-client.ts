@@ -1099,6 +1099,7 @@ export async function* dispatchWithContinuation(args: {
   // `attempt` counts provisioning dispatches only; a re-attach is not one.
   for (let attempt = 1; ; ) {
     let progressed = false;
+    const startedAt = Date.now();
     try {
       for await (const chunk of args.dispatchOnce(
         resume,
@@ -1152,14 +1153,19 @@ export async function* dispatchWithContinuation(args: {
         err instanceof SandboxUnreachableError ? err.silentSince : undefined;
       // Restarting the sandbox did not help, so a new one gets an attempt of
       // its own. Only a provider that restarts reports it.
-      const replace =
-        silentSince !== undefined &&
-        !progressed &&
-        args.recovered?.() === "restarted";
+      const replace = !progressed && args.recovered?.() === "restarted";
+      // A silent stream, or an attempt that got nothing out of the sandbox at
+      // all — a VM still waking times out the env push, then goes silent on the
+      // next dispatch. Without the restart there, the no-progress budget ran
+      // out before the restart was ever tried. Since when the sandbox has been
+      // failing us: the silence, or the start of the attempt that got nothing.
       recover =
-        silentSince === undefined
+        silentSince === undefined && progressed
           ? undefined
-          : { step: replace ? "replace" : "restart", silentSince };
+          : {
+              step: replace ? "replace" : "restart",
+              silentSince: silentSince ?? startedAt,
+            };
       const infra =
         err instanceof SandboxUnreachableError
           ? ((await args
