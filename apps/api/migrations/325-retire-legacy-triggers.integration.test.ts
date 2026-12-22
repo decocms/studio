@@ -249,6 +249,19 @@ describe("migration 325 — retire the legacy triggers", () => {
       ]);
     });
 
+    it("copies two missed rows on one connection: a copy made here isn't the org's trigger", async () => {
+      const whatsapp = await connection("whatsapp", "+550000000004");
+      const params = JSON.stringify({ connection_ids: [whatsapp] });
+      const first = await legacyRow(params);
+      const second = await legacyRow(params);
+      await migrate();
+      for (const row of [first, second]) {
+        expect(
+          await trigger(copiedTriggerId(row.id, whatsapp)),
+        ).toMatchObject({ automation_id: row.automationId });
+      }
+    });
+
     it("copies nothing where the org already has a conversation trigger on the connection, and deletes a row that doesn't parse", async () => {
       const whatsapp = await connection("whatsapp", "+550000000003");
       const { id: other } = await automation();

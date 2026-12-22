@@ -73,12 +73,23 @@ async function hasConversationTrigger(
   });
 }
 
-async function copyMissed(
+interface MissedCopy {
+  legacyId: string;
+  copyId: string;
+  connectionId: string;
+  eventType: string;
+  params: string;
+}
+
+/** The copies 323 would have made of a row it missed. Decided before any is
+ *  made, so one made here doesn't count as the org's conversation trigger. */
+async function missedCopies(
   db: Kysely<unknown>,
   row: { id: string; organization_id: string; params: string | null },
-): Promise<void> {
+): Promise<MissedCopy[]> {
   const copies = legacyCopies(row.params);
-  if (!copies) return;
+  if (!copies) return [];
+  const missed: MissedCopy[] = [];
   for (const connectionId of copies.connectionIds) {
     const copyId = copiedTriggerId(row.id, connectionId);
     const { rows: existing } = await sql<{ id: string }>`
@@ -90,15 +101,15 @@ async function copyMissed(
     }
     const eventType = await conversationalEventOf(db, connectionId);
     if (!eventType) continue;
-    await sql`
-      INSERT INTO automation_triggers (id, automation_id, type,
-        connection_id, event_type, params, last_run_at, created_at)
-      SELECT ${copyId}, automation_id, ${TYPE}, ${connectionId},
-        ${eventType}, ${copies.params}, last_run_at, created_at
-      FROM automation_triggers WHERE id = ${row.id}
-      ON CONFLICT (id) DO NOTHING
-    `.execute(db);
+    missed.push({
+      legacyId: row.id,
+      copyId,
+      connectionId,
+      eventType,
+      params: copies.params,
+    });
   }
+  return missed;
 }
 
 async function repoint(
@@ -160,7 +171,18 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       JOIN automations a ON a.id = t.automation_id
      WHERE t.type = ${LEGACY_TYPE}
   `.execute(db);
-  for (const row of rows) await copyMissed(db, row);
+  const missed: MissedCopy[] = [];
+  for (const row of rows) missed.push(...(await missedCopies(db, row)));
+  for (const copy of missed) {
+    await sql`
+      INSERT INTO automation_triggers (id, automation_id, type,
+        connection_id, event_type, params, last_run_at, created_at)
+      SELECT ${copy.copyId}, automation_id, ${TYPE}, ${copy.connectionId},
+        ${copy.eventType}, ${copy.params}, last_run_at, created_at
+      FROM automation_triggers WHERE id = ${copy.legacyId}
+      ON CONFLICT (id) DO NOTHING
+    `.execute(db);
+  }
   for (const row of rows) await repoint(db, row);
   await sql`
     DELETE FROM automation_triggers WHERE type = ${LEGACY_TYPE}
