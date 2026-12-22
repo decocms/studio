@@ -298,4 +298,45 @@ export const automations = {
   "automations.setupRequired.description":
     "Automações ainda não estão disponíveis. Por favor, conclua a configuração do MCP Studio primeiro.",
   "automations.setupRequired.goToSetup": "Ir para configuração",
+  "automations.addStarterPopover.channelEvent": "Num evento de canal",
+  "automations.channelTriggerDialog.title": "Num evento de canal",
+  "automations.channelTriggerDialog.description":
+    "Inicia esta automação quando uma das suas conexões de canal recebe um evento.",
+  "automations.channelTriggerDialog.connection": "Canal",
+  "automations.channelTriggerDialog.connectionPlaceholder":
+    "Escolha uma conexão de canal",
+  "automations.channelTriggerDialog.noConnections":
+    "Nenhuma conexão de canal ainda. Conecte uma em Canais.",
+  "automations.channelTriggerDialog.connectionsFailed":
+    "Não foi possível carregar as conexões de canal. Feche e tente de novo.",
+  "automations.channelTriggerDialog.event": "Evento",
+  "automations.channelTriggerDialog.noEvents":
+    "Esta conexão não tem eventos para iniciar.",
+  "automations.channelTriggerDialog.conversation": "Conversa",
+  "automations.channelTriggerDialog.conversationHelp":
+    "As mensagens são agrupadas por conversa e esperam uma pausa; cada conversa ganha seu próprio chat.",
+  "automations.channelTriggerDialog.conversationAlwaysOn":
+    "Sempre ligado por enquanto. Uma execução por evento, sem conversa, vem depois.",
+  "automations.channelTriggerDialog.addressed": "Quais mensagens",
+  "automations.channelTriggerDialog.addressedAll":
+    "Mensagens diretas, menções e respostas",
+  "automations.channelTriggerDialog.addressedMentions":
+    "Só menções e respostas",
+  "automations.channelTriggerDialog.conversations": "Conversas",
+  "automations.channelTriggerDialog.conversationsPlaceholder":
+    "Todas as conversas",
+  "automations.channelTriggerDialog.quiet": "Esperar após a última mensagem",
+  "automations.channelTriggerDialog.perMinute":
+    "Mensagens por conversa por minuto",
+  "automations.channelTriggerDialog.maxAge":
+    "Ignorar mensagens mais antigas que",
+  "automations.channelTriggerDialog.seconds": "segundos",
+  "automations.channelTriggerDialog.minutes": "minutos",
+  "automations.channelTriggerDialog.cancel": "Cancelar",
+  "automations.channelTriggerDialog.add": "Adicionar acionador",
+  "automations.triggerCard.channelConversation": "Conversa",
+  "automations.triggerCard.channelMentionsOnly": "Só menções e respostas",
+  "automations.triggerCard.channelConversationsOne": "1 conversa",
+  "automations.triggerCard.channelConversations": "{count} conversas",
+  "automations.triggerCard.channelConnectionMissing": "Conexão não encontrada",
 } satisfies Record<keyof typeof automationsEn, string>;

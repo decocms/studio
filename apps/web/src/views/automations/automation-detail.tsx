@@ -455,6 +455,7 @@ export function SettingsTab({
             </span>
             <AddStarterPopover
               automationId={automationId}
+              channelEvents={!automation.tool_call}
               open={starterOpen}
               onOpenChange={setStarterOpen}
               onCustomSelect={() => {

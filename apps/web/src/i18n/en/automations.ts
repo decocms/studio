@@ -280,4 +280,44 @@ export const automations = {
   "automations.setupRequired.description":
     "Automations are not available yet. Please complete the MCP Studio setup first.",
   "automations.setupRequired.goToSetup": "Go to setup",
+  "automations.addStarterPopover.channelEvent": "On a channel event",
+  "automations.channelTriggerDialog.title": "On a channel event",
+  "automations.channelTriggerDialog.description":
+    "Start this automation when one of your channel connections receives an event.",
+  "automations.channelTriggerDialog.connection": "Channel",
+  "automations.channelTriggerDialog.connectionPlaceholder":
+    "Pick a channel connection",
+  "automations.channelTriggerDialog.noConnections":
+    "No channel connections yet. Connect one in Channels.",
+  "automations.channelTriggerDialog.connectionsFailed":
+    "Couldn't load the channel connections. Close and try again.",
+  "automations.channelTriggerDialog.event": "Event",
+  "automations.channelTriggerDialog.noEvents":
+    "This connection has no events to start on.",
+  "automations.channelTriggerDialog.conversation": "Conversation",
+  "automations.channelTriggerDialog.conversationHelp":
+    "Messages are grouped by conversation and wait for a pause; each conversation gets its own chat.",
+  "automations.channelTriggerDialog.conversationAlwaysOn":
+    "Always on for now. One run per event, without a conversation, comes later.",
+  "automations.channelTriggerDialog.addressed": "Which messages",
+  "automations.channelTriggerDialog.addressedAll":
+    "Direct messages, mentions and replies",
+  "automations.channelTriggerDialog.addressedMentions":
+    "Only mentions and replies",
+  "automations.channelTriggerDialog.conversations": "Conversations",
+  "automations.channelTriggerDialog.conversationsPlaceholder":
+    "All conversations",
+  "automations.channelTriggerDialog.quiet": "Wait after the last message",
+  "automations.channelTriggerDialog.perMinute":
+    "Messages per conversation per minute",
+  "automations.channelTriggerDialog.maxAge": "Ignore messages older than",
+  "automations.channelTriggerDialog.seconds": "seconds",
+  "automations.channelTriggerDialog.minutes": "minutes",
+  "automations.channelTriggerDialog.cancel": "Cancel",
+  "automations.channelTriggerDialog.add": "Add starter",
+  "automations.triggerCard.channelConversation": "Conversation",
+  "automations.triggerCard.channelMentionsOnly": "Only mentions and replies",
+  "automations.triggerCard.channelConversationsOne": "1 conversation",
+  "automations.triggerCard.channelConversations": "{count} conversations",
+  "automations.triggerCard.channelConnectionMissing": "Connection not found",
 } as const;
