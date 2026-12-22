@@ -359,6 +359,21 @@ export interface OrderMonitorForecastTable {
 }
 
 /** Something a detector saw, open until a person or an agent acks it (migration 265). */
+/** The worker memory sweep's last verdict per site (migration 326). */
+export interface WorkerMemoryStateTable {
+  organization_id: string;
+  site_id: string;
+  status: string;
+  since: ColumnType<Date, Date, Date>;
+  hour: ColumnType<Date, Date, Date>;
+  prev_status: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  alert_id: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
 export interface AlertTable {
   id: string;
   organization_id: string;
@@ -3377,6 +3392,7 @@ export interface Database {
   order_monitor_state: OrderMonitorStateTable;
   order_monitor_forecasts: OrderMonitorForecastTable;
   alerts: AlertTable;
+  worker_memory_state: WorkerMemoryStateTable;
   channel_accounts: ChannelAccountTable;
   channel_account_claims: ChannelAccountClaimTable;
   channel_account_provisional_users: ChannelAccountProvisionalUserTable;

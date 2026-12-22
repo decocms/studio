@@ -143,6 +143,30 @@ export class AlertStorage {
     return row ? this.byId(input.organizationId, row.id) : null;
   }
 
+  /** The org's alert, acked or not; null when it has none by that id. */
+  async get(organizationId: string, id: string): Promise<Alert | null> {
+    return this.byId(organizationId, id);
+  }
+
+  /**
+   * Rewrites an alert in place: an incident that escalates keeps its one
+   * card (and the email and automation it already set off) instead of
+   * opening another. `created_at`, the ack and `emailed_at` stay as they were.
+   */
+  async rewrite(
+    organizationId: string,
+    id: string,
+    patch: { rule: string; title: string; body: string; link: string | null },
+  ): Promise<Alert | null> {
+    await this.db
+      .updateTable("alerts")
+      .set(patch)
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", id)
+      .execute();
+    return this.byId(organizationId, id);
+  }
+
   /** The alerts `source` opened on `subjectId` after `since`, still unacked. */
   async openSince(
     organizationId: string,

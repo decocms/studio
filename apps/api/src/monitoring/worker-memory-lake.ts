@@ -1,9 +1,9 @@
 /**
  * What the worker memory sweep reads from `customer_lake.worker_memory_hourly`:
- * the org's sites with recent Worker traffic, and one site's overflow counts
- * for the judged hour and the hour before it (to alert on the crossing, not
- * every hour an incident lasts). Runs as the org's own lake user, so the row
- * policy keeps it to the org's sites.
+ * the org's sites with recent Worker traffic, and one site's overflow count
+ * for the judged hour (whether an incident is new or goes on is kept in
+ * `worker_memory_state`, not read back from the hour before). Runs as the
+ * org's own lake user, so the row policy keeps it to the org's sites.
  *
  * The table is populated by the Cloudflare → lake ingestion (a later PR). Until
  * then the sweep is gated off (`workerMemoryMonitorEnabled`), so this never
@@ -20,14 +20,11 @@ const SITES_SQL = `
   WHERE hour >= ${AT} - INTERVAL 1 DAY AND hour < ${AT}
   GROUP BY site_id`;
 
-// The judged hour and the one before it, keyed by how many hours back they are.
-const HOURS_SQL = `
-  SELECT dateDiff('hour', hour, ${START}) AS hours_ago,
-    sum(overflows) AS overflows, sum(requests) AS requests
+// The judged hour.
+const HOUR_SQL = `
+  SELECT sum(overflows) AS overflows, sum(requests) AS requests
   FROM customer_lake.worker_memory_hourly FINAL
-  WHERE site_id = {site:String}
-    AND hour <= ${START} AND hour >= ${START} - INTERVAL 1 HOUR
-  GROUP BY hours_ago`;
+  WHERE site_id = {site:String} AND hour = ${START}`;
 
 const NEWEST_SQL = `
   SELECT toUnixTimestamp(max(hour)) AS newest FROM customer_lake.worker_memory_hourly
@@ -81,23 +78,18 @@ export interface MemoryHour {
   requests: number;
 }
 
-/** The judged hour's overflow count and requests, and the hour before it. */
-export async function loadMemoryHours(
+/** The judged hour's overflow count and requests; zero when it has no row. */
+export async function loadMemoryHour(
   organizationId: string,
   siteId: string,
   hourStart: Date,
-): Promise<{ now: MemoryHour; before: MemoryHour }> {
-  const rows = await queryCustomerLake(organizationId, HOURS_SQL, {
+): Promise<MemoryHour> {
+  const [row] = await queryCustomerLake(organizationId, HOUR_SQL, {
     start: toLake(hourStart),
     site: siteId,
   });
-  const by = new Map<number, MemoryHour>();
-  for (const r of rows) {
-    by.set(Number(r.hours_ago), {
-      overflows: Number(r.overflows),
-      requests: Number(r.requests),
-    });
-  }
-  const zero: MemoryHour = { overflows: 0, requests: 0 };
-  return { now: by.get(0) ?? zero, before: by.get(1) ?? zero };
+  return {
+    overflows: Number(row?.overflows ?? 0),
+    requests: Number(row?.requests ?? 0),
+  };
 }

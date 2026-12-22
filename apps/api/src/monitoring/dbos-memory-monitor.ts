@@ -4,10 +4,12 @@
  * sites' last complete hour and open an alert when the hour's `exceededMemory`
  * overflow count crosses a rule's threshold (`worker-memory-alerts.ts`).
  *
- * Keeps no state of its own: the crossing is read from the hour before, and
- * `openOnce` keys the alert on the judged hour, so a replayed tick, the next
- * tick in the same hour, or an ack in between opens it once. An incident that
- * lasts several hours alerts on the hour it starts, not on every hour it lasts.
+ * Each site's status is kept in `worker_memory_state` (`worker-memory-state.ts`),
+ * as the order monitor keeps its rules': an incident gets one card, opened on
+ * the first hour judged over a threshold (even when it was already on before
+ * the sweep first looked), turned critical in place when it gets worse, and
+ * not repeated while it lasts. A replayed tick or the next tick in the same
+ * hour re-judges the hour and finds the card already there.
  *
  * Off unless the customer lake is configured AND `workerMemoryMonitorEnabled`:
  * the lake table is written by the Cloudflare → lake ingestion (a later PR),
@@ -15,11 +17,6 @@
  */
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
-import {
-  WORKER_MEMORY_ALERT_SOURCE,
-  WORKER_MEMORY_RULES,
-  type WorkerMemoryThresholds,
-} from "@decocms/shared/alerts";
 import type { Kysely } from "kysely";
 import type { OpenedAlert } from "@/automations/automation-event-dispatcher";
 import { orgHasFeatureAsUser } from "@/core/plan-feature-gate";
@@ -36,16 +33,14 @@ import { judgedHour, loadOrgTimezone } from "./traffic-lake";
 import { siteNames } from "./traffic-alerts";
 import {
   loadWorkerMemoryThresholds,
-  memoryAlertBody,
   memoryAlertLink,
-  memoryAlertTitle,
 } from "./worker-memory-alerts";
 import {
-  loadMemoryHours,
   listMemorySites,
-  type MemoryHour,
+  loadMemoryHour,
   memoryLakeHasPassed,
 } from "./worker-memory-lake";
+import { memoryStatus, writeMemoryState } from "./worker-memory-state";
 
 // Two minutes off the traffic monitor's ticks, so the two don't stack.
 const MEMORY_MONITOR_CRONTAB = "3,8,13,18,23,28,33,38,43,48,53,58 * * * *";
@@ -72,16 +67,6 @@ function requireDb(): Kysely<Database> {
     );
   }
   return runtime.db;
-}
-
-/** Whether the hour's overflows cross a rule, judged only with enough requests. */
-function crosses(
-  hour: MemoryHour,
-  thresholds: WorkerMemoryThresholds,
-  rule: (typeof WORKER_MEMORY_RULES)[number],
-): boolean {
-  const { threshold, minVolume } = thresholds[rule];
-  return hour.requests >= minVolume && hour.overflows >= threshold;
 }
 
 /** Orgs with a site, each with an owner to read its plan as. */
@@ -120,7 +105,8 @@ async function loadMonitoredOrgs(): Promise<MonitoredOrg[]> {
 
 /**
  * One org's sites, folded to a result — the step body must never throw.
- * `dispatch` is the hour's alerts, opened by this tick or an earlier one.
+ * `dispatch` is the alerts opened for the judged hour, by this tick or an
+ * earlier one; an escalated card was dispatched when it opened.
  */
 async function evaluateOrg(
   { organizationId, slug }: MonitoredOrg,
@@ -151,50 +137,40 @@ async function evaluateOrg(
     let names: Map<string, string> | null = null;
     let opened = 0;
     for (const site of sites) {
-      const { now, before } = await loadMemoryHours(
+      const now = await loadMemoryHour(organizationId, site, hourStart);
+      const status = memoryStatus(now, thresholds);
+      if (status !== "ok") names ??= await siteNames(db, organizationId, sites);
+      const written = await writeMemoryState(db, {
         organizationId,
-        site,
+        siteId: site,
         hourStart,
-      );
-      for (const rule of WORKER_MEMORY_RULES) {
-        if (
-          !crosses(now, thresholds, rule) ||
-          crosses(before, thresholds, rule)
-        ) {
-          continue;
-        }
-        names ??= await siteNames(db, organizationId, sites);
-        const verdict = {
-          hour,
-          overflows: now.overflows,
-          requests: now.requests,
-        };
-        const input = {
-          organizationId,
-          source: WORKER_MEMORY_ALERT_SOURCE,
-          subjectId: site,
-          rule,
-          title: memoryAlertTitle(rule, names.get(site) ?? site, verdict),
-          body: memoryAlertBody(verdict),
-          link: memoryAlertLink(slug, hourStart, timezone),
-          createdAt: hourStart,
-        };
-        const alert = await alerts.openOnce(input);
-        console.log("[memory-monitor] alert", {
+        status,
+        verdict: { hour, overflows: now.overflows, requests: now.requests },
+        place: names?.get(site) ?? site,
+        link: memoryAlertLink(slug, hourStart, timezone),
+      });
+      if (!written) continue;
+      const { prev, alert } = written;
+      if (prev !== status && (status !== "ok" || prev !== null)) {
+        console.log("[memory-monitor] transition", {
           organizationId,
           site,
-          rule,
+          from: prev,
+          to: status,
           hour: hourStart.toISOString(),
           overflows: now.overflows,
           requests: now.requests,
-          opened: !!alert,
+          alert: alert?.id ?? null,
+          opened: written.opened,
+          escalated: written.escalated,
         });
-        if (alert) {
-          opened++;
-          emitAlertsUpdated(organizationId, alert.id);
-        }
-        const ofHour = alert ?? (await alerts.openedAt(input));
-        if (ofHour) dispatch.push(openedAlert(organizationId, ofHour));
+      }
+      if (written.opened) opened++;
+      if ((written.opened || written.escalated) && alert) {
+        emitAlertsUpdated(organizationId, alert.id);
+      }
+      if (alert && alert.createdAt === hourStart.toISOString()) {
+        dispatch.push(openedAlert(organizationId, alert));
       }
     }
     return { organizationId, opened, dispatch };
