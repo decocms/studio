@@ -349,7 +349,7 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
   });
 
   it("leaves any permission off the allowlist to the request page", async () => {
-    for (const permissions of [
+    const offList: Record<string, string[]>[] = [
       { self: ["API_KEY_CREATE"] },
       { self: ["CHANGE_REQUEST_MERGE", "API_KEY_CREATE"] },
       { conn_store: ["CHANGE_REQUEST_MERGE"] },
@@ -357,7 +357,8 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
       { conn_store: ["*"] },
       { self: ["*"] },
       { self: [] },
-    ]) {
+    ];
+    for (const permissions of offList) {
       const id = await request({ permissions });
       const quoted = await offer(chat(PHONES.owner), id);
       for (const text of [GRANT_APPROVE, GRANT_DENY]) {
