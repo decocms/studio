@@ -220,7 +220,7 @@ export const automations = {
   "automations.columnTransitionDialog.add": "Add starter",
   "automations.jiraTransitionDialog.status": "Status",
   "automations.jiraTransitionDialog.noStatuses":
-    "No board is selected on this Jira channel, or its statuses could not be read. Pick its boards under Channels.",
+    "No board is selected on this Jira channel, or its statuses could not be read: only any status is offered. Pick its boards under Channels.",
   "automations.jiraTransitionDialog.origin": "Coming from",
   "automations.jiraTransitionDialog.fromAny": "Any status",
   "automations.jiraTransitionDialog.anyStatus": "Any status",

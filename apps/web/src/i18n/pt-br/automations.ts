@@ -234,7 +234,7 @@ export const automations = {
   "automations.columnTransitionDialog.add": "Adicionar gatilho",
   "automations.jiraTransitionDialog.status": "Status",
   "automations.jiraTransitionDialog.noStatuses":
-    "Nenhum board está selecionado neste canal do Jira, ou não foi possível ler os status. Escolha os boards em Canais.",
+    "Nenhum board está selecionado neste canal do Jira, ou não foi possível ler os status: só dá para escolher qualquer status. Escolha os boards em Canais.",
   "automations.jiraTransitionDialog.origin": "Vindo de",
   "automations.jiraTransitionDialog.fromAny": "Qualquer status",
   "automations.jiraTransitionDialog.anyStatus": "Qualquer status",

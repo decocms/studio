@@ -94,7 +94,6 @@ export function ChannelTriggerDialog({
   const { rule } = useTransitionChoice(
     open && onTransition ? connectionId : null,
     transition,
-    true,
   );
   const result = conversational
     ? conversationParams({
@@ -294,7 +293,6 @@ export function ChannelTriggerDialog({
               connectionId={open ? connectionId : null}
               choice={transition}
               onChange={setTransition}
-              anyStatus
             />
           )}
         </div>
