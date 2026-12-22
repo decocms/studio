@@ -57,11 +57,13 @@ import type {
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { ChannelsStorage } from "@/storage/channels";
-import type { Automation } from "@/storage/types";
+import type { Automation, Thread } from "@/storage/types";
+import { instructionsHashOf } from "@/storage/threads";
 import {
+  currentDmInstructions,
+  dexLibraryFiles,
   dmInstructions,
   isDexDmTrigger,
-  withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
 import {
   CONVERSATIONAL_EVENT_TYPES,
@@ -88,6 +90,12 @@ import {
   resolveAutomationModel,
 } from "./dbos-workflow";
 import type { StudioContextFactory } from "./fire";
+import {
+  type InstructionFileRef,
+  type InstructionsTurn,
+  instructionFiles,
+  instructionsTurn,
+} from "./turn-instructions";
 
 /** Messages one turn carries; the rest go in the next one. */
 const TURN_MESSAGES = 50;
@@ -182,6 +190,31 @@ async function onlyChannelTurnRuns(threadId: string): Promise<boolean> {
     running?.status === "running" &&
     running.messageId.startsWith(TURN_ID_PREFIX)
   );
+}
+
+/**
+ * The instruction files' text when they changed since the thread's last
+ * turn got them (`turn-instructions.ts`). A failure to read them is logged
+ * and the turn goes without them; the next turn tries again.
+ */
+async function currentInstructions(
+  ctx: StudioContext,
+  automation: Pick<Automation, "id" | "created_by">,
+  thread: Pick<Thread, "id" | "metadata">,
+  refs: () => Promise<InstructionFileRef[]>,
+): Promise<InstructionsTurn | null> {
+  try {
+    return await instructionsTurn(
+      await instructionFiles(ctx.db, await refs(), automation.created_by),
+      instructionsHashOf(thread.metadata),
+    );
+  } catch (err) {
+    console.error(
+      `[automations] automation ${automation.id}: instruction files not read for thread ${thread.id}; the turn goes without them`,
+      err,
+    );
+    return null;
+  }
 }
 
 type TurnOutcome =
@@ -352,7 +385,7 @@ export async function deliverTurn(
               part.type === "text"
                 ? {
                     ...part,
-                    text: withFinalTextAnswer(
+                    text: currentDmInstructions(
                       part.text,
                       segment.connectionId,
                       segment.conversationId,
@@ -366,14 +399,30 @@ export async function deliverTurn(
   const instruction = firstTurn
     ? textParts(base.messages.find((m) => m.role !== "system")?.parts ?? [])
     : [];
-  const parts = segmentTurnParts({
-    instruction,
-    connectionId: segment.connectionId,
-    conversationId: segment.conversationId,
-    segmentKey: segment.segmentKey,
-    messages: await turnMessages(rt, automation, config, messages),
-    finalTextAnswers: dexDm,
-  });
+  const current = await currentInstructions(
+    ctx,
+    automation,
+    thread,
+    async () => [
+      ...(config.instruction_files ?? []).map((path) => ({
+        organizationId: automation.organization_id,
+        path,
+        publicOnly: false,
+      })),
+      ...(dexDm ? await dexLibraryFiles(ctx.db) : []),
+    ],
+  );
+  const parts = [
+    ...(current?.parts ?? []),
+    ...segmentTurnParts({
+      instruction,
+      connectionId: segment.connectionId,
+      conversationId: segment.conversationId,
+      segmentKey: segment.segmentKey,
+      messages: await turnMessages(rt, automation, config, messages),
+      finalTextAnswers: dexDm,
+    }),
+  ];
   const message = {
     id: messageId,
     role: "user" as const,
@@ -410,6 +459,10 @@ export async function deliverTurn(
       messages: [...system, turn] as typeof base.messages,
     }),
   });
+  // Recorded once the turn carrying them is in the thread: a step run again
+  // before this carries them again.
+  if (current)
+    await ctx.storage.threads.setInstructionsHash(threadId, current.hash);
   await rt.automations
     .updateTriggerLastRunAt(trigger.id, new Date().toISOString())
     .catch(() => {});

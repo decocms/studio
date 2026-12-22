@@ -32,6 +32,8 @@ import {
 } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
+import { instructionsHashOf } from "@/storage/threads";
+import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { ingestChannelEvents } from "@/tools/channels/ingest-events";
 import {
   setThreadSandboxMapEntry,
@@ -172,8 +174,11 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
   });
 
   /** Dex's DM automation on a chat, and its thread with the run answering
-   *  `turnId` working on it. */
-  const chat = async (turnId = `chmsg-running-${++n}`) => {
+   *  `turnId` working on it. `instructionFiles`: its trigger's. */
+  const chat = async (
+    turnId = `chmsg-running-${++n}`,
+    instructionFiles?: string[],
+  ) => {
     const created = await channels.createConnection({
       organizationId: env.orgId,
       source: "whatsapp",
@@ -205,6 +210,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
         conversation_ids: [CHAT],
         thread_id: threadId,
         segmentation: { idle_gap_s: null },
+        ...(instructionFiles ? { instruction_files: instructionFiles } : {}),
       }),
     });
     await ctx.storage.threads.create({
@@ -402,5 +408,46 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     const toNotDex = await notDex.say("m-1", "oi");
     expect(await notDex.queued()).toEqual([toNotDex.turnId]);
     expect(posts).toEqual([]);
+  });
+  it("carries the trigger's instruction files when they change, and only then", async () => {
+    const home = channelOrgFs(env.database.db, env.orgId);
+    const dir = `instructions-${crypto.randomUUID()}`;
+    const prompt = `${dir}/prompt.md`;
+    const personal = `users/someone-else/${dir}.md`;
+    await home.write("home", prompt, "Seja breve.", { actor: env.userId });
+    await home.write("home", personal, "Só meu.", { actor: env.userId });
+    const { threadId, say } = await chat(undefined, [
+      prompt,
+      personal,
+      `${dir}/missing.md`,
+    ]);
+
+    const first = await say("m-1", "oi");
+    await first.finish();
+    const carried = instructionsHashOf(
+      (await ctx.storage.threads.get(threadId))?.metadata,
+    );
+    expect(carried).not.toBeNull();
+    const second = await say("m-2", "tudo bem?");
+    await second.finish();
+    await home.write("home", prompt, "Seja muito breve.", {
+      actor: env.userId,
+    });
+    const third = await say("m-3", "e agora?");
+    await third.finish();
+
+    const [one, two, three] = posts.map((p) => p.text);
+    expect(posts).toHaveLength(3);
+    expect(one?.startsWith("Current instructions.")).toBe(true);
+    expect(one).toContain(`--- BEGIN ${prompt} ---\nSeja breve.\n--- END`);
+    // Another member's folder, and a file that isn't there, are left out.
+    expect(one).not.toContain("Só meu.");
+    expect(one).not.toContain("missing.md");
+    expect(one).toContain("New messages in a channel conversation.");
+    expect(two).not.toContain("Current instructions.");
+    expect(three).toContain(`--- BEGIN ${prompt} ---\nSeja muito breve.\n`);
+    expect(
+      instructionsHashOf((await ctx.storage.threads.get(threadId))?.metadata),
+    ).not.toBe(carried);
   });
 });
