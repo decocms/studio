@@ -224,7 +224,6 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       channels,
       automations,
       studioContextFactory: async () => null,
-      noticeDropped: async () => {},
     });
     const dispatch: ChannelMessageDeps = {
       automations,

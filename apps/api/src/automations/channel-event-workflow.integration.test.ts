@@ -111,10 +111,8 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
   let dispatch: ChannelMessageDeps;
-  /** Turn ids each turn noticed it dropped, by segment. */
+  /** Turn ids each turn dropped, by segment. */
   const turns = new Map<string, string[]>();
-  /** Where a dropped turn's notice went (`dm`), by segment. */
-  const told = new Map<string, unknown>();
   const run = crypto.randomUUID().slice(0, 8);
   let n = 0;
 
@@ -156,9 +154,8 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       channels,
       automations,
       studioContextFactory: async () => null,
-      noticeDropped: async (segmentId, turnId, taken) => {
+      droppedForTest: (segmentId, turnId) => {
         turns.set(segmentId, [...(turns.get(segmentId) ?? []), turnId]);
-        if (taken) told.set(segmentId, taken);
       },
     });
     dispatch = {
@@ -745,7 +742,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     );
   }
 
-  it("the sweep debounces messages placed with no debounce; a dropped turn's notice reads the hand-over's dm", async () => {
+  it("the sweep debounces messages placed with no debounce, a hand-over's too", async () => {
     const { connection } = await setup();
     await placedOnly(connection.id, "m-1");
     const segment = await segmentOf(connection.id);
@@ -753,11 +750,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       (await segments.undelivered(segment.id, 50)).map((m) => m.id),
     ).toEqual(["m-1"]);
     // Taken as a hand-over: the sweep debounces it with what that carried.
-    const dm = {
-      connectionId: connection.id,
-      conversationId: "group-1",
-      userId: "user_1",
-    };
     await segments.markHandedOver(
       channelMessageEventKey({
         connectionId: connection.id,
@@ -770,7 +762,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
           organizationId: ORG,
           segmentId: segment.id,
           firstMessageId: "m-1",
-          dm,
         },
       },
     );
@@ -780,7 +771,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     expect(turns.get(segment.id)).toEqual([
       turnMessageId(segment.segment_key, "m-1"),
     ]);
-    expect(told.get(segment.id)).toEqual({ organizationId: ORG, ...dm });
     expect(await segments.undelivered(segment.id, 50)).toEqual([]);
   }, 60_000);
 
