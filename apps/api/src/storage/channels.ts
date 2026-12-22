@@ -241,6 +241,23 @@ export interface ChannelVirtualConnection {
   originId: string;
 }
 
+type PolicyEntryKind = "email_domain" | "email" | "phone";
+
+/**
+ * A connection's policy as storage keeps it (`connection_policies` and
+ * `connection_policy_entries`); its rules are `tools/channels/policy.ts`'s.
+ */
+export interface ConnectionPolicyRecord {
+  allow?: {
+    email_domains?: string[];
+    phones?: string[];
+    scope?: "room" | "author";
+  };
+  addressed_only?: boolean;
+  block?: { emails?: string[]; email_domains?: string[]; phones?: string[] };
+  welcome_message?: string;
+}
+
 /** A message addressed to a connection's bot, neither deleted nor withheld. */
 export interface AddressedMessage {
   /** The connection holding its conversation, where its rows are stored. */
@@ -1447,52 +1464,157 @@ export class ChannelsStorage {
   }
 
   /**
-   * A connection's policy as stored (`policy`, null until set), with what
-   * reading it needs: its organization, source and account. Null when there
-   * is no such connection.
+   * A connection's policy as stored (`connection_policies` and its entries;
+   * null when it was never set), with what reading it needs: its
+   * organization, source and account. Null when there is no such
+   * connection.
    */
   async connectionPolicy(connectionId: string): Promise<{
     organizationId: string;
     source: string;
     externalId: string;
     virtual: boolean;
-    policy: unknown;
+    policy: ConnectionPolicyRecord | null;
   } | null> {
     const row = await this.db
-      .selectFrom("channels.connections")
+      .selectFrom("channels.connections as c")
+      .leftJoin("channels.connection_policies as p", "p.connection_id", "c.id")
       .select([
-        "organization_id",
-        "source",
-        "external_id",
-        "virtual_origin_id",
-        "policy",
+        "c.organization_id",
+        "c.source",
+        "c.external_id",
+        "c.virtual_origin_id",
+        "p.connection_id as policy_connection_id",
+        "p.allow_scope",
+        "p.addressed_only",
+        "p.welcome_message",
       ])
-      .where("id", "=", connectionId)
+      .where("c.id", "=", connectionId)
       .executeTakeFirst();
-    return row
-      ? {
-          organizationId: row.organization_id,
-          source: row.source,
-          externalId: row.external_id,
-          virtual: row.virtual_origin_id !== null,
-          policy: row.policy ?? null,
-        }
-      : null;
+    if (!row) return null;
+    let policy: ConnectionPolicyRecord | null = null;
+    if (row.policy_connection_id !== null) {
+      const entries = await this.db
+        .selectFrom("channels.connection_policy_entries")
+        .select(["list", "kind", "value"])
+        .where("connection_id", "=", connectionId)
+        .orderBy("id")
+        .execute();
+      const values = (list: "allow" | "block", kind: PolicyEntryKind) => {
+        const found = entries
+          .filter((e) => e.list === list && e.kind === kind)
+          .map((e) => e.value);
+        return found.length > 0 ? found : undefined;
+      };
+      const allow = {
+        email_domains: values("allow", "email_domain"),
+        phones: values("allow", "phone"),
+        scope: row.allow_scope ?? undefined,
+      };
+      const block = {
+        emails: values("block", "email"),
+        email_domains: values("block", "email_domain"),
+        phones: values("block", "phone"),
+      };
+      policy = {
+        ...(allow.email_domains || allow.phones || allow.scope
+          ? { allow }
+          : {}),
+        ...(row.addressed_only ? { addressed_only: true } : {}),
+        ...(block.emails || block.email_domains || block.phones
+          ? { block }
+          : {}),
+        ...(row.welcome_message
+          ? { welcome_message: row.welcome_message }
+          : {}),
+      };
+    }
+    return {
+      organizationId: row.organization_id,
+      source: row.source,
+      externalId: row.external_id,
+      virtual: row.virtual_origin_id !== null,
+      policy,
+    };
   }
 
-  /** Saves a connection's policy; false when the org has no such connection. */
+  /**
+   * Replaces a connection's policy, its row and every entry, in one
+   * transaction; the values are stored as given (the caller normalizes
+   * them). False when the org has no such connection.
+   */
   async setConnectionPolicy(
     organizationId: string,
     connectionId: string,
-    policy: Record<string, unknown>,
+    policy: ConnectionPolicyRecord,
   ): Promise<boolean> {
-    const result = await this.db
-      .updateTable("channels.connections")
-      .set({ policy: JSON.stringify(policy) })
-      .where("organization_id", "=", organizationId)
-      .where("id", "=", connectionId)
-      .executeTakeFirst();
-    return Number(result.numUpdatedRows ?? 0) > 0;
+    const entries: {
+      list: "allow" | "block";
+      kind: PolicyEntryKind;
+      value: string;
+    }[] = [
+      ...(policy.allow?.email_domains ?? []).map((value) => ({
+        list: "allow" as const,
+        kind: "email_domain" as const,
+        value,
+      })),
+      ...(policy.allow?.phones ?? []).map((value) => ({
+        list: "allow" as const,
+        kind: "phone" as const,
+        value,
+      })),
+      ...(policy.block?.emails ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "email" as const,
+        value,
+      })),
+      ...(policy.block?.email_domains ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "email_domain" as const,
+        value,
+      })),
+      ...(policy.block?.phones ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "phone" as const,
+        value,
+      })),
+    ];
+    return this.db.transaction().execute(async (trx) => {
+      const connection = await trx
+        .selectFrom("channels.connections")
+        .select("id")
+        .where("organization_id", "=", organizationId)
+        .where("id", "=", connectionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!connection) return false;
+      const fields = {
+        allow_scope: policy.allow?.scope ?? null,
+        addressed_only: policy.addressed_only === true,
+        welcome_message: policy.welcome_message ?? null,
+      };
+      await trx
+        .insertInto("channels.connection_policies")
+        .values({ connection_id: connectionId, ...fields })
+        .onConflict((oc) =>
+          oc
+            .column("connection_id")
+            .doUpdateSet({ ...fields, updated_at: sql`now()` }),
+        )
+        .execute();
+      await trx
+        .deleteFrom("channels.connection_policy_entries")
+        .where("connection_id", "=", connectionId)
+        .execute();
+      if (entries.length > 0) {
+        await trx
+          .insertInto("channels.connection_policy_entries")
+          .values(entries.map((e) => ({ connection_id: connectionId, ...e })))
+          .onConflict((oc) => oc.doNothing())
+          .execute();
+      }
+      return true;
+    });
   }
 
   /**

@@ -247,7 +247,7 @@ const LEGACY_SETTINGS = [
 
 /**
  * The reply settings a credential kept before the policy was the
- * connection's (`channels.connections.policy`): a welcome line, and an
+ * connection's (`channels.connection_policies`): a welcome line, and an
  * allowlist of email domains checked on the room (no mode saved) or on
  * each line's author. Read while the connection has no policy stored; the
  * next `save_settings` moves them there. Null when it kept none.

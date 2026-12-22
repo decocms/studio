@@ -1698,4 +1698,117 @@ describe("ChannelsStorage", () => {
       ).toEqual({ same: "external", changes: "internal" });
     });
   });
+
+  describe("a connection's policy", () => {
+    const entries = (connectionId: string) =>
+      database.db
+        .selectFrom("channels.connection_policy_entries")
+        .select(["list", "kind", "value"])
+        .where("connection_id", "=", connectionId)
+        .orderBy("id")
+        .execute();
+
+    test("none until set; set with no rules reads as an empty policy", async () => {
+      const { connection } = await connect();
+      expect((await channels.connectionPolicy(connection.id))?.policy).toBe(
+        null,
+      );
+      expect(await channels.setConnectionPolicy(orgId, connection.id, {})).toBe(
+        true,
+      );
+      expect((await channels.connectionPolicy(connection.id))?.policy).toEqual(
+        {},
+      );
+      expect(await channels.connectionPolicy("chan_missing")).toBeNull();
+    });
+
+    test("stores one normalized row per entry and reads the policy back", async () => {
+      const { connection } = await connect();
+      const policy = {
+        allow: {
+          email_domains: ["example.com"],
+          phones: ["15550000001"],
+          scope: "author" as const,
+        },
+        addressed_only: true,
+        block: {
+          emails: ["someone@example.org"],
+          email_domains: ["example.net"],
+          phones: ["15550000002"],
+        },
+        welcome_message: "Hi!",
+      };
+      await channels.setConnectionPolicy(orgId, connection.id, policy);
+      expect(await channels.connectionPolicy(connection.id)).toEqual({
+        organizationId: orgId,
+        source: "whatsapp",
+        externalId: expect.any(String),
+        virtual: false,
+        policy,
+      });
+      expect(await entries(connection.id)).toEqual([
+        { list: "allow", kind: "email_domain", value: "example.com" },
+        { list: "allow", kind: "phone", value: "15550000001" },
+        { list: "block", kind: "email", value: "someone@example.org" },
+        { list: "block", kind: "email_domain", value: "example.net" },
+        { list: "block", kind: "phone", value: "15550000002" },
+      ]);
+    });
+
+    test("a set replaces the row and every entry", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        allow: { phones: ["15550000001", "15550000002"], scope: "author" },
+        addressed_only: true,
+        welcome_message: "Hi!",
+      });
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        block: { phones: ["15550000001"] },
+      });
+      expect((await channels.connectionPolicy(connection.id))?.policy).toEqual({
+        block: { phones: ["15550000001"] },
+      });
+      expect(await entries(connection.id)).toEqual([
+        { list: "block", kind: "phone", value: "15550000001" },
+      ]);
+    });
+
+    test("another org's connection is not set, and nothing is written", async () => {
+      const { connection } = await connect(otherOrg);
+      expect(
+        await channels.setConnectionPolicy(orgId, connection.id, {
+          allow: { phones: ["15550000001"] },
+        }),
+      ).toBe(false);
+      expect((await channels.connectionPolicy(connection.id))?.policy).toBe(
+        null,
+      );
+      expect(await entries(connection.id)).toEqual([]);
+    });
+
+    test("the schema refuses an email on the allowlist and an unknown scope", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {});
+      await expect(
+        sql`INSERT INTO channels.connection_policy_entries (connection_id, list, kind, value)
+          VALUES (${connection.id}, 'allow', 'email', 'someone@example.org')`.execute(
+          database.db,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        sql`UPDATE channels.connection_policies SET allow_scope = 'anyone'
+          WHERE connection_id = ${connection.id}`.execute(database.db),
+      ).rejects.toThrow();
+    });
+
+    test("goes with its connection", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        allow: { phones: ["15550000001"] },
+      });
+      await channels.deleteConnection(orgId, connection.id);
+      expect(await count("connection_policies", connection.id)).toBe(0);
+      expect(await count("connection_policy_entries", connection.id)).toBe(0);
+    });
+  });
 });

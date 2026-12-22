@@ -167,7 +167,7 @@ export interface ChannelProvider {
   policyIdentity?(policy: PolicyContext): PolicyIdentitySource;
   /**
    * The policy a connection kept before policies were the connection's
-   * (`channels.connections.policy`), read while none is stored: deco.chat's
+   * (`channels.connection_policies`), read while none is stored: deco.chat's
    * reply settings in its credential. Null when it kept none.
    */
   legacyPolicy?(credential: NativeCredential | null): ChannelPolicy | null;

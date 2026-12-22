@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type { ChannelParticipant, InsertedMessage } from "@/storage/channels";
+import type {
+  ChannelParticipant,
+  ConnectionPolicyRecord,
+  InsertedMessage,
+} from "@/storage/channels";
 import {
   ChannelPolicySchema,
   judgeMessage,
@@ -346,7 +350,10 @@ describe("the gate", () => {
         lastMessageId: "1",
       }),
     );
-  const deps = (policy: unknown, group: string[] = []) => {
+  const deps = (
+    policy: ConnectionPolicyRecord | null,
+    group: string[] = [],
+  ) => {
     const offered: string[] = [];
     const gate: PolicyGateDeps = {
       channels: {
@@ -445,7 +452,8 @@ describe("the gate", () => {
   });
 
   test("a stored policy that doesn't parse throws: the batch waits unoffered", async () => {
-    const { gate, offered } = deps({ allow: "everyone" });
+    // The schema keeps any text; a phone too short is not one.
+    const { gate, offered } = deps({ allow: { phones: ["123"] } });
     await expect(
       gateChannelMessages(gate, [dm("1", "15550000001")]),
     ).rejects.toThrow("malformed");

@@ -1,7 +1,7 @@
 /**
  * A channel connection's policy: whose messages Studio offers to the
  * organization's automations. It is the connection's own
- * (`channels.connections.policy`, set with CHANNELS_CONNECTION_POLICY_SET),
+ * (`channels.connection_policies`, set with CHANNELS_CONNECTION_POLICY_SET),
  * whatever the source, and it is applied once, after a batch is stored and
  * before it is offered (`policy-gate.ts`): a message it refuses is stored
  * like any other but offered to no automation, and a founder's DM it

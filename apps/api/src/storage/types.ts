@@ -510,8 +510,6 @@ export interface ChannelsConnectionTable {
   source_kind: ChannelsOptional<string>;
   /** Migration 288: who connected the account at its worker, as the hub has it. */
   source_owner_email: ChannelsOptional<string>;
-  /** Migration 327: whose messages are offered (`tools/channels/policy.ts`); null until set. */
-  policy: ChannelsJsonb;
 }
 
 export interface ChannelsConversationTable {
@@ -574,6 +572,26 @@ export interface ChannelsConnectionCredentialTable {
   encrypted_value: string;
   created_at: ChannelsStamp;
   updated_at: ChannelsStamp;
+}
+
+/** Migration 327: a connection's policy (`tools/channels/policy.ts`); no row until set. */
+export interface ChannelsConnectionPolicyTable {
+  connection_id: string;
+  allow_scope: ChannelsOptional<"room" | "author">;
+  addressed_only: ColumnType<boolean, boolean | undefined, boolean>;
+  welcome_message: ChannelsOptional<string>;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 327: one normalized entry of a connection policy's allow or block list. */
+export interface ChannelsConnectionPolicyEntryTable {
+  id: ColumnType<string, never, never>;
+  connection_id: string;
+  list: "allow" | "block";
+  kind: "email_domain" | "email" | "phone";
+  value: string;
+  created_at: ChannelsStamp;
 }
 
 /** Migration 312: a webhook delivery a native connection already took in. */
@@ -3372,6 +3390,8 @@ export interface Database {
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.connection_policies": ChannelsConnectionPolicyTable;
+  "channels.connection_policy_entries": ChannelsConnectionPolicyEntryTable;
   "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
   alert_rule_settings: AlertRuleSettingsTable;
   alert_email_subscriptions: AlertEmailSubscriptionsTable;
