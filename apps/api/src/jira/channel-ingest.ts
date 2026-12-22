@@ -15,10 +15,6 @@
 import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { ChannelEvent, ChannelsStorage } from "@/storage/channels";
-import {
-  correctJiraConnectionAccount,
-  jiraConnectionAccount,
-} from "@/storage/jira-integrations";
 import type { Database } from "@/storage/types";
 import {
   type ChannelIngestDeps,
@@ -53,7 +49,11 @@ const BoardRawSchema = z.object({
 export interface JiraChannelDeps {
   channels: Pick<
     ChannelsStorage,
-    "ingest" | "recordAvatarPaths" | "listConversationRaws" | "findMessages"
+    | "ingest"
+    | "recordAvatarPaths"
+    | "listConversationRaws"
+    | "findMessages"
+    | "connectionAccounts"
   >;
   /** What every source's events go through (`ingestChannelEvents`). */
   db: Kysely<Database>;
@@ -75,8 +75,6 @@ export interface JiraChannelTarget {
   connectionId: string;
   /** The site the connection reads, normalized (`https://<host>`). */
   siteUrl: string;
-  /** When the credential the job reads with was saved. */
-  credentialSavedAt: string;
 }
 
 export interface JiraIngestResult {
@@ -119,33 +117,15 @@ export function cachedBoardScope(
 const message = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
-/**
- * The connection's own Jira account, its `external_id`. One that isn't
- * known to be the credential's account (`jiraConnectionAccount`) is read
- * from `/myself` and corrected, once. A failed read throws, as any other
- * read of the issue: a comment mentioning the account is addressed to the
- * connection, and the triggers tell the connection's own comments by it.
- */
+/** The connection's own Jira account; null when the connection is gone. */
 export async function ownAccountId(
-  deps: Pick<JiraChannelDeps, "db" | "client">,
-  target: JiraChannelTarget,
-): Promise<string> {
-  const { organizationId, connectionId } = target;
-  const stored = await jiraConnectionAccount(
-    deps.db,
-    organizationId,
+  deps: Pick<JiraChannelDeps, "channels">,
+  { organizationId, connectionId }: JiraChannelTarget,
+): Promise<string | null> {
+  const accounts = await deps.channels.connectionAccounts(organizationId, [
     connectionId,
-  );
-  if (stored?.verified) return stored.externalId;
-  const { accountId } = await deps.client.myself();
-  if (stored) {
-    await correctJiraConnectionAccount(deps.db, organizationId, connectionId, {
-      from: stored.externalId,
-      to: accountId,
-      credentialSavedAt: target.credentialSavedAt,
-    });
-  }
-  return accountId;
+  ]);
+  return accounts.get(connectionId)?.externalId ?? null;
 }
 
 /** A 429 or a 5xx: the whole run is retried, not one board skipped. */
@@ -304,7 +284,7 @@ export function boardIssueEvents(
   opts: {
     siteUrl: string;
     conversationId: string;
-    ownAccountId: string;
+    ownAccountId: string | null;
     names: ReadonlyMap<string, string>;
   },
 ): ChannelEvent[] {
@@ -336,7 +316,7 @@ export interface JiraChannelPlan extends JiraIngestResult {
   people: boolean;
 }
 
-type PlanDeps = Pick<JiraChannelDeps, "channels" | "db" | "client" | "now">;
+type PlanDeps = Pick<JiraChannelDeps, "channels" | "client" | "now">;
 
 /**
  * Read the issue from Jira and work out what brings every board
@@ -372,7 +352,7 @@ export async function planJiraIssue(
   };
   const parsed = parseJiraIssue(read);
   // Read only for a board that shows the issue.
-  let own: string | undefined;
+  let own: string | null | undefined;
   const names = await new JiraUserDirectory(deps.client).resolve(
     unnamedMentionIds(parsed),
   );

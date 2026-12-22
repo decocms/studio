@@ -162,7 +162,6 @@ async function jobOf(
     organizationId: integration.organizationId,
     connectionId: integration.connectionId,
     siteUrl: normalizeSiteUrl(integration.siteUrl),
-    credentialSavedAt: integration.updatedAt,
   };
   const connection = { id: integration.connectionId, source: "jira" };
   const channels = new ChannelsStorage(rt.db);

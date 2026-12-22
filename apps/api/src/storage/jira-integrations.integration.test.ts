@@ -8,11 +8,7 @@ import {
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "./channels";
-import {
-  correctJiraConnectionAccount,
-  JiraIntegrationStorage,
-  jiraConnectionAccount,
-} from "./jira-integrations";
+import { JiraIntegrationStorage } from "./jira-integrations";
 
 const ORG = "org_1";
 const OTHER_ORG = "org_123";
@@ -102,77 +98,6 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(await jira.selectedBoardIds(ORG, second.connectionId ?? "")).toEqual(
       ["42"],
     );
-  });
-
-  it("names the connection by the credential's account, and by another's when it is connected again", async () => {
-    const id = (await save()).connectionId ?? "";
-    const account = () => jiraConnectionAccount(database.db, ORG, id);
-    expect(await account()).toEqual({ externalId: "acc-bot", verified: true });
-    await save({ email: "other@example.com", externalId: "acc-other" });
-    expect(await account()).toEqual({
-      externalId: "acc-other",
-      verified: true,
-    });
-    // Read with the credential just replaced: changes nothing.
-    await correctJiraConnectionAccount(database.db, ORG, id, {
-      from: "acc-bot",
-      to: "acc-late",
-      credentialSavedAt: new Date().toISOString(),
-    });
-    expect(await account()).toEqual({
-      externalId: "acc-other",
-      verified: true,
-    });
-  });
-
-  it("tells an external_id an earlier release wrote, and corrects it for good", async () => {
-    const id = (await save()).connectionId ?? "";
-    const account = () => jiraConnectionAccount(database.db, ORG, id);
-    const savedAt = async () =>
-      (await jira.getByConnection(ORG, id))?.updatedAt ?? "";
-    const correct = async (from: string) => {
-      await correctJiraConnectionAccount(database.db, ORG, id, {
-        from,
-        to: "712020:00000000-0000-4000-8000-000000000001",
-        credentialSavedAt: await savedAt(),
-      });
-      expect(await account()).toEqual({
-        externalId: "712020:00000000-0000-4000-8000-000000000001",
-        verified: true,
-      });
-    };
-    for (const site of [
-      "example.atlassian.net",
-      "00000000-0000-4000-8000-000000000042",
-    ]) {
-      await database.db
-        .updateTable("channels.connections")
-        .set({ external_id: site })
-        .where("id", "=", id)
-        .execute();
-      expect(await account()).toEqual({ externalId: site, verified: false });
-      await correct(site);
-    }
-    // An earlier release connecting again saves only the integration.
-    const before = await savedAt();
-    await database.db
-      .updateTable("org_jira_integrations")
-      .set({
-        email: "other@example.com",
-        updated_at: new Date(Date.now() + 1000),
-      })
-      .where("connection_id", "=", id)
-      .execute();
-    const stale = await account();
-    expect(stale?.verified).toBe(false);
-    // Read with the credential it replaced: changes nothing.
-    await correctJiraConnectionAccount(database.db, ORG, id, {
-      from: stale?.externalId ?? "",
-      to: "acc-late",
-      credentialSavedAt: before,
-    });
-    expect(await account()).toEqual(stale);
-    await correct(stale?.externalId ?? "");
   });
 
   it("keeps one integration under concurrent first saves", async () => {

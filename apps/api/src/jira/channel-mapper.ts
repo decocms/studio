@@ -319,7 +319,7 @@ export function jiraIssueEvents(
   opts: {
     siteUrl: string;
     conversationId: string;
-    ownAccountId: string;
+    ownAccountId: string | null;
     names?: ReadonlyMap<string, string>;
   },
 ): ChannelEvent[] {
@@ -400,6 +400,7 @@ export function jiraIssueEvents(
         text: clip(render(comment.body), MAX_TEXT),
         mentions: mentionsField(mentions),
         addressed:
+          opts.ownAccountId !== null &&
           comment.author?.accountId !== opts.ownAccountId &&
           mentions.has(opts.ownAccountId),
       },

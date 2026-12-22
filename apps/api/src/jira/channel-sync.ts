@@ -78,6 +78,7 @@ export interface JiraSyncDeps extends JiraChannelDeps {
     | "messageWrittenAt"
     | "mergeConversationCursor"
     | "listThreadRoots"
+    | "connectionAccounts"
   >;
 }
 
@@ -194,7 +195,7 @@ export async function syncBoardPage(
     { threadIds: fresh.map((p) => issueThreadId(p.issue.id)) },
   );
   // Read only when the page has an issue to write.
-  let account: string | undefined;
+  let account: string | null | undefined;
   const names = await new JiraUserDirectory(deps.client).resolve(
     fresh.flatMap(unnamedMentionIds),
   );

@@ -19,7 +19,7 @@ export interface JiraIssueLink {
  * are that connection's board conversations (`board:<id>`).
  */
 
-/** The site's host, as migration 301 wrote it to `external_id`. */
+/** The site's host, which names its connection. */
 function siteHost(siteUrl: string): string {
   return new URL(siteUrl).host.toLowerCase();
 }
@@ -39,74 +39,6 @@ type Row = {
   updated_at: Date | string;
   connection_id: string | null;
 };
-
-/** A site's cloud id, which an earlier release wrote to `external_id`. */
-const CLOUD_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
-/**
- * A Jira connection's `external_id`, and whether it is known to be its
- * credential's account. It isn't when it names the site (its host or cloud
- * id, as earlier releases wrote it), or when the integration was saved after
- * the connection: `connectSite` writes both at once, an earlier release's
- * only the integration, maybe with another account's credential. Null when
- * the connection has no integration.
- */
-export async function jiraConnectionAccount(
-  db: Kysely<Database>,
-  organizationId: string,
-  connectionId: string,
-): Promise<{ externalId: string; verified: boolean } | null> {
-  const row = await db
-    .selectFrom("channels.connections as c")
-    .innerJoin("org_jira_integrations as j", "j.connection_id", "c.id")
-    .select([
-      "c.external_id",
-      "j.site_url",
-      sql<boolean>`c.updated_at >= j.updated_at`.as("saved"),
-    ])
-    .where("c.organization_id", "=", organizationId)
-    .where("c.id", "=", connectionId)
-    .executeTakeFirst();
-  if (!row) return null;
-  return {
-    externalId: row.external_id,
-    verified:
-      row.saved &&
-      row.external_id !== siteHost(row.site_url) &&
-      !CLOUD_ID.test(row.external_id),
-  };
-}
-
-/**
- * Corrects a Jira connection's `external_id` to the account `to`, read with
- * the credential saved at `credentialSavedAt`. Changes nothing when the site
- * was connected again meanwhile: `external_id` is no longer `from`, or, when
- * an earlier release connected it, only the integration is newer.
- */
-export async function correctJiraConnectionAccount(
-  db: Kysely<Database>,
-  organizationId: string,
-  connectionId: string,
-  params: { from: string; to: string; credentialSavedAt: string },
-): Promise<void> {
-  await db
-    .updateTable("channels.connections as c")
-    .from("org_jira_integrations as j")
-    .set({
-      external_id: params.to,
-      // Not now(): an integration saved during this write stays the newer.
-      updated_at: sql<Date>`greatest(c.updated_at, j.updated_at)`,
-    })
-    .whereRef("j.connection_id", "=", "c.id")
-    .where("c.organization_id", "=", organizationId)
-    .where("c.id", "=", connectionId)
-    .where("c.external_id", "=", params.from)
-    // `credentialSavedAt` went through a JS Date, which drops microseconds.
-    .where(
-      sql<boolean>`j.updated_at < ${params.credentialSavedAt}::timestamptz + interval '2 milliseconds'`,
-    )
-    .execute();
-}
 
 export class JiraIntegrationStorage {
   constructor(
@@ -185,11 +117,9 @@ export class JiraIntegrationStorage {
             },
           )
         ).id;
-      // One time on both rows: `jiraConnectionAccount` compares them.
-      const now = new Date();
       await trx
         .updateTable("channels.connections")
-        .set({ external_id: params.externalId, updated_at: now })
+        .set({ external_id: params.externalId, updated_at: new Date() })
         .where("organization_id", "=", params.organizationId)
         .where("id", "=", connectionId)
         .execute();
@@ -198,12 +128,11 @@ export class JiraIntegrationStorage {
         email: params.email,
         api_token: encryptedToken,
         connection_id: connectionId,
-        updated_at: now,
       };
       const row = existing
         ? await trx
             .updateTable("org_jira_integrations")
-            .set(values)
+            .set({ ...values, updated_at: new Date() })
             .where("id", "=", existing.id)
             .returningAll()
             .executeTakeFirstOrThrow()

@@ -285,12 +285,20 @@ describe("Jira as a channel connection (real Postgres)", () => {
       expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
     });
 
-    it("connecting the same site again updates its credential", async () => {
+    it("connecting the same site again updates its credential and its account", async () => {
       const first = await connect();
+      // As an earlier release left it: named by the site.
+      await database.db
+        .updateTable("channels.connections")
+        .set({ external_id: HOST })
+        .where("id", "=", first.connection.id)
+        .execute();
       jira.state.token = "rotated-token";
       const second = await connect("rotated-token", `https://${HOST}/`);
       expect(second.connection.id).toBe(first.connection.id);
-      expect(await jiraConnections()).toHaveLength(1);
+      expect((await jiraConnections()).map((c) => c.external_id)).toEqual([
+        "acc-bot",
+      ]);
       expect((await jiraIntegrations.getByOrg(ORG))?.apiToken).toBe(
         "rotated-token",
       );

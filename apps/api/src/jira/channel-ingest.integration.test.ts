@@ -100,8 +100,6 @@ function fakeJira() {
     deleted: false,
     unreadableFilter: null as string | null,
     comments: structuredClone(fixture.comments) as unknown[],
-    /** The credential's own account, as `/myself` answers. */
-    me: "acc-ana",
   };
   const calls: string[] = [];
   const handle = (url: URL): unknown => {
@@ -133,9 +131,6 @@ function fakeJira() {
       }
       const entry = Object.values(FILTERS).find((f) => f.id === filter);
       return { jql: `${entry?.jql} ORDER BY Rank ASC` };
-    }
-    if (path === "/rest/api/3/myself") {
-      return { accountId: state.me, displayName: "Me" };
     }
     if (path === "/rest/api/3/search/jql") {
       const jql = url.searchParams.get("jql") ?? "";
@@ -322,41 +317,26 @@ describe("Jira issue → channel (real Postgres)", () => {
     ]);
   });
 
-  it("addresses a comment that mentions the connection's account, read once from Jira when external_id names the site", async () => {
-    // A connection an earlier release made.
+  it("addresses a comment that mentions the connection's account", async () => {
     await database.db
       .updateTable("channels.connections")
-      .set({ external_id: new URL(SITE).host })
+      .set({ external_id: "acc-ana" })
       .where("id", "=", connectionId)
       .execute();
-    const addressed = () =>
-      database.db
-        .selectFrom("channels.messages")
-        .select(["conversation_id", "external_id", "addressed_connection_id"])
-        .where("connection_id", "=", connectionId)
-        .where("addressed", "=", true)
-        .orderBy("conversation_id")
-        .execute();
-    // Comment 40001 mentions acc-ana, the credential's account here.
     expect((await run()).status).toBe("done");
-    expect(
-      (await channels.connectionAccounts(ORG, [connectionId])).get(connectionId)
-        ?.externalId,
-    ).toBe("acc-ana");
-    expect(await addressed()).toEqual(
+    const addressed = await database.db
+      .selectFrom("channels.messages")
+      .select(["conversation_id", "external_id", "addressed_connection_id"])
+      .where("connection_id", "=", connectionId)
+      .where("addressed", "=", true)
+      .orderBy("conversation_id")
+      .execute();
+    expect(addressed).toEqual(
       ["board:42", "board:43"].map((conversation_id) => ({
         conversation_id,
         external_id: "comment:40001",
         addressed_connection_id: connectionId,
       })),
-    );
-    expect(jira.calls.filter((c) => c === "/rest/api/3/myself")).toHaveLength(
-      1,
-    );
-    // Recorded: not asked again.
-    await run();
-    expect(jira.calls.filter((c) => c === "/rest/api/3/myself")).toHaveLength(
-      1,
     );
   });
 
@@ -374,7 +354,6 @@ describe("Jira issue → channel (real Postgres)", () => {
       { external_id: "comment:40001", addressed: false },
       { external_id: "comment:40002", addressed: false },
     ]);
-    expect(jira.calls).not.toContain("/rest/api/3/myself");
   });
 
   it("reads a board's scope again only once its cache is an hour old", async () => {
@@ -392,12 +371,7 @@ describe("Jira issue → channel (real Postgres)", () => {
     };
     await ingestJiraIssue(
       deps,
-      {
-        organizationId: ORG,
-        connectionId,
-        siteUrl: SITE,
-        credentialSavedAt: new Date().toISOString(),
-      },
+      { organizationId: ORG, connectionId, siteUrl: SITE },
       "10001",
     );
     expect(configReads()).toBe(4);

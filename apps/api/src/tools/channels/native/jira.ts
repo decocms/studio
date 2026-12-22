@@ -311,7 +311,6 @@ export interface JiraChannel {
   connectionId: string;
   /** Normalized (`normalizeSiteUrl`), as ingestion links issues. */
   siteUrl: string;
-  credentialSavedAt: string;
 }
 
 const errorText = (err: unknown) =>
@@ -986,7 +985,6 @@ async function runAction(
       organizationId: target.organizationId,
       connectionId: target.connectionId,
       siteUrl: normalizeSiteUrl(integration.siteUrl),
-      credentialSavedAt: integration.updatedAt,
     },
   };
   return run.run(ctx, site, parse(run.input, tool, args), actor);
