@@ -44,9 +44,11 @@ import { Toggle } from "@decocms/ui/components/toggle.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { TopbarSelect } from "@/components/monitor/topbar-select";
 import { ViewSwitch } from "@/components/monitor/view-switch";
+import { useLocalStorage } from "@/hooks/use-local-storage.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
+import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { KEYS } from "@/lib/query-keys";
 import { fetchJson, isNotConfigured } from "./analytics-tab.tsx";
 import { HeatRangeInput } from "./analytics-heatmap-range.tsx";
@@ -95,6 +97,9 @@ const k = (s: HeatKey): TranslationKey => `${P}.${s}`;
 const DEVICE_ICON = { desktop: Monitor04, tablet: Tablet01, mobile: Phone02 };
 /** The site answers `init` once its lazy view-mode chunk has loaded; give up after this. */
 const HANDSHAKE_MS = 20_000;
+/** A frame fires `load` even when the site's `frame-ancestors` refuses it, so
+ *  this long after `load` without an answer the page is taken as refused. */
+const AFTER_LOAD_MS = 5_000;
 /** One heatmap window per Studio tab: a new page or device replaces it. */
 const WINDOW_NAME = "decocms-heatmap";
 
@@ -154,6 +159,10 @@ export function HeatmapView({
   const enabled = modules.includes("heatmap");
   const origins = [...new Set(domains.flatMap((d) => siteOrigin(d) ?? []))];
   const origin = origins[0];
+  const [refused, setRefused] = useLocalStorage(
+    LOCALSTORAGE_KEYS.heatmapFrameRefused(origin ?? ""),
+    false,
+  );
 
   const query = useQuery({
     queryKey: KEYS.analyticsHeatmap(orgSlug, site, period ?? "", page, device),
@@ -331,6 +340,8 @@ export function HeatmapView({
           fill={fill}
           inWindow={inWindow}
           onInWindow={setInWindow}
+          refused={refused}
+          onRefused={setRefused}
         />
       )}
     </div>
@@ -457,6 +468,8 @@ function Viewer({
   fill,
   inWindow,
   onInWindow,
+  refused,
+  onRefused,
 }: {
   t: TFunction;
   locale: string;
@@ -478,12 +491,15 @@ function Viewer({
   /** Show the page in a window Studio opens instead of the frame. */
   inWindow: boolean;
   onInWindow: (v: boolean) => void;
+  /** The frame was refused last time: offer the window at once, and keep trying behind it. */
+  refused: boolean;
+  onRefused: (v: boolean) => void;
 }) {
   const [ramp, setRamp] = useState<HeatRamp>("thermal");
   const [opacity, setOpacity] = useState(0.85);
   const [zoom, setZoom] = useState<"fit" | 1>("fit");
   const [status, setStatus] = useState<"loading" | "ready" | "timeout">(
-    "loading",
+    refused ? "timeout" : "loading",
   );
   const [attempt, setAttempt] = useState(0);
   const [win, setWin] = useState<"none" | "open" | "blocked" | "closed">(
@@ -506,6 +522,13 @@ function Viewer({
     let timer = 0;
     let watch = 0;
     let loads = 0;
+    let loadedAt = 0;
+    let remembered = refused;
+    const remember = (v: boolean) => {
+      if (remembered === v) return;
+      remembered = v;
+      onRefused(v);
+    };
     // Pinned by `ready`; until then only `init` goes out, to every registered origin.
     let peer: string | null = null;
     const target = () => popup ?? frame?.contentWindow;
@@ -523,6 +546,7 @@ function Viewer({
         window.clearInterval(timer);
         setCanInteract(m.features.includes("interact"));
         setStatus("ready");
+        if (!popup) remember(false);
       } else if (m.t === "placed") {
         setPlaced(m);
       } else if (m.t === "hover") {
@@ -557,14 +581,20 @@ function Viewer({
     const handshake = () => {
       window.clearInterval(timer);
       peer = null;
-      setStatus("loading");
+      loadedAt = 0;
+      setStatus(!popup && remembered ? "timeout" : "loading");
       const started = Date.now();
       // Keeps asking past the timeout: a storefront may load its analytics
       // tag only after the first interaction or a cookie consent, both of
       // which the user can still give inside the page.
       timer = window.setInterval(() => {
-        if (Date.now() - started > HANDSHAKE_MS) {
+        const now = Date.now();
+        const late = loadedAt
+          ? now - loadedAt > AFTER_LOAD_MS
+          : now - started > HANDSHAKE_MS;
+        if (late) {
           setStatus((s) => (s === "ready" ? s : "timeout"));
+          if (!popup) remember(true);
         }
         post({ t: "init" });
       }, 400);
@@ -601,9 +631,13 @@ function Viewer({
     // the page navigated, which interact cannot block. Ask again, so a page
     // without the runtime ends in "timeout" instead of passing for the old one.
     const frameLoaded = () => {
-      if (loads++ === 0) return;
+      if (loads++ === 0) {
+        loadedAt = Date.now();
+        return;
+      }
       setInteract(false);
       handshake();
+      loadedAt = Date.now();
     };
     // React 19 ref callbacks: the returned function runs on detach.
     const frameRef = (el: HTMLIFrameElement) => {
@@ -635,6 +669,7 @@ function Viewer({
     return {
       frameRef,
       frameLoaded,
+      remember,
       stageRef,
       post,
       openWindow,
@@ -645,6 +680,7 @@ function Viewer({
   const {
     frameRef,
     frameLoaded,
+    remember,
     stageRef,
     post,
     openWindow,
@@ -922,7 +958,10 @@ function Viewer({
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setAttempt((n) => n + 1)}
+                      onClick={() => {
+                        remember(false);
+                        setAttempt((n) => n + 1);
+                      }}
                     >
                       {t(k("timeoutRetry"))}
                     </Button>
