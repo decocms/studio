@@ -270,9 +270,8 @@ export function legacyChatPolicy(
  * as far as they can say it: the welcome, and the allowed domains with their
  * scope. The previous release (a rollback, or a pod of it during a rollout)
  * reads only those, and would answer everyone without them. It has no phones,
- * block list or `addressed_only`. The stored policy wins on read, so settings
- * changed on that release during a rollback are ignored once this one is back:
- * save them again. To be
+ * block list or `addressed_only`. The stored policy wins on read, so what
+ * that release changes in a rollback is ignored once this one is back. To be
  * removed, with the keys, one release after `channels.connection_policies`.
  */
 async function keepLegacySettings(

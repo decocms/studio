@@ -799,11 +799,8 @@ async function reofferStep(): Promise<number> {
     if (!first) continue;
     let allowed: InsertedMessage[];
     try {
-      // What the connections' policies refuse is marked offered here; what
-      // waits for its people stays unoffered, for the next sweep.
-      ({ allowed } = deps.policy
-        ? await deps.policy(batch)
-        : { allowed: batch });
+      // What the connections' policies refuse is marked offered here.
+      allowed = deps.policy ? await deps.policy(batch) : batch;
     } catch (err) {
       console.error(
         `[automations] channel sweep: the policy of ${batch.length} messages was not applied; they wait for the next sweep`,

@@ -384,9 +384,6 @@ export interface ChannelParticipant {
  * in it: enough for both sides of a 1:1, and an index range per conversation.
  */
 const PARTICIPANT_SAMPLE = 300;
-/** How much `phoneChatAuthors` reads: conversations, and messages of each. */
-const PHONE_CHATS = 100;
-const PHONE_CHAT_MESSAGES = 50;
 
 /**
  * What a share key may read: external conversations carrying one of these
@@ -2901,69 +2898,55 @@ export class ChannelsStorage {
     return byConversation;
   }
 
-  /** The person rows of these authors, under the connection holding their
-   *  messages, by id; one the source never sent is missing. */
-  async personRows(
+  /** What the source sent of one author, under the connection holding their
+   *  messages. */
+  async personRow(
     organizationId: string,
     connectionId: string,
-    ids: string[],
-  ): Promise<Map<string, { email: string | null; phone: string | null }>> {
-    if (ids.length === 0) return new Map();
-    const rows = await this.db
+    id: string,
+  ): Promise<{ email: string | null; phone: string | null } | undefined> {
+    return this.db
       .selectFrom("channels.people")
-      .select(["external_id", "email", "phone"])
+      .select(["email", "phone"])
       .where("organization_id", "=", organizationId)
       .where("connection_id", "=", connectionId)
-      .where("external_id", "in", ids)
-      .execute();
-    return new Map(
-      rows.map((r) => [r.external_id, { email: r.email, phone: r.phone }]),
-    );
+      .where("external_id", "=", id)
+      .executeTakeFirst();
   }
 
   /**
-   * Who wrote, with a phone stored, in the connection's latest WhatsApp 1:1
-   * conversations named by a phone (`<phone>@s.whatsapp.net`): the other
-   * person of each, and the number itself. Among the newest messages of at
-   * most `PHONE_CHATS` conversations.
+   * The author ids a WhatsApp number's own messages carry. Its phone isn't
+   * stored, but only the number writes in the 1:1 conversations
+   * (`<phone>@s.whatsapp.net`) of two or more other people. Phones compare by
+   * their last 8 digits (a Brazilian ninth digit comes and goes). Among the
+   * newest 50 messages of its latest 100 such conversations.
    */
-  async phoneChatAuthors(
+  async ownNumberAuthors(
     organizationId: string,
     connectionId: string,
-  ): Promise<{ conversationId: string; authorId: string; phone: string }[]> {
-    const { rows } = await sql<{
-      conversation_id: string;
-      author_id: string;
-      phone: string;
-    }>`
-      SELECT DISTINCT c.external_id AS conversation_id, m.author_id, p.phone
+  ): Promise<Set<string>> {
+    const { rows } = await sql<{ author_id: string }>`
+      SELECT m.author_id
       FROM (
         SELECT external_id FROM channels.conversations
         WHERE organization_id = ${organizationId}
           AND connection_id = ${connectionId}
           AND external_id LIKE '%@s.whatsapp.net'
-        ORDER BY last_message_at DESC NULLS LAST, external_id
-        LIMIT ${PHONE_CHATS}
+        ORDER BY last_message_at DESC NULLS LAST LIMIT 100
       ) c
       CROSS JOIN LATERAL (
         SELECT author_id FROM channels.messages
-        WHERE organization_id = ${organizationId}
-          AND connection_id = ${connectionId}
-          AND conversation_id = c.external_id
-        ORDER BY ts DESC, external_id DESC
-        LIMIT ${PHONE_CHAT_MESSAGES}
+        WHERE connection_id = ${connectionId} AND conversation_id = c.external_id
+        ORDER BY ts DESC, external_id DESC LIMIT 50
       ) m
       JOIN channels.people p
-        ON p.connection_id = ${connectionId}
-        AND p.external_id = m.author_id
-        AND p.organization_id = ${organizationId}
-      WHERE p.phone IS NOT NULL
+        ON p.connection_id = ${connectionId} AND p.external_id = m.author_id
+      WHERE right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 8)
+        <> right(split_part(c.external_id, '@', 1), 8)
+      GROUP BY m.author_id
+      HAVING count(DISTINCT c.external_id) > 1
     `.execute(this.db);
-    return rows.map((r) => ({
-      conversationId: r.conversation_id,
-      authorId: r.author_id,
-      phone: r.phone,
-    }));
+    return new Set(rows.map((r) => r.author_id));
   }
 
   /** The account each of these connections ingests as, by connection id. */

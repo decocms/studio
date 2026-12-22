@@ -273,14 +273,9 @@ describe("a hand-over's answer", () => {
       handedOver,
     });
     // Nothing is left to offer, so the policy is all of it that runs.
-    const policyOf = (waits: boolean) =>
-      setChannelMessageDispatcher({
-        policy: async (messages: InsertedMessage[]) => ({
-          allowed: [],
-          waiting: waits ? messages : [],
-        }),
-      } as unknown as ChannelMessageDeps);
-    policyOf(false);
+    setChannelMessageDispatcher({
+      policy: async () => [],
+    } as unknown as ChannelMessageDeps);
     try {
       expect(
         await dispatchIngestedMessages("org_example", "whatsapp", {
@@ -288,14 +283,6 @@ describe("a hand-over's answer", () => {
           inserted: [message("m-1", true), message("m-2", false)],
         }),
       ).toEqual({ handed: 0, refused: 1 });
-      // One that waits for its person has no answer yet.
-      policyOf(true);
-      expect(
-        await dispatchIngestedMessages("org_example", "whatsapp", {
-          addressed: [],
-          inserted: [message("m-1", true)],
-        }),
-      ).toEqual({ handed: null, refused: 0 });
     } finally {
       setChannelMessageDispatcher(null);
     }

@@ -32,7 +32,7 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
-import { gatedMessages } from "@/tools/channels/policy-gate";
+import { allowedMessages } from "@/tools/channels/policy-gate";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
@@ -166,7 +166,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       // No plain trigger here: nothing to enqueue.
       fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
-      policy: (messages) => gatedMessages({ channels }, messages),
+      policy: (messages) => allowedMessages({ channels }, messages),
       transaction: (fn) =>
         database.db.transaction().execute((trx) =>
           fn({

@@ -81,7 +81,6 @@ import {
   MESSAGE_EVENT_TYPES,
   sourceEvents,
 } from "@/tools/channels/trigger-events";
-import type { GatedMessages } from "@/tools/channels/policy-gate";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
 import type {
@@ -177,14 +176,12 @@ export interface ChannelMessageDeps {
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
   /**
-   * What the connections' policies let through and what waits to be judged
-   * again; the rest is marked offered (`gatedMessages`). For the offers that don't run the
+   * The messages the connections' policies let through, marking the rest
+   * offered (`allowedMessages`), for the offers that don't run the
    * `channelEvent` workflow's own `policy` step: the in-place ingestion and
    * the sweep. Unset, every message is offered.
    */
-  policy?: (
-    messages: InsertedMessage[],
-  ) => Promise<GatedMessages<InsertedMessage>>;
+  policy?: (messages: InsertedMessage[]) => Promise<InsertedMessage[]>;
 }
 
 type Store = Pick<ChannelMessageDeps, "automations" | "segments">;
@@ -1162,32 +1159,27 @@ export async function dispatchIngestedMessages(
   result: IngestResult,
 ): Promise<{ handed: number | null; refused: number }> {
   if (!wired) return { handed: 0, refused: 0 };
-  const gated = wired.policy
+  const messages = wired.policy
     ? await wired.policy(result.inserted)
-    : { allowed: result.inserted, waiting: [] };
+    : result.inserted;
   const { handed } = await offerIngestedMessages(
     wired,
     organizationId,
     source,
-    gated.allowed,
+    messages,
     Date.now(),
   );
-  const { refused, waits } = gatedHandOvers(result.inserted, gated);
-  return { handed: waits ? null : handed, refused };
+  return { handed, refused: refusedHandOvers(result.inserted, messages) };
 }
 
-/** How many handed-over messages of a batch its policy refused (neither let
- *  through nor waiting), and whether one waits: its answer isn't known yet,
- *  so the source is told to send it again. */
-export function gatedHandOvers(
+/** How many handed-over messages of a batch its policy refused: those not
+ *  among the ones it let through. */
+export function refusedHandOvers(
   stored: InsertedMessage[],
-  gated: GatedMessages<InsertedMessage>,
-): { refused: number; waits: boolean } {
-  const kept = new Set([...gated.allowed, ...gated.waiting]);
-  return {
-    refused: stored.filter((m) => m.handedOver && !kept.has(m)).length,
-    waits: gated.waiting.some((m) => m.handedOver),
-  };
+  allowed: InsertedMessage[],
+): number {
+  const kept = new Set(allowed);
+  return stored.filter((m) => m.handedOver && !kept.has(m)).length;
 }
 
 /** What the source hears of a hand-over. */

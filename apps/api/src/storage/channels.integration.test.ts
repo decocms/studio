@@ -1042,12 +1042,6 @@ describe("ChannelsStorage", () => {
         ])
       ).size,
     ).toBe(0);
-    expect(
-      await channels.personRows(orgId, connection.id, ["p-2", "p-9"]),
-    ).toEqual(new Map([["p-2", { email: null, phone: "5500000000002" }]]));
-    expect(
-      (await channels.personRows(otherOrg, connection.id, ["p-2"])).size,
-    ).toBe(0);
     expect(await channels.connectionAccounts(orgId, [connection.id])).toEqual(
       new Map([
         [
@@ -1061,28 +1055,32 @@ describe("ChannelsStorage", () => {
     ).toBe(0);
   });
 
-  test("who wrote in the 1:1 conversations a phone names, once each, with their phone", async () => {
+  test("a number's own authors: who wrote in the 1:1 chats of two or more other people", async () => {
     const { connection } = await connect();
     const ts = "2026-01-01T00:00:00.000Z";
-    const dm = "15550000001@s.whatsapp.net";
+    const ana = "5511980000001@s.whatsapp.net";
+    const bia = "5511980000002@s.whatsapp.net";
     await channels.ingest(orgId, connection.id, [
-      { type: "person.upsert", person: { id: "p-1", phone: "15550000001" } },
+      // Stored without the ninth digit her chat has.
+      { type: "person.upsert", person: { id: "p-ana", phone: "551180000001" } },
       { type: "person.upsert", person: { id: "p-own", phone: "15550000009" } },
-      { type: "person.upsert", person: { id: "p-3", name: "No Phone" } },
-      message(dm, "m-1", ts, { author_id: "p-1" }),
-      message(dm, "m-2", ts, { author_id: "p-own" }),
-      message(dm, "m-3", ts, { author_id: "p-own" }),
-      message(dm, "m-4", ts, { author_id: "p-3" }),
-      message("group@g.us", "m-5", ts, { author_id: "p-1" }),
+      // Her number changed: once in a chat that isn't hers now.
+      { type: "person.upsert", person: { id: "p-bia", phone: "15550000002" } },
+      message(ana, "m-1", ts, { author_id: "p-ana" }),
+      message(ana, "m-2", ts, { author_id: "p-own" }),
+      message(bia, "m-3", ts, { author_id: "p-bia" }),
+      message(bia, "m-4", ts, { author_id: "p-own" }),
     ]);
-    const found = await channels.phoneChatAuthors(orgId, connection.id);
-    expect(found.sort((a, b) => a.authorId.localeCompare(b.authorId))).toEqual([
-      { conversationId: dm, authorId: "p-1", phone: "15550000001" },
-      { conversationId: dm, authorId: "p-own", phone: "15550000009" },
-    ]);
-    expect(await channels.phoneChatAuthors(otherOrg, connection.id)).toEqual(
-      [],
+    expect(await channels.ownNumberAuthors(orgId, connection.id)).toEqual(
+      new Set(["p-own"]),
     );
+    expect(await channels.personRow(orgId, connection.id, "p-own")).toEqual({
+      email: null,
+      phone: "15550000009",
+    });
+    expect(
+      await channels.personRow(otherOrg, connection.id, "p-own"),
+    ).toBeUndefined();
   });
 
   test("messages page newest first through the cursor, ties broken by id", async () => {

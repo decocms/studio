@@ -4,13 +4,8 @@
  * every other way a stored message reaches the offer (the hub forwarder's
  * copy, the in-request ingest, the sweep of messages never offered). A
  * message the policy refuses is marked offered (`markOffered`): no later
- * batch, copy or sweep offers it. One whose people aren't known yet is left
- * unoffered for a while, and judged again.
- *
- * The policy decides which messages start a run, not what an agent can read:
- * a refused message is still stored, and in the conversation's history.
+ * batch, copy or sweep offers it.
  */
-import { mapBounded } from "@decocms/shared/std";
 import type {
   ChannelCredentialStorage,
   NativeCredential,
@@ -28,7 +23,6 @@ import {
   isPersonEmail,
   judgeMessage,
   normalizePhone,
-  phoneKey,
   type PolicyIdentity,
   type PolicyIdentitySource,
   type PolicyVerdict,
@@ -47,8 +41,8 @@ export interface PolicyGateDeps {
     | "holdsConversation"
     | "conversationKinds"
     | "conversationParticipants"
-    | "personRows"
-    | "phoneChatAuthors"
+    | "personRow"
+    | "ownNumberAuthors"
     | "conversationsWithOtherMessages"
     | "markOffered"
   >;
@@ -144,117 +138,81 @@ export async function personAllowedOn(
   });
 }
 
-/** Sources whose ids can carry a phone: an author's id, or the id of the
- *  1:1 conversation with them. */
-const PHONE_IDS: Record<string, (id: string | null) => string | null> = {
+/** Sources whose ids can carry a phone: an author's, or a 1:1 conversation's. */
+const PHONE_IDS: Record<string, (id: string) => string | null> = {
   whatsapp: whatsappPhone,
 };
 
-/** An account whose own lines are not a person of the room. */
-type OwnAccount = Pick<LoadedPolicy, "externalId" | "name">;
-
 /**
- * Who people are from what Studio stored of them, read after the batch is
- * stored, so a person sent beside the message counts: the author's own
- * person row (`channels.people`: email, phone). On WhatsApp author ids are
- * the worker's own and name no phone, but a 1:1 conversation's id is the
- * other person's phone: it names an author with no phone stored.
- *
- * A room's people are the authors among its newest messages
- * (`conversationParticipants`): someone who never wrote there is not seen.
- * The connections' own accounts are not of them: by id, by name, by phone
- * where the account's id is one, or on WhatsApp by having written in the
- * 1:1 conversations of two or more other people (`phoneChatAuthors`), which
- * only the number itself can. The message's own author must match too, which
- * also keeps out someone who took the account's name.
+ * Who people are from what Studio stored of them: the person row the
+ * source sent (`channels.people`: email, phone). WhatsApp author ids are the
+ * worker's own and rarely name a phone; a 1:1 conversation's id names the
+ * other person's, for an author with none stored. A conversation's people
+ * are the authors among its newest messages (`conversationParticipants`):
+ * someone who never wrote there is not seen. The connection's own account,
+ * by its id, its name or (WhatsApp) `ownNumberAuthors`, is not one of them;
+ * since anyone can take that name, the message's own author must match too,
+ * which also refuses a message with no author.
  */
 export function storedIdentity(
   channels: Pick<
     ChannelsStorage,
-    "conversationParticipants" | "personRows" | "phoneChatAuthors"
+    "conversationParticipants" | "personRow" | "ownNumberAuthors"
   >,
-  stored: {
+  connection: {
     organizationId: string;
-    /** The connection holding the messages. */
-    connectionId: string;
+    id: string;
     source: string;
-    accounts: OwnAccount[];
+    externalId: string;
+    name: string | null;
   },
 ): PolicyIdentitySource {
-  const { organizationId, connectionId, source, accounts } = stored;
-  const phoneOfId = PHONE_IDS[source];
-  const once = <T>(read: (id: string) => Promise<T>) => {
-    const reads = new Map<string, Promise<T>>();
-    return (id: string) => {
-      const reading = reads.get(id) ?? read(id);
-      reads.set(id, reading);
-      return reading;
-    };
-  };
-  const peopleIn = once(async (conversationId: string) => {
-    const found = await channels.conversationParticipants(organizationId, [
-      { connectionId, conversationId },
-    ]);
-    return found.get(`${connectionId}\u0000${conversationId}`) ?? [];
-  });
-  const personRow = once(async (id: string) =>
-    (await channels.personRows(organizationId, connectionId, [id])).get(id),
-  );
-  /** Authors of 1:1 conversations with two or more other people. */
-  let numbers: Promise<Set<string>> | undefined;
-  const ownNumbers = () => {
-    numbers ??= channels
-      .phoneChatAuthors(organizationId, connectionId)
-      .then((authors) => {
-        const chats = new Map<string, Set<string>>();
-        for (const a of authors) {
-          const chat = phoneOfId?.(a.conversationId);
-          if (!chat || phoneKey(chat) === phoneKey(a.phone)) continue;
-          chats.set(
-            a.authorId,
-            (chats.get(a.authorId) ?? new Set()).add(a.conversationId),
-          );
-        }
-        return new Set(
-          [...chats].flatMap(([id, others]) => (others.size > 1 ? [id] : [])),
+  const read = new Map<string, Promise<ChannelParticipant[]>>();
+  const peopleIn = (conversationId: string) => {
+    let people = read.get(conversationId);
+    if (!people) {
+      people = channels
+        .conversationParticipants(connection.organizationId, [
+          { connectionId: connection.id, conversationId },
+        ])
+        .then(
+          (found) => found.get(`${connection.id}\u0000${conversationId}`) ?? [],
         );
-      });
-    return numbers;
+      read.set(conversationId, people);
+    }
+    return people;
   };
-  const ownPhones = new Set(
-    accounts.flatMap((a) => {
-      const phone = phoneOfId?.(a.externalId);
-      return phone ? [phoneKey(phone)] : [];
-    }),
-  );
-  const isOwn = (person: ChannelParticipant) =>
-    accounts.some(
-      (a) =>
-        isOwnAuthor(source, a.externalId, person.id) || isOwnAccount(a, person),
-    ) ||
-    (!!person.phone && ownPhones.has(phoneKey(person.phone)));
-  const identityOf = (
-    person: { id: string | null; email?: string | null; phone?: string | null },
-    chatPhone: string | null = null,
-  ): PolicyIdentity | null => {
+  let own: Promise<Set<string>> | undefined;
+  const phoneOfId = PHONE_IDS[connection.source];
+  const identityOf = (person: {
+    id: string;
+    email: string | null;
+    phone: string | null;
+  }): PolicyIdentity | null => {
     const emails =
       person.email && isPersonEmail(person.email) ? [person.email] : [];
-    const phone = person.phone || phoneOfId?.(person.id) || chatPhone;
-    const phones = phone ? [normalizePhone(phone)].filter(Boolean) : [];
+    const phones = [
+      ...new Set(
+        [person.phone, phoneOfId?.(person.id)]
+          .filter((p): p is string => !!p)
+          .map(normalizePhone)
+          .filter(Boolean),
+      ),
+    ];
     return emails.length > 0 || phones.length > 0 ? { emails, phones } : null;
   };
   const authorOf = async (message: InsertedMessage) => {
-    const chatPhone = phoneOfId?.(message.conversationId) ?? null;
-    if (!message.authorId) {
-      // Addressed to the account in a 1:1: the other person wrote it.
-      return message.addressedConnectionId || message.handedOver
-        ? identityOf({ id: null }, chatPhone)
-        : null;
-    }
-    return identityOf(
-      { ...(await personRow(message.authorId)), id: message.authorId },
-      chatPhone,
+    if (!message.authorId) return null;
+    const person = await channels.personRow(
+      connection.organizationId,
+      connection.id,
+      message.authorId,
     );
+    return identityOf({
+      id: message.authorId,
+      email: person?.email ?? null,
+      phone: person?.phone ?? phoneOfId?.(message.conversationId) ?? null,
+    });
   };
   return {
     author: authorOf,
@@ -263,12 +221,23 @@ export function storedIdentity(
       if (author && !allowedBy(allow, author)) return false;
       // A 1:1 conversation's one person is its author.
       if (author && phoneOfId?.(message.conversationId)) return true;
+      const people = (await peopleIn(message.conversationId)).filter(
+        (p) =>
+          p.id === message.authorId ||
+          (!isOwnAuthor(connection.source, connection.externalId, p.id) &&
+            !isOwnAccount(connection, p)),
+      );
       let unknown = !author;
-      for (const person of await peopleIn(message.conversationId)) {
-        if (person.id === message.authorId || isOwn(person)) continue;
+      for (const person of people) {
         const who = identityOf(person);
         if (who && allowedBy(allow, who)) continue;
-        if (phoneOfId && (await ownNumbers()).has(person.id)) continue;
+        if (person.id !== message.authorId && phoneOfId) {
+          own ??= channels.ownNumberAuthors(
+            connection.organizationId,
+            connection.id,
+          );
+          if ((await own).has(person.id)) continue;
+        }
         if (who) return false;
         unknown = true;
       }
@@ -278,88 +247,28 @@ export function storedIdentity(
 }
 
 /**
- * How long a message whose people the channel can't name yet waits,
- * unoffered, to be judged again before it is refused for good: when the hub's
- * copy of it brings the person (a minute or two later), when a hand-over is
- * sent again, or by the sweep of messages never offered (each 5 minutes,
- * from 5 minutes on, while a trigger's `max_age_s` still takes it).
+ * How long after it was sent a message whose people Studio can't name yet
+ * stays unoffered instead of refused for good: the hub's copy, which brings
+ * the person a minute or two later, or the sweep judges it again.
  */
-export const IDENTITY_WAIT_MS = 15 * 60_000;
-
-/** Messages of a batch judged at a time. */
-const JUDGE_CONCURRENCY = 10;
-
-const REFUSED_UNKNOWN: ReadonlySet<PolicyVerdict> = new Set([
-  "unknown_author",
-  "unchecked",
-]);
-
-/** What the policies decided of a batch, by index in its messages (so a
- *  workflow step records it as it is); the rest are refused. */
-export interface GatedMessages<T = number> {
-  allowed: T[];
-  /** Not offered now, nor refused: judged again (`IDENTITY_WAIT_MS`). */
-  waiting: T[];
-}
-
-/** One connection's policy, ready to judge messages. */
-interface Judge {
-  connectionId: string;
-  loaded: LoadedPolicy;
-  policy: ChannelPolicy;
-  context: PolicyContext | null;
-  who: PolicyIdentitySource;
-  /** `who` is what Studio stored, which may still arrive. */
-  stored: boolean;
-}
-
-function judgeFor(
-  deps: PolicyGateDeps,
-  connectionId: string,
-  loaded: LoadedPolicy,
-  policy: ChannelPolicy,
-  storedWho: PolicyIdentitySource,
-): Judge {
-  const { provider } = loaded;
-  const target = { organizationId: loaded.organizationId, connectionId };
-  const context: PolicyContext | null =
-    provider?.policyIdentity || provider?.policyApplied
-      ? {
-          ctx: webhookScope(
-            { channels: deps.channels, credentials: credentialsOf(deps) },
-            target,
-          ),
-          target,
-          credential: loaded.credential,
-        }
-      : null;
-  const native = (context && provider?.policyIdentity?.(context)) ?? null;
-  return {
-    connectionId,
-    loaded,
-    policy,
-    context,
-    who: native ?? storedWho,
-    stored: !native,
-  };
-}
+const IDENTITY_WAIT_MS = 15 * 60_000;
 
 /**
- * A batch's stored messages judged by their connections' policies: the one
- * holding the conversation and, for a message addressed to another
- * connection's account, that one's too. The refused ones are marked offered.
- * One whose people the channel can't name yet waits (`IDENTITY_WAIT_MS`).
- * One by a connection's own account passes its policy as it is. One deleted
- * or withheld (`gone`, a hand-over's) is judged like any other: let through,
- * it could be answered "none took it", and the source's agent would answer.
- * Throws when a policy can't be read (the messages stay unoffered); a
- * provider's lookup that fails is the provider's to bound, and refuses the
- * message.
+ * Of a batch's stored messages, the ones its connections' policies let
+ * through, by their index in `messages`: an index list, so a workflow step
+ * records it as it is. The refused ones are marked offered, except one whose
+ * people aren't known yet (`IDENTITY_WAIT_MS`); a hand-over among those
+ * throws, so the source is told to send it again. One by the
+ * connection's own account passes as it is. One deleted or withheld
+ * (`gone`, a hand-over's) is judged like any other: let through, it could be
+ * answered "none took it", and the source's agent would answer. Throws when
+ * a policy can't be read (the messages stay unoffered); a lookup that fails
+ * is the provider's to bound, and refuses the message.
  */
 export async function gateChannelMessages(
   deps: PolicyGateDeps,
   messages: InsertedMessage[],
-): Promise<GatedMessages> {
+): Promise<number[]> {
   const byConnection = new Map<string, number[]>();
   messages.forEach((m, i) => {
     byConnection.set(m.connectionId, [
@@ -367,57 +276,35 @@ export async function gateChannelMessages(
       i,
     ]);
   });
-  const policies = new Map<string, LoadedPolicy | null>();
-  for (const id of new Set(
-    messages.flatMap((m) => [
-      m.connectionId,
-      ...(m.addressedConnectionId ? [m.addressedConnectionId] : []),
-    ]),
-  )) {
-    policies.set(id, await loadPolicy(deps, id));
-  }
   const allowed: number[] = [];
-  const waiting: number[] = [];
   for (const [connectionId, indexes] of byConnection) {
-    const loaded = policies.get(connectionId);
-    if (!loaded) {
-      allowed.push(...indexes);
-      continue;
-    }
-    const addressedTo = new Set(
-      indexes.flatMap((i) => messages[i]?.addressedConnectionId ?? []),
-    );
-    addressedTo.delete(connectionId);
-    const others = [...addressedTo].flatMap((id) => {
-      const other = policies.get(id);
-      return other ? [{ id, loaded: other }] : [];
-    });
-    const storedWho = storedIdentity(deps.channels, {
-      organizationId: loaded.organizationId,
-      connectionId,
-      source: loaded.source,
-      accounts: [loaded, ...others.map((o) => o.loaded)],
-    });
+    const loaded = await loadPolicy(deps, connectionId);
+    const policy = loaded?.policy;
     const welcomes = !!(
-      loaded.policy?.welcome_message && loaded.provider?.policyApplied
+      policy?.welcome_message && loaded?.provider?.policyApplied
     );
-    const holding =
-      loaded.policy && (restricts(loaded.policy) || welcomes)
-        ? judgeFor(deps, connectionId, loaded, loaded.policy, storedWho)
-        : null;
-    const addressed = new Map(
-      others.flatMap(({ id, loaded: other }) =>
-        other.policy && restricts(other.policy)
-          ? [[id, judgeFor(deps, id, other, other.policy, storedWho)] as const]
-          : [],
-      ),
-    );
-    if (!holding && addressed.size === 0) {
+    if (!loaded || !policy || (!restricts(policy) && !welcomes)) {
       allowed.push(...indexes);
       continue;
     }
+    const { provider } = loaded;
+    const target = { organizationId: loaded.organizationId, connectionId };
+    const context: PolicyContext | null =
+      provider?.policyIdentity || provider?.policyApplied
+        ? {
+            ctx: webhookScope(
+              { channels: deps.channels, credentials: credentialsOf(deps) },
+              target,
+            ),
+            target,
+            credential: loaded.credential,
+          }
+        : null;
+    const who =
+      (context && provider?.policyIdentity?.(context)) ??
+      storedIdentity(deps.channels, { ...loaded, id: connectionId });
     // Read only for the messages `addressed_only` would otherwise refuse.
-    const unaddressed = holding?.policy.addressed_only
+    const unaddressed = policy.addressed_only
       ? indexes.flatMap((i) => {
           const m = messages[i];
           return m && !m.addressedConnectionId ? [m.conversationId] : [];
@@ -428,94 +315,83 @@ export async function gateChannelMessages(
       connectionId,
       unaddressed,
     );
-    const verdictBy = async (
-      judge: Judge | null | undefined,
-      m: InsertedMessage,
-    ): Promise<PolicyVerdict> =>
-      !judge ||
-      isOwnAuthor(judge.loaded.source, judge.loaded.externalId, m.authorId)
-        ? "allowed"
-        : judgeMessage(
-            judge.policy,
-            m,
-            judge.who,
-            isDirect(kinds.get(m.conversationId) ?? null),
-          );
-    const judged = await mapBounded(indexes, JUDGE_CONCURRENCY, async (i) => {
-      const m = messages[i];
-      if (!m) return null;
-      const own = await verdictBy(holding, m);
-      const other = addressed.get(m.addressedConnectionId ?? "");
-      const by = own === "allowed" ? other : holding;
-      const verdict = own === "allowed" ? await verdictBy(other, m) : own;
-      return {
-        i,
-        message: m,
-        /** The holding connection's verdict, for its provider. */
-        own,
-        verdict,
-        by,
-        waits:
-          !!by?.stored &&
-          REFUSED_UNKNOWN.has(verdict) &&
-          Math.abs(Date.now() - new Date(m.ts).getTime()) < IDENTITY_WAIT_MS,
-      };
-    });
-    const decided = judged.flatMap((j) => j ?? []);
+    const verdicts = await Promise.all(
+      indexes.map(async (i): Promise<PolicyVerdict> => {
+        const m = messages[i];
+        if (!m || isOwnAuthor(loaded.source, loaded.externalId, m.authorId)) {
+          return "allowed";
+        }
+        return judgeMessage(
+          policy,
+          m,
+          who,
+          isDirect(kinds.get(m.conversationId) ?? null),
+        );
+      }),
+    );
     const refused: InsertedMessage[] = [];
-    for (const { i, message, verdict, by, waits } of decided) {
-      if (verdict === "allowed") {
+    indexes.forEach((i, at) => {
+      const m = messages[i];
+      if (!m) return;
+      if (verdicts[at] === "allowed") {
         allowed.push(i);
-        continue;
+        return;
       }
-      if (waits) waiting.push(i);
-      else refused.push(message);
+      const waits =
+        !provider?.policyIdentity &&
+        (verdicts[at] === "unknown_author" || verdicts[at] === "unchecked") &&
+        Date.now() - new Date(m.ts).getTime() < IDENTITY_WAIT_MS;
+      if (waits && m.handedOver) {
+        throw new Error("A hand-over's author isn't known yet");
+      }
+      if (!waits) refused.push(m);
       console.warn(
         JSON.stringify({
-          event: waits ? "channels_policy_waiting" : "channels_policy_refused",
-          connection_id: by?.connectionId ?? connectionId,
+          event: "channels_policy_refused",
+          connection_id: connectionId,
           source: loaded.source,
-          scope: by?.policy.allow?.scope ?? "room",
-          reason: verdict,
+          scope: policy.allow?.scope ?? "room",
+          reason: verdicts[at],
+          ...(waits ? { waits } : {}),
         }),
       );
-    }
+    });
     if (refused.length > 0) await deps.channels.markOffered(refused);
-    const applied = loaded.provider?.policyApplied;
-    if (holding?.context && applied) {
-      const { policy, context } = holding;
+    const applied = provider?.policyApplied;
+    if (applied && context) {
+      const connectionMessages = indexes.flatMap((i) => messages[i] ?? []);
       const heard = policy.welcome_message
         ? await deps.channels.conversationsWithOtherMessages(
             loaded.organizationId,
             connectionId,
-            decided.map((d) => d.message),
+            connectionMessages,
           )
         : null;
-      const outcomes: PolicyOutcome[] = decided.flatMap((d) =>
-        d.waits
-          ? []
-          : [
+      const outcomes: PolicyOutcome[] = indexes.flatMap((i, at) => {
+        const message = messages[i];
+        const verdict = verdicts[at];
+        return message && verdict
+          ? [
               {
-                message: d.message,
-                verdict: d.own,
-                first: !!heard && !heard.has(d.message.conversationId),
+                message,
+                verdict,
+                first: !!heard && !heard.has(message.conversationId),
               },
-            ],
-      );
+            ]
+          : [];
+      });
       await applied({ ...context, policy }, outcomes);
     }
   }
-  const inOrder = (a: number, b: number) => a - b;
-  return { allowed: allowed.sort(inOrder), waiting: waiting.sort(inOrder) };
+  return allowed.sort((a, b) => a - b);
 }
 
-/** `gateChannelMessages`, as the messages themselves. */
-export async function gatedMessages(
+/** `gateChannelMessages`, as the messages it lets through. */
+export async function allowedMessages(
   deps: PolicyGateDeps,
   messages: InsertedMessage[],
-): Promise<GatedMessages<InsertedMessage>> {
-  if (messages.length === 0) return { allowed: [], waiting: [] };
-  const { allowed, waiting } = await gateChannelMessages(deps, messages);
-  const at = (i: number) => messages[i] ?? [];
-  return { allowed: allowed.flatMap(at), waiting: waiting.flatMap(at) };
+): Promise<InsertedMessage[]> {
+  if (messages.length === 0) return messages;
+  const allowed = await gateChannelMessages(deps, messages);
+  return allowed.flatMap((i) => messages[i] ?? []);
 }
